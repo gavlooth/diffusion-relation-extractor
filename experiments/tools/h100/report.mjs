@@ -254,7 +254,8 @@ if (import.meta.main) {
   const { entry, commit } = await validateEntryFile(entryPath);
   const read = async (dir, name) => (await Bun.file(join(dir, name)).exists()) ? await Bun.file(join(dir, name)).json() : null;
   const gold = async dir => ((await Bun.file(join(dir, 'eval.err')).exists()) ? await Bun.file(join(dir, 'eval.err')).text() : '')
-    .split('\n').filter(l => l.startsWith('{"kind":"gold_measurement"')).map(l => JSON.parse(l));
+    // serde_json sorts the keys, so "kind" is not the first key of a gold_measurement line.
+    .split('\n').filter(l => l.startsWith('{') && l.includes('"kind":"gold_measurement"')).map(l => JSON.parse(l));
   const load = async (dir, part, n) => ({ part, n, report: await read(dir, 'report.json'), run: await read(dir, 'run.json'), projection: await read(dir, 'projection.json'), goldLines: await gold(dir) });
   const a = await load(first3, 'first3', 3);
   const result = { id: entry.id, first3: d9Run(a) };

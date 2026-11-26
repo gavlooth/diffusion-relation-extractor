@@ -1,0 +1,733 @@
+{
+ "tier": 2,
+ "part": "first3",
+ "report": {
+  "id": "H100-validation-gold-first-three-then-projection",
+  "first3": {
+   "status": "MEASURED",
+   "checks": {
+    "loads_final_a_checkpoint": true,
+    "run_completed": true,
+    "no_batch_failed": true,
+    "at_most_a_tenth_without_readout": true,
+    "gold_likelihood_as_registered": true
+   },
+   "exit": 0,
+   "seconds": 1104.060117929,
+   "documents": 3,
+   "bootstrap": "eval_modes document bootstrap",
+   "peak_cuda_committed_bytes": 6511132160,
+   "first_last": {
+    "first": {
+     "counts": [
+      0,
+      4,
+      87
+     ],
+     "distinct_predicted": 4,
+     "reference_targets": 87,
+     "judged_only_precision": 0,
+     "judged_only_precision_ci95": [
+      0,
+      0
+     ],
+     "recall": 0,
+     "recall_ci95": [
+      0,
+      0
+     ],
+     "f1": 0,
+     "f1_ci95": [
+      0,
+      0
+     ],
+     "trusted_exact_count_accuracy": 0,
+     "trusted_exact_count_accuracy_ci95": [
+      0,
+      0
+     ],
+     "trusted_mean_absolute_count_error": 27.666666666666668,
+     "trusted_mean_absolute_count_error_ci95": [
+      24,
+      33
+     ],
+     "fixed_target_gold_log_p": -6.288573585453521,
+     "fixed_target_gold_log_p_ci95": [
+      -9.208158081472703,
+      -4.128090821651633
+     ],
+     "rematched_gold_log_p": -6.288573585453521,
+     "rematched_gold_log_p_ci95": [
+      -9.208158081472703,
+      -4.128090821651633
+     ]
+    },
+    "terminal": {
+     "counts": [
+      1,
+      1,
+      86
+     ],
+     "distinct_predicted": 3,
+     "reference_targets": 87,
+     "judged_only_precision": 0.5,
+     "judged_only_precision_ci95": [
+      0,
+      0.5
+     ],
+     "recall": 0.011494252873563218,
+     "recall_ci95": [
+      0,
+      0.03333333333333333
+     ],
+     "f1": 0.02247191011235955,
+     "f1_ci95": [
+      0,
+      0.0625
+     ],
+     "trusted_exact_count_accuracy": 0,
+     "trusted_exact_count_accuracy_ci95": [
+      0,
+      0
+     ],
+     "trusted_mean_absolute_count_error": 28,
+     "trusted_mean_absolute_count_error_ci95": [
+      24,
+      33
+     ],
+     "fixed_target_gold_log_p": -6.347953010227104,
+     "fixed_target_gold_log_p_ci95": [
+      -9.327704073414662,
+      -4.1450190394865425
+     ],
+     "rematched_gold_log_p": -8.367761408214959,
+     "rematched_gold_log_p_ci95": [
+      -10.636633706536356,
+      -6.992857953011679
+     ]
+    },
+    "differences": {
+     "judged_only_precision": {
+      "last_minus_first": 0.5,
+      "ci95": [
+       0,
+       0.5
+      ]
+     },
+     "recall": {
+      "last_minus_first": 0.011494252873563218,
+      "ci95": [
+       0,
+       0.03333333333333333
+      ]
+     },
+     "f1": {
+      "last_minus_first": 0.02247191011235955,
+      "ci95": [
+       0,
+       0.0625
+      ]
+     },
+     "trusted_exact_count_accuracy": {
+      "last_minus_first": 0,
+      "ci95": [
+       0,
+       0
+      ]
+     },
+     "trusted_mean_absolute_count_error": {
+      "last_minus_first": 0.33333333333333215,
+      "ci95": [
+       0,
+       1
+      ]
+     },
+     "fixed_target_gold_log_p": {
+      "last_minus_first": -0.05937942477358327,
+      "ci95": [
+       -0.11954599194195836,
+       -0.016928217834909276
+      ]
+     },
+     "rematched_gold_log_p": {
+      "last_minus_first": -2.0791878227614378,
+      "ci95": [
+       -3.9416809721906167,
+       -1.428475625063653
+      ]
+     }
+    }
+   },
+   "settled_terminal": {
+    "settled": {
+     "counts": [
+      3,
+      1,
+      84
+     ],
+     "distinct_predicted": 5,
+     "reference_targets": 87,
+     "judged_only_precision": 0.75,
+     "judged_only_precision_ci95": [
+      0,
+      0.75
+     ],
+     "recall": 0.034482758620689655,
+     "recall_ci95": [
+      0,
+      0.1
+     ],
+     "f1": 0.06593406593406594,
+     "f1_ci95": [
+      0,
+      0.17647058823529413
+     ],
+     "trusted_exact_count_accuracy": 0,
+     "trusted_exact_count_accuracy_ci95": [
+      0,
+      0
+     ],
+     "trusted_mean_absolute_count_error": 27.333333333333332,
+     "trusted_mean_absolute_count_error_ci95": [
+      24,
+      33
+     ],
+     "fixed_target_gold_log_p": -8.367761408214959,
+     "fixed_target_gold_log_p_ci95": [
+      -10.636633706536356,
+      -6.992857953011679
+     ],
+     "rematched_gold_log_p": -8.367761408214959,
+     "rematched_gold_log_p_ci95": [
+      -10.636633706536356,
+      -6.992857953011679
+     ]
+    },
+    "terminal": {
+     "counts": [
+      1,
+      1,
+      86
+     ],
+     "distinct_predicted": 3,
+     "reference_targets": 87,
+     "judged_only_precision": 0.5,
+     "judged_only_precision_ci95": [
+      0,
+      0.5
+     ],
+     "recall": 0.011494252873563218,
+     "recall_ci95": [
+      0,
+      0.03333333333333333
+     ],
+     "f1": 0.02247191011235955,
+     "f1_ci95": [
+      0,
+      0.0625
+     ],
+     "trusted_exact_count_accuracy": 0,
+     "trusted_exact_count_accuracy_ci95": [
+      0,
+      0
+     ],
+     "trusted_mean_absolute_count_error": 28,
+     "trusted_mean_absolute_count_error_ci95": [
+      24,
+      33
+     ],
+     "fixed_target_gold_log_p": -8.367761408214959,
+     "fixed_target_gold_log_p_ci95": [
+      -10.636633706536356,
+      -6.992857953011679
+     ],
+     "rematched_gold_log_p": -8.367761408214959,
+     "rematched_gold_log_p_ci95": [
+      -10.636633706536356,
+      -6.992857953011679
+     ]
+    },
+    "differences": {
+     "judged_only_precision": {
+      "last_minus_first": -0.25,
+      "ci95": [
+       -0.25,
+       0
+      ]
+     },
+     "recall": {
+      "last_minus_first": -0.022988505747126436,
+      "ci95": [
+       -0.06666666666666668,
+       0
+      ]
+     },
+     "f1": {
+      "last_minus_first": -0.043462155821706386,
+      "ci95": [
+       -0.11397058823529413,
+       0
+      ]
+     },
+     "trusted_exact_count_accuracy": {
+      "last_minus_first": 0,
+      "ci95": [
+       0,
+       0
+      ]
+     },
+     "trusted_mean_absolute_count_error": {
+      "last_minus_first": 0.6666666666666679,
+      "ci95": [
+       0,
+       2
+      ]
+     },
+     "fixed_target_gold_log_p": {
+      "last_minus_first": 0,
+      "ci95": [
+       0,
+       0
+      ]
+     },
+     "rematched_gold_log_p": {
+      "last_minus_first": 0,
+      "ci95": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   "best_terminal": {
+    "best": {
+     "counts": [
+      0,
+      4,
+      87
+     ],
+     "distinct_predicted": 4,
+     "reference_targets": 87,
+     "judged_only_precision": 0,
+     "judged_only_precision_ci95": [
+      0,
+      0
+     ],
+     "recall": 0,
+     "recall_ci95": [
+      0,
+      0
+     ],
+     "f1": 0,
+     "f1_ci95": [
+      0,
+      0
+     ],
+     "trusted_exact_count_accuracy": 0,
+     "trusted_exact_count_accuracy_ci95": [
+      0,
+      0
+     ],
+     "trusted_mean_absolute_count_error": 27.666666666666668,
+     "trusted_mean_absolute_count_error_ci95": [
+      24,
+      33
+     ],
+     "fixed_target_gold_log_p": -6.288573585453521,
+     "fixed_target_gold_log_p_ci95": [
+      -9.208158081472703,
+      -4.128090821651633
+     ],
+     "rematched_gold_log_p": -6.288573585453521,
+     "rematched_gold_log_p_ci95": [
+      -9.208158081472703,
+      -4.128090821651633
+     ]
+    },
+    "terminal": {
+     "counts": [
+      1,
+      1,
+      86
+     ],
+     "distinct_predicted": 3,
+     "reference_targets": 87,
+     "judged_only_precision": 0.5,
+     "judged_only_precision_ci95": [
+      0,
+      0.5
+     ],
+     "recall": 0.011494252873563218,
+     "recall_ci95": [
+      0,
+      0.03333333333333333
+     ],
+     "f1": 0.02247191011235955,
+     "f1_ci95": [
+      0,
+      0.0625
+     ],
+     "trusted_exact_count_accuracy": 0,
+     "trusted_exact_count_accuracy_ci95": [
+      0,
+      0
+     ],
+     "trusted_mean_absolute_count_error": 28,
+     "trusted_mean_absolute_count_error_ci95": [
+      24,
+      33
+     ],
+     "fixed_target_gold_log_p": -6.347953010227104,
+     "fixed_target_gold_log_p_ci95": [
+      -9.327704073414662,
+      -4.1450190394865425
+     ],
+     "rematched_gold_log_p": -8.367761408214959,
+     "rematched_gold_log_p_ci95": [
+      -10.636633706536356,
+      -6.992857953011679
+     ]
+    },
+    "differences": {
+     "judged_only_precision": {
+      "last_minus_first": 0.5,
+      "ci95": [
+       0,
+       0.5
+      ]
+     },
+     "recall": {
+      "last_minus_first": 0.011494252873563218,
+      "ci95": [
+       0,
+       0.03333333333333333
+      ]
+     },
+     "f1": {
+      "last_minus_first": 0.02247191011235955,
+      "ci95": [
+       0,
+       0.0625
+      ]
+     },
+     "trusted_exact_count_accuracy": {
+      "last_minus_first": 0,
+      "ci95": [
+       0,
+       0
+      ]
+     },
+     "trusted_mean_absolute_count_error": {
+      "last_minus_first": 0.33333333333333215,
+      "ci95": [
+       0,
+       1
+      ]
+     },
+     "fixed_target_gold_log_p": {
+      "last_minus_first": -0.05937942477358327,
+      "ci95": [
+       -0.11954599194195836,
+       -0.016928217834909276
+      ]
+     },
+     "rematched_gold_log_p": {
+      "last_minus_first": -2.0791878227614378,
+      "ci95": [
+       -3.9416809721906167,
+       -1.428475625063653
+      ]
+     }
+    }
+   },
+   "growth_free_documents": 3,
+   "readout_size": {
+    "first": {
+     "trusted_documents": 3,
+     "exact_share": 0,
+     "mean_absolute_error": 27.666666666666668,
+     "signed_bias": {
+      "point": -27.666666666666668,
+      "ci95": [
+       -33,
+       -24
+      ],
+      "n": 3
+     }
+    },
+    "last": {
+     "trusted_documents": 3,
+     "exact_share": 0,
+     "mean_absolute_error": 28,
+     "signed_bias": {
+      "point": -28,
+      "ci95": [
+       -33,
+       -24
+      ],
+      "n": 3
+     }
+    }
+   },
+   "count_law": {
+    "trusted_documents": 3,
+    "n_hat": {
+     "exact_share": 0,
+     "mean_absolute_error": 20.333333333333332,
+     "signed_bias": {
+      "point": -20.333333333333332,
+      "ci95": [
+       -28,
+       -12
+      ],
+      "n": 3
+     }
+    },
+    "n_hat_plus_expected_missing": {
+     "mean_absolute_error": 6.647888204108155,
+     "signed_bias": {
+      "point": -6.647888204108155,
+      "ci95": [
+       -8.868849548875076,
+       -5.305160895820475
+      ],
+      "n": 3
+     }
+    },
+    "rows": [
+     {
+      "trusted": 30,
+      "n_hat": 18,
+      "total": 24.694839104179525,
+      "call": 12
+     },
+     {
+      "trusted": 33,
+      "n_hat": 5,
+      "total": 27.230345832371086,
+      "call": 5
+     },
+     {
+      "trusted": 24,
+      "n_hat": 3,
+      "total": 15.131150451124924,
+      "call": 6
+     }
+    ]
+   },
+   "terminations": {
+    "futility_stop": 3
+   },
+   "without_readout": [],
+   "per_document": [
+    {
+     "id": "Tartu",
+     "seconds": 105.654734058,
+     "calls": 15,
+     "slots": 80,
+     "termination": "futility_stop",
+     "trusted": 30,
+     "n_hat": 18,
+     "n_hat_plus_expected_missing": 24.694839104179525,
+     "readout_size": 3,
+     "first": [
+      0,
+      4,
+      30
+     ],
+     "last": [
+      1,
+      1,
+      29
+     ],
+     "best": [
+      0,
+      4,
+      30
+     ],
+     "best_step": 1,
+     "without_readout": false
+    },
+    {
+     "id": "Carey Business School",
+     "seconds": 6.964206947000001,
+     "calls": 5,
+     "slots": 40,
+     "termination": "futility_stop",
+     "trusted": 33,
+     "n_hat": 5,
+     "n_hat_plus_expected_missing": 27.230345832371086,
+     "readout_size": 0,
+     "first": [
+      0,
+      0,
+      33
+     ],
+     "last": [
+      0,
+      0,
+      33
+     ],
+     "best": [
+      0,
+      0,
+      33
+     ],
+     "best_step": 1,
+     "without_readout": false
+    },
+    {
+     "id": "Ocean Waves (film)",
+     "seconds": 8.914643512000001,
+     "calls": 6,
+     "slots": 42,
+     "termination": "futility_stop",
+     "trusted": 24,
+     "n_hat": 3,
+     "n_hat_plus_expected_missing": 15.131150451124924,
+     "readout_size": 0,
+     "first": [
+      0,
+      0,
+      24
+     ],
+     "last": [
+      0,
+      0,
+      24
+     ],
+     "best": [
+      0,
+      0,
+      24
+     ],
+     "best_step": 1,
+     "without_readout": false
+    }
+   ],
+   "gold_cost": {
+    "documents": [
+     {
+      "document": "Tartu",
+      "labelled_facts": 30,
+      "queries": {
+       "calls": 3,
+       "conditioning": 9,
+       "reveal_queries": 160,
+       "score_evaluations": 2064
+      },
+      "host_reads": 15,
+      "host_read_seconds": 0.03675425000000043,
+      "seconds": 840.695950875,
+      "seconds_per_labelled_fact": 28.0231983625
+     },
+     {
+      "document": "Carey Business School",
+      "labelled_facts": 33,
+      "queries": {
+       "calls": 3,
+       "conditioning": 9,
+       "reveal_queries": 60,
+       "score_evaluations": 840
+      },
+      "host_reads": 15,
+      "host_read_seconds": 0.014639798000000148,
+      "seconds": 60.263871207,
+      "seconds_per_labelled_fact": 1.8261779153636364
+     },
+     {
+      "document": "Ocean Waves (film)",
+      "labelled_facts": 24,
+      "queries": {
+       "calls": 3,
+       "conditioning": 9,
+       "reveal_queries": 60,
+       "score_evaluations": 832
+      },
+      "host_reads": 15,
+      "host_read_seconds": 0.01851403199999968,
+      "seconds": 62.864636251,
+      "seconds_per_labelled_fact": 2.6193598437916665
+     }
+    ],
+    "per_document_seconds": {
+     "min": 60.263871207,
+     "median": 62.864636251,
+     "mean": 321.27481944433333,
+     "max": 840.695950875
+    },
+    "per_labelled_fact_seconds": {
+     "min": 1.8261779153636364,
+     "median": 2.6193598437916665,
+     "mean": 10.822912040551769,
+     "max": 28.0231983625
+    }
+   },
+   "answer_kept_rising": []
+  },
+  "entry_commit": "54f9afd2d7d3e9471276c4d79d3a195136fd4b6e",
+  "decided_at": "2026-11-26T01:56:20.977Z"
+ },
+ "report_text": "D9 validation report, first three documents (3 of 20, by cost): status MEASURED; documents 3; run seconds 1104.060117929; peak CUDA committed 6511132160 bytes; eval_modes document bootstrap\nchecks {\"loads_final_a_checkpoint\":true,\"run_completed\":true,\"no_batch_failed\":true,\"at_most_a_tenth_without_readout\":true,\"gold_likelihood_as_registered\":true}\n| document | seconds | calls | slots at stop | stop kind | trusted | n_hat | n_hat + expected missing | readout size | first r/w/m | last r/w/m | best r/w/m (step) |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n| Tartu | 105.6547 | 15 | 80 | futility_stop | 30 | 18 | 24.6948 | 3 | [0, 4, 30] | [1, 1, 29] | [0, 4, 30] (1) |\n| Carey Business School | 6.9642 | 5 | 40 | futility_stop | 33 | 5 | 27.2303 | 0 | [0, 0, 33] | [0, 0, 33] | [0, 0, 33] (1) |\n| Ocean Waves (film) | 8.9146 | 6 | 42 | futility_stop | 24 | 3 | 15.1312 | 0 | [0, 0, 24] | [0, 0, 24] | [0, 0, 24] (1) |\n| first vs last (3 documents) | first | terminal | terminal minus first [95%] |\n|---|---|---|---|\n| right/wrong/missed | [0, 4, 87] | [1, 1, 86] | |\n| judged_only_precision | 0 [0, 0] | 0.5000 [0, 0.5000] | 0.5000 [0, 0.5000] |\n| recall | 0 [0, 0] | 0.0115 [0, 0.0333] | 0.0115 [0, 0.0333] |\n| f1 | 0 [0, 0] | 0.0225 [0, 0.0625] | 0.0225 [0, 0.0625] |\n| fixed_target_gold_log_p | -6.2886 [-9.2082, -4.1281] | -6.3480 [-9.3277, -4.1450] | -0.0594 [-0.1195, -0.0169] |\n| rematched_gold_log_p | -6.2886 [-9.2082, -4.1281] | -8.3678 [-10.6366, -6.9929] | -2.0792 [-3.9417, -1.4285] |\n| growth-free vs last (3 documents) | settled | terminal | terminal minus settled [95%] |\n|---|---|---|---|\n| right/wrong/missed | [3, 1, 84] | [1, 1, 86] | |\n| judged_only_precision | 0.7500 [0, 0.7500] | 0.5000 [0, 0.5000] | -0.2500 [-0.2500, 0] |\n| recall | 0.0345 [0, 0.1000] | 0.0115 [0, 0.0333] | -0.0230 [-0.0667, 0] |\n| f1 | 0.0659 [0, 0.1765] | 0.0225 [0, 0.0625] | -0.0435 [-0.1140, 0] |\n| fixed_target_gold_log_p | -8.3678 [-10.6366, -6.9929] | -8.3678 [-10.6366, -6.9929] | 0 [0, 0] |\n| rematched_gold_log_p | -8.3678 [-10.6366, -6.9929] | -8.3678 [-10.6366, -6.9929] | 0 [0, 0] |\n| best pass vs last (3 documents) | best | terminal | terminal minus best [95%] |\n|---|---|---|---|\n| right/wrong/missed | [0, 4, 87] | [1, 1, 86] | |\n| judged_only_precision | 0 [0, 0] | 0.5000 [0, 0.5000] | 0.5000 [0, 0.5000] |\n| recall | 0 [0, 0] | 0.0115 [0, 0.0333] | 0.0115 [0, 0.0333] |\n| f1 | 0 [0, 0] | 0.0225 [0, 0.0625] | 0.0225 [0, 0.0625] |\n| fixed_target_gold_log_p | -6.2886 [-9.2082, -4.1281] | -6.3480 [-9.3277, -4.1450] | -0.0594 [-0.1195, -0.0169] |\n| rematched_gold_log_p | -6.2886 [-9.2082, -4.1281] | -8.3678 [-10.6366, -6.9929] | -2.0792 [-3.9417, -1.4285] |\ngrowth-free pair covers 3 of 3 documents\nreadout size against trusted count (first call): 3 trusted documents, exact share 0, MAE 27.6667, signed bias -27.6667 [-33, -24]\nreadout size against trusted count (last call): 3 trusted documents, exact share 0, MAE 28, signed bias -28 [-33, -24]\ncount law n_hat against trusted count (trajectory 0, last call): 3 trusted documents, exact share 0, MAE 20.3333, signed bias -20.3333 [-28, -12]\ncount law n_hat + expected missing against trusted count: MAE 6.6479, signed bias -6.6479 [-8.8688, -5.3052]\nterminations {\"futility_stop\":3}; without readout 0 []\nanswer kept rising (capacity or call cap): []\n| gold step: document | labelled facts | calls measured | conditioning queries | score evaluations | reveal queries | host reads | host-read s | seconds | s per labelled fact |\n|---|---|---|---|---|---|---|---|---|---|\n| Tartu | 30 | 3 | 9 | 2064 | 160 | 15 | 0.0368 | 840.6960 | 28.0232 |\n| Carey Business School | 33 | 3 | 9 | 840 | 60 | 15 | 0.0146 | 60.2639 | 1.8262 |\n| Ocean Waves (film) | 24 | 3 | 9 | 832 | 60 | 15 | 0.0185 | 62.8646 | 2.6194 |\ngold step cost per document {\"min\":60.263871207,\"median\":62.864636251,\"mean\":321.27481944433333,\"max\":840.695950875}; per labelled fact {\"min\":1.8261779153636364,\"median\":2.6193598437916665,\"mean\":10.822912040551769,\"max\":28.0231983625}\n",
+ "projection": {
+  "finished": 3,
+  "per_document_seconds": [
+   946,
+   68,
+   71
+  ],
+  "setup_seconds": 19.060117928999944,
+  "mean_document_seconds": 361.6666666666667,
+  "lower_bound": false,
+  "projection_20_seconds": 7252.393451262334,
+  "projection_20_gpu_minutes": 120.87322418770556,
+  "gate_seconds": 9000,
+  "branch": "rest_gold_on",
+  "rest": {
+   "projection_seconds": 6167.393451262334,
+   "limit_seconds": 9251,
+   "hang_seconds": 1892
+  }
+ },
+ "raw_input_sha256": {
+  "report.json": "fe02dc8720de2ec35edeb219c042bc000aa3f5291e4c4b087fb65eca57c207cb",
+  "run.json": "2e32cf6b3a46507f927a8255eae5df6b3b1c04aee9632f5df2bf5c452a5ae7ed",
+  "status.txt": "7419d3a026121541b59cd25b54f8c43849137f982140e69bfebf84040779d041",
+  "eval.err": "435c89f872fe73c13bc984c43f8953e99d34a3f822f5679dfeed2df304d9635f",
+  "eval.out": "ea3226201f4d8b8f8ea9fce80c92c97026850ba39299ab87e31f010598f40919",
+  "cohort-first3.json": "c6f20630cf382bf0eac2422f9a65489c306392ceb86f2e799607a1f4ebaaff60",
+  "deadlines.json": "d616cf6c6f5f851ca9067c22c378912b869eca5d112b526e005478fdd63a5139"
+ },
+ "run": {
+  "host": "dgx-christos",
+  "run_dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/first3",
+  "command": "cd slot-born-opbench/h100/build/src && setsid nohup timeout 3000 bash experiments/tools/h100/run.sh first3 $R5/h100/first3",
+  "evaluator": "h100/build/bin/eval_modes sha256 c5d9c1414cdca061d7b2dff9eeb92039bf5627e06726b1b05a987a6cf9d0db91 (commit 6fc8602)",
+  "status_lines": [
+   "02:35:13 h100 part first3 start: bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A optimizer_steps 8094 model.bpk ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381; documents 3; gold likelihood on; manifest c6f20630cf382bf0; limit none s; hang none s; wrapper 2700 s",
+   "02:36:09 readout {\"document\":\"Tartu\",\"call\":7,\"answer_facts\":1}",
+   "02:37:09 readout {\"document\":\"Tartu\",\"call\":12,\"answer_facts\":3}",
+   "02:38:09 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:39:09 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:40:10 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:41:10 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:42:10 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:43:10 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:44:10 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:45:11 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:46:11 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:47:11 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:48:11 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:49:12 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:50:12 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:51:12 readout {\"document\":\"Tartu\",\"call\":14,\"answer_facts\":3}",
+   "02:51:17 progress ProposedEntities 1/3 documents, 946 s elapsed, about 1893 s remaining",
+   "02:52:12 readout {\"document\":\"Carey Business School\",\"call\":4,\"answer_facts\":0}",
+   "02:52:27 progress ProposedEntities 2/3 documents, 1014 s elapsed, about 507 s remaining",
+   "02:53:12 readout {\"document\":\"Ocean Waves (film)\",\"call\":5,\"answer_facts\":0}",
+   "02:53:38 eval ended: {\"part\":\"first3\",\"exit\":0,\"seconds\":1104.060117929,\"stopped\":null}"
+  ]
+ },
+ "best_pass_readout_note": "The 'best pass' rows are not the best pass: eval_modes keeps readouts of the first and the terminal call only (Extraction.step_readouts), so H098's best_terminal (diffusion.rs) falls back to the latest readout before the best decision step, which is the first call here (best decision steps Tartu 13, Carey Business School 3, Ocean Waves (film) 4; readouts at 1 and the terminal call). A defect of H098's R2 implementation, reported as found.",
+ "report_tool_fix": "report.mjs read the gold_measurement lines by their first key; serde_json sorts keys, so the first pass printed an empty cost table. Fixed (lines containing \"kind\":\"gold_measurement\") before this result was recorded."
+}
