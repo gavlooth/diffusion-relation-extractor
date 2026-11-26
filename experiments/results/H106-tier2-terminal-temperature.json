@@ -1,0 +1,1790 @@
+{
+  "id": "H106-terminal-empty-collapse-decoding-temperature-check",
+  "test_index": 0,
+  "tier": 2,
+  "entry_commit": "a241df851a8677d784a0a93569f69bf3b1ba020f",
+  "verdict": "SURVIVES",
+  "problems": [],
+  "validity": [
+    {
+      "document": "Tartu",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        3
+      ],
+      "joint_slots": 81,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Carey Business School",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 40,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Ocean Waves (film)",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 41,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Wayne Gretzky Drive",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0
+      ],
+      "joint_slots": 81,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Siberia Governorate",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        2,
+        3
+      ],
+      "joint_slots": 42,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Clear and Present Danger (film)",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0
+      ],
+      "joint_slots": 47,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Glandularia",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        3
+      ],
+      "joint_slots": 16,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Carl Dix",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 40,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Guarenas Cathedral",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 44,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Scimitar oryx",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 43,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Ernesto D'Alessio",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        1,
+        2
+      ],
+      "joint_slots": 32,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Link River",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        1
+      ],
+      "joint_slots": 82,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "San Pablito, Puebla",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        3
+      ],
+      "joint_slots": 43,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "I Knew You Were Trouble",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        1
+      ],
+      "joint_slots": 52,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Metropolitan statistical area",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0
+      ],
+      "joint_slots": 19,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 26,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Admission to the Union",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 44,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "L'Oblat",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        1,
+        3
+      ],
+      "joint_slots": 26,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "Ali Abdullah Ahmed",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        1
+      ],
+      "joint_slots": 21,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    },
+    {
+      "document": "The Christian Manifesto",
+      "v1": true,
+      "v2": true,
+      "joint_rows": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "joint_slots": 44,
+      "count_mismatches": {
+        "control": [],
+        "terminal_t1": []
+      }
+    }
+  ],
+  "R1": {
+    "holds": true,
+    "decided_on": "mean over FRESH documents with answer slots of the per-document collapsed share",
+    "documents": 14,
+    "answer_slots": 247,
+    "collapsed": 158,
+    "documents_with_answer_slots": 14,
+    "mean_document_collapsed_share": 0.8529300439750828,
+    "pooled_collapsed_share": 0.6396761133603239,
+    "mean_document_share_p_dec_at_least_half": 0.9812780031464057,
+    "per_document": {
+      "Wayne Gretzky Drive": {
+        "answer_slots": 20,
+        "collapsed": 17,
+        "collapsed_share": 0.85,
+        "share_p_dec_at_least_half": 0.95
+      },
+      "Clear and Present Danger (film)": {
+        "answer_slots": 37,
+        "collapsed": 31,
+        "collapsed_share": 0.8378378378378378,
+        "share_p_dec_at_least_half": 0.972972972972973
+      },
+      "Glandularia": {
+        "answer_slots": 10,
+        "collapsed": 10,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Guarenas Cathedral": {
+        "answer_slots": 6,
+        "collapsed": 6,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Scimitar oryx": {
+        "answer_slots": 5,
+        "collapsed": 5,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Ernesto D'Alessio": {
+        "answer_slots": 10,
+        "collapsed": 10,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Link River": {
+        "answer_slots": 58,
+        "collapsed": 5,
+        "collapsed_share": 0.08620689655172414,
+        "share_p_dec_at_least_half": 0.896551724137931
+      },
+      "San Pablito, Puebla": {
+        "answer_slots": 11,
+        "collapsed": 7,
+        "collapsed_share": 0.6363636363636364,
+        "share_p_dec_at_least_half": 1
+      },
+      "I Knew You Were Trouble": {
+        "answer_slots": 49,
+        "collapsed": 26,
+        "collapsed_share": 0.5306122448979592,
+        "share_p_dec_at_least_half": 0.9183673469387755
+      },
+      "Metropolitan statistical area": {
+        "answer_slots": 6,
+        "collapsed": 6,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Admission to the Union": {
+        "answer_slots": 9,
+        "collapsed": 9,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "L'Oblat": {
+        "answer_slots": 6,
+        "collapsed": 6,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Ali Abdullah Ahmed": {
+        "answer_slots": 11,
+        "collapsed": 11,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "The Christian Manifesto": {
+        "answer_slots": 9,
+        "collapsed": 9,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      }
+    }
+  },
+  "R2": {
+    "holds": true,
+    "drawn": {
+      "control": 12,
+      "terminal_t1": 234
+    },
+    "pooled_legal": {
+      "control": 15,
+      "terminal_t1": 130
+    },
+    "emitted": {
+      "control": 3,
+      "terminal_t1": 77
+    },
+    "per_document": [
+      {
+        "document": "Tartu",
+        "joint_rows": [
+          3
+        ],
+        "off_joint_rows": [
+          0,
+          2,
+          1
+        ],
+        "control": {
+          "drawn": 7,
+          "pooled_legal": 10,
+          "emitted": 2,
+          "first": [
+            0,
+            4,
+            30
+          ],
+          "last": [
+            1,
+            0,
+            29
+          ],
+          "calls": 15,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 15,
+          "pooled_legal": 14,
+          "emitted": 5,
+          "first": [
+            0,
+            4,
+            30
+          ],
+          "last": [
+            2,
+            2,
+            28
+          ],
+          "calls": 15,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Carey Business School",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            33
+          ],
+          "last": [
+            0,
+            0,
+            33
+          ],
+          "calls": 5,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 16,
+          "pooled_legal": 8,
+          "emitted": 8,
+          "first": [
+            0,
+            0,
+            33
+          ],
+          "last": [
+            0,
+            8,
+            33
+          ],
+          "calls": 5,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Ocean Waves (film)",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            24
+          ],
+          "last": [
+            0,
+            0,
+            24
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 8,
+          "pooled_legal": 4,
+          "emitted": 4,
+          "first": [
+            0,
+            0,
+            24
+          ],
+          "last": [
+            0,
+            4,
+            24
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Wayne Gretzky Drive",
+        "joint_rows": [
+          0
+        ],
+        "off_joint_rows": [
+          1,
+          2,
+          3
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            57
+          ],
+          "last": [
+            0,
+            0,
+            57
+          ],
+          "calls": 13,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 12,
+          "pooled_legal": 7,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            57
+          ],
+          "last": [
+            0,
+            0,
+            57
+          ],
+          "calls": 13,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Siberia Governorate",
+        "joint_rows": [
+          0,
+          2,
+          3
+        ],
+        "off_joint_rows": [
+          1
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            44
+          ],
+          "last": [
+            0,
+            0,
+            44
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 12,
+          "pooled_legal": 8,
+          "emitted": 8,
+          "first": [
+            0,
+            0,
+            44
+          ],
+          "last": [
+            0,
+            8,
+            44
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Clear and Present Danger (film)",
+        "joint_rows": [
+          0
+        ],
+        "off_joint_rows": [
+          1,
+          2,
+          3
+        ],
+        "control": {
+          "drawn": 2,
+          "pooled_legal": 2,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            41
+          ],
+          "last": [
+            0,
+            0,
+            41
+          ],
+          "calls": 13,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 10,
+          "pooled_legal": 6,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            41
+          ],
+          "last": [
+            0,
+            0,
+            41
+          ],
+          "calls": 13,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Glandularia",
+        "joint_rows": [
+          3
+        ],
+        "off_joint_rows": [
+          0,
+          2,
+          1
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            14
+          ],
+          "last": [
+            0,
+            0,
+            14
+          ],
+          "calls": 7,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 4,
+          "pooled_legal": 2,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            14
+          ],
+          "last": [
+            0,
+            0,
+            14
+          ],
+          "calls": 7,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Carl Dix",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            7
+          ],
+          "last": [
+            0,
+            0,
+            7
+          ],
+          "calls": 5,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 18,
+          "pooled_legal": 11,
+          "emitted": 11,
+          "first": [
+            0,
+            0,
+            7
+          ],
+          "last": [
+            0,
+            11,
+            7
+          ],
+          "calls": 5,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Guarenas Cathedral",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            62
+          ],
+          "last": [
+            0,
+            0,
+            62
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 22,
+          "pooled_legal": 10,
+          "emitted": 10,
+          "first": [
+            0,
+            0,
+            62
+          ],
+          "last": [
+            0,
+            10,
+            62
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Scimitar oryx",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            0
+          ],
+          "last": [
+            0,
+            0,
+            0
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 12,
+          "pooled_legal": 3,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            0
+          ],
+          "last": [
+            0,
+            0,
+            0
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Ernesto D'Alessio",
+        "joint_rows": [
+          1,
+          2
+        ],
+        "off_joint_rows": [
+          0,
+          3
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            33
+          ],
+          "last": [
+            0,
+            0,
+            33
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 11,
+          "pooled_legal": 2,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            33
+          ],
+          "last": [
+            0,
+            0,
+            33
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Link River",
+        "joint_rows": [
+          1
+        ],
+        "off_joint_rows": [
+          0,
+          3,
+          2
+        ],
+        "control": {
+          "drawn": 2,
+          "pooled_legal": 2,
+          "emitted": 1,
+          "first": [
+            0,
+            0,
+            42
+          ],
+          "last": [
+            1,
+            0,
+            41
+          ],
+          "calls": 15,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 17,
+          "pooled_legal": 11,
+          "emitted": 2,
+          "first": [
+            0,
+            0,
+            42
+          ],
+          "last": [
+            2,
+            0,
+            40
+          ],
+          "calls": 15,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "San Pablito, Puebla",
+        "joint_rows": [
+          0,
+          1,
+          3
+        ],
+        "off_joint_rows": [
+          2
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            34
+          ],
+          "last": [
+            0,
+            0,
+            34
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 15,
+          "pooled_legal": 5,
+          "emitted": 5,
+          "first": [
+            0,
+            0,
+            34
+          ],
+          "last": [
+            1,
+            4,
+            33
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "I Knew You Were Trouble",
+        "joint_rows": [
+          1
+        ],
+        "off_joint_rows": [
+          0,
+          2,
+          3
+        ],
+        "control": {
+          "drawn": 1,
+          "pooled_legal": 1,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            46
+          ],
+          "last": [
+            0,
+            0,
+            46
+          ],
+          "calls": 12,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 12,
+          "pooled_legal": 9,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            46
+          ],
+          "last": [
+            0,
+            0,
+            46
+          ],
+          "calls": 12,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Metropolitan statistical area",
+        "joint_rows": [
+          0
+        ],
+        "off_joint_rows": [
+          2,
+          3,
+          1
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            40
+          ],
+          "last": [
+            0,
+            0,
+            40
+          ],
+          "calls": 7,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 1,
+          "pooled_legal": 1,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            40
+          ],
+          "last": [
+            0,
+            0,
+            40
+          ],
+          "calls": 7,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            27
+          ],
+          "last": [
+            0,
+            0,
+            27
+          ],
+          "calls": 5,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 11,
+          "pooled_legal": 6,
+          "emitted": 6,
+          "first": [
+            0,
+            0,
+            27
+          ],
+          "last": [
+            0,
+            6,
+            27
+          ],
+          "calls": 5,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "Admission to the Union",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            29
+          ],
+          "last": [
+            0,
+            0,
+            29
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 14,
+          "pooled_legal": 8,
+          "emitted": 8,
+          "first": [
+            0,
+            0,
+            29
+          ],
+          "last": [
+            0,
+            8,
+            29
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      },
+      {
+        "document": "L'Oblat",
+        "joint_rows": [
+          1,
+          3
+        ],
+        "off_joint_rows": [
+          0,
+          2
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            36
+          ],
+          "last": [
+            0,
+            0,
+            36
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 4,
+          "pooled_legal": 3,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            36
+          ],
+          "last": [
+            0,
+            0,
+            36
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "Ali Abdullah Ahmed",
+        "joint_rows": [
+          1
+        ],
+        "off_joint_rows": [
+          0,
+          3,
+          2
+        ],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            37
+          ],
+          "last": [
+            0,
+            0,
+            37
+          ],
+          "calls": 7,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 4,
+          "pooled_legal": 2,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            37
+          ],
+          "last": [
+            0,
+            0,
+            37
+          ],
+          "calls": 7,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": true
+        }
+      },
+      {
+        "document": "The Christian Manifesto",
+        "joint_rows": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "off_joint_rows": [],
+        "control": {
+          "drawn": 0,
+          "pooled_legal": 0,
+          "emitted": 0,
+          "first": [
+            0,
+            0,
+            42
+          ],
+          "last": [
+            0,
+            0,
+            42
+          ],
+          "calls": 6,
+          "termination": "futility_stop"
+        },
+        "terminal_t1": {
+          "drawn": 16,
+          "pooled_legal": 10,
+          "emitted": 10,
+          "first": [
+            0,
+            0,
+            42
+          ],
+          "last": [
+            0,
+            10,
+            42
+          ],
+          "calls": 6,
+          "termination": "futility_stop",
+          "readout_drops_drawn_facts": false
+        }
+      }
+    ]
+  },
+  "marginal_power_heuristic": {
+    "note": "marginal-power heuristic: temperature-1 marginals raised to 1/gamma; tempers pi(r|z) and the state mixture as the circuit does not, so the difference has no sign or attribution; no reading attached",
+    "mean_document_same_side_share": 1,
+    "pooled_same_side_share": 1,
+    "difference": {
+      "n": 247,
+      "q25": -0.5708730900729044,
+      "median": -0.044565889998892994,
+      "q75": 0.009509629093606975
+    },
+    "clamped": 46,
+    "largest_below_bound": 1.8559429546249088E-19,
+    "per_document": {
+      "Wayne Gretzky Drive": {
+        "slots": 20,
+        "same_side_share": 1,
+        "difference": {
+          "n": 20,
+          "q25": -0.19061345472888291,
+          "median": -0.06705984895571682,
+          "q75": -0.041591602078479895
+        }
+      },
+      "Clear and Present Danger (film)": {
+        "slots": 37,
+        "same_side_share": 1,
+        "difference": {
+          "n": 37,
+          "q25": -0.36875045493443537,
+          "median": -0.05301420843992766,
+          "q75": 0
+        }
+      },
+      "Glandularia": {
+        "slots": 10,
+        "same_side_share": 1,
+        "difference": {
+          "n": 10,
+          "q25": -1.880459146495662,
+          "median": -0.5323570661243551,
+          "q75": -0.24136137715095707
+        }
+      },
+      "Guarenas Cathedral": {
+        "slots": 6,
+        "same_side_share": 1,
+        "difference": {
+          "n": 6,
+          "q25": -2.8639557854394813,
+          "median": -2.6836699789486964,
+          "q75": -2.5628951753423816
+        }
+      },
+      "Scimitar oryx": {
+        "slots": 5,
+        "same_side_share": 1,
+        "difference": {
+          "n": 5,
+          "q25": -2.7406613057894305,
+          "median": -2.1613248732751966,
+          "q75": -2.0414698693888678
+        }
+      },
+      "Ernesto D'Alessio": {
+        "slots": 10,
+        "same_side_share": 1,
+        "difference": {
+          "n": 10,
+          "q25": -0.49472366316689964,
+          "median": -0.10944018715630754,
+          "q75": -0.051116977229089144
+        }
+      },
+      "Link River": {
+        "slots": 58,
+        "same_side_share": 1,
+        "difference": {
+          "n": 58,
+          "q25": 0.003258022825455953,
+          "median": 0.031222014330160697,
+          "q75": 0.03689333223309266
+        }
+      },
+      "San Pablito, Puebla": {
+        "slots": 11,
+        "same_side_share": 1,
+        "difference": {
+          "n": 11,
+          "q25": -0.005747580191824753,
+          "median": 0.00732534314336597,
+          "q75": 0.012624952155444014
+        }
+      },
+      "I Knew You Were Trouble": {
+        "slots": 49,
+        "same_side_share": 1,
+        "difference": {
+          "n": 49,
+          "q25": -0.1301351807344,
+          "median": -0.030162634021346335,
+          "q75": -0.011115234973122945
+        }
+      },
+      "Metropolitan statistical area": {
+        "slots": 6,
+        "same_side_share": 1,
+        "difference": {
+          "n": 6,
+          "q25": -0.048949284533998494,
+          "median": 0.008547772813420451,
+          "q75": 0.00878424110167586
+        }
+      },
+      "Admission to the Union": {
+        "slots": 9,
+        "same_side_share": 1,
+        "difference": {
+          "n": 9,
+          "q25": -3.220235339727566,
+          "median": -2.8147693971526344,
+          "q75": -2.660618478906427
+        }
+      },
+      "L'Oblat": {
+        "slots": 6,
+        "same_side_share": 1,
+        "difference": {
+          "n": 6,
+          "q25": -2.4782966836935802,
+          "median": -2.1216213821266177,
+          "q75": -1.7489520287155838
+        }
+      },
+      "Ali Abdullah Ahmed": {
+        "slots": 11,
+        "same_side_share": 1,
+        "difference": {
+          "n": 11,
+          "q25": -2.3157775753816754,
+          "median": -1.2051432401044266,
+          "q75": -0.4508171528176952
+        }
+      },
+      "The Christian Manifesto": {
+        "slots": 9,
+        "same_side_share": 1,
+        "difference": {
+          "n": 9,
+          "q25": -3.220235339727566,
+          "median": -2.7406613057894305,
+          "q75": -2.3729360488263307
+        }
+      }
+    }
+  },
+  "earlier_six_reported": {
+    "answer_slots": 115,
+    "collapsed": 38,
+    "documents_with_answer_slots": 6,
+    "mean_document_collapsed_share": 0.8472222222222222,
+    "pooled_collapsed_share": 0.33043478260869563,
+    "mean_document_share_p_dec_at_least_half": 0.9444444444444443,
+    "per_document": {
+      "Tartu": {
+        "answer_slots": 84,
+        "collapsed": 7,
+        "collapsed_share": 0.08333333333333333,
+        "share_p_dec_at_least_half": 0.6666666666666666
+      },
+      "Carey Business School": {
+        "answer_slots": 7,
+        "collapsed": 7,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Ocean Waves (film)": {
+        "answer_slots": 4,
+        "collapsed": 4,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Siberia Governorate": {
+        "answer_slots": 8,
+        "collapsed": 8,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Carl Dix": {
+        "answer_slots": 8,
+        "collapsed": 8,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      },
+      "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio": {
+        "answer_slots": 4,
+        "collapsed": 4,
+        "collapsed_share": 1,
+        "share_p_dec_at_least_half": 1
+      }
+    },
+    "marginal_power_heuristic": {
+      "note": "marginal-power heuristic: temperature-1 marginals raised to 1/gamma; tempers pi(r|z) and the state mixture as the circuit does not, so the difference has no sign or attribution; no reading attached",
+      "mean_document_same_side_share": 0.9940476190476191,
+      "pooled_same_side_share": 0.9739130434782609,
+      "difference": {
+        "n": 115,
+        "q25": -0.010509596465704263,
+        "median": 0.009011120251169125,
+        "q75": 0.03846191155567613
+      },
+      "clamped": 20,
+      "largest_below_bound": 1.8904490631011997E-19,
+      "per_document": {
+        "Tartu": {
+          "slots": 84,
+          "same_side_share": 0.9642857142857143,
+          "difference": {
+            "n": 84,
+            "q25": 0.0003157857483140347,
+            "median": 0.029926845594054896,
+            "q75": 0.039027487368846425
+          }
+        },
+        "Carey Business School": {
+          "slots": 7,
+          "same_side_share": 1,
+          "difference": {
+            "n": 7,
+            "q25": -1.0430209551307676,
+            "median": -0.5581967866420836,
+            "q75": -0.5389724584428439
+          }
+        },
+        "Ocean Waves (film)": {
+          "slots": 4,
+          "same_side_share": 1,
+          "difference": {
+            "n": 4,
+            "q25": -2.1906143132182656,
+            "median": -2.1216213821266177,
+            "q75": -2.1216213821266177
+          }
+        },
+        "Siberia Governorate": {
+          "slots": 8,
+          "same_side_share": 1,
+          "difference": {
+            "n": 8,
+            "q25": -1.69404695540333,
+            "median": -1.327039944692352,
+            "q75": -1.1758485827186647
+          }
+        },
+        "Carl Dix": {
+          "slots": 8,
+          "same_side_share": 1,
+          "difference": {
+            "n": 8,
+            "q25": 0.11730352017801504,
+            "median": 0.12733325405394957,
+            "q75": 0.127535342030761
+          }
+        },
+        "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio": {
+          "slots": 4,
+          "same_side_share": 1,
+          "difference": {
+            "n": 4,
+            "q25": -1.3426840799695068,
+            "median": -0.6320293384273121,
+            "q75": -0.6320293384273121
+          }
+        }
+      }
+    }
+  },
+  "treatment_2": [],
+  "extra_problems": [
+    "all_t1: missing provenance, run or report"
+  ],
+  "reproduction": {
+    "checked": true,
+    "byte_for_byte": false,
+    "why_not_byte_for_byte": "A ran eval_modes-diag bfc2829d (without the 400f9a8f and 2d0f2c66 logging) on six documents; the control runs the pinned binary on all 20, so its files differ by construction; the comparison is per document and per line on the fields A logged",
+    "files": {
+      "report.json": "dbf87cdede13809c1c7e9b5bb32d25f70b39b4d4f524fae0309496b28bdc1826",
+      "eval.err": "0eeaf4651c4a071c13849c6835d7f70fb3c30a0fad406ad47c57ffddebaa9129"
+    },
+    "binary": "bfc2829d90f133758f24b58d981b996eeac963afcd6e323f12c9762a888812cd",
+    "documents": [
+      {
+        "document": "Tartu",
+        "openings_equal": true,
+        "readouts_equal": true,
+        "terminal_slots_equal_on_a_fields": true
+      },
+      {
+        "document": "Carey Business School",
+        "openings_equal": true,
+        "readouts_equal": true,
+        "terminal_slots_equal_on_a_fields": true
+      },
+      {
+        "document": "Ocean Waves (film)",
+        "openings_equal": true,
+        "readouts_equal": true,
+        "terminal_slots_equal_on_a_fields": true
+      },
+      {
+        "document": "Siberia Governorate",
+        "openings_equal": true,
+        "readouts_equal": true,
+        "terminal_slots_equal_on_a_fields": true
+      },
+      {
+        "document": "Carl Dix",
+        "openings_equal": true,
+        "readouts_equal": true,
+        "terminal_slots_equal_on_a_fields": true
+      },
+      {
+        "document": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+        "openings_equal": true,
+        "readouts_equal": true,
+        "terminal_slots_equal_on_a_fields": true
+      }
+    ]
+  },
+  "records": {
+    "control": {
+      "provenance": {
+        "setting": "control",
+        "environment": "",
+        "profile": "DRE_COMPONENT_PROFILE=1",
+        "command": "bash experiments/tools/h106/run.sh control /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control",
+        "eval_modes": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/bin/eval_modes-diag",
+        "eval_modes_sha256": "99f09c73f1a55efc81b914a45de673057f5434c47d279584622257704ec8cd79",
+        "source_commit": "2d0f2c661e341abee3022a6c5226e3b0360bb83e",
+        "bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+        "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+        "cohort_sha256": "018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+        "inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+        "args": "--bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A --output /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/report.json --max-slots 256 --max-calls 320 --max-padded-tokens 1 --documents 20 --cohort /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/cohort.json --trusted-inventory /home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/data/h070-trusted-facts.json --trusted-inventory-sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1 --deadlines /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/deadlines.json --gold-likelihood off --modes proposed --threads 1",
+        "wrapper_seconds": 700
+      },
+      "run": {
+        "exit": 0,
+        "seconds": 330.302516799,
+        "gpu_minutes": 5.50504194665,
+        "timed_out": false
+      },
+      "locks": {
+        "locks": [
+          "/home/christos/dre-scratch/experiments/runner.lock",
+          "/tmp/dre-gpu.lock"
+        ],
+        "acquired_at": "2026-11-26T08:44:31+01:00",
+        "pid": 2635743,
+        "holder": "christos@spark-05bb"
+      },
+      "budget_line": {
+        "start": "2026-11-26T08:44:31+01:00",
+        "end": "2026-11-26T08:50:01+01:00",
+        "minutes": 5.50504194665,
+        "entries": [
+          {
+            "entry": "H106-terminal-empty-collapse-decoding-temperature-check",
+            "test": 0
+          }
+        ],
+        "note": "H106 tier 2, setting control, both locks held by run.sh"
+      }
+    },
+    "terminal_t1": {
+      "provenance": {
+        "setting": "terminal_t1",
+        "environment": "DRE_DIAG_TERMINAL_TEMPERATURE=1",
+        "profile": "DRE_COMPONENT_PROFILE=1",
+        "command": "bash experiments/tools/h106/run.sh terminal_t1 /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1",
+        "eval_modes": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/bin/eval_modes-diag",
+        "eval_modes_sha256": "99f09c73f1a55efc81b914a45de673057f5434c47d279584622257704ec8cd79",
+        "source_commit": "2d0f2c661e341abee3022a6c5226e3b0360bb83e",
+        "bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+        "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+        "cohort_sha256": "018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+        "inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+        "args": "--bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A --output /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1/report.json --max-slots 256 --max-calls 320 --max-padded-tokens 1 --documents 20 --cohort /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1/cohort.json --trusted-inventory /home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/data/h070-trusted-facts.json --trusted-inventory-sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1 --deadlines /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1/deadlines.json --gold-likelihood off --modes proposed --threads 1",
+        "wrapper_seconds": 700
+      },
+      "run": {
+        "exit": 0,
+        "seconds": 304.780967171,
+        "gpu_minutes": 5.079682786183333,
+        "timed_out": false
+      },
+      "locks": {
+        "locks": [
+          "/home/christos/dre-scratch/experiments/runner.lock",
+          "/tmp/dre-gpu.lock"
+        ],
+        "acquired_at": "2026-11-26T08:55:07+01:00",
+        "pid": 2640708,
+        "holder": "christos@spark-05bb"
+      },
+      "budget_line": {
+        "start": "2026-11-26T08:55:07+01:00",
+        "end": "2026-11-26T09:00:11+01:00",
+        "minutes": 5.079682786183333,
+        "entries": [
+          {
+            "entry": "H106-terminal-empty-collapse-decoding-temperature-check",
+            "test": 0
+          }
+        ],
+        "note": "H106 tier 2, setting terminal_t1, both locks held by run.sh"
+      }
+    },
+    "all_t1": {
+      "provenance": {
+        "setting": "all_t1",
+        "environment": "DRE_DIAG_DECODING_TEMPERATURE=1",
+        "profile": "DRE_COMPONENT_PROFILE=1",
+        "command": "bash experiments/tools/h106/run.sh all_t1 /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/all_t1",
+        "eval_modes": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/bin/eval_modes-diag",
+        "eval_modes_sha256": "99f09c73f1a55efc81b914a45de673057f5434c47d279584622257704ec8cd79",
+        "source_commit": "2d0f2c661e341abee3022a6c5226e3b0360bb83e",
+        "bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+        "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+        "cohort_sha256": "018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+        "inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+        "args": "--bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A --output /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/all_t1/report.json --max-slots 256 --max-calls 320 --max-padded-tokens 1 --documents 20 --cohort /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/all_t1/cohort.json --trusted-inventory /home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/data/h070-trusted-facts.json --trusted-inventory-sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1 --deadlines /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/all_t1/deadlines.json --gold-likelihood off --modes proposed --threads 1",
+        "wrapper_seconds": 700
+      },
+      "run": {
+        "exit": 124,
+        "seconds": 700.337914896,
+        "gpu_minutes": 11.6722985816,
+        "timed_out": true
+      },
+      "locks": {
+        "locks": [
+          "/home/christos/dre-scratch/experiments/runner.lock",
+          "/tmp/dre-gpu.lock"
+        ],
+        "acquired_at": "2026-11-26T09:01:41+01:00",
+        "pid": 2647612,
+        "holder": "christos@spark-05bb"
+      },
+      "budget_line": {
+        "start": "2026-11-26T09:01:41+01:00",
+        "end": "2026-11-26T09:13:21+01:00",
+        "minutes": 11.6722985816,
+        "entries": [
+          {
+            "entry": "H106-terminal-empty-collapse-decoding-temperature-check",
+            "test": 0
+          }
+        ],
+        "note": "H106 tier 2, setting all_t1, both locks held by run.sh"
+      }
+    }
+  },
+  "budget": "/tmp/dre-runner-h106/budget.jsonl",
+  "decided_at": "2026-11-26T08:14:21.445Z"
+}

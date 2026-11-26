@@ -102,5 +102,22 @@
     "at": "2026-11-26",
     "notes": "H106 critic review 2026-11-26 (.agents/H071-critic-review.md, 'H106 review'): 'Verdict: REVISE (eight required changes)', applied in 88e6c08c. Re-review 2026-11-26 ('H106 re-review'): 'Verdict: REVISE (five required changes; four of the original eight fully done)', A-E applied in fbab4438 with the lead's addition (trajectory emitted and keyed). Confirmation, relayed by the lead on 2026-11-26: 'H106 (entry fbab4438, tools 619ae023, binary 99f09c73 from 2d0f2c66) is approved to run by the independent critic; its verdict is report.mjs's NOT_MEASURED / KILLED / SURVIVES as committed.' Only review.status, at and these notes change in this commit; readings, tools and pins are as approved. The runner executes dedicated tests of kind offline only (runner.mjs:190), so the approved run uses the registered scripts directly, with both locks and the records named in operations."
   },
-  "decision": null
+  "decision": {
+    "tier_2": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H106-tier2-terminal-temperature.json",
+      "summary": "run.sh on dgx-christos (run directly; the runner executes dedicated offline tests only), eval_modes-diag 99f09c73 from 2d0f2c66, final-A ee6a740c, 20 cohort documents, gold off, both locks held per setting; report.mjs at 619ae023 unchanged, entry a241df85. No problems: keying, V1, V2 and V3 hold on all 20 documents (joint slots 16-82 per document; no count mismatch against the opening slots). R1 holds: 247 answer slots on the 14 FRESH documents, mean per-document collapsed share 0.853 (pooled 0.640; mean per-document share with P_dec >= 1/2 0.981); the lowest document is Link River, 5 of 58 collapsed (0.086) with 52 of 58 at P_dec >= 1/2. R2 holds on joint-stop rows: drawn 12 -> 234, pooled legal 15 -> 130 (emitted 3 -> 77, reported only); 9 documents pool legal facts in terminal_t1 and emit none ('readout drops drawn facts'). Right/wrong/missed over the 20 documents, first call -> last call: control [0,4,678] -> [2,0,676], terminal_t1 [0,4,678] -> [5,71,673] (first calls identical by V1). all_t1 (reported only) timed out at the 700 s wrapper (exit 124) without report.json; it does not change the verdict. Marginal-power heuristic (no attribution): same side of 1/2 on every FRESH answer slot, logit difference median -0.045 [q25 -0.571, q75 0.010], 46 clamped. EARLIER six (reproduction only): 115 answer slots, 38 collapsed (per-document mean 0.847, pooled 0.330); every extract_opening, extract_readout and terminal_slot line (on A's fields) equals setting A's on all six documents; byte-for-byte false by construction.",
+      "records": {
+        "run_dir": "dgx-christos /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/{control,terminal_t1,all_t1} (provenance.json, locks.json, run.json, budget-line.json, eval.err, report.json)",
+        "command": "DRE_SOURCE_COMMIT=2d0f2c661e341abee3022a6c5226e3b0360bb83e bash experiments/tools/h106/run.sh SETTING RUN/SETTING for control, terminal_t1, all_t1 in that order (drive.sh), then DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h106 bun experiments/tools/h106/report.mjs ENTRY OUT --reproduction A (local copies on tmpfs of the run directory and of gold/diag/A, removed after)",
+        "seconds": { "control": 330.3, "terminal_t1": 304.8, "all_t1": 700.3 },
+        "gpu_minutes": 22.26,
+        "locks_held": "control 07:44:31-07:50:01 UTC, terminal_t1 07:55:07-08:00:11 UTC, all_t1 08:01:41-08:13:21 UTC; lock waits of 2.4, 5.1 and 1.5 minutes before them",
+        "budget": "appended to /tmp/dre-runner-h106/budget.jsonl (three lines)",
+        "eval_err_sha256": { "control": "634ed3e492cc04b435ae18637667e946dfd61ed3bc1ec0f079bed9e566c0b038", "terminal_t1": "6028ed852f3a14cc9deba3d19dc26caecf32056f13c6236f6e8054d229c49d0c", "all_t1": "0a87e7e456fb4bda6e273f400ea45356810b45be668b7eca169e097ab5875b63" },
+        "report_json_sha256": { "control": "9b27b5170adcc35db576ba5e6be16b9a854ed5a54ae9db4d55af1aa2dc76fcc5", "terminal_t1": "a64470cf826c64573586f72a47e9be461e52a838f11a597ace2f9c3a60912447" }
+      }
+    }
+  }
 }
