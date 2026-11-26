@@ -2,7 +2,9 @@
 // H112 tests[1] report: the look's two arms (look.sh OUT) read as the entry registers them; nothing tuned after output.
 // Inputs: OUT/manifest.json (rosters, the saved control log for Tartu), OUT/{treatment,control}/{run.json,report.json,eval.err}.
 // Per arm, document and trajectory, from the DRE_COMPONENT_PROFILE=1 log (extract_opening and terminal_slot lines belong
-// to the document of the next extract_readout line):
+// to the document of the next extract_readout line; a document cut by its deadline after its last readout leaves
+// opening lines with no readout after them, so lines pending when a trajectory's call-0 opening line arrives after a
+// later call of the same trajectory belong to the document of the last readout):
 //   extract_opening, one per trajectory-call: n = slots - empty_mass (the circuit's expected filled slots), n-hat, mu,
 //   c*, U, stalled, the decision. First c* = 0 call; the calls from there to the stop with U and stalled; n/slots by call.
 //   The stop: the trajectory's terminal line: cap_terminal -> call cap; capacity_reached -> capacity; NaturalStop with
@@ -38,17 +40,22 @@ const lines = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').
 const sum = xs => xs.reduce((a, b) => a + b, 0);
 const mean = xs => xs.length ? sum(xs) / xs.length : null;
 
-// Log lines grouped by document: extract_opening and terminal_slot lines go to the next extract_readout's document.
+// Log lines grouped by document: extract_opening and terminal_slot lines go to the next extract_readout's document;
+// lines still pending when the next document's first call begins (a trajectory's opening line at call 0 while a later
+// call of that trajectory is pending) go to the last readout's document.
 export function byDocument(log) {
-  const documents = new Map(); let pending = { opening: [], terminal: [] };
+  const documents = new Map(); let pending = { opening: [], terminal: [] }, last = null;
+  const flush = id => {
+    const d = documents.get(id) ?? { opening: [], terminal: [] };
+    d.opening.push(...pending.opening); d.terminal.push(...pending.terminal);
+    documents.set(id, d); pending = { opening: [], terminal: [] };
+  };
   for (const l of log) {
-    if (l.kind === 'extract_opening') pending.opening.push(l);
-    else if (l.kind === 'terminal_slot') pending.terminal.push(l);
-    else if (l.kind === 'extract_readout') {
-      const d = documents.get(l.document) ?? { opening: [], terminal: [] };
-      d.opening.push(...pending.opening); d.terminal.push(...pending.terminal);
-      documents.set(l.document, d); pending = { opening: [], terminal: [] };
-    }
+    if (l.kind === 'extract_opening') {
+      if (l.call === 0 && last !== null && pending.opening.some(p => p.trajectory === l.trajectory && p.call > 0)) flush(last);
+      pending.opening.push(l);
+    } else if (l.kind === 'terminal_slot') pending.terminal.push(l);
+    else if (l.kind === 'extract_readout') { flush(l.document); last = l.document; }
   }
   return documents;
 }

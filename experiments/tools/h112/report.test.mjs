@@ -37,6 +37,16 @@ test('lines go to the next readout document; duplicates and reveal shares count 
   expect(b).toMatchObject({ kind: 'futility', first_cease_call: null, ceased_before_futility: false });
 });
 
+test("a deadline document's lines after its last readout stay with it, not the next document", () => {
+  const log = [opening(0, 0), readout('A', 0), opening(1, 0), readout('A', 1), opening(2, 0, { slots: 9 }),
+    opening(0, 0), opening(1, 0, { decision: 'NaturalStop', terminal: true, stalled: 2 }), slot(0, hidden, empty), readout('B', 1)];
+  const groups = byDocument(log);
+  expect(groups.get('A').opening.map(l => l.call)).toEqual([0, 1, 2]);
+  expect(groups.get('B').opening.map(l => l.call)).toEqual([0, 1]);
+  expect(trajectoryReading(groups.get('B').opening, groups.get('B').terminal).kind).toBe('futility');
+  expect(trajectoryReading(groups.get('A').opening, groups.get('A').terminal).kind).toBe('none by the deadline');
+});
+
 // A look directory: treatment over docs, control over its docs; `deadline` lists control documents ended by their deadline.
 function look({ treatmentDeadline = [], controlDeadline = [], better = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'h112-report-'));
