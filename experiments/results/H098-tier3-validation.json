@@ -1,0 +1,32 @@
+[
+ {
+  "id": "H098-futility-stop-non-empty-best-reported",
+  "status": "COST_TOO_HIGH",
+  "reason": "first_batch_over_1500_s",
+  "projection": null,
+  "exit": 143,
+  "seconds": 1502.861665221,
+  "consequence": "re-register on a smaller cohort or setting",
+  "entry_commit": "18ce743285ac907e7041018b334864924db21dbf",
+  "decided_at": "2026-11-26T01:08:52.818Z",
+  "raw_input_sha256": {
+   "run.json": "884332421f1b36d4ee71539ecdf51020259069f3632a526fed7ef850c366f2c6",
+   "status.txt": "e53294b3517cc3d2ff755eba81bfef9dc9722eca590d62c32ed71ca2fb861709",
+   "eval.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "eval.out": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "run": {
+   "host": "dgx-christos",
+   "run_dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h098/validation",
+   "evaluator": "/home/christos/dre-scratch/experiments/slot-born-opbench/h098/build/bin/eval_modes (sha256 a1d0685bc323e20623f4254ab2f6ba9e67979383fe6ef06ce62e1a56919f14b9, commit 84025a39e981fb73e4b27bf1238631b30202a5b0)",
+   "bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A (optimizer_steps 8094, model.bpk ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381)",
+   "command": "cd slot-born-opbench/h098/build/src && setsid nohup timeout 16500 bash experiments/tools/h098/validate.sh $R5/h098/validation",
+   "status_lines": [
+    "01:41:46 h098 start: bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A optimizer_steps 8094 model.bpk ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+    "02:06:48 STOP (first_batch_over_1500_s): COST_TOO_HIGH",
+    "02:06:49 eval ended: {  \"exit\": 143,  \"seconds\": 1502.861665221,  \"stopped\": \"first_batch_over_1500_s\"}"
+   ],
+   "output": "eval_modes wrote nothing to stdout or stderr before the stop (both files 0 bytes), so no progress line, projection, report, termination histogram, readout or count numbers exist."
+  }
+ }
+]
