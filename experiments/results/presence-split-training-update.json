@@ -1,0 +1,31 @@
+{
+  "what": "Cost in training of presence at temperature 1 (H107 candidate 1) adopted on slots-born: one warm-up and one measured profiled mixed update on the 8095 state, against train11 (alias leaves, b80ae84)",
+  "source_commit": "b5b010b09dab9eee9f1d8db0d30fc23e17c27012",
+  "host": "dgx-christos, both locks held by h077_run; gw/build/bin prod_train; H087 options, H096 final-A copied, stop at step 8095, DRE_COMPONENT_PROFILE=1",
+  "gpu_seconds": {"train12_warmup": 370.5, "train13_measured": 312.0, "total": 682.5, "budget": 1200},
+  "update_seconds": {"train11_before": 224.4, "train12_warmup": 288.4, "train13_measured": 231.9},
+  "peak_committed_bytes": {"train11_before": 79625134592, "train12_warmup": 79826386944, "train13_measured": 79625058304},
+  "operations": {"train11_before": 8476004, "train13_measured": 8484613},
+  "exposure": {
+    "train11_before": {"calls": 32, "slots": 2680, "alias_entries": 2539, "operations": 3619908, "seconds": 110.5},
+    "train13_measured": {"calls": 32, "slots": 2672, "alias_entries": 1654, "operations": 3617730, "seconds": 116.0},
+    "note": "the own trajectories diverge from exposure call 2 on (decoding temperature 0.1 in exposure), with the same number of calls"
+  },
+  "components_seconds": {
+    "columns": ["train11_before", "train13_measured"],
+    "exposure_total": [110.5, 116.0],
+    "step_backward": [48.6, 49.1],
+    "attached_event_likelihood": [29.8, 29.4],
+    "extract_call_dependence": [23.7, 26.2],
+    "extract_soft_mask": [21.4, 23.5],
+    "extract_call_scores": [17.8, 18.8],
+    "extract_call_draw": [13.0, 14.6],
+    "triplet_own_posterior": [12.5, 12.3],
+    "triplet_network": [7.0, 6.1],
+    "extract_call_pass": [3.5, 3.9],
+    "attached_targets": [2.8, 3.1],
+    "attached_pre_opening": [2.6, 2.9],
+    "note": "extract_call_* and extract_soft_mask run inside exposure_total"
+  },
+  "reading": "One measured update each: 231.9 s against 224.4 s (+7.5 s, +3.3%) at 0.1% more operations, peak memory unchanged. The difference sits in exposure (+5.5 s) on different trajectories with equal operation counts; one pair does not resolve it from run-to-run variation."
+}
