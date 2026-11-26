@@ -7,8 +7,10 @@
 #   root: reverse:: (stored levels' forward law, deferral and eviction keeping fields due, EMPTY closure and reopening,
 #     H110's order fixtures), extract::live_tests (exit labels, decision agreement on identical clocks, live extraction),
 #     extract::tests::extraction_count_context (the count context extraction carries),
-#     train::production_triplet::tests::{forward_rows, count_reader, opening_trace, slot_born_trusted, objective_runs}
+#     train::production_loop::source_training::triplet::tests::{forward_rows, count_reader, opening_trace, slot_born_trusted,
+#     objective_runs} (src/train/production_triplet.rs is module `triplet` of `source_training` in production_loop.rs)
 #     (forward-row reconstruction, exposure and the attached decision on mixed own/forward rows), train::count_fit::tests.
+# (The first run of 40af0e82 filtered on train::production_triplet::, a path that does not exist: those tests did not run.)
 # OUT/summary.json by summary.mjs: every outcome; pass = all ran and passed and every required test is among them.
 # usage: bash checks.sh ENV SRC COMMIT OUT   (ENV: PATH and CARGO_TARGET_DIR; SRC: a clean git checkout holding
 #   COMMIT, not the checkout this script runs from; OUT fresh)
@@ -33,10 +35,10 @@ status "runner.lock held; wall limit $LIMIT s from now"
 left() { echo $((LIMIT - ($(date +%s) - T0))); }
 git checkout -q --detach "$COMMIT"
 rc=0
+P=train::production_loop::source_training::triplet::tests
 [ "$(left)" -gt 0 ] && timeout -s TERM -k 30 "$(left)" cargo test -j 6 --release --offline --features cuda -p dre-relations -p diffusion-relation-extractor --lib \
   -- slot_born::tests count_features::tests triplet_head::tests reverse:: extract::live_tests extract::tests::extraction_count_context \
-  train::production_triplet::tests::forward_rows train::production_triplet::tests::count_reader train::production_triplet::tests::opening_trace \
-  train::production_triplet::tests::slot_born_trusted train::production_triplet::tests::objective_runs train::count_fit::tests \
+  $P::forward_rows $P::count_reader $P::opening_trace $P::slot_born_trusted $P::objective_runs train::count_fit::tests \
   --nocapture --test-threads 1 > "$OUT/tests.log" 2>&1 || rc=$?
 status "tests exit $rc; $(left) s left"
 "$(pin .bun)" "$TOOLS/experiments/tools/h113/summary.mjs" "$OUT" "$COMMIT" "$rc" "$(( $(date +%s) - T0 ))" > "$OUT/summary.json"

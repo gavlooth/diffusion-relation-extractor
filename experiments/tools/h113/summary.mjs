@@ -24,8 +24,8 @@ export const REQUIRED = [
   'extract::live_tests::live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu',
   'extract::live_tests::live_extraction_cap_records_executed_batches_not_natural_stop_cpu',
   'extract::live_tests::live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu',
-  'train::production_triplet::tests::forward_rows_reconstruct_their_keyed_reveal_levels_cpu',
-  'train::production_triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu',
+  'train::production_loop::source_training::triplet::tests::forward_rows_reconstruct_their_keyed_reveal_levels_cpu',
+  'train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu',
 ];
 
 export function summary(text, { commit, testsExit, seconds }) {
