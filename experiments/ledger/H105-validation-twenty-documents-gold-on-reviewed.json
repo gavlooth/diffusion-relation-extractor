@@ -164,6 +164,52 @@
       "at": "2026-11-26",
       "result": "experiments/results/H105-tier1-gold-step-equality.json (commit a7bf5e9a)",
       "summary": "Through the runner (DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h105), tier1.sh at source 3482c2c6: gold_measurement_equals_one_query_at_a_time_cpu passed on dgx-christos CPU (2 calls and 2 growth-free calls, 3 facts, 12 targets: 8 fixed, 10 re-matched, 1 moved, 8 reveal curves; largest gap 2.0e-6 at tolerance 1e-5); recorded GPU first-call gold numbers of the first three cohort documents, H100 tier 2 (eval_modes c5d9c141) against gold/first3c (eval_modes 58d27842): largest relative gap 1.9e-7 over 8 numbers (per document fixed-target and re-matched log-probability sums, pooled fixed-target and re-matched gold log-probability)."
+    },
+    "tier_2": {
+      "verdict": "MEASURED",
+      "at": "2026-11-26",
+      "result": "experiments/results/H105-tier2-twenty-documents-d9.json",
+      "summary": "chunks.sh on dgx-christos (run directly; the runner executes dedicated offline tests only, runner.mjs:190), source e00fb1e3, eval_modes 58d27842, model.bpk ee6a740c: 20 of 20 documents in 4 chunks (150.7, 80.4, 140.7, 55.3 s), run 427.2 s = 7.12 GPU minutes against a projection of 818 s (limit 1,227 s; after five documents 4 x 150.7 = 603 s); every check passed; no document without a readout; all 20 end by FutilityStop at 5-15 calls (16-82 slots). First call [0 right, 4 wrong, 678 missed], last [2, 0, 676]; F1 0 -> 0.0059 (last minus first +0.0059 [0, 0.0146]); fixed-target gold log-probability -7.520 -> -7.668 (-0.147 [-0.233, -0.068]); re-matched -7.520 -> -10.114 (-2.593 [-3.889, -1.146]); growth-free pair on 20 of 20 documents: F1 0.0059 -> 0.0059 (0.0000 [-0.0088, 0.0080]). Readout size against trusted count (last call): exact share 0.05, MAE 33.75, bias -33.75 [-39.90, -27.40]; count law n_hat: exact 0, MAE 28.45, bias -28.05 [-34.05, -22.05]; n_hat + expected missing: MAE 18.63, bias -16.57 [-22.28, -10.73]. Gold step 0.005-11.9 s per document (median 2.34 s).",
+      "records": {
+        "provenance": {
+          "command": "bash experiments/tools/h105/chunks.sh /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105",
+          "cwd": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src",
+          "eval_modes": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/bin/eval_modes",
+          "eval_modes_sha256": "58d27842b2cf7af189839ca589adfb54489d8db2cbb690b445fad40955590a90",
+          "bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+          "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+          "cohort": "/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json",
+          "cohort_sha256": "018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+          "inventory": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/data/h070-trusted-facts.json",
+          "inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+          "source_commit": "e00fb1e3297de39c01d691a543b4c780e31735a0",
+          "flags": "--max-slots 256 --max-calls 320 --max-padded-tokens 1 --gold-likelihood on --modes proposed --threads 1 --deadlines (600 s each)"
+        },
+        "locks": {
+          "locks": [
+            "/home/christos/dre-scratch/experiments/runner.lock",
+            "/tmp/dre-gpu.lock"
+          ],
+          "acquired_at": "2026-11-26T07:14:57+01:00",
+          "pid": 2528870,
+          "holder": "christos@spark-05bb"
+        },
+        "gpu_minutes": 7.1194016521500005,
+        "budget": "appended to /tmp/dre-runner-h105/budget.jsonl, the runner root (DRE_EXPERIMENTS_ROOT) of this entry's tier 1; the host experiments root is outside the directory this run may write"
+      },
+      "host_load": "Both locks were held from 06:14:57 to 06:22:04 UTC; the other agent's GPU jobs wait on them (its next prod_train started at 06:22:04 UTC, when they were released). The first tier-1 CPU test ended at or just before 06:15 UTC; the tier-1 rerun started at 06:22:12 UTC. Other CPU load on the host during the run was not measured, so the per-document seconds are upper bounds."
+    },
+    "order_of_events": [
+      "05:54:32 UTC: H105 committed (3482c2c6) with review.status approved citing the H104 REVISE verdict; tier 1 first run started through the runner (review of H105 still pending).",
+      "06:01-06:03 UTC (this worker's clock; the lead put it at about 06:10 UTC): the critic's H105 approval sentence relayed, conditional on one tooling change.",
+      "06:02:54 UTC: tooling commit e00fb1e3 (provenance, lock record, GPU minutes, budget line).",
+      "06:15 UTC: tier 1 first run SURVIVES (result a7bf5e9a; source 3482c2c6); 06:15:16 UTC tier 1 and the approval recorded (e949c4f8).",
+      "06:14:57-06:22:04 UTC: tier 2 (both locks held), MEASURED.",
+      "06:22:12 UTC: tier 1 rerun started without runner.lock; stopped at 06:26 UTC under the machine-sharing rule (a multi-core CPU test holds runner.lock; builds -j 6) after it had raised the host load; tier1.sh changed to hold runner.lock and use -j 6 (fea2c13d); rerun restarted 06:27:15 UTC through the runner, queued on runner.lock."
+    ],
+    "tier_1_rerun": {
+      "status": "pending",
+      "note": "Required so that a tier-1 run exists after the critic's approval; if it disagrees with the first run, tier 2's result is not admissible."
     }
   },
   "supersedes": "H104-validation-twenty-documents-gold-on-after-gold-speed-up"
