@@ -525,6 +525,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     }
     let rows=batch.len();
     if rows>0 {
+        let setup_profile=dre_core::profile::component("rollout_setup",||device.clone());
         // The packed encoder output and its graph, one document per row.
         let width=batch.iter().map(|document|document.range.len()).max().unwrap_or(0);
         let bank=|v:&Tensor<3>|{
@@ -595,6 +596,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         };
         let mut levels=docs.iter().map(|doc|if doc.own{1.0}else{doc.sampled_level}).collect::<Vec<_>>();
         let mut calls=vec![0usize;rows];
+        drop(setup_profile);
+        let exposure_profile=dre_core::profile::component("exposure_total",||device.clone());
         if let Some(plain)=plain.as_ref(){
             // Visit real detached trajectories from the empty state, each until its adaptive
             // clock crosses its occurrence's sampled level. Never force births to fit gold.
@@ -717,9 +720,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             slots=frame(&counts,&source)?;
             state=state.detached_for(device.is_autodiff());
         }
+        drop(exposure_profile);
         // Exactly one pre-birth prediction per document for the decision and count loss.
         // Feedback, discrete decisions and matching are detached; only the selected count NLL
         // differentiates this law, and no post-birth input can change its target.
+        let pre_profile=dre_core::profile::component("attached_pre_opening",||device.clone());
         let before=counts.clone();
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
         let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
@@ -759,6 +764,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             covered.push(count);count_terms.push(term);missing.push(target);beyond_capacity.push(beyond);
         }
+        drop(pre_profile);
         if read_counts {
             // A read ends at the decision pass: nothing after it (births, the content call, the
             // linker) changes a recorded state, and it costs most of a read (H091 run 1: ~5 s per
@@ -766,6 +772,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             result.count_states=count_states;
             return Ok(result);
         }
+        let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
             let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
@@ -799,17 +806,22 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         if after!=before {
             slots=frame(&after,&source)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
         }
+        drop(mask_profile);
+        let absent_profile=dre_core::profile::component("attached_absent_sets",||device.clone());
         let mut absent=docs.iter().enumerate().map(|(row,doc)|absent_sets(&examples[batch[row].index],config,&source,&documents[row],&doc.gold))
             .collect::<Result<Vec<_>,_>>()?;
         let absent_count=absent.iter().map(Vec::len).collect::<Vec<_>>();
+        drop(absent_profile);
         let known_negative=(0..rows).map(|row|absent_count[row]>0&&after[row]>0).collect::<Vec<_>>();
         let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
         let mut repeat_excluded=vec![0;rows];
         let mut content=Tensor::<1>::zeros([rows],device);
         let mut byte=Tensor::<1>::zeros([rows],device);
         if after.iter().any(|&count|count>0) {
-            let attached=model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
-                &state,&slots.reference,1.0)?;
+            let attached={let _component=dre_core::profile::component("attached_content_pass",||device.clone());
+                model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
+                &state,&slots.reference,1.0)?};
+            let targets_profile=dre_core::profile::component("attached_targets",||device.clone());
             let chain=attached.call.documents();
             // The slot axis after births.
             let queries=slots.plan.slots_per_row();
@@ -843,6 +855,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
                 targets[row]=target.joint;
             }
+            drop(targets_profile);
             let scored=(0..rows).map(|row|variables[row]>0).collect::<Vec<_>>();
             if scored.contains(&true) {
                 let _component=dre_core::profile::component("attached_event_likelihood",||device.clone());
@@ -860,6 +873,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     byte=(content.clone()-attached.call.event_nll(&byte_targets,&conditions))*mask(&byte_rows);
                 }
             }
+            let metrics_profile=dre_core::profile::component("attached_metrics",||device.clone());
             let revealed=host(attached.revealed.clone().inner());
             let strength=attached.soft_mask_strength.as_ref().map(|x|host(x.clone().inner()));
             let entropy=state.soft_mask().map(|x|host(x.entropy.clone().inner()));
@@ -877,7 +891,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let real=Tensor::<1>::from_floats((0..rows*queries).map(|owner|if owner%queries<after[owner/queries] {1.0f32} else {0.0})
                 .collect::<Vec<_>>().as_slice(),&gates.device()).reshape([rows,queries,1,1]);
             metric[M::TransitionGateSquares as usize]+=host((gates.powi_scalar(2)*real).sum())[0];
+            drop(metrics_profile);
         }
+        let loss_profile=dre_core::profile::component("attached_loss_linker",||device.clone());
         let count=Tensor::cat(count_terms,0);
         let nll=content+count.clone();
         let weights=levels.iter().map(|&level|1.0/level.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
@@ -886,6 +902,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let values=host(Tensor::cat(vec![nll.clone().inner(),byte.inner(),count.inner(),linker.clone().inner()],0));
         loss=loss+(nll*Tensor::<1>::from_floats(weights.iter().map(|&weight|weight as f32).collect::<Vec<_>>().as_slice(),device)+linker)
             .sum()/normalizer;
+        drop(loss_profile);
         for row in 0..rows {
             let doc=&docs[row];
             let values=[values[row],values[rows+row],values[2*rows+row],values[3*rows+row]];
@@ -930,10 +947,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());
         let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};
+        let flows_profile=dre_core::profile::component("flow_extract",||device.clone());
         for (leaves,reach,documents,targets) in flow_leaves{
             accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(leaves.extract(&grads),normalizer,reach,documents,targets),
                 model.denoiser.chain_circuit.states())?;
         }
+        drop(flows_profile);
         result.gradients=Some(GradientsParams::from_grads(grads,model));
     }
     if let Some(timer)=denoising_phase{result.denoising_wall_seconds=timer.finish().wall_seconds;}

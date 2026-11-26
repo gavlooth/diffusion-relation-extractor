@@ -650,7 +650,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             recovery.journal().batches.get(&hash),
             |_|max_slots,plan_query_microbatches)?;
         drop(planning_phase);
-        let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
+        let relation_inventory={let _phase=profile::phase("relation_inventory",||device.clone());
+            model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?};
         let mut retried=state.failed_batch.is_some();
         let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
         let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
