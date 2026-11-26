@@ -509,6 +509,36 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
         "semantics":"Per-step rows describe observed calls only. First/terminal comparisons retain every document. The settled/terminal pair compares the first call from which trajectory zero opened no more slots with the terminal call, gold facts placed at the settled call; documents whose trajectory zero still opened slots at its last call are left out and counted. Missing legal readout counts all references as missed, gives no exact-count credit and no absolute count error. Predicted count is distinct label-free linked triples including unjudged predictions; count denominators require record-level trusted references. Fixed and rematched likelihoods are per assigned fact only, not joint final-list probabilities."})
 }
 
+/// The report keys that carry the gold likelihood (D9): the per-call measurement and its sums,
+/// the fixed-hidden relation probe, and the likelihood metrics with their intervals.
+const GOLD_KEYS:[&str;15]=["labelled_log_p_sum","labelled_facts","gold_likelihood_unavailable_documents","gold_call",
+    "rematched_assigned","rematched_log_p_sum","rematched_moved_targets","reveal_targets","reveal_probability_sum",
+    "reveal_max_normalization_error","wrong_soft_relation_inputs","recovered_soft_relation_inputs",
+    "fixed_hidden_relation_probe","labelled_log_p_per_fact_ci95","gold_likelihood"];
+const GOLD_METRICS:[&str;4]=["fixed_target_gold_log_p","rematched_gold_log_p","fixed_assignment_coverage","rematched_assignment_coverage"];
+/// Remove every gold-likelihood key from a report made without the measurement (eval_modes
+/// `--gold-likelihood off`), so no unmeasured likelihood reads as a number or a blank.
+pub(crate) fn omit_gold_likelihood(value:&mut Value){
+    match value {
+        Value::Object(map)=>{
+            map.retain(|key,_|!GOLD_KEYS.contains(&key.as_str())
+                &&!GOLD_METRICS.iter().any(|metric|key==metric||key.strip_prefix(metric).is_some_and(|rest|rest.starts_with('_'))));
+            map.values_mut().for_each(omit_gold_likelihood);
+        },
+        Value::Array(values)=>values.iter_mut().for_each(omit_gold_likelihood),
+        _=>{},
+    }
+}
+/// One document's scored diffusion row, its one-document report and its loss stages, as
+/// eval_modes builds them (the gold-likelihood option test).
+#[cfg(test)]
+pub(crate) fn document_reports(example:&ProductionExample,extraction:&Extraction,config:&RelationExtractorConfig,
+    likelihood:Option<DocumentGoldLikelihood>)->Value{
+    let document=DiffusionDocument::from_extraction(example,extraction,config,likelihood.as_ref()).unwrap();
+    let loss=super::loss_stages::LossDocument::from_extraction(example,extraction,config,likelihood);
+    json!({"document":document,"report":report([&document],100,42),"loss_stages":super::loss_stages::report(&[loss])})
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

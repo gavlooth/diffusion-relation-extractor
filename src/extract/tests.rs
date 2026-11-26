@@ -207,17 +207,18 @@ fn extraction_speed_per_call_cpu(){
     }
 }
 
+/// Every timing in a report set to zero.
+fn untimed(value:&mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map)=>for (key,value) in map.iter_mut() {
+            if key.ends_with("_ms")||key=="seconds" {*value=serde_json::json!(0);} else {untimed(value);}
+        },
+        serde_json::Value::Array(values)=>values.iter_mut().for_each(untimed),
+        _=>{},
+    }
+}
 /// An extraction's report with every timing set to zero.
 fn report(extraction:&Extraction)->serde_json::Value {
-    fn untimed(value:&mut serde_json::Value) {
-        match value {
-            serde_json::Value::Object(map)=>for (key,value) in map.iter_mut() {
-                if key.ends_with("_ms")||key=="seconds" {*value=serde_json::json!(0);} else {untimed(value);}
-            },
-            serde_json::Value::Array(values)=>values.iter_mut().for_each(untimed),
-            _=>{},
-        }
-    }
     let mut value=serde_json::json!({"output":extraction.output,"slots":extraction.slots,"step_checks":extraction.step_checks,
         "refinement":extraction.refinement,"step_readouts":extraction.step_readouts,"settled":extraction.settled_readout,
         "termination":extraction.termination,"output_diagnostics":extraction.output_diagnostics,"input_ids":extraction.input_ids});
@@ -308,6 +309,61 @@ fn batched_documents_equal_each_document_alone_cpu(){
         assert_eq!(decision_digest(&together),decision_digest(&alone),"document {index}: decisions");
         assert_reports_close(&together,&alone,&format!("document {index}"));
     }
+}
+
+/// H099: eval_modes' `--gold-likelihood off` changes nothing but the gold block. One labelled
+/// document on a tiny CPU model (stand-in banks), extracted in one batch with the gold measurement
+/// on and off: the extractions have the same decisions and numbers; the rows eval_modes builds
+/// from them (document row, one-document report, loss stages) are the same once the gold keys are
+/// omitted; omission leaves no gold key; the run with the measurement on has a finite fixed-target
+/// log probability and the run without it has none (null, never a number).
+#[test]
+fn gold_likelihood_off_changes_only_the_gold_block_cpu(){
+    use serde_json::Value;
+    let (example,mut config)=crate::train::production_loop::exp004_tests::example();
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=2;
+    config.guidance.dependence_threshold=1e3;
+    let device=Device::cpu();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    // As eval_modes: the loss-stage rows read the captured candidate pool.
+    extractor.capture_diagnostics=true;
+    let request=[ExampleRequest{example:&example,provided:None,mode:ExtractionMode::ProposedEntities,facts:None,
+        limits:ExtractionLimits{max_slots:4,max_calls:4,deadline:None}}];
+    STAND_IN_ENCODER.with(|cell|cell.set(true));
+    let [on,off]=[true,false].map(|measure|extractor.extract_examples(&request,&relations,measure).pop().unwrap().unwrap());
+    STAND_IN_ENCODER.with(|cell|cell.set(false));
+    let (on_report,off_report)=(report(&on.0),report(&off.0));
+    assert_eq!(decision_digest(&on_report),decision_digest(&off_report),"decisions");
+    assert_reports_close(&on_report,&off_report,"extraction");
+    assert!(on.1.as_ref().is_some_and(|likelihood|!likelihood.calls.is_empty()),"the measurement ran");
+    assert!(off.1.is_none(),"no measurement");
+    let rows=|(extraction,likelihood):(Extraction,Option<_>)|{
+        let mut value=crate::eval::modes::document_reports(&example,&extraction,&extractor.config,likelihood);untimed(&mut value);value
+    };
+    let (mut on_rows,mut off_rows)=(rows(on),rows(off));
+    fn values<'a>(value:&'a Value,key:&str,found:&mut Vec<&'a Value>){
+        match value {
+            Value::Object(map)=>for (name,inner) in map {if name==key {found.push(inner);} values(inner,key,found);},
+            Value::Array(items)=>items.iter().for_each(|inner|values(inner,key,found)),
+            _=>{},
+        }
+    }
+    let find=|value:&Value,key:&str|{let mut found=Vec::new();values(value,key,&mut found);found.into_iter().cloned().collect::<Vec<_>>()};
+    assert!(find(&on_rows,"fixed_target_gold_log_p").iter().any(|value|value.as_f64().is_some_and(f64::is_finite)),"measured on");
+    let unmeasured=find(&off_rows,"fixed_target_gold_log_p");
+    assert!(!unmeasured.is_empty()&&unmeasured.iter().all(|value|!value.is_number()),"no number without the measurement: {unmeasured:?}");
+    crate::eval::modes::omit_gold_likelihood(&mut on_rows);crate::eval::modes::omit_gold_likelihood(&mut off_rows);
+    for key in ["fixed_target_gold_log_p","rematched_gold_log_p","labelled_log_p_sum","gold_likelihood","fixed_hidden_relation_probe","fixed_target_gold_log_p_ci95"] {
+        assert!(find(&on_rows,key).is_empty(),"{key} omitted");
+    }
+    assert_eq!(decision_digest(&on_rows),decision_digest(&off_rows),"report decisions");
+    assert_reports_close(&on_rows,&off_rows,"report");
 }
 
 /// The soft mask a state gets in extraction equals what training's first pass gives the same

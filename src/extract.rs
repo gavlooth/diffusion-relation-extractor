@@ -1023,6 +1023,7 @@ impl Extractor {
         let gold=request.gold;
         let diagnostic_started=gold.map(|_|Instant::now());
         let mentions=supplied.as_deref();
+        let queries=std::cell::Cell::new(crate::train::production_loop::gold_likelihood::GoldQueries::default());
         let measure=|calls:&[&Option<GoldStep>]|->Result<Option<DocumentGoldLikelihood>,ExtractError>{
             let (Some(example),Some(Some((_,step,_,row))))=(gold,calls.first()) else {return Ok(None);};
             let mut run=GoldLikelihoodRun::new(&self.config,example,&step.context,*row).map_err(output)?;
@@ -1033,15 +1034,29 @@ impl Extractor {
                 measured=Some(*call);
             }
             self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
+            let mut total=queries.get();
+            total.calls+=run.queries.calls;total.conditioning+=run.queries.conditioning;
+            total.score_evaluations+=run.queries.score_evaluations;total.reveal_queries+=run.queries.reveal_queries;
+            queries.set(total);
             Ok(Some(run.finish()))
         };
         let gold_likelihood=if gold.is_some() {
+            let reads=dre_core::profile::host_readback_counts();
+            let profile=dre_core::profile::component("extract_gold_measurement",||self.device.clone());
             let mut result=measure(&[&first_gold,&terminal_gold])?
                 .ok_or_else(||output("a completed readout has its gold call".into()))?;
             // The same gold facts placed at the growth-free call, then scored at the terminal call.
             let settled_gold=settled.as_ref().and_then(|(_,gold)|gold.clone());
             result.settled_calls=measure(&[&settled_gold,&terminal_gold])?.map_or_else(Vec::new,|run|run.calls);
+            drop(profile);
             result.elapsed_ms=diagnostic_started.expect("the diagnostic clock starts before measurement").elapsed().as_secs_f64()*1000.0;
+            // H099 part B: the measurement's cost per document (it runs after decoding, outside the deadline).
+            if dre_core::profile::component_profile_enabled() {
+                let reads=dre_core::profile::host_readback_counts().since(reads);
+                eprintln!("{}",serde_json::json!({"kind":"gold_measurement","document":request.id,
+                    "labelled_facts":result.labelled_facts,"queries":queries.get(),"host_reads":reads.calls,
+                    "host_read_seconds":reads.seconds,"seconds":result.elapsed_ms/1000.0}));
+            }
             Some(result)
         }else{None};
         let settled=settled.map(|(readout,_)|readout);

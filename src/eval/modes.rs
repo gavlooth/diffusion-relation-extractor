@@ -15,6 +15,10 @@ use crate::extract::{EntityMentions,ExampleRequest,ExtractError,Extraction,Extra
 use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 use crate::train::checkpoint_bundle::{MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_validation};
+#[cfg(test)]
+pub(crate) use super::diffusion::{document_reports,omit_gold_likelihood};
+/// The report's statement when the gold likelihood was switched off (`--gold-likelihood off`).
+pub const GOLD_LIKELIHOOD_NOT_MEASURED:&str="not measured: eval_modes --gold-likelihood off";
 
 /// Cohort seed is independent of every evaluated checkpoint's training seed.
 pub const COHORT_SEED: u64 = 20261015;
@@ -108,6 +112,9 @@ pub struct Options {
     pub deadlines:Option<PathBuf>,
     pub trusted_inventory:Option<PathBuf>,
     pub trusted_inventory_sha256:Option<String>,
+    /// Measure the gold likelihood (D9) after each document's readout (default on). Off, the
+    /// report carries no likelihood keys and states `GOLD_LIKELIHOOD_NOT_MEASURED`.
+    pub gold_likelihood:bool,
 }
 
 impl Options {
@@ -641,7 +648,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             drop(diagnostics_phase);
             Ok((document,Some(loss),Some(tuples)))
         };
-        let evaluate_batch=|batch:&[ProductionExample]|extract_batch(&extractor,&relations,batch,mode,true,
+        let evaluate_batch=|batch:&[ProductionExample]|extract_batch(&extractor,&relations,batch,mode,options.gold_likelihood,
             &|example|options.limits(budgets.as_ref(),example)).into_iter().zip(batch)
             .map(|(result,example)|evaluate_document(example,result)).collect::<Vec<_>>();
         let batches=extraction_batches(&examples,extractor.config.guidance.readout_trajectories,options.max_padded_tokens);
@@ -685,6 +692,10 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             "by_language":slices(&documents,options.bootstrap_samples,options.bootstrap_seed,false),
             "documents":documents});
         report_mode_coverage(&mut report,documents.len(),failures);
+        if !options.gold_likelihood {
+            super::diffusion::omit_gold_likelihood(&mut report);
+            report["gold_likelihood"]=GOLD_LIKELIHOOD_NOT_MEASURED.into();
+        }
         modes.insert(name.into(),report);
     }
 
@@ -722,6 +733,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "trusted_inventory":options.trusted_inventory,"trusted_inventory_sha256":options.trusted_inventory_sha256,"deadlines":options.deadlines,
+        "gold_likelihood":if options.gold_likelihood {"measured"} else {GOLD_LIKELIHOOD_NOT_MEASURED},
         "deadline_ns_by_record":budgets.as_ref().map(|durations|durations.iter().map(|(hash,duration)|(hash,duration.as_nanos())).collect::<BTreeMap<_,_>>()),
         "max_calls":options.max_calls,
         "memory":process_memory_report(),
@@ -813,7 +825,7 @@ mod tests {
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
-            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,trusted_inventory:None,trusted_inventory_sha256:None,deadlines:None,
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,trusted_inventory:None,trusted_inventory_sha256:None,deadlines:None,gold_likelihood:true,
             max_slots:std::env::var("DRE_MAX_SLOTS").unwrap().parse().unwrap(),max_calls:std::env::var("DRE_MAX_CALLS").unwrap().parse().unwrap(),
             max_padded_tokens:saved.max_padded_tokens};
         let started=Instant::now();

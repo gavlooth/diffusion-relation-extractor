@@ -62,7 +62,14 @@ pub(crate) struct GoldLikelihoodRun {
     identities:Vec<[usize;3]>,
     fixed:Option<Vec<Option<(usize,usize)>>>,
     result:DocumentGoldLikelihood,
+    /// Circuit queries this run made (H099 part B cost profile).
+    pub queries:GoldQueries,
 }
+/// Circuit queries of a gold measurement: per call the conditioning (two log evidences and one
+/// marginal), one canonical assignment log evidence per alias of every scored slot, and five
+/// marginals per relation reveal curve.
+#[derive(Debug,Clone,Copy,Default,Serialize)]
+pub(crate) struct GoldQueries {pub calls:usize,pub conditioning:usize,pub score_evaluations:usize,pub reveal_queries:usize}
 
 /// Element `index` of a per-document log mass.
 fn scalar(tensor:Tensor<1>,index:usize)->Result<f64,String>{
@@ -116,7 +123,7 @@ impl GoldLikelihoodRun {
         let identities=gold_identities(example,config)?;
         let gold=gold_triplets(example,config,context,&doc)?;
         let result=DocumentGoldLikelihood{labelled_facts:gold.len(),exhaustive:example.trusted_facts.is_some(),..Default::default()};
-        Ok(Self{gold,identities,fixed:None,result})
+        Ok(Self{gold,identities,fixed:None,result,queries:GoldQueries::default()})
     }
     /// Measure the document of physical `row` on `step` (a call over any number of rows).
     pub(crate) fn measure(&mut self,call:usize,step:&TripletStep,state:&MaskedState,row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
@@ -144,7 +151,9 @@ impl GoldLikelihoodRun {
         let unit=step.call.untempered();
         let mut denominators=[0.;2];
         let mut empties=Vec::new();
+        self.queries.calls+=1;
         if slots>0 && !self.gold.is_empty() {
+            self.queries.conditioning+=3;
             denominators=[scalar(unit.log_evidence(&evidence),document)?,scalar(step.call.log_evidence(&evidence),document)?];
             if denominators.iter().any(|x|!x.is_finite()){return Err("zero or invalid diagnostic conditioning probability".into());}
             empties=unit.marginals(&evidence).empty.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
@@ -169,6 +178,9 @@ impl GoldLikelihoodRun {
             if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}
             if let Some(target)=&rematched {row_call.rematched_assigned+=1;row_call.rematched_log_p_sum+=target.log_p;}
             if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}
+            let scored=usize::from(fixed_slot.is_some())*2+usize::from(rematched_slot.is_some()&&rematched_slot!=fixed_slot);
+            self.queries.score_evaluations+=scored*fact.alternatives.len();
+            self.queries.reveal_queries+=if reveal.is_some(){5}else{0};
             let empty=fixed_slot.map(|slot|f64::from(empties[slot_owners[slot]]));
             row_call.targets.push(GoldTarget{entity_triple:self.identities[index],fixed,rematched,decoding_fixed,
                 fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
