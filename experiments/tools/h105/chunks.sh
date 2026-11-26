@@ -1,17 +1,17 @@
 #!/bin/bash
-# H104 (dgx-christos): all 20 documents of the report cohort with the gold likelihood on, H100's checkpoint
+# H105 tier 2 (dgx-christos): all 20 documents of the report cohort with the gold likelihood on, H100's checkpoint
 # and settings (H096 final-A, --max-padded-tokens 1, 600 s extraction deadline per document, component
 # profile on, max slots 256, max calls 320, proposed mode, threads 1), with eval_modes 58d27842 built at
 # 188d53a4 (the batched gold step), in chunks of five documents, one eval_modes process per chunk, so each
 # chunk writes its own report and a stop loses at most one chunk.
 # Chunks: records 1-5, 6-10, 11-15, 16-20.
-# Cost: projection 818 s (entry H104, cost_basis); limit 1.5 x = 1,227 s over all chunks (a chunk is stopped
+# Cost: projection 818 s (entry H105 tier 2, cost_basis); limit 1.5 x = 1,227 s over all chunks (a chunk is stopped
 # when the run passes it, and no chunk starts past it); after the first chunk (five documents) the run stops
 # when 4 x its seconds exceeds the limit; per-document hang 600 s (a chunk is stopped when none of its
 # documents finishes for 600 s). A failed chunk (stopped, killed, or exit not 0) is recorded and the next
 # chunk runs; two failed chunks in a row end the run. Both locks are held for the whole run.
 # Status lines go to OUT/status.txt: chunk start and end, one per finished document, each gold_measurement.
-# usage: bash experiments/tools/h104/chunks.sh OUT_DIR   (fresh, under slot-born-opbench/gold)
+# usage: bash experiments/tools/h105/chunks.sh OUT_DIR   (fresh, under slot-born-opbench/gold)
 set -euo pipefail
 OUT=$1
 R5=/home/christos/dre-scratch/experiments/slot-born-opbench
@@ -35,14 +35,18 @@ status() { echo "$(date +%H:%M:%S) $*" >> "$OUT/status.txt"; }
 [ "$(sha256sum "$COHORT" | cut -d' ' -f1)" = "$COHORT_SHA256" ] || { status "cohort differs; not run"; exit 3; }
 jq --argjson ms $((DEADLINE * 1000)) '[.records[]|{key:.line_sha256,value:$ms}]|from_entries' "$COHORT" > "$OUT/deadlines.json"
 source /home/christos/dre-scratch/experiments/slot-born-batched-1750e32b36/env.sh
+status "waiting for both locks (runner.lock, /tmp/dre-gpu.lock) as pid $$ $(whoami)@$(hostname)"
 exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
 exec 8<>/tmp/dre-gpu.lock; flock -x 8
+status "both locks held by pid $$ $(whoami)@$(hostname) until this run ends"
+jq -n --arg at "$(date -Is)" --argjson pid $$ --arg holder "$(whoami)@$(hostname)" \
+  '{locks:["/home/christos/dre-scratch/experiments/runner.lock","/tmp/dre-gpu.lock"],acquired_at:$at,pid:$pid,holder:$holder}' > "$OUT/locks.json"
 cd "$SRC"
 export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1
 began=$(date +%s.%N)
 since() { echo "$(date +%s.%N) - $began" | bc; }
 over() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a > b)}'; }
-status "h104 start: eval_modes $BIN_SHA256; bundle $BUNDLE optimizer_steps $(jq .optimizer_steps "$BUNDLE/manifest.json") model.bpk $MODEL_SHA256; 20 documents in ${#CHUNKS[@]} chunks; projection ${PROJECTION}s; limit ${LIMIT}s; hang ${HANG}s"
+status "h105 start: command $0 $*; eval_modes $BIN_SHA256; bundle $BUNDLE optimizer_steps $(jq .optimizer_steps "$BUNDLE/manifest.json") model.bpk $MODEL_SHA256; 20 documents in ${#CHUNKS[@]} chunks; projection ${PROJECTION}s; limit ${LIMIT}s; hang ${HANG}s"
 failed_in_row=0 index=0
 for chunk in "${CHUNKS[@]}"; do
   index=$((index + 1)); read -r from to <<< "$chunk"; dir=$OUT/chunk-$index; mkdir -p "$dir"
@@ -87,4 +91,4 @@ for chunk in "${CHUNKS[@]}"; do
   fi
 done
 jq -n --argjson seconds "$(since)" '{seconds:$seconds}' > "$OUT/run.json"
-status "h104 ended: $(jq -c . "$OUT/run.json")"
+status "h105 ended: $(jq -c . "$OUT/run.json")"

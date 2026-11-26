@@ -1,7 +1,7 @@
 {
   "id": "H104-validation-twenty-documents-gold-on-after-gold-speed-up",
   "created": "2026-11-26T05:50:12Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h104/report.mjs ENTRY OUT_DIR",
@@ -133,5 +133,15 @@
     "status": "pending",
     "notes": "Mechanism and report were reviewed under H097/H098/H100; this entry changes only the size, made possible by the gold-step speed-up (commit 188d53a4). No new review is given or implied; the runner, which requires an approved review, is not used."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-26",
+    "reason": "Critic review 2026-11-26 (.agents/H071-critic-review.md, 'H104 review'): 'Verdict: REVISE (five required changes; the report itself is sound)': the GPU run was labelled tier 1, the gold-step equality check was cited but not recorded as this entry's tier 1, the no-readout rules disagreed, a partial run would have been labelled MEASURED, merged documents were not checked to be distinct cohort records, and the review note implied the run could proceed without approval. Withdrawn before any run; re-registered with the five changes as H105. Its tools (experiments/tools/h104/) moved to experiments/tools/h105/ and were changed there.",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Critic review 2026-11-26 (.agents/H071-critic-review.md, 'H104 review'): 'Verdict: REVISE (five required changes; the report itself is sound)': the GPU run was labelled tier 1, the gold-step equality check was cited but not recorded as this entry's tier 1, the no-readout rules disagreed, a partial run would have been labelled MEASURED, merged documents were not checked to be distinct cohort records, and the review note implied the run could proceed without approval. Withdrawn before any run; re-registered with the five changes as H105. Its tools (experiments/tools/h104/) moved to experiments/tools/h105/ and were changed there.",
+    "superseded_by": "H105-validation-twenty-documents-gold-on-reviewed",
+    "run": false
+  }
 }
