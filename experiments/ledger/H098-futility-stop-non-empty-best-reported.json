@@ -144,5 +144,12 @@
     "status": "approved",
     "notes": "Independent critic, H097 review (.agents/H071-critic-review.md): 'Verdict: REVISE (three required changes; the shared-rule implementation is sound)'. Required changes, applied exactly: R1 a pass counts as stalled only once the row's best answer is non-empty (best > 0); R2 futility stops reported separately from count-law stops, with the stop call, the answer_expected curve and the best-pass readout beside the terminal one in tier 3, and documents ending at capacity or the call cap listed as 'answer kept rising'; R3 the training-exposure change stated in D4/D6 and measured from recorded own rows before any training run."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H098-tier1-cpu-tests.json (commit 3e2d99958693e0f8d47b8c0fd7ff3cf26578b285)",
+      "summary": "Through the runner, tier1.sh on dgx-christos CPU at source 84025a3: 27 of 27 required and module tests passed (1 GPU test ignored as marked): the futility stop fires at 2 stalled passes and not at 1, before c* and U; a row whose first passes have an empty answer never stalls (R1); a futility stop is reported as FutilityStop apart from the c*/U NaturalStop (R2); trainer exposure and extraction carry the same answer progress and stop on it; batched extraction equals each document alone; H096's count-fit, conversion and feature-cost tests pass."
+    }
+  }
 }
