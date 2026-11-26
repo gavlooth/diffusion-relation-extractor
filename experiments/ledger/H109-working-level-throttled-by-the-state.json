@@ -1,7 +1,8 @@
 {
   "id": "H109-working-level-throttled-by-the-state",
   "created": "2026-11-26T20:55:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "revised": "First revision, 2026-11-26, after the critic's one pass on 57bbe8761e (verdict revise/stop; .agents/H109-critic-review.md, untracked): the critic's JSON patch applied to signature, guardrails and tests[0]-tests[3] so the record is accurate; then withdrawn by the lead (decision). 57bbe8761e is not rewritten. Nothing was built; tests[0] (a1) and tests[1] (b) did not run.",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h109/report.mjs ENTRY OUT_DIR --tier N",
@@ -27,15 +28,15 @@
     "v_training": "Exposure runs own rows until the clock crosses the row's sampled level (production_triplet.rs:604-621); with w the same rule holds, a stalled w costs more exposure calls within max_calls. s, b, the update and the opening rule are one shared function in exposure and extraction (D6). The count target is unchanged; the count baseline reads w on own states and the drawn t on forward states. A trained statement needs exposure regenerated under this clock, outside this entry.",
     "vi_contract": "D5 kept (the level only decreases and now waits for the work), D2 kept (re-masking stalls the clock instead of breaking monotonicity), D6 kept (shared rule), D8 (the circuit's EMPTY marginals weight presence; the output is still the circuit's), D1, D3, D4, D7, D9, D10 unchanged. No property is weakened. A necessary adaptation: the forward process has no decoder-opened slots and no deferred reveals; the task's unknown set size forces both. No MLP is added."
   },
-  "signature": [
-    {"metric": "actionable_zero_cuts_with_trusted_facts_missing", "direction": "down", "min_effect": 0}
-  ],
+  "signature": [{"metric": "trajectory_ever_actionable_zero_cut_with_positive_trusted_missing", "direction": "down", "min_effect": 0}],
   "guardrails": [
     {"metric": "terminal_trusted_missing", "direction": "not_up", "tolerance": 0},
     {"metric": "last_call_missed", "direction": "not_up", "tolerance": 0},
     {"metric": "last_call_right", "direction": "not_down", "tolerance": 0},
     {"metric": "last_call_wrong", "direction": "not_up", "tolerance": 0},
-    {"metric": "slots_at_stop", "direction": "not_up", "tolerance": 0}
+    {"metric": "slots_at_stop", "direction": "not_up", "tolerance": 0},
+    {"metric": "trajectory_ever_futility_or_cap_with_positive_trusted_missing", "direction": "not_up", "tolerance": 0},
+    {"metric": "unjudged_emitted_per_document", "direction": "not_up", "tolerance": 0}
   ],
   "no_effect": "Report paired treatment-minus-control estimates and canonical-document 95% intervals by the decide.mjs rule, averaging trajectories within document. An interval crossing zero is unresolved, not equivalence. No document votes, bucket gates or adoption verdict.",
   "contract": {
@@ -76,12 +77,11 @@
       "command": "bun experiments/tools/h109/a1.mjs OUT.json",
       "purpose": "(a1) The supported level and the update rule on the offline reference, against brute-force simulation of the forward process.",
       "checks": [
-        "The slot likelihood l_j(t) in closed form equals numerical integration of its defining integral for every (H, F, birth level) on a grid of t, including H = 0, H = F and slots born below 1.",
-        "Recovery: on forward states simulated from the process itself (facts with tau ~ U(0,1), presence iff t <= tau, fields hidden with probability t/tau, birth levels from a simulated reverse run at the planned rule) at n = 1, 5 and 30 present facts and t across (0,1), report the bias and spread of s - t and the coverage of the posterior's central 95% interval with its binomial interval; no pass threshold on bias or spread.",
-        "Update properties: w never rises over a sequence that re-masks fields or adds fully hidden newborns; after a call whose reveals were all deferred, w and b are unchanged and the next call opens nothing; when the state matches the plan, w falls to t'.",
-        "Presence weights: a revealed-EMPTY slot leaves s unchanged; a hidden-relation slot with pi = 0 leaves s unchanged and with pi = 1 acts as a present fact."
+        "Compare the integral and posterior mean with independent quadrature under exactly the stated conditioning, including empty evidence, zero weights and the support endpoints. Distinguish upper-bound-only observations from interval-censored births.",
+        "For simulated conditional forward patterns report prior-predictive interval coverage with binomial uncertainty and bias/spread by true t; nominal coverage is not required separately at each fixed t. No decoder-efficacy inference.",
+        "Check nonincrease, the exact min/max branches, unchanged-state descent, simultaneous stall, and full-batch release on a partial interval overlap. Do not assert that no commits implies no descent or no births."
       ],
-      "predicted_signature": "The integral checks and the update properties pass; s is close to t at n = 30, wider at n = 1; coverage near nominal.",
+      "predicted_signature": "Independent conditional likelihood and update identities agree; failure blocks use of the reference. Forward recovery alone does not admit a build.",
       "no_effect_or_harm": "Any failure of the integral or update checks blocks every later test. Coverage clearly away from nominal is reported as an estimator defect before the replay is read."
     },
     {
@@ -93,13 +93,13 @@
       "command": "bun experiments/tools/h109/replay.mjs --look LOOK_CANDIDATE_DIR --records RECORDS_JSONL --out OUT.json (s and the count law computed by the functions of reference.mjs that tests[0] verifies, and H108's reference for the baseline)",
       "purpose": "(b) What the supported level says at the 40 recorded stops, where the saved logs carry every slot's field status (terminal_slot hidden flags, relation p_no_relation), with birth levels reconstructed from the extract_opening lines (slot IDs are creation ranks; each call's newborns are born at that call's level).",
       "readings": "Per trajectory and document: s at the stop beside the recorded level at the stop; the zero-residual H108 baseline at s (mean missing, P(m = 0), c* with the terminal state's recorded uniforms) beside pressure.missing and the trusted count; the same at the recorded level for reference. Paired s minus recorded level with canonical-document 95% intervals by the decide.mjs rule. The intermediate 410 states cannot be replayed from the saved logs; the crossing comparison of H108 is not repeated here.",
-      "predicted_signature": "s lies above the recorded level at the stops, and the baseline at s has c* >= 1 where trusted facts are missing.",
-      "no_effect_or_harm": "Does not help if s at the stops is as low as the recorded level while trusted facts are missing (the state itself looks finished: the clock is not the defect), or if s sits near 1 at every stop (the level would never fall: no false completion but no progress, showing the reveal rule is binding). Either result is reported as such and tier 2 is not run without the lead's decision."
+      "predicted_signature": "Falsified as registered: Tartu trajectory 0 must still cut zero with 27 trusted facts missing. Record the birth-support bound; do not reconstruct a rollout or label content-pass weights pre-opening weights.",
+      "no_effect_or_harm": "Stop H109 before production work. Inspect the existing reveal/deferral comparison first."
     },
     {
       "tier": 1,
       "kind": "offline",
-      "requires_survival": [0],
+      "requires_survival": [0, 1],
       "cost_minutes": 0,
       "cost_basis": "CPU on dgx-christos under runner.lock, -j 6; incremental build of the relation crate's and root crate's tests on the change commit; if the build alone exceeds 20 minutes the tier is reported as not evaluable within the owner's limit.",
       "command": "bash experiments/tools/h109/a2.sh COMMIT OUT_DIR (written with the change)",
@@ -109,7 +109,7 @@
         "Exposure and extraction call the same function (one implementation).",
         "The logging-only trace changes no decision: with it on and off, decisions and draws are identical on a toy document."
       ],
-      "predicted_signature": "All checks pass.",
+      "predicted_signature": "Held. For a successor, compare production and independent reference transitions on identical control and treatment fixtures, including overlap, empty/newborn state, stalls and terminal/cap precedence; require shared exposure/extraction behavior and identical trace-on/off draws. Not an efficacy test.",
       "no_effect_or_harm": "Any failure blocks tests[3]."
     },
     {
@@ -119,15 +119,19 @@
       "cost_minutes": 15,
       "cost_basis": "Five seen documents (Tartu, Carey Business School, Ocean Waves (film), Siberia Governorate, Glandularia), one process per arm, 450 s wall per arm, treatment first; documents not reached are listed.",
       "command": "DRE_SOURCE_COMMIT=... bash experiments/tools/h109/look.sh PINS OUT; bun experiments/tools/h109/report.mjs ENTRY OUT --tier 2 (written after tests[2])",
-      "purpose": "(c) One GPU look: final-A with its count residual reset, seed 20261015, gold likelihood off, both locks, kernel snapshot copies with the Cargo.toml marker and the open-file check. Treatment: the redesigned clock with H108's baseline. Control: the current clock with the level-blind baseline. Both with the logging-only trace.",
+      "purpose": "Held. For a clock comparison use the same H108 level-conditioned NB, identical reset final-A tensors, records, seeds, uniforms policy, reveal rule and settings in both arms; only the clock/birth policy differs. No training between arms.",
       "readings": "Per document and trajectory, both arms side by side: actionable zero cuts and the distinct trusted facts missing at each; terminal trusted missing; stop kinds; calls; slots at stop; the working level, the supported level and the recorded plan per call; first- and last-call right, wrong and missed; emitted and unjudged; seconds and GPU minutes per arm.",
-      "predicted_signature": "Fewer actionable zero cuts with trusted facts missing in treatment; slots at stop not above control's; terminal trusted missing not above control's.",
-      "no_effect_or_harm": "Use the paired signature and guardrail intervals and show each document's raw counts. Pair only identical records and seeds; list timeouts and missing pairs, never score them as zeros. With gold likelihood off, label D9 likelihood unavailable. Keep 450 s per arm and 15 GPU-minutes in total; no extra run."
+      "predicted_signature": "Lower per-document share of trajectories ever cutting zero with trusted missing before futility, cap or capacity, versus that control. Report eligible calls, first crossing, missing, actual openings and stops separately; no eligible calls is not evidence of recovery.",
+      "no_effect_or_harm": "Keep existing guardrails. Show raw paired document counts, emitted/unjudged, stalls, slots and births versus net commits; first/last and growth-free F1 and gold logP, or explicitly incomplete D9 if likelihood unavailable; report calls, seconds and peak memory. Average trajectories within canonical document; use decide.mjs paired 95% intervals, no additional cutoff. No cohort conclusion on incomplete pairs. Every tier has a hard 20-minute start-to-readable-result deadline including build, setup and scoring; 15 GPU-minutes total is an inner cap, not a time allowance on top. If it cannot fit, do not start."
     }
   ],
   "review": {
-    "status": "pending",
-    "notes": "Registered 2026-11-26; nothing built, nothing run. For the critic's one pass, with docs/references/soft_diffusion.md and docs/slot_clock_redesign.md: whether the supported level is the right estimator (posterior mean, birth-level likelihood, presence weights as exponents), whether the update and the birth throttle respect D5 and D2, whether the replay can say anything given that only terminal states are logged, and whether tier 2's control isolates the clock."
+    "status": "revise",
+    "notes": "Critic (falsification critic, .agents/H109-critic-review.md, on 57bbe8761e): verdict revise/stop. (a1) revise as a formula check; (b) prediction rejected as written because a saved stop already falsifies it; (a2) hold the build; (c) do not run the registered comparison. The critic's JSON patch is applied to signature, guardrails and tests[0]-tests[3] in the revision that sets this status. It also counts the progress-deciding parts as 4 -> 6 (a stacked repair: the birth throttle blocks births on the reveal deficit, a new mechanism) and names the reveal competition (reverse.rs:176-210) as the better-supported binding defect."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN by the lead after the critic's pass, 2026-11-26: not built, not adopted; tests[0] (a1) and tests[1] (b) not run; tests[2] and tests[3] held.",
+    "falsifier": "Verified in experiments/results/H108/replay.json and the saved eval.err (H107 look, candidate arm, chunk 1): Tartu trajectory 0 opened one slot at call 14 at level 0.0002524141851189855 and stopped at call 15 at level 0.00012620709255949274 with n = 41.86064910888672 and 27 of 30 trusted facts still missing. Since every present slot's tau lies at or below its birth level, the supported level s is below 0.0002524 whatever the hidden flags say; with that document's recorded prior (k = 3.902932, q = 0.862675) the level-conditioned baseline's mean at that bound is 0.00997 (below 0.011), so every positive tail is below F*/2 >= 1/8 and c* = 0. The registered prediction for tests[1] is therefore false on a saved stop without any run.",
+    "negative_memory": "A level read from the state, or a carried level throttled by it, that can never exceed the stored birth levels inherits the old clock's collapse: the decoder's birth levels are themselves set by the old clock (level * (1 - openings / mean) or level / 2), so the supported level falls with them while trusted facts are missing. The critic also judged the birth throttle a new mechanism stacked on the clock (parts 4 -> 6) and the reveal competition the better-supported binding defect."
+  }
 }
