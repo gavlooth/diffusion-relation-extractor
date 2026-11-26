@@ -568,6 +568,9 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         step.call.sample(&pass,&ChainUniforms{documents:uniforms})};
     let values=rows.iter().map(|row|record_values(&sample.documents[row.document],&owners[row.document],reference,step.no_relation))
         .collect::<Result<Vec<_>,_>>()?;
+    if dre_core::profile::component_profile_enabled() && rows.iter().any(|row|row.births.next_level==0.0) {
+        terminal_slot_dump(step,&evidence,&values,&owners,rows,reference)?;
+    }
     let scores=rows.iter().any(|row|row.births.next_level!=0.0).then(||{
         let _phase=dre_core::profile::component("extract_call_scores",||step.hidden.device());
         step.call.scores(&pass,&sample,&held)
@@ -627,6 +630,43 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         }
         Ok((report,values))
     }).collect()
+}
+
+/// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, per slot
+/// the call's canonical law under the stop's condition (P(no relation), the most likely relation and
+/// the most likely boundary of each endpoint, with their probabilities), which fields the condition
+/// holds, and the joint draw the readout reads (relation and endpoint bytes).
+fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[usize;CHAIN_FIELDS]>],
+    owners:&[Vec<usize>],rows:&[RowCall<'_>],reference:&FieldReference)->Result<(),String>{
+    let marginals=step.call.canonical_field_marginals(evidence,reference)?;
+    let read=|tensor:Tensor<3>|->Result<(Vec<f32>,usize),String>{
+        let width=tensor.dims()[2];
+        Ok((tensor.into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
+    };
+    let (relation,labels)=read(marginals.relation)?;
+    let mut endpoints=Vec::with_capacity(4);
+    for tensor in marginals.endpoints {endpoints.push(read(tensor)?);}
+    let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
+    for (row,values) in rows.iter().zip(values).filter(|(row,_)|row.births.next_level==0.0) {
+        let document=&step.call.documents()[row.document];
+        for (slot,&owner) in owners[row.document].iter().enumerate() {
+            let boundaries=reference.boundaries(owner);
+            let byte=|index:usize|boundaries.get(index).copied();
+            let law=&relation[owner*labels..(owner+1)*labels];
+            let best=argmax(&law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let ends=endpoints.iter().map(|(values,width)|{
+                let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
+                serde_json::json!([byte(index),p])
+            }).collect::<Vec<_>>();
+            let hidden=(0..CHAIN_FIELDS).map(|field|matches!(evidence[row.document].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
+            let draw=values[slot];
+            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"slot":slot,
+                "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
+                "endpoints":ends,"hidden":hidden,
+                "draw":{"relation":draw[RELATION],"subject":[byte(draw[1]),byte(draw[2])],"object":[byte(draw[3]),byte(draw[4])]}}));
+        }
+    }
+    Ok(())
 }
 
 fn run_reverse(host:&mut TrajectoryState,law:&mut RowLaw<'_>,births:&SlotBirthPlan,threshold:f64,seed:u64)->Result<CallReport,String>{
@@ -1115,9 +1155,13 @@ impl Extractor {
         let emitted_facts=pooled.inventory.facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen)
             .map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
         if dre_core::profile::component_profile_enabled() {
-            // The answer's own expected F1 at this call (the pooled readout's decision), beside F*.
+            // The answer's own expected F1 at this call (the pooled readout's decision), beside F*; every
+            // pooled fact with its trajectory frequency, legality and whether it was emitted.
+            let pooled_list=pooled.inventory.facts.iter().zip(&legal).zip(&selection.chosen).map(|((fact,&legal),&chosen)|
+                serde_json::json!([[fact.subject.0,fact.subject.1],ontology.labels[fact.relation],[fact.object.0,fact.object.1],fact.probability,legal,chosen])).collect::<Vec<_>>();
             eprintln!("{}",serde_json::json!({"kind":"extract_readout","call":call-1,"document":id,
-                "expected_f1":selection.decision.expected_f1,"answer_facts":emitted_facts.len(),"pooled_facts":pooled.inventory.facts.len()}));
+                "expected_f1":selection.decision.expected_f1,"answer_facts":emitted_facts.len(),"pooled_facts":pooled.inventory.facts.len(),
+                "pooled":pooled_list}));
         }
         let inventory=terminal::inventory(emitted_facts,pooled.inventory.diagnostics);
         let (groups,same_entity_links)=Self::link_final(&inventory.mentions,provided,link_cache,self.capture_diagnostics)?;
