@@ -118,6 +118,8 @@ pub struct PhaseMeasurement {pub wall_seconds:f64,pub readbacks:ReadbackCounts}
 pub struct PhaseTimer {
     session:ActivePhaseSession,name:&'static str,id:u64,device:Option<Device>,
     started:Instant,readbacks:ReadbackCounts,start_sync_seconds:f64,sync_error:Option<String>,finished:bool,
+    /// Fusion counts at the start, under `DRE_COMPONENT_PROFILE=1` only (logged at the end).
+    fusion:Option<FusionCounts>,
     _thread:std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -127,7 +129,7 @@ pub fn phase(name:&'static str,device:impl FnOnce()->Device)->Option<PhaseTimer>
     let session=PHASE_SESSION.with(|slot|slot.borrow().clone())?;
     let id=PHASE_ID.fetch_add(1,Ordering::Relaxed);
     let mut timer=PhaseTimer{device:session.synchronize.then(device),session,name,id,started:Instant::now(),
-        readbacks:host_readback_counts(),start_sync_seconds:0.0,sync_error:None,finished:false,_thread:std::marker::PhantomData};
+        readbacks:host_readback_counts(),start_sync_seconds:0.0,sync_error:None,finished:false,fusion:None,_thread:std::marker::PhantomData};
     emit(&timer.session,"phase_begin",name,id,None,0.0,None,None,None);
     if let Some(device)=&timer.device {
         let started=Instant::now();let result=device.sync();timer.start_sync_seconds=started.elapsed().as_secs_f64();
@@ -137,6 +139,7 @@ pub fn phase(name:&'static str,device:impl FnOnce()->Device)->Option<PhaseTimer>
         }
     }
     timer.started=Instant::now();timer.readbacks=host_readback_counts();
+    timer.fusion=component_profile_enabled().then(fusion_counts);
     Some(timer)
 }
 impl PhaseTimer {
@@ -149,8 +152,10 @@ impl PhaseTimer {
         }
         let measurement=PhaseMeasurement{wall_seconds:self.started.elapsed().as_secs_f64(),
             readbacks:host_readback_counts().since(self.readbacks)};
+        let fusion=self.fusion.map(|start|fusion_counts().since(start));
+        let workload=fusion.map(|counts|[("operations",counts.operations),("blocks",counts.blocks)]);
         emit(&self.session,"phase_end",self.name,self.id,Some(measurement),self.start_sync_seconds,
-            self.sync_error.as_deref(),None,None);
+            self.sync_error.as_deref(),None,workload.as_ref().map(|counts|counts.as_slice()));
         if !std::thread::panicking() {
             if let Some(error)=&self.sync_error {panic!("phase {} end synchronization failed: {error}",self.name);}
         }
