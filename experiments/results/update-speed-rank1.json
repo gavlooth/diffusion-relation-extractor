@@ -1,0 +1,139 @@
+{
+ "kind": "update_speed_rank1_relation_encoder_once",
+ "date": "2026-11-26",
+ "branch": "update-speed",
+ "base_commit": "f49f6bd6 (slots-born)",
+ "change_commit": "6f44f62",
+ "host": "dgx-christos, both locks, host load < 4 at each start; outputs under slot-born-opbench/us",
+ "state": "8095 batch from a copy of H096 final-A (step 8094), H087 options, component profile on (as train11)",
+ "binaries": {
+  "base": "us/bin-base/prod_train (built from f49f6bd6)",
+  "rank1": "us/bin-rank1/prod_train sha256 32a00c1dd46a71017b26d972f1e1a5d61e30ce17498cc9eda63e7a651580e76b"
+ },
+ "runs": {
+  "base-warm": {
+   "seconds": 379.6,
+   "note": "first update of a fresh binary: first-use costs (first backward 65.8 s)"
+  },
+  "base": {
+   "seconds": 223.3
+  },
+  "rank1-warm": {
+   "seconds": 220.14,
+   "note": "warm-up; first backward 16.1 s, relation encoder 11.3 s"
+  },
+  "rank1": {
+   "seconds": 167.39
+  }
+ },
+ "split_seconds": {
+  "train11": {
+   "update": 224.42,
+   "exposure": 110.53,
+   "backward": 48.6,
+   "relation_backward": 0.0,
+   "attached_likelihood": 29.84,
+   "relation_encoder": 22.36,
+   "encoder": 3.0,
+   "attached_targets": 2.8,
+   "pre_opening": 2.62,
+   "setup": 1.39,
+   "rest": 3.29
+  },
+  "base": {
+   "update": 223.3,
+   "exposure": 109.42,
+   "backward": 48.12,
+   "relation_backward": 0.0,
+   "attached_likelihood": 29.32,
+   "relation_encoder": 22.68,
+   "encoder": 2.5,
+   "attached_targets": 3.37,
+   "pre_opening": 3.0,
+   "setup": 1.18,
+   "rest": 3.72
+  },
+  "rank1": {
+   "update": 167.39,
+   "exposure": 104.15,
+   "backward": 10.16,
+   "relation_backward": 7.37,
+   "attached_likelihood": 28.34,
+   "relation_encoder": 4.75,
+   "encoder": 2.37,
+   "attached_targets": 3.23,
+   "pre_opening": 2.89,
+   "setup": 1.06,
+   "rest": 3.07
+  }
+ },
+ "backward_per_microbatch": {
+  "base": [
+   10.1,
+   9.88,
+   9.75,
+   8.91,
+   9.51
+  ],
+  "rank1": [
+   2.54,
+   2.23,
+   2.16,
+   1.34,
+   1.92
+  ]
+ },
+ "relation_encoder_phases": {
+  "base_per_microbatch": [
+   4.6,
+   7.7,
+   3.46,
+   3.46,
+   3.46
+  ],
+  "rank1_forward_and_backward_once": [
+   4.75,
+   7.39
+  ]
+ },
+ "peak_committed_bytes": {
+  "train11": 79625134592,
+  "base": 79625121280,
+  "rank1": 51042587136
+ },
+ "operations": {
+  "base": 5176520,
+  "rank1": 5105080
+ },
+ "equality_update_level": {
+  "loss": {
+   "base": 86.84967803955078,
+   "rank1": 86.84967803955078,
+   "identical": true
+  },
+  "gradient_norm": {
+   "base": 424.1957832180796,
+   "rank1": 424.19576480087585,
+   "relative_difference": -4.3416753514938336e-08
+  },
+  "group_norm_largest_relative_difference": 7.218602947809838e-07,
+  "groups": 42
+ },
+ "saving_seconds": 55.91,
+ "projection_seconds": {
+  "central": 45,
+  "range": [
+   43,
+   51
+  ],
+  "basis": "forward 19 measured, backward 24-32 inferred (.agents/update-speed-levers.md)"
+ },
+ "note_train11": "base differs from train11 in loss (86.85 against 87.13) and gradient norm (424.2 against 403.3) with the same exposure operation count; train10/train11 and base-warm/base are each bitwise repeatable, so the comparison is base against rank1 of this session",
+ "tests": {
+  "gpu": "relations_once_per_update_equal_a_pass_per_microbatch_gpu: 1 passed (values and every parameter's summed gradient at 2e-5 relative; the first run failed because the fixture config froze the encoder and lazily initialised parameters drew from the microbatch seed; the test now unfreezes the encoder and reads every parameter first)",
+  "cpu": "root source_training::triplet::tests:: and count_fit: 21 passed; the CPU twin of the equality test did not finish in 3,600 s (the real encoder's CPU kernels) and is ignored with that reason",
+  "update_level": "loss bitwise equal, gradient norm within 4.3e-8 relative, all 42 module-group norms within 7.2e-7 relative (base against rank1, GPU, real 8095 batch)"
+ },
+ "host_wait": "H107 held the host until 14:46; an H107 candidate process again 15:20-15:26; the CPU test step then ran into its 3,600 s timeout",
+ "tools": "experiments/tools/update-speed/{common.sh,rank1.sh,rank1-tests.sh}"
+}
