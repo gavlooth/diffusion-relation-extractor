@@ -12,8 +12,9 @@ const sha = text => createHash('sha256').update(text).digest('hex');
 const RUN = join(import.meta.dir, 'run.sh'), RUN_ALL = join(import.meta.dir, 'run-all.sh');
 // A stand-in eval_modes: writes the report it is asked for and logs its environment and working directory's
 // burn.toml; like CubeCL it adds an autotune entry (keyed by its --output or --replay-frames path, selection
-// STAND_IN_SELECTION or 0) to the working directory's target/environment database; with --replay-frames prints one
-// replay line per frame file.
+// STAND_IN_SELECTION or 0) to the working directory's target/environment database and holds it open for
+// STAND_IN_HOLD seconds; STAND_IN_TOUCH names a file it appends to; with --replay-frames prints one replay line per
+// frame file.
 const BINARY = `#!/bin/bash
 python3 - "$@" <<'PY'
 import sqlite3, sys
@@ -28,6 +29,8 @@ value = bytes([0xa2]) + text('fastest_index') + bytes([sel]) + text('results') +
     bytes([0xa1]) + text('outcome') + bytes([0xa1]) + text('Ok') + bytes([0xa2]) + text('name') + text('k%d' % i) + text('index') + bytes([i]) for i in range(2))
 c = sqlite3.connect('target/environment/${DATABASE}')
 c.execute('insert or replace into entries values (?, ?, ?, 0)', ('autotune/0.11.1/device-0-0-cuda/stand-in', key, value)); c.commit()
+import time; time.sleep(float(os.environ.get('STAND_IN_HOLD', '0')))
+if os.environ.get('STAND_IN_TOUCH'): open(os.environ['STAND_IN_TOUCH'], 'a').write('x')
 PY
 if [ "$1" = --replay-frames ]; then for f in "$2"/*.frame; do echo "{\\"kind\\":\\"replay_frame\\",\\"file\\":\\"$(basename "$f")\\"}"; done; exit 0; fi
 while [ $# -gt 0 ]; do case "$1" in --output) out=$2; shift 2;; --cohort) cohort=$2; shift 2;; *) shift;; esac; done
@@ -36,14 +39,14 @@ echo "frames=\${DRE_TERMINAL_FRAMES:-none} profile=\${DRE_COMPONENT_PROFILE:-non
 [ -n "\${STAND_IN_FAIL:-}" ] && exit 1
 echo "{\\"cohort\\":\\"$cohort\\"}" > "$out"`;
 
-function world({ budgetMinutes = 240, used = 0, ceiling = 160 } = {}) {
+function world({ budgetMinutes = 240, used = 0, ceiling = 160, cohort = 2 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'h107-run-'));
   const file = (name, text, mode) => { const path = join(dir, name); mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text); if (mode) chmodSync(path, mode); return { path, sha256: sha(text) }; };
   const control = file('bin/control', BINARY, 0o755), candidate = file('bin/candidate', BINARY.replace('#!/bin/bash', '#!/bin/bash\n# candidate'), 0o755);
   for (const b of ['final-A', 'final-A-seed4']) { file(`${b}/model.bpk`, 'model'); file(`${b}/config.json`, b); }
   const seed4Manifest = file('final-A-seed4/manifest.json', '{}');
   const shards = [];
-  for (const [set, n] of [['decision', 3], ['cohort', 2]]) for (let i = 1; i <= n; i++) {
+  for (const [set, n] of [['decision', 3], ['cohort', cohort]]) for (let i = 1; i <= n; i++) {
     const s = file(`shards/${set}-${i}.json`, `{"records":[{"id":"${set}-${i}"}]}`);
     shards.push({ set, index: i, file: `${set}-${i}.json`, sha256: s.sha256, id: `${set}-${i}`, record_sha256: sha(`${set}-${i}`) });
   }
@@ -222,4 +225,48 @@ test('run-all: gate with the read-only master and a fresh private copy, the arms
   expect(all(7).exitCode).toBe(3);
   expect(readFileSync(join(w.out, 'gate.txt'), 'utf8')).toContain('GATE FAILED: the master is writable');
   expect(existsSync(join(w.out, 'control_seed4-decision'))).toBe(false);
+});
+
+test('look.sh: both arms in the same chunks, interleaved, from separate fresh copies, then the audit', () => {
+  const w = world({ cohort: 20 });
+  const cache = join(w.dir, 'xdg'); mkdirSync(join(cache, 'cubecl'), { recursive: true }); writeFileSync(join(cache, 'cubecl', 'default.db'), 'global');
+  const look = (out, env = {}) => Bun.spawnSync(['bash', join(import.meta.dir, 'look.sh'), w.pins, out],
+    { env: { ...process.env, DRE_SOURCE_COMMIT: 'f'.repeat(40), XDG_CACHE_HOME: cache, STAND_IN_HOLD: '0.6', ...env } });
+  const out = join(w.dir, 'look');
+  const r = look(out);
+  expect(r.exitCode).toBe(0);
+  expect(existsSync(join(out, 'control', 'kernel-environment', 'Cargo.toml'))).toBe(true);
+  expect(readFileSync(join(out, 'control', 'open-databases.txt'), 'utf8').trim()).toBe(join(out, 'control', 'kernel-environment', 'target', 'environment', DATABASE));
+  expect(readFileSync(join(out, 'user-cache-before.txt'), 'utf8')).toContain(sha('global'));
+  expect(readFileSync(join(out, 'status.txt'), 'utf8')).toContain('check passed');
+  const manifest = read(join(out, 'manifest.json'));
+  expect(manifest.chunks.map(c => c.ids)).toEqual([0, 1, 2, 3].map(c => [1, 2, 3, 4, 5].map(i => `cohort-${c * 5 + i}`)));
+  const status = readFileSync(join(out, 'status.txt'), 'utf8');
+  const starts = [...status.matchAll(/(\w+\/chunk-\d) start/g)].map(m => m[1]);
+  expect(starts).toEqual(['control/chunk-1', 'candidate/chunk-1', 'control/chunk-2', 'candidate/chunk-2', 'control/chunk-3', 'candidate/chunk-3', 'control/chunk-4', 'candidate/chunk-4']);
+  for (const s of starts) {
+    expect(read(join(out, s, 'run.json')).exit).toBe(0);
+    const p = read(join(out, s, 'provenance.json'));
+    expect(p.args).toContain('--documents 5');
+    expect(p.args).toContain('--gold-likelihood off');
+    expect(p.working_directory).toBe(join(out, s.split('/')[0], 'kernel-environment'));
+  }
+  expect(readFileSync(join(out, 'control', 'chunk-1', 'eval.err'), 'utf8')).toContain('frames=none');
+  const audit = read(join(out, 'autotune-audit.json'));
+  expect(audit.arms.control).toMatchObject({ snapshot_keys: 1, end_keys: 5, snapshot_selections_retained: true });
+  expect(audit.pairs['control,candidate'].only_first.length).toBe(4);
+  const lines = readFileSync(w.budget, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  expect(lines.length).toBe(8);
+  expect(lines[0].entries).toEqual([{ entry: 'H107', test: 'owner_descriptive_check' }]);
+}, 30000);
+
+test('look.sh stops before any candidate process when the first control process touches the user cache', () => {
+  const w = world({ cohort: 20 });
+  const cache = join(w.dir, 'xdg'); mkdirSync(join(cache, 'cubecl'), { recursive: true }); writeFileSync(join(cache, 'cubecl', 'default.db'), 'global');
+  const out = join(w.dir, 'look');
+  const r = Bun.spawnSync(['bash', join(import.meta.dir, 'look.sh'), w.pins, out],
+    { env: { ...process.env, DRE_SOURCE_COMMIT: 'f'.repeat(40), XDG_CACHE_HOME: cache, STAND_IN_HOLD: '0.6', STAND_IN_TOUCH: join(cache, 'cubecl', 'default.db') } });
+  expect(r.exitCode).toBe(4);
+  expect(readFileSync(join(out, 'status.txt'), 'utf8')).toContain('changed during the first process; stopped');
+  expect(existsSync(join(out, 'candidate', 'chunk-1'))).toBe(false);
 });
