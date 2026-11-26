@@ -1,0 +1,411 @@
+{
+ "kind": "stepped_forward_sweep",
+ "date": "2026-11-26",
+ "source": "chain_sweep::stepped_forward (GEMM per transfer plus one step kernel), not wired into production",
+ "equality": [
+  {
+   "D": 1,
+   "G": 8,
+   "Q": 1,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 1.118552575007925e-07
+  },
+  {
+   "D": 1,
+   "G": 8,
+   "Q": 8,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 4.843847136726254e-07
+  },
+  {
+   "D": 1,
+   "G": 8,
+   "Q": 32,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 4.22333556571175e-07
+  },
+  {
+   "D": 1,
+   "G": 8,
+   "Q": 128,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 6.936034537829983e-07
+  },
+  {
+   "D": 4,
+   "G": 8,
+   "Q": 1,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 1.118552575007925e-07
+  },
+  {
+   "D": 4,
+   "G": 8,
+   "Q": 8,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 4.843847136726254e-07
+  },
+  {
+   "D": 4,
+   "G": 8,
+   "Q": 32,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 5.289021487442369e-07
+  },
+  {
+   "D": 4,
+   "G": 8,
+   "Q": 128,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 6.936034537829983e-07
+  },
+  {
+   "D": 52,
+   "G": 8,
+   "Q": 1,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 1.118552575007925e-07
+  },
+  {
+   "D": 52,
+   "G": 8,
+   "Q": 8,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 4.843847136726254e-07
+  },
+  {
+   "D": 52,
+   "G": 8,
+   "Q": 32,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 7.665219072805485e-07
+  },
+  {
+   "D": 52,
+   "G": 8,
+   "Q": 128,
+   "S": 64,
+   "kind": "stepped_forward_equality",
+   "worst": 1.1625641036516754e-06
+  },
+  {
+   "D": 4,
+   "G": 32,
+   "Q": 32,
+   "S": 1024,
+   "kind": "stepped_forward_equality",
+   "worst": 2.6285798071512545e-07
+  },
+  {
+   "D": 52,
+   "G": 32,
+   "Q": 32,
+   "S": 1024,
+   "kind": "stepped_forward_equality",
+   "worst": 3.1220557161759643e-07
+  },
+  {
+   "D": 1,
+   "G": 4,
+   "Q": 1,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 1.7881393432617188e-07
+  },
+  {
+   "D": 1,
+   "G": 4,
+   "Q": 8,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 2.2351741790771484e-07
+  },
+  {
+   "D": 1,
+   "G": 4,
+   "Q": 32,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 6.518709483316343e-07
+  },
+  {
+   "D": 1,
+   "G": 4,
+   "Q": 128,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 3.3097592222475214e-07
+  },
+  {
+   "D": 4,
+   "G": 4,
+   "Q": 1,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 4,
+   "G": 4,
+   "Q": 8,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 4,
+   "G": 4,
+   "Q": 32,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 4,
+   "G": 4,
+   "Q": 128,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 52,
+   "G": 4,
+   "Q": 1,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 52,
+   "G": 4,
+   "Q": 8,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 52,
+   "G": 4,
+   "Q": 32,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  },
+  {
+   "D": 52,
+   "G": 4,
+   "Q": 128,
+   "S": 16,
+   "kind": "stepped_forward_equality",
+   "worst": 0.0
+  }
+ ],
+ "timings": [
+  {
+   "D": 1,
+   "Q": 32,
+   "blocks": 7969.0,
+   "max_seconds": 0.07995803,
+   "median_seconds": 0.079480192,
+   "min_seconds": 0.079088803,
+   "operations": 8097.0,
+   "primitive": "forward_tensor_keep_true",
+   "warmup_seconds": 0.123261068
+  },
+  {
+   "D": 1,
+   "Q": 32,
+   "blocks": 2348.0,
+   "max_seconds": 0.01671844,
+   "median_seconds": 0.016507369,
+   "min_seconds": 0.015478799,
+   "operations": 2348.0,
+   "primitive": "forward_stepped_keep_true",
+   "warmup_seconds": 0.045432002
+  },
+  {
+   "D": 1,
+   "Q": 32,
+   "blocks": 7521.0,
+   "max_seconds": 0.048632114,
+   "median_seconds": 0.047806374,
+   "min_seconds": 0.047149529,
+   "operations": 7649.0,
+   "primitive": "forward_tensor_keep_false",
+   "warmup_seconds": 0.080835834
+  },
+  {
+   "D": 1,
+   "Q": 32,
+   "blocks": 556.0,
+   "max_seconds": 0.011893618,
+   "median_seconds": 0.011892578,
+   "min_seconds": 0.011878898,
+   "operations": 556.0,
+   "primitive": "forward_stepped_keep_false",
+   "warmup_seconds": 0.012021105
+  },
+  {
+   "D": 4,
+   "Q": 32,
+   "blocks": 7969.0,
+   "max_seconds": 0.070129586,
+   "median_seconds": 0.070016707,
+   "min_seconds": 0.069922355,
+   "operations": 8097.0,
+   "primitive": "forward_tensor_keep_true",
+   "warmup_seconds": 0.089283006
+  },
+  {
+   "D": 4,
+   "Q": 32,
+   "blocks": 2348.0,
+   "max_seconds": 0.038160249,
+   "median_seconds": 0.038075242,
+   "min_seconds": 0.03788241,
+   "operations": 2348.0,
+   "primitive": "forward_stepped_keep_true",
+   "warmup_seconds": 0.039010708
+  },
+  {
+   "D": 4,
+   "Q": 32,
+   "blocks": 7521.0,
+   "max_seconds": 0.069981987,
+   "median_seconds": 0.069790452,
+   "min_seconds": 0.069775908,
+   "operations": 7649.0,
+   "primitive": "forward_tensor_keep_false",
+   "warmup_seconds": 0.094303204
+  },
+  {
+   "D": 4,
+   "Q": 32,
+   "blocks": 556.0,
+   "max_seconds": 0.032933476,
+   "median_seconds": 0.032885844,
+   "min_seconds": 0.03265591,
+   "operations": 556.0,
+   "primitive": "forward_stepped_keep_false",
+   "warmup_seconds": 0.032789845
+  },
+  {
+   "D": 52,
+   "Q": 32,
+   "blocks": 7969.0,
+   "max_seconds": 0.103703123,
+   "median_seconds": 0.10359682,
+   "min_seconds": 0.103438868,
+   "operations": 8097.0,
+   "primitive": "forward_tensor_keep_true",
+   "warmup_seconds": 0.146005622
+  },
+  {
+   "D": 52,
+   "Q": 32,
+   "blocks": 2348.0,
+   "max_seconds": 0.063323446,
+   "median_seconds": 0.063198326,
+   "min_seconds": 0.063047511,
+   "operations": 2348.0,
+   "primitive": "forward_stepped_keep_true",
+   "warmup_seconds": 0.063603876
+  },
+  {
+   "D": 52,
+   "Q": 32,
+   "blocks": 7521.0,
+   "max_seconds": 0.10379693,
+   "median_seconds": 0.103575844,
+   "min_seconds": 0.1034357,
+   "operations": 7649.0,
+   "primitive": "forward_tensor_keep_false",
+   "warmup_seconds": 0.103533396
+  },
+  {
+   "D": 52,
+   "Q": 32,
+   "blocks": 556.0,
+   "max_seconds": 0.058043793,
+   "median_seconds": 0.057378197,
+   "min_seconds": 0.057349029,
+   "operations": 556.0,
+   "primitive": "forward_stepped_keep_false",
+   "warmup_seconds": 0.057568036
+  },
+  {
+   "D": 4,
+   "Q": 128,
+   "blocks": 31777.0,
+   "max_seconds": 0.349880034,
+   "median_seconds": 0.331804161,
+   "min_seconds": 0.329742731,
+   "operations": 32289.0,
+   "primitive": "forward_tensor_keep_true",
+   "warmup_seconds": 0.779666851
+  },
+  {
+   "D": 4,
+   "Q": 128,
+   "blocks": 9164.0,
+   "max_seconds": 0.174048278,
+   "median_seconds": 0.149621782,
+   "min_seconds": 0.149486214,
+   "operations": 9164.0,
+   "primitive": "forward_stepped_keep_true",
+   "warmup_seconds": 0.281041354
+  },
+  {
+   "D": 4,
+   "Q": 128,
+   "blocks": 29985.0,
+   "max_seconds": 0.346214136,
+   "median_seconds": 0.340446167,
+   "min_seconds": 0.337037417,
+   "operations": 30497.0,
+   "primitive": "forward_tensor_keep_false",
+   "warmup_seconds": 0.29736319
+  },
+  {
+   "D": 4,
+   "Q": 128,
+   "blocks": 1996.0,
+   "max_seconds": 0.129899582,
+   "median_seconds": 0.129642047,
+   "min_seconds": 0.12944144,
+   "operations": 1996.0,
+   "primitive": "forward_stepped_keep_false",
+   "warmup_seconds": 0.129656047
+  }
+ ],
+ "program_slots": {
+  "exposure_8095_train8": {
+   "program_slot_positions": 311,
+   "slot_positions": 462,
+   "share": 0.673,
+   "cause": "revealed endpoints are alias sets (EndpointValues), which take the program path"
+  },
+  "attached_pass_8095_train8": {
+   "query_rows": 868,
+   "repeat_excluded_slots": 538,
+   "absent_sets": 1908
+  }
+ },
+ "merge": {
+  "commit": "1b4ce19",
+  "follow_up": "f9ea59b",
+  "tests": "dre-relations chain_queries triplet_head 16 passed; root eval:: production_gold batched_ 44 passed"
+ }
+}
