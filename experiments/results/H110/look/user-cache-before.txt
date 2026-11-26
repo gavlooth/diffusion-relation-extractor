@@ -1,0 +1,16 @@
+b3a2c29d941312632d66e50dac6a64e92812a91cd4c2d9f2e6afd856cafba798 1261568 2026-11-20 05:13:40.379607210 +0100 /home/christos/.cache/cubecl/default.db
+125a5256f40fef005bdbd34e9d2c6f06481212132c4cbdbb2ef90616098edad5 86016 2026-11-20 05:13:40.936605949 +0100 /home/christos/.cache/cubecl/default.db-tshm
+64af2ae772e9fed4a7ceb0b6d271ef0ea931880c0ef285d7ea48fcc9bee2d752 564472 2026-11-20 05:13:47.110591974 +0100 /home/christos/.cache/cubecl/default.db-wal
+376f3fc67de52a9534cbf22eaf7f26989f0a999abea84a4e0fa66fdf53674653 23179264 2026-11-02 23:04:59.009151195 +0100 /home/christos/.cache/cubecl/default-dre-cuda-ieee-f32-v1.db
+46f6e93d27aefeae0e6af09c05522ee41150a50d12cc9a9c14d507b335dc39b9 86016 2026-11-26 14:43:47.302842329 +0100 /home/christos/.cache/cubecl/default-dre-cuda-ieee-f32-v1.db-tshm
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 2026-11-03 22:44:44.501474621 +0100 /home/christos/.cache/cubecl/default-dre-cuda-ieee-f32-v1.db-wal
+a68a9e1cb5f82c923ad319a85e02d58f227856540f8f2b27a35809d95b9aab96 548864 2026-11-18 15:43:20.605831931 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24.db
+62f28242b453494792a1be6579db43d23a221bee32b7a4d8429f57b16d36cff8 86016 2026-11-19 19:45:49.126329056 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24.db-tshm
+168af75acf7f56282c920a38192e8e85553fb007be2298facd7f949545feeffe 2109472 2026-11-19 18:40:24.149091187 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24.db-wal
+00121da48623501837d5501d155d2f9e94d232a4d3ff1f5f02fe3b6a1dacdeba 9498624 2026-11-02 23:05:35.062043923 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24-dre-cuda-ieee-f32-v1.db
+6d718eb4580fd13228b4ae4774f7535a3b534819c5996a3ad084ca5cbbd26fc6 32768 2026-11-07 23:34:59.886647423 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24-dre-cuda-ieee-f32-v1.db-shm
+9d0975f9cc7a8f49a833caf19b9554ea22de29a2b97041ab2b34699958b5c1e8 86016 2026-11-24 04:14:04.096152243 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24-dre-cuda-ieee-f32-v1.db-tshm
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 2026-11-07 23:35:00.230601697 +0100 /home/christos/.cache/cubecl/triplet-exact-output-20261031-radius24-dre-cuda-ieee-f32-v1.db-wal
+cd13b6e14d17b17885f3f8f20ecdb76b808b8e7c397200b15cf7ec97000bdb9e 99844096 2026-11-21 02:39:39.327967653 +0100 /home/christos/.cache/cubecl/update-time-replay-1795214484-dre-cuda-ieee-f32-v1.db
+cbdecc0bd2ec4e40b81e87ab99ccd02bb00826024b67e2e4ffc0c9f2e97ea862 86016 2026-11-21 02:40:25.254453944 +0100 /home/christos/.cache/cubecl/update-time-replay-1795214484-dre-cuda-ieee-f32-v1.db-tshm
+bc988eabc85e5ffa8bf335f12f953dca98f5f713800f67377b1804940633ee31 3081792 2026-11-21 02:40:28.079423189 +0100 /home/christos/.cache/cubecl/update-time-replay-1795214484-dre-cuda-ieee-f32-v1.db-wal

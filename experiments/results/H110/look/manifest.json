@@ -1,0 +1,31 @@
+{
+  "order": "treatment, then control",
+  "arm_seconds": 379,
+  "documents": 5,
+  "registered": [
+    "Tartu",
+    "Carey Business School",
+    "Ocean Waves (film)",
+    "Siberia Governorate",
+    "Glandularia"
+  ],
+  "pinned": [
+    "Tartu",
+    "Carey Business School",
+    "Ocean Waves (film)",
+    "Siberia Governorate",
+    "Glandularia"
+  ],
+  "expected_start_seconds": 16.5,
+  "wall_limit_seconds": 1200,
+  "scoring_reserve_seconds": 60,
+  "binaries": {
+    "control": "2cd4a2887d85d8c9a2dae4e8ecabe6d6a244f96b05eab3938d1717725f1e5969 6c154bb96c725eb33a510cd6d950e3b65e4289a4",
+    "treatment": "4f15d502eef195f8dd20bcad5ce6bcd6adb10ac63390d6ab05424c79901fe0d6 3fcfe019356aa2913a89d5461f4b87ea864091f4"
+  },
+  "commits": {
+    "control": "6c154bb96c725eb33a510cd6d950e3b65e4289a4",
+    "treatment": "3fcfe019356aa2913a89d5461f4b87ea864091f4"
+  },
+  "tools": "80fdda86e79a222b8fc26566c84be427340cd448"
+}

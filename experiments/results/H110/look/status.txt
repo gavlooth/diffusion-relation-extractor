@@ -1,0 +1,11 @@
+2026-11-26T22:34:54+01:00 waiting for both locks as pid 3787346 christos@spark-05bb; tools 80fdda86e79a222b8fc26566c84be427340cd448; treatment 3fcfe019356aa2913a89d5461f4b87ea864091f4; control 6c154bb96c725eb33a510cd6d950e3b65e4289a4
+2026-11-26T22:34:54+01:00 both locks held; wall limit 1200 s from now
+2026-11-26T22:40:51+01:00 control build at 6c154bb96c725eb33a510cd6d950e3b65e4289a4 exit 0; 843 s left
+2026-11-26T22:41:15+01:00 treatment build at 3fcfe019356aa2913a89d5461f4b87ea864091f4 exit 0; 819 s left
+2026-11-26T22:41:15+01:00 roster pinned: 5 documents, 379 s per arm
+2026-11-26T22:41:16+01:00 treatment start, 379 s wall, 817 s left
+2026-11-26T22:47:36+01:00 treatment ended: {"exit":124,"seconds":379.383449433,"gpu_minutes":6.32305749055,"timed_out":true}
+2026-11-26T22:47:36+01:00 check passed: the treatment process held /home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/treatment/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db /home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/treatment/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-tshm /home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/treatment/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal; /home/christos/.cache/cubecl unchanged
+2026-11-26T22:47:36+01:00 control start, 379 s wall, 438 s left
+2026-11-26T22:51:08+01:00 control ended: {"exit":0,"seconds":211.961530278,"gpu_minutes":3.5326921713,"timed_out":false}
+2026-11-26T22:51:13+01:00 scored; 221 s of 1200 left

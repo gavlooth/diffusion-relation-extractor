@@ -1,0 +1,9 @@
+{
+  "binary_sha256": "4f15d502eef195f8dd20bcad5ce6bcd6adb10ac63390d6ab05424c79901fe0d6",
+  "cohort_sha256": "401e999a3804fd44dd5c25856d7b940f1455b8b41a8476174cce979daf35aaca",
+  "args": "--bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A --output /home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/treatment/report.json --max-slots 256 --max-calls 320 --max-padded-tokens 1 --documents 5 --cohort /home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/cohort.json --trusted-inventory /home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/data/h070-trusted-facts.json --trusted-inventory-sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1 --deadlines /home/christos/dre-scratch/experiments/slot-born-opbench/h107/decision-set/deadlines.json --gold-likelihood off --modes proposed --threads 1",
+  "environment": "CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1",
+  "working_directory": "/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/treatment/kernel-environment",
+  "wall_seconds": 379,
+  "tools_commit": "80fdda86e79a222b8fc26566c84be427340cd448"
+}
