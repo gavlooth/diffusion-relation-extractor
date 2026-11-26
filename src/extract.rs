@@ -983,9 +983,20 @@ impl Extractor {
             let mut outcomes=outcomes.into_iter();
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let statistics=run.statistics.as_mut().expect("an active document has this call's statistics");
-                for row in run.runs.iter_mut() {
+                for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     let Some(birth)=births[row.row].as_ref() else {continue;};
                     let (report,draw)=outcomes.next().expect("one outcome per row call");
+                    if dre_core::profile::component_profile_enabled() && birth.next_level!=0.0 {
+                        // Logging only (H110): a nonterminal call's held predictions with their held-row
+                        // scores, the selected candidates with their confidences and the evicted fields, so
+                        // the evictions a ranking against the selected candidates alone keeps can be counted.
+                        let scored=|&(field,score):&(FieldRef,f64)|serde_json::json!([field.slot,field.field,score]);
+                        eprintln!("{}",serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
+                            "held":report.held.iter().map(scored).collect::<Vec<_>>(),"selected":report.selected.iter().map(scored).collect::<Vec<_>>(),
+                            "evicted":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
+                            "candidates":report.candidates,"deferred":report.deferred,
+                            "returned_changed":report.returned_changed,"returned_same":report.returned_same}));
+                    }
                     let drawn=draw.iter().filter(|fact|fact[RELATION]!=no_relation).count();
                     row.draw=Some(draw);
                     row.level=birth.next_level;

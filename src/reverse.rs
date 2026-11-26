@@ -117,6 +117,9 @@ pub(crate) struct CallReport {
     /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
     /// hidden ∅ fields; the score of the last place.
     pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,pub place_cutoff:Option<f64>,
+    /// Logging only: the held predictions at the call's start with this call's held-row scores
+    /// r_f, and the candidates the dependence check selected (fallback included) with c_i.
+    pub held:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
 }
 
 /// Draw once from the second-pass joint. Sample reveal marks independently from the two
@@ -173,6 +176,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
             else {report.positive_hidden+=1;&mut report.best_positive};
         *best=Some(best.map_or(score,|v|v.max(score)));
     }
+    report.held=revealed.iter().copied().zip(remask.iter().copied()).collect();
     let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
         .chain(marked.iter().zip(confidence).map(|(&field,score)|(score,false,field))).collect::<Vec<_>>();
     ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
@@ -207,6 +211,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     if chosen.is_empty() {chosen.extend(lowest);}
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
+    report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
     for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]),candidates[i].1)?;}
     Ok(report)
 }
