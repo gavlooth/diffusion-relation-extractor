@@ -66,9 +66,6 @@ pub struct MissingCountDistribution {
     pub max_slots:usize,
     /// The state measures the law read (H095): the caller carries them to the next pass.
     pub measures:StateMeasures,
-    /// Consecutive passes, this one included, whose answer's expected correct count has not
-    /// exceeded the row's best (`CountContext::stalled`, H097); the opening rule stops on it.
-    pub stalled:usize,
     /// `log q(m)` for `m = 0..=max_slots - existing_slots`.
     pub log_probabilities:Tensor<1>,
 }
@@ -368,7 +365,7 @@ impl TripletDenoiser {
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
             let support=input.prior_log_masses.len();
             MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,filled:input.filled,
-                max_slots:input.max_slots,measures:input.measures,stalled:priors[index].context.stalled(&input.measures),
+                max_slots:input.max_slots,measures:input.measures,
                 log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
         }).collect())
     }

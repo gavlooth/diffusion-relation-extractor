@@ -147,6 +147,29 @@ fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
     }
 }
 
+/// H113 tests[0], check 1: a forward-corrupted row's stored levels are its keyed lifetime and field
+/// uniforms (the uniform's midpoint, so every level is positive): a field is hidden exactly as the
+/// forward corruption hides it, and the attached decision's lowest hidden level is the minimum over
+/// the hidden fields.
+#[test]
+fn forward_rows_reconstruct_their_keyed_reveal_levels_cpu(){
+    let gold=(0..32).map(|label|GoldTriplet{label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
+    for level in [0.8,0.5,0.2] {
+        let survivors=forward_slots(&gold,level,331,7);
+        let mut lowest:Option<f64>=None;
+        for survivor in &survivors {
+            for field in 0..CHAIN_FIELDS {
+                let uniform=f64::from(indexed_uniform(331,7,0,survivor.fact,field,REVEAL_PURPOSE));
+                assert_eq!(survivor.levels[field],survivor.lifetime*(uniform+0.5/16_777_216.0));
+                assert!(survivor.levels[field]>0.0);
+                assert_eq!(survivor.reveal[field],uniform>=level/survivor.lifetime);
+                if !survivor.reveal[field] {lowest=Some(lowest.map_or(survivor.levels[field],|l|l.min(survivor.levels[field])));}
+            }
+        }
+        assert_eq!(forward_lowest_hidden(&survivors),lowest,"level {level}");
+    }
+}
+
 /// Four trusted facts, one covered, one slot left: the count term is skipped and the document is
 /// counted under `missing_beyond_capacity` in the training report, never a failed batch.
 #[test]
@@ -189,7 +212,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
     let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
-    let [decision]=crate::extract::pre_openings(&pre,&state,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1}],31).unwrap()
+    let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,lowest_hidden:None}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
     // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with
     // fact 1, so both facts are covered and the own target is 0 (H089).
@@ -532,12 +555,12 @@ fn opening_trace_prints_every_field_cpu(){
     use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,filled:0.25,max_slots:8,
-        measures:Default::default(),stalled:0,log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
-    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open,futile:false};
-    let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,
-        kind:OpeningKind::Open,terminal:false,cap_terminal:false,futile:false};
-    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open,futile:false};
-    let counterfactual_plan=SlotBirthPlan{newborn_count:3,next_level:0.88,existing_reveal_probability:0.12,..plan};
+        measures:Default::default(),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
+    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
+    let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,
+        kind:OpeningKind::Open,terminal:false,cap_terminal:false};
+    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open};
+    let counterfactual_plan=SlotBirthPlan{newborn_count:3,next_level:0.88,..plan};
     let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16,&counterfactual,&counterfactual_plan);
     for key in ["kind","step","row","key","call","slots","n_hat","empty_mass","mu","tail_cut","expected_f1","content_change",
         "branch","newborns","level","next_level","terminal","fact_target_slots","gold_facts",
@@ -630,20 +653,8 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     for state in states.iter() {
         assert_eq!(state.measures.resolved+state.measures.unresolved,state.slots as f64);
         assert_eq!(state.measures.slots,state.slots as f64);
-        let context=dre_relations::count_features::CountContext{level:state.level,call:state.call,previous:None,..Default::default()};
+        let context=dre_relations::count_features::CountContext{level:state.level,call:state.call,previous:None};
         assert_eq!(state.scalars,dre_relations::count_features::count_scalars(&state.measures,&state.change,&context).to_vec());
-    }
-    // H097: the trainer carries the same answer progress; an own rollout whose answer has not
-    // improved for FUTILITY_PATIENCE passes has no later state.
-    for index in 0..examples.len() {
-        let mine=states.iter().filter(|state|state.example==index&&state.own).collect::<Vec<_>>();
-        let mut carried=dre_relations::count_features::CountContext::default();
-        for (position,state) in mine.iter().enumerate() {
-            if carried.stalled(&state.measures)>=dre_relations::slot_born::FUTILITY_PATIENCE {
-                assert_eq!(position+1,mine.len(),"{}: a stalled rollout stops",examples[index].record.id);
-            }
-            carried.carry(state.measures);
-        }
     }
     // (g) A capped read: max_calls 2 lets each own rollout take one exposure call at most.
     device.seed(19);

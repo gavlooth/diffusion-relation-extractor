@@ -47,19 +47,19 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 - Toy: even the tightest negative binomial with the right mean loses 1.7–2.2 facts per document that an exact count law keeps.
 
 **One call at level t.** Each step's decisions are made before any draw.
-1. **First pass** (S1, detached in training). It gives the soft mask, the content marginals, q_θ, and the content change U. U is the expected number of field values a second joint draw would change, Σ_f (1 − Σ_v p_f(v)²), taken over the unsupplied fields and read from the full distributions.
+1. **First pass** (S1, detached in training). It gives the soft mask, the content marginals and q_θ. The content change U, the expected number of field values a second joint draw would change, Σ_f (1 − Σ_v p_f(v)²), is reported as a reading only; since H113 no rule reads it.
 2. **Opening cut** (item 1). c\* is the number of j ≥ 1 with q(m ≥ j) > F\*/2, where F\* is the expected F1 of the list that maximises expected F1. F\*/2 is the F1-optimal threshold for calibrated probabilities (Lipton, Elkan and Narayanaswamy, ECML-PKDD 2014). Opening is due if c\* ≥ 1.
 3. **Openings and the next level** (item 5):
    - Due, and μ > n̂ + 1: open n̂ + 1 slots and set t′ = t·(1 − (n̂ + 1)/μ). This is the level at which the law's expected births βμ, with β = (t − t′)/t the exact share under nested deletion, equal the number opened.
    - Due, and μ ≤ n̂ + 1 (the last opening): open c\* slots and set t′ = t/2.
-   - Not due, and U ≥ 1/2: open nothing; set t′ = t/2.
-   - Not due, and U < 1/2: **stop.** The level goes to 0, every remaining field takes its value in this call's joint draw, and the list is read out.
-   - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate.
-4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t.
+   - Not due, and every hidden field's stored reveal level (step 5) is at or above t/2, or no field is hidden: **stop** (H113). The halved level would make every hidden field due, which is the forward process's own end, so the level goes to 0, every remaining field takes its value in this call's joint draw (as S2 Algorithm 3 completes a block at its last step; the timing is this design's), and the list is read out.
+   - Not due otherwise: open nothing; set t′ = t/2.
+   - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate. At capacity the law holds m = 0 only, so c\* = 0 and the rule above decides; the exit is labelled capacity.
+   - There is no other stop: the H097 futility rule and its patience constant, and the U < 1/2 rule, are deleted (H113). What that gives up: an escape while openings continue, and an uncertainty veto.
+4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t. Each newborn slot draws one lifetime τ ~ U(t′, t] and each of its fields a reveal level r = τ(1 − u) ∈ (0, τ] (design §1's forward law, one lifetime per slot as training's forward corruption draws it); the levels are stored with the state and never redrawn.
 5. **Second pass and circuit** over all slots: the exact chain joint. EMPTY is an ordinary relation value with null endpoints. One joint draw is made:
-   - a hidden field of a slot that existed before this call is revealed with probability (t − t′)/t;
-   - a newborn's field draws τ ~ U(t′, t) and stays hidden with probability t′/τ (item 2; the forward rate). Toy: this gives ln 2 at level 0.5 on every grid, against 0.653 for the previous rule;
-   - every reveal mark is a candidate; S2 Algorithm 3's dependence deferral decides first, on the condition the draw used; learned re-masking may act while t′ > 0 (D2, D5), and a held prediction is re-masked only for a selected candidate that outranks it for the held places (H110; `src/reverse.rs`).
+   - the call's marks are the due fields: a hidden field is due when its stored reveal level is at or above t′ (H113). A due field stays due until it commits, so a field the dependence check defers, or a held prediction re-masked by the place competition (which keeps its level), competes again at the next call without a new draw. For one field's first mark this is the old law, (t − t′)/t for a field of an older slot and the newborn rate above; the stored level adds memory;
+   - every mark is a candidate; S2 Algorithm 3's dependence deferral decides first, on the condition the draw used; learned re-masking may act while t′ > 0 (D2, D5), and a held prediction is re-masked only for a selected candidate that outranks it for the held places (H110; `src/reverse.rs`).
 6. **Closing** (item 3). A slot closes when its relation field is revealed as EMPTY. It keeps its ID and stays in the chain, so a later re-mask can reopen it (D2). No slot is closed while its relation field is hidden, and no slot is closed in the call that created it.
 
 **Why the openings are rounded, not drawn.**
@@ -69,7 +69,7 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 - The cut at the last opening (item 1) matters less than the review expected: against drawing at that call it changes the facts lost by −0.05 to +0.16. Where it helps is low pressure. On documents with P(at least one fact) = 0.39, the earlier "expected missing under 1/2" gate lost 0.485 facts by stopping at once with an empty list; the cut loses 0.099.
 
 **Termination and cost.**
-- The level only decreases, and C bounds the calls.
+- The level only decreases, and C bounds the calls. Once births cease, the stop fires no later than the call at which t/2 reaches the smallest positive reveal level over the materialised unsupplied fields (H113).
 - Toy (the kept clock, F known): F = 0 takes 1 call; F = 1, 2; F = 3, 3; F = 28, 6; F = 202, 9. The uniform clock took 12 in every case, and round 1's rules 7.4 for F = 1.
 - The ceiling was reached on 0.7% of documents with the reading law, and on none otherwise.
 - Price: slots that find no fact stay as revealed EMPTY. That is 8–12 per E document when the law is unsure, and slot-calls 19–42% above the uniform clock's; slot-calls are 47% below when the count is known.
@@ -205,7 +205,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | new: cost ceiling C; memory ceiling M | Chosen by measured gain against cost (C) and from device memory (M); reported when hit. M bounds the count law's support. |
 | new: F\*/2 opening cut | Derived for listing: the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. Used for opening, it assumes the count law knows as much about a newborn as the circuit will; where the circuit knows more, opening lower would pay. Left open. |
 | new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). |
-| new: one half in "U < 1/2" | Rounding the expected number of changed values to zero, as for the cut; adopted from the review. |
+| one half in "U < 1/2"; FUTILITY_PATIENCE = 2 (H097) | REMOVED with their rules (H113): the stop is the forward schedule's (§1 step 3). The 0.05 dependence threshold stays an unchanged placeholder, not a paper-derived value. |
 
 ## 7. Native input partition and operational admission (2026-11-24)
 

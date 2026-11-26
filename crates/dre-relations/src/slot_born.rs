@@ -74,8 +74,6 @@ pub struct OpeningDecision {
     pub openings: usize,
     pub next_level: f64,
     pub kind: OpeningKind,
-    /// A natural stop by the futility condition (H098), reported apart from the c*/U stop.
-    pub futile: bool,
 }
 
 fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
@@ -87,13 +85,11 @@ fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
     }
 }
 
-/// Consecutive pre-opening passes without a new best answer expected-correct count after which a
-/// row stops (H097; judgement from the H096 Tartu traces: 1 stops at dips, 3 costs 5-20 more slots).
-pub const FUTILITY_PATIENCE: usize = 2;
-
-/// H070's label-free transition from the frozen pre-opening state and four keyed count draws.
-/// A row whose answer has not improved for `FUTILITY_PATIENCE` passes (`stalled`) stops first
-/// (H097); otherwise c* opens, and with c* = 0 the content change U decides Continue or stop.
+/// H070's label-free transition from the frozen pre-opening state and four keyed count draws, with
+/// H113's end: c* opens; with c* = 0 the call is the last one (next level 0) when every hidden
+/// field's stored reveal level is at or above t/2 (`lowest_hidden`, the row's smallest; `None`
+/// when no field is hidden), i.e. when the halved level would make every hidden field due, the
+/// forward process's own end; otherwise Continue at t/2. The comparison is the due rule's (r >= t').
 pub fn opening_decision(
     law: &MissingCountLaw,
     n_hat: usize,
@@ -101,8 +97,7 @@ pub fn opening_decision(
     max_slots: usize,
     level: f64,
     four_count_draws: [usize; 4],
-    content_change: f64,
-    stalled: usize,
+    lowest_hidden: Option<f64>,
 ) -> Result<OpeningDecision, String> {
     if existing_slots > max_slots || n_hat > existing_slots {
         return Err("occupied estimate or slot count exceeds the canvas".into());
@@ -114,8 +109,8 @@ pub fn opening_decision(
     if !(level > 0.0 && level <= 1.0) || !level.is_finite() {
         return Err("diffusion level must be finite and in (0,1]".into());
     }
-    if !content_change.is_finite() || content_change < 0.0 {
-        return Err("content change must be finite and nonnegative".into());
+    if lowest_hidden.is_some_and(|r| !(r.is_finite() && r > 0.0)) {
+        return Err("a hidden field's reveal level must be finite and positive".into());
     }
     if law.probabilities.iter().any(|p| !p.is_finite() || *p < 0.0)
         || (law.probabilities.iter().sum::<f64>() - 1.0).abs() > 1e-12
@@ -139,10 +134,7 @@ pub fn opening_decision(
             tail_cut += 1;
         }
     }
-    let futile = stalled >= FUTILITY_PATIENCE;
-    let (openings, next_level, kind) = if futile {
-        (0, 0.0, OpeningKind::NaturalStop)
-    } else if tail_cut > 0 {
+    let (openings, next_level, kind) = if tail_cut > 0 {
         let openings = if expected_missing > n_hat as f64 + 1.0 {
             n_hat.saturating_add(1).min(remaining)
         } else {
@@ -154,12 +146,12 @@ pub fn opening_decision(
             level / 2.0
         };
         (openings, next, OpeningKind::Open)
-    } else if content_change >= 0.5 {
-        (0, level / 2.0, OpeningKind::Continue)
-    } else {
+    } else if lowest_hidden.is_none_or(|r| r >= level / 2.0) {
         (0, 0.0, OpeningKind::NaturalStop)
+    } else {
+        (0, level / 2.0, OpeningKind::Continue)
     };
-    Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind, futile })
+    Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind })
 }
 /// Per-call slot growth and diffusion transition shared by training and extraction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -168,14 +160,11 @@ pub struct SlotBirthPlan {
     pub newborn_count: usize,
     pub birth_level: f64,
     pub next_level: f64,
-    pub existing_reveal_probability: f64,
     pub kind: OpeningKind,
-    /// A learned natural stop; this is not the caller's operational ceiling.
+    /// The forward schedule's last call (H113); this is not the caller's operational ceiling.
     pub terminal: bool,
-    /// The operational call cap forced completion, not a learned natural stop.
+    /// The operational call cap forced completion, not the schedule.
     pub cap_terminal: bool,
-    /// The natural stop came from the futility condition (H098), not from c* = 0 and U < 1/2.
-    pub futile: bool,
 }
 
 impl SlotBirthPlan {
@@ -184,7 +173,6 @@ impl SlotBirthPlan {
         if !self.terminal {
             self.newborn_count = decision.tail_cut;
             self.next_level = 0.0;
-            self.existing_reveal_probability = 1.0;
             self.cap_terminal = true;
         }
         self
@@ -208,20 +196,14 @@ pub fn slot_birth_plan(
         OpeningKind::NaturalStop if decision.openings == 0 && decision.next_level == 0.0 => true,
         _ => return Err("opening decision kind and slot count disagree".into()),
     };
-    let probability = (level - decision.next_level) / level;
-    if !(0.0..=1.0).contains(&probability) {
-        return Err("slot birth reveal probability is outside [0,1]".into());
-    }
     Ok(SlotBirthPlan {
         first_newborn_id: existing_slots,
         newborn_count: decision.openings,
         birth_level: level,
         next_level: decision.next_level,
-        existing_reveal_probability: probability,
         kind: decision.kind,
         terminal,
         cap_terminal: false,
-        futile: terminal && decision.futile,
     })
 }
 
@@ -436,54 +418,67 @@ mod tests {
     #[test]
     fn empty_one_fact_and_opening_schedule_are_distinct() {
         let empty = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
-        let stop = opening_decision(&empty, 0, 0, 0, 1.0, [0; 4], 0.0, 0).unwrap();
+        let stop = opening_decision(&empty, 0, 0, 0, 1.0, [0; 4], None).unwrap();
         assert_eq!(stop.kind, OpeningKind::NaturalStop);
         assert_eq!(stop.openings, 0);
         assert_eq!(stop.next_level, 0.0);
         let one = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 0, 1, None).unwrap();
-        let opening = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 0.0, 0).unwrap();
+        let opening = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], None).unwrap();
         assert_eq!(opening.kind, OpeningKind::Open);
         assert_eq!(opening.openings, 1);
         assert_eq!(opening.next_level, 0.5);
         let none = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 1, 0, None).unwrap();
-        let terminal = opening_decision(&none, 1, 1, 1, 0.5, [0; 4], 0.0, 0).unwrap();
+        let terminal = opening_decision(&none, 1, 1, 1, 0.5, [0; 4], None).unwrap();
         assert_eq!(terminal.kind, OpeningKind::NaturalStop);
         assert_eq!(terminal.next_level, 0.0);
     }
 
-    /// H097: a row stops by futility exactly when its answer has not improved for
-    /// `FUTILITY_PATIENCE` passes, before c* and U are read; below that it is decided as before.
+    /// H113 tests[0]: the schedule stop fires exactly when c* = 0 and every hidden field's reveal
+    /// level is at or above t/2 (equality included, the due rule's comparison), or no field is
+    /// hidden; c* > 0 opens whatever the levels (a recurrent positive cut keeps opening); a full
+    /// canvas forces c* = 0, so the levels decide; nonpositive or non-finite levels are refused.
     #[test]
-    fn futility_stops_after_patience_passes_and_not_before() {
+    fn schedule_stop_fires_exactly_when_the_halved_level_reaches_every_hidden_field() {
         let one = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 0, 1, None).unwrap();
-        for stalled in 0..FUTILITY_PATIENCE {
-            let decision = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 5.0, stalled).unwrap();
-            assert_eq!((decision.kind, decision.openings), (OpeningKind::Open, 1), "stalled {stalled}: c* still opens");
-        }
         let none = MissingCountLaw::from_log_masses(&[0.0, f64::NEG_INFINITY], 0, 1, None).unwrap();
-        assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 5.0, 1).unwrap().kind, OpeningKind::Continue, "U governs an improving row");
-        assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 0.1, 1).map(|d|(d.kind, d.futile)).unwrap(), (OpeningKind::NaturalStop, false), "U < 1/2 stops as before, not by futility");
-        for stalled in [FUTILITY_PATIENCE, FUTILITY_PATIENCE + 3] {
-            let stop = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 5.0, stalled).unwrap();
-            assert_eq!((stop.kind, stop.openings, stop.next_level, stop.futile), (OpeningKind::NaturalStop, 0, 0.0, true), "stalled {stalled}: c* > 0 and U >= 1/2 do not keep it open");
+        let full = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
+        let level = 0.5;
+        let decide = |law: &MissingCountLaw, slots: usize, max: usize, lowest: Option<f64>|
+            opening_decision(law, 0, slots, max, level, [law.probabilities().len() - 1; 4], lowest).unwrap();
+        for lowest in [None, Some(level / 2.0), Some(level / 2.0 + 1e-12), Some(0.9)] {
+            let stop = decide(&none, 0, 1, lowest);
+            assert_eq!((stop.kind, stop.openings, stop.next_level), (OpeningKind::NaturalStop, 0, 0.0), "{lowest:?}: the last call");
+            assert_eq!(decide(&full, 1, 1, lowest).kind, OpeningKind::NaturalStop, "{lowest:?}: at capacity c* = 0 and the levels decide");
+        }
+        for lowest in [Some(level / 2.0 - 1e-12), Some(1e-9)] {
+            let go_on = decide(&none, 0, 1, lowest);
+            assert_eq!((go_on.kind, go_on.next_level), (OpeningKind::Continue, level / 2.0), "{lowest:?}: a hidden field not yet due at t/2");
+            assert_eq!(decide(&full, 1, 1, lowest).kind, OpeningKind::Continue, "{lowest:?}: full canvas, not yet due");
+        }
+        for lowest in [None, Some(0.9), Some(1e-9)] {
+            let open = decide(&one, 0, 1, lowest);
+            assert_eq!((open.kind, open.openings), (OpeningKind::Open, 1), "{lowest:?}: a positive cut opens");
+        }
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(opening_decision(&none, 0, 0, 1, level, [0; 4], Some(bad)).is_err(), "{bad}: refused");
         }
     }
 
     #[test]
     fn final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch() {
         let law = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY,f64::NEG_INFINITY,0.0],0,2,None).unwrap();
-        let decision = opening_decision(&law,0,0,2,1.0,[2;4],0.0, 0).unwrap();
+        let decision = opening_decision(&law,0,0,2,1.0,[2;4],None).unwrap();
         let ordinary = slot_birth_plan(0,1.0,&decision).unwrap();
         assert_eq!((ordinary.newborn_count,ordinary.next_level),(1,0.5));
         let capped = ordinary.at_call_cap(&decision);
-        assert_eq!((capped.newborn_count,capped.next_level,capped.existing_reveal_probability),(2,0.0,1.0));
+        assert_eq!((capped.newborn_count,capped.next_level),(2,0.0));
         assert!(capped.cap_terminal && !capped.terminal);
     }
 
     #[test]
     fn empty_canvas_can_open_and_partial_unknowns_remain_unlabeled() {
         let law = MissingCountLaw::from_log_masses(&[0.0f64.ln(), 1.0f64.ln(), f64::NEG_INFINITY], 0, 2, None).unwrap();
-        let opening = opening_decision(&law, 0, 0, 2, 1.0, [1; 4], 0.0, 0).unwrap();
+        let opening = opening_decision(&law, 0, 0, 2, 1.0, [1; 4], None).unwrap();
         assert_eq!(opening.kind, OpeningKind::Open);
         assert!(opening.openings > 0);
         let partial = partial_supervision(&["known"], &["checked"], &["unknown", "known"]).unwrap();
@@ -606,7 +601,8 @@ mod tests {
                 let remaining=canvas-slots;
                 let n_hat=filled.round() as usize;
                 let law=MissingCountLaw::from_log_masses(&prior.missing_log_weights(filled,level,remaining).unwrap(),0,remaining,None).unwrap();
-                let decision=opening_decision(&law,n_hat,slots,canvas,level,draws(&law),f64::MAX,0).unwrap();
+                // A hidden field not yet due keeps the rollout going: this check reads only the cut.
+                let decision=opening_decision(&law,n_hat,slots,canvas,level,draws(&law),Some(f64::MIN_POSITIVE)).unwrap();
                 beyond=beyond.max(log_cut(prior,filled,level,remaining));
                 if decision.expected_missing>n_hat as f64+1.0 {
                     truncated=truncated.max((filled+decision.expected_missing-prior.mean).abs());
