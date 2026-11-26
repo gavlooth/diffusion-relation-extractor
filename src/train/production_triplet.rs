@@ -402,14 +402,36 @@ struct ContentTarget {
     byte_points:Vec<[usize;4]>,
     positive_fields:usize,
     empties:usize,
+    /// Unmatched slots of a partly labelled record whose event excludes the placed facts.
+    excluded_slots:usize,
 }
 
+/// A placed fact as one tuple set: its relation × every alias's subject pair × every alias's object
+/// pair (all of them name the same entity pair, so the product holds only that fact).
+fn placed_tuples(fact:&GoldTriplet)->TupleSet{
+    let mut set=TupleSet{relations:Vec::new(),subjects:Vec::new(),objects:Vec::new()};
+    for alias in &fact.alternatives {
+        let ends=GoldTriplet::assignment(alias).endpoints;
+        if !set.relations.contains(&alias.tokens[0]){set.relations.push(alias.tokens[0]);}
+        if !set.subjects.contains(&[ends[0],ends[1]]){set.subjects.push([ends[0],ends[1]]);}
+        if !set.objects.contains(&[ends[2],ends[3]]){set.objects.push([ends[2],ends[3]]);}
+    }
+    set
+}
+
+/// The clean event of one row. A placed slot takes its fact. An unmatched slot is EMPTY on a
+/// complete record; on a partly labelled one it stays unknown (it may be an unlabelled true fact
+/// or EMPTY) but may not repeat a fact already placed in another slot (H102): the placed facts
+/// are excluded at that slot only.
 fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:&[GoldTriplet],
     absent:Vec<TupleSet>,complete:bool,no_relation:usize,none:usize)->ContentTarget{
     let mut joint=condition.clone();
     let mut byte_points=Vec::new();
-    let (mut positive_fields,mut empties)=(0,0);
+    let (mut positive_fields,mut empties,mut excluded_slots)=(0,0,0);
     joint.absent=absent;
+    let repeats=if complete {Vec::new()} else {
+        placed.iter().flatten().map(|&(fact,_)|fact).collect::<BTreeSet<_>>().into_iter().map(|fact|placed_tuples(&gold[fact])).collect::<Vec<_>>()
+    };
     for (slot,&placement) in placed.iter().enumerate() {
         if let Some((fact,index))=placement {
             let alias=&gold[fact].alternatives[index];
@@ -423,9 +445,12 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
             }
         } else if complete {
             joint.fields[slot][0]=FieldEvidence::Values(vec![no_relation]);empties+=1;
+        } else if !repeats.is_empty() && matches!(condition.fields[slot][0],FieldEvidence::Hidden) {
+            if joint.slot_absent.is_empty() {joint.slot_absent=vec![Vec::new();placed.len()];}
+            joint.slot_absent[slot]=repeats.clone();excluded_slots+=1;
         }
     }
-    ContentTarget{joint,byte_points,positive_fields,empties}
+    ContentTarget{joint,byte_points,positive_fields,empties,excluded_slots}
 }
 
 /// One document of a microbatch: its example, packed encoder row and token range there.
@@ -779,6 +804,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let absent_count=absent.iter().map(Vec::len).collect::<Vec<_>>();
         let known_negative=(0..rows).map(|row|absent_count[row]>0&&after[row]>0).collect::<Vec<_>>();
         let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
+        let mut repeat_excluded=vec![0;rows];
         let mut content=Tensor::<1>::zeros([rows],device);
         let mut byte=Tensor::<1>::zeros([rows],device);
         if after.iter().any(|&count|count>0) {
@@ -804,8 +830,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let placed=matched_aliases(&attached,&conditions,row,&doc.gold,&doc.survivors)?;
                 matched[row]=placed.iter().flatten().count();
                 let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none);
-                positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;
-                variables[row]=target.positive_fields+target.empties+usize::from(known_negative[row]);
+                positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;
+                variables[row]=target.positive_fields+target.empties+target.excluded_slots+usize::from(known_negative[row]);
                 if !target.byte_points.is_empty(){
                     // Compare nested events under this call's byte evidence, including
                     // supplied pairs, checked negatives and the current soft mask.
@@ -876,7 +902,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 (M::Documents,1.0),(M::ExhaustiveDocuments,u8::from(doc.complete) as f32),(M::LabelledFacts,doc.gold.len() as f32),
                 (M::AssignedFacts,matched[row] as f32),(M::PreBirthSlots,before[row] as f32),(M::Openings,openings[row] as f32),
                 (M::OwnDocuments,u8::from(doc.own) as f32),(M::DuplicateSlots,duplicates as f32),(M::SpareSlots,(after[row]-matched[row]) as f32),
-                (M::EmptyTargets,empty_labels[row] as f32),(M::AbsentSets,absent_count[row] as f32),(M::NoiseTime,level as f32),
+                (M::EmptyTargets,empty_labels[row] as f32),(M::RepeatExcludedSlots,repeat_excluded[row] as f32),(M::AbsentSets,absent_count[row] as f32),(M::NoiseTime,level as f32),
                 (M::SoftMaskedDocuments,u8::from(soft) as f32),
                 (M::TargetFields,positive_fields[row] as f32),(M::QueryRows,after[row] as f32)]{metric[field as usize]+=value;}
             if doc.complete{

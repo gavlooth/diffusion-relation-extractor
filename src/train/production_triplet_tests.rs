@@ -49,6 +49,41 @@ fn own_state_coverage_matches_forward_branch_cpu(){
     let fact0_only=state(2,&[Some(fact0.clone()),Some(fact0)],&[[true,false,false,false,false];2]);
     assert_eq!(covered(&fact0_only,false),1);
 }
+/// H102: on a partly labelled record every unmatched slot with a hidden relation excludes the facts
+/// placed in other slots (all their aliases), and nothing else: it stays any unlabelled fact or
+/// EMPTY. A complete record's event is unchanged (EMPTY on unmatched slots, no exclusion); a record
+/// with nothing placed, a placed slot and an unmatched slot with a revealed relation are untouched.
+#[test]
+fn repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu(){
+    let point=|token:usize,byte:usize|PointerEndpoint{token,byte_offset:byte};
+    let gold=vec![GoldTriplet{label:1,alternatives:vec![RawAlternative{tokens:[1,0,1,3,4],bytes:[0,0,0,0]},RawAlternative{tokens:[1,2,2,3,4],bytes:[0,1,0,0]}]},
+        GoldTriplet{label:2,alternatives:vec![RawAlternative{tokens:[2,5,5,6,6],bytes:[0,0,0,0]}]}];
+    let (no_relation,none)=(0,9);
+    let condition=ChainEvidence::hidden(4);
+    let placed=vec![Some((0,0)),None,None,None];
+    let partial=content_target(&condition,&placed,&gold,Vec::new(),false,no_relation,none);
+    let repeat=TupleSet{relations:vec![1],subjects:vec![[point(0,0),point(1,0)],[point(2,0),point(2,1)]],objects:vec![[point(3,0),point(4,0)]]};
+    assert_eq!(partial.excluded_slots,3);
+    assert_eq!(partial.empties,0,"partial records keep unknown slots unlabelled");
+    assert!(partial.joint.slot_absent(0).is_empty(),"the placed slot keeps its fact");
+    for slot in 1..4 {
+        assert_eq!(partial.joint.slot_absent(slot),std::slice::from_ref(&repeat),"slot {slot}");
+        assert!(partial.joint.fields[slot].iter().all(|field|matches!(field,FieldEvidence::Hidden)),"slot {slot} stays any fact or EMPTY");
+    }
+    // The unplaced labelled fact (and any unlabelled tuple) is not excluded anywhere.
+    let other=[2,5,5,6,6];
+    assert!(!(1..4).any(|slot|partial.joint.absent_at(slot).any(|set|set.relations.contains(&other[0]))));
+    // Complete record: exactly the earlier event (EMPTY on unmatched slots, no exclusion).
+    let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,none);
+    assert!(trusted.joint.slot_absent.is_empty());assert_eq!((trusted.empties,trusted.excluded_slots),(3,0));
+    for slot in 1..4 {assert_eq!(trusted.joint.fields[slot][0],FieldEvidence::Values(vec![no_relation]));}
+    // Nothing placed: no exclusion; an unmatched slot with a revealed relation is left as it is.
+    let none_placed=content_target(&condition,&[None,None,None,None],&gold,Vec::new(),false,no_relation,none);
+    assert_eq!((none_placed.excluded_slots,none_placed.joint.clone()),(0,condition.clone()));
+    let mut revealed=condition.clone();revealed.fields[2][0]=FieldEvidence::Values(vec![1]);
+    let kept=content_target(&revealed,&placed,&gold,Vec::new(),false,no_relation,none);
+    assert_eq!(kept.excluded_slots,2);assert!(kept.joint.slot_absent(2).is_empty());
+}
 #[test]
 fn trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu(){
     let (mut example,config)=example();

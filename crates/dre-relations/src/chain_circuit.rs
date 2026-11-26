@@ -130,6 +130,9 @@ pub struct ChainEvidence {
     pub fields: Vec<[FieldEvidence; CHAIN_FIELDS]>,
     /// Known-false tuples 𝒩: no slot holds any of them.
     pub absent: Vec<TupleSet>,
+    /// Per-slot known-false tuples: slot q holds none of `slot_absent[q]`. Empty, or one entry per
+    /// slot (`slot_absent`); the same per-slot exclusion program as `absent`, at that slot only.
+    pub slot_absent: Vec<Vec<TupleSet>>,
     /// Joint allowed start/end byte endpoints, restricted as pairs for each positive slot.
     pub supplied_endpoint_mentions: Option<Vec<[PointerEndpoint;2]>>,
 }
@@ -137,7 +140,15 @@ pub struct ChainEvidence {
 impl ChainEvidence {
     /// Every field hidden, nothing known about the count.
     pub fn hidden(slots:usize)->Self {
-        Self { fields: vec![std::array::from_fn(|_| FieldEvidence::Hidden); slots], absent: Vec::new(), supplied_endpoint_mentions: None }
+        Self { fields: vec![std::array::from_fn(|_| FieldEvidence::Hidden); slots], absent: Vec::new(), slot_absent: Vec::new(), supplied_endpoint_mentions: None }
+    }
+    /// The tuples slot `slot` alone may not hold (besides `absent`).
+    pub fn slot_absent(&self, slot: usize) -> &[TupleSet] {
+        self.slot_absent.get(slot).map_or(&[], Vec::as_slice)
+    }
+    /// Every tuple set slot `slot` may not hold: the document's `absent` and its own.
+    pub fn absent_at(&self, slot: usize) -> impl Iterator<Item = &TupleSet> {
+        self.absent.iter().chain(self.slot_absent(slot))
     }
 }
 
@@ -410,9 +421,13 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
         (Some(a), Some(b)) => { assert_eq!(a, b, "one supplied endpoint mention set per document"); Some(a.clone()) }
         (a, b) => a.clone().or_else(|| b.clone()),
     };
+    let slots = target.fields.len();
+    let slot_absent = if target.slot_absent.is_empty() && condition.slot_absent.is_empty() { Vec::new() } else {
+        (0..slots).map(|slot| target.slot_absent(slot).iter().chain(condition.slot_absent(slot)).cloned().collect()).collect()
+    };
     ChainEvidence { fields,
         absent: target.absent.iter().chain(&condition.absent).cloned().collect(),
-        supplied_endpoint_mentions }
+        slot_absent, supplied_endpoint_mentions }
 }
 
 /// One field's leaf ingredients under a condition: log ψ/γ (gradient-masked where

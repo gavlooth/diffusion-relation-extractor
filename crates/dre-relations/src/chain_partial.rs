@@ -201,7 +201,7 @@ impl<'a> Rows<'a> {
     /// formed as a difference, so every message, adjoint and flow of the slot is a sum of
     /// nonnegative terms, and overlapping sets are excluded once.
     fn avoiding(&mut self, source: usize, document: usize, evidence: &ChainEvidence) {
-        let (excluded, groups) = exclusion_groups(&evidence.absent);
+        let (excluded, groups) = exclusion_groups(evidence.absent_at(self.slot));
         let row = self.row(source, document, vec![(document, 1.0)]);
         let relations = self.except(document, evidence, 0, excluded.into_iter());
         self.entry(0, row, [relations; 2]);
@@ -283,7 +283,7 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
     let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
         let special = (0..documents).any(|d| slot < call.counts[d]
             && (evidence[d].supplied_endpoint_mentions.is_some() || evidence[d].fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))
-                || !evidence[d].absent.is_empty()));
+                || evidence[d].absent_at(slot).next().is_some()));
         if !special { return None; }
         let mut rows = Rows::new(banks, slot);
         for (document, evidence) in evidence.iter().enumerate() {
@@ -292,7 +292,7 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
                 for segment in 0..3 { rows.entry(segment, row, [Leaf::Plain(document); 2]); }
                 continue;
             }
-            if evidence.absent.is_empty() {
+            if evidence.absent_at(slot).next().is_none() {
                 let row = rows.row(document, document, vec![(document, 1.0)]);
                 rows.plain(row, document, evidence);
             } else {

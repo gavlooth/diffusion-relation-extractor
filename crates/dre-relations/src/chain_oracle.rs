@@ -160,7 +160,7 @@ impl Toy {
                 }
             }
         }
-        if sequence.iter().any(|tuple| evidence.absent.iter().any(|set| Self::holds(set, tuple))) { return false; }
+        if sequence.iter().enumerate().any(|(slot, tuple)| evidence.absent_at(slot).any(|set| Self::holds(set, tuple))) { return false; }
         if let Some(mentions) = &evidence.supplied_endpoint_mentions {
             if sequence.iter().any(|t| t[0]!=0&&(!mentions.iter().any(|p|p[0].token==t[1]&&p[1].token==t[2]) || !mentions.iter().any(|p|p[0].token==t[3]&&p[1].token==t[4]))) { return false; }
         }
@@ -308,7 +308,7 @@ impl RawToy {
         if tuple[0]==0 {return true;}
         let subject=[Self::point(tuple[1]),Self::point(tuple[2])];
         let object=[Self::point(tuple[3]),Self::point(tuple[4])];
-        if evidence.absent.iter().any(|set|set.relations.contains(&tuple[0])&&set.subjects.contains(&subject)&&set.objects.contains(&object)) {return false;}
+        if evidence.absent_at(0).any(|set|set.relations.contains(&tuple[0])&&set.subjects.contains(&subject)&&set.objects.contains(&object)) {return false;}
         evidence.supplied_endpoint_mentions.as_ref().is_none_or(|pairs|pairs.contains(&subject)&&pairs.contains(&object))
     }
     fn soft_weight(&self,tuple:&Tuple,condition:&ChainEvidence)->f64 {

@@ -427,7 +427,7 @@ impl ChainCall {
                     }
                 }
                 let conditions=padded.iter().map(|&&(_,d,s,_)|ChainEvidence{fields:vec![condition[d].fields[s].clone()],
-                    absent:condition[d].absent.clone(),supplied_endpoint_mentions:condition[d].supplied_endpoint_mentions.clone()})
+                    absent:condition[d].absent.clone(),slot_absent:vec![condition[d].slot_absent(s).to_vec()],supplied_endpoint_mentions:condition[d].supplied_endpoint_mentions.clone()})
                     .collect::<Vec<_>>();
                 let mut evidence=conditions.clone();
                 for (row,&&(field,..)) in padded.iter().enumerate() {evidence[row].fields[0][field]=FieldEvidence::Hidden;}

@@ -20,7 +20,7 @@ pub(super) enum DenoisingMetric {
     TransitionGateSquares,
     ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts,
     CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
-    DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, Count,
+    DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, RepeatExcludedSlots, Count,
 }
 /// Additive sums. Count likelihood has its own trusted-record denominator; surplus slots
 /// on partial records are not negative examples. `objective` is a document mean.
@@ -36,7 +36,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "exhaustive_target_variables", "exhaustive_target_nll", "exhaustive_weighted_nll", "exhaustive_byte_nll", "exhaustive_labelled_facts",
     "count_nll", "count_targets", "missing_target_sum", "assigned_facts", "pre_birth_slots", "openings", "own_documents",
     "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
-    "missing_beyond_capacity",
+    "missing_beyond_capacity", "repeat_excluded_slots",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
