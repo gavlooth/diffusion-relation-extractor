@@ -456,3 +456,61 @@ fn single_operation_timings_gpu(){
         bench("joint_draw",d,q,d*s2,&mut ||{let _=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));});
     }}
 }
+
+/// The single-operation cells of one size (DRE_OPBENCH_CELL="D,Q", default "4,32"; the production
+/// circuit size as in `single_operation_timings_gpu`): forward sweep, backward sweep with and
+/// without derivatives, posterior, scores and dependence. Per cell one warm-up, then five timed
+/// repetitions between device synchronizations, with tensor operations and fusion blocks per
+/// repetition and a digest of the output (its count, sum and sum of squares), so fusion settings
+/// can be compared on identical outputs. One JSON line per cell.
+#[test]
+#[ignore="CUDA timing; run with DRE_TEST_GPU=1"]
+fn fusion_setting_cells_gpu(){
+    use crate::chain_kernels::{backward,Differentiate};
+    use dre_core::profile::fusion_counts;
+    let device=dre_core::gpu_device();
+    let (states,groups,relations,width)=(1024,32,638,300);
+    let cell=std::env::var("DRE_OPBENCH_CELL").unwrap_or_else(|_|"4,32".into());
+    let [d,q]=<[usize;2]>::try_from(cell.split(',').map(|x|x.parse().unwrap()).collect::<Vec<_>>()).unwrap();
+    let digest=|values:Vec<f64>|serde_json::json!([values.len(),values.iter().sum::<f64>(),values.iter().map(|v|v*v).sum::<f64>()]);
+    let read=|tensors:Vec<Tensor<1>>|tensors.into_iter().flat_map(|tensor|tensor.into_data().convert::<f32>().to_vec::<f32>().unwrap())
+        .map(f64::from).collect::<Vec<_>>();
+    let flat=|tensor:Tensor<2>|{let [rows,width]=tensor.dims();tensor.reshape([rows*width])};
+    let flat3=|tensor:Tensor<3>|{let [a,b,c]=tensor.dims();tensor.reshape([a*b*c])};
+    let run=|name:&str,f:&mut dyn FnMut()->Vec<f64>|{
+        device.sync().unwrap();
+        let warm=std::time::Instant::now();let output=f();device.sync().unwrap();let warm=warm.elapsed().as_secs_f64();
+        let first=fusion_counts();
+        let mut times=(0..5).map(|_|{device.sync().unwrap();let timer=std::time::Instant::now();let _=f();device.sync().unwrap();timer.elapsed().as_secs_f64()})
+            .collect::<Vec<_>>();
+        times.sort_by(f64::total_cmp);
+        let counts=fusion_counts().since(first);
+        println!("{}",serde_json::json!({"primitive":name,"D":d,"Q":q,"median_seconds":times[2],"min_seconds":times[0],"max_seconds":times[4],
+            "warmup_seconds":warm,"operations":counts.operations as f64/5.0,"blocks":counts.blocks as f64/5.0,"digest":digest(output)}));
+    };
+    let call=Toy::random(7,q,states,groups,relations,width,true).call_repeated(&device,d);
+    let condition=vec![ChainEvidence::hidden(q);d];
+    let intrinsic=call.intrinsic();let transfer=call.transfer(&intrinsic);
+    let inputs=call.inputs(&condition,&condition);
+    run("forward_sweep",&mut ||{let pass=forward(&inputs,&intrinsic,&transfer,true);
+        read(vec![pass.log_evidence].into_iter().chain(pass.relation_entry.into_iter().map(|m|flat(m.0))).collect())});
+    let kept=forward(&inputs,&intrinsic,&transfer,true);
+    run("backward_sweep",&mut ||read(backward(&inputs,&intrinsic,&transfer,&kept,None).empty_beta.into_iter().map(|m|flat(m.0)).collect()));
+    let classes=std::array::from_fn(|f|call.potentials[f].dims()[2]);
+    run("backward_sweep_differentiating",&mut ||{
+        let derivatives=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{flows:false,classes})).derivatives.unwrap();
+        read(derivatives.leaves.into_iter().map(flat3).collect())});
+    run("posterior",&mut ||{let posterior=call.evidence_posterior(&condition);let marginals=call.field_marginals(&posterior);
+        read(std::iter::once(marginals.relation).chain(marginals.endpoints).map(flat3).collect())});
+    let pass=call.condition_pass(&condition);
+    let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
+    let mut held_flags=vec![vec![[false;CHAIN_FIELDS];q];d];
+    for document in &mut held_flags {for flags in document.iter_mut() {flags[RELATION]=true;}}
+    let shift=|tensor:&Tensor<3>|tensor.clone()*0.7+0.2;
+    let held=HeldRows{relation:shift(&call.potentials[RELATION]),endpoints:std::array::from_fn(|f|shift(&call.potentials[f+1])),
+        byte_queries:std::array::from_fn(|_|Tensor::zeros([d,q,1],&device)),held:held_flags,byte_sums:None};
+    run("scores",&mut ||{let scores=call.scores(&pass,&sample,&held);
+        scores.confidence.iter().chain(&scores.remask).flatten().flatten().flatten().copied().collect()});
+    let candidates=vec![(0..q).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field})).collect::<Vec<_>>();d];
+    run("dependence",&mut ||call.dependence(&pass,&sample,&candidates).into_iter().flatten().collect());
+}
