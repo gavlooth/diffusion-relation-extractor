@@ -1,0 +1,127 @@
+{
+  "id": "H110-re-mask-only-for-committing-challengers",
+  "created": "2026-11-26T21:06:43Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h110/report.mjs ENTRY OUT_DIR --tier N",
+    "note": "Registration only: nothing is built and nothing runs until the critic's one pass has returned its changes and they are applied (AGENTS.md, owner's rules of 2026-11-26). Training of any kind is outside this entry and waits for the owner's explicit go. Every tier is a look read against the predictions below; none adopts anything by itself."
+  },
+  "follows": {
+    "entries": ["H109-working-level-throttled-by-the-state", "H108-count-law-baseline-conditioned-on-the-level", "H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one"],
+    "reason": "H109 was withdrawn: a level that cannot exceed the birth levels inherits the old clock's collapse. Its critic named the reveal competition (src/reverse.rs:176-210) the better-supported binding defect: in the saved H107 look (candidate arm) the dependence check defers 77% of the candidates and 29% of the revealed fields are re-masked per call, so the net reveal is about 2% of the hidden fields per call (background below)."
+  },
+  "requested_by": "Lead (coordinating agent), 2026-11-26: verify the order of re-masking and deferral in src/reverse.rs against the sources and, if the code evicts held fields for challengers that are then deferred, register one fix.",
+  "owner_approval": {
+    "registration_and_tiers": {"status": "not required", "reason": "A CPU fixture check and one fixed-checkpoint look of 10 GPU-minutes: no training and no property weakened (AGENTS.md: ask only before weakening D1-D10, before training, before deleting what a commit cannot undo)."},
+    "training": {"status": "required", "reason": "Training exposure runs the same reverse_call (below), so any training with the reordered call changes the own-trajectory states the model learns from; it needs the owner's explicit go and a new entry."}
+  },
+  "code_verification": {
+    "commit": "slots-born 852463f0 (src/reverse.rs unchanged since 4c040491; identical in lines 120-215 to empty-versus-fact-at-temperature-one ae3fa64e, from which the H107 look's candidate binary was built).",
+    "order_in_reverse_call": [
+      "Draw under the call's starting condition: reverse.rs:132-133 `let condition=state.condition(); let draw=law.draw(&condition)?;`.",
+      "Every mark becomes a candidate whatever its rank: reverse.rs:181-182 `for (i,(score,already,field)) in ranked.into_iter().enumerate() { if !already {candidates.push((field,score));continue;}`.",
+      "The places are the number of revealed fields; a held field below them is re-masked at once: reverse.rs:184 `if i<revealed.len() {` ... reverse.rs:186-191 `} else { let value=state.revealed.remove(&field).expect(\"predicted field\"); ... state.remasked_values.insert(field,value);report.remasked.push(field);`.",
+      "Only afterwards the dependence check, on the state with the evictions already applied: reverse.rs:197 `let dependence=if fields.len()>1 {law.dependence(&state.condition(),&draw,&fields)?} else {vec![0.0;fields.len()]};`, reverse.rs:206-207 `let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>(); if chosen.is_empty() {chosen.extend(lowest);}`, reverse.rs:210 commits `chosen` only.",
+      "Nothing restores an evicted field when the mark that took its place is deferred; the evicted value is kept only in remasked_values for the returned_same/returned_changed counts (reverse.rs:216-218)."
+    ],
+    "smallest_case": "Held A revealed with held-row score r_A; marks B and C with confidences c_B > r_A > c_C; threshold tau with delta_B >= tau > delta_C. Ranked B, A, C (reverse.rs:178); one place (revealed.len() = 1), so B takes it and A, at index 1, is re-masked (184-191); candidates = [B, C] (182); two candidates, so delta is computed (197) on the condition without A; chosen = [C] (206), B deferred (208), C committed (210). Result: A is re-masked for B, which is then deferred, and C, which ranked below A, is committed in its stead. Smallest case that leaves a place empty: held A1, A2 and marks B, C with c_B, c_C above both held scores and delta_B > delta_C >= tau: both held fields are re-masked, no candidate passes, the fallback commits C alone (204-207); the revealed count falls from 2 to 1. With one held field and one mark no deferral is possible (a single candidate gets delta 0 at 197 and commits), so these are the smallest cases.",
+    "condition_mismatch": "The draw and the scores (reverse.rs:133, 167) use the starting condition; delta (reverse.rs:197) uses the condition after the evictions. In batched extraction this costs a second condition pass whenever a row evicted anything (extract.rs:589-599: `let base=(kept!=evidence).then(||step.call.condition_pass(&kept));`).",
+    "training_side": "Training exposure calls the same function: production_triplet.rs:714 `refinement_calls(&post,&mut state,&slots.reference,&mut row_calls,config.guidance.dependence_threshold)?;` -> extract.rs:684-688 run_reverse -> reverse_call. One change covers exposure and extraction."
+  },
+  "sources_on_the_order": {
+    "S2": "Algorithm 3 (App. D.1), line 7: 'Compute proposals x-hat, confidences c, and scoring distribution q_t^dep from the current sequence x'; lines 11-19: select candidates C, compute delta_i by Eq. (12), S <- {i in C : delta_i < tau}, else argmin delta; line 22: x^i <- x-hat^i for i in S. Eq. (12): delta_i = |log p(x-hat_i | x-hat_-i, x_t) - log p(x-hat_i | x_t)|, the same x_t the proposals were drawn under. Commits are absorbing; S2 has no re-masking of its own (ReMDM appears only as a baseline, App. A.3.3).",
+    "S1": "Soft masking changes the input of still-masked positions; its own sampler is MDLM unmasking, and it is also run with ReMDM, whose re-masking is a per-token time-dependent probability sigma_t (S2 App. A.3.3: 'A time dependent remasking probability sigma_t controls how aggressively the decoder revises its current solution'), not a contest between revealed tokens and proposals.",
+    "reading": "Neither source has a competition between held fields and proposals, so neither prescribes an order for it, and neither lets a commit be undone by a proposal that is not itself committed. The competition and its order (places first, then delta on the kept set) are this project's design for the owner's learned re-masking (owner 2026-10-19, 'Remasking (revision) is learned, not a fixed rule'; docs/faithful_head_plan.md section A4 steps 5-7). Where the code departs from a source is delta's condition: S2 computes delta on the x_t the proposals were drawn under; the code computes it after the evictions."
+  },
+  "background_saved_look": {
+    "source": "Saved H107 look, candidate arm, chunks 1-2 (report.json sha256 0b3eeaede52c6e4dbc465d46ae37d88855e5812f67b97272b9983526221dc16c and 8b120816e9fc0dd37b2d00dadb3bacf5bb6efc6774d6ce8212a08f93c1ddb693; copies of $R5/h107/look/candidate). Per-record table experiments/results/H110-background/call-records.tsv (sha256 7d812d40974008b5b434d6a47271a4aafeeabd2aec795503a919d0478dde53f3), produced by the jq command in its 'method' field. Descriptive background on seen documents; decides nothing.",
+    "method": "One record per document and call: modes.proposed_entities.documents[].refinement.steps[], summed over the document's trajectories (up to 4). A trajectory's last call commits every mark without the dependence check and never re-masks (reverse.rs:163-165); its commits are width - candidates (this difference is nonzero exactly on the records with a stop). Checked commits = committed - (width - candidates).",
+    "counts": "136 records on 10 documents, 114 with candidates. Hidden fields 39,651; marked 12,308 (31%); candidates 9,523; deferred 7,331 (77% of candidates); checked commits 2,192; last-call commits 2,785; revealed fields at call start 4,696; re-masks 1,366 (29% of revealed). Checked commits minus re-masks 826 (2.1% of hidden). Records with re-masks > 0: 102. Records with re-masks > checked commits: 9 (2 of them single-trajectory: Ocean Waves (film) step 10, 7 re-masks against 6 commits; Carl Dix step 10, 13 against 7). Records with re-masks > 0 and checked commits <= 1: 0. Records with candidates whose checked commits minus re-masks is <= 0: 14 of 114. Sum over records of max(0, re-masks - checked commits): 31.",
+    "what_cannot_be_counted": "Re-masks and commits are different fields; neither count says which evicted field's place went to a mark that committed. The reports carry no field identities, no per-trajectory split (except the 32 single-trajectory records) and only the record's total of deferred candidates. A mark below the place cutoff can commit without taking a place, so re-masks <= commits does not show that every eviction had a committed place-taker. The 31 is only a lower bound on evictions whose place-taker was deferred; the true number, and per-trajectory fallback calls, need a per-field trace."
+  },
+  "claim": "GUESS. If a held field is re-masked only when a candidate that outranks it is actually committed in the same call (dependence check first, on the condition the draw used; then the committing candidates compete with the held fields for the places), then fewer revealed fields are lost per call, the net reveal per trajectory-call rises and fewer slots are fully hidden at the stop, with no fewer right and no more wrong facts at the last call.",
+  "mechanism": "Reorder inside reverse_call (reverse.rs:176-210): (1) draw, marks, confidences and held-row scores as now; (2) every mark is a candidate as now; delta on the call's starting condition (the one the draw used, S2 Eq. (12)); chosen = {delta < tau}, else the lowest delta, as now; (3) rank the held fields together with the chosen candidates by score with the existing tie rule (held before proposals at equal score, then field order); the held fields outside the top revealed.len() places are re-masked; (4) commit every chosen candidate, as now. A held field is therefore re-masked only if at least revealed.len() fields of held plus chosen outrank it, which needs at least one committing candidate above it. The last call is unchanged (commits every mark, no re-mask).",
+  "deletes": "The eviction before the dependence check (reverse.rs:181-193 move behind 206-208); the second condition built from the kept set and its extra condition pass in batched calls (extract.rs:589-599 `kept`, `base`; delta then always reads the call's pass); the docs' statement that a re-mask before the dependence step changes delta's condition and takes a new pass (docs/faithful_head_plan.md section A4 step 2) and 'delta_i on C_k conditioned on the kept revealed set' (step 7), updated with the change. No new part, no new constant: the places stay revealed.len(), the threshold, the fallback, the scores and the tie rule are unchanged.",
+  "hard_questions": {
+    "i_revision": "Re-masking still acts and is still decided by the circuit's held-row leave-one-out score (owner requirement). It now needs a committing challenger: a held field outranked only by deferred proposals stays revealed in that call and competes again in the next.",
+    "ii_progress": "In a non-last call the revealed count can no longer fall (evictions <= committed candidates ranked above the evicted fields), so net reveal per call is >= 0 per trajectory. Termination is not made faster by itself: the fallback still commits one field when every candidate is deferred, and 77% deferral stays.",
+    "iii_training": "Exposure runs the same reverse_call (production_triplet.rs:714 -> extract.rs:684-688), so training and extraction stay one rule (D6). final-A was trained on own-trajectory states made under the current order; tier 2 measures the decoding change on that fixed checkpoint only. Training under the new order needs the owner's go and a new entry.",
+    "iv_what_it_cannot_fix": "The count law (the H062 baseline that keeps P(m = 0) small, H108), the clock (level * (1 - openings / mean) or level / 2, H108/H109), the dependence threshold 0.05 (a placeholder awaiting its stated rule; it causes the 77% deferral), the decoding temperature and the futility stops stay as they are. If most evictions already have committed place-takers, the effect is small: the saved reports prove only 31 evictions without one."
+  },
+  "signature": [
+    {"metric": "net_reveal_per_trajectory_call", "direction": "up", "min_effect": 0},
+    {"metric": "terminal_fully_hidden_slot_share", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "last_call_right", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_call_wrong", "direction": "not_up", "tolerance": 0},
+    {"metric": "last_call_missed", "direction": "not_up", "tolerance": 0},
+    {"metric": "unjudged_emitted_per_document", "direction": "not_up", "tolerance": 0}
+  ],
+  "no_effect": "Paired treatment-minus-control estimates with canonical-document 95% intervals by the decide.mjs rule, trajectories averaged within document. No effect: the intervals of net reveal per trajectory-call and of the fully hidden share at the stop both include zero (unresolved, not equivalence). Harm: the interval of last-call right lies below zero or that of last-call wrong above zero. No self-set thresholds, document votes or adoption verdict; five seen documents are descriptive.",
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Kept: every unsupplied field stays revisable until the last call; a held field is re-masked whenever a committing field outranks it for the places. Revision by deferred proposals, which no source has, is removed.",
+    "D3": "Unchanged; delta now reads the same starting state the draw and the scores read.",
+    "D4": "Unchanged: corruption and objective as now.",
+    "D5": "Kept: visibility can still decrease by revision; it no longer decreases for a proposal that is not committed.",
+    "D6": "Kept: exposure and extraction call the same reverse_call; no inference-only path.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged: output from the circuit at the last call.",
+    "D9": "Tier 2 reports first- and last-call right, wrong and missed side by side; gold likelihood off is labelled 'D9 likelihood unavailable'.",
+    "D10": "Tier 2 reports calls, slots, seconds per document and GPU minutes per arm; the change removes one condition pass on calls with evictions."
+  },
+  "faithful_first": "Not a departure from a source. Re-masking is the owner's requirement beyond S1 and S2 (S2 commits are absorbing; S1 is run with MDLM unmasking or ReMDM's per-token re-mask probability); no source orders a contest between held fields and proposals. The reorder makes the dependence check faithful to S2 Algorithm 3 line 7 and Eq. (12) (delta on the x_t the proposals were drawn under), and keeps the owner's learned re-masking scored by the circuit.",
+  "confounders": [
+    "Seen documents (report cohort): descriptive only; any adoption needs a later tier on unseen documents, registered separately.",
+    "The two arms run different binaries (parent and change): kernel snapshot copies with the Cargo.toml marker, the /proc/PID/fd check and the autotune audit as in the H107 look.",
+    "final-A was trained on exposure under the current order; the treatment's states are partly new to it.",
+    "Per-call counts in report.json are summed over trajectories; the treatment's per-trajectory invariant (re-masks <= checked commits) can be read only as the record-level sum."
+  ],
+  "risks": [
+    "Revealed wrong fields stay longer when only deferred proposals outrank them; the last-call wrong guardrail reads this.",
+    "More revealed fields change the count law's input and the stop; calls and slots may rise or fall; reported, not gated.",
+    "With 300 s per arm some documents may not be reached; they are listed and not scored."
+  ],
+  "operations": {
+    "order": "One critic pass returning exact changes; apply them; then the change, the fixtures of tests[0] and the reader experiments/tools/h110/report.mjs with a synthetic test, committed before any real file is read; tests[0]; tests[1] only if tests[0] passes. No training at any point without the owner's explicit go.",
+    "rules": "Each test readable within 20 minutes counting build, setup, run and scoring (AGENTS.md); if a test cannot fit, it does not start. Builds and runs on dgx-christos only: CPU under /home/christos/dre-scratch/experiments/runner.lock with -j 6, GPU under that lock and /tmp/dre-gpu.lock, never beside another job, nothing under /mnt."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "cost_basis": "CPU on dgx-christos under runner.lock, -j 6: incremental build and run of the root crate's reverse tests on the change commit (cargo test --lib reverse). The 20 minutes include the build; if the build has not finished by then the tier is stopped and reported as not evaluable within the owner's limit.",
+      "command": "bash experiments/tools/h110/fixtures.sh COMMIT OUT_DIR (written with the change)",
+      "purpose": "(a) reverse_call fixtures with a scripted CallLaw (scores and delta per field, as reverse_tests.rs's Law).",
+      "checks": [
+        "A held field is never re-masked in a call in which no candidate that outranks it commits: the smallest case above (held A; marks B > A > C; delta_B >= tau > delta_C) keeps A, commits C and defers B; the two-held case keeps A1 and A2 and commits C alone.",
+        "When every candidate that outranks a held field commits, the re-masked set equals the held fields outside the top revealed.len() places, as now: on such fixtures the kept set, re-masked set and commits equal those of the parent commit's reverse_call.",
+        "Otherwise unchanged: the joint draw, the marks (same RNG stream), confidences, held-row scores, candidates and the last call's commit-all are identical to the parent's; on calls where the parent evicts nothing, the whole CallReport and state are identical; delta is asked under the call's starting condition.",
+        "In a non-last call the revealed count never falls (randomized fixtures over scores and delta, 64 seeds).",
+        "The existing reverse tests pass unchanged except where they assert eviction by a deferred proposal; any such assertion is listed with its reason."
+      ],
+      "predicted_signature": "All checks pass.",
+      "no_effect_or_harm": "Any failure blocks tests[1]."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "cost_basis": "Hard 20 minutes from start to readable result: builds of eval_modes at the parent and at the change (CPU, runner.lock, -j 6; if both are not built by minute 8 the tier stops as not evaluable), two arms of 300 s wall each (10 GPU-minutes, inside the 15 GPU-minute cap; 20 minutes minus the 8 for builds and 2 for setup and scoring), treatment first; documents not reached are listed. The H107 look's candidate arm took 54.3 s per document plus about 11 s process start, so five documents need about 283 s.",
+      "command": "DRE_SOURCE_COMMIT=... bash experiments/tools/h110/look.sh PINS OUT; bun experiments/tools/h110/report.mjs ENTRY OUT --tier 2 (written with the change)",
+      "purpose": "(b) One GPU look on five seen documents in this order: Tartu, Carey Business School, Ocean Waves (film), Siberia Governorate, Glandularia. final-A as in the H107 look (no reset), seed 20261015, gold likelihood off, the H107 look's settings and DRE_COMPONENT_PROFILE=1 (terminal_slot lines); per-arm fresh kernel-environment copy of the read-only master with the empty Cargo.toml marker, open-file check, ~/.cache/cubecl hashed before and after and never touched. Treatment: the change commit. Control: its parent.",
+      "readings": "Per document, both arms side by side, trajectories averaged within document: per non-last trajectory-call checked commits, re-masks and net reveal (from refinement.steps: checked commits = committed - (width - candidates), trajectory-calls = trajectories minus stops per record); deferred share; share of slots fully hidden and fully revealed at the stop (terminal_slot hidden flags); stop kinds, calls, slots at stop; first- and last-call right, wrong and missed; emitted and unjudged; seconds per document and GPU minutes per arm; the record-level lower bound sum of max(0, re-masks - checked commits) in both arms (0 is required in treatment by construction; any other value marks the build wrong). Paired treatment minus control with canonical-document 95% intervals by decide.mjs.",
+      "predicted_signature": "Net reveal per trajectory-call up and the fully hidden share at the stop down, treatment minus control.",
+      "no_effect_or_harm": "No effect: both signature intervals include zero. Harm: last-call right interval below zero or last-call wrong interval above zero. Pair only identical records and seeds; list timeouts and missing pairs, never score them as zeros. Label D9 likelihood unavailable. No extra run."
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registered 2026-11-26; nothing built, nothing run. For the critic's one pass: whether the code verification and the smallest cases are right; whether reading S1/S2 as silent on the order (and S2's delta condition as the departure) is right; whether keeping places = revealed.len() and ranking held fields against chosen candidates only is the plain reorder or a new rule; whether D2 and D5 are kept; whether 300 s per arm and the 8-minute build limit fit the 20-minute rule."
+  },
+  "decision": null
+}
