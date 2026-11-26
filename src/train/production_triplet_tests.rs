@@ -482,6 +482,126 @@ fn batched_objective_equals_each_document_alone_cpu(){
     assert_eq!((documents,targets),(alone_documents,alone_targets));
 }
 
+/// The relation definitions encoded once per update (`UpdateRelations`) give the same objective
+/// and the same gradient in every parameter as the path it replaced, one tracked encoder pass per
+/// microbatch (reproduced here as the reference): two microbatches of five documents through both
+/// branches, the real encoder on the fixture definitions, fixed random banks for the documents and
+/// the same device seed per microbatch on both sides. Values at f32 rounding; gradients at f32
+/// summation order (Σ_m Jᵀg_m against Jᵀ Σ_m g_m).
+fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device){
+    use burn::module::{Module,ModuleVisitor,Param};
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.dependence_threshold=1e3;
+    // The encoder trains (the production H087 options), so the definitions carry a gradient.
+    config.train.freeze_encoder=false;
+    let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
+    let one=gold_identities(&partial,&config).unwrap();
+    let two=vec![one[0],[2,one[0][1],one[0][2]]];
+    let examples=vec![copy("trusted-own",Some(one.clone())),copy("trusted-forward",Some(one)),
+        copy("partial-own",None),copy("partial-forward",None),copy("trusted-two-own",Some(two))];
+    let wanted=[true,false,true,false,true];
+    let own=|seed:u64,index:usize|indexed_uniform(seed,source_key(&examples[index],0,index,seed),0,0,0,EXPOSURE_PURPOSE)<0.5;
+    let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let banks=examples.iter().map(|example|{
+        let bank=||Tensor::<3>::random([1,example.tokenized.len(),hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        (bank(),bank())
+    }).collect::<Vec<_>>();
+    // Parameters draw their initial values when first read: read every one now, while the stream
+    // is at seed 7, so each microbatch's own seed alone decides its draws (the linker's dropout) on
+    // both sides, whichever side reads a parameter first.
+    struct Read;
+    impl ModuleVisitor for Read {fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}}
+    model.visit(&mut Read);
+    device.sync().unwrap();
+    let (max_slots,max_calls)=(2,3);
+    let microbatches=[vec![vec![0,1],vec![2]],vec![vec![3],vec![4]]];
+    let run=|micro:usize,relations:Tensor<2>|{
+        let placement=microbatches[micro].clone();
+        let tokens=placement.iter().map(|row|row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>()).max().unwrap();
+        let packed=|pick:fn(&(Tensor<3>,Tensor<3>))->Tensor<3>|Tensor::cat(placement.iter().map(|row|{
+            let mut parts=row.iter().map(|&index|pick(&banks[index])).collect::<Vec<_>>();
+            let used=row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>();
+            if used<tokens {parts.push(Tensor::zeros([1,tokens-used,hidden],&device));}
+            Tensor::cat(parts,1)
+        }).collect(),0);
+        let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
+            relays_final:Tensor::zeros([placement.len(),16,4,hidden],&device)};
+        let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
+        device.seed(100+micro as u64);
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,tokens,false).unwrap()
+    };
+    // Reference: a tracked encoder pass inside every microbatch, differentiated by its backward.
+    let reference=(0..microbatches.len()).map(|micro|run(micro,model.encode_prepared_relations(&inventory))).collect::<Vec<_>>();
+    let mut relations=UpdateRelations::encode(&model,&inventory,config.train.freeze_encoder);
+    let once=(0..microbatches.len()).map(|micro|{
+        let mut objective=run(micro,relations.leaf().clone());
+        relations.add(objective.relation_gradient.take());
+        objective
+    }).collect::<Vec<_>>();
+    let encoder=relations.backward(&model).expect("the definitions receive a gradient");
+    let failures=std::cell::RefCell::new(Vec::new());
+    let close=|expected:&[f32],actual:&[f32],what:&str|{
+        if expected.len()!=actual.len() {failures.borrow_mut().push(format!("{what}: {} values against {}",expected.len(),actual.len()));return;}
+        let scale=expected.iter().chain(actual).fold(1.0f32,|scale,value|scale.max(value.abs()));
+        let wrong=expected.iter().zip(actual).enumerate().filter(|(_,(a,b))|(*a-*b).abs()>2e-5*scale).collect::<Vec<_>>();
+        if let Some(&(index,(a,b)))=wrong.first() {
+            let worst=wrong.iter().map(|(_,(a,b))|(*a-*b).abs()).fold(0.0f32,f32::max);
+            failures.borrow_mut().push(format!("{what}: {} of {} values differ (worst {worst}, scale {scale}; first [{index}] {a} per microbatch against {b} once)",
+                wrong.len(),expected.len()));
+        }
+    };
+    for (micro,(a,b)) in reference.iter().zip(&once).enumerate() {
+        close(&host(a.total.clone().inner()),&host(b.total.clone().inner()),&format!("microbatch {micro} total"));
+        close(&host(a.denoising_metrics.clone().inner()),&host(b.denoising_metrics.clone().inner()),&format!("microbatch {micro} metrics"));
+        assert!(a.relation_gradient.is_none(),"the reference's definitions are no leaf");
+    }
+    /// Per float parameter (module path), the sum of its gradient over the given sets (None when no set has one).
+    struct Summed<'a>{sets:Vec<&'a GradientsParams>,path:Vec<String>,out:Vec<(String,Option<Vec<f32>>)>}
+    impl ModuleVisitor for Summed<'_> {
+        fn enter_module(&mut self,name:&str,_kind:&str) {self.path.push(name.into());}
+        fn exit_module(&mut self,_name:&str,_kind:&str) {self.path.pop();}
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            let sum=self.sets.iter().filter_map(|set|set.get::<D>(param.id)).map(|tensor|tensor.into_data().to_vec::<f32>().unwrap())
+                .reduce(|a,b|a.iter().zip(&b).map(|(a,b)|a+b).collect());
+            self.out.push((format!("{} {:?}",self.path.join("."),param.dims()),sum));
+        }
+    }
+    let summed=|sets:Vec<&GradientsParams>|{let mut visitor=Summed{sets,path:Vec::new(),out:Vec::new()};model.visit(&mut visitor);visitor.out};
+    let expected=summed(reference.iter().map(|objective|objective.gradients.as_ref().expect("an attached objective has gradients")).collect());
+    let actual=summed(once.iter().map(|objective|objective.gradients.as_ref().expect("an attached objective has gradients"))
+        .chain(std::iter::once(&encoder)).collect());
+    let mut compared=0;
+    for ((name,a),(_,b)) in expected.iter().zip(&actual) {
+        match (a,b) {
+            (Some(a),Some(b))=>{close(a,b,name);compared+=1;}
+            (None,None)=>{}
+            (Some(_),None)=>failures.borrow_mut().push(format!("{name}: a gradient per microbatch only")),
+            (None,Some(_))=>failures.borrow_mut().push(format!("{name}: a gradient once only")),
+        }
+    }
+    let projection=encoder.get::<2>(model.relation_definition_projection.weight.id).expect("the projection is differentiated");
+    assert!(host(projection).iter().any(|value|*value!=0.0),"the definitions' projection receives a nonzero gradient");
+    let failures=failures.into_inner();
+    assert!(failures.is_empty(),"{} mismatches over {compared} parameters:\n{}",failures.len(),failures.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+#[ignore = "the real encoder's CPU kernels did not finish this test in 3,600 s; the GPU twin is the routine check"]
+fn relations_once_per_update_equal_a_pass_per_microbatch_cpu(){
+    relations_once_per_update_equal_a_pass_per_microbatch(Device::cpu().autodiff());
+}
+
+#[test]
+fn relations_once_per_update_equal_a_pass_per_microbatch_gpu(){
+    relations_once_per_update_equal_a_pass_per_microbatch(dre_core::gpu_device().autodiff());
+}
+
 /// During the warm-up updates no occurrence takes its own trajectory; outside them the choice is
 /// exactly today's draw `< 0.5` for every key. An update at probability 0 runs only forward rows.
 #[test]
