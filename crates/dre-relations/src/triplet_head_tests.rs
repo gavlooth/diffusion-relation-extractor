@@ -306,8 +306,10 @@ fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
     let initial=values(&call.log_initial);let initial_gates=values(&call.initial_gates);
     let mut rho=(0..states).map(|z|(f64::from(initial[z])+f64::from(initial_gates[z])).exp()).collect::<Vec<_>>();
     let total=rho.iter().sum::<f64>();for value in &mut rho {*value/=total;}
+    // Presence (EMPTY against a fact) is decided at temperature 1 (H107 candidate 1): the relation
+    // weights read γ·(log ψ/γ) = log ψ.
     let relation_potential=values(&call.potentials[0]);let relation_table=values(&call.tables[0]);
-    for z in 0..states {let weights=(0..LABELS).map(|r|(f64::from(relation_potential[r])+f64::from(relation_table[r*states+z])).exp()).collect::<Vec<_>>();
+    for z in 0..states {let weights=(0..LABELS).map(|r|(f64::from(relation_potential[r])*f64::from(gamma)+f64::from(relation_table[r*states+z])).exp()).collect::<Vec<_>>();
         rho[z]*=weights.iter().enumerate().filter(|(r,_)|*r!=NO_RELATION).map(|(_,v)|v).sum::<f64>()/weights.iter().sum::<f64>();}
     let weights=values(&call.log_transition);let gates=values(&call.gates);let mut entry=vec![0.0;states];
     for from in 0..states {let row=(0..states).map(|to|f64::from(weights[from*states+to]).exp()*f64::from(gates[(from/block)*groups+to/block])).collect::<Vec<_>>();

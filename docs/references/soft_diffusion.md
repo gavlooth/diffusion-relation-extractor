@@ -119,6 +119,16 @@ A property above may be dropped or weakened only by an entry here, written after
 
 **READ FROM A SOURCE — Spark acceptance adaptation, 2026-11-16:** [The prospective CUDA amendment](../../experiments/results/H035-spark-cuda-amendment.json) and [independent approval](../../experiments/results/H035-spark-cuda-critic-review.md) retain the full CPU/device/native conjunction, mathematical oracles, seeds, draw counts and numerical assertions. The recorded Vulkan staging-write overwrite is a backend-specific negative result, not diffusion success or CUDA evidence. No D-property changes; deployment remains conditional on actual execution.
 
+## Extra adaptation — presence at temperature 1 (H107 candidate 1, branch `empty-versus-fact-at-temperature-one`, 2026-11-26)
+
+**Extra task adaptation: exempt per-slot presence, not fact identity, from S2 §5 tempering.** It is not a necessary adaptation: S2 §5 applies one temperature to the neural potentials across the whole vocabulary, and S2 App. A.3.2 reports a predicted EOS controlling stopping with no EOS temperature exception. EMPTY may occur between facts where EOS ends a sequence; that motivates the split but does not force it. Its value is tested by H107 (`../../experiments/ledger/H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one.json`); it lives on an unmerged branch, and no merge, deployment or training is approved.
+
+- **Rule (`crates/dre-relations/src/chain_circuit.rs`, `relation_normalisers`).** With a = log ψ/γ the call's relation potential and b = γa = log ψ, per chain state s the EMPTY leaf is b_E + log π(E|s) − N₁(s) = log P₁(E|s), and a positive event A has leaf log Σ_{r∈A} ψ(r)^{1/γ} π(r|s) − n⁺(s), with N₁ = log Σ_r ψ(r) π(r|s), N₁⁺ the same sum over r ≠ E, N_γ⁺ = log Σ_{r≠E} ψ(r)^{1/γ} π(r|s) and n⁺ = N_γ⁺ − N₁⁺ + N₁. EMPTY against a fact is the temperature-1 split; γ sharpens only which relation given a fact; endpoint leaves are tempered as before. The leaf sums to one per state, the base joint stays normalised and conditioning stays exact; at γ = 1 every value is the earlier Eq. (10) leaf.
+- **EMPTY-only support.** A slot whose only legal relation is EMPTY (`RelationDomains` admits {EMPTY}; padding uses it) has N_γ⁺ = N₁⁺ = −∞; both read 0 in n⁺, so its positive leaf is −∞, its EMPTY leaf 0 and its positive adjoints zero, and −∞ − (−∞) is never formed.
+- **Derivatives (`chain_likelihood.rs`, `relation_normaliser_derivative`).** γ multiplies only db/da: the potential derivative of the untempered terms. EMPTY's posterior mass, the soft-evidence derivative and the table derivatives are not multiplied by γ.
+- **Shared by training and extraction (D5/D6).** Extraction's content pass and training's own-trajectory exposure step call the same `ChainCircuit::call`; there is no switch. A test-only reference (`TEMPERED_PRESENCE`) reproduces the earlier leaf for the equality check at γ = 1.
+- **Checks.** C1-a to C1-e of H107's build admission against independent f64 enumeration (`crates/dre-relations/src/chain_presence_tests.rs`).
+
 ## How the mechanism was lost
 
 No single change removed diffusion; each step was approved as a mechanism swap and none was described by what the model would stop doing.
@@ -246,6 +256,10 @@ Withdrawn on branch `slots-born`: there are no decoding blocks, and every unsupp
 | 2026-11-20 | D2 (every unsupplied field stays revisable until the last step), extraction only | "After a group of about six facts is finished, the model cannot change them; revision stays inside the active block." | "go with your recomendations" (answer to Main's table of five recommendations). |
 
 **2026-11-20 deviation (fixed completed blocks) — what changes and what is kept.** Extraction decodes in S2's blocks of 32 chain positions (6.4 slots, about six facts); S2 Algorithm 3 decodes one block given the sequence before it. Re-masking now competes only among the revealed predicted fields of the active block; fields of completed blocks are never re-masked and a completed block never reopens (`src/reverse.rs`). Measured reason: with revision across blocks a re-masked field of an earlier block reopened that block, and the 8-steps-per-block extraction of one document (converted-7992, cohort index 16) did not finish in 2,531 calls. Kept: learned re-masking by the held-row leave-one-out inside the active block, a re-masked end reopening the fields it implied, and training unchanged. This is a decoding setting: it is to be re-tested on a trained model, where revision across blocks may stop cycling.
+
+## History — decoding temperature on every relation value, EMPTY included (superseded on branch `empty-versus-fact-at-temperature-one`, 2026-11-26)
+
+Retained for provenance; the rule that replaces it on that branch is the extra adaptation above. Until then the content pass divided the whole relation log-potential, EMPTY column included, by γ (`chain_circuit.rs:354–365` at 2896f074), and the local EMPTY leaf read that tempered EMPTY column against one tempered normaliser of all relation classes (`chain_circuit.rs:558, 591–595` at 2896f074): given the chain state z, P_γ(EMPTY | z) ∝ ψ(EMPTY)^{1/γ} π(EMPTY|z) against ψ(r)^{1/γ} π(r|z) for each relation r separately. H106 measured the consequence at final-A: on 14 fresh documents the mean per-document share of temperature-1 answer slots whose decoding P(EMPTY) ≥ 0.999 was 0.853 (`../../experiments/results/H106-tier2-terminal-temperature.json`).
 
 ## Enhancement candidates
 

@@ -325,6 +325,7 @@ This task, block form (built 2026-11-20, `reverse.rs`):
 - Here M = 8 calls per 32-position block is S2's 4 tokens per step (1/8 of the block per call), the budget of the γ = 0.1 row.
 - Value: the paper's procedure, a validation sweep over {0.05, 0.1, 0.3, 0.5} at the chosen M, scored by validation F1. Until swept: γ = 0.1, the paper's value for intermediate budgets (B.5). No other value is introduced. The learned alternative is C7.
 - γ applies to ψ only, never to π, W or the gates (S2 §5), and only in decoding; training is at 1.
+- Extra adaptation on branch `empty-versus-fact-at-temperature-one` (H107 candidate 1): γ sharpens only which relation given a fact; EMPTY against a fact is decided at temperature 1 per chain state (`../references/soft_diffusion.md`, "Extra adaptation — presence at temperature 1"). Until 2026-11-26 γ also tempered the EMPTY column against each relation value.
 
 **δ threshold τ_δ.** One setting, `guidance.dependence_threshold`, to be chosen by a validation sweep once a trained checkpoint exists. READ (A.3.4, Table 12): S2 reports five Pareto-front operating points by NFE and deferral width only (NFE 53.8 dw 16, 74.9 dw 16, 103.0 dw 8, 131.0 dw 5, 154.2 dw 4); no τ is given for any of them, and B.5's τ is the evidence temperature (our γ), not this threshold. The row matching our default budget (4 tokens per step, w = 4) is "NFE 154.2, dw = 4", without a τ. The one value S2 states is App. C, Figures 12 and 13 (HumanEval deferral traces): "δ = 0.05, width 16". Until swept: τ_δ = 0.05.
 

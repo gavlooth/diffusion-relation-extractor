@@ -19,6 +19,8 @@ mod chain_partial_tests;
 mod chain_oracle;
 #[cfg(test)]
 mod chain_circuit_tests;
+#[cfg(test)]
+mod chain_presence_tests;
 mod cube_address;
 mod document_product;
 #[cfg(test)]
