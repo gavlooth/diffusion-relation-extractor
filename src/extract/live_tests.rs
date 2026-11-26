@@ -52,7 +52,7 @@ fn one_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,c
 /// One reverse call of the only row.
 fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
     threshold:f64,rng:&mut StdRng)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
-    Ok(refinement_calls(step,state,reference,&mut [RowCall{document:0,host,births,rng}],threshold)?.remove(0))
+    Ok(refinement_calls(step,state,reference,&mut [RowCall{document:0,trajectory:0,host,births,rng}],threshold)?.remove(0))
 }
 
 #[test]

@@ -1,0 +1,97 @@
+{
+ "entry": "H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one",
+ "test": 2,
+ "reasons": {
+  "wrapper_seconds": "1800 = three times the frozen 600-s document deadline: the call in flight at the deadline and the gold measurement after it may overrun it (H105, gold on: 21.4 s per document); only a hung process reaches it, and its shard is then charged and not admitted",
+  "budget.minutes": "the protocol's rolling 24-hour GPU budget (experiments/README.md, daily_pause_minutes 240)",
+  "budget.shard_reserve_minutes": "10 = one frozen 600-s document deadline: a shard starts only when the budget can still hold its document's deadline; overruns are charged after the shard",
+  "budget.test_ceiling_minutes": "160 = tests[2].cost_minutes, a hard ceiling under the current approval (the lead, 2026-11-26): every minute budget.jsonl charges to this entry's test 2, in any window, plus the next shard's reserve may not pass it; arms left incomplete are NOT_MEASURED",
+  "deadlines": "600000 ms per document keyed by Rust record sha256, H105's and H106's frozen deadline"
+ },
+ "wrapper_seconds": 1800,
+ "bun": "/home/christos/.bun/bin/bun",
+ "environment_file": {
+  "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/env.sh",
+  "sha256": "0a98f1589dd79f2c41d69cddc3c91e85e190c45d6d23918230259c101eec9e72"
+ },
+ "kernel_environment": {
+  "reason": "burn and CubeCL read burn.toml ([fusion.beam_search] max_blocks = 1; above 1 eval_modes panics at fuser.rs:123), cubecl.toml and CubeCL's compiled-kernel and autotune database (target/environment) from the working directory; the database decides kernel choices and so float rounding (H107 run fault, 2026-11-26). The base is a read-only copy of gold/build/src's files taken at 12:48 CET with no process holding them, after db-check.sh had written to that database: not pristine H105 state (the database file was already modified at 09:12, after H105's chunks), but the state shown to reproduce H105 on Tartu exactly. Each arm runs from its own fresh copy of this base (run.sh).",
+  "base": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/kernel-env/base",
+  "files": {
+   "burn.toml": "3a18cf2d34a9ce65a6f4829ea0a725081cf36db270b7ed203c74f323b95dc668",
+   "cubecl.toml": "69fe3ec83c9b464450269ffa34286c46f072a21dc3cd0eb6c641b4a7ea341b8b",
+   "target/environment/default.db": "a6b41e04554036376a2f0619de78aad2722453d3ca918ea856d8bb7a5ed08092",
+   "target/environment/default.db-tshm": "7defc286822b6107faa942469f65fa7c1a83ed25a6724f98ca7471482291591d",
+   "target/environment/default.db-wal": "0063b4edf2b8e67eaf0c833853a282aa6ce4cbfd6a45a357a58582a60a755726",
+   "target/environment/default-dre-cuda-ieee-f32-v1.db": "e1527e4cd74f05495b16ace0fc327bcfab218ab734751b26092b820e08a4e351",
+   "target/environment/default-dre-cuda-ieee-f32-v1.db-tshm": "a10da72ec012f22c521b9e49e272dff03e7ad3a721b8ebcad7ef7b9bfd7f881a",
+   "target/environment/default-dre-cuda-ieee-f32-v1.db-wal": "c58dd0d20e5c669dd74441e6d8b92f45fa797bb2c9fad4d29c7cd1c806a4f9bc"
+  }
+ },
+ "binaries": {
+  "control": {
+   "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/bin/eval_modes-control",
+   "sha256": "87707d514f334a3da1ecac97fdc27374e030eca91beb089a1ffd2c0ca3dd18d7",
+   "source_commit": "9a76c3ddd4eb9fcf43d58011277888b7b6acfa2b",
+   "branch": "h107-control-frames (2896f074 and the logging commit, patch-id 3e1c6e77d57b1093d7cc6b00a6078b38ab2232f2)"
+  },
+  "candidate": {
+   "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/bin/eval_modes-candidate",
+   "sha256": "ba113674e126c01528819705b56ee6300a4a698a2e4d149118a20f2bf3d12b4d",
+   "source_commit": "ae3fa64e7334c9ed44b79bc6d9d0134e9a055ec9",
+   "branch": "empty-versus-fact-at-temperature-one (unmerged; 396a6501, a095ebd9 and the logging commit, patch-id 3e1c6e77d57b1093d7cc6b00a6078b38ab2232f2)"
+  }
+ },
+ "bundles": {
+  "final_a": {
+   "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+   "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+   "config_sha256": "1c6a728898feb63e1ef8a36936a34bb8b9e64e3597b83b87fa8a3da0d7406d9c",
+   "sampling_seed": 20261015
+  },
+  "seed4": {
+   "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/bundles/final-A-seed4",
+   "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+   "config_sha256": "64eb1d5af671eda06ca73be9e8e08dbf7cb342f57cf4acf8e477134218579c0d",
+   "manifest_sha256": "ceed498015c5edcaa1b07f589ca152ac9c628fa601291ba2d93334ed093abbae",
+   "sampling_seed": 4,
+   "derivation": "experiments/results/H107-decision-set/final-A-seed4.derivation.json (786aba69...)"
+  }
+ },
+ "shards": {
+  "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/decision-set",
+  "sha256": "e6d7b541d7b941a7d6cec8790a44e3f4fe588f329c34b6e368242eb94af8af2f",
+  "roster_sha256": "2449b2d3accc6a66a6efde732f4dc16c88f073362b4d57b38eafc541afbb125b",
+  "committed": "experiments/results/H107-decision-set (the same bytes)"
+ },
+ "deadlines": {
+  "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/decision-set/deadlines.json",
+  "sha256": "cf278ce03b35022c2d91c3072a14715455b1b41c07e33f336004b9240a12e704"
+ },
+ "trusted_inventory": {
+  "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/data/h070-trusted-facts.json",
+  "sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1"
+ },
+ "records": {
+  "path": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+  "sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d"
+ },
+ "h105": {
+  "reports": [
+   {"path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-1/report.json", "sha256": "801178f565bb34bdedd56d6f0893a97e91f09ae5914364a1dbba49cd6d666c80"},
+   {"path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-2/report.json", "sha256": "787701dfba6a8e974ace96285921f657d8d71c98035127176a106256d52e0e18"},
+   {"path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-3/report.json", "sha256": "e3ad0dd88e5ff5d0e5c71a15360d77edaac8127f5ae928c9f7b06704fe028195"},
+   {"path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-4/report.json", "sha256": "bb411bfc572e14303685f161371a17a3d874e73c058fdf3e06e15885e7ebbae1"}
+  ]
+ },
+ "locks": {
+  "runner": "/home/christos/dre-scratch/experiments/runner.lock",
+  "gpu": "/tmp/dre-gpu.lock"
+ },
+ "budget": {
+  "file": "/home/christos/dre-scratch/experiments/budget.jsonl",
+  "minutes": 240,
+  "shard_reserve_minutes": 10,
+  "test_ceiling_minutes": 160
+ }
+}

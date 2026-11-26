@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Friends of Peter G.",
+   "line_sha256": "e772f45deea59b2fd67f186af7e6e8778cf0ae95366b89b1675a4fb6f5b660ab",
+   "key": "1ace259f0f589d3c7e100e8c28ba3f76541e85dfa3581fbc89b355782223f7cb",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Can't Take My Eyes Off You",
+   "line_sha256": "4ddc22937aa865ed88070408dfb6630c02ae6b703e2c57dcea48aa8b5d437da7",
+   "key": "15ae16c2abb4c1f7af095ec5604fa9e24097398682fe9d9476fe491b8b87ed5b",
+   "partition": "report"
+  }
+ ]
+}

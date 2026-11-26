@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Tartu",
+   "line_sha256": "505562ce3f89e69932e1ed16dc82e36d7d5b554830227e41e23b8ac9fb2af6d4",
+   "key": "000c60a098f021808610cb18b9c1c96b00df0b16492cdbf3b8c4f82f147156d2",
+   "partition": "report"
+  }
+ ]
+}

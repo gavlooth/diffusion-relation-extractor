@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Jonathan Joss",
+   "line_sha256": "35233cdc60d204b27dbddf40095f98aaeb5615a9ffb4b09c522ec859a2cafd8c",
+   "key": "0229b0a8abddd926d9de3dc6f8d57795a2373ce03e555ea6bf39d1d377d573fc",
+   "partition": "report"
+  }
+ ]
+}

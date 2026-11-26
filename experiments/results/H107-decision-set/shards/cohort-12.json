@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Link River",
+   "line_sha256": "74aea5fdb2bdfd643d7424dd2a0ecfa417c30659606c9493f80cf39566ff8caf",
+   "key": "07e00787b4ff2e29319c11a7b2da0c769a6df88d9d3e7f244a25b8e07a10cbea",
+   "partition": "report"
+  }
+ ]
+}

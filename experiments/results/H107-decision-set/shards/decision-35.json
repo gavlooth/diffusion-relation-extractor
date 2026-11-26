@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Kiss Each Other Clean",
+   "line_sha256": "7b24585e118f2b476cb23e2f3662e9c1642fb85184c6730be9994be6ef361988",
+   "key": "12e41a36792fc35f33e9eb4fafda5eb2ecb0dd43fb4b4e2ea5b2b713a507f51d",
+   "partition": "report"
+  }
+ ]
+}

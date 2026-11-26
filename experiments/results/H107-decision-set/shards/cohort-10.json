@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Scimitar oryx",
+   "line_sha256": "88cc8bb0cf6daea5b8f443691fc3ac6ee1b0d7ad682f2a62d7530abbe9ee4992",
+   "key": "064c41412163262506a7aa0981159d22454803dce169b59e00a0c83f52118e4d",
+   "partition": "report"
+  }
+ ]
+}

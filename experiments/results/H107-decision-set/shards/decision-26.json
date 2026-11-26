@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Chrysostom Blashkevich",
+   "line_sha256": "575b33b62300c6528c79ccca4ce6060e12d48eee9ab118fbbc7814bf8537fcc3",
+   "key": "0e0b8da902d3296faa1f38136873e4b4518d1ca0b8677cea1f5ebf930d8e98c1",
+   "partition": "report"
+  }
+ ]
+}

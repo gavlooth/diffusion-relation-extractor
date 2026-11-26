@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Siberia Governorate",
+   "line_sha256": "76105462a29121ba2def07c638b2e6ae2b1073af49563c049eb8dc78b17976e8",
+   "key": "00ffb59dc6ff07892308b84ad958811e6f1c3322f9dc1c2fbcde0f6a80c8a58b",
+   "partition": "report"
+  }
+ ]
+}

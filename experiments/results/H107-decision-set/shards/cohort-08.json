@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Carl Dix",
+   "line_sha256": "05a12d51efc280e3e71be5629e75055f7b2c373e55038d80cf3e944f6576b60d",
+   "key": "03cae65a39dca96d0bd2bb38d685acb19b3862e893d29c8c0f80a074898ba78f",
+   "partition": "report"
+  }
+ ]
+}

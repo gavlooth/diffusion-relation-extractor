@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Alexeni",
+   "line_sha256": "b809a89fb0a72d40285ded51581fb21e8d166abd25a4273375b07a81f9c7f419",
+   "key": "09e7b932967492c3765b3fa04a5d9b2bfc1da84b7ef6d9ebec327e11cda789b8",
+   "partition": "report"
+  }
+ ]
+}

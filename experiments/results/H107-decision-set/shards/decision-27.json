@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Frederick Chiluba",
+   "line_sha256": "988d98e97c70e4c3b2e3679904f3a243237bd9165245fc874e87cb55026f49a1",
+   "key": "106add646ca38afccc4aaee4f68d46f3cdde04eec0191379b70aadbab17c053f",
+   "partition": "report"
+  }
+ ]
+}

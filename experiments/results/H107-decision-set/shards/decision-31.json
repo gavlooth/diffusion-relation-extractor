@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Charles S. Johnson",
+   "line_sha256": "89c8f8e579385b8e53ffeace2d1fee3d39d53c5e8ee02a37f8605d1f3e926d7c",
+   "key": "123a84f3207dcac01e37cae15747ee9e3e8528196b2c8643b3ec1eadd88e8b43",
+   "partition": "report"
+  }
+ ]
+}

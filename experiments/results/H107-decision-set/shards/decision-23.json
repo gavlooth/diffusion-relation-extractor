@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Henrik Angell",
+   "line_sha256": "d133919b3889a9f0eedd671ac43f76c5a81227e8bb9097bd020b83038d28be7c",
+   "key": "0aa54c76b78a033685773a09f5d9ed10025da187607f2b8124a4f348dd312d47",
+   "partition": "report"
+  }
+ ]
+}

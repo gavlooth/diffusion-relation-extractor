@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Lark Force",
+   "line_sha256": "9f84dd7b5ed6c3a74323c7393fc08a46ea7e012ac81bc91293152b96711a945f",
+   "key": "0a0c1c100ca96c25769f2c13182369880b25ca2264993fe37d360bce7a19e3d8",
+   "partition": "report"
+  }
+ ]
+}

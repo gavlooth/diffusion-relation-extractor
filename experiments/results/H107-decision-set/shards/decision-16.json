@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Hélé Béji",
+   "line_sha256": "5fe895ccd453a76c4b2349aff789c803372b98b0c7d2249250a06116b1ae26d1",
+   "key": "08227d45e25d8b556aacc7450485bd78a5e8d5c2fbeba03f242ee90f0279a8e6",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Villanova Preparatory School",
+   "line_sha256": "ecc1c310317436e16cea36ae3f29c5b7f6a25f5f5b95002ea840429dc2588781",
+   "key": "109da605c0e572a10ceb48c9ff2ac2e4d63ad940c7a7f57e46ec4246ad4470d7",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Michael Giacchino",
+   "line_sha256": "c11d1debfa3f2fbd9abe4552a51ea4c29ff41e26676bf3a21eadcf4f182fa599",
+   "key": "1bf07bf6dc2077bfaa2008db7d47099a0054f158a19b41fa3daa78add61a40d3",
+   "partition": "report"
+  }
+ ]
+}

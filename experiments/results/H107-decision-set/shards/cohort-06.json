@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Clear and Present Danger (film)",
+   "line_sha256": "7659394f2eed1f0c6719610db94f9ec56975921264efee0bac8118430123b0ac",
+   "key": "020ad51af18eeafab48d3b17a36e024ad798990382dcb1f8401018e93c981586",
+   "partition": "report"
+  }
+ ]
+}

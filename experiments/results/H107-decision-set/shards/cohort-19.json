@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ali Abdullah Ahmed",
+   "line_sha256": "a066b8e5f9aadffe696b942fb2864f44de966fe2047eb1f24db0e23266b1b416",
+   "key": "0c9d94da18a67eb5e355bbdaeb2e0a866e8be31197fe3db11a2a9ced1f4af016",
+   "partition": "report"
+  }
+ ]
+}

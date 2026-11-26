@@ -531,10 +531,11 @@ fn represented_facts(state:&MaskedState,owners:std::ops::Range<usize>,labels:&[S
     }).collect()
 }
 
-/// One trajectory row of a batched reverse call: its chain document (= physical row), host
-/// state, births and random stream.
+/// One trajectory row of a batched reverse call: its chain document (= physical row), its
+/// trajectory index within its source document (logged by the terminal slot dump), host state,
+/// births and random stream.
 pub(crate) struct RowCall<'a> {
-    pub document:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub rng:&'a mut StdRng,
+    pub document:usize,pub trajectory:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub rng:&'a mut StdRng,
 }
 
 /// One reverse call for every listed row at once (`reverse_call` per row, its law answered from
@@ -632,10 +633,13 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     }).collect()
 }
 
-/// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, per slot
+/// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, keyed by
+/// the row's chain row and its trajectory index within the document, per slot
 /// the call's canonical law under the stop's condition (P(no relation), the most likely relation and
 /// the most likely boundary of each endpoint, with their probabilities), which fields the condition
-/// holds, and the joint draw the readout reads (relation and endpoint bytes).
+/// holds, and the joint draw the readout reads (relation and endpoint bytes); beside it the same
+/// call's relation law at temperature 1 (`unit`: P(no relation), the most likely relation, and the
+/// relations above 1%) and the call's decoding temperature.
 fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[usize;CHAIN_FIELDS]>],
     owners:&[Vec<usize>],rows:&[RowCall<'_>],reference:&FieldReference)->Result<(),String>{
     let marginals=step.call.canonical_field_marginals(evidence,reference)?;
@@ -644,6 +648,7 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
         Ok((tensor.into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
     };
     let (relation,labels)=read(marginals.relation)?;
+    let (unit,_)=read(step.call.untempered().canonical_field_marginals(evidence,reference)?.relation)?;
     let mut endpoints=Vec::with_capacity(4);
     for tensor in marginals.endpoints {endpoints.push(read(tensor)?);}
     let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
@@ -654,14 +659,21 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
             let byte=|index:usize|boundaries.get(index).copied();
             let law=&relation[owner*labels..(owner+1)*labels];
             let best=argmax(&law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let unit_law=&unit[owner*labels..(owner+1)*labels];
+            let unit_best=argmax(&unit_law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let unit_above=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p>0.01).map(|(label,&p)|serde_json::json!([label,p])).collect::<Vec<_>>();
+            let unit_below=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p<=0.01).map(|(_,&p)|f64::from(p)).sum::<f64>();
             let ends=endpoints.iter().map(|(values,width)|{
                 let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
                 serde_json::json!([byte(index),p])
             }).collect::<Vec<_>>();
             let hidden=(0..CHAIN_FIELDS).map(|field|matches!(evidence[row.document].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
             let draw=values[slot];
-            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"slot":slot,
+            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
                 "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
+                "temperature":step.call.temperature(),
+                "unit":{"p_no_relation":unit_law.get(step.no_relation),"relation":unit_best.map(|b|b.0),"p_relation":unit_best.map(|b|b.1),
+                    "relations_above_1pct":unit_above.len(),"above_1pct":unit_above,"mass_below_1pct":unit_below},
                 "endpoints":ends,"hidden":hidden,
                 "draw":{"relation":draw[RELATION],"subject":[byte(draw[1]),byte(draw[2])],"object":[byte(draw[3]),byte(draw[4])]}}));
         }
@@ -960,8 +972,8 @@ impl Extractor {
                 if run.request.gold.is_some() && births[run.runs[0].row].is_some() {
                     run.current_gold=Some((call+1,step.clone(),state.clone(),run.runs[0].row));
                 }
-                for row in run.runs.iter_mut() {
-                    if let Some(birth)=births[row.row].as_ref() {calls.push(RowCall{document:row.row,host:&mut row.host,births:birth,rng:&mut row.rng});}
+                for (trajectory,row) in run.runs.iter_mut().enumerate() {
+                    if let Some(birth)=births[row.row].as_ref() {calls.push(RowCall{document:row.row,trajectory,host:&mut row.host,births:birth,rng:&mut row.rng});}
                 }
             }
             if documents.len()!=rows {return Err("the content call holds one document per row".into());}

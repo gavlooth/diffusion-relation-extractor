@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Western Ukraine",
+   "line_sha256": "b2100544a6dcc2253d894e453bdfaeb278431bfe331cbbfae994e6f8d5151ba5",
+   "key": "14ad7edd614786014c6da11eca5073e61d5d3e0a75635bdd2a776e2ffbcc79cb",
+   "partition": "report"
+  }
+ ]
+}

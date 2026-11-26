@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Eva Bosáková",
+   "line_sha256": "0e1d8135c4b4e5c52f4275f710749a16b4ceba4539b6707feb58aac599fcb881",
+   "key": "12718a13d6a2b9b885002567adeffd30c859a156912fed1547d7f8c6bc26ecbe",
+   "partition": "report"
+  }
+ ]
+}

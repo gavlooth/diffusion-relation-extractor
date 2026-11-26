@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Wayne Gretzky Drive",
+   "line_sha256": "1b9c9ffaec698b230d103546ebf05a261805aaa70c4567232653bc83fb086363",
+   "key": "00a5430127b7038f5c578313e9cc521c83151189e3f8088d7b0b11e9ae2ce44d",
+   "partition": "report"
+  }
+ ]
+}

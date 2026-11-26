@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ali Akbar Moradi",
+   "line_sha256": "e849e22419bc38d1fc932eb7e807b31bf4a53684832d054d44f66fa1638d8aa9",
+   "key": "02052428e744642114954c2637fc0f8a4f767b8503226c487080923548b54136",
+   "partition": "report"
+  }
+ ]
+}

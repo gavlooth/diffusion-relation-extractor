@@ -700,7 +700,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 for ((row,host),rng) in trajectories.iter_mut().enumerate().zip(rngs.iter_mut()){
                     let Some(births)=births[row].as_ref() else {continue;};
                     let document=chain.iter().position(|document|document.row==row).ok_or("an exposure row has no chain document")?;
-                    row_calls.push(RowCall{document,host,births,rng});
+                    // One trajectory per exposure row.
+                    row_calls.push(RowCall{document,trajectory:0,host,births,rng});
                 }
                 let shape=call_start.map(|_|{
                     let evidence=state.to_chain_evidence(chain);

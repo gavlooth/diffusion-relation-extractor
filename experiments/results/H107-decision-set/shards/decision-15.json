@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ages of consent in Oceania",
+   "line_sha256": "2cd6c4b2aa00ce115319472dc74d840acbbe65508bf3b97b5d859a694767057b",
+   "key": "06efb8d445f16cb2f0b59494df8d2628b32cccae38b48d9c3d766784971f9f2f",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+   "line_sha256": "fc9da55d56c2df131f25ef304424f08bb12c4a0c3980168d21cbf748c8c0cdf4",
+   "key": "09dd21941277caae626705309acd8418e922862cfa4bbca1eb010cee3e938604",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Çağlar Söyüncü",
+   "line_sha256": "317e5b2c3e95d7daaec2056c04f0c856ba953553b1a10c2440d5be9f5d871003",
+   "key": "00f0c238fb4ce5ac2fa8be00fdab7e244fe7e1324314b5a7f08204030d3e8b1e",
+   "partition": "report"
+  }
+ ]
+}

@@ -211,7 +211,7 @@ function components(document, metric) {
   return [numerator, denominator];
 }
 
-function randomGenerator(seed) {
+export function randomGenerator(seed) {
   let state = seed >>> 0;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -221,7 +221,7 @@ function randomGenerator(seed) {
   };
 }
 
-function percentile(sorted, probability) {
+export function percentile(sorted, probability) {
   const position = (sorted.length - 1) * probability;
   const lower = Math.floor(position);
   const weight = position - lower;

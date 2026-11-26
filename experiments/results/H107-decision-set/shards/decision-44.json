@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Guybrush Threepwood",
+   "line_sha256": "98745feeec6c7fd21d2ce920ab3517dea4bfd1425dbc847f060a34e97019a789",
+   "key": "1b338924d60bde26d90aad1c7f54fe661acd0350773dea47670bbe4e86eb7e6b",
+   "partition": "report"
+  }
+ ]
+}

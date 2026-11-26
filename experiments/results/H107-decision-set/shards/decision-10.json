@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Won-yong",
+   "line_sha256": "497b14c7c2aa7a745d3300952dc4152bdc7fb2575317cc066402fa2784805d0c",
+   "key": "04639790356c7d4382eb83f3a2fabb6ed91dab79dcce62f45278d32fcb25d533",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Osaka Bay",
+   "line_sha256": "95f2e81516d2452697e0dec11c48fba9f50e62ff2b2b41b1be36ebe564ed245d",
+   "key": "12abef54cd3407d3dc6284d4d0e84135c09777551205245062cbb0fe7ebc4d10",
+   "partition": "report"
+  }
+ ]
+}

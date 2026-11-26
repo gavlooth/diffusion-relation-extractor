@@ -1,0 +1,1464 @@
+{
+  "id": "H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one",
+  "test_index": 0,
+  "part": "offline_reading",
+  "tier": 1,
+  "entry_commit": "1969aff49df93e0ac33076ecda95fbcde598357a",
+  "tool_commit": "ab449e14b0ad9e4764a7a991370c272cfd862994",
+  "command": "bun experiments/tools/h107/offline.mjs --log /tmp/h107-offline/eval.err --report /tmp/h107-offline/report.json --records /tmp/h107-offline/records.jsonl --trusted data/h070-trusted-facts.json",
+  "inputs": {
+    "eval_err": {
+      "host_path": "dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/eval.err",
+      "sha256": "634ed3e492cc04b435ae18637667e946dfd61ed3bc1ec0f079bed9e566c0b038"
+    },
+    "report_json": {
+      "host_path": "dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/report.json",
+      "sha256": "9b27b5170adcc35db576ba5e6be16b9a854ed5a54ae9db4d55af1aa2dc76fcc5"
+    },
+    "records": {
+      "host_path": "dgx-christos:/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+      "file_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+      "lines": "the 20 lines whose sha256 are H106 COHORT_HASHES, each checked by the tool"
+    },
+    "trusted": {
+      "path": "data/h070-trusted-facts.json",
+      "sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1"
+    },
+    "handling": "copied to /tmp/h107-offline (tmpfs) by rsync and ssh, hashes checked by the tool, copies deleted after"
+  },
+  "no_gpu": true,
+  "no_build": true,
+  "decided_at": "2026-11-26T09:11:22Z",
+  "note": "Descriptive, on 20 documents already seen (H105, H106). No hypothesis verdict. expected_additional_positives = sum over terminal slots whose relation is still hidden at the stop of P_gamma(EMPTY) - P_1(EMPTY): the exact expected number of additional non-EMPTY relation draws on these fixed control frames if each stop call drew at temperature 1 (candidate 2), up to f32 logging. It says nothing about candidate 1 trajectories, about which identities would be drawn, or about quality.",
+  "status": "MEASURED",
+  "label": "descriptive: H106 control, documents already seen; no hypothesis verdict",
+  "documents": [
+    {
+      "document": "Tartu",
+      "record_sha256": "505562ce3f89e69932e1ed16dc82e36d7d5b554830227e41e23b8ac9fb2af6d4",
+      "trusted_facts": 30,
+      "readout_call": 14,
+      "trajectories": {
+        "0": {
+          "stop_call": 11,
+          "joint": false,
+          "terminal_slots": 67
+        },
+        "1": {
+          "stop_call": 12,
+          "joint": false,
+          "terminal_slots": 73
+        },
+        "2": {
+          "stop_call": 11,
+          "joint": false,
+          "terminal_slots": 66
+        },
+        "3": {
+          "stop_call": 14,
+          "joint": true,
+          "terminal_slots": 81
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 81,
+        "eligible_hidden_relation": 26,
+        "revealed_relation": 55,
+        "expected_additional_positives": 9.868152648210526,
+        "expected_positives_gamma": 4.357499599456787,
+        "expected_positives_unit": 14.225652247667313,
+        "archived_positive_draws": 3
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 206,
+        "eligible_hidden_relation": 81,
+        "revealed_relation": 125,
+        "expected_additional_positives": 33.565769881010056,
+        "expected_positives_gamma": 12.434093564748764,
+        "expected_positives_unit": 45.99986344575882,
+        "archived_positive_draws": 9
+      },
+      "expected_additional_positives": 43.43392252922058,
+      "pooled_legal": {
+        "facts": 10,
+        "right": 4,
+        "wrong": 3,
+        "mixed": 0,
+        "unjudged": 3,
+        "distinct_gold": 3
+      },
+      "emitted": {
+        "facts": 2,
+        "right": 2,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 1
+      },
+      "report_last_counts": [
+        1,
+        0,
+        29
+      ]
+    },
+    {
+      "document": "Carey Business School",
+      "record_sha256": "b71938a7cf595afdd35bcb7e89d24a7bcce3700c0011b1de81ecc94d97b6c46d",
+      "trusted_facts": 33,
+      "readout_call": 4,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "1": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "3": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 40,
+        "eligible_hidden_relation": 36,
+        "revealed_relation": 4,
+        "expected_additional_positives": 16.45801943540573,
+        "expected_positives_gamma": 0.00008654594421386719,
+        "expected_positives_unit": 16.458105981349945,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 16.45801943540573,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        33
+      ]
+    },
+    {
+      "document": "Ocean Waves (film)",
+      "record_sha256": "280ebf26119f5e8909110fe13b07a404e239444286b9d6fe92074ac02701d4ae",
+      "trusted_facts": 24,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 10
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 41,
+        "eligible_hidden_relation": 28,
+        "revealed_relation": 13,
+        "expected_additional_positives": 11.626058518886566,
+        "expected_positives_gamma": 0.000017702579498291016,
+        "expected_positives_unit": 11.626076221466064,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 11.626058518886566,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        24
+      ]
+    },
+    {
+      "document": "Wayne Gretzky Drive",
+      "record_sha256": "1b9c9ffaec698b230d103546ebf05a261805aaa70c4567232653bc83fb086363",
+      "trusted_facts": 57,
+      "readout_call": 12,
+      "trajectories": {
+        "0": {
+          "stop_call": 12,
+          "joint": true,
+          "terminal_slots": 81
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": false,
+          "terminal_slots": 16
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": false,
+          "terminal_slots": 15
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": false,
+          "terminal_slots": 16
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 81,
+        "eligible_hidden_relation": 28,
+        "revealed_relation": 53,
+        "expected_additional_positives": 11.519091725349426,
+        "expected_positives_gamma": 0.6562061309814453,
+        "expected_positives_unit": 12.175297856330872,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 47,
+        "eligible_hidden_relation": 39,
+        "revealed_relation": 8,
+        "expected_additional_positives": 18.67726171016693,
+        "expected_positives_gamma": 0.0007488131523132324,
+        "expected_positives_unit": 18.678010523319244,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 30.196353435516357,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        57
+      ]
+    },
+    {
+      "document": "Siberia Governorate",
+      "record_sha256": "76105462a29121ba2def07c638b2e6ae2b1073af49563c049eb8dc78b17976e8",
+      "trusted_facts": 44,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 15
+        },
+        "1": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 12
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 15
+        }
+      },
+      "joint": {
+        "trajectories": 3,
+        "terminal_slots": 42,
+        "eligible_hidden_relation": 29,
+        "revealed_relation": 13,
+        "expected_additional_positives": 12.85686457157135,
+        "expected_positives_gamma": 0.00004947185516357422,
+        "expected_positives_unit": 12.856914043426514,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 1,
+        "terminal_slots": 10,
+        "eligible_hidden_relation": 8,
+        "revealed_relation": 2,
+        "expected_additional_positives": 3.743605077266693,
+        "expected_positives_gamma": 0.000008106231689453125,
+        "expected_positives_unit": 3.7436131834983826,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 16.600469648838043,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        44
+      ]
+    },
+    {
+      "document": "Clear and Present Danger (film)",
+      "record_sha256": "7659394f2eed1f0c6719610db94f9ec56975921264efee0bac8118430123b0ac",
+      "trusted_facts": 41,
+      "readout_call": 12,
+      "trajectories": {
+        "0": {
+          "stop_call": 12,
+          "joint": true,
+          "terminal_slots": 47
+        },
+        "1": {
+          "stop_call": 6,
+          "joint": false,
+          "terminal_slots": 24
+        },
+        "2": {
+          "stop_call": 6,
+          "joint": false,
+          "terminal_slots": 24
+        },
+        "3": {
+          "stop_call": 7,
+          "joint": false,
+          "terminal_slots": 30
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 47,
+        "eligible_hidden_relation": 16,
+        "revealed_relation": 31,
+        "expected_additional_positives": 8.484048157930374,
+        "expected_positives_gamma": 0.7677644491195679,
+        "expected_positives_unit": 9.251812607049942,
+        "archived_positive_draws": 1
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 78,
+        "eligible_hidden_relation": 40,
+        "revealed_relation": 38,
+        "expected_additional_positives": 21.1136511862278,
+        "expected_positives_gamma": 0.0037251710891723633,
+        "expected_positives_unit": 21.11737635731697,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 29.597699344158173,
+      "pooled_legal": {
+        "facts": 2,
+        "right": 1,
+        "wrong": 1,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 1
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        41
+      ]
+    },
+    {
+      "document": "Glandularia",
+      "record_sha256": "3e67fbb404fcba43625f0706cee924451a732c7f405b142be103659f7c387d4c",
+      "trusted_facts": 14,
+      "readout_call": 6,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 7
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": false,
+          "terminal_slots": 14
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 9
+        },
+        "3": {
+          "stop_call": 6,
+          "joint": true,
+          "terminal_slots": 16
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 16,
+        "eligible_hidden_relation": 7,
+        "revealed_relation": 9,
+        "expected_additional_positives": 3.24544557929039,
+        "expected_positives_gamma": 0.000016808509826660156,
+        "expected_positives_unit": 3.2454623878002167,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 30,
+        "eligible_hidden_relation": 19,
+        "revealed_relation": 11,
+        "expected_additional_positives": 9.354228258132935,
+        "expected_positives_gamma": 0.00003635883331298828,
+        "expected_positives_unit": 9.354264616966248,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 12.599673837423325,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        14
+      ]
+    },
+    {
+      "document": "Carl Dix",
+      "record_sha256": "05a12d51efc280e3e71be5629e75055f7b2c373e55038d80cf3e944f6576b60d",
+      "trusted_facts": 7,
+      "readout_call": 4,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "1": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "3": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 10
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 40,
+        "eligible_hidden_relation": 34,
+        "revealed_relation": 6,
+        "expected_additional_positives": 15.14613088965416,
+        "expected_positives_gamma": 0.0018187165260314941,
+        "expected_positives_unit": 15.147949606180191,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 15.14613088965416,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        7
+      ]
+    },
+    {
+      "document": "Guarenas Cathedral",
+      "record_sha256": "ce95cf67117c54d03b6c5601eb7c87e35e3eec8c275161a6c23a0923df219f6c",
+      "trusted_facts": 62,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 44,
+        "eligible_hidden_relation": 39,
+        "revealed_relation": 5,
+        "expected_additional_positives": 16.954240798950195,
+        "expected_positives_gamma": 0.00005263090133666992,
+        "expected_positives_unit": 16.954293429851532,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 16.954240798950195,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        62
+      ]
+    },
+    {
+      "document": "Scimitar oryx",
+      "record_sha256": "88cc8bb0cf6daea5b8f443691fc3ac6ee1b0d7ad682f2a62d7530abbe9ee4992",
+      "trusted_facts": 0,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 10
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 43,
+        "eligible_hidden_relation": 31,
+        "revealed_relation": 12,
+        "expected_additional_positives": 12.739709556102753,
+        "expected_positives_gamma": 0.000033974647521972656,
+        "expected_positives_unit": 12.739743530750275,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 12.739709556102753,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "document": "Ernesto D'Alessio",
+      "record_sha256": "d5eed01e5006457b0fff9c4f490a4fda7cb6e750b5d9038b0c5581326f9eb670",
+      "trusted_facts": 33,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 16
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 16
+        },
+        "3": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        }
+      },
+      "joint": {
+        "trajectories": 2,
+        "terminal_slots": 32,
+        "eligible_hidden_relation": 20,
+        "revealed_relation": 12,
+        "expected_additional_positives": 9.213214188814163,
+        "expected_positives_gamma": 0.00009208917617797852,
+        "expected_positives_unit": 9.213306277990341,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 2,
+        "terminal_slots": 20,
+        "eligible_hidden_relation": 16,
+        "revealed_relation": 4,
+        "expected_additional_positives": 8.172737687826157,
+        "expected_positives_gamma": 0.0001189112663269043,
+        "expected_positives_unit": 8.172856599092484,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 17.38595187664032,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        33
+      ]
+    },
+    {
+      "document": "Link River",
+      "record_sha256": "74aea5fdb2bdfd643d7424dd2a0ecfa417c30659606c9493f80cf39566ff8caf",
+      "trusted_facts": 42,
+      "readout_call": 14,
+      "trajectories": {
+        "0": {
+          "stop_call": 9,
+          "joint": false,
+          "terminal_slots": 52
+        },
+        "1": {
+          "stop_call": 14,
+          "joint": true,
+          "terminal_slots": 82
+        },
+        "2": {
+          "stop_call": 13,
+          "joint": false,
+          "terminal_slots": 80
+        },
+        "3": {
+          "stop_call": 12,
+          "joint": false,
+          "terminal_slots": 75
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 82,
+        "eligible_hidden_relation": 27,
+        "revealed_relation": 55,
+        "expected_additional_positives": 11.507647216320038,
+        "expected_positives_gamma": 1.7140995860099792,
+        "expected_positives_unit": 13.221746802330017,
+        "archived_positive_draws": 1
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 207,
+        "eligible_hidden_relation": 71,
+        "revealed_relation": 136,
+        "expected_additional_positives": 33.75553569197655,
+        "expected_positives_gamma": 2.666741371154785,
+        "expected_positives_unit": 36.42227706313133,
+        "archived_positive_draws": 2
+      },
+      "expected_additional_positives": 45.263182908296585,
+      "pooled_legal": {
+        "facts": 2,
+        "right": 2,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 2
+      },
+      "emitted": {
+        "facts": 1,
+        "right": 1,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 1
+      },
+      "report_last_counts": [
+        1,
+        0,
+        41
+      ]
+    },
+    {
+      "document": "San Pablito, Puebla",
+      "record_sha256": "00532d5bda4fc6e2b0a9480edce8e8deff0c19233f47d30f941102c97b664ca2",
+      "trusted_facts": 34,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 15
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 13
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 9
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 15
+        }
+      },
+      "joint": {
+        "trajectories": 3,
+        "terminal_slots": 43,
+        "eligible_hidden_relation": 27,
+        "revealed_relation": 16,
+        "expected_additional_positives": 13.437144130468369,
+        "expected_positives_gamma": 0.006832420825958252,
+        "expected_positives_unit": 13.443976551294327,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 1,
+        "terminal_slots": 9,
+        "eligible_hidden_relation": 7,
+        "revealed_relation": 2,
+        "expected_additional_positives": 3.556946277618408,
+        "expected_positives_gamma": 0.0034528374671936035,
+        "expected_positives_unit": 3.560399115085602,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 16.994090408086777,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        34
+      ]
+    },
+    {
+      "document": "I Knew You Were Trouble",
+      "record_sha256": "eaa6586494726c0cd79541adbbb49f32bc00b0d15de4dc1892d34c2b1dea839b",
+      "trusted_facts": 46,
+      "readout_call": 11,
+      "trajectories": {
+        "0": {
+          "stop_call": 10,
+          "joint": false,
+          "terminal_slots": 49
+        },
+        "1": {
+          "stop_call": 11,
+          "joint": true,
+          "terminal_slots": 52
+        },
+        "2": {
+          "stop_call": 10,
+          "joint": false,
+          "terminal_slots": 49
+        },
+        "3": {
+          "stop_call": 10,
+          "joint": false,
+          "terminal_slots": 47
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 52,
+        "eligible_hidden_relation": 22,
+        "revealed_relation": 30,
+        "expected_additional_positives": 11.734789863228798,
+        "expected_positives_gamma": 0.8225445747375488,
+        "expected_positives_unit": 12.557334437966347,
+        "archived_positive_draws": 1
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 145,
+        "eligible_hidden_relation": 52,
+        "revealed_relation": 93,
+        "expected_additional_positives": 28.002214312553406,
+        "expected_positives_gamma": 2.3189806640148163,
+        "expected_positives_unit": 30.321194976568222,
+        "archived_positive_draws": 3
+      },
+      "expected_additional_positives": 39.737004175782204,
+      "pooled_legal": {
+        "facts": 1,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 1,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        46
+      ]
+    },
+    {
+      "document": "Metropolitan statistical area",
+      "record_sha256": "8d836ace86c12e4f0bae8381adf1970bee4d5e706cbbc42c7ec685202ba42d37",
+      "trusted_facts": 40,
+      "readout_call": 6,
+      "trajectories": {
+        "0": {
+          "stop_call": 6,
+          "joint": true,
+          "terminal_slots": 19
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": false,
+          "terminal_slots": 15
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 8
+        },
+        "3": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 9
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 19,
+        "eligible_hidden_relation": 7,
+        "revealed_relation": 12,
+        "expected_additional_positives": 3.1225659251213074,
+        "expected_positives_gamma": 0.0002713799476623535,
+        "expected_positives_unit": 3.1228373050689697,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 32,
+        "eligible_hidden_relation": 19,
+        "revealed_relation": 13,
+        "expected_additional_positives": 9.164480596780777,
+        "expected_positives_gamma": 0.00044786930084228516,
+        "expected_positives_unit": 9.16492846608162,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 12.287046521902084,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        40
+      ]
+    },
+    {
+      "document": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+      "record_sha256": "fc9da55d56c2df131f25ef304424f08bb12c4a0c3980168d21cbf748c8c0cdf4",
+      "trusted_facts": 27,
+      "readout_call": 4,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 7
+        },
+        "1": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 6
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 6
+        },
+        "3": {
+          "stop_call": 4,
+          "joint": true,
+          "terminal_slots": 7
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 26,
+        "eligible_hidden_relation": 24,
+        "revealed_relation": 2,
+        "expected_additional_positives": 10.268825948238373,
+        "expected_positives_gamma": 0.0000133514404296875,
+        "expected_positives_unit": 10.268839299678802,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 10.268825948238373,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        27
+      ]
+    },
+    {
+      "document": "Admission to the Union",
+      "record_sha256": "0a30f1a561d1cb8738b806420fc8ced214cfd8560ce4f72b6b740c78df49cbd0",
+      "trusted_facts": 29,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 44,
+        "eligible_hidden_relation": 32,
+        "revealed_relation": 12,
+        "expected_additional_positives": 14.001488506793976,
+        "expected_positives_gamma": 0.00003838539123535156,
+        "expected_positives_unit": 14.001526892185211,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 14.001488506793976,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        29
+      ]
+    },
+    {
+      "document": "L'Oblat",
+      "record_sha256": "3c95bf65712cb900909f3c64a661d1325bf963c632263aa269808d8912e9045f",
+      "trusted_facts": 36,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 14
+        },
+        "2": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 12
+        }
+      },
+      "joint": {
+        "trajectories": 2,
+        "terminal_slots": 26,
+        "eligible_hidden_relation": 14,
+        "revealed_relation": 12,
+        "expected_additional_positives": 6.406597405672073,
+        "expected_positives_gamma": 0.000017762184143066406,
+        "expected_positives_unit": 6.406615167856216,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 2,
+        "terminal_slots": 20,
+        "eligible_hidden_relation": 14,
+        "revealed_relation": 6,
+        "expected_additional_positives": 6.382522761821747,
+        "expected_positives_gamma": 0.00000852346420288086,
+        "expected_positives_unit": 6.38253128528595,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 12.78912016749382,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        36
+      ]
+    },
+    {
+      "document": "Ali Abdullah Ahmed",
+      "record_sha256": "a066b8e5f9aadffe696b942fb2864f44de966fe2047eb1f24db0e23266b1b416",
+      "trusted_facts": 37,
+      "readout_call": 6,
+      "trajectories": {
+        "0": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        },
+        "1": {
+          "stop_call": 6,
+          "joint": true,
+          "terminal_slots": 21
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": false,
+          "terminal_slots": 15
+        },
+        "3": {
+          "stop_call": 4,
+          "joint": false,
+          "terminal_slots": 10
+        }
+      },
+      "joint": {
+        "trajectories": 1,
+        "terminal_slots": 21,
+        "eligible_hidden_relation": 11,
+        "revealed_relation": 10,
+        "expected_additional_positives": 4.658970028162003,
+        "expected_positives_gamma": 0.000029146671295166016,
+        "expected_positives_unit": 4.658999174833298,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 3,
+        "terminal_slots": 35,
+        "eligible_hidden_relation": 29,
+        "revealed_relation": 6,
+        "expected_additional_positives": 12.9798224568367,
+        "expected_positives_gamma": 0.000031113624572753906,
+        "expected_positives_unit": 12.979853570461273,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 17.638792484998703,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        37
+      ]
+    },
+    {
+      "document": "The Christian Manifesto",
+      "record_sha256": "a47b44b11c673f72318c79ef895c32732d64e9f5431019dc126449b6addbc20a",
+      "trusted_facts": 42,
+      "readout_call": 5,
+      "trajectories": {
+        "0": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "1": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "2": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        },
+        "3": {
+          "stop_call": 5,
+          "joint": true,
+          "terminal_slots": 11
+        }
+      },
+      "joint": {
+        "trajectories": 4,
+        "terminal_slots": 44,
+        "eligible_hidden_relation": 37,
+        "revealed_relation": 7,
+        "expected_additional_positives": 16.20973229408264,
+        "expected_positives_gamma": 0.000039458274841308594,
+        "expected_positives_unit": 16.209771752357483,
+        "archived_positive_draws": 0
+      },
+      "off_joint": {
+        "trajectories": 0,
+        "terminal_slots": 0,
+        "eligible_hidden_relation": 0,
+        "revealed_relation": 0,
+        "expected_additional_positives": 0,
+        "expected_positives_gamma": 0,
+        "expected_positives_unit": 0,
+        "archived_positive_draws": 0
+      },
+      "expected_additional_positives": 16.20973229408264,
+      "pooled_legal": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "emitted": {
+        "facts": 0,
+        "right": 0,
+        "wrong": 0,
+        "mixed": 0,
+        "unjudged": 0,
+        "distinct_gold": 0
+      },
+      "report_last_counts": [
+        0,
+        0,
+        42
+      ]
+    }
+  ],
+  "totals": {
+    "joint": {
+      "trajectories": 50,
+      "terminal_slots": 864,
+      "eligible_hidden_relation": 495,
+      "revealed_relation": 369,
+      "expected_additional_positives": 219.4587373882532,
+      "expected_positives_gamma": 8.327524185180664,
+      "expected_positives_unit": 227.78626157343388,
+      "archived_positive_draws": 6
+    },
+    "off_joint": {
+      "trajectories": 30,
+      "terminal_slots": 839,
+      "eligible_hidden_relation": 395,
+      "revealed_relation": 444,
+      "expected_additional_positives": 188.46877589821815,
+      "expected_positives_gamma": 17.428393304347992,
+      "expected_positives_unit": 205.89716920256615,
+      "archived_positive_draws": 14
+    },
+    "expected_additional_positives": 407.92751328647137,
+    "pooled_legal_facts": 15,
+    "pooled_legal_distinct_gold": 6,
+    "emitted_facts": 3,
+    "emitted_distinct_gold": 2
+  }
+}

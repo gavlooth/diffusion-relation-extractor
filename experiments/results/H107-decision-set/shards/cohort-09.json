@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Guarenas Cathedral",
+   "line_sha256": "ce95cf67117c54d03b6c5601eb7c87e35e3eec8c275161a6c23a0923df219f6c",
+   "key": "05a8a6ff682215a877214d17980a7899fbc24446d79de3aad318ada70a72b6d5",
+   "partition": "report"
+  }
+ ]
+}

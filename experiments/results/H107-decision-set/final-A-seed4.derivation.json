@@ -1,0 +1,38 @@
+{
+  "source": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+  "target": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/bundles/final-A-seed4",
+  "sampling_seed": {
+    "source": 20261015,
+    "target": 4
+  },
+  "changed": [
+    "config.json (train.sampling_seed)",
+    "manifest.json (config.json sha256, ablation_switches.sampling_seed)"
+  ],
+  "source_files": {
+    "circuit_momentum.bpk": "641039067630b75ee9f354e471e72cfced462801c4b64a105a177d391e8486d8",
+    "config.json": "1c6a728898feb63e1ef8a36936a34bb8b9e64e3597b83b87fa8a3da0d7406d9c",
+    "count_inputs_conversion.json": "b108aef937213ff68868e67dbc98c5bc8fa6d89561a1b37d95a48da9c4fff6ec",
+    "manifest.json": "822ee04210a4b5241753892930573a24078839799318a5c7b901e06ade3e4703",
+    "model.bpk": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+    "optimizer.bpk": "d8f3057eec538b728540d3afc2137c75bd60ac7dc2cb39ba12d95a544b7d9cb1",
+    "optimizer_inventory.json": "042d56cce14ec28ca8c4f69ff422a240c14f60cfad53504892e50dade555149a",
+    "resume.json": "374f19461cfe262d6fd9e466f78d94228eef6024854b5b7897a79a2844e2fc54",
+    "tensor_transfer.json": "574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c",
+    "tokenizer.json": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6",
+    "tokenizer.model": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907"
+  },
+  "target_files": {
+    "circuit_momentum.bpk": "641039067630b75ee9f354e471e72cfced462801c4b64a105a177d391e8486d8",
+    "config.json": "64eb1d5af671eda06ca73be9e8e08dbf7cb342f57cf4acf8e477134218579c0d",
+    "count_inputs_conversion.json": "b108aef937213ff68868e67dbc98c5bc8fa6d89561a1b37d95a48da9c4fff6ec",
+    "manifest.json": "ceed498015c5edcaa1b07f589ca152ac9c628fa601291ba2d93334ed093abbae",
+    "model.bpk": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+    "optimizer.bpk": "d8f3057eec538b728540d3afc2137c75bd60ac7dc2cb39ba12d95a544b7d9cb1",
+    "optimizer_inventory.json": "042d56cce14ec28ca8c4f69ff422a240c14f60cfad53504892e50dade555149a",
+    "resume.json": "374f19461cfe262d6fd9e466f78d94228eef6024854b5b7897a79a2844e2fc54",
+    "tensor_transfer.json": "574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c",
+    "tokenizer.json": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6",
+    "tokenizer.model": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907"
+  }
+}

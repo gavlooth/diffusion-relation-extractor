@@ -1,0 +1,2082 @@
+{
+ "format": "h107-decision-set-v1",
+ "seed": "H107-decision-set-v1",
+ "size": 47,
+ "source": {
+  "file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+  "sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d"
+ },
+ "inputs": {
+  "native_ids": {
+   "path": "/home/christos/dre-scratch/experiments/evidence/component-attribution/body-probe/native216-redocred-ids.json",
+   "sha256": "075886ac6b25f662bd2da52186f2f15243bbcef90159b5314d87fe045dbe05ac"
+  },
+  "step0": {
+   "path": "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+   "sha256": "9674902a88fa0f0876e36bb100afbf1819011a3775e04706624420d7dff5a386"
+  },
+  "cohort20": {
+   "path": "/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json",
+   "sha256": "018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c"
+  },
+  "inventory": {
+   "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/inventory/validation-inventory.jsonl",
+   "sha256": "58ff9e50f37e8bc5a62d1d47e92431d427ac66c46733d857c8b20c4c1286315f"
+  },
+  "cohort20Source": {
+   "file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+   "sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d"
+  }
+ },
+ "max_tokens": 4096,
+ "excluded_records": 40,
+ "eligible_records": 457,
+ "passed_for_tokens": [],
+ "records": [
+  {
+   "rank": 0,
+   "source": "redocred",
+   "language": "en",
+   "id": "Çağlar Söyüncü",
+   "line_sha256": "317e5b2c3e95d7daaec2056c04f0c856ba953553b1a10c2440d5be9f5d871003",
+   "key": "00f0c238fb4ce5ac2fa8be00fdab7e244fe7e1324314b5a7f08204030d3e8b1e",
+   "record_sha256": "317e5b2c3e95d7daaec2056c04f0c856ba953553b1a10c2440d5be9f5d871003",
+   "text_sha256": "e366c304149f4c9d25681a88bd85405570bbc215ed9208bfd3f616b41444c636",
+   "tokens": 202,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 1,
+   "source": "redocred",
+   "language": "en",
+   "id": "Robert K. Huntington",
+   "line_sha256": "5d62d87ad7e379b9505290ae165ccf53ce4dce3e1ef76cb182d7026d694e240f",
+   "key": "015cdc5727eb379f03694c824781fb7e05ef548b8e25e66c1a584162ca3a8ed0",
+   "record_sha256": "5d62d87ad7e379b9505290ae165ccf53ce4dce3e1ef76cb182d7026d694e240f",
+   "text_sha256": "14cd685ad92fd0d379c3eb061ea0d985f911324534e545e722b55d12339c85e2",
+   "tokens": 326,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 2,
+   "source": "redocred",
+   "language": "en",
+   "id": "Ali Akbar Moradi",
+   "line_sha256": "e849e22419bc38d1fc932eb7e807b31bf4a53684832d054d44f66fa1638d8aa9",
+   "key": "02052428e744642114954c2637fc0f8a4f767b8503226c487080923548b54136",
+   "record_sha256": "e849e22419bc38d1fc932eb7e807b31bf4a53684832d054d44f66fa1638d8aa9",
+   "text_sha256": "483dfb214414b6ad20a9460249edeff22038a38d5b271ae331b998785089e096",
+   "tokens": 298,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 3,
+   "source": "redocred",
+   "language": "en",
+   "id": "Jonathan Joss",
+   "line_sha256": "35233cdc60d204b27dbddf40095f98aaeb5615a9ffb4b09c522ec859a2cafd8c",
+   "key": "0229b0a8abddd926d9de3dc6f8d57795a2373ce03e555ea6bf39d1d377d573fc",
+   "record_sha256": "35233cdc60d204b27dbddf40095f98aaeb5615a9ffb4b09c522ec859a2cafd8c",
+   "text_sha256": "64651da3694a67b35c8e5667ef116e552bf378ee0483af1c3c7a402a401e6f16",
+   "tokens": 219,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 4,
+   "source": "redocred",
+   "language": "en",
+   "id": "They Shoot Horses, Don't They? (film)",
+   "line_sha256": "e93ccfd307ab93e8f84804a8c681a18084be3b4b7f85e468f7752c892d62fa67",
+   "key": "0290da0eb67b175078dce54ee2b7c9901e1727f23b629ad4d23f22ec454a9eac",
+   "record_sha256": "e93ccfd307ab93e8f84804a8c681a18084be3b4b7f85e468f7752c892d62fa67",
+   "text_sha256": "00da898b71c0683b30c55942ae31903d4c65ab441fc4b43e79c613bf60656902",
+   "tokens": 380,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 5,
+   "source": "redocred",
+   "language": "en",
+   "id": "Drake Landing Solar Community",
+   "line_sha256": "00ceebd017b978ea646f2e900706c119e6de33b6e9a480143ad0331387cf3ed1",
+   "key": "0387f03ece642e1f8bf2abe284580503e8685c39a359b8767c45a99da856840b",
+   "record_sha256": "00ceebd017b978ea646f2e900706c119e6de33b6e9a480143ad0331387cf3ed1",
+   "text_sha256": "00411cd2697173c01b89c524e2f85871f566e123e834c7dcc2359f1a166b5358",
+   "tokens": 275,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 6,
+   "source": "redocred",
+   "language": "en",
+   "id": "Newsnight",
+   "line_sha256": "6047d317bb99d39080cc10b2d2b6b34771715f49b0803b3cd4b0391d739c2aa7",
+   "key": "03cc7ebef54dcd3b8dbdde0e35deada418a817e3a93400008a93116c17476ecd",
+   "record_sha256": "6047d317bb99d39080cc10b2d2b6b34771715f49b0803b3cd4b0391d739c2aa7",
+   "text_sha256": "495eb6086608d50458a9d6d57a1365b54ddafbbdd8080b5ac9906eae62f9e653",
+   "tokens": 221,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 7,
+   "source": "redocred",
+   "language": "en",
+   "id": "Mehmet Çetingöz",
+   "line_sha256": "2bbe919844bb48db6fbf9cc1d09adca9ab374648a51df279f17e6f741ac6e079",
+   "key": "03ec02c181540b4989366f38779c325a0e700358c560da2d417bbaa437270e16",
+   "record_sha256": "2bbe919844bb48db6fbf9cc1d09adca9ab374648a51df279f17e6f741ac6e079",
+   "text_sha256": "937641431a7366593323c7489d694eb981dd93b6d73fd39cd920dbf45fc6bb41",
+   "tokens": 255,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 8,
+   "source": "redocred",
+   "language": "en",
+   "id": "Luis Roche",
+   "line_sha256": "65cf0a5f06faf0e490c80d3147c149e9cfb1c1bb8aedcd30c2440410cd588d3e",
+   "key": "0450e4135cd0862fba7f5be14a35319bf7a76392a1513057f4b2806fad86b50c",
+   "record_sha256": "65cf0a5f06faf0e490c80d3147c149e9cfb1c1bb8aedcd30c2440410cd588d3e",
+   "text_sha256": "ff285a6909a019d899eb4ab11029a56366ae0b1eb391a5b620f6d7aeca003afe",
+   "tokens": 273,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 9,
+   "source": "redocred",
+   "language": "en",
+   "id": "Won-yong",
+   "line_sha256": "497b14c7c2aa7a745d3300952dc4152bdc7fb2575317cc066402fa2784805d0c",
+   "key": "04639790356c7d4382eb83f3a2fabb6ed91dab79dcce62f45278d32fcb25d533",
+   "record_sha256": "497b14c7c2aa7a745d3300952dc4152bdc7fb2575317cc066402fa2784805d0c",
+   "text_sha256": "038dfb0b5a325f58a324efe3850a83698d8810828e6d3a36d9afdc8ce369ba35",
+   "tokens": 234,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 10,
+   "source": "redocred",
+   "language": "en",
+   "id": "Jerry Steiner",
+   "line_sha256": "1d1c031db75862351dec48b5b0bc0d2bd4d5ac80fcb6cc53be6931e1ea5b68cf",
+   "key": "04b88e0584302b050c031690d2268a924b34348bc20588f3f2f5a03eabbf3a32",
+   "record_sha256": "1d1c031db75862351dec48b5b0bc0d2bd4d5ac80fcb6cc53be6931e1ea5b68cf",
+   "text_sha256": "020a41129f3a336ec59036e4f6fcbdb452b4541c7007c148077da400b03b2d31",
+   "tokens": 239,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 11,
+   "source": "redocred",
+   "language": "en",
+   "id": "Ngoako Ramatlhodi",
+   "line_sha256": "efc36061240e05edabf8f53fb76547a07085f47e69c463c17a021c5afaba1388",
+   "key": "04fc03257a3bad614080b31261757a257000535916022183738aff2499e8fda7",
+   "record_sha256": "efc36061240e05edabf8f53fb76547a07085f47e69c463c17a021c5afaba1388",
+   "text_sha256": "d38a8b9c297b08c8042810ba3c9aee1bff51261345302310c19c8274f688e0e9",
+   "tokens": 274,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 12,
+   "source": "redocred",
+   "language": "en",
+   "id": "Khooni Khanjar",
+   "line_sha256": "7e7286e8d296f023ea53ae57fe3e4da64a9eeec71785e6d059e8dc64c33afd34",
+   "key": "05265393547590cddebb22b3927eb284dca9d76a280e36379a18ee4c2e8a6dd1",
+   "record_sha256": "7e7286e8d296f023ea53ae57fe3e4da64a9eeec71785e6d059e8dc64c33afd34",
+   "text_sha256": "21de21f2923f201206aea1aeaae83b4c7aff889f3eedc9638ece0685dbef32aa",
+   "tokens": 243,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 13,
+   "source": "redocred",
+   "language": "en",
+   "id": "Zevs (artist)",
+   "line_sha256": "18090f286c41b04d93d8cf789b4b864a1dbd0a8c204f327bbf93eeeb08e4871b",
+   "key": "06ef5c62da1533215868cdd18bda73b13b61d5addb4a4b1a1dc40dcb2dce5f33",
+   "record_sha256": "18090f286c41b04d93d8cf789b4b864a1dbd0a8c204f327bbf93eeeb08e4871b",
+   "text_sha256": "dbeff4f36aeda7dbe89e858c990bea223e7ee05a8eff6bd7f89126501695f034",
+   "tokens": 340,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 14,
+   "source": "redocred",
+   "language": "en",
+   "id": "Ages of consent in Oceania",
+   "line_sha256": "2cd6c4b2aa00ce115319472dc74d840acbbe65508bf3b97b5d859a694767057b",
+   "key": "06efb8d445f16cb2f0b59494df8d2628b32cccae38b48d9c3d766784971f9f2f",
+   "record_sha256": "2cd6c4b2aa00ce115319472dc74d840acbbe65508bf3b97b5d859a694767057b",
+   "text_sha256": "2db2054b4580d349ddf94e35773ba622ba82909d29c81f04f6f84b8cc77240cc",
+   "tokens": 273,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 15,
+   "source": "redocred",
+   "language": "en",
+   "id": "Hélé Béji",
+   "line_sha256": "5fe895ccd453a76c4b2349aff789c803372b98b0c7d2249250a06116b1ae26d1",
+   "key": "08227d45e25d8b556aacc7450485bd78a5e8d5c2fbeba03f242ee90f0279a8e6",
+   "record_sha256": "5fe895ccd453a76c4b2349aff789c803372b98b0c7d2249250a06116b1ae26d1",
+   "text_sha256": "7a0cafb35ef8eb2e203163970d536fb8fb8fa9cadce809a0ad27c75d7ab45a4c",
+   "tokens": 229,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 16,
+   "source": "redocred",
+   "language": "en",
+   "id": "Tomasz Bohdanowicz-Dworzecki",
+   "line_sha256": "10d27bb2d818750df5ee6da3b9c2a94a1491849a1e9bdc78303530ed5572dc51",
+   "key": "08991bb0d700040cde567f8254a8a8497ca2462996bf08ce675340770b369101",
+   "record_sha256": "10d27bb2d818750df5ee6da3b9c2a94a1491849a1e9bdc78303530ed5572dc51",
+   "text_sha256": "60a313409a1431899fe868bef98b42fed721c12699c6bebbb38ed5497918e8ad",
+   "tokens": 291,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 17,
+   "source": "redocred",
+   "language": "en",
+   "id": "Louis Lombardi",
+   "line_sha256": "c1e43855e8c87c1f878a9d718c2b716ffdf338bf335222ba144b31b47dab774e",
+   "key": "097b5c686f4ce849b72c6fdfc7664ad0c25b00a78a2157c4e0536ad04de239f1",
+   "record_sha256": "c1e43855e8c87c1f878a9d718c2b716ffdf338bf335222ba144b31b47dab774e",
+   "text_sha256": "72fff9e6d2dc2df6e76e53c9470f4e59c6c205beaf7757ebb6701f3c08199aaa",
+   "tokens": 267,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 18,
+   "source": "redocred",
+   "language": "en",
+   "id": "Martin Ulrich",
+   "line_sha256": "a79a0f883f61c9a5aec6d787a8f8508dbd5133b0fbf7dbcae800d989042157a3",
+   "key": "0997d77f1dc3bcfb7a5ebb1c91ca0ba2929097cce97a387d20f2484b582ae8f1",
+   "record_sha256": "a79a0f883f61c9a5aec6d787a8f8508dbd5133b0fbf7dbcae800d989042157a3",
+   "text_sha256": "dcfa5d28fdff27209e0d5e766c004b24e06de52f799c4a98ec27c912653f11b9",
+   "tokens": 249,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 19,
+   "source": "redocred",
+   "language": "en",
+   "id": "Alexeni",
+   "line_sha256": "b809a89fb0a72d40285ded51581fb21e8d166abd25a4273375b07a81f9c7f419",
+   "key": "09e7b932967492c3765b3fa04a5d9b2bfc1da84b7ef6d9ebec327e11cda789b8",
+   "record_sha256": "b809a89fb0a72d40285ded51581fb21e8d166abd25a4273375b07a81f9c7f419",
+   "text_sha256": "c06d356fa1b3fc114032612c0043cf8982afbd0a9ee4d94f603a5223e7b0205b",
+   "tokens": 244,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 20,
+   "source": "redocred",
+   "language": "en",
+   "id": "Lark Force",
+   "line_sha256": "9f84dd7b5ed6c3a74323c7393fc08a46ea7e012ac81bc91293152b96711a945f",
+   "key": "0a0c1c100ca96c25769f2c13182369880b25ca2264993fe37d360bce7a19e3d8",
+   "record_sha256": "9f84dd7b5ed6c3a74323c7393fc08a46ea7e012ac81bc91293152b96711a945f",
+   "text_sha256": "cd610b959d9d3c9ab546654dd3c82f729683b50dcfdd37494d2bfdbde33a0cbd",
+   "tokens": 285,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 21,
+   "source": "redocred",
+   "language": "en",
+   "id": "Fatih Terim",
+   "line_sha256": "1bd180359bdfec70ce0d97134a67bc3aca0ecf92435aa4551408283a3fb7c01f",
+   "key": "0a2eb710741437a7bebd9b38a8b3dda717cba3242ce9732feeb610f95bb626bd",
+   "record_sha256": "1bd180359bdfec70ce0d97134a67bc3aca0ecf92435aa4551408283a3fb7c01f",
+   "text_sha256": "6b107c59b2935f0ae1c1c43ffb054f42168a2a3c081e98a93b6cfa59215c0f17",
+   "tokens": 273,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 22,
+   "source": "redocred",
+   "language": "en",
+   "id": "Henrik Angell",
+   "line_sha256": "d133919b3889a9f0eedd671ac43f76c5a81227e8bb9097bd020b83038d28be7c",
+   "key": "0aa54c76b78a033685773a09f5d9ed10025da187607f2b8124a4f348dd312d47",
+   "record_sha256": "d133919b3889a9f0eedd671ac43f76c5a81227e8bb9097bd020b83038d28be7c",
+   "text_sha256": "f6e0ee942f2b42c577b9bbbf7b5232a85240f61d593f20b57c8adfb64961d65f",
+   "tokens": 346,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 23,
+   "source": "redocred",
+   "language": "en",
+   "id": "Carol II of Romania",
+   "line_sha256": "0053942b40e6c1d79165fdcb29787e0b63c262920b05fc929e6c33c1e507d413",
+   "key": "0cc276473a762a271d1fb288294a0e59814001cb06087ef192d16bccc5a57704",
+   "record_sha256": "0053942b40e6c1d79165fdcb29787e0b63c262920b05fc929e6c33c1e507d413",
+   "text_sha256": "56f7402f7c4090bb3b1d56ecb2f8cd07152c86170c5369ef06ae6fd507e40c31",
+   "tokens": 439,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 24,
+   "source": "redocred",
+   "language": "en",
+   "id": "Outright Distribution",
+   "line_sha256": "de69bb8df1f8a7c91ada7db0a77af0db6fa22c939530a30c741a08cfd662bc7d",
+   "key": "0cf6d81faa9434fac6e578abd17d9bc25182ba396a2e90f27950641a4191f8ea",
+   "record_sha256": "de69bb8df1f8a7c91ada7db0a77af0db6fa22c939530a30c741a08cfd662bc7d",
+   "text_sha256": "b22b31a1d727b96ebb82f1a60109898977501f0ec2f7d8c0d085634b841024b2",
+   "tokens": 247,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 25,
+   "source": "redocred",
+   "language": "en",
+   "id": "Chrysostom Blashkevich",
+   "line_sha256": "575b33b62300c6528c79ccca4ce6060e12d48eee9ab118fbbc7814bf8537fcc3",
+   "key": "0e0b8da902d3296faa1f38136873e4b4518d1ca0b8677cea1f5ebf930d8e98c1",
+   "record_sha256": "575b33b62300c6528c79ccca4ce6060e12d48eee9ab118fbbc7814bf8537fcc3",
+   "text_sha256": "d8cac2faddf1008b27da4d85ceecd2146ff3607577ff64af3b46718d6d36b7c5",
+   "tokens": 233,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 26,
+   "source": "redocred",
+   "language": "en",
+   "id": "Frederick Chiluba",
+   "line_sha256": "988d98e97c70e4c3b2e3679904f3a243237bd9165245fc874e87cb55026f49a1",
+   "key": "106add646ca38afccc4aaee4f68d46f3cdde04eec0191379b70aadbab17c053f",
+   "record_sha256": "988d98e97c70e4c3b2e3679904f3a243237bd9165245fc874e87cb55026f49a1",
+   "text_sha256": "b3a3c57441eb047fe7eed6961157027789728bb08710dcf0e4b98a3a2db296a8",
+   "tokens": 192,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 27,
+   "source": "redocred",
+   "language": "en",
+   "id": "Villanova Preparatory School",
+   "line_sha256": "ecc1c310317436e16cea36ae3f29c5b7f6a25f5f5b95002ea840429dc2588781",
+   "key": "109da605c0e572a10ceb48c9ff2ac2e4d63ad940c7a7f57e46ec4246ad4470d7",
+   "record_sha256": "ecc1c310317436e16cea36ae3f29c5b7f6a25f5f5b95002ea840429dc2588781",
+   "text_sha256": "85447421928ac7385fd3e4770118a5b9c90b3f56bd404ff7af1ddd334bb657a8",
+   "tokens": 319,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 28,
+   "source": "redocred",
+   "language": "en",
+   "id": "Tigran Petrosian",
+   "line_sha256": "abf45b928cb4633a989e666acb5d3f47d2a24da1efab889a3e63d3286f595500",
+   "key": "1153e1759c8a8b11281b8bdad39d62b282bc289dce0d7f85574a9e95f88648ab",
+   "record_sha256": "abf45b928cb4633a989e666acb5d3f47d2a24da1efab889a3e63d3286f595500",
+   "text_sha256": "c79f599a7b68a846b748c6502f83b0fccbc7387342216cb991fa9507288f637c",
+   "tokens": 259,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 29,
+   "source": "redocred",
+   "language": "en",
+   "id": "Inner Life",
+   "line_sha256": "0b4a7b449e30447afa8d8d9381a96ba153cd19a631d033c2a5b325bfdf680ed9",
+   "key": "1238280caf8a3fdc6cbe3eacb595edabc446cb41b0c922fa987918dc77055b15",
+   "record_sha256": "0b4a7b449e30447afa8d8d9381a96ba153cd19a631d033c2a5b325bfdf680ed9",
+   "text_sha256": "3d0bfb609350fd6e3703be0211db15dd37e0b1a01d8d36ab61854097c9bbe7cf",
+   "tokens": 197,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 30,
+   "source": "redocred",
+   "language": "en",
+   "id": "Charles S. Johnson",
+   "line_sha256": "89c8f8e579385b8e53ffeace2d1fee3d39d53c5e8ee02a37f8605d1f3e926d7c",
+   "key": "123a84f3207dcac01e37cae15747ee9e3e8528196b2c8643b3ec1eadd88e8b43",
+   "record_sha256": "89c8f8e579385b8e53ffeace2d1fee3d39d53c5e8ee02a37f8605d1f3e926d7c",
+   "text_sha256": "dd9da5d67a2bd5dcf994955a20917aefa83ad0fb02fafe12b6eec6657c7aafcb",
+   "tokens": 284,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 31,
+   "source": "redocred",
+   "language": "en",
+   "id": "Mola di Bari",
+   "line_sha256": "71a8ad905a6218bba6e39e3ce0ef512a67f591943ddcfe36b61b7d95b7944ea7",
+   "key": "126ef6b2f8f0eaae6dc1c55cc3bfac3bcdefba5218dd87b084503649ac5d5580",
+   "record_sha256": "71a8ad905a6218bba6e39e3ce0ef512a67f591943ddcfe36b61b7d95b7944ea7",
+   "text_sha256": "0eca5dc16163fdf46885def64b6211cbb3c1fb1ad776627437d06241bc085729",
+   "tokens": 387,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 32,
+   "source": "redocred",
+   "language": "en",
+   "id": "Eva Bosáková",
+   "line_sha256": "0e1d8135c4b4e5c52f4275f710749a16b4ceba4539b6707feb58aac599fcb881",
+   "key": "12718a13d6a2b9b885002567adeffd30c859a156912fed1547d7f8c6bc26ecbe",
+   "record_sha256": "0e1d8135c4b4e5c52f4275f710749a16b4ceba4539b6707feb58aac599fcb881",
+   "text_sha256": "14bb35b58ace95b877b5e839a771e9cb82170fe7af64af4c26b83d677a598e2a",
+   "tokens": 315,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 33,
+   "source": "redocred",
+   "language": "en",
+   "id": "Osaka Bay",
+   "line_sha256": "95f2e81516d2452697e0dec11c48fba9f50e62ff2b2b41b1be36ebe564ed245d",
+   "key": "12abef54cd3407d3dc6284d4d0e84135c09777551205245062cbb0fe7ebc4d10",
+   "record_sha256": "95f2e81516d2452697e0dec11c48fba9f50e62ff2b2b41b1be36ebe564ed245d",
+   "text_sha256": "c948a510e13d29640713a9e5d5f528651099ffc1b486049309743bd479395bf4",
+   "tokens": 441,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 34,
+   "source": "redocred",
+   "language": "en",
+   "id": "Kiss Each Other Clean",
+   "line_sha256": "7b24585e118f2b476cb23e2f3662e9c1642fb85184c6730be9994be6ef361988",
+   "key": "12e41a36792fc35f33e9eb4fafda5eb2ecb0dd43fb4b4e2ea5b2b713a507f51d",
+   "record_sha256": "7b24585e118f2b476cb23e2f3662e9c1642fb85184c6730be9994be6ef361988",
+   "text_sha256": "01db28cb87382a98584d633c82ea0b3c61a71c2230bff5bbeb93d8a6a47aaac0",
+   "tokens": 321,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 35,
+   "source": "redocred",
+   "language": "en",
+   "id": "Book of Royal Degrees",
+   "line_sha256": "845341338146e1c74211860ab1b5001ebc950a001cf1c4a1b878a076b41a69ba",
+   "key": "12fafaf225719a4f2142f020ddd577d17e3dcf818eace0401ce2616c3557d6dd",
+   "record_sha256": "845341338146e1c74211860ab1b5001ebc950a001cf1c4a1b878a076b41a69ba",
+   "text_sha256": "105f23e9b55be487eeaacd73221182607cbae7c4a1a55339bdd56c5acca022e7",
+   "tokens": 404,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 36,
+   "source": "redocred",
+   "language": "en",
+   "id": "Vicente Genaro de Quesada",
+   "line_sha256": "29b52429b795be5fb61c45baa9c5802b2d18849852328ced42af688d9f6f9aad",
+   "key": "1329a07d2d0506c2c1a4a42b9b70c71e0167d93fa45c509b9ec3fd5909a81b02",
+   "record_sha256": "29b52429b795be5fb61c45baa9c5802b2d18849852328ced42af688d9f6f9aad",
+   "text_sha256": "74e3159d6867737f6139063e25f6e88b12a219d74c1fc0b2973c6f70d4027778",
+   "tokens": 244,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 37,
+   "source": "redocred",
+   "language": "en",
+   "id": "Western Ukraine",
+   "line_sha256": "b2100544a6dcc2253d894e453bdfaeb278431bfe331cbbfae994e6f8d5151ba5",
+   "key": "14ad7edd614786014c6da11eca5073e61d5d3e0a75635bdd2a776e2ffbcc79cb",
+   "record_sha256": "b2100544a6dcc2253d894e453bdfaeb278431bfe331cbbfae994e6f8d5151ba5",
+   "text_sha256": "1529428c9c91ec69774fa17e5db4039e10929e3341ef6fdefdf9169dda503bab",
+   "tokens": 375,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 38,
+   "source": "redocred",
+   "language": "en",
+   "id": "Can't Take My Eyes Off You",
+   "line_sha256": "4ddc22937aa865ed88070408dfb6630c02ae6b703e2c57dcea48aa8b5d437da7",
+   "key": "15ae16c2abb4c1f7af095ec5604fa9e24097398682fe9d9476fe491b8b87ed5b",
+   "record_sha256": "4ddc22937aa865ed88070408dfb6630c02ae6b703e2c57dcea48aa8b5d437da7",
+   "text_sha256": "4a0c922cb1b2cb8c2dd048035100bb5e8558a6ca9d3c583409c62ded1eac3430",
+   "tokens": 321,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 39,
+   "source": "redocred",
+   "language": "en",
+   "id": "Mount Shinn",
+   "line_sha256": "e862b939944f993bb2b0bd3db663d75fce6a68ebe1fbe42cd0025c423b9b8b93",
+   "key": "16c26ac4cfe79dcc2f4024ca32941eecfee4b717c8668505acc9d350518f4a13",
+   "record_sha256": "e862b939944f993bb2b0bd3db663d75fce6a68ebe1fbe42cd0025c423b9b8b93",
+   "text_sha256": "1d83bd8fad53d4b44bd41bdbbb667c83abfa15249647c5ba6fd549a7180464f9",
+   "tokens": 308,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 40,
+   "source": "redocred",
+   "language": "en",
+   "id": "Kurt Tucholsky",
+   "line_sha256": "6c6f9a0b772a5c3220981d49075c38dd1cdb57fde76cb978b2092455b8a59a0c",
+   "key": "1744888f234696ac48e814e9cb48c5d39f984e454ab38f1be9f5a851300bf07d",
+   "record_sha256": "6c6f9a0b772a5c3220981d49075c38dd1cdb57fde76cb978b2092455b8a59a0c",
+   "text_sha256": "00128e393a821a3c33cfd17304daeb82cc2bede15378e112a3266115488cc5b1",
+   "tokens": 332,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 41,
+   "source": "redocred",
+   "language": "en",
+   "id": "Electoral district of Frankston East",
+   "line_sha256": "70f1211ce760d19b62d48cf73750fc3c5c1e7e3c7ac69e38ab9c846e5c4a7264",
+   "key": "190ae6abd499991a01dd56524b91a40109ba08c7fc5f843a8aea621c6fa0f8b1",
+   "record_sha256": "70f1211ce760d19b62d48cf73750fc3c5c1e7e3c7ac69e38ab9c846e5c4a7264",
+   "text_sha256": "aa6985cdf2de1ee2200b99cd4c371921160f69e7c811e5140f375dad092a880f",
+   "tokens": 218,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 42,
+   "source": "redocred",
+   "language": "en",
+   "id": "Friends of Peter G.",
+   "line_sha256": "e772f45deea59b2fd67f186af7e6e8778cf0ae95366b89b1675a4fb6f5b660ab",
+   "key": "1ace259f0f589d3c7e100e8c28ba3f76541e85dfa3581fbc89b355782223f7cb",
+   "record_sha256": "e772f45deea59b2fd67f186af7e6e8778cf0ae95366b89b1675a4fb6f5b660ab",
+   "text_sha256": "372bc1d38c85ee873ec8384e6a22bb4a697f9ed13d9a9cab8824a5df0f019bfd",
+   "tokens": 292,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 43,
+   "source": "redocred",
+   "language": "en",
+   "id": "Guybrush Threepwood",
+   "line_sha256": "98745feeec6c7fd21d2ce920ab3517dea4bfd1425dbc847f060a34e97019a789",
+   "key": "1b338924d60bde26d90aad1c7f54fe661acd0350773dea47670bbe4e86eb7e6b",
+   "record_sha256": "98745feeec6c7fd21d2ce920ab3517dea4bfd1425dbc847f060a34e97019a789",
+   "text_sha256": "a495155b43adcbfd7614dacbb9bc14fe56fdef78ff978e0e1cbaa2c95115dffd",
+   "tokens": 390,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 44,
+   "source": "redocred",
+   "language": "en",
+   "id": "Michael Giacchino",
+   "line_sha256": "c11d1debfa3f2fbd9abe4552a51ea4c29ff41e26676bf3a21eadcf4f182fa599",
+   "key": "1bf07bf6dc2077bfaa2008db7d47099a0054f158a19b41fa3daa78add61a40d3",
+   "record_sha256": "c11d1debfa3f2fbd9abe4552a51ea4c29ff41e26676bf3a21eadcf4f182fa599",
+   "text_sha256": "1af3e90c8bf54145971449070ee36e0cd25e675b0906102515f1533d357937de",
+   "tokens": 221,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 45,
+   "source": "redocred",
+   "language": "en",
+   "id": "Washington v. Texas",
+   "line_sha256": "c41662b02f41c5e5aaba8127b2c94d76fe7d9fd4a91209232577ab0b5f72d8e1",
+   "key": "1cc9d9dec8deb4a1b8cbb3c5f8ab3043a7182cc2b17b55256bbf1b6405e05c33",
+   "record_sha256": "c41662b02f41c5e5aaba8127b2c94d76fe7d9fd4a91209232577ab0b5f72d8e1",
+   "text_sha256": "2f463d4a1fedc57968feac0f19f7cfe47ae4fe3c38b6f61ac922181214b52738",
+   "tokens": 461,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  },
+  {
+   "rank": 46,
+   "source": "redocred",
+   "language": "en",
+   "id": "Rachel Proctor",
+   "line_sha256": "d3a545b9deb39e0f7fd4ab9db38417f3cc47f7ef6b345471e99569963fd8285b",
+   "key": "1e19612a943bc7e99e06e233ed1ae6b0d877696554dac93a2093b9c2516551bb",
+   "record_sha256": "d3a545b9deb39e0f7fd4ab9db38417f3cc47f7ef6b345471e99569963fd8285b",
+   "text_sha256": "96c6e9588e314b75c733164c10f6b6eca0a43062230c08984edbd61b7a94bc8d",
+   "tokens": 270,
+   "prepared": "prepared",
+   "trusted_scoring": true,
+   "text_aliases": []
+  }
+ ],
+ "cohort20": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Tartu",
+   "line_sha256": "505562ce3f89e69932e1ed16dc82e36d7d5b554830227e41e23b8ac9fb2af6d4",
+   "key": "000c60a098f021808610cb18b9c1c96b00df0b16492cdbf3b8c4f82f147156d2",
+   "partition": "report",
+   "record_sha256": "505562ce3f89e69932e1ed16dc82e36d7d5b554830227e41e23b8ac9fb2af6d4",
+   "text_sha256": "91aabf1957705c216dc85d9234bd2646326354d2fecbc525baad84b422318ee9",
+   "tokens": 220,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Carey Business School",
+   "line_sha256": "b71938a7cf595afdd35bcb7e89d24a7bcce3700c0011b1de81ecc94d97b6c46d",
+   "key": "005fe213ed7c2154024e56e696e4028f89c83630df7949b0e64027f0277db62d",
+   "partition": "report",
+   "record_sha256": "b71938a7cf595afdd35bcb7e89d24a7bcce3700c0011b1de81ecc94d97b6c46d",
+   "text_sha256": "6935e53655d5a72c75c649e41f547511e71a0eaab503788b0642b94fd3a1e127",
+   "tokens": 327,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ocean Waves (film)",
+   "line_sha256": "280ebf26119f5e8909110fe13b07a404e239444286b9d6fe92074ac02701d4ae",
+   "key": "00707496465dcb6fa62bef3eb84831913d7a1e5eb3bdb60485fcb34358c13d16",
+   "partition": "report",
+   "record_sha256": "280ebf26119f5e8909110fe13b07a404e239444286b9d6fe92074ac02701d4ae",
+   "text_sha256": "596388441b4f55a72855a3129277bf5f34adf2a7475f4384ce1e5455ad62ecb1",
+   "tokens": 251,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Wayne Gretzky Drive",
+   "line_sha256": "1b9c9ffaec698b230d103546ebf05a261805aaa70c4567232653bc83fb086363",
+   "key": "00a5430127b7038f5c578313e9cc521c83151189e3f8088d7b0b11e9ae2ce44d",
+   "partition": "report",
+   "record_sha256": "1b9c9ffaec698b230d103546ebf05a261805aaa70c4567232653bc83fb086363",
+   "text_sha256": "453a358a2d03e7caca5c866d6558cbabda3858442bd0e6b5002035527671b8e3",
+   "tokens": 280,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Siberia Governorate",
+   "line_sha256": "76105462a29121ba2def07c638b2e6ae2b1073af49563c049eb8dc78b17976e8",
+   "key": "00ffb59dc6ff07892308b84ad958811e6f1c3322f9dc1c2fbcde0f6a80c8a58b",
+   "partition": "report",
+   "record_sha256": "76105462a29121ba2def07c638b2e6ae2b1073af49563c049eb8dc78b17976e8",
+   "text_sha256": "47c533a74b6aa28b828d8fd1f0dde97d17e42f5b911fcc6fc85ef52d91332386",
+   "tokens": 211,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Clear and Present Danger (film)",
+   "line_sha256": "7659394f2eed1f0c6719610db94f9ec56975921264efee0bac8118430123b0ac",
+   "key": "020ad51af18eeafab48d3b17a36e024ad798990382dcb1f8401018e93c981586",
+   "partition": "report",
+   "record_sha256": "7659394f2eed1f0c6719610db94f9ec56975921264efee0bac8118430123b0ac",
+   "text_sha256": "4efc681dac4aa5d7fe866760bb508eaf21d3b3e49efa6ba4762e5f6b823ff89f",
+   "tokens": 228,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Glandularia",
+   "line_sha256": "3e67fbb404fcba43625f0706cee924451a732c7f405b142be103659f7c387d4c",
+   "key": "0330948b19e35dc76c9f9aa9d0d6ac53556b792a73f7479bfca378c8c3a45f18",
+   "partition": "report",
+   "record_sha256": "3e67fbb404fcba43625f0706cee924451a732c7f405b142be103659f7c387d4c",
+   "text_sha256": "26700e7c8e4023d93778d9d3c79d9843f610aa8812ee9821a933f1f72e9c69e4",
+   "tokens": 470,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Carl Dix",
+   "line_sha256": "05a12d51efc280e3e71be5629e75055f7b2c373e55038d80cf3e944f6576b60d",
+   "key": "03cae65a39dca96d0bd2bb38d685acb19b3862e893d29c8c0f80a074898ba78f",
+   "partition": "report",
+   "record_sha256": "05a12d51efc280e3e71be5629e75055f7b2c373e55038d80cf3e944f6576b60d",
+   "text_sha256": "d47ae1f2606bb44ec5b80f739babc8455ff91f3a2f6a1ea17139bbdbff0323a0",
+   "tokens": 213,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Guarenas Cathedral",
+   "line_sha256": "ce95cf67117c54d03b6c5601eb7c87e35e3eec8c275161a6c23a0923df219f6c",
+   "key": "05a8a6ff682215a877214d17980a7899fbc24446d79de3aad318ada70a72b6d5",
+   "partition": "report",
+   "record_sha256": "ce95cf67117c54d03b6c5601eb7c87e35e3eec8c275161a6c23a0923df219f6c",
+   "text_sha256": "4ada9259fba6829c91e818a83c698883110670dd14878dc0e3ee7f17cd3137a1",
+   "tokens": 326,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Scimitar oryx",
+   "line_sha256": "88cc8bb0cf6daea5b8f443691fc3ac6ee1b0d7ad682f2a62d7530abbe9ee4992",
+   "key": "064c41412163262506a7aa0981159d22454803dce169b59e00a0c83f52118e4d",
+   "partition": "report",
+   "record_sha256": "88cc8bb0cf6daea5b8f443691fc3ac6ee1b0d7ad682f2a62d7530abbe9ee4992",
+   "text_sha256": "4dd0e7fddb1b5d101ba6c36a1a8fde258a290038280d5419a9645b0f5d5afb9f",
+   "tokens": 607,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ernesto D'Alessio",
+   "line_sha256": "d5eed01e5006457b0fff9c4f490a4fda7cb6e750b5d9038b0c5581326f9eb670",
+   "key": "0752e711294d920d42ed0ebf8356d6cca1bfad20dea79262e94cc08ed163d859",
+   "partition": "report",
+   "record_sha256": "d5eed01e5006457b0fff9c4f490a4fda7cb6e750b5d9038b0c5581326f9eb670",
+   "text_sha256": "c5c093f21daebec0844467759404dcd8ab990ceb7747942602d9e2ccadb0f121",
+   "tokens": 263,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Link River",
+   "line_sha256": "74aea5fdb2bdfd643d7424dd2a0ecfa417c30659606c9493f80cf39566ff8caf",
+   "key": "07e00787b4ff2e29319c11a7b2da0c769a6df88d9d3e7f244a25b8e07a10cbea",
+   "partition": "report",
+   "record_sha256": "74aea5fdb2bdfd643d7424dd2a0ecfa417c30659606c9493f80cf39566ff8caf",
+   "text_sha256": "7dbab3f801309d49103a1cd743f050e687fd741e3904f56558cd14d07db41de9",
+   "tokens": 297,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "San Pablito, Puebla",
+   "line_sha256": "00532d5bda4fc6e2b0a9480edce8e8deff0c19233f47d30f941102c97b664ca2",
+   "key": "07e4b1d40343e20f0978bdfcb39c7d6a8f226bfe7ee3349242117a5af6b4ca99",
+   "partition": "report",
+   "record_sha256": "00532d5bda4fc6e2b0a9480edce8e8deff0c19233f47d30f941102c97b664ca2",
+   "text_sha256": "983b628f09a654f147f2f585cf50a306cbdc9a50e4fa66c882598114f5fb24d3",
+   "tokens": 209,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "I Knew You Were Trouble",
+   "line_sha256": "eaa6586494726c0cd79541adbbb49f32bc00b0d15de4dc1892d34c2b1dea839b",
+   "key": "09054b2859e3d69e6e3d9dde72034ab8147e4b3bcb896902926042f98a992c8f",
+   "partition": "report",
+   "record_sha256": "eaa6586494726c0cd79541adbbb49f32bc00b0d15de4dc1892d34c2b1dea839b",
+   "text_sha256": "a086dac61a5212a462fc9b7bbad73a86efdd947bea602399f5c3d8f60e2d79ae",
+   "tokens": 353,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Metropolitan statistical area",
+   "line_sha256": "8d836ace86c12e4f0bae8381adf1970bee4d5e706cbbc42c7ec685202ba42d37",
+   "key": "0927e29a41a33667a4ad874a5ec9e9a6f115ffd579e9bc2801720971ea24f885",
+   "partition": "report",
+   "record_sha256": "8d836ace86c12e4f0bae8381adf1970bee4d5e706cbbc42c7ec685202ba42d37",
+   "text_sha256": "f7f4cea4d6137e602843a10f9978749d9e6bcfe1bea28a6d1d611ab0acf3d284",
+   "tokens": 289,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+   "line_sha256": "fc9da55d56c2df131f25ef304424f08bb12c4a0c3980168d21cbf748c8c0cdf4",
+   "key": "09dd21941277caae626705309acd8418e922862cfa4bbca1eb010cee3e938604",
+   "partition": "report",
+   "record_sha256": "fc9da55d56c2df131f25ef304424f08bb12c4a0c3980168d21cbf748c8c0cdf4",
+   "text_sha256": "2044132a9349f549f6997d6852e4a5670b5125794ee81421e5c4bf2685e2c90f",
+   "tokens": 246,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Admission to the Union",
+   "line_sha256": "0a30f1a561d1cb8738b806420fc8ced214cfd8560ce4f72b6b740c78df49cbd0",
+   "key": "0bfde7bf2f4996b5d5da8e69e932ee131ac0cf5a0d58ca36eb29cc41df58f45d",
+   "partition": "report",
+   "record_sha256": "0a30f1a561d1cb8738b806420fc8ced214cfd8560ce4f72b6b740c78df49cbd0",
+   "text_sha256": "9e645dd9ecd8c1e661f3d37448e249994d394514b72bb48004d8c0aeb7e0a594",
+   "tokens": 526,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "L'Oblat",
+   "line_sha256": "3c95bf65712cb900909f3c64a661d1325bf963c632263aa269808d8912e9045f",
+   "key": "0c1b996e9fc234aee1f8c7c27aef63315095ddf1c49e58e315e3b2a8475c307d",
+   "partition": "report",
+   "record_sha256": "3c95bf65712cb900909f3c64a661d1325bf963c632263aa269808d8912e9045f",
+   "text_sha256": "8c7d1a299b880eaea450201ef872cd24b7bfb9dc5a4d3b6476422f93812f6a5f",
+   "tokens": 232,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ali Abdullah Ahmed",
+   "line_sha256": "a066b8e5f9aadffe696b942fb2864f44de966fe2047eb1f24db0e23266b1b416",
+   "key": "0c9d94da18a67eb5e355bbdaeb2e0a866e8be31197fe3db11a2a9ced1f4af016",
+   "partition": "report",
+   "record_sha256": "a066b8e5f9aadffe696b942fb2864f44de966fe2047eb1f24db0e23266b1b416",
+   "text_sha256": "e9720c3b652865541f1c9f43bf19a4e90238842c8e965c31f2b78a5b5b3c323d",
+   "tokens": 288,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  },
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "The Christian Manifesto",
+   "line_sha256": "a47b44b11c673f72318c79ef895c32732d64e9f5431019dc126449b6addbc20a",
+   "key": "0cbdee4585b75a67227f48119569e327f51e0c7f047d729d367df3ff314604f9",
+   "partition": "report",
+   "record_sha256": "a47b44b11c673f72318c79ef895c32732d64e9f5431019dc126449b6addbc20a",
+   "text_sha256": "05835c2601ca07a75079597c59b697521d00bbd2847d47ec0294bed62aaf2c15",
+   "tokens": 552,
+   "prepared": "prepared",
+   "trusted_scoring": true
+  }
+ ],
+ "audit": {
+  "roots": [
+   "/home/christos/dre-scratch/experiments",
+   "/home/christos/dre-scratch/experiments/slot-born-opbench"
+  ],
+  "digest": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+  "scanned_json_files": 98042,
+  "problems": [],
+  "files": [
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/results/H105-tier2-twenty-documents-d9.json",
+    "sha256": "759f5191623639252f1f722f04e95adc5cca4bc9941aa7b5632758bdce31b6ff",
+    "bytes": 56996,
+    "document_entries": 60,
+    "strings": 131
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/results/H106-tier2-terminal-temperature.json",
+    "sha256": "fc10df7f5f8c194a566a1c4cec5a3bec89065d00233fa9069e461e07929e7a53",
+    "bytes": 43755,
+    "document_entries": 26,
+    "strings": 65
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H104-validation-twenty-documents-gold-on-after-gold-speed-up.json",
+    "sha256": "4220ecaed5a3b5d7ceaa569a808d3cf87479ead216e51d896069fff6775a81aa",
+    "bytes": 13092,
+    "document_entries": 0,
+    "strings": 57
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+    "sha256": "b7bac5d6dfa7a81526ccd3562514ef03dd3f425b582e3f7ef3ea3856bc350b81",
+    "bytes": 22595,
+    "document_entries": 0,
+    "strings": 94
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H106-terminal-empty-collapse-decoding-temperature-check.json",
+    "sha256": "9e9bd84c8b82f6c4542783c0b4b3b767bc0a33a21c9d37882a827598aa0eef04",
+    "bytes": 29673,
+    "document_entries": 0,
+    "strings": 71
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/experiments/ledger/H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one.json",
+    "sha256": "85436b04280f72ee8e3b86811ab4944ec478cea76421cabf6b74bddf0b97e015",
+    "bytes": 69177,
+    "document_entries": 0,
+    "strings": 173
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/results/H105-tier2-twenty-documents-d9.json",
+    "sha256": "759f5191623639252f1f722f04e95adc5cca4bc9941aa7b5632758bdce31b6ff",
+    "bytes": 56996,
+    "document_entries": 60,
+    "strings": 131
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/results/H106-tier2-terminal-temperature.json",
+    "sha256": "fc10df7f5f8c194a566a1c4cec5a3bec89065d00233fa9069e461e07929e7a53",
+    "bytes": 43755,
+    "document_entries": 26,
+    "strings": 65
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H104-validation-twenty-documents-gold-on-after-gold-speed-up.json",
+    "sha256": "4220ecaed5a3b5d7ceaa569a808d3cf87479ead216e51d896069fff6775a81aa",
+    "bytes": 13092,
+    "document_entries": 0,
+    "strings": 57
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+    "sha256": "b7bac5d6dfa7a81526ccd3562514ef03dd3f425b582e3f7ef3ea3856bc350b81",
+    "bytes": 22595,
+    "document_entries": 0,
+    "strings": 94
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src/experiments/ledger/H106-terminal-empty-collapse-decoding-temperature-check.json",
+    "sha256": "9e9bd84c8b82f6c4542783c0b4b3b767bc0a33a21c9d37882a827598aa0eef04",
+    "bytes": 29673,
+    "document_entries": 0,
+    "strings": 71
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/results/H105-tier2-twenty-documents-d9.json",
+    "sha256": "759f5191623639252f1f722f04e95adc5cca4bc9941aa7b5632758bdce31b6ff",
+    "bytes": 56996,
+    "document_entries": 60,
+    "strings": 131
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/results/H106-tier2-terminal-temperature.json",
+    "sha256": "fc10df7f5f8c194a566a1c4cec5a3bec89065d00233fa9069e461e07929e7a53",
+    "bytes": 43755,
+    "document_entries": 26,
+    "strings": 65
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H104-validation-twenty-documents-gold-on-after-gold-speed-up.json",
+    "sha256": "4220ecaed5a3b5d7ceaa569a808d3cf87479ead216e51d896069fff6775a81aa",
+    "bytes": 13092,
+    "document_entries": 0,
+    "strings": 57
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+    "sha256": "b7bac5d6dfa7a81526ccd3562514ef03dd3f425b582e3f7ef3ea3856bc350b81",
+    "bytes": 22595,
+    "document_entries": 0,
+    "strings": 94
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H106-terminal-empty-collapse-decoding-temperature-check.json",
+    "sha256": "9e9bd84c8b82f6c4542783c0b4b3b767bc0a33a21c9d37882a827598aa0eef04",
+    "bytes": 29673,
+    "document_entries": 0,
+    "strings": 71
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/src/experiments/ledger/H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one.json",
+    "sha256": "9a53bd69168d705c96fce6d8c771bb4a176ec723d1db4f91ee6dce8665c2b4c3",
+    "bytes": 67475,
+    "document_entries": 0,
+    "strings": 167
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h103/build/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h102/build/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/first3/report.json",
+    "sha256": "fe02dc8720de2ec35edeb219c042bc000aa3f5291e4c4b087fb65eca57c207cb",
+    "bytes": 10205414,
+    "document_entries": 27,
+    "strings": 177
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/first3/report.proposed-tuples.json",
+    "sha256": "60a7ed20d00aa27d9fcfaac7034af0e29bf62f34558602e0ba2737b45336a24c",
+    "bytes": 2192,
+    "document_entries": 3,
+    "strings": 20
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h098/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h098/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h098/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "ae74aa8a0c7bbd9c3aacbe90520e457d585eb1fb6786a43343fd925f1c0c66f4",
+    "bytes": 20590,
+    "document_entries": 0,
+    "strings": 71
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h097/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h097/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "bad06c6a3c5bb2b20acd5e245d5b2c1ff251ca4f18f8f3ad0e9c6b1d45eacd60",
+    "bytes": 13938,
+    "document_entries": 0,
+    "strings": 62
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A/manifest.json",
+    "sha256": "822ee04210a4b5241753892930573a24078839799318a5c7b901e06ade3e4703",
+    "bytes": 101773,
+    "document_entries": 0,
+    "strings": 46
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/train4/latest/manifest.json",
+    "sha256": "822ee04210a4b5241753892930573a24078839799318a5c7b901e06ade3e4703",
+    "bytes": 101773,
+    "document_entries": 0,
+    "strings": 46
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu6/report.json",
+    "sha256": "fddb32a93f5104abe2464acbaf1fe79da8eeaba1d7438ce3a2076d8ae24ad647",
+    "bytes": 5362353,
+    "document_entries": 9,
+    "strings": 128
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu6/report.proposed-tuples.json",
+    "sha256": "e314ce30e9fbbc2bbe4a99253e425e50d76083fa8c4b94e1efbaebd7472b4f02",
+    "bytes": 1451,
+    "document_entries": 1,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu5/report.json",
+    "sha256": "c6a84dc6e1bbeb4eba73addb76e08978c2eb7f8f5ae0a6d7a70650a2cc270713",
+    "bytes": 5362663,
+    "document_entries": 9,
+    "strings": 128
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu5/report.proposed-tuples.json",
+    "sha256": "e314ce30e9fbbc2bbe4a99253e425e50d76083fa8c4b94e1efbaebd7472b4f02",
+    "bytes": 1451,
+    "document_entries": 1,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu4/report.json",
+    "sha256": "2a476da11aa2af755c4f852779abcc9ab06af5f59aba7917298c8a219406fd5d",
+    "bytes": 5362493,
+    "document_entries": 9,
+    "strings": 128
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu4/report.proposed-tuples.json",
+    "sha256": "87591f88cadea35fbbc6642af2c0b46db011af9d503c56f531429bfc917afd16",
+    "bytes": 1451,
+    "document_entries": 1,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu3/report.json",
+    "sha256": "bcd55ff60c3c35cbb5a1e09d31c72f07f98f8f576a6c9074992cc237ba827fe8",
+    "bytes": 5362349,
+    "document_entries": 9,
+    "strings": 128
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu3/report.proposed-tuples.json",
+    "sha256": "87591f88cadea35fbbc6642af2c0b46db011af9d503c56f531429bfc917afd16",
+    "bytes": 1451,
+    "document_entries": 1,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu2/report.json",
+    "sha256": "6dcd33feaff9ea453f4da08f5995509937ab4acc9426dd540004bd382238cdd6",
+    "bytes": 5362358,
+    "document_entries": 9,
+    "strings": 128
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu2/report.proposed-tuples.json",
+    "sha256": "66572010e638cc5c46e6b4a2506b6db90796c7a08b9962474f83699d2b10b111",
+    "bytes": 1451,
+    "document_entries": 1,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu1/report.json",
+    "sha256": "d072c64ae6b49a4c4869c3615eec04f9ad7a146724e6bd8dfa1fe750aad8c9e7",
+    "bytes": 5362745,
+    "document_entries": 9,
+    "strings": 128
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/tartu1/report.proposed-tuples.json",
+    "sha256": "66572010e638cc5c46e6b4a2506b6db90796c7a08b9962474f83699d2b10b111",
+    "bytes": 1451,
+    "document_entries": 1,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/fusion/cfg-1/report.json",
+    "sha256": "a58a9f00812f01a4b0a042be369e210e6c8843dcb68ef364b39723792ad93693",
+    "bytes": 5373186,
+    "document_entries": 9,
+    "strings": 130
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/fusion/cfg-1/report.proposed-tuples.json",
+    "sha256": "85fbbf198175bda60f5470b945cc50b917cc3d82dc5c70631437f84916acea56",
+    "bytes": 1773,
+    "document_entries": 1,
+    "strings": 16
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/results/H105-tier2-twenty-documents-d9.json",
+    "sha256": "759f5191623639252f1f722f04e95adc5cca4bc9941aa7b5632758bdce31b6ff",
+    "bytes": 56996,
+    "document_entries": 60,
+    "strings": 131
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H104-validation-twenty-documents-gold-on-after-gold-speed-up.json",
+    "sha256": "4220ecaed5a3b5d7ceaa569a808d3cf87479ead216e51d896069fff6775a81aa",
+    "bytes": 13092,
+    "document_entries": 0,
+    "strings": 57
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build3/src/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+    "sha256": "b7bac5d6dfa7a81526ccd3562514ef03dd3f425b582e3f7ef3ea3856bc350b81",
+    "bytes": 22595,
+    "document_entries": 0,
+    "strings": 94
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/results/H105-tier2-twenty-documents-d9.json",
+    "sha256": "759f5191623639252f1f722f04e95adc5cca4bc9941aa7b5632758bdce31b6ff",
+    "bytes": 56996,
+    "document_entries": 60,
+    "strings": 131
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H104-validation-twenty-documents-gold-on-after-gold-speed-up.json",
+    "sha256": "4220ecaed5a3b5d7ceaa569a808d3cf87479ead216e51d896069fff6775a81aa",
+    "bytes": 13092,
+    "document_entries": 0,
+    "strings": 57
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gw/build/src/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+    "sha256": "b7bac5d6dfa7a81526ccd3562514ef03dd3f425b582e3f7ef3ea3856bc350b81",
+    "bytes": 22595,
+    "document_entries": 0,
+    "strings": 94
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1/provenance.json",
+    "sha256": "86d3734752d6602b4d4f864d1314ece74dcfef6e74f38f9ccd1a178bfaa97ac8",
+    "bytes": 1711,
+    "document_entries": 0,
+    "strings": 12
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1/report.json",
+    "sha256": "a64470cf826c64573586f72a47e9be461e52a838f11a597ace2f9c3a60912447",
+    "bytes": 55308067,
+    "document_entries": 180,
+    "strings": 632
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/terminal_t1/report.proposed-tuples.json",
+    "sha256": "064c2ced11817f97cb4ae94267ffe7a108b6d6db9385db2c8cc381a2dc183049",
+    "bytes": 29880,
+    "document_entries": 20,
+    "strings": 91
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/provenance.json",
+    "sha256": "38043a613c9e272504c978a95eb73f6bfb296c582bcb765b1f576f7e9c79adad",
+    "bytes": 1656,
+    "document_entries": 0,
+    "strings": 12
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/report.json",
+    "sha256": "9b27b5170adcc35db576ba5e6be16b9a854ed5a54ae9db4d55af1aa2dc76fcc5",
+    "bytes": 54885673,
+    "document_entries": 180,
+    "strings": 537
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/control/report.proposed-tuples.json",
+    "sha256": "ed0fd99b9077a568770dde90ac48ee5243d6c625f4d20cd8641213095bdadd3b",
+    "bytes": 5791,
+    "document_entries": 20,
+    "strings": 54
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h106/run-20261126-0942/all_t1/provenance.json",
+    "sha256": "84dd03297793903849c9180d3ef019c672059cc6e2e6b1ec18298503bc0b7d0d",
+    "bytes": 1681,
+    "document_entries": 0,
+    "strings": 12
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/provenance.json",
+    "sha256": "d5e9d9111697462a2107e669142fca50aa219f7a499eeb32ec6709be2f83412d",
+    "bytes": 1165,
+    "document_entries": 0,
+    "strings": 12
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-4/report.json",
+    "sha256": "bb411bfc572e14303685f161371a17a3d874e73c058fdf3e06e15885e7ebbae1",
+    "bytes": 12510892,
+    "document_entries": 45,
+    "strings": 224
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-4/report.proposed-tuples.json",
+    "sha256": "10cd04468a93bd7fb8974f211318b091edbfe3a0ffcd9a2187df901b447e68a5",
+    "bytes": 1687,
+    "document_entries": 5,
+    "strings": 19
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-3/report.json",
+    "sha256": "e3ad0dd88e5ff5d0e5c71a15360d77edaac8127f5ae928c9f7b06704fe028195",
+    "bytes": 17180500,
+    "document_entries": 45,
+    "strings": 215
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-3/report.proposed-tuples.json",
+    "sha256": "f11bdd65979e34a47eb1bd73ea8bdfbb661f2b63ca18828f387996291d601028",
+    "bytes": 1993,
+    "document_entries": 5,
+    "strings": 22
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-2/report.json",
+    "sha256": "787701dfba6a8e974ace96285921f657d8d71c98035127176a106256d52e0e18",
+    "bytes": 13699380,
+    "document_entries": 45,
+    "strings": 228
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-2/report.proposed-tuples.json",
+    "sha256": "0a7dc36fdb5de1306d0a8403a73b54f0287f22a1205b1c72df8e7bd7ca6b04e5",
+    "bytes": 1645,
+    "document_entries": 5,
+    "strings": 19
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-1/report.json",
+    "sha256": "801178f565bb34bdedd56d6f0893a97e91f09ae5914364a1dbba49cd6d666c80",
+    "bytes": 15855784,
+    "document_entries": 45,
+    "strings": 217
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105/chunk-1/report.proposed-tuples.json",
+    "sha256": "5ce93a201433cdf6b1db5b2ac66e8c3246dcc0db29f882188c3b2a66d5f204cc",
+    "bytes": 2292,
+    "document_entries": 5,
+    "strings": 23
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/first3c/report.json",
+    "sha256": "3e79d3220a1f8047063ee03024a2e7c8ac2c059e27bd6c061176ca4280856ec1",
+    "bytes": 10206995,
+    "document_entries": 27,
+    "strings": 176
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/first3c/report.proposed-tuples.json",
+    "sha256": "30ef684440621d76654d0f05353c35b3b676e2fcc40dbe460a920a32f4b877df",
+    "bytes": 1872,
+    "document_entries": 3,
+    "strings": 19
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/first3b/report.json",
+    "sha256": "b7dfa81c78c0b40ba8f496b0d6602aab34f75ccaea3ceb290f235f97bcbfd04e",
+    "bytes": 10207000,
+    "document_entries": 27,
+    "strings": 176
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/first3b/report.proposed-tuples.json",
+    "sha256": "30ef684440621d76654d0f05353c35b3b676e2fcc40dbe460a920a32f4b877df",
+    "bytes": 1872,
+    "document_entries": 3,
+    "strings": 19
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/first3/report.json",
+    "sha256": "e24875f3aab183971f7718d5094dd1dfa9ac940d0264eff8eb151e048c87d287",
+    "bytes": 10206741,
+    "document_entries": 27,
+    "strings": 176
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/first3/report.proposed-tuples.json",
+    "sha256": "a654366dfbff3fc1f22fce8ed635743c7d123d70ffb80282c33f99ee18c89928",
+    "bytes": 1872,
+    "document_entries": 3,
+    "strings": 19
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/diag/A/report.json",
+    "sha256": "dbf87cdede13809c1c7e9b5bb32d25f70b39b4d4f524fae0309496b28bdc1826",
+    "bytes": 16205703,
+    "document_entries": 54,
+    "strings": 232
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/diag/A/report.proposed-tuples.json",
+    "sha256": "242d62f06da4e71bef3a28be7f7d217094be156dfbeaeab2a66285c35cbb9cc0",
+    "bytes": 2525,
+    "document_entries": 6,
+    "strings": 25
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/results/H096-tier2-offline-fit.json",
+    "sha256": "19abc5edaee0cfc46f1d5c8849d8c2968d95ffd063804169fe17417c8827e8c7",
+    "bytes": 87002,
+    "document_entries": 0,
+    "strings": 15
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/results/H098-tier3-validation.json",
+    "sha256": "454c39480611983db8ef317c87ea22a360385e1bb6633bb87e0056c6480a5a72",
+    "bytes": 2024,
+    "document_entries": 0,
+    "strings": 18
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/results/H100-tier2-first-three-d9.json",
+    "sha256": "38661516b41a750947a37c8aa9b2f2ea71318546d9f3ceddd9d3f00fbc8bc343",
+    "bytes": 21925,
+    "document_entries": 6,
+    "strings": 47
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/results/H100-tier3-rest-gold-on.json",
+    "sha256": "1ec6a563b98eb4b2672faa8057e406785555950bb9c8acb8a903f43b9b25357d",
+    "bytes": 4238,
+    "document_entries": 0,
+    "strings": 28
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/results/H105-tier2-twenty-documents-d9.json",
+    "sha256": "759f5191623639252f1f722f04e95adc5cca4bc9941aa7b5632758bdce31b6ff",
+    "bytes": 56996,
+    "document_entries": 60,
+    "strings": 131
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H097-futility-stop-in-the-opening-rule.json",
+    "sha256": "5787c594f52271f1aee827d2ec28eb2d0dd79c61c1472570c7a120ed53d640c2",
+    "bytes": 14566,
+    "document_entries": 0,
+    "strings": 67
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H098-futility-stop-non-empty-best-reported.json",
+    "sha256": "bb1d528066ef5a15a0d80d24c9d50021f1d1391b0a4ccb1d0531ee554e12161a",
+    "bytes": 22285,
+    "document_entries": 0,
+    "strings": 79
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H099-validation-one-document-batches-gold-split.json",
+    "sha256": "9396a4d239b3a775297620b90de49707a9eee4a81d32fe91d08dc86f60f85c82",
+    "bytes": 18112,
+    "document_entries": 0,
+    "strings": 66
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+    "sha256": "e19d471c09f1743f3054a90736a48db22619db006bb2d037b7994d71e1929fd7",
+    "bytes": 23673,
+    "document_entries": 0,
+    "strings": 81
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H101-validation-remaining-seventeen-gold-on-chunks.json",
+    "sha256": "938f277ba2a2f3fbd80068bbf0b20f9ae368093d614a2cd08e5b782a6102df42",
+    "bytes": 11324,
+    "document_entries": 0,
+    "strings": 52
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H104-validation-twenty-documents-gold-on-after-gold-speed-up.json",
+    "sha256": "4220ecaed5a3b5d7ceaa569a808d3cf87479ead216e51d896069fff6775a81aa",
+    "bytes": 13092,
+    "document_entries": 0,
+    "strings": 57
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+    "sha256": "b7bac5d6dfa7a81526ccd3562514ef03dd3f425b582e3f7ef3ea3856bc350b81",
+    "bytes": 22595,
+    "document_entries": 0,
+    "strings": 94
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/experiments/ledger/H106-terminal-empty-collapse-decoding-temperature-check.json",
+    "sha256": "9ae156718971c64c1da374c8e3f5316683d91e31ef0e2effb2c3819f7c40eb74",
+    "bytes": 26487,
+    "document_entries": 0,
+    "strings": 59
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/diag-loss/run1/report.json",
+    "sha256": "dc7831eb94578f3cc177c4bb7d61e6f2326076c181c45f59f249e69504bb8f89",
+    "bytes": 7408866,
+    "document_entries": 18,
+    "strings": 152
+   },
+   {
+    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/diag-loss/run1/report.proposed-tuples.json",
+    "sha256": "dce095cca4c86a5ad9c8451a3c142d5c1648adc6aa2d5b7d7b341118e21c7d4c",
+    "bytes": 1983,
+    "document_entries": 2,
+    "strings": 18
+   }
+  ],
+  "overlaps": []
+ },
+ "outputs": {
+  "decision_set_sha256": "e6591ffd040f6794ac45cbdec7235c4ae5f4d63f9443662c1e6f562826095ffb",
+  "deadlines_sha256": "cf278ce03b35022c2d91c3072a14715455b1b41c07e33f336004b9240a12e704",
+  "deadline_ms": 600000,
+  "shards": 67
+ },
+ "statement": "Disjoint from the audited final-A files only; no wider unseen status is asserted."
+}
