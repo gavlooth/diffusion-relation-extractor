@@ -1,7 +1,7 @@
 {
   "id": "H102-partial-records-exclude-repeats-of-placed-facts",
   "created": "2026-11-26T02:56:23Z",
-  "status": "registered",
+  "status": "killed",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bash experiments/tools/h102/tier1.sh ENTRY",
@@ -138,5 +138,14 @@
     "status": "pending",
     "notes": "Not reviewed; no new approval is given or implied. Decided by the lead (see owner_approval). Tier 1 is run directly with tier1.sh, not through the runner, which requires an approved review."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "KILLED",
+      "at": "2026-11-26",
+      "result": "experiments/results/H102-tier1-cpu-tests.json (commit 6780416e3aa184d207ebd09c362caf2549cbc97a)",
+      "summary": "tier1.sh run directly on dgx-christos CPU at source adaed2b (review pending, so not through the runner): 27 of 28 selected tests passed, 2 ignored as marked. Passed: the trainer's repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu, batched_objective_equals_each_document_alone_cpu and the trainer's other CPU tests, batched_documents_equal_each_document_alone_cpu, every chain_queries and chain_likelihood test, the three existing checked-negative tests, and the cost line. Failed (required): per_slot_exclusion_holds_at_its_slot_only_and_matches_enumeration at chain_partial_tests.rs:59 ('slot 0 relation 1'): the marginal of slot 0, whose relation the target fixes, against the enumerated posterior; its log-mass and event-NLL enumeration assertions before it passed.",
+      "cost": "repeat_exclusion_cost: 32-slot toy chain, event NLL plus flows on CPU: 0.0991 s without, 0.1929 s with 31 per-slot exclusions (ratio 1.95).",
+      "consequence": "Not adjusted under this entry (criteria are not relaxed). The next entry would carry the same rule with the enumeration test comparing marginals at hidden fields only, as the existing marginal tests do; that needs registering."
+    }
+  }
 }
