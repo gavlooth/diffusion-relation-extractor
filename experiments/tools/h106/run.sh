@@ -1,22 +1,22 @@
 #!/bin/bash
 # H106 tier 2 (dgx-christos): one setting of the terminal EMPTY-collapse check. All 20 records of the report
 # cohort, checkpoint H096 final-A, H105's flags with the gold likelihood off, component profile on, eval_modes
-# built from branch gold-step-diag-temperature (DIAGNOSTIC ONLY, NOT FOR MERGE) at 3a050e6b, both locks held.
+# built from branch gold-step-diag-temperature (DIAGNOSTIC ONLY, NOT FOR MERGE) at 2d0f2c66, both locks held.
 #   control      gamma 0.1 at every content call (the bundle's decoding temperature)
 #   terminal_t1  DRE_DIAG_TERMINAL_TEMPERATURE=1: temperature 1 at a content call where every advancing row stops
 #   all_t1       DRE_DIAG_DECODING_TEMPERATURE=1: temperature 1 at every content call
 # Records in OUT_DIR: provenance.json (setting, environment, command, every pinned hash, flags, source commit),
 # locks.json, status.txt, eval.out, eval.err, report.json, run.json, budget-line.json (GPU minutes while both locks
 # are held; report.mjs appends it once to budget.jsonl).
-# usage: DRE_SOURCE_COMMIT=3a050e6bb3ae61359bb1ac2deee9f427680c1c94 bash experiments/tools/h106/run.sh SETTING OUT_DIR
+# usage: DRE_SOURCE_COMMIT=2d0f2c661e341abee3022a6c5226e3b0360bb83e bash experiments/tools/h106/run.sh SETTING OUT_DIR
 #        (from the source directory; OUT_DIR fresh, under slot-born-opbench/gold/h106/)
 set -euo pipefail
 SETTING=$1 OUT=$2
 R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 SRC=$(cd "$(dirname "$0")/../../.." && pwd)
 BIN=$R5/gold/build/bin/eval_modes-diag
-BIN_SHA256=cfa4b7e8f206088fcce4ee139dbd4710cb3abbded6f9c7abf60e33fe00f3c768
-SOURCE_COMMIT=3a050e6bb3ae61359bb1ac2deee9f427680c1c94
+BIN_SHA256=99f09c73f1a55efc81b914a45de673057f5434c47d279584622257704ec8cd79
+SOURCE_COMMIT=2d0f2c661e341abee3022a6c5226e3b0360bb83e
 BUNDLE=$R5/h096/run/final-A
 MODEL_SHA256=ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381
 COHORT=/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json
