@@ -531,10 +531,11 @@ fn represented_facts(state:&MaskedState,owners:std::ops::Range<usize>,labels:&[S
     }).collect()
 }
 
-/// One trajectory row of a batched reverse call: its chain document (= physical row), host
-/// state, births and random stream.
+/// One trajectory row of a batched reverse call: its chain document (= physical row), its
+/// trajectory index within its source document (logged by the terminal slot dump), host state,
+/// births and random stream.
 pub(crate) struct RowCall<'a> {
-    pub document:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub rng:&'a mut StdRng,
+    pub document:usize,pub trajectory:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub rng:&'a mut StdRng,
 }
 
 /// One reverse call for every listed row at once (`reverse_call` per row, its law answered from
@@ -632,7 +633,8 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     }).collect()
 }
 
-/// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, per slot
+/// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, keyed by
+/// the row's chain row and its trajectory index within the document, per slot
 /// the call's canonical law under the stop's condition (P(no relation), the most likely relation and
 /// the most likely boundary of each endpoint, with their probabilities), which fields the condition
 /// holds, and the joint draw the readout reads (relation and endpoint bytes); beside it the same
@@ -667,7 +669,7 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
             }).collect::<Vec<_>>();
             let hidden=(0..CHAIN_FIELDS).map(|field|matches!(evidence[row.document].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
             let draw=values[slot];
-            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"slot":slot,
+            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
                 "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
                 "temperature":step.call.temperature(),
                 "unit":{"p_no_relation":unit_law.get(step.no_relation),"relation":unit_best.map(|b|b.0),"p_relation":unit_best.map(|b|b.1),
@@ -970,8 +972,8 @@ impl Extractor {
                 if run.request.gold.is_some() && births[run.runs[0].row].is_some() {
                     run.current_gold=Some((call+1,step.clone(),state.clone(),run.runs[0].row));
                 }
-                for row in run.runs.iter_mut() {
-                    if let Some(birth)=births[row.row].as_ref() {calls.push(RowCall{document:row.row,host:&mut row.host,births:birth,rng:&mut row.rng});}
+                for (trajectory,row) in run.runs.iter_mut().enumerate() {
+                    if let Some(birth)=births[row.row].as_ref() {calls.push(RowCall{document:row.row,trajectory,host:&mut row.host,births:birth,rng:&mut row.rng});}
                 }
             }
             if documents.len()!=rows {return Err("the content call holds one document per row".into());}
