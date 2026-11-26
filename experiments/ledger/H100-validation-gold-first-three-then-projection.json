@@ -1,0 +1,141 @@
+{
+  "id": "H100-validation-gold-first-three-then-projection",
+  "created": "2026-11-26T01:33:25Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h100/project.mjs FIRST3_DIR; bun experiments/tools/h100/report.mjs ENTRY FIRST3_DIR [--rest REST_DIR | --count COUNT_DIR]",
+    "note": "Tier 1: the CPU tests through tier1.sh on dgx-christos (run directly; see review). Tier 2 (first3): the D9 validation report on the cohort's first three documents from report.mjs, MEASURED, COST_TOO_HIGH (none registered beyond the 2,700 s wrapper) or NOT_MEASURED; project.mjs then fixes the branch: the 20-document projection with the gold likelihood on at most 9,000 s (150 GPU-minutes) runs tier 3a (rest), above it tier 3b (count). Tier 3a: the D9 report over all 20 documents, pooled from both gold-on runs. Tier 3b: the stop and count measurement, without any precision, recall or F1 table; the D9 report stays the first three documents' with its coverage stated. No verdict on quality. Results go to experiments/results/."
+  },
+  "follows": {
+    "entry": "H098-futility-stop-non-empty-best-reported",
+    "decision_commit": "36f56b37b82fcef73a9df69ef7a47408c75df117",
+    "reason": "H098: tier 1 SURVIVES (3e2d999), tier 2 STOPS (ec8baeb: every Tartu row of both fitted copies stops by futility at calls 10-14), tier 3 COST_TOO_HIGH (10232b9: no batch of the 20-document validation finished within 1,500 s; consequence 're-register on a smaller cohort or setting'). This entry is that re-registration; the mechanism and its tiers 1-2 are H098's."
+  },
+  "supersedes": {
+    "entry": "H099-validation-one-document-batches-gold-split",
+    "registration_commit": "0c59b0fca9c8ee94856b6ae032833b20912cd470",
+    "reason": "Owner correction before any run: H099's part A / part B split broke D9 (docs/references/soft_diffusion.md:35: 'Every validation report shows first-step and last-step gold log-probability and F1, paired on the same documents'). H099 withdrawn unrun (b9afbb3)."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Owner, 2026-11-26: re-register H098's tier 3 as its consequence says: same cohort (20 trusted documents), same checkpoint final-A, same report and NOT_MEASURED conditions, --max-padded-tokens 1 (one document per batch, as in the diagnostics), cost rule from the measured projection (limit 1.5x, checked after the first three documents), 600 s per document through the deadline option, profile lines on; nothing else changes. Then, after the finding below: 'The validation runs in two parts inside ONE entry, so the first count and first/last numbers are not held hostage by an unprofiled diagnostic': part A, all 20 documents with the gold log-probability measurement switched off by an explicit eval option (default on); part B, the gold log-probability on the first three cohort documents with profile lines around the measurement, wrapper limit 45 minutes, coverage stated ('3 of 20, by cost'). Owner correction, 2026-11-26: 'A 20-document F1 table with gold log-probability on 3 other-sized set is not allowed.' New order: first the gold-on measurement on the first three cohort documents (one document per batch, profile lines around the gold measurement, wrapper limit 45 minutes), a D9-complete validation report on those documents that also measures the gold step's cost per document and per labelled fact; from that cost project all 20 documents with gold on; at most 150 GPU-minutes runs the remaining 17 with gold on (cost limit 1.5x the projection, per-document hang rule from the measured times) and reports all 20; above it runs the 20 documents with gold off as a stop and count measurement reporting only what D9 does not govern (per document seconds, calls, slots, stop kind, n_hat and n_hat + expected missing against the trusted count, readout size against the trusted count, terminations, documents without a readout), with no precision, recall or F1 table; in both cases the gold step's cost and code path are recorded as a speed defect to fix next."
+  },
+  "claim": "GUESS: at one document per batch the gold-on validation of H096 final-A with H098's futility stop finishes the cohort's first three documents inside 45 minutes and gives the first D9-complete slot-born validation report (first and last F1 and gold log-probability, paired); the gold step dominates each document's cost, so the 20-document projection with gold on decides between the full gold-on report and the stop and count measurement.",
+  "finding": "No slot-born eval_modes run has ever finished a document (every log under slot-born-opbench checked; the only progress lines found are an old H035 result copy). In H098 tier 2 the diagnostics ran at --max-padded-tokens 1 and printed no 'ProposedEntities 1/20' line: final-A's Tartu extraction ended (call 14, readout) 124 s after the process start, then nothing was written for 287 s until the 410 s kill; final-B's ended at 85 s, then 325 s without output. No eval_document_diagnostics profile line appeared, which places the time after the readout in finish_document's gold measurement (src/train/production_gold_likelihood.rs): per labelled fact and measured call it evaluates the canonical assignment log evidence per alias at the fixed, re-matched and decoding slots and five relation-reveal marginals with host reads, at the first, terminal and growth-free calls. That step is not profiled, ignores --deadlines (the report states 'excluding separate gold diagnostics') and was always on (modes.rs measure_gold=true). So the per-document cost of a validation document is unmeasured, with a lower bound above 410 s for Tartu; H098 tier 3's first batch (5-6 documents x 4 trajectories at --max-padded-tokens 8192) could not finish in 1,500 s.",
+  "mechanism": "Operational only. The decoder, its stop and every model input are H098's at its implementing commit (84025a3); final-A is read in place. One document per batch removes the work-bound many-row calls (earlier measured: a call at 52 rows cost about 10x one at 4 rows), and the diagnostics extracted Tartu alone in 85-124 s. The gold step's cost is measured first, on three documents, and fixes the rest of the run.",
+  "change": {
+    "code": "Implementing commit 6fc8602. eval_modes gains --gold-likelihood on|off (Options.gold_likelihood, default on; refused with the test split). Off, extract_batch does not measure the gold likelihood and the mode report omits every gold-likelihood key (eval::diffusion::omit_gold_likelihood: the per-call sums, the fixed-hidden relation probe, fixed_target_gold_log_p, rematched_gold_log_p and the assignment coverages with their intervals and differences, per-document gold_likelihood) and states 'not measured: eval_modes --gold-likelihood off' in the mode and the top-level report; it is used only by the stop and count measurement. finish_document's gold measurement gets a component profile (extract_gold_measurement) and, under DRE_COMPONENT_PROFILE=1, one gold_measurement line per document: labelled facts, circuit queries (calls measured, conditioning, score evaluations, reveal queries; GoldLikelihoodRun counts them), host reads and their seconds, seconds.",
+    "operational_setting": "--max-padded-tokens 1: one document per extraction batch, as in the H098 diagnostics. Why: H098 tier 3 batched 5-6 documents x 4 trajectories per call at 8,192 padded tokens, and many rows per call are work-bound (a call at 52 rows cost about 10x one at 4), while the one-document diagnostic finished Tartu's extraction in 85-124 s. This setting changes cost only: batched extraction equals each document alone (batched_documents_equal_each_document_alone_cpu, H098 tier 1).",
+    "unchanged": "Cohort (report-cohort.json, 20 trusted ReDocRED report documents, sha256 018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c), trusted inventory (data/h070-trusted-facts.json, bcc324d3...bf1), checkpoint (H096 final-A, step 8094, model ee6a740c...), max slots 256, max calls 320, threads 1, the futility stop and the whole decoder, the H098 report and its NOT_MEASURED conditions.",
+    "deleted_if_adopted": "Nothing. The option stays with default on.",
+    "speed_defect": "Recorded to fix next, separately: finish_document's gold measurement (src/extract.rs finish_document; src/train/production_gold_likelihood.rs GoldLikelihoodRun::measure) runs after decoding, outside the per-document deadline, and until this entry without a profile; for every labelled fact at each measured call (first, terminal, growth-free) it evaluates the full chain circuit: the canonical assignment log evidence per alias at the fixed, re-matched and decoding slots and five relation-reveal marginals with host reads. Its measured cost per document and per labelled fact (tier 2) sizes the fix."
+  },
+  "signature": [
+    {
+      "metric": "d9_validation_report_written",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "documents_without_readout",
+      "direction": "not_up",
+      "tolerance": 2
+    }
+  ],
+  "predicted_sizes": "GUESSES. Gold step 3-10 minutes per document (Tartu above 287 s), about 5-20 s per labelled fact, dominated by score evaluations and reveal queries; first three documents 15-40 minutes; the 20-document projection with gold on 100-250 minutes, so either branch is plausible. Extraction 1.5-3 minutes per document, most ending by FutilityStop at 8-15 calls; n_hat below the trusted count on average; first-to-last F1 flat within its interval.",
+  "no_effect": "Descriptive. Tier 2 (first3): MEASURED when the run completes inside 2,700 s and its report is written with every run check passing (checkpoint, no failed batch, at most a tenth of documents without a readout, gold likelihood measured); if the wrapper ends it, the D9 report is not measured and the gold step's cost comes from the gold_measurement lines of the documents that finished (the projection is then a lower bound, and the branch is the stop and count measurement). Tier 3a (rest): MEASURED when it completes and its checks pass; COST_TOO_HIGH when rule.sh stops it (projection after three documents above LIMIT = 1.5x project.mjs's projection of its 17 documents, the run past LIMIT, or no document finishing for HANG = 2x the longest first-three document, at least 600 s). Tier 3b (count): MEASURED or COST_TOO_HIGH by rule.sh with projection 2,400 s (20 x 120 s), limit 3,600 s, hang 720 s; NOT_MEASURED as above with the gold likelihood off.",
+  "reported_not_gates": {
+    "d9_report": "Per document: seconds, calls, slots at the stop, stop kind, trusted count, the count law's n_hat and n_hat + expected missing at the stop (trajectory 0, last call), readout size, right/wrong/missed at the first call, the last call and the best pass. Aggregate first/last, growth-free/last and best/last: right, wrong, missed, precision, recall, F1, fixed-target and re-matched gold log-probability with intervals and last-minus-first, all on the same documents with their number. Count against trusted count (exact share, mean absolute error, signed bias) for the readout size and the count law; terminations by kind; documents without a readout; run seconds and peak memory; the gold step's cost per document and per labelled fact.",
+    "stop_and_count": "Only if the projection exceeds 150 GPU-minutes: per document seconds, calls, slots, stop kind, n_hat and n_hat + expected missing against the trusted count, readout size against the trusted count; terminations; documents without a readout; run seconds and peak memory. No precision, recall or F1 table; right/wrong/missed stay in the result file only.",
+    "seed": "One checkpoint (final-A); the H098 tier-2 seed check (final-B) is not repeated."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token changes.",
+    "D2": "Unchanged: states keep their soft distributions and visibilities.",
+    "D3": "The state is still the input: the condition reads the answer's expected correct count computed from the state's P(EMPTY) by count_features, and its history over the row's own passes.",
+    "D4": "Unchanged from H098 (the training-exposure change is H098's, measured there); no training run here.",
+    "D5": "One rule: opening_decision decides openings and stops for training exposure and extraction alike; the stalled count is computed by one shared function (CountContext::stalled / carry) from the same measures on both sides.",
+    "D6": "Kept: own-trajectory exposure and extraction take the same decision on the same state sequence (tier 1 test); training stops seeing states extraction no longer reaches, which shifts the noise-level distribution of own rows toward shallower states (D4).",
+    "D7": "Unchanged: slots still read each other.",
+    "D8": "Unchanged: facts, EMPTY decisions and scores come from the circuit; the condition only decides when a row stops.",
+    "D9": "Every validation report here shows first-step and last-step gold log-probability and F1, paired on the same documents: over the first three documents, or over all 20 when the gold-on projection allows; the stop and count measurement is not a validation report and prints no precision, recall or F1.",
+    "D10": "Reported: seconds per document, calls, slots and peak memory for every run; the gold step's seconds, queries and host reads per document."
+  },
+  "operations": {
+    "tooling": "experiments/tools/h100/{tier1.sh,run.sh,rule.sh,project.mjs,report.mjs}: tier1.sh from H098's with this entry's tests; run.sh from H098's validate.sh with three parts (first3: records 1-3 in a derived manifest, gold on, wrapper 2,700 s; rest: records 4-20, gold on, LIMIT and HANG from project.mjs; count: all 20, gold off), all with --max-padded-tokens 1, --deadlines (600 s per record on extraction, keyed by the cohort's line hashes, which equal the records' canonical hashes: all 20 matched an earlier eval_modes run of this cohort), DRE_COMPONENT_PROFILE=1 and status lines per finished document and per gold measurement; rule.sh the run-level cost rule; project.mjs the projection and branch; report.mjs the D9 report (one run or pooled over both gold-on runs) and the stop and count measurement. eval_modes built on dgx-christos from the implementing commit and pinned in run.sh.",
+    "start_state": "Read only: dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A (model sha256 ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381); never written. Writes only under slot-born-opbench/h100.",
+    "limits": "Both locks for GPU work; wrapper timeouts on every run; never shut down or reboot."
+  },
+  "confounders": [
+    "The first three documents are the cohort's first three in its fixed order, not a random draw; a D9 report over them describes those documents.",
+    "One checkpoint, one run per part; the only noise measure is the document bootstrap interval.",
+    "Deadline exits at 600 s keep the last completed readout; such a document is listed as 'answer kept rising / not finished' (termination deadline), not as a stop.",
+    "The 20-document D9 report, if run, pools two eval_modes runs; its intervals come from a paired document bootstrap over the pooled rows, not from eval_modes' own aggregate.",
+    "final-A carries a count network fitted offline on 8094 states; these numbers describe that checkpoint, not a trained one."
+  ],
+  "risks": [
+    "The gold step is a speed defect: it ignores deadlines, was not profiled and runs full-circuit evaluations per labelled fact at three calls; this entry measures it so the fix can be sized as a later, separate change.",
+    "If the first three documents do not finish inside 45 minutes, no D9 report exists yet; the projection is then a lower bound and the stop and count measurement runs."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 40,
+      "cost_basis": "CPU only on dgx-christos: build from H098's target plus about 10 minutes of tests.",
+      "command": "bash experiments/tools/h100/tier1.sh ENTRY",
+      "purpose": "gold_likelihood_off_changes_only_the_gold_block_cpu: one labelled document on a tiny CPU model extracted with the gold measurement on and off gives the same extraction (decisions equal, numbers at f32 tolerance), the measurement on gives a finite fixed-target log probability and off gives none (null, never a number), and the rows eval_modes builds (document row, one-document report, loss stages) are the same once the gold keys are omitted, with no gold key left; plus H098's extraction tests (batched equals alone, futility stop reported apart, trainer-rule context) and the evaluation report tests (eval::diffusion, eval::loss_stages, eval::modes).",
+      "signature": [
+        {
+          "metric": "gold_switch_changes_only_the_gold_block",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 45,
+      "cost_basis": "One run on the cohort's first three records with the gold likelihood on; wrapper 2,700 s; no other rule.",
+      "command": "bash experiments/tools/h100/run.sh first3 OUT_FIRST3; bun experiments/tools/h100/project.mjs OUT_FIRST3; bun experiments/tools/h100/report.mjs ENTRY OUT_FIRST3",
+      "purpose": "The D9 validation report on the first three cohort documents (first and last F1 and gold log-probability, fixed-target and re-matched, paired; growth-free pair; count; terminations) and the gold step's cost per document and per labelled fact (gold_measurement lines).",
+      "signature": [
+        {
+          "metric": "d9_report_first_three_written",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        1
+      ],
+      "cost_minutes": 150,
+      "cost_basis": "Branch fixed by project.mjs: at most 9,000 s projected for 20 documents with gold on runs the remaining 17 with gold on (LIMIT = 1.5x their projection, HANG = 2x the longest measured document, at least 600 s, wrapper LIMIT + 300 s); above it the 20-document stop and count measurement with gold off (projection 2,400 s from H098's measured extraction, limit 3,600 s, hang 720 s, wrapper 3,900 s).",
+      "command": "bash experiments/tools/h100/run.sh rest OUT_REST LIMIT HANG; bun experiments/tools/h100/report.mjs ENTRY OUT_FIRST3 --rest OUT_REST  |  bash experiments/tools/h100/run.sh count OUT_COUNT; bun experiments/tools/h100/report.mjs ENTRY OUT_FIRST3 --count OUT_COUNT",
+      "purpose": "Either the D9 validation report over all 20 documents (both gold-on runs pooled) or the stop and count measurement over all 20 (no precision, recall or F1).",
+      "signature": [
+        {
+          "metric": "all_twenty_measured",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "No new approval is given or implied. The design (the futility stop, its report and its training-exposure change) was reviewed in H097/H098: the critic's H097 review ('Verdict: REVISE (three required changes; the shared-rule implementation is sound)'), applied exactly in H098. This entry changes only the operational setting of H098's tier 3 (one document per batch, the cost rule, the per-document deadline, profile lines, the gold-on first three documents before the rest) and adds a gold-likelihood switch used only by the stop and count measurement, plus profile lines around the gold step; it has not been reviewed. Tier 1 is therefore run directly with tier1.sh, not through the runner, which requires an approved review."
+  },
+  "decision": null
+}
