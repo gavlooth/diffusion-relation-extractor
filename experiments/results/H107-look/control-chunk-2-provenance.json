@@ -1,0 +1,12 @@
+{
+  "binary": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/bin/eval_modes-control",
+  "binary_sha256": "87707d514f334a3da1ecac97fdc27374e030eca91beb089a1ffd2c0ca3dd18d7",
+  "cohort": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/cohort-chunk-2.json",
+  "cohort_sha256": "c7c9962b0da992dfe68d4fbb59103ce79edc62eb6b4e59cedc0ed79b41dfbf27",
+  "args": "--bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A --output /home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/control/chunk-2/report.json --max-slots 256 --max-calls 320 --max-padded-tokens 1 --documents 5 --cohort /home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/cohort-chunk-2.json --trusted-inventory /home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/data/h070-trusted-facts.json --trusted-inventory-sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1 --deadlines /home/christos/dre-scratch/experiments/slot-born-opbench/h107/decision-set/deadlines.json --gold-likelihood off --modes proposed --threads 1",
+  "environment": "CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1",
+  "working_directory": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/control/kernel-environment",
+  "wall_seconds": 663,
+  "tools_commit": "adfa5bddcb82b2c304ecdadd81d688d9b083fc41",
+  "pins_sha256": "d09201724a1a382329cb779ccdfa8fc4ec1c6015a4c4d2980428633134741cbd"
+}
