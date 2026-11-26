@@ -1,0 +1,137 @@
+{
+  "id": "H112-level-conditioned-count-baseline-on-the-repaired-reveal-order",
+  "created": "2026-11-26T22:14:40Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "summary": "This reopens a withdrawn idea (H108, withdrawn by the lead after tier 1(b), record 231e1767) on new evidence, and its own counterexample limits what it can show. On the saved H108 replay, at 10 of the 18 crossings on documents with trusted facts the expected filled slots n at the crossing were below half the trusted count, and on 5 of those 8 documents every crossing was (Carey Business School, Ocean Waves (film), Wayne Gretzky Drive, Siberia Governorate, Clear and Present Danger (film)). Where n undershoots that far, ceasing to open at the crossing is itself wrong unless the opened slots later fill beyond n; the combination can only help where the decoder's expected fill at the crossing is near the truth (on the saved states: Tartu, Glandularia, Carl Dix). Note that the prior mean barely moves the crossing: the baseline reads mu0 only through q = mu0 / (k + mu0) (0.86-0.91 for these documents), so the crossing is set by the level t and by n. The critic decides whether this is worth a build.",
+  "decision_rule": {
+    "command": "bun experiments/tools/h112/report.mjs ENTRY OUT_DIR --tier N",
+    "note": "Registration only: nothing is built and nothing runs until the critic's one pass has returned its changes and they are applied (AGENTS.md, owner's rules of 2026-11-26). Training of any kind is outside this entry and waits for the owner's explicit go. Every tier is a look read against the predictions below; none adopts anything by itself."
+  },
+  "follows": {
+    "entries": ["H108-count-law-baseline-conditioned-on-the-level", "H110-re-mask-only-for-committing-challengers", "H111-revealed-facts-excluded-from-other-slots"],
+    "reason": "H108's level-conditioned baseline was withdrawn because at its crossings (c* = 0) almost no trusted fact was fully revealed (Tartu 30, 30, 29, 30 of 30 missing). H108's own critic read such a crossing as 'evidence for ceasing openings, circular in the clock, not proof of completion and not a sufficient condition for a natural stop.' What is new: (1) H110 repaired the reveal rule (0 avoidable evictions on 160 Tartu calls; net reveal per call 9.6 against 3.9), so slots opened before a crossing can now be revealed after it; (2) the H111 critic's reading of H110 Tartu: n-hat passes the 30 trusted facts at call 10 with 2-5 facts revealed, the level-blind baseline keeps c* >= 1 as n-hat rises (expected missing 5.82 to 2.96 from the 30s to the 80s of n-hat) and every stop is futility, so the list runs to 110-115 slots. The two changes were each tested alone; the combination was not."
+  },
+  "requested_by": "Lead (coordinating agent), 2026-11-27: register H110's reveal order plus H108's level-conditioned count baseline, nothing else changed, after confronting H108's counterexample.",
+  "owner_approval": {
+    "registration_and_tiers": {"status": "not required", "reason": "CPU checks and one fixed-checkpoint look within 20 minutes; no training and no property weakened (AGENTS.md)."},
+    "training": {"status": "required", "reason": "Both changes alter own-trajectory exposure; any training needs the owner's explicit go and a new entry. A trained residual under the new baseline is outside this entry."}
+  },
+  "counterexample": {
+    "source": "experiments/results/H108/replay.json (treatment-only crossings: the first state where the level-conditioned baseline cuts zero and the old one does not) with the saved H107 look's extract_opening lines (candidate arm, chunks 1-2, the H108 inputs) for the fully revealed facts at that state. n = the unrounded expected filled slots the baseline reads; trusted revealed = trusted count minus pressure.missing.",
+    "crossings": [
+      "document | trajectory | call | level | n | slots | fully revealed facts | distinct trusted revealed | trusted | prior mean mu0",
+      "Tartu | 0 | 7 | 0.0323 | 17.97 | 41 | 0 | 0 | 30 | 24.52",
+      "Tartu | 1 | 8 | 0.0155 | 24.70 | 51 | 0 | 0 | 30 | 24.52",
+      "Tartu | 2 | 8 | 0.0226 | 23.87 | 48 | 1 | 1 | 30 | 24.52",
+      "Tartu | 3 | 9 | 0.0219 | 25.55 | 51 | 0 | 0 | 30 | 24.52",
+      "Carey Business School | 3 | 7 | 0.0146 | 15.47 | 39 | 0 | 0 | 33 | 30.01",
+      "Ocean Waves (film) | 0 | 7 | 0.0586 | 6.69 | 23 | 1 | 0 | 24 | 26.40",
+      "Ocean Waves (film) | 2 | 7 | 0.0623 | 7.86 | 23 | 0 | 0 | 24 | 26.40",
+      "Wayne Gretzky Drive | 1 | 7 | 0.00614 | 14.36 | 43 | 0 | 0 | 57 | 26.38",
+      "Wayne Gretzky Drive | 2 | 9 | 0.0227 | 23.85 | 59 | 0 | 0 | 57 | 26.38",
+      "Siberia Governorate | 3 | 7 | 0.0553 | 9.66 | 27 | 0 | 0 | 44 | 23.94",
+      "Clear and Present Danger (film) | 0 | 7 | 0.0250 | 13.90 | 28 | 0 | 0 | 41 | 25.86",
+      "Clear and Present Danger (film) | 1 | 7 | 0.0278 | 12.29 | 27 | 0 | 0 | 41 | 25.86",
+      "Clear and Present Danger (film) | 2 | 5 | 0.0327 | 9.01 | 20 | 0 | 0 | 41 | 25.86",
+      "Clear and Present Danger (film) | 3 | 7 | 0.0368 | 12.90 | 28 | 0 | 0 | 41 | 25.86",
+      "Glandularia | 1 | 6 | 0.0583 | 8.32 | 15 | 1 | 0 | 14 | 36.78",
+      "Glandularia | 2 | 7 | 0.0314 | 8.14 | 17 | 0 | 0 | 14 | 36.78",
+      "Glandularia | 3 | 7 | 0.0437 | 8.07 | 17 | 0 | 0 | 14 | 36.78",
+      "Carl Dix | 3 | 6 | 0.0382 | 7.65 | 24 | 0 | 0 | 7 | 23.91"
+    ],
+    "what_it_refutes": "Reading the zero cut as evidence of completion, or as a stop: at every crossing almost nothing is fully revealed (at most 1 fact, at most 1 trusted), so c* = 0 there says nothing about the answer being complete.",
+    "what_it_does_not_refute": "Ceasing to open at that slot count while the already opened slots are still to be revealed. The open slots (15-59) are what later calls reveal; under H110 they are revealed far faster than in the saved states.",
+    "where_ceasing_to_open_is_wrong_on_these_states": "n below half the trusted count at the crossing: Carey Business School (15.5 of 33), Ocean Waves (film) (6.7 and 7.9 of 24), Wayne Gretzky Drive (14.4 and 23.9 of 57), Siberia Governorate (9.7 of 44), Clear and Present Danger (film) (9.0-13.9 of 41): 10 of 18 crossings, 5 of 8 documents. Fewer open slots than trusted facts, so the list cannot reach the truth whatever is revealed later: Siberia Governorate (27 of 44), Clear and Present Danger (film) (20-28 of 41), Wayne Gretzky Drive trajectory 1 (43 of 57), Ocean Waves (film) (23 of 24). Near or above the truth: Tartu (n 18-25.6 of 30, 41-51 slots), Glandularia (n about 8 of 14, 15-17 slots), Carl Dix (7.65 of 7)."
+  },
+  "prior_means": "H062 prior mean mu0 against trusted count, from the replay's per-document prior (k = 3.903 for all): Tartu 24.52 / 30; Carey Business School 30.01 / 33; Ocean Waves (film) 26.40 / 24; Wayne Gretzky Drive 26.38 / 57; Siberia Governorate 23.94 / 44; Clear and Present Danger (film) 25.86 / 41; Glandularia 36.78 / 14; Carl Dix 23.91 / 7; Guarenas Cathedral 29.43 / 62; Scimitar oryx 39.80 / 0. The posterior reads mu0 only through q: at n = 10, t = 0.03 the expected missing is 0.368 with q = 0.860 (Siberia's prior) and 0.391 with q = 0.911 (Scimitar oryx's); P(m = 0) 0.695 and 0.680.",
+  "claim": "GUESS. On the H110 decoder, with the count law's baseline replaced by H108's level-conditioned posterior NegBin(k + n, t q) (n the unrounded expected filled slots, the count residual reset to zero in every arm), openings cease (c* = 0) before any futility stop, lists stay near the documents' scale instead of running to 110-115 slots, and the Continue calls that follow reveal the opened slots, so last-call right does not fall against H110 alone.",
+  "mechanism": "Two registered parts, nothing else changed. (1) H110's reveal order (branch re-mask-after-dependence-check, 3fcfe019): the dependence check first, on the draw's condition; a held prediction re-masked only for a selected candidate that outranks it. (2) H108's baseline: P(m | n, t) = NegBin(shape k + n, ratio t q), q = mu0 / (k + mu0), from the pinned H062 prior per document (k, mu0), the clock's current level t and n = slots - sum P(EMPTY) unrounded; mean (k + n) t q / (1 - t q), P(m = 0) = (1 - t q)^(k + n); derivation and verified reference in H108 (experiments/tools/h108/reference.mjs, tests[0] (a1) passed 7/7, worst difference 2.6e-15). It replaces log p_H062(C = n-hat + m) as the baseline the residual is added to (triplet_head.rs:411, 432); the residual is reset to zero in every arm of any look (final-A with its count network reset through reset_count_network, triplet_head.rs:303, written into a bundle copy, every other tensor byte-identical), because final-A's residual was fitted as a correction to the level-blind baseline (H108). The opening rule, the stop (c* = 0 and U < 1/2), the futility net, the call cap and the clock are unchanged.",
+  "deletes": "The level-blind baseline p_H062(C = n-hat + m) (triplet_head.rs:411, 432 and its traces). No new part, no constant: the new baseline is derived from the pinned prior, the level and the circuit's expected filled-slot count.",
+  "weak_points": [
+    "The clock's level is not an observed forward level (H108 critic): it falls by level * (1 - openings / mean) or level / 2 whatever is revealed, so a crossing is circular in the clock.",
+    "n is a decoder plug-in (slots minus EMPTY mass), not Bayesian conditioning on revealed facts; where it undershoots the truth at the crossing, openings cease too early (5 of 8 documents on the saved states, listed in counterexample).",
+    "Documents with more facts than the decoder's expected fill near the crossing will under-open until a residual is trained under the new baseline; the prior mean moves this little (prior_means). By mu0 against trusted: Wayne Gretzky Drive 26.38 / 57, Guarenas Cathedral 29.43 / 62, Siberia Governorate 23.94 / 44, Clear and Present Danger (film) 25.86 / 41 are the largest gaps; Glandularia 36.78 / 14 is the reverse.",
+    "A fixed-checkpoint look with the residual reset says nothing about a trained residual under the new baseline, nor about training under either change."
+  ],
+  "signature": [
+    {"metric": "trajectory_openings_ceased_before_futility_share", "direction": "up", "min_effect": 0},
+    {"metric": "slots_at_stop_per_document", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "last_call_right", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_call_wrong", "direction": "not_up", "tolerance": 0},
+    {"metric": "last_call_missed", "direction": "not_up", "tolerance": 0},
+    {"metric": "unjudged_emitted_per_document", "direction": "not_up", "tolerance": 0}
+  ],
+  "no_effect": "Paired treatment-minus-control estimates with canonical-document 95% intervals by the decide.mjs rule, trajectories averaged within document; an interval including zero is unresolved, not equivalence; with three or fewer documents an interval excludes zero only if every document moves the same way, so the per-document table is the reading. Harm: last-call right down against H110 alone (paired) and against the parent's saved numbers (cross-run, descriptive), or lists ending far below the trusted count with missed up. No self-set thresholds, document votes or adoption verdict; seen documents, mechanism-only.",
+  "predictions": [
+    "Openings cease (c* = 0 reached) on most trajectories before any futility stop.",
+    "Slots at the stop fall far below H110 alone; lists do not run away.",
+    "Once openings cease, Continue calls reveal the remaining fields and U falls; reported: whether any trajectory then ends by the original stop (c* = 0 and U < 1/2) rather than futility or the cap.",
+    "n-hat at the stop against the trusted count per document: undershoot expected where the decoder's fill at the crossing was low on the saved states (Carey Business School, Ocean Waves (film), Siberia Governorate).",
+    "Fully revealed slots at the stop up against H110 alone's share of the same slots.",
+    "Duplicates among fact slots at the stop, first- and last-call right/wrong/missed, emitted and unjudged reported per document."
+  ],
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Kept (H110): every unsupplied field stays revisable; a held field is re-masked whenever a committing field outranks it for the places.",
+    "D3": "Unchanged; delta reads the same starting state the draw and scores read (H110).",
+    "D4": "Unchanged: corruption and count target remain; no strengthening is claimed (H108).",
+    "D5": "The revisable circuit steps remain; the reverse process's openings, level update and stop read the new law; useful reverse progress is not shown (H108). Visibility can still decrease by revision, not for a proposal that is not committed (H110).",
+    "D6": "One baseline function and one reverse call in training, extraction and the count fit; a trained statement needs own trajectories regenerated under both changes, outside this entry (H108, H110).",
+    "D7": "Unchanged.",
+    "D8": "Unchanged: the count law sets openings and the stop; facts, EMPTY and scores come from the circuit at the last step.",
+    "D9": "tests[1] reports first- and last-call right, wrong and missed; gold likelihood off is labelled mechanism-only, not D9 validation.",
+    "D10": "tests[1] reports calls, slots, seconds per document and GPU minutes per arm."
+  },
+  "faithful_first": "The count law is a necessary adaptation (the task's set of facts has unknown size; S1 and S2 have no count), as H108 recorded; within it the baseline is the posterior of the forward process the design declares. The reveal order is H110's (closer to S2 Algorithm 3 for delta; re-masking is the owner's requirement beyond S1/S2). Nothing else changes.",
+  "confounders": [
+    "Seen documents (report cohort): descriptive only.",
+    "The residual is reset in both arms, so neither arm is final-A as trained; H110 alone with the reset differs from the H110 look's treatment run (residual on), which is a cross-run reference only, as are the parent's saved numbers.",
+    "The roster is short; Tartu, the one document whose crossing n was near the truth and which H110 ran away on, enters only if time remains."
+  ],
+  "risks": [
+    "Ceasing too early on documents whose expected fill undershoots at the crossing (missed up).",
+    "After openings cease, U may stay above 1/2 and trajectories may still end by futility or the call cap; calls may not fall."
+  ],
+  "operations": {
+    "order": "One critic pass returning exact changes; apply them; then the change on branch re-mask-after-dependence-check, the Rust checks, the reset bundle and the look tools with synthetic tests, committed before any real file is read; tests[0]; tests[1] only if tests[0] passes. No training at any point without the owner's explicit go.",
+    "rules": "Each test readable within 20 minutes from start, build included; if it cannot fit, it does not start. dgx-christos only: CPU under runner.lock at -j 6, GPU under that lock and /tmp/dre-gpu.lock, never beside another job, nothing under /mnt."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "cost_basis": "CPU on dgx-christos under runner.lock, -j 6, in the H110 source checkout (dre-relations and the root crate rebuild; H110's tier (a) took 8.4 minutes there from lock to readable result). Stopped and reported not evaluable at 20 minutes.",
+      "command": "bash experiments/tools/h112/checks.sh ENV SRC COMMIT OUT (written with the change)",
+      "purpose": "(a) H108's (a2) Rust checks, H110's fixtures still passing, and the reset bundle written and verified.",
+      "checks": [
+        "The production baseline function (f64) equals experiments/tools/h108/reference.mjs's closed form within 1e-12 on a fixed grid of documents (each source's prior), levels (including t = 0 and t = 1 with n = 0), real n and capacities (including remaining = 0); the grid and the reference values are written by the reference into a committed fixture (H108 (a2)).",
+        "The batched f32 tensor law (count_log_probabilities with the residual at zero) equals the f64 scalar reference within 1e-6 on a batch mixing documents, levels, real n and capacities; with a nonzero finite residual it equals log_softmax(baseline + residual) of the reference, and positive m at t = 0 keeps zero mass (H108 (a2)).",
+        "H110's reverse-order fixtures and the existing reverse and live CPU extraction tests pass unchanged.",
+        "The reset bundle: final-A with the count network reset through reset_count_network; the count residual is exactly zero on a batch of inputs; every other tensor byte-identical to final-A; sha256 of model and config recorded and pinned for tests[1]."
+      ],
+      "predicted_signature": "All checks pass.",
+      "no_effect_or_harm": "Any failure blocks tests[1]."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "cost_basis": "One 20-minute deadline from the moment both locks are held for the treatment build, setup, both arms, scoring and publication. Control: the H110 look's treatment binary unchanged (sha256 4f15d502eef195f8dd20bcad5ce6bcd6adb10ac63390d6ab05424c79901fe0d6, source 3fcfe019), so only the treatment is built. Both arms read the pinned reset bundle. Roster pinned before either arm runs, in the order Glandularia, Ocean Waves (film), Carey Business School, Siberia Governorate, then Tartu: the longest prefix whose expected time fits one arm's share ((time left - 41 s, H110's measured scoring and publication) / 2); expected time per document = the H110 parent's seconds on it (19.1, 22.1, 29.3, 27.0, 98.0) times the H110 treatment-to-parent ratio on Tartu (at least 362.5 / 98.0 = 3.70, a lower bound) plus the H110 process start (16.5 s), the same for both arms (the treatment is not assumed shorter). No document fits: not started. Timeout or a missing planned pair: incomplete, no comparative verdict, no rerun.",
+      "command": "DRE_SOURCE_COMMIT=... bash experiments/tools/h112/look.sh PINS SRC TREATMENT OUT; bun experiments/tools/h112/report.mjs ENTRY OUT --tier 2 (written with the change)",
+      "purpose": "(b) One paired look: H110 alone (control) against H110 plus the level-conditioned baseline (treatment), both with the residual reset, same final-A copy, seed 20261015, gold likelihood off, the H110 look's flags and DRE_COMPONENT_PROFILE=1, per-arm fresh private copy of the pinned kernel snapshot with the empty Cargo.toml marker and the open-file check, ~/.cache/cubecl hashed before and after and never touched; treatment first. The H110 parent's saved numbers on these documents (experiments/results/H110/look/control) are shown beside them as a cross-run reference only.",
+      "readings": "Per document, trajectories averaged within document, both arms side by side: the call at which c* = 0 is first reached and whether it precedes any futility stop; stop kinds (natural c*/U stop, futility, call cap, capacity); calls; openings; slots at the stop; fully revealed slots at the stop; U by call after openings cease; n-hat and n at the stop against the trusted count; expected missing, P(m = 0) and c* by call (extract_opening); slots drawn as facts, distinct facts and duplicate fact slots at the stop; first- and last-call right, wrong and missed; emitted and unjudged; seconds per document and per call. Paired treatment minus control with canonical-document 95% intervals by decide.mjs; no self-set thresholds.",
+      "predicted_signature": "A higher share of trajectories reaching c* = 0 before any futility stop; slots at the stop down; last-call right not down.",
+      "no_effect_or_harm": "No effect: both signature intervals include zero. Harm: any guardrail interval wholly adverse, in particular last-call right down (paired) or lists ending far below the trusted count with missed up; last-call right against the parent's saved numbers is read descriptively. With three or fewer documents the per-document table is the reading. Pair identical records and seeds; timeouts and missing pairs listed, never zeros; mechanism-only; no extra run."
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registered 2026-11-27; nothing built, nothing run. For the critic's one pass: whether reopening H108 on H110's reveal behaviour is justified given the crossing table (10 of 18 crossings with n below half the trusted count); whether the residual reset in both arms is right; whether the look's roster (short documents first, Tartu last) can show anything when the documents where ceasing is wrong are on it; whether this is worth a build."
+  },
+  "decision": null
+}
