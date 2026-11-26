@@ -59,7 +59,7 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 5. **Second pass and circuit** over all slots: the exact chain joint. EMPTY is an ordinary relation value with null endpoints. One joint draw is made:
    - a hidden field of a slot that existed before this call is revealed with probability (t − t′)/t;
    - a newborn's field draws τ ~ U(t′, t) and stays hidden with probability t′/τ (item 2; the forward rate). Toy: this gives ln 2 at level 0.5 on every grid, against 0.653 for the previous rule;
-   - reveals are ranked by confidence with S2 Algorithm 3's dependence deferral, and learned re-masking may act while t′ > 0 (D2, D5).
+   - every reveal mark is a candidate; S2 Algorithm 3's dependence deferral decides first, on the condition the draw used; learned re-masking may act while t′ > 0 (D2, D5), and a held prediction is re-masked only for a selected candidate that outranks it for the held places (H110; `src/reverse.rs`).
 6. **Closing** (item 3). A slot closes when its relation field is revealed as EMPTY. It keeps its ID and stays in the chain, so a later re-mask can reopen it (D2). No slot is closed while its relation field is hidden, and no slot is closed in the call that created it.
 
 **Why the openings are rounded, not drawn.**

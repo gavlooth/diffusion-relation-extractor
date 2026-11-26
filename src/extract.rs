@@ -268,8 +268,9 @@ fn record_values(draw:&DocumentSample,owners:&[usize],reference:&FieldReference,
     }).collect()
 }
 
-/// How a row's δ request is met: recorded on the first run, answered on the kept one.
-enum Dependence<'a> {Record(Option<(Condition,Vec<FieldRef>)>),Answer(Option<(&'a [FieldRef],&'a [f64])>)}
+/// How a row's δ request is met: recorded on the first run, answered on the kept one. δ always
+/// reads the call's condition pass, the one the draw used.
+enum Dependence<'a> {Record(Option<Vec<FieldRef>>),Answer(Option<(&'a [FieldRef],&'a [f64])>)}
 
 /// One row's law in a batched reverse call: its share of the call's joint draw, scores and δ.
 pub(super) struct RowLaw<'a> {
@@ -292,9 +293,9 @@ impl CallLaw for RowLaw<'_> {
         Ok((hidden.iter().map(|&field|read(&scores.confidence,field)).collect::<Result<_,_>>()?,
             revealed.iter().map(|&field|read(&scores.remask,field)).collect::<Result<_,_>>()?))
     }
-    fn dependence(&mut self,condition:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+    fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         match &mut self.dependence {
-            Dependence::Record(request)=>{*request=Some((condition.clone(),candidates.to_vec()));Ok(vec![0.0;candidates.len()])},
+            Dependence::Record(request)=>{*request=Some(candidates.to_vec());Ok(vec![0.0;candidates.len()])},
             Dependence::Answer(Some((fields,values))) if *fields==candidates=>Ok(values.to_vec()),
             Dependence::Answer(_)=>Err("δ was asked for candidates the first run did not ask for".into()),
         }
@@ -577,7 +578,7 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         step.call.scores(&pass,&sample,&held)
     });
     let scores_of=|document:usize|scores.as_ref().map(|scores|(scores,document));
-    // First run, on copies: which candidates each row asks δ for, under which kept condition.
+    // First run, on copies: which candidates each row asks δ for.
     let mut requests=Vec::with_capacity(rows.len());
     for ((row,values),&seed) in rows.iter().zip(&values).zip(&seeds) {
         let (mut host,mut rng)=(row.host.clone(),row.rng.clone());
@@ -588,20 +589,16 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     }
     let dependence=if requests.iter().any(Option::is_some) {
         let _phase=dre_core::profile::component("extract_call_dependence",||step.hidden.device());
-        let mut kept=evidence.clone();
         let mut candidates=vec![Vec::new();documents.len()];
         for (row,request) in rows.iter().zip(&requests) {
-            let Some((condition,fields))=request else {continue;};
-            kept[row.document]=condition_evidence(condition,&owners[row.document],reference,step,mentions(&documents[row.document]));
-            candidates[row.document]=fields.clone();
+            if let Some(fields)=request {candidates[row.document]=fields.clone();}
         }
-        let base=(kept!=evidence).then(||step.call.condition_pass(&kept));
-        step.call.dependence(base.as_ref().unwrap_or(&pass),&sample,&candidates)
+        step.call.dependence(&pass,&sample,&candidates)
     }else{vec![Vec::new();documents.len()]};
     // The kept run, with every answer known.
     let mut outcomes=Vec::with_capacity(rows.len());
     for (((row,values),&seed),request) in rows.iter_mut().zip(values).zip(&seeds).zip(&requests) {
-        let answer=request.as_ref().map(|(_,fields)|(fields.as_slice(),dependence[row.document].as_slice()));
+        let answer=request.as_ref().map(|fields|(fields.as_slice(),dependence[row.document].as_slice()));
         let report={
             let mut law=RowLaw{draw:&sample.documents[row.document],values:&values,no_relation:step.no_relation,
                 scores:scores_of(row.document),dependence:Dependence::Answer(answer),rng:&mut *row.rng};

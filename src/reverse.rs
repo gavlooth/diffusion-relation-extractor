@@ -21,7 +21,8 @@ pub(crate) trait CallLaw {
     /// Proposal log probabilities and held-row leave-one-out scores, including local EMPTY.
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
         ->Result<(Vec<f64>,Vec<f64>),String>;
-    /// δ_i of Eq. (12) for each candidate, given `condition` (the kept revealed set).
+    /// δ_i of Eq. (12) for each candidate, given `condition` (the call's starting condition, the one
+    /// the draw used).
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;
 }
 
@@ -124,8 +125,10 @@ pub(crate) struct CallReport {
 
 /// Draw once from the second-pass joint. Sample reveal marks independently from the two
 /// forward laws *before* confidence ranking: a confident old field must not inherit a
-/// newborn's reveal clock (or vice versa). Revealed predictions compete with marked proposals
-/// for their existing places by held-row confidence; supplied values never compete.
+/// newborn's reveal clock (or vice versa). The dependence check (S2 Eq. (12)) reads the condition
+/// the draw used; then the held predictions compete with the selected candidates for their places
+/// by held-row confidence, so a held field is re-masked only for a candidate that commits. Every
+/// selected candidate commits; supplied values never compete.
 pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
     threshold:f64,rng:&mut impl Rng)->Result<CallReport,String> {
     if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
@@ -177,28 +180,14 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
         *best=Some(best.map_or(score,|v|v.max(score)));
     }
     report.held=revealed.iter().copied().zip(remask.iter().copied()).collect();
-    let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
-        .chain(marked.iter().zip(confidence).map(|(&field,score)|(score,false,field))).collect::<Vec<_>>();
-    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    report.place_cutoff=revealed.len().checked_sub(1).map(|i|ranked[i].0);
-    let mut candidates=Vec::with_capacity(marked.len());
-    for (i,(score,already,field)) in ranked.into_iter().enumerate() {
-        if !already {candidates.push((field,score));continue;}
-        let old_score=state.committed_scores[&field];
-        if i<revealed.len() {
-            report.kept_fields+=1;report.kept_commit_sum+=old_score;report.kept_now_sum+=score;
-        } else {
-            let value=state.revealed.remove(&field).expect("predicted field");
-            state.committed_scores.remove(&field);
-            report.remasked_commit_sum+=old_score;report.remasked_now_sum+=score;
-            report.remasked_positive+=usize::from(value!=FieldValue::Empty);
-            state.remasked_values.insert(field,value);report.remasked.push(field);
-        }
-    }
+    // Every mark is a candidate, by confidence then field order.
+    let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
+    candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     report.candidates=candidates.len();
     report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
     let fields=candidates.iter().map(|&(field,_)|field).collect::<Vec<_>>();
-    let dependence=if fields.len()>1 {law.dependence(&state.condition(),&draw,&fields)?} else {vec![0.0;fields.len()]};
+    // δ under the condition the draw and the scores used (S2 Algorithm 3 line 7, Eq. (12)).
+    let dependence=if fields.len()>1 {law.dependence(&condition,&draw,&fields)?} else {vec![0.0;fields.len()]};
     if dependence.len()!=fields.len()||dependence.iter().any(|value|value.is_nan()) {
         return Err("dependence scores do not match the candidates or are not numbers".into());
     }
@@ -212,6 +201,26 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
+    // The held predictions keep the first |held| places of held ∪ selected (held first at equal
+    // score, then field order); the ones outside are re-masked.
+    let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
+        .chain(chosen.iter().map(|&i|(candidates[i].1,false,fields[i]))).collect::<Vec<_>>();
+    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    report.place_cutoff=revealed.len().checked_sub(1).map(|i|ranked[i].0);
+    for (i,(score,already,field)) in ranked.into_iter().enumerate() {
+        if !already {continue;}
+        let old_score=state.committed_scores[&field];
+        if i<revealed.len() {
+            report.kept_fields+=1;report.kept_commit_sum+=old_score;report.kept_now_sum+=score;
+        } else {
+            let value=state.revealed.remove(&field).expect("predicted field");
+            state.committed_scores.remove(&field);
+            report.remasked_commit_sum+=old_score;report.remasked_now_sum+=score;
+            report.remasked_positive+=usize::from(value!=FieldValue::Empty);
+            state.remasked_values.insert(field,value);report.remasked.push(field);
+        }
+    }
+    // Every selected candidate commits, also one ranked below the last place.
     for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]),candidates[i].1)?;}
     Ok(report)
 }
@@ -229,3 +238,7 @@ fn commit(state:&mut TrajectoryState,report:&mut CallReport,field:FieldRef,value
 #[cfg(test)]
 #[path="reverse_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path="reverse_order_tests.rs"]
+mod order_tests;
