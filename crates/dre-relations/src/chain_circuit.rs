@@ -8,7 +8,7 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 
-use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, log_product};
+use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, finite_shift, log_product};
 use crate::plan::{boolean, int};
 use crate::pointer::PointerEndpoint;
 use crate::pointer::SourcePointerContext;
@@ -432,6 +432,8 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
 
 /// One field's leaf ingredients under a condition: log ψ/γ (gradient-masked where
 /// asked), the condition's soft evidence, log π and the Eq. (10) normaliser `[Dd,Qm,S]`.
+/// For the relation field `normaliser` is the positive leaves' n⁺ and `empty_normaliser`
+/// the EMPTY leaf's N₁ (`relation_normalisers`).
 #[derive(Clone)]
 pub(crate) struct FieldBank {
     pub empty:Option<usize>,
@@ -439,10 +441,21 @@ pub(crate) struct FieldBank {
     pub soft: Option<Tensor<3>>,
     pub table: Tensor<3>,
     pub normaliser: Tensor<3>,
+    /// Relation field: N₁, log Σ over every relation of ψ π at temperature 1. None for
+    /// endpoints, and for the relation under the test-only reference `TEMPERED_PRESENCE`.
+    pub empty_normaliser: Option<Tensor<3>>,
     pub byte_log_probabilities:Option<Tensor<4>>,
     pub byte_sum:Option<Tensor<3>>,
     pub byte_temperature:f32,
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the relation leaf before the presence split, EMPTY tempered with the relation
+    /// values against one normaliser; the reference the split is compared with at γ = 1.
+    pub(crate) static TEMPERED_PRESENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
     pub fn temperature(&self) -> f32 { self.temperature }
@@ -555,10 +568,44 @@ impl ChainCall {
         let potential = self.potentials[field].clone();
         let soft = self.virtual_evidence.as_ref().map(|v| v.values[field].clone().mask_fill(fixed_values, 0.0));
         let table = self.tables[field].clone();
-        FieldBank { empty:(field==RELATION).then_some(self.no_relation), normaliser: log_product(potential.clone(), table.clone()),
+        #[cfg(test)]
+        let tempered_presence = TEMPERED_PRESENCE.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let tempered_presence = false;
+        let (normaliser, empty_normaliser) = if field == RELATION && !tempered_presence {
+            let (positive, all) = self.relation_normalisers(&potential, &table);
+            (positive, Some(all))
+        } else { (log_product(potential.clone(), table.clone()), None) };
+        FieldBank { empty:(field==RELATION).then_some(self.no_relation), normaliser, empty_normaliser,
             potential, soft, table,byte_log_probabilities:(field!=RELATION).then(||self.byte_log_probabilities[field-1].clone()),
             byte_sum:if field==RELATION {None}else{self.byte_sums.as_ref().map(|sums|self.to_chain(sums[field-1].clone()))},
             byte_temperature:self.temperature }
+    }
+
+    /// The relation leaf's normalisers. Extra adaptation (H107 candidate 1): exempt per-slot
+    /// presence, not fact identity, from S2 §5 tempering. With a = log ψ/γ (the call's potential)
+    /// and b = γa = log ψ, per chain state s the EMPTY leaf is b_E + t_E,s − N₁(s) = log P₁(E|s)
+    /// and a positive event A has leaf log Σ_{r∈A} e^{a_r + t_r,s} − n⁺(s),
+    ///   N₁ = log Σ_r e^{b_r + t_r,s},  N₁⁺ = log Σ_{r≠E} e^{b_r + t_r,s},  N_γ⁺ = log Σ_{r≠E} e^{a_r + t_r,s},
+    ///   n⁺ = N_γ⁺ − N₁⁺ + N₁,
+    /// so EMPTY against a fact is the temperature-1 split P₁(E|s) and γ sharpens only which
+    /// relation given a fact; the leaf sums to one per state, and at γ = 1 n⁺ = N₁ and the leaf
+    /// is Eq. (10) unchanged. A slot whose only legal relation is EMPTY (RelationDomains admits
+    /// {EMPTY}; padding uses it) has N_γ⁺ = N₁⁺ = −∞ and no finite positive leaf: both shifts
+    /// read 0, so n⁺ = N₁ there and −∞ − (−∞) is never formed. Returns (n⁺, N₁).
+    fn relation_normalisers(&self, potential: &Tensor<3>, table: &Tensor<3>) -> (Tensor<3>, Tensor<3>) {
+        let unit = potential.clone() * f64::from(self.temperature);
+        let all = log_product(unit.clone(), table.clone());
+        let unit_positive = log_product(self.without_empty(unit), table.clone());
+        let tempered_positive = log_product(self.without_empty(potential.clone()), table.clone());
+        (finite_shift(tempered_positive) - finite_shift(unit_positive) + all.clone(), all)
+    }
+
+    /// A relation tensor `[Dd,Qm,|R|]` with its EMPTY column at −∞.
+    pub(crate) fn without_empty(&self, relation: Tensor<3>) -> Tensor<3> {
+        let [documents, slots, _] = relation.dims();
+        relation.slice_assign([0..documents, 0..slots, self.no_relation..self.no_relation + 1],
+            Tensor::full([documents, slots, 1], f32::NEG_INFINITY, &self.gates.device()))
     }
 
     /// Slots past each document's count `[Dd,Qm,1]`.
@@ -586,13 +633,17 @@ impl ChainCall {
         }
     }
 
-    /// Local EMPTY leaf: relation Eq.(10), deterministic null endpoints, and only
-    /// the soft factors of fields hidden in the conditioning state.
+    /// Local EMPTY leaf: relation Eq.(10) with presence at temperature 1 (`relation_normalisers`),
+    /// deterministic null endpoints, and only the soft factors of fields hidden in the conditioning state.
     fn empty_leaves(&self, evidence:&[ChainEvidence], condition:&[ChainEvidence], banks:&[FieldBank;CHAIN_FIELDS])->Tensor<3> {
         let (documents,slots,states)=self.dims();let device=self.gates.device();let bank=&banks[RELATION];
-        let mut leaf=bank.potential.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1])
+        let (potential,normaliser)=match &bank.empty_normaliser {
+            Some(all)=>(bank.potential.clone()*f64::from(self.temperature),all.clone()),
+            None=>(bank.potential.clone(),bank.normaliser.clone()),
+        };
+        let mut leaf=potential.slice([0..documents,0..slots,self.no_relation..self.no_relation+1])
             +bank.table.clone().slice([0..documents,self.no_relation..self.no_relation+1,0..states]).reshape([documents,1,states])
-            -bank.normaliser.clone();
+            -normaliser;
         if let Some(soft)=&bank.soft {leaf=leaf+soft.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1]);}
         if let Some(virtual_evidence)=&self.virtual_evidence {
             let hidden=boolean((0..documents*slots*CHAIN_FIELDS).map(|flat| {

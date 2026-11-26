@@ -159,14 +159,18 @@ impl ChainCall {
             let mut score = event_score;
             let mut table = event_table;
             let mut normaliser = leaf.neg();
-            if field==crate::chain_circuit::RELATION {
+            // EMPTY's posterior mass: the derivative in its own potential score, its soft evidence and its
+            // relation posterior alike; never scaled by γ (γ enters only through db/da below).
+            let empty_mass = (field==RELATION).then(|| {
                 let empty=derivatives.empty.clone();
                 let mass=empty.clone().sum_dim(2);
-                score=score.clone().slice_assign([0..documents,0..slots,self.no_relation..self.no_relation+1],mass);
+                score=score.clone().slice_assign([0..documents,0..slots,self.no_relation..self.no_relation+1],mass.clone());
                 let empty_table=empty.clone().sum_dim(1).reshape([documents,1,states]);
                 table=table.clone().slice_assign([0..documents,self.no_relation..self.no_relation+1,0..states],empty_table);
-                normaliser=normaliser-empty;
-            }
+                // The reference law (tests only): EMPTY divides by the positive leaves' normaliser.
+                if bank.empty_normaliser.is_none() {normaliser=normaliser.clone()-empty;}
+                mass
+            });
             // Program entries of one value: leaf = score + log π row − normaliser.
             if let Some(value) = values[field].take() {
                 score = score + value.score.reshape([documents, slots, classes]);
@@ -260,10 +264,19 @@ impl ChainCall {
                 byte_derivative = Some(byte_derivative.take().expect("endpoint byte derivative") + mass / f64::from(self.temperature));
             }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
-            let (prior_score, prior_table) = log_product_derivative(bank.potential.clone(), bank.table.clone(), normaliser);
+            let (prior_score, prior_table) = match (&empty_mass, &bank.empty_normaliser) {
+                (Some(_), Some(_)) => self.relation_normaliser_derivative(bank, normaliser, derivatives.empty.clone()),
+                _ => log_product_derivative(bank.potential.clone(), bank.table.clone(), normaliser),
+            };
             let (fixed, _) = self.field_masks(condition, field);
             let fixed = fixed.expand([documents, slots, classes]);
             let mut potential = score.clone() + prior_score;
+            if let (Some(mass), Some(_)) = (&empty_mass, &bank.empty_normaliser) {
+                // The EMPTY leaf reads b_E = γ a_E: its potential derivative is γ times its mass.
+                let at = [0..documents, 0..slots, self.no_relation..self.no_relation + 1];
+                let direct = potential.clone().slice(at.clone()) + mass.clone() * (f64::from(self.temperature) - 1.0);
+                potential = potential.slice_assign(at, direct);
+            }
             if masked {
                 potential = potential.mask_fill(fixed.clone(), 0.0);
                 if let Some(bytes) = byte_derivative.as_mut() {
@@ -296,6 +309,22 @@ impl ChainCall {
             gates: derivatives.gates, initial_gates: derivatives.initial_gates,
             virtual_evidence, flows: derivatives.flows.map(pack),
         })
+    }
+
+    /// ∂/∂a and ∂/∂log π of the split relation normalisers (`ChainCall::relation_normalisers`;
+    /// extra adaptation, H107 candidate 1): the positive leaves subtract n⁺ = N_γ⁺ − N₁⁺ + N₁
+    /// with derivative `positive`, the EMPTY leaf subtracts N₁ with derivative −`empty`. N₁⁺ and
+    /// N₁ read b = γa, so their potential derivatives carry db/da = γ; the table derivatives do
+    /// not. Slots without positive relations give zero (`log_product_derivative` of empty rows).
+    fn relation_normaliser_derivative(&self, bank: &FieldBank, positive: Tensor<3>, empty: Tensor<3>) -> (Tensor<3>, Tensor<3>) {
+        let temperature = f64::from(self.temperature);
+        let unit = bank.potential.clone() * temperature;
+        let (tempered_score, tempered_table) =
+            log_product_derivative(self.without_empty(bank.potential.clone()), bank.table.clone(), positive.clone());
+        let (unit_positive_score, unit_positive_table) =
+            log_product_derivative(self.without_empty(unit.clone()), bank.table.clone(), positive.clone().neg());
+        let (all_score, all_table) = log_product_derivative(unit, bank.table.clone(), positive - empty);
+        (tempered_score + (unit_positive_score + all_score) * temperature, tempered_table + unit_positive_table + all_table)
     }
 
     /// Posterior masses on the exact token/byte alias support. Endpoint masses include

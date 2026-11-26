@@ -161,6 +161,8 @@ pub struct GuidanceConfig {
     #[config(default = 4)]pub readout_trajectories:usize,
     /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets,
     /// 4 and 8 tokens per step), until the validation sweep over {0.05, 0.1, 0.3, 0.5} sets it.
+    /// γ sharpens which fact given a fact; EMPTY against a fact is decided at temperature 1
+    /// (extra adaptation, H107 candidate 1: `ChainCircuit::relation_normalisers`).
     #[config(default = 0.1)]pub decoding_temperature:f64,
     /// Dependence threshold τ of S2 Algorithm 3 (Eq. (12), §5): candidates with δ_i < τ commit,
     /// else the one of lowest δ. S2 does not report τ for its Pareto operating points (A.3.4
