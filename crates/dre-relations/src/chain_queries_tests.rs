@@ -195,12 +195,10 @@ fn held_rows_of_many_copies_and_mixed_slot_counts_cpu(){many_row_cases(&device()
 #[test]
 fn held_rows_of_many_copies_and_mixed_slot_counts_gpu(){many_row_cases(&dre_core::gpu_device());}
 
-fn near(actual:&[f32],expected:&[f32],what:&str) {near_within(actual,expected,1e-5,what);}
-
-fn near_within(actual:&[f32],expected:&[f32],tolerance:f32,what:&str) {
+fn near(actual:&[f32],expected:&[f32],what:&str) {
     assert_eq!(actual.len(),expected.len(),"{what}");
     for (index,(a,e)) in actual.iter().zip(expected).enumerate() {
-        assert!(a==e||(a-e).abs()<=tolerance*e.abs().max(1.0),"{what}[{index}]: {a} vs {e}");
+        assert!(a==e||(a-e).abs()<=1e-5*e.abs().max(1.0),"{what}[{index}]: {a} vs {e}");
     }
 }
 
@@ -498,10 +496,9 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
 }
 
 /// Alias sets in plain slots, read through their exact leaves, equal the slot programs they took
-/// before (`ALIAS_PROGRAMS`) at temperature 1 and at the decoding temperature 0.1, to 1e-5/γ (byte
-/// laws enter divided by γ, so their f32 rounding grows by 1/γ): values, gradients,
-/// posteriors, held laws, scores and dependence; the same seeds give the same draws, and every
-/// draw stays inside its alias sets.
+/// before (`ALIAS_PROGRAMS`) at temperature 1 and at the decoding temperature 0.1, to 1e-5 (byte-law
+/// gradients to 1e-5/γ): values, gradients, posteriors, held laws, scores and dependence; the same
+/// seeds give the same draws, and every draw stays inside its alias sets.
 fn alias_leaves_equal_alias_programs(device:&Device) {
     fn under<T>(old:bool,run:impl FnOnce()->T)->T {
         use crate::chain_partial::ALIAS_PROGRAMS;
@@ -519,7 +516,17 @@ fn alias_leaves_equal_alias_programs(device:&Device) {
             let quantities=|old:bool|under(old,||alias_quantities(device,&condition,&target,temperature,64));
             let ((now,now_draws),(before,before_draws))=(quantities(false),quantities(true));
             assert_eq!(now.len(),before.len(),"{name}: the same quantities");
-            for ((label,actual),(_,expected)) in now.iter().zip(&before) {near_within(actual,expected,1e-5/temperature,&format!("{name}: {label}"));}
+            let mut failures=Vec::new();
+            for ((label,actual),(_,expected)) in now.iter().zip(&before) {
+                // Byte laws enter divided by γ, so their gradients' f32 rounding grows by 1/γ.
+                let tolerance=if label.contains("byte") {1e-5/temperature} else {1e-5};
+                assert_eq!(actual.len(),expected.len(),"{name}: {label}");
+                for (index,(a,e)) in actual.iter().zip(expected).enumerate() {
+                    let relative=(a-e).abs()/e.abs().max(1.0);
+                    if a!=e&&!(relative<=tolerance) {failures.push(format!("{label}[{index}]: {a} vs {e} (relative {relative:e}, tolerance {tolerance:e})"));}
+                }
+            }
+            assert!(failures.is_empty(),"{name}: {} differences\n{}",failures.len(),failures.join("\n"));
             assert_eq!(now_draws,before_draws,"{name}: the same seeds draw the same");
             for draw in &now_draws {for (d,document) in draw.documents.iter().enumerate() {for (s,endpoints) in document.endpoints.iter().enumerate() {
                 for f in 1..CHAIN_FIELDS {
