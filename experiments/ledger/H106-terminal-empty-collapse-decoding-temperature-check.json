@@ -98,8 +98,9 @@
     }
   ],
   "review": {
-    "status": "pending",
-    "notes": "H106 critic review 2026-11-26 (.agents/H071-critic-review.md, 'H106 review'): 'Verdict: REVISE (eight required changes)', applied in 88e6c08c. Re-review 2026-11-26 ('H106 re-review'): 'Verdict: REVISE (five required changes; four of the original eight fully done)', A-E applied in this commit with the lead's addition (trajectory emitted and keyed); awaiting confirmation. Nothing runs before review.status is approved (README step 2). The runner executes dedicated tests of kind offline only (runner.mjs:190), so the approved run uses the registered scripts directly, with both locks and the records named in operations."
+    "status": "approved",
+    "at": "2026-11-26",
+    "notes": "H106 critic review 2026-11-26 (.agents/H071-critic-review.md, 'H106 review'): 'Verdict: REVISE (eight required changes)', applied in 88e6c08c. Re-review 2026-11-26 ('H106 re-review'): 'Verdict: REVISE (five required changes; four of the original eight fully done)', A-E applied in fbab4438 with the lead's addition (trajectory emitted and keyed). Confirmation, relayed by the lead on 2026-11-26: 'H106 (entry fbab4438, tools 619ae023, binary 99f09c73 from 2d0f2c66) is approved to run by the independent critic; its verdict is report.mjs's NOT_MEASURED / KILLED / SURVIVES as committed.' Only review.status, at and these notes change in this commit; readings, tools and pins are as approved. The runner executes dedicated tests of kind offline only (runner.mjs:190), so the approved run uses the registered scripts directly, with both locks and the records named in operations."
   },
   "decision": null
 }
