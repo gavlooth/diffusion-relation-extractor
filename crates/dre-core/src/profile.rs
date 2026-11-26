@@ -195,6 +195,65 @@ pub fn fusion_counts() -> FusionCounts {
     FusionCounts { operations: COUNTER.operations.load(Ordering::Relaxed), blocks: COUNTER.blocks.load(Ordering::Relaxed) }
 }
 
+/// Slot columns of chain passes and the fusion operations registered while they ran, per
+/// thread (`DRE_COMPONENT_PROFILE`). A sweep column is one slot of a forward or backward sweep
+/// over every row; a query column is one (variant, slot) of a replacement pass between cached
+/// messages. Either is plain (field leaves and transfers) or a program (a slot program).
+/// Program setup is building programs (no columns), and alias leaves are the alias-set leaves
+/// inside it, also counted there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ColumnCounts(pub [u64; COLUMN_COUNTS_LEN]);
+
+const COLUMN_COUNTS_LEN: usize = 10;
+pub const COLUMN_COUNT_NAMES: [&str; COLUMN_COUNTS_LEN] = ["sweep_plain_columns", "sweep_plain_operations",
+    "sweep_program_columns", "sweep_program_operations", "query_plain_columns", "query_plain_operations",
+    "query_program_columns", "query_program_operations", "program_setup_operations", "alias_leaf_operations"];
+
+impl ColumnCounts {
+    pub fn since(self, previous: Self) -> Self { Self(std::array::from_fn(|i| self.0[i] - previous.0[i])) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column { SweepPlain, SweepProgram, QueryPlain, QueryProgram, ProgramSetup, AliasLeaves }
+
+thread_local! {
+    static COLUMN_COUNTS: Cell<ColumnCounts> = const { Cell::new(ColumnCounts([0; COLUMN_COUNTS_LEN])) };
+    /// Whether a column guard other than `AliasLeaves` is open: only the outermost one counts.
+    static COLUMN_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn column_counts() -> ColumnCounts { COLUMN_COUNTS.with(Cell::get) }
+
+/// Counts `columns` columns of `kind` and the operations registered until the guard drops.
+/// None without `DRE_COMPONENT_PROFILE`, and inside another column guard (except alias leaves).
+pub fn columns(kind: Column, columns: usize) -> Option<ColumnGuard> {
+    if !component_profile_enabled() { return None; }
+    if kind != Column::AliasLeaves && COLUMN_OPEN.with(|open| open.replace(true)) { return None; }
+    Some(ColumnGuard { kind, columns: columns as u64, operations: fusion_counts().operations })
+}
+
+pub struct ColumnGuard { kind: Column, columns: u64, operations: u64 }
+
+impl Drop for ColumnGuard {
+    fn drop(&mut self) {
+        let operations = fusion_counts().operations - self.operations;
+        if self.kind != Column::AliasLeaves { COLUMN_OPEN.with(|open| open.set(false)); }
+        COLUMN_COUNTS.with(|counts| {
+            let mut c = counts.get();
+            let pair = |c: &mut ColumnCounts, at: usize, columns: u64| { c.0[at] += columns; c.0[at + 1] += operations; };
+            match self.kind {
+                Column::SweepPlain => pair(&mut c, 0, self.columns),
+                Column::SweepProgram => pair(&mut c, 2, self.columns),
+                Column::QueryPlain => pair(&mut c, 4, self.columns),
+                Column::QueryProgram => pair(&mut c, 6, self.columns),
+                Column::ProgramSetup => c.0[8] += operations,
+                Column::AliasLeaves => c.0[9] += operations,
+            }
+            counts.set(c);
+        });
+    }
+}
+
 pub struct ComponentProfile {
     name: &'static str,
     device: Device,
@@ -203,8 +262,9 @@ pub struct ComponentProfile {
     unix_start: f64,
     /// Counted host reads (`host_readback`) when the component started.
     reads: ReadbackCounts,
-    /// Fusion counts when the component started (timing only).
+    /// Fusion and column counts when the component started (timing only).
     fusion: FusionCounts,
+    columns: ColumnCounts,
 }
 
 /// Whether `DRE_COMPONENT_PROFILE=1` (component timings, host reads and fusion counts) is set.
@@ -235,6 +295,7 @@ pub fn component(name: &'static str, device: impl FnOnce() -> Device) -> Option<
         unix_start: SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64(),
         reads: host_readback_counts(),
         fusion: if enabled { fusion_counts() } else { FusionCounts::default() },
+        columns: column_counts(),
     })
 }
 
@@ -249,9 +310,11 @@ impl Drop for ComponentProfile {
         if self.timing {
             let reads = host_readback_counts().since(self.reads);
             let fusion = fusion_counts().since(self.fusion);
-            eprintln!("{{\"kind\":\"component_profile\",\"name\":\"{}\",\"unix_start\":{},\"seconds\":{},\"host_reads\":{},\"host_read_seconds\":{},\"operations\":{},\"blocks\":{}}}",
+            let columns: String = COLUMN_COUNT_NAMES.iter().zip(column_counts().since(self.columns).0)
+                .map(|(name, count)| format!(",\"{name}\":{count}")).collect();
+            eprintln!("{{\"kind\":\"component_profile\",\"name\":\"{}\",\"unix_start\":{},\"seconds\":{},\"host_reads\":{},\"host_read_seconds\":{},\"operations\":{},\"blocks\":{}{}}}",
                 self.name, self.unix_start, self.started.elapsed().as_secs_f64(), reads.calls, reads.seconds,
-                fusion.operations, fusion.blocks);
+                fusion.operations, fusion.blocks, columns);
         }
     }
 }

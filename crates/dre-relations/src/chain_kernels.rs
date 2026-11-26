@@ -664,6 +664,12 @@ pub(crate) fn add_messages(a:(Tensor<2>,Tensor<1>),b:(Tensor<2>,Tensor<1>))->(Te
     renormalise(a.0*(a.1-shift.clone()).exp().reshape([d,1])+b.0*(b.1-shift.clone()).exp().reshape([d,1]),shift)
 }
 
+/// The column counter (`dre_core::profile::columns`) of one sweep's `slot`.
+pub(crate) fn column_guard(inputs: &ChainInputs, slot: usize) -> Option<dre_core::profile::ColumnGuard> {
+    use dre_core::profile::Column;
+    dre_core::profile::columns(if inputs.programs[slot].is_some() { Column::SweepProgram } else { Column::SweepPlain }, 1)
+}
+
 pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool) -> Forward {
     let (documents, slots) = inputs.dims();
     let device=inputs.gates.device();
@@ -677,6 +683,7 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
     let (mut entry, mut alpha, mut out) = (Vec::new(), Vec::new(), Vec::new());
     let layout = Layout::own(documents);
     for slot in 0..slots {
+        let _column = column_guard(inputs, slot);
         let gated = gated(slot);
         let original=(x.clone(),scale.clone());
         if keep { entry.push(original.clone()); }
@@ -1018,6 +1025,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let mut next: Option<(Tensor<2>, Tensor<1>)> = None;
     let mut start = None;
     for slot in (0..slots).rev() {
+        let _column = column_guard(inputs, slot);
         let current = gated(slot);
         let (output_b,output_s)=next.take().unwrap_or_else(||match &inputs.boundary {
             Some(boundary)=>boundary.end.clone(),

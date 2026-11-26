@@ -103,6 +103,7 @@ impl ConditionPass {
         let chunks=plain.chunks(per_pass).map(|chunk|(chunk,false)).chain(programs.chunks(per_pass).map(|chunk|(chunk,true)));
         let masses=chunks.map(|(chunk,program)|{
             let n=chunk.len();
+            let _column=dre_core::profile::columns(if program {dre_core::profile::Column::QueryProgram} else {dre_core::profile::Column::QueryPlain},n);
             let rows=int(chunk.iter().flat_map(|&(k,s)|(0..d).map(move |document|((k*d+document)*q+s) as i32)).collect(),[n*d],&device);
             let at=int(chunk.iter().flat_map(|&(_,s)|(0..d).map(move |document|(s*d+document) as i32)).collect(),[n*d],&device);
             let gates=gates.clone().select(0,rows.clone());

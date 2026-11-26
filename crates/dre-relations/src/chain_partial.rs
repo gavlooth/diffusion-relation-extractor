@@ -67,7 +67,10 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
     }
     if !complements.is_empty() { parts.push(complement_leaves(bank, &complements)); }
     if !points.is_empty() { parts.push(endpoint_values(bank, &points)); }
-    if !sets.is_empty() { parts.push(endpoint_leaves(bank, &sets)); }
+    if !sets.is_empty() {
+        let _alias = dre_core::profile::columns(dre_core::profile::Column::AliasLeaves, 0);
+        parts.push(endpoint_leaves(bank, &sets));
+    }
     let mut next_plain = 0;
     let mut next_value = plain.len();
     let mut next_complement = next_value + values.len();
@@ -280,6 +283,7 @@ fn by_objects(subjects: Subjects) -> BTreeMap<BTreeSet<[PointerEndpoint; 2]>, Ve
 pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
     leaves: &[Tensor<3>; CHAIN_FIELDS]) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
+    let _setup = dre_core::profile::columns(dre_core::profile::Column::ProgramSetup, 0);
     let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
         let special = (0..documents).any(|d| slot < call.counts[d]
             && (evidence[d].supplied_endpoint_mentions.is_some() || evidence[d].fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))
