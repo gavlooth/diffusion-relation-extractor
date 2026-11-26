@@ -1,0 +1,140 @@
+{
+ "entry": "experiments/ledger/H100-validation-gold-first-three-then-projection.json",
+ "test_index": 0,
+ "tier": 1,
+ "verdict": "SURVIVES",
+ "source_commit": "6fc86029646e439a19f1ff042b9ff38391778f2b",
+ "cargo_exit": 0,
+ "passed": 28,
+ "failed": [],
+ "missing_required": [],
+ "ignored": 1,
+ "tests": [
+  {
+   "name": "eval::diffusion::tests::adaptive_roles_include_single_call_empty_and_timeout_without_output_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::calls_against_trusted_count_and_single_openings_are_reported_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::decision_and_calibration_are_reported_per_step_and_source_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::paired_differences_keep_repeated_documents_together_and_missing_likelihood_explicit_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::recall_over_all_documents_and_precision_over_exhaustive_ones_name_their_documents_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::reporting_rules_agree_on_empty_answers_exits_gold_calls_and_trusted_counts_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::role_reads_trajectory_frame_even_when_pooled_call_differs_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::diffusion::tests::settled_terminal_pair_reports_beside_first_terminal_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::loss_stages::tests::pool_stages_partition_gold_and_first_last_log_p_are_paired_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::aggregate_steps_never_impute_an_unobserved_final_call",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::aggregate_steps_preserve_sparse_actual_materialization_steps",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::bootstrap_is_document_clustered_reproducible_and_empty_safe",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::canonical_model_ids_never_replace_native_referee_labels_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::counts_combine_without_averaging_document_f1",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::document_streams_preserve_order_and_propagate_errors",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::error_partition_preserves_bank_pointer_relation_order",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::exp004_absolute_bootstrap_keeps_repeated_document_exposures_together",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::exp004_selected_fact_spans_ignore_bad_groups_and_preserve_unknown_alias_semantics",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::native54_real_bundle_step_diagnostics_and_document_cost_gpu",
+   "result": "ignored"
+  },
+  {
+   "name": "eval::modes::tests::proposed_tuple_sidecar_is_deterministic_and_report_survives_sidecar_failure_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::proposed_tuple_sidecar_uses_only_emitted_slots_in_extraction_order_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::provided_document_errors_are_counted_and_proposed_documents_stay_strict_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::source_label_scores_preserve_partial_silver_klue_and_exhaustive_redocred_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::trusted_unmapped_linked_fact_is_one_false_positive_partial_is_unknown_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "eval::modes::tests::webred_final_step_and_diagnostic_scores_judge_only_the_converted_candidate_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "extract::live_tests::futility_stop_is_reported_apart_from_the_count_law_stop_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "extract::tests::batched_documents_equal_each_document_alone_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "extract::tests::extraction_count_context_follows_the_trainer_rule_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu",
+   "result": "ok"
+  }
+ ],
+ "log_tail": "    eval::loss_stages::tests::pool_stages_partition_gold_and_first_last_log_p_are_paired_cpu\n    eval::modes::tests::aggregate_steps_never_impute_an_unobserved_final_call\n    eval::modes::tests::aggregate_steps_preserve_sparse_actual_materialization_steps\n    eval::modes::tests::bootstrap_is_document_clustered_reproducible_and_empty_safe\n    eval::modes::tests::canonical_model_ids_never_replace_native_referee_labels_cpu\n    eval::modes::tests::counts_combine_without_averaging_document_f1\n    eval::modes::tests::document_streams_preserve_order_and_propagate_errors\n    eval::modes::tests::error_partition_preserves_bank_pointer_relation_order\n    eval::modes::tests::exp004_absolute_bootstrap_keeps_repeated_document_exposures_together\n    eval::modes::tests::exp004_selected_fact_spans_ignore_bad_groups_and_preserve_unknown_alias_semantics\n    eval::modes::tests::proposed_tuple_sidecar_is_deterministic_and_report_survives_sidecar_failure_cpu\n    eval::modes::tests::proposed_tuple_sidecar_uses_only_emitted_slots_in_extraction_order_cpu\n    eval::modes::tests::provided_document_errors_are_counted_and_proposed_documents_stay_strict_cpu\n    eval::modes::tests::source_label_scores_preserve_partial_silver_klue_and_exhaustive_redocred_cpu\n    eval::modes::tests::trusted_unmapped_linked_fact_is_one_false_positive_partial_is_unknown_cpu\n    eval::modes::tests::webred_final_step_and_diagnostic_scores_judge_only_the_converted_candidate_cpu\n    extract::live_tests::futility_stop_is_reported_apart_from_the_count_law_stop_cpu\n    extract::tests::batched_documents_equal_each_document_alone_cpu\n    extract::tests::extraction_count_context_follows_the_trainer_rule_cpu\n    extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu\n\ntest result: ok. 28 passed; 0 failed; 1 ignored; 0 measured; 185 filtered out; finished in 194.30s\n\ncargo exit 0\n",
+ "runner": "Run directly with tier1.sh, not through the runner: the entry's review is pending (no new approval given or implied), and the runner requires an approved review.",
+ "binaries": {
+  "eval_modes": {
+   "sha256": "c5d9c1414cdca061d7b2dff9eeb92039bf5627e06726b1b05a987a6cf9d0db91",
+   "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/build/bin/eval_modes",
+   "source_commit": "6fc86029646e439a19f1ff042b9ff38391778f2b",
+   "command": "cargo build --release --offline --features cuda --bin eval_modes (under runner.lock)"
+  }
+ }
+}
