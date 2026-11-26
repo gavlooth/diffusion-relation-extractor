@@ -275,7 +275,8 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
         .filter(|example|gold_identities(example,&config).is_ok_and(|facts|!facts.is_empty())).take(documents).collect::<Vec<_>>();
     assert_eq!(examples.len(), documents, "enough scored documents");
     let pad = tokenizer.special_id("<pad>").unwrap();
-    let inventory = model.prepare_relation_inventory(&tokenizer, &config.ontology.relations, &device).unwrap();
+    // κ's gradient only: the definitions are read as constants, encoded once.
+    let relations = model.encode_prepared_relations(&model.prepare_relation_inventory(&tokenizer, &config.ontology.relations, &device).unwrap()).detach();
     let limits = crate::train::production_loop::ProductionOptions::default().packing_limits(&config);
     let max_slots=variable("DRE_SIGN_MAX_SLOTS").parse().unwrap();
     let max_calls=variable("DRE_SIGN_MAX_CALLS").parse().unwrap();
@@ -293,7 +294,7 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
             for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
-                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &inventory, &device, false).unwrap();
+                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &relations, &device, false).unwrap();
                 soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");

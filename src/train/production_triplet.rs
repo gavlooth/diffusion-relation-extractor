@@ -210,12 +210,13 @@ fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
 
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
 
+/// `relations`: the encoded relation definitions (`UpdateRelations::leaf` in training). With
 /// `read_counts`: return every pre-opening state's count-law inputs and target (`CountState`, H091)
 /// and stop at the decision pass, with no objective.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots:usize, max_calls:usize, own_probability:f64, step: usize, rng_seed: u64,
-    occurrence_offset: usize, pad: u32, relation_inventory: &crate::model::PreparedRelationInventory,
+    occurrence_offset: usize, pad: u32, relations: &Tensor<2>,
     device: &Device, read_counts: bool) -> Result<JointObjective, String> {
     let objective_phase = profile::phase("objective", || device.clone());
     for &index in physical.placement.iter().flatten() {
@@ -224,9 +225,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     let (ids, layout, tokens) = physical_input_data(examples, physical, pad, true, device);
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [physical.placement.len(), physical.tokens]), device);
     let encoded = { let _phase = profile::phase("encoder", || device.clone()); model.encode(&input, &layout) };
-    let relations = { let _phase = profile::phase("relation_encoder", || device.clone());
-        model.encode_prepared_relations(relation_inventory) };
-    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations, tokens, read_counts)?;
+    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations.clone(), tokens, read_counts)?;
     if let Some(timer) = objective_phase { result.timing = timer.finish(); }
     Ok(result)
 }
@@ -963,6 +962,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 model.denoiser.chain_circuit.states())?;
         }
         drop(flows_profile);
+        // The relation definitions' encoder runs its backward once per update on the summed
+        // gradient of this leaf (`UpdateRelations`); a detached input has none.
+        result.relation_gradient=relations.grad(&grads);
         result.gradients=Some(GradientsParams::from_grads(grads,model));
     }
     if let Some(timer)=denoising_phase{result.denoising_wall_seconds=timer.finish().wall_seconds;}
