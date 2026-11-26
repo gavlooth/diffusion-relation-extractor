@@ -1,0 +1,147 @@
+{
+  "id": "H103-partial-records-exclude-repeats-corrected-test",
+  "created": "2026-11-26T03:11:41Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bash experiments/tools/h103/tier1.sh ENTRY",
+    "note": "Tier 1: CPU tests on dgx-christos through the runner: SURVIVES only when every required test ran and passed and no other selected test failed; the cost line is reported, not gated. Tiers 2 and 3 are registered but not run: they need the training speed work and the owner's go for training."
+  },
+  "follows": {
+    "entry": "H102-partial-records-exclude-repeats-of-placed-facts",
+    "decision_commit": "aa695e78b10144bdea210a0ddc9d445cbcd69261",
+    "reason": "H102 tier 1 KILLED by its own enumeration test's expectation (missing soft weight at chain_partial_tests.rs:58), not by the code ('H102 check')."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Decided by the lead on 2026-11-26 under the standing rules, without putting it to the owner: 'the fix does not weaken any of D1-D10 and does not contradict his recorded decision on partly labelled documents (unknown slots there carry no EMPTY label because they may be true unlabelled facts; an exact repeat of a fact already placed in another slot is not unknown - it is redundant by construction).' Registration, implementation and CPU tests only; no GPU, no training in this turn."
+  },
+  "claim": "GUESS: once trained with it, slots stop repeating facts already held by another slot: on the Tartu dump exact repeats per trajectory (1-4 now) fall and distinct correct facts per trajectory (2-3 now) rise.",
+  "evidence": {
+    "loss_diagnostic": "experiments/results/diag-loss-tartu-carey.json (b9021e8): on Tartu 29 answer slots over 4 trajectories hold only 5 distinct trusted facts (20 of 29 correct but repeated; 13 repeat Tartu P131 Estonia); per trajectory 6-9 answer slots hold 2-3 distinct correct facts with 1-4 exact repeats; Carey Business School: all 40 slots EMPTY.",
+    "supervision_check": "In H087's six updates, 346 of 432 logical documents (80%) were in updates with no trusted document (8090, 8091, 8094: empty_targets 0, trusted_count_nll_mean null), so nothing in those updates told a repeat from an unlabelled true fact; partial-record unmatched slots per update: 101, 1,522, 1,150, 12, 87, 708 (unassigned_slots minus empty_targets).",
+    "code": "src/train/production_triplet.rs content_target (before this entry, lines 413-426): an unmatched slot became EMPTY only `else if complete`; on a partial record it carried no target, and `joint.absent` holds only the record's checked negatives. matched_aliases (243-283) places each gold fact on at most one slot. crates/dre-relations/src/chain_circuit.rs ChainEvidence.absent: 'Known-false tuples: no slot holds any of them' (document-wide only)."
+  },
+  "mechanism": "On a partly labelled record, every unmatched slot whose relation is hidden in the condition gets a per-slot exclusion of the facts placed in other slots of the same row (each placed fact as one tuple set: its relation x every alias's subject pair x every alias's object pair). The slot's event is then: 'this slot holds any tuple except a fact already placed in another slot, or EMPTY' - it may still be any unlabelled fact or EMPTY, and no EMPTY label is added. The exclusion uses the existing tuple-set program (chain_partial avoiding rows) at that slot only (new ChainEvidence.slot_absent; ChainEvidence.absent stays document-wide). Its likelihood gradient moves that slot's mass off the placed facts (d NLL / d log psi of an excluded tuple at that slot = P(tuple at slot | condition) - 0 > 0). Trusted (complete) records are unchanged: one-to-one matching already gives a duplicate EMPTY or another missing fact. The forward branch can produce the same repeat (its unmatched hidden slots on partial records are marginalized the same way), so the rule is branch-independent and applies there too; forward rows with nothing unmatched, or nothing placed, are unchanged.",
+  "change": {
+    "code": "H102's implementation (adaed2b) unchanged; one test line corrected: chain_partial_tests.rs:58 weights the enumerated marginal by soft_weight(s, &target).",
+    "unchanged": "Trusted records' events, the forward corruption, matching, count law and target, decoding and extraction (extraction never sets slot_absent), D1-D10.",
+    "deleted_if_adopted": "Nothing."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token id changes.",
+    "D2": "Unchanged: no field is supplied or fixed; an excluded slot stays revisable and may still be EMPTY or any other tuple.",
+    "D3": "Unchanged: the state is the denoiser input; only the training event changes.",
+    "D4": "Unchanged in kind: training still denoises corrupted states with the declared corruption-derived objective, and 'Unknown partial labels never become EMPTY or zero-missing targets' (H070 D4) holds - no EMPTY target is added. The owner's partial-label decision (docs/references/soft_diffusion.md:94, 2026-11-19, D4/D6, partially labelled documents only): 'On partly labelled documents, the model would no longer be shown noisy versions of its own guesses for unlabelled slots; those slots would carry no observation.' / 'ok agreed , proceed with your recomendations'. Consistent: the excluded tuples are not unlabelled guesses but facts the same event already places in another slot; a second copy is redundant by construction of the one-to-one matching, not unknown, so the slot carries no observation about any unlabelled fact.",
+    "D5": "Unchanged: the opening and stop rule is the same in training and extraction.",
+    "D6": "Unchanged interface and transitions; H070 D6 asks to 'Measure exposure to spare and duplicate slots': the new metric repeat_excluded_slots reports how many unmatched slots carry the exclusion per update.",
+    "D7": "Unchanged: slots still read each other; the exclusion only teaches them to use that.",
+    "D8": "Unchanged: the circuit decides facts and EMPTY; the exclusion is evidence in the same normalized circuit, no separate scorer.",
+    "D9": "Unchanged: validation reports are not affected (training event only).",
+    "D10": "Reported: repeat_excluded_slots per update and the cost of the added slot programs (tier 1 cost line; tier 2 update seconds)."
+  },
+  "signature": [
+    {
+      "metric": "tartu_exact_repeats_per_trajectory",
+      "direction": "down",
+      "min_effect": 0
+    },
+    {
+      "metric": "tartu_distinct_correct_facts_per_trajectory",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "trusted_record_events_changed",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "predicted_sizes": "GUESSES. After tier 2 training: exact repeats per trajectory on Tartu fall from 1-4 to 0-1; distinct correct facts per trajectory rise from 2-3; the event likelihood part of an update costs 10-40% more (the excluded slots become slot programs).",
+  "cost_risk": "Tuple-set exclusions make the excluded slot indices program slots in the attached event (chain_partial slot_programs), and the decoder profiling showed program slots cost more per sweep. Recorded counts: partial-record unmatched slots per H087 update 101, 1,522, 1,150, 12, 87, 708 (mean about 600) against 552-1,685 query rows; nearly every one would carry the exclusion. The attached event likelihood measured 27.2 s per update in H082 (582-row scale); scaled by H087's mean of 978 query rows, about 46 s per update. Added seconds = (tier 1's measured with/without ratio - 1) x the event seconds x the share of slot indices that become programs (most of them; placed slots already are). Exposure is not affected (exposure events never carry the exclusion).",
+  "no_effect": "Tier 1 SURVIVES when every required test passes: per-slot exclusion equals enumeration and holds at its slot only, its event NLL is larger and its excluded tuple has zero mass at that slot (gradient off it), flows stay finite; content_target excludes the placed facts at every unmatched hidden-relation slot of a partial record and nowhere else, trusted records' events are identical to before, nothing-placed rows and revealed-relation slots are untouched; batched equality tests pass. KILLED otherwise. Tiers 2-3 descriptive.",
+  "reported_not_gates": {
+    "tier_1": "The cost line repeat_exclusion_cost (seconds with and without 31 per-slot exclusions on a 32-slot toy chain, event NLL plus flows, ndarray CPU).",
+    "tier_2": "Update seconds, repeat_excluded_slots and represented_duplicate_slots per update, against H087's.",
+    "tier_3": "The Tartu dump: exact repeats and distinct correct facts per trajectory, answer slots, P(EMPTY) distribution, against the loss diagnostic."
+  },
+  "operations": {
+    "tooling": "experiments/tools/h103/tier1.sh (H102's with B=$R5/h103/build).",
+    "start_state": "No GPU, no checkpoint use in this entry's tier 1.",
+    "limits": "Tiers 2-3 need the training speed work and the owner's go for training; never run under this registration without that."
+  },
+  "confounders": [
+    "The signature needs training; with about 6 updates under this decoder, under-training also explains repeats, so tier 3 must compare against an equal number of updates without the exclusion before attributing a fall in repeats to it.",
+    "The rule applies only to rows with at least one placed fact; partial rows whose labelled facts are all unplaced give no signal.",
+    "A repeat with a different alias span of the same fact is excluded (all aliases are in the set); a near-duplicate with another relation or another entity pair is not."
+  ],
+  "risks": [
+    "Added cost per update from the extra slot programs (cost_risk).",
+    "Slots of rows whose labelled facts are all placed lose the placed facts as a way to explain the evidence; if a labelled fact truly occurs twice in a document as two distinct facts it is still one gold identity, so no true fact is excluded."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 40,
+      "cost_basis": "CPU only on dgx-christos: build from H100's target plus the tests.",
+      "command": "bash experiments/tools/h103/tier1.sh ENTRY",
+      "purpose": "per_slot_exclusion_holds_at_its_slot_only_and_matches_enumeration (dre-relations: log mass, event NLL and marginals equal enumeration; zero mass of the excluded tuple at its slot only; document-wide exclusion is a smaller event; finite flows); per_slot_exclusion_cost_on_a_toy_chain_cpu (cost line); the existing checked-negative tests; repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu (trainer: partial excluded, trusted identical, untouched cases); batched_objective_equals_each_document_alone_cpu and the trainer's other CPU tests; batched_documents_equal_each_document_alone_cpu.",
+      "signature": [
+        {
+          "metric": "repeat_exclusion_on_partial_records_only",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "train_probe",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 0,
+      "cost_basis": "Not sized: needs the training speed work (group-wise gated_product, advancing rows only) and the owner's go for training.",
+      "command": "not run under this registration",
+      "purpose": "A short training probe from 8094 with the exclusion: update seconds, repeat_excluded_slots, represented_duplicate_slots.",
+      "signature": [
+        {
+          "metric": "repeat_excluded_slots_reported",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        1
+      ],
+      "cost_minutes": 5,
+      "cost_basis": "One 420 s diagnostic run as in the loss diagnostic.",
+      "command": "not run under this registration",
+      "purpose": "The Tartu and Carey dump on the probe's checkpoint, against the loss diagnostic.",
+      "signature": [
+        {
+          "metric": "tartu_exact_repeats_per_trajectory",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent check of H102's failed test ('H102 check', .agents/H071-critic-review.md): 'The test is wrong, not the code.' Required changes for a re-registration, applied exactly: (1) fix chain_partial_tests.rs:58 to weight by soft_weight(s, &target) (or use conditioned), no other test or code change; (2) correct the H102 record: the kill came from a test expectation that left out the soft weights, not from marginals at observed fields; cite chain_circuit_tests.rs:17-38 as the existing coverage. The checker also found the rule sound and consistent with the owner's 2026-11-19 partial-label decision."
+  },
+  "decision": null,
+  "supersedes": {
+    "entry": "H102-partial-records-exclude-repeats-of-placed-facts",
+    "registration_commit": "6f323b209d4963c456d870084c18568185e34097",
+    "reason": "Same rule and the same tier-1 criteria; only the enumeration test's expected marginal at :58 now weights each sequence by soft_weight(s, &target), tolerance unchanged (3e-5)."
+  }
+}
