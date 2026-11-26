@@ -1,0 +1,94 @@
+{
+  "id": "H106-terminal-empty-collapse-decoding-temperature-check",
+  "created": "2026-11-26T07:00:38Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h106/report.mjs ENTRY OUT_DIR",
+    "note": "Diagnostic, fixed checkpoint, no training. report.mjs reads the three settings' eval.err terminal_slot lines (abba28ab logging: decoding-law and temperature-1 relation law per slot at each row's last call), extract_opening and extract_readout lines and report.json, and prints readings R1-R4 with the verdicts below. SURVIVES (temperature confirmed as the cause of the terminal collapse) when R1, R2 and R4 hold; KILLED (collapse is not the temperature) when the no-effect condition holds; NOT_MEASURED when a setting does not finish or its logging is missing. Results go to experiments/results/."
+  },
+  "follows": {
+    "entry": "H105-validation-twenty-documents-gold-on-reviewed",
+    "decision_commit": "d5f633165cf520a2a975aeb32ee4c5a10fcb6ad7",
+    "reason": "H105 tier 2 (20 documents, final-A): 2 right of 678; 16 of 20 readouts empty. Offline accounting (.agents/loss-accounting-20-documents.md) and diagnosis (.agents/empty-collapse-diagnosis.md, on H105's recorded files only): at the stop the opening line, from the temperature-1 pre-opening pass (src/extract.rs:876-878; crates/dre-relations/src/triplet_head.rs:384-407; count_features.rs:76-88), counts 0-3 answer slots per trajectory with n_hat 2-5, while the same call's content law at the decoding temperature gamma = 0.1 (src/extract.rs:825, 951-953) has P(EMPTY) >= 0.999 on every slot and the readout reads EMPTY draws. On the six gold-placed slots H105 recorded with both laws, P1(EMPTY) 0.43-0.54 (gold block, temperature 1) against P_gamma(EMPTY) >= 0.9997 (terminal dump), with gold log-probability 9-27 nats lower at gamma; Tartu's slot (P1 0.37) stays 0.74 EMPTY."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Lead, 2026-11-26: turn the draft GPU check of .agents/empty-collapse-diagnosis.md into a pre-registered entry (tier: fixed-checkpoint inference) with the control's earlier files regenerated, a fourth reading from the logging alone, and the decision it informs; register only, run nothing; critic review before any run."
+  },
+  "claim": "GUESS: the empty readouts of H105 come from deciding EMPTY versus fact at the decoding temperature gamma = 0.1. With the same checkpoint and documents, deciding the call where every row stops at temperature 1 makes the terminal law keep the slots the temperature-1 law counts as answers, and the readout becomes non-empty on documents with n_hat >= 2.",
+  "mechanism": "EMPTY is a value of the relation field (NO_RELATION). The content pass divides the whole relation log-potential, EMPTY column included, by gamma (crates/dre-relations/src/chain_circuit.rs:354-365: let scale = 1.0 / temperature; relation_log_potential * scale), and the local EMPTY leaf reads that EMPTY column against the tempered normaliser of all relation classes (chain_circuit.rs:591-595, normaliser = log_product(potential, table), chain_circuit.rs:558). Given the chain state z, P_gamma(EMPTY|z) is proportional to psi(EMPTY)^(1/gamma) pi(EMPTY|z) against psi(r)^(1/gamma) pi(r|z) for each relation r separately: sharpening rewards the single largest value, not the total fact mass. A slot with P1(EMPTY) about 0.5 whose fact mass is spread over many relations, each below P1(EMPTY), collapses to EMPTY (single-factor bound: P_gamma(EMPTY) >= e^10 / (e^10 + m^9 (1 - e)), e = P1(EMPTY), m = largest single relation probability). The count law reads the temperature-1 pass and keeps counting such slots. Training shares gamma: own-trajectory exposure's post-birth step uses the decoding temperature (src/train/production_triplet.rs:684-686).",
+  "change": {
+    "code": "None to production. Evaluator: eval_modes built from branch gold-step-diag-temperature at 1428c476 (DIAGNOSTIC ONLY, NOT FOR MERGE; on top of gold-step-speed abba28ab): under DRE_COMPONENT_PROFILE=1, DRE_DIAG_TERMINAL_TEMPERATURE=x replaces gamma at a content call where every advancing row stops, DRE_DIAG_DECODING_TEMPERATURE=x replaces it at every content call; abba28ab logs per terminal slot the decoding law and the same call's temperature-1 relation law (P(no relation), the most likely relation with its probability, the relations above 1%), and the call's temperature. Tools: experiments/tools/h106/{run.sh,report.mjs}, committed after review and before any run.",
+    "operational_setting": "Documents: Tartu and the five 5-6-call documents of H105 (report-cohort records 1, 2, 3, 5, 8, 16: Tartu, Carey Business School, Ocean Waves (film), Siberia Governorate, Carl Dix, Raimundo Fernandez-Villaverde, Marquis of Pozo Rubio). Settings, one eval_modes process each, both locks held: control (gamma 0.1 at every call); treatment 1 (DRE_DIAG_TERMINAL_TEMPERATURE=1); treatment 2 (DRE_DIAG_DECODING_TEMPERATURE=1). Checkpoint H096 final-A; H105's flags (--max-padded-tokens 1, max slots 256, max calls 320, proposed mode, threads 1, 600 s deadline) with --gold-likelihood off; profile on; 400 s wrapper per setting; build under runner.lock with -j 6.",
+    "earlier_files": "A first attempt of this check ran before registration and was stopped by the lead (2026-11-26): its control setting finished (dgx-christos gold/diag/A, eval_modes-diag bfc2829d), treatment 1 was killed mid-run and treatment 2 never started. Those files were produced before this entry existed; they are not reused or read for any reading here. All three settings are regenerated into a fresh output directory.",
+    "unchanged": "Checkpoint, documents, flags and the whole decoder except the content-call temperature in the treatments."
+  },
+  "signature": [
+    {
+      "metric": "terminal_temperature_one_restores_answer_slots",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "readings": {
+    "R1": "Control: among terminal slots whose temperature-1 P(EMPTY) < 1/2, the share whose decoding-law P(EMPTY) >= 0.999 (predicted high: most of them on the five 5-6-call documents).",
+    "R2": "Treatment 1: terminal slots with decoding-law P(EMPTY) < 1/2 rise to within the temperature-1 count of the same rows, and pooled facts and readout size rise above 0 on the documents whose stopping opening line has n_hat >= 2 (predicted: at least four of the five 5-6-call documents).",
+    "R3": "Treatment 2 (reported, not part of the verdict): every draw at temperature 1 changes the trajectory itself; calls, slots, stop kinds, draws, pool, emissions and right/wrong/missed per document.",
+    "R4": "From the control's logging alone, no treatment needed: among terminal slots with temperature-1 P(EMPTY) < 1/2, the largest single relation probability m and the count of relations above 1%. Prediction: m < P1(EMPTY) on the collapsed slots (decoding-law P(EMPTY) >= 0.999), typically with several relations above 1%; m >= P1(EMPTY) on the slots that survive (decoding-law P(EMPTY) < 1/2, Tartu-like). Contradicting result: collapsed slots with m >= P1(EMPTY), or surviving slots with m < P1(EMPTY) in more than a tenth of either group; then per-value sharpening of the relation field does not explain which slots collapse."
+  },
+  "predicted_sizes": "GUESSES. R1: >= 80% of temperature-1 answer slots collapse in control on the five 5-6-call documents, fewer on Tartu. R2: readout size 1-3 on most of the five. R4 as stated. Right counts stay near zero (the slots' facts are mostly not gold; H105 loss accounting).",
+  "no_effect": "KILLED (the collapse is not the decoding temperature): in treatment 1 the terminal decoding law keeps P(EMPTY) >= 0.999 on the slots that are answer slots at temperature 1, or the readout stays empty on the documents with n_hat >= 2; or R4's contradicting result. Then look next at the transitions, soft evidence or state coupling. NOT_MEASURED when a setting does not finish inside its wrapper or its terminal_slot lines lack the temperature-1 law.",
+  "decision_informed": "Which one of the three contract-compatible fixes gets its own registered entry: (1) temper the fact's identity given non-EMPTY while EMPTY versus fact is decided at temperature 1; (2) gamma = 1 at the last reveal; (3) read the answer from the temperature-1 marginals instead of one sharpened draw per trajectory. None is built from this check alone: each changes the decoder and, because exposure shares gamma (D5/D6), training's own-trajectory states too, and needs its own entry, review and paired evaluation. R4 bears on (1) (collapse driven by spread over relations); R2 against R3 bears on (2) against changing gamma throughout.",
+  "reported_not_gates": {
+    "per_document": "Per document and setting: answer slots by the opening law at the stop, terminal slots with P(EMPTY) < 1/2 (decoding law and temperature-1 law), candidates drawn, pooled, emitted, right/wrong/missed, calls, slots at the stop, stop kind; seconds and GPU minutes."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged.",
+    "D3": "Unchanged.",
+    "D4": "No training run.",
+    "D5": "Not changed here: the check measures one rule's effect at extraction only; any fix must change exposure and extraction together (production_triplet.rs:684-686 shares gamma).",
+    "D6": "As D5.",
+    "D7": "Unchanged.",
+    "D8": "Facts and EMPTY still come from the circuit at the last step; the treatments change only the temperature of that circuit call.",
+    "D9": "Gold likelihood off (diagnostic of the readout; no first/last quality claim is made).",
+    "D10": "Seconds per setting and document, calls, slots, GPU minutes."
+  },
+  "operations": {
+    "tooling": "experiments/tools/h106/run.sh (one setting per process, both locks, 400 s wrapper, provenance and lock record) and report.mjs (readings R1-R4 and the verdict), written after review.",
+    "start_state": "Read only: final-A (model sha256 ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381). Writes only under slot-born-opbench/gold.",
+    "limits": "Build under runner.lock with -j 6; GPU runs under both locks; three runs of at most 400 s; never shut down or reboot."
+  },
+  "confounders": [
+    "Treatment 1 applies temperature 1 only at a call where every advancing row stops; a row that stops before its siblings (H105: Siberia trajectory 1) keeps gamma at its own last call. report.mjs reads each terminal slot's logged temperature and reports such rows separately.",
+    "Treatment 2 changes intermediate draws and therefore the trajectory; it is reported, not decided on.",
+    "One checkpoint and one seed; six documents chosen by H105's stop behaviour (Tartu and the five 5-6-call documents), not a random sample."
+  ],
+  "risks": [
+    "The diagnostic switch must never reach production; it lives only on branch gold-step-diag-temperature."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 12,
+      "cost_basis": "Three settings of about 2 minutes each under both locks (the stopped attempt's control took 116 s on these six documents), one incremental build of about 1 minute at -j 6 under runner.lock, plus lock waits; at most 3 x 400 s.",
+      "command": "bash experiments/tools/h106/run.sh control OUT_DIR; bash experiments/tools/h106/run.sh terminal_t1 OUT_DIR; bash experiments/tools/h106/run.sh all_t1 OUT_DIR; bun experiments/tools/h106/report.mjs ENTRY OUT_DIR",
+      "purpose": "Whether deciding the stopping call at temperature 1 keeps the temperature-1 answer slots (R1, R2), and whether the collapsed slots are the spread ones (R4).",
+      "signature": [
+        {
+          "metric": "terminal_temperature_one_restores_answer_slots",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registered for independent critic review; nothing runs before review.status is approved (README step 2). The runner executes dedicated tests of kind offline only (runner.mjs:190), so the approved run would use the registered scripts directly, with both locks and the records named in operations."
+  },
+  "decision": null
+}
