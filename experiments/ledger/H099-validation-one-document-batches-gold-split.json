@@ -1,7 +1,7 @@
 {
   "id": "H099-validation-one-document-batches-gold-split",
   "created": "2026-11-26T01:29:25Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h099/report.mjs ENTRY PART_A_DIR PART_B_DIR",
@@ -131,5 +131,15 @@
     "status": "pending",
     "notes": "No new approval is given or implied. The design (the futility stop, its report and its training-exposure change) was reviewed in H097/H098: the critic's H097 review ('Verdict: REVISE (three required changes; the shared-rule implementation is sound)'), applied exactly in H098. This entry changes only the operational setting of H098's tier 3 (one document per batch, the cost rule, the per-document deadline, profile lines) and adds a switch that leaves the gold-likelihood measurement out of part A plus profile lines around it; it has not been reviewed. Tier 1 is therefore run directly with tier1.sh, not through the runner, which requires an approved review."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-26",
+    "reason": "Owner correction before any run: the part A / part B split broke D9 (docs/references/soft_diffusion.md:35: 'Every validation report shows first-step and last-step gold log-probability and F1, paired on the same documents'); a 20-document F1 table beside a gold log-probability on 3 documents is not allowed. Superseded by H100: first the gold-on validation of the first three cohort documents, then, from its measured cost, either the remaining 17 with gold on or a gold-off stop and count measurement without any precision, recall or F1 table.",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Owner correction before any run: the part A / part B split broke D9 (docs/references/soft_diffusion.md:35: 'Every validation report shows first-step and last-step gold log-probability and F1, paired on the same documents'); a 20-document F1 table beside a gold log-probability on 3 documents is not allowed. Superseded by H100: first the gold-on validation of the first three cohort documents, then, from its measured cost, either the remaining 17 with gold on or a gold-off stop and count measurement without any precision, recall or F1 table.",
+    "superseded_by": "H100-validation-gold-first-three-then-projection",
+    "run": false
+  }
 }
