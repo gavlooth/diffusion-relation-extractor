@@ -1,0 +1,145 @@
+{
+  "id": "H108-count-law-baseline-conditioned-on-the-level",
+  "created": "2026-11-26T20:30:13Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h108/report.mjs ENTRY OUT_DIR --tier N",
+    "note": "Registration only: nothing is built and nothing runs under this entry until an independent critic approves it. report.mjs, the replay script and the look runner are written and synthetic-tested after approval and pinned in a revision before any run. Every tier is a look whose result is read against the predictions below; none of them adopts or removes anything by itself."
+  },
+  "follows": {
+    "entries": ["H107-empty-versus-fact-at-temperature-one-against-last-reveal-at-temperature-one", "H096-count-network-bilinear-m-basis"],
+    "reason": "The H107 descriptive looks on slots-born's adopted decoder (EMPTY against a fact at temperature 1, 396a6501, merged at 6c0e6acf): with final-A's law every one of the 40 trajectories of the 20-minute look stopped by the futility rule, and the law never said that nothing was missing (lead's reading of the candidate arm, 410 opening lines: mean missing 28 -> 5.2 as n-hat grows from 0 to 40+, P(m = 0) at about 0.3, n-hat + mean growing 17 -> 46). The baseline under the residual is the H062 prior restricted to C >= n-hat, which for Tartu keeps the mean missing count above 6.3 and P(m = 0) below 0.14 at any n-hat (negative binomial tail; computed in the reply that preceded this entry), so a natural stop needs the residual to supply the whole difference. The lead dropped a residual refit for that reason and asked for this entry."
+  },
+  "requested_by": "Lead (coordinating agent, not the owner), 2026-11-26, under the owner's rules: every test evaluable within 20 minutes; no hand-set constants; correctness before speed.",
+  "owner_approval": {
+    "registration_and_tiers_1_2": {
+      "status": "not required",
+      "reason": "Registration, CPU checks, an offline replay and a fixed-checkpoint look of at most 15 GPU-minutes: no training run and no owner decision changed. The owner's 2026-11-24 lifting of the H053 freeze puts the count law in scope."
+    },
+    "training": {
+      "status": "required",
+      "reason": "Any training run with the new baseline (a resume from final-A or later) is outside this entry and waits for the owner's explicit go and a new entry."
+    }
+  },
+  "claim": "GUESS. Replacing the count law's level-blind baseline log p_H062(C = n + m) by the exact posterior of the missing count under the design's own forward deletion process, conditioned on the row's level t, gives a law whose expected missing count falls toward 0 as the level falls, so the opening cut c* reaches 0 on states where the current baseline keeps it at 1 or more; with the residual at zero this makes rows stop opening (and, where U < 1/2, stop) near the level-implied end instead of running until the futility rule. The baseline adds no constant: it is computed from the H062 prior's own parameters, the level and the circuit's expected count of filled slots.",
+  "mechanism": "1. Forward process (docs/slots_born_design.md section 1, lines 36-40): a clean document holds C facts; each fact survives to level t independently with probability 1 - t, nested in t. Given the H062 prior p(C), the number of survivors n at level t is Binomial(C, 1 - t). Bayes gives the missing count m = C - n: P(m | n, t) = p(n + m) * Binomial(n + m, n) * (1 - t)^n * t^m / Z, and (1 - t)^n does not depend on m, so P(m | n, t) is proportional to p(n + m) * Binomial(n + m, n) * t^m. 2. The H062/H070 prior in code is exactly a negative binomial per document (slot_born.rs:325-360, h070_total_count_log_masses: the masses start at k ln(1 - q) and add ln((c + k)/(c + 1)) + ln q per count, the NB recursion, from the source, language and byte terms; mean mu0 = exp(eta), dispersion k = exp(log_dispersion); the KLUE/WebRED H063 terms use the same form), p(C) = Gamma(k + C) / (Gamma(k) C!) (1 - q)^k q^C with q = mu0 / (k + mu0). Substituting: p(n + m) Binomial(n + m, n) t^m is proportional to Gamma(k + n + m) / m! * (t q)^m, so P(m | n, t) = NegBin(shape k + n, ratio rho = t q) = Gamma(k + n + m) / (Gamma(k + n) m!) (1 - rho)^(k + n) rho^m, mean (k + n) rho / (1 - rho), P(m = 0) = (1 - rho)^(k + n). This is not a fitted approximation of the code's masses: at integer n it equals the masses formula term for term, and the closed form extends it to the real-valued n defined in n_handling. 3. The ratio. rho = t mu0 / (k + mu0) is the posterior ratio given n. The alternative t mu0 / (k + t mu0) is the ratio of the unconditional law of the deleted count D (each of the C facts deleted with probability t): D ~ NegBin(k, t mu0 / (k + t mu0)), shape k, not conditioned on the survivors. Checked by enumeration (k = 3.903, mu0 = 24.52, the Tartu prior; C up to 600): the posterior equals NegBin(k + n, t q) within 2.1e-15 for t in {0.1, 0.5, 0.9} and n in {0, 3, 10}, differs from NegBin(k + n, t mu0 / (k + t mu0)) by 0.023-0.55 in probability, and the deleted-count marginal equals NegBin(k, t mu0 / (k + t mu0)) within 3.3e-16. 4. Limits: t = 1, n = 0: rho = q, the law is the prior (the current law at n-hat = 0, which is the state of every row at call 0, level 1, no slots). t = 0: rho = 0, a point mass at m = 0. 5. Normalisation and residual: the baseline logit of m is log NegBin(m; k + n, t q) for m = 0 .. remaining, remaining = max_slots - existing slots (as now, triplet_head.rs:410-411); the learned residual is added as now and the sum is normalised by the same log_softmax over the same support (triplet_head.rs:463-465). 6. What it deletes: the level-blind baseline prior_log_masses = total_count_log_masses[n_hat .. n_hat + support] (triplet_head.rs:411, 432), the per-document mass vector that carries it (CountPriorInput.total_count_log_masses, triplet_head.rs:41; the total_prior built at extract.rs:790 and 850 and read at extract.rs:452-473 and 929; count_fit's stored prior_log_masses and prior_law, count_fit.rs:190, 230-243), which are replaced by the document's (mu0, k) and the baseline computed from (k, q, n, t) in one function used by training, extraction and the count fit; and the design note's sentence at docs/slots_born_design.md:45 that the prior does not condition on t. No constant is added: k, mu0 and q are the pinned H062 parameters, t is the row's level, n the circuit's expected filled-slot count; the t = 0 case is the exact limit, not an epsilon. 7. Illustration, Tartu prior (redocred, en, 772 bytes; k = 3.903, q = 0.863): n = 10, t = 0.5: mean 10.6, P(m = 0) < 0.001; n = 20, t = 0.2: mean 5.0, P(m = 0) = 0.011; n = 40, t = 0.03: mean 1.17, P(m = 0) = 0.32; n = 40, t = 0.003: mean 0.11, P(m = 0) = 0.89; n = 80, t = 1e-6: mean 0.00, P(m = 0) = 1.00. With the residual at zero, c* = 0 needs P(m >= 1) <= F*/2 (slot_born.rs:134-141), so it needs P(m = 0) >= 1 - F*/2 >= 0.5: under this baseline that happens only at low levels.",
+  "n_handling": {
+    "what_the_formula_needs": "n is an integer count of TRUE facts surviving to level t under the forward process.",
+    "what_the_decoder_has": "The count law already reads, for each document's slots, the own-posterior P(EMPTY) of every slot from the pre-opening pass (triplet_head.rs:401-407); n-hat = round(slots - sum P(EMPTY)) is the rounded expected number of filled (non-EMPTY) slots. Filled includes wrong facts and duplicates: the forward process has neither.",
+    "chosen": "n = slots - sum of the slots' P(EMPTY), the circuit's expected number of filled slots, unrounded (the quantity whose rounding is n-hat), computed on the host as now and carrying no gradient as now. The closed form takes real n. n-hat (rounded) stays where an integer is needed: the opening count n-hat + 1 (slot_born.rs:146-147) and the residual's ln(1 + n-hat) input. Wrong facts and duplicates are not removed from n: the decoder cannot tell a wrong fact from a right one, and the count target already counts neither wrong facts nor duplicates as covered (docs/slots_born_design.md Training; production_triplet.rs:298-323), so the residual, whose inputs include expected precision and duplicates (count_features.rs:95-107), learns that correction from the existing target.",
+    "plug_in_not_mixture": "Using E[N] instead of mixing over the law of N, the number of filled slots: the posterior mean is linear in n, so the mean is exact for the mixture (up to the capacity truncation); P(m = 0) = E[(1 - rho)^(k + N)] >= (1 - rho)^(k + E N) by Jensen, so the plug-in understates P(m = 0) and errs toward continuing, never toward stopping.",
+    "what_overcounting_does": "Overcounting n RAISES the baseline's expected missing count, (k + n) rho / (1 - rho) grows with n (more survivors at level t imply more facts in all). It does not by itself make the law say that nothing is missing. The early-stop risk comes through t, below."
+  },
+  "level_handling": {
+    "what_the_formula_needs": "t is the forward level: the state is the forward process's s_t.",
+    "what_the_decoder_has": "The row's level, the reverse clock (extract.rs:905 passes row.level). It starts at 1 and moves by the opening rule (slot_born.rs:143-160): due and mean > n-hat + 1: open n-hat + 1 and set t' = t (1 - (n-hat + 1)/mean), the level at which the law's expected births equal the number opened under nested deletion; due and mean <= n-hat + 1: open c* and set t' = t/2; not due and U >= 1/2: open nothing and set t' = t/2.",
+    "equal_in_law": "No. The reverse level equals the forward level in law only if the law is exact, every opened slot becomes a true fact, and no step lowers t without births. The halving branches lower t with c* or no births, and the decoder fills opened slots with wrong facts too (H107 20-minute look, candidate arm: 23 right, 27 wrong, 47 unjudged emitted on 10 documents). So under the new baseline the clock alone drives the expected missing count down: each halving roughly halves rho, whatever the slots hold.",
+    "chosen": "t = the row's level, as the opening rule already uses it. In training's forward branch t is the drawn noise level and the baseline is the exact posterior; in own-trajectory states (training exposure and extraction) t is the clock and the residual is trained against the existing target on those states (D6). There is no other level in the state; any estimate of it from n would make the law condition on itself.",
+    "risk_stated": "Stopping too early through t: rows whose clock has fallen through openings filled with wrong facts, or through halvings, will be told that little is missing while trusted facts remain unrepresented. Tier 2's harm reading measures this (n-hat at stop and last-call missed against the trusted count)."
+  },
+  "training": {
+    "changes": "The count term w(t)(-log q(m_t | s_t)) (docs/slots_born_design.md Training) keeps its target (distinct reference facts not represented; production_triplet.rs:298-323), its weight and its support. q changes: log_softmax(baseline(k, q, n, t) + residual), with the baseline as above in the one function training, extraction and count_fit share (triplet_head.rs:378-465). The baseline has no parameters (the H062 prior is frozen) and n is host-side, so gradients reach the residual only, as now. In forward-branch states with no spare or duplicate slot the zero-residual law is the exact posterior of the declared corruption.",
+    "final_A_residual": "Not usable as is. final-A's residual was fitted (H096) as a correction to the level-blind baseline: it raises P(m = 0) from about 0.03 to about 0.2 at target-0 states (H096 tier 2). Added to the new baseline, which already raises P(m = 0) at low levels, it would double-count that correction. For the fixed-checkpoint look the residual is set to zero by writing final-A with its count network reset to its initial values through the existing reset_count_network (triplet_head.rs:303, the count fit's fresh start; count_output starts at zero, so the residual is exactly zero) into a bundle copy whose every other tensor is checked byte-identical. Both arms of tier 2 use that copy. A training resume would start from a reset count network too; that run is outside this entry.",
+    "contract": "D5 (reverse process): openings, the level update and the stop read the new law; changed, not weakened. D6 (same interface in training and extraction): one baseline function for training, extraction and the count fit; preserved. D4 (training denoises corrupted states): the forward-branch count term's baseline becomes the exact posterior of the declared corruption; strengthened. D1, D2, D3, D7, D8 (the circuit still decides every output), D9 and D10 (reported): unchanged. No property is weakened, so no owner sentence is needed."
+  },
+  "opening_and_stop": {
+    "c_star": "c* is computed from the new law exactly as now: the number of j >= 1 with q(m >= j) > F*/2, F* the expected F1 of the list that maximises it over the four count draws (slot_born.rs:128-141).",
+    "level_update": "t' = t (1 - openings/mean) with the new law's mean (slot_born.rs:151-152); unchanged rule. Because the new mean falls with t, the rule's own expected births fall with it: fewer doubling openings at low levels.",
+    "U_condition": "A natural stop still needs c* = 0 and U < 1/2 (slot_born.rs:157-160). In the H107 looks U at the stop was 37-183 (0.05) and 7-25 (1e9): the dependence threshold holds back most marked fields, so U stays above 1/2 and c* = 0 leads to t' = t/2 without a stop. That is out of scope here (the threshold is a placeholder to be set by its own rule); tier 2 reports how many c* = 0 decisions were blocked by U.",
+    "futility": "The futility rule (stalled >= 2, slot_born.rs:92, 142) is kept unchanged as a net and every stop is reported by kind (c*/U, futility, call cap, capacity).",
+    "capacity": "The capacity reading (extract.rs:473 and 929, the prior's mass beyond the remaining capacity) reads the new baseline's mass beyond capacity, so one law decides it."
+  },
+  "change": {
+    "code": "None in this entry. After the critic's approval, on slots-born from 77a86359: (i) CountPriorInput carries the document's H062 (mu0, k) instead of the mass vector; (ii) one function gives log NegBin(m; k + n, t q) for m = 0 .. remaining; count_law_inputs_at computes n = slots - sum P(EMPTY) and passes the row's level from CountContext.level; (iii) count_log_probabilities adds the residual and normalises as now; (iv) extract.rs's prior trace, the capacity reading and count_fit's stored baseline use the same function; (v) docs/slots_born_design.md:45 and the training section are rewritten to the new baseline, the old sentence moves to history. The model identity is not bumped: no tensor changes shape.",
+    "tools": "After approval and before any run: the CPU tests of tier 1(a); experiments/tools/h108/replay.mjs (tier 1(b)); experiments/tools/h108/look.sh and report.mjs (tier 2), synthetic-tested; a bundle tool that writes final-A with the count network reset and checks every other tensor byte-identical."
+  },
+  "signature": [
+    {"metric": "c_star_zero_decisions_per_trajectory", "direction": "up", "min_effect": 0},
+    {"metric": "abs_n_hat_at_stop_minus_trusted_count", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "last_call_missed", "direction": "not_up", "tolerance": 0},
+    {"metric": "last_call_right", "direction": "not_down", "tolerance": 0}
+  ],
+  "predicted_sizes": "GUESSES. Tier 1(b), against final-A's current law on the recorded H107 states: the zero-residual new baseline's mean missing count falls with n-hat much faster than now (lead's unverified rough version with a common dispersion: 5.5 / 1.9 / 0.2 / 0.0 at n-hat 5-9 / 10-19 / 20-39 / 40+, against 9.9 / 8.1 / 5.9 / 5.2 now, and c* = 0 on 25 of 40 trajectories); the per-document version may differ because the level, not n-hat, drives it. Tier 2: fewer calls and fewer slots per trajectory than the zero-residual old baseline; c* = 0 decisions on most trajectories; most of them blocked by U >= 1/2, so stops stay mostly futility stops but come earlier; n-hat at the stop closer to the trusted count.",
+  "no_effect": "Tier 1(b): if along the recorded trajectories the new baseline's c* stays >= 1 at every call of every trajectory and its mean missing count at n-hat 20+ is not below the current law's, the baseline does not change the decision it targets; tier 2 is then not run and the entry is reported as no effect. Tier 2: no effect if calls, slots at stop and c* = 0 decisions are within the control arm's per-document spread on every document. Harm if, on 3 or more of the 5 documents, the treatment stops with n-hat below half the trusted count while last-call missed rises against the control arm, or last-call right falls on 3 or more: that is the early stop through the clock named in level_handling, not a count-law gain.",
+  "contract": {
+    "D1": "Unchanged: only annotation fields are drawn.",
+    "D2": "Unchanged: soft state and revisability as now.",
+    "D3": "Unchanged.",
+    "D4": "Strengthened in the forward branch: the count term's baseline is the exact posterior of the declared corruption.",
+    "D5": "Changed, not weakened: the reverse process's openings, level update and stop read the new law.",
+    "D6": "Preserved: one baseline function in training, extraction and the count fit.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged: the count law sets openings and the stop; facts, EMPTY and scores still come from the circuit at the last step.",
+    "D9": "Tier 2 reports first- and last-call right, wrong and missed side by side on the same documents.",
+    "D10": "Tier 2 reports calls, slots, seconds per document and GPU minutes per arm."
+  },
+  "faithful_first": "The count law is a necessary adaptation (the task's set of facts has unknown size; S1 and S2 have no count). Within it, this entry replaces a prior that ignores the level by the posterior of the forward process the design itself declares (docs/slots_born_design.md section 1), the form the design's toy already used (docs/slots_born_design.md:45). Nothing is hand-set: the baseline is derived from the pinned prior, the level and the circuit's expected filled-slot count.",
+  "confounders": [
+    "n counts wrong facts and duplicates; the zero-residual baseline treats them as surviving facts. Its direction is to raise the expected missing count (n_handling), so a tier 2 early stop cannot be blamed on it.",
+    "The level is the reverse clock, not the forward level (level_handling); the halving branches lower it without births. Early stops in tier 2 may come from the clock and not from the formula.",
+    "Tier 2 zeroes final-A's residual in both arms, so neither arm is the deployed law; the saved H107 look (final-A's residual, old baseline) is shown beside them as a reference only.",
+    "The two tier 2 arms run different binaries (slots-born at the change commit and at its parent): the kernel environment is a fresh private copy of the pinned snapshot with the Cargo.toml marker for each arm and the autotune audit reports keys only one arm added.",
+    "Five seen report-cohort documents: descriptive only; the 20 cohort documents have been read in H105-H107.",
+    "U >= 1/2 (dependence threshold placeholder 0.05) blocks most natural stops independently of the count law."
+  ],
+  "risks": [
+    "Early stopping through the clock (level_handling.risk_stated): the main harm the entry looks for.",
+    "Rows at very low levels (1e-6 to 1e-12 at the 1e9 threshold) get a point-like law at m = 0; c* = 0 then depends only on U.",
+    "The plug-in n understates P(m = 0) (Jensen); the effect is toward continuing."
+  ],
+  "operations": {
+    "design_freeze": "Nothing is built until an independent critic approves this entry. Tools, the change commit and both binaries are then built (CPU on dgx-christos under runner.lock, -j 6) and pinned in a revision before any run.",
+    "rules": "Every tier is evaluable within 20 minutes; tier 2 has a 15 GPU-minute wall for both arms. Both locks for GPU work; nothing under /mnt; outputs and budget lines under the entry's id."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "cost_basis": "CPU only, on dgx-christos under runner.lock, -j 6; incremental build of the relation crate's tests on the change commit, then tests that run in seconds. If the build alone exceeds 20 minutes the tier is reported as not evaluable within the owner's limit and the build time is recorded.",
+      "command": "bash experiments/tools/h108/tier1.sh COMMIT OUT_DIR (cargo test of the named cases below; written after approval)",
+      "purpose": "(a) Exactness of the formula and of the implementation.",
+      "checks": [
+        "Brute-force enumeration in f64 of the forward process (C from the document's H062 masses up to the support limit, survivors Binomial(C, 1 - t)) against the closed form for t in {0, 0.1, 0.5, 0.9, 1} and integer n in {0, 1, 3, 10}: equal within 1e-12; and against the masses formula p(n + m) Binomial(n + m, n) t^m: equal within 1e-12.",
+        "The deleted-count marginal equals NegBin(k, t mu0 / (k + t mu0)) and differs from the posterior for t < 1 (the ratio check of mechanism point 3).",
+        "Limits: t = 1, n = 0 equals the current zero-residual law at n-hat = 0; t = 0 gives probability 1 at m = 0; capacity truncation renormalises over m = 0 .. remaining.",
+        "Real n: for non-integer n the closed form's mean and P(m = 0) lie between their values at floor(n) and ceil(n), and the closed form equals the masses formula at every integer n.",
+        "The batched f32 tensor law (count_log_probabilities with the residual at zero) equals the f64 scalar reference within 1e-6 on a batch mixing documents, levels, real n and capacities; with a nonzero residual it equals log_softmax(baseline + residual) of the reference."
+      ],
+      "predicted_signature": "All checks pass.",
+      "no_effect_or_harm": "Any failure blocks tier 1(b) and tier 2; the formula or its implementation is wrong."
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "requires_survival": [0],
+      "cost_minutes": 0,
+      "cost_basis": "CPU only, seconds: the saved H107 20-minute look traces, no model run.",
+      "command": "bun experiments/tools/h108/replay.mjs PINS LOOK_DIR OUT (written after approval)",
+      "purpose": "(b) What the new law would say on the states the adopted decoder actually reached: the H107 20-minute look, candidate arm, the 10 documents with reports (40 trajectories, extract_opening and pressure traces), each document's actual H062 parameters from its source, language and byte length.",
+      "readings": "Per n-hat bucket (0, 1-4, 5-9, 10-19, 20-39, 40+) and per document: mean missing, P(m = 0) and n-hat + mean under (i) the recorded current law (final-A residual, old baseline), (ii) the old baseline alone, (iii) the new baseline alone, (iv) the new baseline plus final-A's residual reconstructed per m from the recorded law and baseline probabilities (descriptive); c* recomputed from (iii) with the recorded count uniforms and F*, and the first call at which it reaches 0 on each trajectory, with U and n-hat there. Along the recorded trajectories only: after the first changed decision the real trajectory would differ.",
+      "predicted_signature": "(iii) has a lower mean missing count than (i) at n-hat 10+ and reaches c* = 0 on most trajectories before their recorded futility stop.",
+      "no_effect_or_harm": "No effect: (iii) never reaches c* = 0 and its mean missing count at n-hat 20+ is not below (i)'s; tier 2 is not run. Harm signal carried to tier 2: (iii) reaches c* = 0 at calls where n-hat is below half the document's trusted count on most documents."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0, 1],
+      "cost_minutes": 15,
+      "cost_basis": "Saved H107 look, candidate arm at threshold 0.05, on these five documents: 113 + 25 + 25 + 30 + 21 s plus about 15 s process start, about 4 minutes per arm; one process per arm with a 450-s wall each, treatment first; documents not reached are listed.",
+      "command": "DRE_SOURCE_COMMIT=... bash experiments/tools/h108/look.sh PINS OUT; bun experiments/tools/h108/report.mjs ENTRY OUT --tier 2 (written after approval)",
+      "purpose": "(c) One GPU look: five seen report-cohort documents (Tartu, Carey Business School, Ocean Waves (film), Siberia Governorate, Glandularia), final-A with its count network reset (residual zero), seed 20261015, gold likelihood off, the registered flags, both locks. Treatment: slots-born at the change commit. Control: slots-born at its parent (77a86359 or the commit the change lands on), same reset bundle. Each arm from a fresh private copy of the pinned kernel snapshot with the Cargo.toml marker and the open-file check; autotune audit of the two arms. The saved H107 look (final-A, old baseline with its residual) is shown beside them as a reference.",
+      "readings": "Per document and trajectory, both arms side by side: stop kind, calls, level at stop, slots and n-hat at stop against the trusted count, c* = 0 decisions and how many were blocked by U >= 1/2, first- and last-call right, wrong and missed, emitted and unjudged, seconds per document and GPU minutes per arm.",
+      "predicted_signature": "Treatment against control: c* = 0 decisions up per trajectory; |n-hat at stop - trusted count| down; last-call missed not up and last-call right not down.",
+      "no_effect_or_harm": "No effect: calls, slots at stop and c* = 0 decisions within the control arm's spread on every document. Harm: on 3 or more of the 5 documents the treatment stops with n-hat below half the trusted count while last-call missed rises, or last-call right falls on 3 or more. Five seen documents decide nothing about adoption; a verdict test is a later entry."
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registered 2026-11-26; nothing built, nothing run. For the critic, with docs/references/soft_diffusion.md: the derivation and the ratio (mechanism 2-3), the choice of n and its direction of error (n_handling), the reverse clock against the forward level and the early-stop risk (level_handling), zeroing final-A's residual for the look (training.final_A_residual), and whether tier 2's control (old baseline, residual zero) isolates the baseline."
+  },
+  "decision": null
+}
