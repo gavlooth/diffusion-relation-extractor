@@ -1,0 +1,1440 @@
+{
+ "kind": "loss_diagnostic",
+ "date": "2026-11-26",
+ "source_commit": "eb3f714d743bd6334332cd22ec66dda1fed45ca7",
+ "evaluator": "slot-born-opbench/diag-loss/bin/eval_modes sha256 d370a521af08197e998db2812dc9ee1ff368d8e8ac8b91725f00aff7ef3f877d (logging only under DRE_COMPONENT_PROFILE=1)",
+ "run": "one run, 2 documents (Tartu, Carey Business School: cohort records 1-2), H096 final-A, --max-padded-tokens 1, --gold-likelihood off, 600 s deadlines, both locks, wrapper 420 s; exit 0 in 111 s of mode time; written under slot-born-opbench/diag-loss/run1",
+ "raw_input_sha256": {
+  "eval.err": "660ef4756eeb781e8f20243d81908c15da109884c0aab6bd100028ff9ff40229",
+  "report.json": "dc7831eb94578f3cc177c4bb7d61e6f2326076c181c45f59f249e69504bb8f89"
+ },
+ "analysis_tool": "/tmp/diag/analyse.py (strict: exact entity mention spans and the same relation P-number as a trusted fact; lenient: overlapping mention spans, same relation; labels wikidata:Pn and redocred:Pn are the same relation in this schema)",
+ "tartu_distinct_trusted_triples": {
+  "strict": {
+   "likely": 5,
+   "candidates": 4,
+   "pooled": 4,
+   "emitted": 1
+  },
+  "lenient": {
+   "likely": 7,
+   "candidates": 9,
+   "pooled": 9,
+   "emitted": 1
+  }
+ },
+ "documents": {
+  "Tartu": {
+   "termination": "futility_stop",
+   "table": {
+    "slots at the stop (4 trajectories)": 286,
+    "answer slots (P(EMPTY) < 1/2)": 29,
+    "answer slots whose most likely fact is correct: strict / lenient": [
+     20,
+     24
+    ],
+    "distinct correct most-likely facts over answer slots: strict / lenient": [
+     5,
+     8
+    ],
+    "candidates (joint draw non-EMPTY with both spans)": 24,
+    "candidates correct: strict / lenient": [
+     15,
+     20
+    ],
+    "pooled distinct facts": 10,
+    "pooled correct: strict / lenient": [
+     5,
+     9
+    ],
+    "pooled legal": 10,
+    "emitted": 3,
+    "emitted correct: strict / lenient": [
+     2,
+     3
+    ],
+    "right (scorer)": 1,
+    "trusted facts": 30
+   },
+   "pooled": [
+    {
+     "fact": [
+      "Tartu",
+      "redocred:P131",
+      "Estonia , after Estonia"
+     ],
+     "probability": 0.5,
+     "legal": true,
+     "emitted": true,
+     "match": [
+      false,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Tartu",
+      "redocred:P131",
+      "Estonia"
+     ],
+     "probability": 1.0,
+     "legal": true,
+     "emitted": true,
+     "match": [
+      true,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Tartu ( , South Estonian : Tarto ) is the second largest city of Estonia , after Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia , the Ministry of Education and Research , and the new building of the Estonian National Museum , opened to the public in October 2016 .\nIt is also the birthplace of Estonian Song Festivals .\nSituated southeast of Tallinn",
+      "redocred:P131",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      false,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Tartu",
+      "redocred:P131",
+      "Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia , the Ministry of Education and Research , and the new building of the Estonian National Museum , opened to the public in October 2016 .\nIt is also the birthplace of Estonian Song Festivals .\nSituated southeast of Tallinn and 245 kilometres ( 152 miles ) northeast of Riga , Tartu lies on the Emaj\u00f5gi ( \" Mother river \" ) , which connects the two largest lakes of Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      false,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Estonia",
+      "redocred:P131",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      false,
+      false
+     ]
+    },
+    {
+     "fact": [
+      "Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      true,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Tartu",
+      "redocred:P131",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": true,
+     "match": [
+      true,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Tartu Airport",
+      "redocred:P131",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      true,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "Tartu ( , South Estonian : Tarto ) is the second largest city of Estonia , after Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia",
+      "redocred:P131",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      false,
+      true
+     ]
+    },
+    {
+     "fact": [
+      "University of Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "probability": 0.25,
+     "legal": true,
+     "emitted": false,
+     "match": [
+      true,
+      true
+     ]
+    }
+   ],
+   "answer_slots": [
+    {
+     "row": 0,
+     "slot": 19,
+     "p_empty": 0.2889058589935303,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia , after Estonia"
+     ],
+     "p_relation": 0.7111356258392334,
+     "p_endpoints": [
+      0.7111027836799622,
+      0.7111283540725708,
+      0.5948505997657776,
+      0.5457305312156677
+     ],
+     "p_fact_product": 0.11673980541864352,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      false,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia , after Estonia"
+     ],
+     "draw_match": [
+      false,
+      true
+     ]
+    },
+    {
+     "row": 0,
+     "slot": 20,
+     "p_empty": 0.23687449097633362,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.7631542682647705,
+     "p_endpoints": [
+      0.7631614208221436,
+      0.7631633877754211,
+      0.762921154499054,
+      0.7631630897521973
+     ],
+     "p_fact_product": 0.2587874955022877,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 0,
+     "slot": 26,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.000033974647522,
+     "p_endpoints": [
+      1.0000336170196533,
+      1.0000327825546265,
+      1.0000320672988892,
+      1.000030517578125
+     ],
+     "p_fact_product": 1.0001629697176404,
+     "hidden_fields": 1,
+     "hidden": [
+      false,
+      false,
+      false,
+      false,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 0,
+     "slot": 53,
+     "p_empty": 0.2872849106788635,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia , the Ministry of Education and Research , and the new building of the Estonian National Museum , opened to the public in October 2016 .\nIt is also the birthplace of Estonian Song Festivals .\nSituated southeast of Tallinn and 245 kilometres ( 152 miles ) northeast of Riga , Tartu lies on the Emaj\u00f5gi ( \" Mother river \" ) , which connects the two largest lakes of Estonia"
+     ],
+     "p_relation": 0.7034335732460022,
+     "p_endpoints": [
+      0.7127280235290527,
+      0.7127273082733154,
+      0.6714218854904175,
+      0.49265480041503906
+     ],
+     "p_fact_product": 0.11819756746155896,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      false,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia , the Ministry of Education and Research , and the new building of the Estonian National Museum , opened to the public in October 2016 .\nIt is also the birthplace of Estonian Song Festivals .\nSituated southeast of Tallinn and 245 kilometres ( 152 miles ) northeast of Riga , Tartu lies on the Emaj\u00f5gi ( \" Mother river \" ) , which connects the two largest lakes of Estonia"
+     ],
+     "draw_match": [
+      false,
+      true
+     ]
+    },
+    {
+     "row": 0,
+     "slot": 54,
+     "p_empty": 0.4396955966949463,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "p_relation": 0.5059695243835449,
+     "p_endpoints": [
+      0.5416905283927917,
+      0.4477083086967468,
+      0.56031334400177,
+      0.5603131055831909
+     ],
+     "p_fact_product": 0.03852409998134772,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 0,
+     "slot": 55,
+     "p_empty": 0.23023736476898193,
+     "answer": true,
+     "likely": [
+      "University of Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "p_relation": 0.7689805030822754,
+     "p_endpoints": [
+      0.6070953607559204,
+      0.6463662385940552,
+      0.7697696089744568,
+      0.769769012928009
+     ],
+     "p_fact_product": 0.17880188472412956,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 2,
+     "slot": 1,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.0000492334365845,
+     "p_endpoints": [
+      1.0000500679016113,
+      1.0000494718551636,
+      1.0000492334365845,
+      1.0000483989715576
+     ],
+     "p_fact_product": 1.0002464298882674,
+     "hidden_fields": 0,
+     "hidden": [
+      false,
+      false,
+      false,
+      false,
+      false
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 2,
+     "slot": 19,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.0000373125076294,
+     "p_endpoints": [
+      1.0000357627868652,
+      1.000035285949707,
+      0.9999362230300903,
+      1.0000336170196533
+     ],
+     "p_fact_product": 1.000078199794411,
+     "hidden_fields": 2,
+     "hidden": [
+      false,
+      false,
+      true,
+      true,
+      false
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 2,
+     "slot": 20,
+     "p_empty": 0.2444043606519699,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.7556165456771851,
+     "p_endpoints": [
+      0.7556256055831909,
+      0.7556263208389282,
+      0.7553954124450684,
+      0.7556260824203491
+     ],
+     "p_fact_product": 0.24626148046346408,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 2,
+     "slot": 27,
+     "p_empty": 0.3685588836669922,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      ""
+     ],
+     "p_relation": 0.6314474940299988,
+     "p_endpoints": [
+      0.631466269493103,
+      0.6314656734466553,
+      0.621135950088501,
+      0.6314618587493896
+     ],
+     "p_fact_product": 0.09875769344674624,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      false,
+      false
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 2,
+     "slot": 53,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.9998722672462463,
+     "p_endpoints": [
+      1.000008463859558,
+      1.0000077486038208,
+      1.000006914138794,
+      1.0000064373016357
+     ],
+     "p_fact_product": 0.9999018277002872,
+     "hidden_fields": 2,
+     "hidden": [
+      true,
+      true,
+      false,
+      false,
+      false
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 2,
+     "slot": 54,
+     "p_empty": 0.43275630474090576,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "p_relation": 0.5124857425689697,
+     "p_endpoints": [
+      0.5513983368873596,
+      0.4530446231365204,
+      0.5672478079795837,
+      0.5672473907470703
+     ],
+     "p_fact_product": 0.04119396097653153,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 1,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.000082015991211,
+     "p_endpoints": [
+      1.0000817775726318,
+      1.0000807046890259,
+      0.9745855927467346,
+      0.9998466968536377
+     ],
+     "p_fact_product": 0.9746744530710258,
+     "hidden_fields": 2,
+     "hidden": [
+      false,
+      false,
+      false,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 12,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Estonia",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.000068187713623,
+     "p_endpoints": [
+      1.0000706911087036,
+      1.000069499015808,
+      1.0000687837600708,
+      1.0000677108764648
+     ],
+     "p_fact_product": 1.0003449200500238,
+     "hidden_fields": 2,
+     "hidden": [
+      true,
+      true,
+      false,
+      false,
+      false
+     ],
+     "likely_match": [
+      false,
+      false
+     ],
+     "candidate": true,
+     "draw": [
+      "Estonia",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 19,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.0000656843185425,
+     "p_endpoints": [
+      1.000063419342041,
+      1.0000624656677246,
+      1.0000617504119873,
+      1.0000112056732178
+     ],
+     "p_fact_product": 1.000264552313104,
+     "hidden_fields": 1,
+     "hidden": [
+      false,
+      false,
+      false,
+      false,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 20,
+     "p_empty": 0.23083437979221344,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.7692156434059143,
+     "p_endpoints": [
+      0.7692234516143799,
+      0.7692241668701172,
+      0.768994927406311,
+      0.7692241668701172
+     ],
+     "p_fact_product": 0.269234022183723,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 26,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.0000518560409546,
+     "p_endpoints": [
+      1.0000195503234863,
+      1.0000405311584473,
+      0.8874930143356323,
+      0.9972668886184692
+     ],
+     "p_fact_product": 0.885166472788007,
+     "hidden_fields": 4,
+     "hidden": [
+      false,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 27,
+     "p_empty": 0.35069310665130615,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      ""
+     ],
+     "p_relation": 0.649336576461792,
+     "p_endpoints": [
+      0.649356484413147,
+      0.649355947971344,
+      0.6385975480079651,
+      0.6493518352508545
+     ],
+     "p_fact_product": 0.11353851000065317,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      false,
+      false
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 53,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.0000226497650146,
+     "p_endpoints": [
+      1.00002121925354,
+      1.0000205039978027,
+      0.9774762392044067,
+      0.9995394945144653
+     ],
+     "p_fact_product": 0.9770890015001833,
+     "hidden_fields": 2,
+     "hidden": [
+      false,
+      false,
+      false,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 54,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "p_relation": 1.0000169277191162,
+     "p_endpoints": [
+      0.9893105626106262,
+      0.8732755184173584,
+      1.0000135898590088,
+      1.0000131130218506
+     ],
+     "p_fact_product": 0.8639783892348828,
+     "hidden_fields": 4,
+     "hidden": [
+      false,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 1,
+     "slot": 55,
+     "p_empty": 0.24078910052776337,
+     "answer": true,
+     "likely": [
+      "University of Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "p_relation": 0.7584380507469177,
+     "p_endpoints": [
+      0.6023190021514893,
+      0.6446592211723328,
+      0.7592217922210693,
+      0.7592209577560425
+     ],
+     "p_fact_product": 0.16975154295432568,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 2,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 1.000070571899414,
+     "p_endpoints": [
+      1.0000693798065186,
+      1.0000686645507812,
+      1.0000680685043335,
+      1.0000672340393066
+     ],
+     "p_fact_product": 1.000343966112424,
+     "hidden_fields": 0,
+     "hidden": [
+      false,
+      false,
+      false,
+      false,
+      false
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 19,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia , after Estonia"
+     ],
+     "p_relation": 1.0000611543655396,
+     "p_endpoints": [
+      1.0000593662261963,
+      1.0000581741333008,
+      0.9051748514175415,
+      0.5867037177085876
+     ],
+     "p_fact_product": 0.5311643554640089,
+     "hidden_fields": 4,
+     "hidden": [
+      true,
+      true,
+      false,
+      true,
+      true
+     ],
+     "likely_match": [
+      false,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia , after Estonia"
+     ],
+     "draw_match": [
+      false,
+      true
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 20,
+     "p_empty": 0.23034003376960754,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.769705057144165,
+     "p_endpoints": [
+      0.7697112560272217,
+      0.7697107791900635,
+      0.7695791721343994,
+      0.7697126865386963
+     ],
+     "p_fact_product": 0.2701230820755991,
+     "hidden_fields": 5,
+     "hidden": [
+      true,
+      true,
+      true,
+      true,
+      true
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": false,
+     "draw": [
+      null,
+      "NO_RELATION",
+      null
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 27,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu",
+      "wikidata:P131",
+      ""
+     ],
+     "p_relation": 1.0000492334365845,
+     "p_endpoints": [
+      1.0000479221343994,
+      1.0000470876693726,
+      0.9947675466537476,
+      1.000038981437683
+     ],
+     "p_fact_product": 0.9949498251088924,
+     "hidden_fields": 2,
+     "hidden": [
+      false,
+      false,
+      false,
+      true,
+      true
+     ],
+     "likely_match": [
+      false,
+      false
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu",
+      "wikidata:P131",
+      ""
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 33,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu ( , South Estonian : Tarto ) is the second largest city of Estonia , after Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia",
+      "wikidata:P131",
+      ""
+     ],
+     "p_relation": 1.0000407695770264,
+     "p_endpoints": [
+      0.7537868618965149,
+      0.5894231200218201,
+      1.0000383853912354,
+      0.9494742751121521
+     ],
+     "p_fact_product": 0.4218842467688309,
+     "hidden_fields": 4,
+     "hidden": [
+      true,
+      true,
+      true,
+      false,
+      true
+     ],
+     "likely_match": [
+      false,
+      false
+     ],
+     "candidate": true,
+     "draw": [
+      "Tallinn",
+      "wikidata:P131",
+      ""
+     ],
+     "draw_match": [
+      false,
+      false
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 53,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu Airport",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.999583899974823,
+     "p_endpoints": [
+      0.7247197031974792,
+      0.9628931283950806,
+      1.0000240802764893,
+      1.000023365020752
+     ],
+     "p_fact_product": 0.6975703513851131,
+     "hidden_fields": 3,
+     "hidden": [
+      true,
+      true,
+      true,
+      false,
+      false
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu Airport",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 54,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "Tartu ( , South Estonian : Tarto ) is the second largest city of Estonia , after Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.8627327084541321,
+     "p_endpoints": [
+      0.6062632203102112,
+      0.7689216732978821,
+      1.0000203847885132,
+      1.0000196695327759
+     ],
+     "p_fact_product": 0.40219529259616393,
+     "hidden_fields": 3,
+     "hidden": [
+      true,
+      true,
+      true,
+      false,
+      false
+     ],
+     "likely_match": [
+      false,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "Tartu ( , South Estonian : Tarto ) is the second largest city of Estonia , after Estonia 's political and financial capital Tallinn .\nTartu is often considered the intellectual centre of the country , especially since it is home to the nation 's oldest and most renowned university , the University of Tartu .\nThe city also houses the Supreme Court of Estonia",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "draw_match": [
+      false,
+      true
+     ]
+    },
+    {
+     "row": 3,
+     "slot": 55,
+     "p_empty": 0.0,
+     "answer": true,
+     "likely": [
+      "University of Tartu",
+      "wikidata:P131",
+      "Estonia"
+     ],
+     "p_relation": 0.6394946575164795,
+     "p_endpoints": [
+      1.0000178813934326,
+      1.000016450881958,
+      1.0000157356262207,
+      1.0000150203704834
+     ],
+     "p_fact_product": 0.6395362821332838,
+     "hidden_fields": 1,
+     "hidden": [
+      true,
+      false,
+      false,
+      false,
+      false
+     ],
+     "likely_match": [
+      true,
+      true
+     ],
+     "candidate": true,
+     "draw": [
+      "University of Tartu",
+      "redocred:P17",
+      "Estonia"
+     ],
+     "draw_match": [
+      true,
+      true
+     ]
+    }
+   ],
+   "slots_by_p_empty": {
+    "<0.5": 29,
+    "0.5-0.9": 9,
+    ">=0.9": 248
+   }
+  },
+  "Carey Business School": {
+   "termination": "futility_stop",
+   "table": {
+    "slots at the stop (4 trajectories)": 40,
+    "answer slots (P(EMPTY) < 1/2)": 0,
+    "answer slots whose most likely fact is correct: strict / lenient": [
+     0,
+     0
+    ],
+    "distinct correct most-likely facts over answer slots: strict / lenient": [
+     0,
+     0
+    ],
+    "candidates (joint draw non-EMPTY with both spans)": 0,
+    "candidates correct: strict / lenient": [
+     0,
+     0
+    ],
+    "pooled distinct facts": 0,
+    "pooled correct: strict / lenient": [
+     0,
+     0
+    ],
+    "pooled legal": 0,
+    "emitted": 0,
+    "emitted correct: strict / lenient": [
+     0,
+     0
+    ],
+    "right (scorer)": 0,
+    "trusted facts": 33
+   },
+   "pooled": [],
+   "answer_slots": [],
+   "slots_by_p_empty": {
+    "<0.5": 0,
+    "0.5-0.9": 0,
+    ">=0.9": 40
+   }
+  }
+ },
+ "reading": "Tartu: of 286 slots at the stop (4 trajectories), 248 have P(EMPTY) >= 0.9 and 29 are answer slots; the answer slots hold 5 distinct trusted triples (strict) as their most likely fact, 13 of 29 repeat Tartu P131 Estonia; no slot with P(EMPTY) >= 0.5 holds a trusted triple as its most likely non-EMPTY fact. The terminal joint draw keeps 4 of the 5, pooling keeps 4, expected-F1 selection emits 1 (the other three appear in one trajectory each, frequency 0.25), the scorer counts 1 right. Carey Business School: all 40 slots have P(EMPTY) >= 0.9; nothing is drawn, pooled or emitted. The futility stop sets next level 0 like the count-law stop, and the last call reveals every hidden field from the joint draw before the readout."
+}
