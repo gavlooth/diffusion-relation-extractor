@@ -1,0 +1,7 @@
+2026-11-26T22:26:20+01:00 waiting for runner.lock as pid 3781857; treatment 3fcfe019356aa2913a89d5461f4b87ea864091f4 parent 6c154bb96c725eb33a510cd6d950e3b65e4289a4
+2026-11-26T22:26:20+01:00 runner.lock held; wall limit 1200 s from now
+2026-11-26T22:32:39+01:00 treatment exit 0
+2026-11-26T22:33:14+01:00 parent exit 0
+2026-11-26T22:33:14+01:00 build and runs done; 786 s left
+2026-11-26T22:33:14+01:00 compare exit 1; 786 s left of 1200
+2026-11-26T22:34:44+01:00 compare re-read with 80fdda86 (outcome parse fixed): exit true
