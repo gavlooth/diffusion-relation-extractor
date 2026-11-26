@@ -153,6 +153,18 @@
     "at": "2026-11-26",
     "notes": "Independent critic review of H104 (.agents/H071-critic-review.md, 'H104 review'): 'Verdict: REVISE (five required changes; the report itself is sound)'; this entry is H104 with exactly those five changes, relayed by the lead as the approval to run. The critic on execution: 'running chunks.sh directly is acceptable … README step 2 requires review.status = approved whatever tool runs the entry'. Tier 1 runs through runner.mjs (dedicated offline); tier 2 runs chunks.sh directly because the runner executes dedicated tests of kind offline only (runner.mjs:190), with both locks and the records above. Mechanism and report were reviewed under H097/H098/H100; this entry changes only the size, made possible by the gold-step speed-up."
   },
-  "decision": null,
+  "decision": {
+    "review_record": {
+      "at": "2026-11-26",
+      "approval": "Independent critic, H105 review (relayed by the lead), 2026-11-26: \"H105 is approved by the independent critic: it is H104 with all five required changes, and the tier-2 records (command, binary hash, bundle hash, lock record, GPU minutes in budget.jsonl) are written by its tooling.\" The critic first required one tooling change (entry text unchanged): chunks.sh writes provenance.json, report.mjs copies it, locks.json and the GPU minutes into the result, and the budget line is appended to budget.jsonl after the run; that change is commit e00fb1e3, made before tier 2 ran.",
+      "correction": "The entry as committed (3482c2c6) carries review.status approved, but its notes cite the critic's H104 verdict (REVISE), which was not an approval of H105. The real backing of approved is the critic's sentence above, dated 2026-11-26, given after H105 was committed and before tier 2 ran. Recorded here because a committed entry is edited only to record decisions."
+    },
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H105-tier1-gold-step-equality.json (commit a7bf5e9a)",
+      "summary": "Through the runner (DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h105), tier1.sh at source 3482c2c6: gold_measurement_equals_one_query_at_a_time_cpu passed on dgx-christos CPU (2 calls and 2 growth-free calls, 3 facts, 12 targets: 8 fixed, 10 re-matched, 1 moved, 8 reveal curves; largest gap 2.0e-6 at tolerance 1e-5); recorded GPU first-call gold numbers of the first three cohort documents, H100 tier 2 (eval_modes c5d9c141) against gold/first3c (eval_modes 58d27842): largest relative gap 1.9e-7 over 8 numbers (per document fixed-target and re-matched log-probability sums, pooled fixed-target and re-matched gold log-probability)."
+    }
+  },
   "supersedes": "H104-validation-twenty-documents-gold-on-after-gold-speed-up"
 }
