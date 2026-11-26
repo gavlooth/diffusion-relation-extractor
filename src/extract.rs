@@ -1075,7 +1075,7 @@ impl Extractor {
             }
             self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
             let mut total=queries.get();
-            total.calls+=run.queries.calls;total.conditioning+=run.queries.conditioning;
+            total.calls+=run.queries.calls;total.conditioning+=run.queries.conditioning;total.slot_queries+=run.queries.slot_queries;
             total.score_evaluations+=run.queries.score_evaluations;total.reveal_queries+=run.queries.reveal_queries;
             queries.set(total);
             Ok(Some(run.finish()))
@@ -1083,6 +1083,7 @@ impl Extractor {
         let gold_likelihood=if gold.is_some() {
             let reads=dre_core::profile::host_readback_counts();
             let profile=dre_core::profile::component("extract_gold_measurement",||self.device.clone());
+            let fusion=dre_core::profile::component_profile_enabled().then(dre_core::profile::fusion_counts);
             let mut result=measure(&[&first_gold,&terminal_gold])?
                 .ok_or_else(||output("a completed readout has its gold call".into()))?;
             // The same gold facts placed at the growth-free call, then scored at the terminal call.
@@ -1090,12 +1091,15 @@ impl Extractor {
             result.settled_calls=measure(&[&settled_gold,&terminal_gold])?.map_or_else(Vec::new,|run|run.calls);
             drop(profile);
             result.elapsed_ms=diagnostic_started.expect("the diagnostic clock starts before measurement").elapsed().as_secs_f64()*1000.0;
-            // H099 part B: the measurement's cost per document (it runs after decoding, outside the deadline).
+            // H099 part B: the measurement's cost per document (it runs after decoding, outside the deadline),
+            // with the tensor operations the fusion server registered and the blocks it ran.
             if dre_core::profile::component_profile_enabled() {
                 let reads=dre_core::profile::host_readback_counts().since(reads);
+                let fusion=dre_core::profile::fusion_counts().since(fusion.unwrap_or_default());
                 eprintln!("{}",serde_json::json!({"kind":"gold_measurement","document":request.id,
                     "labelled_facts":result.labelled_facts,"queries":queries.get(),"host_reads":reads.calls,
-                    "host_read_seconds":reads.seconds,"seconds":result.elapsed_ms/1000.0}));
+                    "host_read_seconds":reads.seconds,"operations":fusion.operations,"blocks":fusion.blocks,
+                    "seconds":result.elapsed_ms/1000.0}));
             }
             Some(result)
         }else{None};
