@@ -635,7 +635,9 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
 /// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, per slot
 /// the call's canonical law under the stop's condition (P(no relation), the most likely relation and
 /// the most likely boundary of each endpoint, with their probabilities), which fields the condition
-/// holds, and the joint draw the readout reads (relation and endpoint bytes).
+/// holds, and the joint draw the readout reads (relation and endpoint bytes); beside it the same
+/// call's relation law at temperature 1 (`unit`: P(no relation), the most likely relation, and the
+/// relations above 1%) and the call's decoding temperature.
 fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[usize;CHAIN_FIELDS]>],
     owners:&[Vec<usize>],rows:&[RowCall<'_>],reference:&FieldReference)->Result<(),String>{
     let marginals=step.call.canonical_field_marginals(evidence,reference)?;
@@ -644,6 +646,7 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
         Ok((tensor.into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
     };
     let (relation,labels)=read(marginals.relation)?;
+    let (unit,_)=read(step.call.untempered().canonical_field_marginals(evidence,reference)?.relation)?;
     let mut endpoints=Vec::with_capacity(4);
     for tensor in marginals.endpoints {endpoints.push(read(tensor)?);}
     let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
@@ -654,6 +657,9 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
             let byte=|index:usize|boundaries.get(index).copied();
             let law=&relation[owner*labels..(owner+1)*labels];
             let best=argmax(&law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let unit_law=&unit[owner*labels..(owner+1)*labels];
+            let unit_best=argmax(&unit_law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let unit_above=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p>0.01).count();
             let ends=endpoints.iter().map(|(values,width)|{
                 let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
                 serde_json::json!([byte(index),p])
@@ -662,6 +668,9 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
             let draw=values[slot];
             eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"slot":slot,
                 "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
+                "temperature":step.call.temperature(),
+                "unit":{"p_no_relation":unit_law.get(step.no_relation),"relation":unit_best.map(|b|b.0),"p_relation":unit_best.map(|b|b.1),
+                    "relations_above_1pct":unit_above},
                 "endpoints":ends,"hidden":hidden,
                 "draw":{"relation":draw[RELATION],"subject":[byte(draw[1]),byte(draw[2])],"object":[byte(draw[3]),byte(draw[4])]}}));
         }
