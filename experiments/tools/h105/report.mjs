@@ -8,9 +8,12 @@
 //   PARTIAL when some chunks finished and the cost or hang rule stopped (or never started) the others: the
 //   measured documents are then a cost-selected subset, the unmeasured ones being the long ones.
 //   MEASURED otherwise (all 20 documents).
-// Usage: bun experiments/tools/h105/report.mjs ENTRY OUT_DIR COHORT_JSON
+// The result carries the run's provenance.json (command, eval_modes, model.bpk, cohort, inventory, source
+// commit), locks.json and GPU minutes; the run's budget-line.json is appended once to
+// $DRE_EXPERIMENTS_ROOT/budget.jsonl (the runner root used for this entry).
+// Usage: DRE_EXPERIMENTS_ROOT=DIR bun experiments/tools/h105/report.mjs ENTRY OUT_DIR COHORT_JSON
 import { join } from 'node:path';
-import { readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { validateEntryFile } from '../validate-entry.mjs';
 import { COST_STOPS, d9Pooled, d9Table } from '../h100/report.mjs';
@@ -29,6 +32,8 @@ const load = async (dir, part) => {
 if (import.meta.main) {
   const [entryPath, out, cohortPath] = Bun.argv.slice(2);
   if (!entryPath || !out || !cohortPath) throw new Error('usage: report.mjs ENTRY OUT_DIR COHORT_JSON');
+  const root = process.env.DRE_EXPERIMENTS_ROOT;
+  if (!root) throw new Error('DRE_EXPERIMENTS_ROOT names the budget.jsonl the run is recorded in');
   const { entry, commit } = await validateEntryFile(entryPath);
   const cohortBytes = new Uint8Array(await Bun.file(cohortPath).arrayBuffer());
   if (createHash('sha256').update(cohortBytes).digest('hex') !== COHORT_SHA256) throw new Error('cohort file differs from the registered cohort');
@@ -65,8 +70,15 @@ if (import.meta.main) {
   const coverage = `${documents.length} of ${cohortHashes.size} documents measured; chunks finished ${runs.length} of ${CHUNKS}; unfinished ${JSON.stringify(unfinished.map(u => ({ chunk: u.chunk, stopped: u.run?.stopped ?? (runStop ? runStop.stopped : null), exit: u.run?.exit ?? null, documents: u.documents })))}`
     + (status === 'PARTIAL' ? '; the measured documents are a cost-selected subset (the unmeasured ones are the long ones), not the cohort' : '')
     + (problems.length ? `; NOT_MEASURED because: ${problems.join('; ')}` : '');
+  const budgetLine = await read(out, 'budget-line.json');
+  const budgetPath = join(root, 'budget.jsonl');
+  if (budgetLine) {
+    const text = JSON.stringify(budgetLine);
+    if (!(existsSync(budgetPath) && readFileSync(budgetPath, 'utf8').split('\n').includes(text))) appendFileSync(budgetPath, `${text}\n`);
+  }
   console.error(d9Table(merged, `D9 validation report, H105 tier 2 merged chunks: ${status}; coverage ${coverage}`));
   console.log(JSON.stringify({ id: entry.id, test_index: 1, tier: 2, verdict: status, status, coverage, problems, merged, unfinished,
     chunk_runs: runs.map(r => ({ part: r.part, run: r.run, documents: r.report?.modes?.proposed_entities?.documents?.map(d => d.id) ?? [] })),
-    run: await read(out, 'run.json'), locks: await read(out, 'locks.json'), run_stop: runStop, entry_commit: commit, decided_at: new Date().toISOString() }));
+    run: await read(out, 'run.json'), provenance: await read(out, 'provenance.json'), locks: await read(out, 'locks.json'),
+    gpu_minutes: budgetLine?.minutes ?? null, budget: { path: budgetPath, line: budgetLine }, run_stop: runStop, entry_commit: commit, decided_at: new Date().toISOString() }));
 }

@@ -11,7 +11,10 @@
 # documents finishes for 600 s). A failed chunk (stopped, killed, or exit not 0) is recorded and the next
 # chunk runs; two failed chunks in a row end the run. Both locks are held for the whole run.
 # Status lines go to OUT/status.txt: chunk start and end, one per finished document, each gold_measurement.
-# usage: bash experiments/tools/h105/chunks.sh OUT_DIR   (fresh, under slot-born-opbench/gold)
+# Records: OUT/provenance.json (command, eval_modes, model.bpk, cohort and inventory sha256, source commit from
+# DRE_SOURCE_COMMIT, the commit whose tracked files were copied here), OUT/locks.json (lock holder and time) and
+# OUT/budget-line.json (the run's GPU minutes, from holding both locks to the end; report.mjs appends it to budget.jsonl).
+# usage: DRE_SOURCE_COMMIT=SHA bash experiments/tools/h105/chunks.sh OUT_DIR   (fresh, under slot-born-opbench/gold)
 set -euo pipefail
 OUT=$1
 R5=/home/christos/dre-scratch/experiments/slot-born-opbench
@@ -34,6 +37,11 @@ status() { echo "$(date +%H:%M:%S) $*" >> "$OUT/status.txt"; }
 [ "$(sha256sum "$BUNDLE/model.bpk" | cut -d' ' -f1)" = "$MODEL_SHA256" ] || { status "final-A differs; not run"; exit 3; }
 [ "$(sha256sum "$COHORT" | cut -d' ' -f1)" = "$COHORT_SHA256" ] || { status "cohort differs; not run"; exit 3; }
 jq --argjson ms $((DEADLINE * 1000)) '[.records[]|{key:.line_sha256,value:$ms}]|from_entries' "$COHORT" > "$OUT/deadlines.json"
+jq -n --arg command "bash experiments/tools/h105/chunks.sh $*" --arg cwd "$SRC" --arg eval_modes "$BIN" --arg eval_modes_sha256 "$(sha256sum "$BIN" | cut -d' ' -f1)" \
+  --arg bundle "$BUNDLE" --arg model_sha256 "$(sha256sum "$BUNDLE/model.bpk" | cut -d' ' -f1)" --arg cohort "$COHORT" --arg cohort_sha256 "$(sha256sum "$COHORT" | cut -d' ' -f1)" \
+  --arg inventory "$INVENTORY" --arg inventory_sha256 "$(sha256sum "$INVENTORY" | cut -d' ' -f1)" --arg source_commit "${DRE_SOURCE_COMMIT:-unknown}" \
+  --arg flags "--max-slots 256 --max-calls 320 --max-padded-tokens 1 --gold-likelihood on --modes proposed --threads 1 --deadlines (600 s each)" \
+  '{command:$command,cwd:$cwd,eval_modes:$eval_modes,eval_modes_sha256:$eval_modes_sha256,bundle:$bundle,model_sha256:$model_sha256,cohort:$cohort,cohort_sha256:$cohort_sha256,inventory:$inventory,inventory_sha256:$inventory_sha256,source_commit:$source_commit,flags:$flags}' > "$OUT/provenance.json"
 source /home/christos/dre-scratch/experiments/slot-born-batched-1750e32b36/env.sh
 status "waiting for both locks (runner.lock, /tmp/dre-gpu.lock) as pid $$ $(whoami)@$(hostname)"
 exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
@@ -90,5 +98,8 @@ for chunk in "${CHUNKS[@]}"; do
     [ "$failed_in_row" -ge 2 ] && { status "two chunks in a row failed; run ended"; break; }
   fi
 done
-jq -n --argjson seconds "$(since)" '{seconds:$seconds}' > "$OUT/run.json"
+locked_from=$(date -d "@${began%.*}" -Is) locked_to=$(date -Is)
+jq -n --argjson seconds "$(since)" '{seconds:$seconds,gpu_minutes:($seconds/60)}' > "$OUT/run.json"
+jq -n --arg start "$locked_from" --arg end "$locked_to" --argjson seconds "$(since)" \
+  '{start:$start,end:$end,minutes:($seconds/60),entries:[{entry:"H105-validation-twenty-documents-gold-on-reviewed",test:1}],note:"H105 tier 2, both locks held by chunks.sh"}' > "$OUT/budget-line.json"
 status "h105 ended: $(jq -c . "$OUT/run.json")"
