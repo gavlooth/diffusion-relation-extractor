@@ -150,6 +150,12 @@
       "at": "2026-11-26",
       "result": "experiments/results/H098-tier1-cpu-tests.json (commit 3e2d99958693e0f8d47b8c0fd7ff3cf26578b285)",
       "summary": "Through the runner, tier1.sh on dgx-christos CPU at source 84025a3: 27 of 27 required and module tests passed (1 GPU test ignored as marked): the futility stop fires at 2 stalled passes and not at 1, before c* and U; a row whose first passes have an empty answer never stalls (R1); a futility stop is reported as FutilityStop apart from the c*/U NaturalStop (R2); trainer exposure and extraction carry the same answer progress and stop on it; batched extraction equals each document alone; H096's count-fit, conversion and feature-cost tests pass."
+    },
+    "tier_2": {
+      "verdict": "STOPS",
+      "at": "2026-11-26",
+      "result": "experiments/results/H098-tier2-tartu-futility.json (commit ec8baebf748744ad6856c3acdc35e127d2279f7c)",
+      "summary": "diagnose.sh on dgx-christos (eval_modes a1d0685b at 84025a3), decided by decide.mjs: all 8 Tartu rows stop by futility (FutilityStop, stalled 2): final-A at calls 11, 12, 11, 14 (66-80 slots, Tartu done in 15 calls, 101 s), final-B at calls 12, 11, 10, 11 (77-93 slots, 13 calls, 73 s). Trusted facts lost against the best recorded later state: final-A 6 (2, 1, 1, 2) against 6 predicted, final-B 5 (1, 2, 1, 1) against 5 predicted; seed difference 1."
     }
   }
 }
