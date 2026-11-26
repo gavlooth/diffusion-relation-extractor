@@ -293,7 +293,7 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
             for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
-                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &inventory, &device, false).unwrap();
+                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &inventory, &device, false, None).unwrap();
                 soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");
@@ -356,7 +356,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout_alone(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
@@ -369,15 +369,29 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
     assert!(metrics[M::CountNll as usize].is_finite());
 }
 
-/// The batched objective equals the sum of each document's objective alone (a microbatch of one):
-/// the objective without the linker term, every summed metric, the gradients of head and circuit
-/// parameters, and the circuit flows, at f32 tolerance. Five documents through both branches, trusted and partial, two of
-/// them packed in one encoder row; own exposure runs up to three calls, so rows stop their
-/// exposure at different calls while the others continue. Fixed random banks stand in for the
-/// encoder, the same banks alone and together.
-#[test]
-fn batched_objective_equals_each_document_alone_cpu(){
-    use DenoisingMetric as M;
+/// `rollout` of one microbatch whose own rows run their exposure alone.
+#[allow(clippy::too_many_arguments)]
+fn rollout_alone(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],plan:&PlannedMicrobatch,
+    max_slots:usize,max_calls:usize,own_probability:f64,step:usize,seed:u64,occurrence_offset:usize,encoded:dre_encoder::EncoderOutput,
+    relations:Tensor<2>,tokens:usize,read_counts:bool)->Result<JointObjective,String>{
+    let plain=dre_encoder::EncoderOutput{h_early:encoded.h_early.clone().inner(),h_final:encoded.h_final.clone().inner(),
+        relays_final:encoded.relays_final.clone().inner()};
+    let exposed=exposures(model,config,examples,std::slice::from_ref(plan),&[Some(plain)],Some(relations.clone()),max_slots,max_calls,
+        own_probability,step,seed,occurrence_offset,read_counts)?;
+    rollout(model,config,examples,plan,max_slots,max_calls,own_probability,step,seed,occurrence_offset,encoded,relations,tokens,read_counts,&exposed)
+}
+
+/// Five documents through both branches, trusted and partial, for the batched tests: fixed random
+/// banks stand in for the encoder (the same banks alone and together); own exposure runs up to
+/// three calls, so rows stop their exposure at different calls while the others continue.
+struct Fixture {
+    examples:Vec<ProductionExample>,config:RelationExtractorConfig,model:RelationExtractor,device:Device,
+    relations:Tensor<2>,banks:Vec<(Tensor<3>,Tensor<3>)>,seed:u64,
+}
+const FIXTURE_SLOTS:usize=2;
+const FIXTURE_CALLS:usize=3;
+
+fn fixture()->Fixture {
     let (partial,mut config)=example();
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     // In this untrained model the δ of one slot's fields agree to about 1e-7 (measured), so the
@@ -402,28 +416,51 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let bank=||Tensor::<3>::random([1,example.tokenized.len(),hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         (bank(),bank())
     }).collect::<Vec<_>>();
-    let (max_slots,max_calls)=(2,3);
-    let run=|placement:Vec<Vec<usize>>|{
-        let tokens=placement.iter().map(|row|row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>()).max().unwrap();
-        let packed=|pick:fn(&(Tensor<3>,Tensor<3>))->Tensor<3>|Tensor::cat(placement.iter().map(|row|{
-            let mut parts=row.iter().map(|&index|pick(&banks[index])).collect::<Vec<_>>();
-            let used=row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>();
-            if used<tokens {parts.push(Tensor::zeros([1,tokens-used,hidden],&device));}
-            Tensor::cat(parts,1)
-        }).collect(),0);
-        let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
-            relays_final:Tensor::zeros([placement.len(),16,4,hidden],&device)};
-        let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false).unwrap()
-    };
-    let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
-    let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
+    Fixture{examples,config,model,device,relations,banks,seed}
+}
+
+impl Fixture {
+    /// The objective of each microbatch of `plans` (each a placement of documents in encoder rows).
+    /// `merged`: every microbatch's own rows run their exposure as one batch, as the trainer does;
+    /// otherwise each microbatch's own rows run theirs alone. Also the exposures (one when merged).
+    fn objectives(&self,plans:&[Vec<Vec<usize>>],merged:bool)->(Vec<JointObjective>,Vec<Exposures>) {
+        let (examples,hidden)=(&self.examples,self.config.denoiser.hidden);
+        let built=plans.iter().map(|placement|{
+            let tokens=placement.iter().map(|row|row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>()).max().unwrap();
+            let packed=|pick:fn(&(Tensor<3>,Tensor<3>))->Tensor<3>|Tensor::cat(placement.iter().map(|row|{
+                let mut parts=row.iter().map(|&index|pick(&self.banks[index])).collect::<Vec<_>>();
+                let used=row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>();
+                if used<tokens {parts.push(Tensor::zeros([1,tokens-used,hidden],&self.device));}
+                Tensor::cat(parts,1)
+            }).collect(),0);
+            let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
+                relays_final:Tensor::zeros([placement.len(),16,4,hidden],&self.device)};
+            (PlannedMicrobatch{placement:placement.clone(),tokens,slots_per_row:FIXTURE_SLOTS,oversized_document:false},encoded,tokens)
+        }).collect::<Vec<_>>();
+        let expose=|parts:&[&(PlannedMicrobatch,dre_encoder::EncoderOutput,usize)]|exposures(&self.model,&self.config,examples,
+            &parts.iter().map(|part|part.0.clone()).collect::<Vec<_>>(),
+            &parts.iter().map(|part|Some(dre_encoder::EncoderOutput{h_early:part.1.h_early.clone().inner(),h_final:part.1.h_final.clone().inner(),
+                relays_final:part.1.relays_final.clone().inner()})).collect::<Vec<_>>(),
+            Some(self.relations.clone()),FIXTURE_SLOTS,FIXTURE_CALLS,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,false).unwrap();
+        let exposed=if merged {vec![expose(&built.iter().collect::<Vec<_>>())]} else {built.iter().map(|part|expose(&[part])).collect()};
+        let objectives=built.into_iter().enumerate().map(|(index,(plan,encoded,tokens))|rollout(&self.model,&self.config,examples,&plan,
+            FIXTURE_SLOTS,FIXTURE_CALLS,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,encoded,self.relations.clone(),tokens,false,
+            &exposed[if merged {0} else {index}]).unwrap()).collect();
+        (objectives,exposed)
+    }
+}
+
+/// `together` equals the sum of `alone`: the objective without the linker term, every summed
+/// metric, the gradients of head and circuit parameters, and the circuit flows, at f32 tolerance.
+fn assert_sum_equal(fixture:&Fixture,together:&JointObjective,alone:&[JointObjective],what:&str){
+    use DenoisingMetric as M;
+    let (model,hidden)=(&fixture.model,fixture.config.denoiser.hidden);
     let failures=std::cell::RefCell::new(Vec::new());
-    let close=|together:&[f32],alone:&[f32],what:&str|{
-        assert_eq!(together.len(),alone.len(),"{what}");
+    let close=|together:&[f32],alone:&[f32],name:&str|{
+        assert_eq!(together.len(),alone.len(),"{what}: {name}");
         let scale=together.iter().chain(alone).fold(1.0f32,|scale,value|scale.max(value.abs()));
         for (index,(a,b)) in together.iter().zip(alone).enumerate() {
-            if (a-b).abs()>2e-5*scale {failures.borrow_mut().push(format!("{what}[{index}]: {a} together against {b} alone"));}
+            if (a-b).abs()>2e-5*scale {failures.borrow_mut().push(format!("{what}: {name}[{index}]: {a} together against {b} alone"));}
         }
     };
     let sum=|values:Vec<Vec<f32>>|values.into_iter().reduce(|a,b|a.iter().zip(&b).map(|(a,b)|a+b).collect()).unwrap();
@@ -438,9 +475,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let expected=if set.contains(&index) {alone_metrics[0][index]} else {summed[index]};
         close(&[metrics[index]],&[expected],&format!("metric {index} (alone: {:?})",alone_metrics.iter().map(|metrics|metrics[index]).collect::<Vec<_>>()));
     }
-    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
-    assert!(metrics[M::DetachedPasses as usize]>0.0,"own documents run detached exposure");
-    assert_eq!(together.slots,alone.iter().map(|objective|objective.slots).sum::<usize>());
+    assert_eq!(together.slots,alone.iter().map(|objective|objective.slots).sum::<usize>(),"{what}: slots");
     let gradients=|objective:&JointObjective,id|->Vec<f32>{
         let gradients=objective.gradients.as_ref().expect("an attached objective has gradients");
         gradients.get::<1>(id).map(|tensor|tensor.into_data().to_vec::<f32>().unwrap()).unwrap_or_default()
@@ -451,11 +486,11 @@ fn batched_objective_equals_each_document_alone_cpu(){
     };
     let padded=|values:Vec<f32>,length:usize|if values.is_empty() {vec![0.0;length]} else {values};
     for (name,id,length) in [("step_bias",model.denoiser.step_bias.id,hidden),("soft_evidence",model.denoiser.soft_evidence.id,2)] {
-        close(&padded(gradients(&together,id),length),&sum(alone.iter().map(|objective|padded(gradients(objective,id),length)).collect()),name);
+        close(&padded(gradients(together,id),length),&sum(alone.iter().map(|objective|padded(gradients(objective,id),length)).collect()),name);
     }
     let projection=model.denoiser.chain_circuit.relation_projection.weight.id;
     let size=model.denoiser.chain_circuit.relation_projection.weight.val().dims().iter().product();
-    close(&padded(gradients2(&together,projection),size),&sum(alone.iter().map(|objective|padded(gradients2(objective,projection),size)).collect()),
+    close(&padded(gradients2(together,projection),size),&sum(alone.iter().map(|objective|padded(gradients2(objective,projection),size)).collect()),
         "relation projection");
     // The endpoint byte laws' gradients: the four byte-query projections of the pointer head.
     let pointer=&model.denoiser.pointer_head;
@@ -463,22 +498,66 @@ fn batched_objective_equals_each_document_alone_cpu(){
     for (name,linear) in [("subject start byte query",&pointer.subject_start_byte_query),("subject end byte query",&pointer.subject_end_byte_query),
         ("object start byte query",&pointer.object_start_byte_query),("object end byte query",&pointer.object_end_byte_query)] {
         let (id,size)=(linear.weight.id,linear.weight.val().dims().iter().product());
-        let together_gradient=padded(gradients2(&together,id),size);
+        let together_gradient=padded(gradients2(together,id),size);
         byte_gradient=together_gradient.iter().fold(byte_gradient,|largest,value|largest.max(value.abs()));
         close(&together_gradient,&sum(alone.iter().map(|objective|padded(gradients2(objective,id),size)).collect()),name);
     }
-    assert!(byte_gradient>0.0,"the byte laws receive a gradient");
+    assert!(byte_gradient>0.0,"{what}: the byte laws receive a gradient");
     let flows=|objective:&JointObjective|objective.circuit_flows.as_ref().map(|flows|{
         let set=|set:&dre_relations::chain_circuit::FlowSet|[host(set.initial.clone()),host(set.transition.clone())].concat();
         ([set(&flows.flows.positive),set(&flows.flows.negative),set(&flows.reach)].concat(),flows.documents,flows.targets)
     });
-    let (together_flows,documents,targets)=flows(&together).expect("scored documents have flows");
+    let (together_flows,documents,targets)=flows(together).expect("scored documents have flows");
     let alone_flows=alone.iter().filter_map(flows).collect::<Vec<_>>();
     let (alone_documents,alone_targets)=(alone_flows.iter().map(|flows|flows.1).sum::<usize>(),alone_flows.iter().map(|flows|flows.2).sum::<usize>());
     close(&together_flows,&sum(alone_flows.into_iter().map(|flows|flows.0).collect()),"circuit flows");
     let failures=failures.into_inner();
     assert!(failures.is_empty(),"{} mismatches:\n{}",failures.len(),failures.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
-    assert_eq!((documents,targets),(alone_documents,alone_targets));
+    assert_eq!((documents,targets),(alone_documents,alone_targets),"{what}: flow documents and targets");
+}
+
+/// The batched objective equals the sum of each document's objective alone (a microbatch of one),
+/// two documents packed in one encoder row (`assert_sum_equal`).
+#[test]
+fn batched_objective_equals_each_document_alone_cpu(){
+    use DenoisingMetric as M;
+    let fixture=fixture();
+    let together=fixture.objectives(&[vec![vec![0,1],vec![2],vec![3],vec![4]]],false).0.remove(0);
+    let alone=(0..fixture.examples.len()).map(|index|fixture.objectives(&[vec![vec![index]]],false).0.remove(0)).collect::<Vec<_>>();
+    let metrics=host(together.denoising_metrics.clone().inner());
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
+    assert!(metrics[M::DetachedPasses as usize]>0.0,"own documents run detached exposure");
+    assert_sum_equal(&fixture,&together,&alone,"batched");
+}
+
+/// An update of two microbatches whose own rows run their exposure as one batch gives each
+/// microbatch the loss, metrics, gradients and flows it has with its own rows exposed alone, and
+/// every own row the same final slots, level, call, passes and revealed fields.
+#[test]
+fn merged_exposure_equals_each_microbatch_exposed_alone_cpu(){
+    let fixture=fixture();
+    let plans=[vec![vec![0,1],vec![2]],vec![vec![3],vec![4]]];
+    let (merged,joint)=fixture.objectives(&plans,true);
+    let (alone,separate)=fixture.objectives(&plans,false);
+    assert_eq!(joint[0].rows(),3,"the three own documents run one exposure batch");
+    for (index,(merged,alone)) in merged.iter().zip(&alone).enumerate() {
+        assert_sum_equal(&fixture,merged,std::slice::from_ref(alone),&format!("microbatch {index}"));
+    }
+    let joint=&joint[0];
+    for exposed in &separate {
+        for (&example,&row) in &exposed.rows {
+            let &merged_row=joint.rows.get(&example).expect("every own row is exposed once");
+            assert_eq!((joint.counts[merged_row],joint.calls[merged_row],joint.passes[merged_row],joint.observed[merged_row]),
+                (exposed.counts[row],exposed.calls[row],exposed.passes[row],exposed.observed[row]),"example {example}");
+            assert_eq!(joint.levels[merged_row].to_bits(),exposed.levels[row].to_bits(),"example {example} level");
+            let fields=|exposures:&Exposures,row:usize|{
+                let state=exposures.state.as_ref().expect("an exposure with own rows has a state");
+                let queries=state.owners()/exposures.rows();
+                state.revealed_indices()[row*queries..row*queries+exposures.counts[row]].to_vec()
+            };
+            assert_eq!(fields(joint,merged_row),fields(exposed,row),"example {example} revealed fields");
+        }
+    }
 }
 
 /// During the warm-up updates no occurrence takes its own trajectory; outside them the choice is
@@ -519,7 +598,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout_alone(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
         for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
@@ -588,7 +667,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
         device.seed(19);
         let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:Tensor::zeros([examples.len(),16,4,hidden],&device)};
         let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
+        rollout_alone(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
             encoded,relations.clone(),tokens,read).unwrap()
     };
     let (plain,read)=(run(false),run(true));
@@ -649,7 +728,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     device.seed(19);
     let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:Tensor::zeros([examples.len(),16,4,hidden],&device)};
     let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
-    let capped=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
+    let capped=rollout_alone(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
         encoded,relations.clone(),tokens,true).unwrap();
     assert!(capped.count_states.iter().all(|state|state.call<=1),"a capped rollout stops at its cap");
 }
