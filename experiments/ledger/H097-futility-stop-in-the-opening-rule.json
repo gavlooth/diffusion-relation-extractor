@@ -1,0 +1,141 @@
+{
+  "id": "H097-futility-stop-in-the-opening-rule",
+  "created": "2026-11-26T00:02:18Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h097/decide.mjs ENTRY TEST OUT_DIR",
+    "note": "Tier 1: the CPU tests through tier1.sh on dgx-christos. Tier 2: verdict from decide.mjs over the copied Tartu diagnostics (diag-final-A, diag-final-B) against the recorded H096 traces (experiments/results/H096-tier3-tartu-diagnostic.json and its trace files /tmp/h096/run/diag-* copied into OUT_DIR/h096). Tier 3: descriptive report from report.mjs over the copied validation run; no verdict on quality, only MEASURED, COST_TOO_HIGH, HANG or NOT_MEASURED. Results go to experiments/results/."
+  },
+  "follows": {
+    "entry": "H096-count-network-bilinear-m-basis",
+    "decision_commit": "0d491756be6b3f4008d19c44223e321531fd0c75",
+    "reason": "H096: tier 1 SURVIVES, tier 2 FITS (held-out P(m = 0) at target-0 states +0.19, count NLL -0.29 / -0.43 nats against the prior), tier 3 NO_STOP on Tartu. The analysis ('Fitted law does not stop: analysis', .agents/review-2026-11-24.md) found that the law is right that facts are missing, but new slots come out EMPTY and U cannot fall below 1/2 with about 100 unrevealed EMPTY-likely slots."
+  },
+  "supersedes": null,
+  "owner_approval": {
+    "status": "approved",
+    "record": "Owner, 2026-11-26: 'Recommendation accepted: the futility condition. It is also the owner's remembered rule (stop when the answer's quality stops improving), now in the answer's own terms.' One futility condition in opening_decision, the rule training exposure and extraction share; K = 2; the count network (fitted, v17) and the count target unchanged; checkpoint final-A from H096, final-B as the seed check; tiers as listed; no tuning campaign."
+  },
+  "claim": "GUESS: with one futility condition in the shared opening rule (a row reaches NaturalStop once its answer's expected correct count has not exceeded its best so far for 2 consecutive pre-opening passes), every Tartu row under H096's fitted copies stops inside 410 s, near calls 10-14, losing no more trusted facts than the recorded traces predict (1-2 of 30 per row against the best later state), and the 20-document validation becomes affordable and produces its first numbers.",
+  "mechanism": "Measured on files (H096 tier 3 traces): the answer's expected correct count (sum of 1 - P(EMPTY) over the slots with P(EMPTY) < 1/2, computed by count_features for every pre-opening pass) rises to 16-19 by calls 9-12 and then falls while the count law keeps opening slots that come out EMPTY; U, the summed two-draw disagreement over every hidden field, stays at 40-130 because the EMPTY-likely slots keep hidden fields, so the existing stop (c* = 0 and U < 1/2) never fires. Applied to the recorded traces, the K = 2 condition stops all 12 rows at calls 10-14 (66-109 slots), losing 1-2 of 30 trusted fully revealed facts per row against each row's best later state and saving 10-20 calls per row at 14-38 s per call. K = 2 is a judgement from those traces: K = 1 stops at dips of the noisy curve (final-A row 2 at call 5), K = 3 costs 5-20 more slots for the same losses.",
+  "change": {
+    "code": "Implemented after registration: count_features::CountContext gains the best answer expected-correct count so far and the number of consecutive non-improving passes, with stalled(measures) (this pass included) and carry(measures) (previous measures, best, stalled for the next pass), the one shared function both sides call where they now set the previous measures; triplet_head's MissingCountDistribution carries stalled, computed in the count path from the prior's context; slot_born::opening_decision takes stalled and returns NaturalStop (no openings, level 0) when stalled >= FUTILITY_PATIENCE = 2, before the c* and U branches; extract.rs and production_triplet.rs pass it through the shared pre_openings / opening_pressure path and carry the context with carry(); the extraction decision line prints stalled. Nothing parallel is kept.",
+    "stopped_row_returns": "The current answer: the row's state at the stopping pass, read out by the existing readout. Returning the best pass's answer would need a copy of the row's masked state and host trajectory at each new best, which the decoder does not keep; the recorded traces put the stop 1-2 passes after the best, where the expected correct count is 0-8 below the later best.",
+    "replaces": "The U gate for rows that have stalled for 2 passes; U still governs rows that are improving (c* = 0 with U >= 1/2 continues, c* = 0 with U < 1/2 stops). The count network (fitted v17, H096 final-A) and the count target are unchanged.",
+    "pipeline_role": "One rule for training exposure and extraction (D5/D6): exposure rollouts stop by the same condition, so own-trajectory states past a stall are no longer produced in training.",
+    "deleted_if_adopted": "Nothing else is deleted; the U gate stays for improving rows. If not adopted, the condition is removed from opening_decision.",
+    "unchanged": "Count law, count target, count network weights, the c* rule, slot births, reveal schedule, readout, D1-D10 decisions other than the stop."
+  },
+  "signature": [
+    {
+      "metric": "tartu_rows_stopped_inside_410_s",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tartu_trusted_facts_lost_at_stop_beyond_recorded_prediction",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "predicted_sizes": "GUESSES. Tier 2: all 8 rows (4 per copy) stop at calls 9-16 with 60-120 slots, 0-3 trusted facts fully revealed at the stop, 1-2 fewer than each row's best recorded later state; the diagnostic ends in 3-5 minutes per copy. Tier 3: about 10-15 calls per document; most documents end by the futility stop; count n_hat below the trusted count on average; the run projects under 120 minutes.",
+  "no_effect": "Tier 2, decided now: STOPS when every row of both copies stops inside 410 s and, per copy, the trusted facts lost at the stop (best recorded later state in the H096 trace of the same row minus fully revealed trusted facts at the stop) total no more than the recorded prediction for that copy's K = 2 stops (final-A 6, final-B 5) plus the seed difference (|lost A - lost B| of the run); STOPS_WITH_LOSS when every row stops but a copy loses more than that; NO_STOP when a row of either copy runs to 410 s without stopping; NOT_MEASURED when a diagnostic is missing or killed before its first decision. Tier 3 is descriptive: MEASURED when the report is written, COST_TOO_HIGH by the first-batch rule, HANG, NOT_MEASURED.",
+  "reported_not_gates": {
+    "tier_2": "Per copy and row: stop call, slots, n_hat, EMPTY mass, mu, P(m = 0), c*, U, F*, answer size and expected correct at the stop, stalled count, trusted facts fully revealed at the stop and at the best recorded later call of the same row in H096, calls and seconds saved against H096.",
+    "tier_3": "The H085 report: per document the count law's n_hat and expected missing against the trusted count, readout size, first and last call quality and the growth-free pair, termination (natural stop by futility or by U, call cap, capacity, deadline), R2 facts, calls, slots, seconds; cohort totals; cost and peak memory.",
+    "seed": "final-B is the seed check: the same diagnostic on H096's other fitted copy; the difference between copies is the noise reported beside every tier-2 number."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token changes.",
+    "D2": "Unchanged: states keep their soft distributions and visibilities.",
+    "D3": "The state is still the input: the condition reads the answer's expected correct count computed from the state's P(EMPTY) by count_features, and its history over the row's own passes.",
+    "D4": "Unchanged: training still denoises corrupted states; exposure rollouts end by the same rule as extraction.",
+    "D5": "One rule: opening_decision decides openings and stops for training exposure and extraction alike; the stalled count is computed by one shared function (CountContext::stalled / carry) from the same measures on both sides.",
+    "D6": "Kept: own-trajectory exposure and extraction take the same decision on the same state sequence (tier 1 test).",
+    "D7": "Unchanged: slots still read each other.",
+    "D8": "Unchanged: facts, EMPTY decisions and scores come from the circuit; the condition only decides when a row stops.",
+    "D9": "Tier 3 reports first and last call quality and the growth-free pair on the 20-document cohort; no quality decision is made here.",
+    "D10": "Reported: seconds, calls, slots and memory per diagnostic and for the validation run."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 40,
+      "cost_basis": "CPU only on dgx-christos, as H096's tier 1 (about 7 minutes of tests plus the build).",
+      "command": "bash experiments/tools/h097/tier1.sh ENTRY",
+      "purpose": "CPU tests on the implementing commit: (a) opening_decision stops by futility exactly when stalled reaches 2, not at 1, and before the c* and U branches; (b) a row still improving (stalled 0 or 1) is decided as before, by c* and U; (c) CountContext::stalled / carry count consecutive non-improving passes and reset on a new best; (d) trainer exposure and extraction carry the same context and take the same decision on the same state sequence (extraction_count_context_follows_the_trainer_rule_cpu extended with stalled; count_reader_reproduces_the_trainer_law_and_target_cpu); (e) batched extraction equals each document alone, and a stopped row leaves the rest of its batch unchanged (batched_documents_equal_each_document_alone_cpu); (f) H096's tier-1 tests still pass. SURVIVES only when all pass.",
+      "signature": [
+        {
+          "metric": "futility_stop_fires_at_k_and_shared_by_trainer_and_extractor",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "Two one-document Tartu diagnostics of at most 410 s plus a 10 s kill each, on H096's final-A and final-B, about 15 minutes with loads; both locks; writes only under slot-born-opbench/h097.",
+      "command": "bash experiments/tools/h097/diagnose.sh OUT_DIR; bun experiments/tools/h097/decide.mjs ENTRY 1 OUT_DIR",
+      "purpose": "The Tartu diagnostic (Re-DocRED scoring split, 30 trusted facts, 4 trajectory rows, DRE_COMPONENT_PROFILE=1) with the futility condition, on H096's final-A and final-B, against the recorded H096 traces of the same rows.",
+      "signature": [
+        {
+          "metric": "tartu_rows_stopped_inside_410_s",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tartu_trusted_facts_lost_at_stop_beyond_recorded_prediction",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        1
+      ],
+      "cost_minutes": 120,
+      "cost_basis": "One run, H085's rule: at most 1,500 s before the first batch must finish; the run continues only if the projected cohort time is at most 120 minutes, under a hang timeout of twice the projection; outer wrapper 1,500 + 2 x 7,200 s.",
+      "command": "bash experiments/tools/h097/validate.sh OUT_DIR; bun experiments/tools/h097/report.mjs ENTRY OUT_DIR",
+      "purpose": "The 20-document validation H085 could not afford: eval_modes --modes proposed on the frozen report cohort (report-cohort.json, sha256 018364de...797c) with the trusted inventory, H096 final-A with the futility condition, the H085 report. Descriptive; no comparison arm.",
+      "signature": [
+        {
+          "metric": "validation_report_written",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h097/{tier1.sh,diagnose.sh,decide.mjs,validate.sh,rule.sh,report.mjs}: tier1.sh from H096's with this entry's tests; diagnose.sh from H096's without the unfitted rerun; validate.sh, rule.sh and report.mjs from H083/H085's with this entry's bundle and binary; eval_modes built on dgx-christos from the implementing commit and pinned.",
+    "start_state": "Read only: dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A (H096 seed A final copy, model sha256 ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381) and final-B (seed check, 9d4466c9fb950d6307dc9947a8d29f48b5f8be36cf6806eff962d8f2d418c2ff); never written.",
+    "limits": "No GPU use before tier 1 passes and the owner releases tier 2. Both locks for GPU work; never shut down or reboot."
+  },
+  "confounders": [
+    "The condition stops before late single facts: in the recorded traces fully revealed trusted facts still rise by 1-2 after calls 14-26 (final-A row 3 from 1 to 3).",
+    "The expected-correct curve is noisy (dips of 1-2 at calls 11 and 13); K = 2 can still stop at a dip.",
+    "Recall on Tartu is about 10% at best (3 of 30 trusted facts fully revealed in any row), because answer slots stay partly hidden at level 0: a separate reveal defect this entry does not fix, to be examined next.",
+    "One extraction document in tier 2; the seed check (final-B) is the only noise measure there.",
+    "The stop returns the current answer, which the traces put 0-8 expected correct facts below the best pass.",
+    "Tier 3 uses H096's final-A, a count network fitted offline on 8094 states; its validation numbers describe that checkpoint, not a trained one."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Awaiting an independent critic before tier 2."
+  },
+  "decision": null
+}
