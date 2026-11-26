@@ -15,6 +15,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$ROOT"
 {
   jq -r '[.environment_file, .binaries.control, .binaries.candidate,
+    {path:(.fusion_config.dir+"/burn.toml"),sha256:.fusion_config.burn_toml_sha256}, {path:(.fusion_config.dir+"/cubecl.toml"),sha256:.fusion_config.cubecl_toml_sha256},
     {path:(.bundles.final_a.dir+"/model.bpk"),sha256:.bundles.final_a.model_sha256}, {path:(.bundles.final_a.dir+"/config.json"),sha256:.bundles.final_a.config_sha256},
     {path:(.bundles.seed4.dir+"/model.bpk"),sha256:.bundles.seed4.model_sha256}, {path:(.bundles.seed4.dir+"/config.json"),sha256:.bundles.seed4.config_sha256},
     {path:(.bundles.seed4.dir+"/manifest.json"),sha256:.bundles.seed4.manifest_sha256},

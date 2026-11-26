@@ -12,7 +12,7 @@ const RUN = join(import.meta.dir, 'run.sh');
 const BINARY = `#!/bin/bash
 if [ "$1" = --replay-frames ]; then for f in "$2"/*.frame; do echo "{\\"kind\\":\\"replay_frame\\",\\"file\\":\\"$(basename "$f")\\"}"; done; exit 0; fi
 while [ $# -gt 0 ]; do case "$1" in --output) out=$2; shift 2;; --cohort) cohort=$2; shift 2;; *) shift;; esac; done
-echo "frames=\${DRE_TERMINAL_FRAMES:-none} profile=\${DRE_COMPONENT_PROFILE:-none} environment=\${H107_STAND_IN_ENVIRONMENT:-none}" >&2
+echo "frames=\${DRE_TERMINAL_FRAMES:-none} profile=\${DRE_COMPONENT_PROFILE:-none} environment=\${H107_STAND_IN_ENVIRONMENT:-none} burn=$(cat burn.toml 2>/dev/null || echo none)" >&2
 [ -n "\${DRE_TERMINAL_FRAMES:-}" ] && echo frame > "$DRE_TERMINAL_FRAMES/frame-00000.frame"
 [ -n "\${STAND_IN_FAIL:-}" ] && exit 1
 echo "{\\"cohort\\":\\"$cohort\\"}" > "$out"`;
@@ -37,6 +37,7 @@ function world({ budgetMinutes = 240, used = 0, ceiling = 160 } = {}) {
       seed4: { dir: join(dir, 'final-A-seed4'), model_sha256: sha('model'), config_sha256: sha('final-A-seed4') } },
     shards: { dir: join(dir, 'shards'), sha256: list.sha256 }, deadlines, trusted_inventory: inventory,
     locks: { runner: join(dir, 'runner.lock'), gpu: join(dir, 'gpu.lock') }, environment_file: file('env.sh', 'export H107_STAND_IN_ENVIRONMENT=sourced\n'),
+    fusion_config: { dir: join(dir, 'fusion'), burn_toml_sha256: file('fusion/burn.toml', 'max_blocks=1').sha256, cubecl_toml_sha256: file('fusion/cubecl.toml', 'cache').sha256 },
     budget: { file: budget, minutes: budgetMinutes, shard_reserve_minutes: 10, test_ceiling_minutes: ceiling } }));
   return { dir, pins: pins.path, out: join(dir, 'out'), budget };
 }
@@ -62,7 +63,8 @@ test('runs every shard of a set in order under the locks, records provenance and
   // Candidate and cohort shards save no frames.
   expect(run(w, 'candidate', 'cohort').exitCode).toBe(0);
   expect(read(join(w.out, 'candidate-cohort', '01', 'provenance.json')).environment).not.toContain('DRE_TERMINAL_FRAMES');
-  expect(readFileSync(join(w.out, 'candidate-cohort', '01', 'eval.err'), 'utf8')).toContain('frames=none profile=1 environment=sourced');
+  expect(readFileSync(join(w.out, 'candidate-cohort', '01', 'eval.err'), 'utf8')).toContain('frames=none profile=1 environment=sourced burn=max_blocks=1');
+  expect(read(join(w.out, 'candidate-cohort', '01', 'provenance.json')).working_directory).toBe(join(w.dir, 'fusion'));
   // Replays read the control decision shards' frames.
   expect(run(w, 'replay_candidate', 'decision').exitCode).toBe(0);
   expect(readFileSync(join(w.out, 'replay_candidate-decision', '02', 'replay.jsonl'), 'utf8')).toContain('frame-00000.frame');
@@ -115,6 +117,10 @@ test('refuses changed pins and arms outside the registration', () => {
   writeFileSync(join(w.dir, 'env.sh'), 'export PATH=/elsewhere\n');
   expect(run(w, 'control', 'cohort').exitCode).toBe(3);
   expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8')).toContain('environment file differs from its pin');
+  writeFileSync(join(w.dir, 'env.sh'), 'export H107_STAND_IN_ENVIRONMENT=sourced\n');
+  writeFileSync(join(w.dir, 'fusion', 'burn.toml'), 'max_blocks=5');
+  expect(run(w, 'control', 'cohort').exitCode).toBe(3);
+  expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8')).toContain('burn.toml or cubecl.toml differs from its pin');
 });
 
 test('stops before a shard when the minutes charged to test 2 plus its reserve would pass the ceiling, in any window', () => {

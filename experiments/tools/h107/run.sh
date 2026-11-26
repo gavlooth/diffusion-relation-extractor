@@ -26,7 +26,7 @@
 # replay.jsonl), run.json; frames/ for the control decision arm.
 # usage: DRE_SOURCE_COMMIT=SHA bash experiments/tools/h107/run.sh PINS ARM SET OUT_ROOT   (writes OUT_ROOT/ARM-SET/NN)
 set -euo pipefail
-PINS=$1 ARM=$2 SET=$3 ROOT=$4
+PINS=$(realpath "$1") ARM=$2 SET=$3 ROOT=$(realpath -m "$4")
 pin() { jq -er "$1" "$PINS"; }
 [ -n "${DRE_SOURCE_COMMIT:-}" ] || { echo "DRE_SOURCE_COMMIT names the tools commit" >&2; exit 2; }
 case "$SET" in decision|cohort) ;; *) echo "SET must be decision or cohort" >&2; exit 2;; esac
@@ -46,6 +46,9 @@ RUNNER_LOCK=$(pin .locks.runner) GPU_LOCK=$(pin .locks.gpu) BUDGET=$(pin .budget
 RESERVE=$(pin .budget.shard_reserve_minutes) WRAPPER=$(pin .wrapper_seconds) ENTRY_ID=$(pin .entry)
 CEILING=$(pin .budget.test_ceiling_minutes)
 ENV_FILE=$(pin .environment_file.path) ENV_FILE_SHA256=$(pin .environment_file.sha256)
+# burn and CubeCL read burn.toml and cubecl.toml from the working directory: the binary runs in the pinned directory
+# holding the production files ([fusion.beam_search] max_blocks = 1; any larger value panics at fuser.rs:123).
+FUSION_DIR=$(pin .fusion_config.dir) BURN_TOML_SHA256=$(pin .fusion_config.burn_toml_sha256) CUBECL_TOML_SHA256=$(pin .fusion_config.cubecl_toml_sha256)
 OUT=$ROOT/$ARM-$SET
 mkdir -p "$OUT"
 status() { echo "$(date -Is) $*" >> "$OUT/status.txt"; }
@@ -92,6 +95,8 @@ print(sum(p['minutes'] for p in map(json.loads, filter(str.strip, lines))
 PY
 }
 [ "$(sha "$ENV_FILE")" = "$ENV_FILE_SHA256" ] || { status "environment file differs from its pin; not run"; exit 3; }
+[ "$(sha "$FUSION_DIR/burn.toml")" = "$BURN_TOML_SHA256" ] && [ "$(sha "$FUSION_DIR/cubecl.toml")" = "$CUBECL_TOML_SHA256" ] \
+  || { status "burn.toml or cubecl.toml differs from its pin; not run"; exit 3; }
 source "$ENV_FILE"
 status "waiting for both locks as pid $$ $(whoami)@$(hostname): arm $ARM set $SET, ${#SHARDS[@]} shards"
 exec 9<>"$RUNNER_LOCK"; flock -x 9
@@ -138,17 +143,19 @@ for line in "${SHARDS[@]}"; do
     --arg binary "$BIN" --arg binary_sha256 "$BIN_SHA256" --arg source_commit "$BIN_COMMIT" --arg tools_commit "$DRE_SOURCE_COMMIT" \
     --arg bundle "${BUNDLE:-}" --arg model_sha256 "${BUNDLE_MODEL:-}" --arg config_sha256 "${BUNDLE_CONFIG:-}" \
     --arg deadlines_sha256 "$DEADLINES_SHA256" --arg inventory_sha256 "$INVENTORY_SHA256" --arg environment "${ENVIRONMENT[*]}" \
-    --arg args "${ARGS[*]}" --argjson wrapper "$WRAPPER" --arg pins_sha256 "$(sha "$PINS")" \
+    --arg args "${ARGS[*]}" --argjson wrapper "$WRAPPER" --arg pins_sha256 "$(sha "$PINS")" --arg working_directory "$FUSION_DIR" \
+    --arg burn_toml_sha256 "$BURN_TOML_SHA256" --arg cubecl_toml_sha256 "$CUBECL_TOML_SHA256" \
     '{arm:$arm,set:$set,index:$index,shard:$shard,shard_sha256:$shard_sha256,record_sha256:$record,binary:$binary,binary_sha256:$binary_sha256,
       source_commit:$source_commit,tools_commit:$tools_commit,bundle:$bundle,model_sha256:$model_sha256,config_sha256:$config_sha256,
-      deadlines_sha256:$deadlines_sha256,inventory_sha256:$inventory_sha256,environment:$environment,args:$args,wrapper_seconds:$wrapper,pins_sha256:$pins_sha256}' > "$D/provenance.json"
+      deadlines_sha256:$deadlines_sha256,inventory_sha256:$inventory_sha256,environment:$environment,args:$args,wrapper_seconds:$wrapper,pins_sha256:$pins_sha256,
+      working_directory:$working_directory,burn_toml_sha256:$burn_toml_sha256,cubecl_toml_sha256:$cubecl_toml_sha256}' > "$D/provenance.json"
   status "shard $index start ($record)"
   began=$(date +%s.%N) from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   set +e
   if [ "${ARM#replay_}" != "$ARM" ]; then
-    env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}" > "$D/replay.jsonl" 2> "$D/eval.err"
+    (cd "$FUSION_DIR" && env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}") > "$D/replay.jsonl" 2> "$D/eval.err"
   else
-    env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}" > "$D/eval.out" 2> "$D/eval.err"
+    (cd "$FUSION_DIR" && env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}") > "$D/eval.out" 2> "$D/eval.err"
   fi
   rc=$?
   set -e

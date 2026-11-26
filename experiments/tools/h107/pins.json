@@ -13,6 +13,12 @@
   "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/env.sh",
   "sha256": "0a98f1589dd79f2c41d69cddc3c91e85e190c45d6d23918230259c101eec9e72"
  },
+ "fusion_config": {
+  "reason": "burn and CubeCL read burn.toml ([fusion.beam_search] max_blocks = 1) and cubecl.toml from the working directory; without them fusion uses max_blocks 5 and eval_modes panics at burn-cubecl-fusion fuser.rs:123 (H107 run fault, 2026-11-26). The same files H105 and H106 ran with (their run scripts cd into the source tree).",
+  "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src",
+  "burn_toml_sha256": "3a18cf2d34a9ce65a6f4829ea0a725081cf36db270b7ed203c74f323b95dc668",
+  "cubecl_toml_sha256": "69fe3ec83c9b464450269ffa34286c46f072a21dc3cd0eb6c641b4a7ea341b8b"
+ },
  "binaries": {
   "control": {
    "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/bin/eval_modes-control",
