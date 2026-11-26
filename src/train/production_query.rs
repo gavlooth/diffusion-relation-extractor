@@ -6,7 +6,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::{CountState,Exposures,gold_likelihood};
+pub(crate) use triplet::{CountState,gold_likelihood};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -176,15 +176,8 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device,read_counts:bool,exposed:Option<&Exposures>)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device,read_counts,exposed)
-}
-/// The exposure of every own row of an update's microbatches as one batch (`triplet::exposures`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn triplet_exposures(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    plans:&[PlannedMicrobatch],max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device)->Result<Exposures,String> {
-    triplet::update_exposures(model,config,examples,plans,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device,false)
+    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device,read_counts:bool)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device,read_counts)
 }
 #[cfg(test)]
 pub(crate) mod exp004_tests {

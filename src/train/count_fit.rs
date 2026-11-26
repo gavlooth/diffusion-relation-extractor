@@ -180,7 +180,7 @@ fn read_microbatch(model: &RelationExtractor, config: &crate::RelationExtractorC
         tokens: documents.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
         slots_per_row: draw.max_slots, oversized_document: false };
     Ok(triplet_objective(model, config, examples, &physical, draw.max_slots, max_calls,
-        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relation_inventory, device, true, None)?.count_states)
+        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relation_inventory, device, true)?.count_states)
 }
 
 /// The law's inputs of kept states, on `device`.

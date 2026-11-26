@@ -650,8 +650,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             recovery.journal().batches.get(&hash),
             |_|max_slots,plan_query_microbatches)?;
         drop(planning_phase);
-        let relation_inventory={let _phase=profile::phase("relation_inventory",||device.clone());
-            model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?};
+        let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
         let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
         let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
@@ -663,27 +662,11 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];
             let mut objective_failure=injected.then(||FailureKind::Injected.error(format_args!(
                 "injected failure of the first batch at step {step} ({FAIL_FIRST_BATCH_AT_STEP})")));
-            // Every own row of the update runs its exposure in one batch before the microbatches.
-            let exposed=if injected {None} else {
-                device.seed(seed(state.rng_seed,step,usize::MAX-1));
-                let exposure_phase=profile::phase("exposure",||device.clone());
-                let exposed=triplet_exposures(&model,&config,&examples,&plans,max_slots,max_calls,options.own_trajectory_probability(step),
-                    step,state.rng_seed,0,pad,&relation_inventory,&device);
-                drop(exposure_phase);
-                match exposed {
-                    Ok(exposed)=>{write_phase_value(&phase_log,json!({"kind":"exposure_complete","step":step,"rows":exposed.rows()}))?;Some(exposed)},
-                    Err(error)=>{
-                        write_phase_value(&phase_log,json!({"kind":"exposure_failed","step":step,"error":error}))?;
-                        if super::production_recovery::is_fatal_cuda_error(&error) {return Err(error);}
-                        objective_failure=Some(error);None
-                    },
-                }
-            };
-            for (micro,physical) in plans.iter().enumerate().take(if exposed.is_none() {0} else {plans.len()}){
+            for (micro,physical) in plans.iter().enumerate().take(if injected {0} else {plans.len()}){
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,&relation_inventory,&device,false,exposed.as_ref()){
+                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,&relation_inventory,&device,false){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -908,7 +891,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relation_inventory,&device,false,None)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relation_inventory,&device,false)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner());
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
@@ -942,7 +925,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{CountState,gold_likelihood,triplet_exposures,triplet_objective,triplet_plans};
+pub(crate) use source_training::{CountState,gold_likelihood,triplet_objective,triplet_plans};
 #[cfg(test)]
 pub(crate) use source_training::exp004_tests;
 use source_training::{JOINT_METRIC_WIDTH,denoising_report,
