@@ -8,7 +8,7 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 
-use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, log_product};
+use crate::chain_kernels::{AliasEntry, ChainInputs, Intrinsic, Transfer, log_product};
 use crate::plan::{boolean, int};
 use crate::pointer::PointerEndpoint;
 use crate::pointer::SourcePointerContext;
@@ -645,12 +645,14 @@ impl ChainCall {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document slots");
         }
         let padded = self.padded();
+        let plain: Vec<bool> = (0..slots).map(|slot| !crate::chain_partial::program_slot(self, evidence, slot)).collect();
         let leaves = std::array::from_fn(|field| match reuse {
             Some((base, changed)) if changed != field => base.leaves[field].clone(),
             _ => {
                 let bank = &banks[field];
                 let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
-                (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0)
+                let leaf = (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0);
+                with_alias_leaves(leaf, bank, evidence, &plain, field)
             }
         });
         let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves);
@@ -676,5 +678,34 @@ impl ChainCall {
             query_source:self.query_source.clone(),
         }
     }
+}
+
+/// The alias sets `(document, slot, aliases, false)` of `field` in the slots `plain` marks.
+pub(crate) fn plain_aliases<'a>(evidence: &'a [ChainEvidence], plain: &[bool], field: usize) -> Vec<AliasEntry<'a>> {
+    evidence.iter().enumerate().flat_map(|(document, evidence)| evidence.fields.iter().enumerate()
+        .filter_map(move |(slot, fields)| match &fields[field] {
+            FieldEvidence::EndpointValues(points) if plain[slot] => Some((document, slot, points.as_slice(), false)),
+            _ => None,
+        })).collect()
+}
+
+/// `leaf [D,Q,S]` of `field` with each plain slot's alias-set leaf replaced by its exact leaf
+/// (`endpoint_leaves`: the aliases' own bytes), where the token-level leaf would sum every byte of
+/// each allowed token. The same leaf a slot program gives the set (`Leaf::EndpointSet`).
+fn with_alias_leaves(leaf: Tensor<3>, bank: &FieldBank, evidence: &[ChainEvidence], plain: &[bool], field: usize) -> Tensor<3> {
+    if field == RELATION { return leaf; }
+    let entries = plain_aliases(evidence, plain, field);
+    if entries.is_empty() { return leaf; }
+    let _alias = dre_core::profile::columns(dre_core::profile::Column::AliasLeaves, 0);
+    let [documents, slots, states] = leaf.dims();
+    let device = leaf.device();
+    let flat: Vec<usize> = entries.iter().map(|&(document, slot, _, _)| document * slots + slot).collect();
+    let mut replaced = vec![false; documents * slots];
+    for &at in &flat { replaced[at] = true; }
+    let rows = Tensor::<2>::zeros([documents * slots, states], &device)
+        .select_assign(0, int(flat.iter().map(|&at| at as i32).collect(), [flat.len()], &device),
+            crate::chain_kernels::endpoint_leaves(bank, &entries), burn::tensor::IndexingUpdateOp::Add)
+        .reshape([documents, slots, states]);
+    leaf.mask_where(boolean(replaced, [documents, slots, 1], &device).expand([documents, slots, states]), rows)
 }
 

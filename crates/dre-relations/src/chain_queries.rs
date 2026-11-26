@@ -690,12 +690,25 @@ impl ChainCall {
         let normalisers=pass.transfer.normaliser(self.gates.clone().reshape([documents*slots,groups,groups]));
         let mut programs=Vec::with_capacity(slots);let mut messages=Vec::with_capacity(slots);
         for slot in 0..slots {
-            let program=pass.inputs.programs[slot].clone().unwrap_or_else(||SlotProgram {
-                sources:(0..documents).collect(),gates:(0..documents).collect(),targets:(0..documents).map(|d|vec![(d,1.0)]).collect(),outputs:documents,masks:Vec::new(),endpoint_masks:Vec::new(),
-                segments:std::array::from_fn(|segment| {let fields:&[usize]=match segment {0=>&[0],1=>&[1,2],_=>&[3,4]};
-                    Segment {owners:(0..documents).collect(),leaves:fields.iter().map(|&field|pass.inputs.leaf(slot,field)).collect(),
-                        specs:fields.iter().map(|_|(0..documents).map(|d|(slot,Leaf::Plain(d))).collect()).collect()}
-                })
+            let program=pass.inputs.programs[slot].clone().unwrap_or_else(||{
+                // A plain slot's alias set draws within its aliases (`Leaf::EndpointSet`), as its leaf sums them.
+                let mut endpoint_masks=Vec::new();
+                let segments=std::array::from_fn(|segment| {let fields:&[usize]=match segment {0=>&[0],1=>&[1,2],_=>&[3,4]};
+                    let mut specs=Vec::with_capacity(fields.len());
+                    for &field in fields {
+                        let mut side=Vec::with_capacity(documents);
+                        for d in 0..documents {
+                            side.push((slot,match pass.condition[d].fields.get(slot).map(|fields|&fields[field]) {
+                                Some(FieldEvidence::EndpointValues(points))=>{endpoint_masks.push(points.clone());Leaf::EndpointSet(d,endpoint_masks.len()-1)}
+                                _=>Leaf::Plain(d),
+                            }));
+                        }
+                        specs.push(side);
+                    }
+                    Segment {owners:(0..documents).collect(),leaves:fields.iter().map(|&field|pass.inputs.leaf(slot,field)).collect(),specs}
+                });
+                SlotProgram {sources:(0..documents).collect(),gates:(0..documents).collect(),targets:(0..documents).map(|d|vec![(d,1.0)]).collect(),
+                    outputs:documents,masks:Vec::new(),endpoint_masks,segments}
             });
             for (segment,part) in program.segments.iter().enumerate(){for (side,specs) in part.specs.iter().enumerate(){
                 let f=if segment==0 {RELATION}else{2*segment-1+side};

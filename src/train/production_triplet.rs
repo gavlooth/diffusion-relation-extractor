@@ -705,8 +705,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let shape=call_start.map(|_|{
                     let evidence=state.to_chain_evidence(chain);
                     let program=(0..slots.plan.slots_per_row()).filter(|&slot|evidence.iter().any(|evidence|slot<evidence.fields.len()
-                        &&(evidence.supplied_endpoint_mentions.is_some()||!evidence.absent.is_empty()
-                            ||evidence.fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))))).count();
+                        &&(evidence.supplied_endpoint_mentions.is_some()||evidence.absent_at(slot).next().is_some()))).count();
                     let aliases=evidence.iter().flat_map(|evidence|evidence.fields.iter().flatten())
                         .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
                     (program,aliases)

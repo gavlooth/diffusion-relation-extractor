@@ -13,8 +13,8 @@ use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_ext
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{AliasEntry, Boundary, Differentiate, DocumentFlows, backward, complement_derivatives, endpoint_derivatives,
-    finite_shift, forward, log_product_derivative};
+use crate::chain_kernels::{AliasEntry, Boundary, Differentiate, DocumentFlows, EndpointComplementDerivatives, backward,
+    complement_derivatives, endpoint_derivatives, finite_shift, forward, log_product_derivative};
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
@@ -145,11 +145,33 @@ impl ChainCall {
         let mut complements = derivatives.complements;
         let mut endpoint_rows = derivatives.endpoint_complements;
         let mut endpoint_values = derivatives.endpoint_values;
+        // A plain slot's alias-set leaf is `endpoint_leaves` (`inputs_with`): its leaf derivative is an
+        // alias-set entry's, as in a slot program, and is kept out of the token-level leaf's.
+        let plain: Vec<bool> = inputs.programs.iter().map(Option::is_none).collect();
+        let aliases: [Option<Tensor<3, Bool>>; CHAIN_FIELDS] = std::array::from_fn(|field| {
+            let entries = if field == RELATION { Vec::new() } else { plain_aliases(evidence, &plain, field) };
+            if entries.is_empty() { return None; }
+            let flat: Vec<usize> = entries.iter().map(|&(d, slot, _, _)| d * slots + slot).collect();
+            let rows = derivatives.leaves[field].clone().reshape([documents * slots, states])
+                .select(0, crate::plan::int(flat.iter().map(|&at| at as i32).collect(), [flat.len()], &device));
+            let owned = entries.iter().map(|&(d, slot, points, except)| (d, slot, points.to_vec(), except)).collect::<Vec<_>>();
+            endpoint_rows[field] = Some(match endpoint_rows[field].take() {
+                Some(EndpointComplementDerivatives { mut entries, derivative }) => {
+                    entries.extend(owned);
+                    EndpointComplementDerivatives { entries, derivative: Tensor::cat(vec![derivative, rows], 0) }
+                }
+                None => EndpointComplementDerivatives { entries: owned, derivative: rows },
+            });
+            let mut replaced = vec![false; documents * slots];
+            for &at in &flat { replaced[at] = true; }
+            Some(crate::plan::boolean(replaced, [documents, slots, 1], &device))
+        });
         let field = |field: usize| {
             let bank = &banks[field];
             let classes = classes[field];
             let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
-            let leaf = derivatives.leaves[field].clone().mask_fill(unit.clone().expand([documents, slots, states]), 0.0);
+            let token_level = match &aliases[field] { Some(alias) => unit.clone().bool_or(alias.clone()), None => unit.clone() };
+            let leaf = derivatives.leaves[field].clone().mask_fill(token_level.expand([documents, slots, states]), 0.0);
             let (event_score, event_table) = log_product_derivative(event.clone(), bank.table.clone(), leaf.clone());
             let hidden_score = posteriors.then(|| {
                 let hidden = derivatives.leaves[field].clone()

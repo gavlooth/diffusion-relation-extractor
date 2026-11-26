@@ -142,15 +142,14 @@ fn extraction_speed_per_call_cpu(){
             })));
         }
         // The call's shape, live: slots per chain document, program slots (a slot any document
-        // reveals an endpoint alias set at, or with supplied mentions or excluded tuples), alias
-        // entries and points, re-masked rows per field, and the groups all held rows are taken in
-        // as one-slot documents (chunks of 2^26/S² rows, padded to a power of two).
+        // has supplied mentions or excluded tuples at), alias entries and points, re-masked rows
+        // per field, and the groups all held rows are taken in as one-slot documents (chunks of
+        // 2^26/S² rows, padded to a power of two).
         let states=extractor.config.denoiser.circuit_states;
         CALL_SHAPE.with(|hook|*hook.borrow_mut()=Some(Box::new(move |evidence,remasked|{
             let slots=evidence.iter().map(|evidence|evidence.fields.len()).collect::<Vec<_>>();
             let program=(0..slots.iter().copied().max().unwrap_or(0)).filter(|&slot|evidence.iter().any(|evidence|slot<evidence.fields.len()
-                &&(evidence.supplied_endpoint_mentions.is_some()||!evidence.absent.is_empty()
-                    ||evidence.fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))))).count();
+                &&(evidence.supplied_endpoint_mentions.is_some()||evidence.absent_at(slot).next().is_some()))).count();
             let aliases=evidence.iter().flat_map(|evidence|evidence.fields.iter().flatten())
                 .filter_map(|field|match field {FieldEvidence::EndpointValues(points)=>Some(points.len()),_=>None}).collect::<Vec<_>>();
             let per_field=(0..CHAIN_FIELDS).map(|field|remasked.iter().flatten().filter(|at|at.field==field).count()).collect::<Vec<_>>();

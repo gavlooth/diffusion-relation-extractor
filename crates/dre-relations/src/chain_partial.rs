@@ -279,16 +279,32 @@ fn by_objects(subjects: Subjects) -> BTreeMap<BTreeSet<[PointerEndpoint; 2]>, Ve
     groups
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: alias sets take slot programs again, as before their leaf was exact in the plain
+    /// chain; the reference the plain path is compared with.
+    pub(crate) static ALIAS_PROGRAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `slot` takes a slot program: some document has excluded tuples there or supplied
+/// mentions. An alias set alone does not; its leaf is exact in the plain chain (`inputs_with`).
+pub(crate) fn program_slot(call: &ChainCall, evidence: &[ChainEvidence], slot: usize) -> bool {
+    #[cfg(test)]
+    let aliases = ALIAS_PROGRAMS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let aliases = false;
+    (0..call.counts.len()).any(|d| slot < call.counts[d]
+        && (evidence[d].supplied_endpoint_mentions.is_some() || evidence[d].absent_at(slot).next().is_some()
+            || (aliases && evidence[d].fields[slot].iter().any(|field| matches!(field, FieldEvidence::EndpointValues(_))))))
+}
+
 /// Slot programs for evidences with tuple-set constraints or supplied mentions.
 pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
     leaves: &[Tensor<3>; CHAIN_FIELDS]) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
     let _setup = dre_core::profile::columns(dre_core::profile::Column::ProgramSetup, 0);
     let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
-        let special = (0..documents).any(|d| slot < call.counts[d]
-            && (evidence[d].supplied_endpoint_mentions.is_some() || evidence[d].fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))
-                || evidence[d].absent_at(slot).next().is_some()));
-        if !special { return None; }
+        if !program_slot(call, evidence, slot) { return None; }
         let mut rows = Rows::new(banks, slot);
         for (document, evidence) in evidence.iter().enumerate() {
             if slot >= call.counts[document] {
