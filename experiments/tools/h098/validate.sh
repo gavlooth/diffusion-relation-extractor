@@ -13,7 +13,7 @@ R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 SRC=$(cd "$(dirname "$0")/../../.." && pwd)
 source "$(dirname "$0")/rule.sh"
 BIN=$R5/h098/build/bin/eval_modes
-BIN_SHA256=EVAL_SHA256_PIN
+BIN_SHA256=a1d0685bc323e20623f4254ab2f6ba9e67979383fe6ef06ce62e1a56919f14b9
 BUNDLE=$R5/h096/run/final-A
 COHORT=/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json
 INVENTORY=$SRC/data/h070-trusted-facts.json

@@ -11,7 +11,7 @@ SRC=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT=$1
 COPIES=$R5/h096/run
 EVAL=$R5/h098/build/bin/eval_modes
-EVAL_SHA256=EVAL_SHA256_PIN
+EVAL_SHA256=a1d0685bc323e20623f4254ab2f6ba9e67979383fe6ef06ce62e1a56919f14b9
 case "$OUT" in "$R5"/h098/*) ;; *) echo "OUT must be under $R5/h098" >&2; exit 2;; esac
 if [ -e "$OUT" ]; then echo "$OUT exists; use a fresh OUT" >&2; exit 2; fi
 mkdir -p "$OUT"
