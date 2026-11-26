@@ -1,7 +1,7 @@
 {
   "id": "H098-futility-stop-non-empty-best-reported",
   "created": "2026-11-26T00:10:25Z",
-  "status": "registered",
+  "status": "killed",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h098/decide.mjs ENTRY TEST OUT_DIR",
@@ -156,6 +156,14 @@
       "at": "2026-11-26",
       "result": "experiments/results/H098-tier2-tartu-futility.json (commit ec8baebf748744ad6856c3acdc35e127d2279f7c)",
       "summary": "diagnose.sh on dgx-christos (eval_modes a1d0685b at 84025a3), decided by decide.mjs: all 8 Tartu rows stop by futility (FutilityStop, stalled 2): final-A at calls 11, 12, 11, 14 (66-80 slots, Tartu done in 15 calls, 101 s), final-B at calls 12, 11, 10, 11 (77-93 slots, 13 calls, 73 s). Trusted facts lost against the best recorded later state: final-A 6 (2, 1, 1, 2) against 6 predicted, final-B 5 (1, 2, 1, 1) against 5 predicted; seed difference 1."
+    },
+    "tier_3": {
+      "verdict": "COST_TOO_HIGH",
+      "at": "2026-11-26",
+      "result": "experiments/results/H098-tier3-validation.json (commit 10232b96fbfa6bba43e075cb3b461565d3b6fbe0)",
+      "consequence": "re-register on a smaller cohort or setting",
+      "run": "started 01:41:46 (remote clock) on H096 final-A (optimizer_steps 8094, model.bpk ee6a740c...) with eval_modes a1d0685b at 84025a3; stopped by the registered first-batch rule at 1,502.9 s (exit 143). eval_modes wrote nothing to stdout or stderr before the stop, so no progress line, projection, report, termination histogram, best-pass readout or count numbers exist; whether the 1,500 s went to one slow document of the first batch is not known from the output.",
+      "reading": "Tier 2 showed the rule stops every Tartu row at calls 10-14 (73-101 s per copy for Tartu alone); tier 3 shows that is not enough to finish the first batch of the cohort within 1,500 s. Which documents held the batch is not recorded (no trace was registered for tier 3)."
     }
   }
 }
