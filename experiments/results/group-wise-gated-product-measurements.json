@@ -1,0 +1,497 @@
+{
+ "kind": "group_wise_gated_product_measurements",
+ "date": "2026-11-26",
+ "source_commit": "35e855ef9243e79ae4b2fc356268026452cfc2f7",
+ "host": "dgx-christos, both locks; outputs under slot-born-opbench/gw",
+ "binaries_sha256": {
+  "prod_train": "1767a7c62876fa80801fe143e3185ed73e67e6a9bffff0cf147d884025e3f803",
+  "eval_modes": "2f5fd5bc077c2eecbd428658ce33340005d4953902109f6747722756dc50354f"
+ },
+ "tests": {
+  "cpu": "dre-relations --lib --skip _gpu --skip _cuda: 93 passed; root --features cuda --lib (batched_, count_fit, reader, source_training::triplet::tests::): 22 passed",
+  "gpu": "dre-relations --features cuda --lib _gpu _cuda --include-ignored (DRE_TEST_GPU=1): 11 passed"
+ },
+ "single_operation_timings": {
+  "before": "slot-born-opbench/opbench.log (2026-11-25, earlier commit; held_row_laws was then held_row_sweep)",
+  "cells": {
+   "gated_product D4 Q32": {
+    "before_median_seconds": 0.001431693,
+    "before_operations": 2.0,
+    "before_skipped": null,
+    "before_name": "gated_product",
+    "after_median_seconds": [
+     0.000759214,
+     0.000616991
+    ],
+    "after_operations": 2.0,
+    "after_largest_elements": 131072
+   },
+   "forward_sweep D4 Q32": {
+    "before_median_seconds": 0.200661307,
+    "before_operations": 8097.0,
+    "before_skipped": null,
+    "before_name": "forward_sweep",
+    "after_median_seconds": [
+     0.11619294,
+     0.121214325
+    ],
+    "after_operations": 8097.0,
+    "after_largest_elements": 131072
+   },
+   "backward_sweep D4 Q32": {
+    "before_median_seconds": 0.212756993,
+    "before_operations": 8835.0,
+    "before_skipped": null,
+    "before_name": "backward_sweep",
+    "after_median_seconds": [
+     0.149379152,
+     0.145838882
+    ],
+    "after_operations": 8835.0,
+    "after_largest_elements": 131072
+   },
+   "backward_sweep_differentiating D4 Q32": {
+    "before_median_seconds": 0.481260006,
+    "before_operations": 20545.0,
+    "before_skipped": null,
+    "before_name": "backward_sweep_differentiating",
+    "after_median_seconds": [
+     0.317846378,
+     0.310076033
+    ],
+    "after_operations": 21911.0,
+    "after_largest_elements": 131072
+   },
+   "posterior D4 Q32": {
+    "before_median_seconds": 0.792198479,
+    "before_operations": 29698.0,
+    "before_skipped": null,
+    "before_name": "posterior",
+    "after_median_seconds": [
+     0.541181644,
+     0.551007598
+    ],
+    "after_operations": 31074.0,
+    "after_largest_elements": 131072
+   },
+   "replacement_partitions_all_slots D4 Q32": {
+    "before_median_seconds": 0.137767612,
+    "before_operations": 788.0,
+    "before_skipped": null,
+    "before_name": "replacement_partitions_all_slots",
+    "after_median_seconds": [
+     0.018210749,
+     0.014778008
+    ],
+    "after_operations": 567.0,
+    "after_largest_elements": 4194304
+   },
+   "scores D4 Q32": {
+    "before_median_seconds": 0.280493837,
+    "before_operations": 1582.0,
+    "before_skipped": null,
+    "before_name": "scores",
+    "after_median_seconds": [
+     0.015892387,
+     0.014674008
+    ],
+    "after_operations": 437.0,
+    "after_largest_elements": 4194304
+   },
+   "dependence D4 Q32": {
+    "before_median_seconds": 4.195800777,
+    "before_operations": 229932.0,
+    "before_skipped": null,
+    "before_name": "dependence",
+    "after_median_seconds": [
+     0.4723127,
+     0.502913553
+    ],
+    "after_operations": 32091.0,
+    "after_largest_elements": 4194304
+   },
+   "held_row_laws D4 Q32": {
+    "before_median_seconds": 2.450936772,
+    "before_operations": 29775.0,
+    "before_skipped": null,
+    "before_name": "held_row_sweep",
+    "after_median_seconds": [
+     0.517347262,
+     0.52551058
+    ],
+    "after_operations": 19404.0,
+    "after_largest_elements": 1048576
+   },
+   "gated_product D52 Q32": {
+    "before_median_seconds": 0.013108083,
+    "before_operations": 2.0,
+    "before_skipped": null,
+    "before_name": "gated_product",
+    "after_median_seconds": [
+     0.00083147,
+     0.00065091
+    ],
+    "after_operations": 2.0,
+    "after_largest_elements": 1703936
+   },
+   "forward_sweep D52 Q32": {
+    "before_median_seconds": 2.045927607,
+    "before_operations": 8097.0,
+    "before_skipped": null,
+    "before_name": "forward_sweep",
+    "after_median_seconds": [
+     0.16718395,
+     0.174279059
+    ],
+    "after_operations": 8097.0,
+    "after_largest_elements": 1703936
+   },
+   "backward_sweep D52 Q32": {
+    "before_median_seconds": 0.693502964,
+    "before_operations": 8835.0,
+    "before_skipped": null,
+    "before_name": "backward_sweep",
+    "after_median_seconds": [
+     0.20881585,
+     0.210939951
+    ],
+    "after_operations": 8835.0,
+    "after_largest_elements": 1703936
+   },
+   "backward_sweep_differentiating D52 Q32": {
+    "before_median_seconds": 1.5038952970000001,
+    "before_operations": 20545.0,
+    "before_skipped": null,
+    "before_name": "backward_sweep_differentiating",
+    "after_median_seconds": [
+     0.389802945,
+     0.392033872
+    ],
+    "after_operations": 21911.0,
+    "after_largest_elements": 1703936
+   },
+   "posterior D52 Q32": {
+    "before_median_seconds": 3.850945683,
+    "before_operations": 29698.0,
+    "before_skipped": null,
+    "before_name": "posterior",
+    "after_median_seconds": [
+     0.966339227,
+     0.95152079
+    ],
+    "after_operations": 31074.0,
+    "after_largest_elements": 1703936
+   },
+   "replacement_partitions_all_slots D52 Q32": {
+    "before_median_seconds": 1.7099469489999999,
+    "before_operations": 8168.0,
+    "before_skipped": null,
+    "before_name": "replacement_partitions_all_slots",
+    "after_median_seconds": [
+     0.095083319,
+     0.094148671
+    ],
+    "after_operations": 567.0,
+    "after_largest_elements": 54525952
+   },
+   "scores D52 Q32": {
+    "before_median_seconds": 3.433041831,
+    "before_operations": 16342.0,
+    "before_skipped": null,
+    "before_name": "scores",
+    "after_median_seconds": [
+     0.112512759,
+     0.113547625
+    ],
+    "after_operations": 668.0,
+    "after_largest_elements": 54525952
+   },
+   "dependence D52 Q32": {
+    "before_median_seconds": null,
+    "before_operations": null,
+    "before_skipped": "warm-up over 20 s",
+    "before_name": "dependence",
+    "after_median_seconds": [
+     1.1039911,
+     1.24551629
+    ],
+    "after_operations": 33751.0,
+    "after_largest_elements": 54525952
+   },
+   "held_row_laws D52 Q32": {
+    "before_median_seconds": null,
+    "before_operations": null,
+    "before_skipped": "warm-up over 20 s",
+    "before_name": "held_row_sweep",
+    "after_median_seconds": [
+     1.765935432,
+     1.736311924
+    ],
+    "after_operations": 19404.0,
+    "after_largest_elements": 16777216
+   }
+  }
+ },
+ "tartu_gold_off": {
+  "before": {
+   "H098 final-A calls": 100.8,
+   "H100 first3 calls": 98.1,
+   "diag-loss run1 calls": 94.2,
+   "diag-loss run1 document done at": 102
+  },
+  "after": [
+   {
+    "process_seconds": 97.167449015,
+    "calls": 15,
+    "call_seconds": 70.99,
+    "peak_process_mib": 5849
+   },
+   {
+    "process_seconds": 77.532979257,
+    "calls": 15,
+    "call_seconds": 65.41,
+    "peak_process_mib": 5891
+   }
+  ]
+ },
+ "training_update": {
+  "options": "H087 options (equal to final-A's recorded options), output changed; copy of H096 final-A; stop at 8095; hang timeout 1260 s",
+  "before": {
+   "H082 step 8089": 581.5,
+   "H087 steps 8089-8094": [
+    615.9,
+    1077.2,
+    987.3,
+    915.0,
+    274.3,
+    753.1
+   ],
+   "H087 step 8091 (same microbatch shapes as 8095 bar one document)": {
+    "seconds": 987.3,
+    "peak_committed_bytes": 46149237760,
+    "components": {
+     "triplet_network": {
+      "seconds": 13.9,
+      "operations": 128864
+     },
+     "graph_attention_update": {
+      "seconds": 0.4,
+      "operations": 4495
+     },
+     "triplet_own_posterior": {
+      "seconds": 59.9,
+      "operations": 833555
+     },
+     "triplet_count_laws": {
+      "seconds": 1.6,
+      "operations": 25569
+     },
+     "exposure_pre_openings": {
+      "seconds": 1.0,
+      "operations": 12864
+     },
+     "exposure_frame": {
+      "seconds": 0.7,
+      "operations": 12055
+     },
+     "extract_call_pass": {
+      "seconds": 14.0,
+      "operations": 188370
+     },
+     "extract_call_draw": {
+      "seconds": 26.0,
+      "operations": 252174
+     },
+     "extract_call_scores": {
+      "seconds": 127.2,
+      "operations": 1528430
+     },
+     "extract_soft_mask": {
+      "seconds": 84.5,
+      "operations": 1185359
+     },
+     "exposure_soft_mask_set": {
+      "seconds": 0.9,
+      "operations": 15372
+     },
+     "extract_call_dependence": {
+      "seconds": 130.3,
+      "operations": 1618961
+     },
+     "attached_event_likelihood": {
+      "seconds": 77.9,
+      "operations": 1133103
+     },
+     "step_backward": {
+      "seconds": 41.0,
+      "operations": 146901
+     }
+    }
+   }
+  },
+  "after": [
+   {
+    "step": 8095,
+    "update_seconds": 410.103306662,
+    "peak_committed_bytes": 62597379584,
+    "logical_documents": 91,
+    "own_documents": 44.0,
+    "split": [
+     {
+      "part": "exposure, 32 calls",
+      "seconds": 146.1,
+      "operations": 5014765
+     },
+     {
+      "part": "\u2014 extract_call_dependence",
+      "seconds": 27.3,
+      "operations": 1047634
+     },
+     {
+      "part": "\u2014 extract_call_scores",
+      "seconds": 20.2,
+      "operations": 815172
+     },
+     {
+      "part": "\u2014 extract_soft_mask",
+      "seconds": 23.9,
+      "operations": 1006012
+     },
+     {
+      "part": "\u2014 triplet_own_posterior",
+      "seconds": 18.1,
+      "operations": 712145
+     },
+     {
+      "part": "\u2014 extract_call_draw",
+      "seconds": 11.8,
+      "operations": 204145
+     },
+     {
+      "part": "\u2014 extract_call_pass",
+      "seconds": 3.5,
+      "operations": 153976
+     },
+     {
+      "part": "\u2014 triplet_network",
+      "seconds": 17.6,
+      "operations": 135171
+     },
+     {
+      "part": "\u2014 count laws, pre-openings, soft-mask set, frame, graph",
+      "seconds": 3.7,
+      "operations": 57628
+     },
+     {
+      "part": "\u2014 not attributed",
+      "seconds": 20.0,
+      "operations": null
+     },
+     {
+      "part": "attached_event_likelihood (5)",
+      "seconds": 34.8,
+      "operations": 1012123
+     },
+     {
+      "part": "step_backward (5)",
+      "seconds": 125.4,
+      "operations": 146571
+     },
+     {
+      "part": "rest",
+      "seconds": 103.8,
+      "operations": null
+     }
+    ],
+    "step_backward_per_microbatch": [
+     65.4,
+     18.0,
+     13.7,
+     17.4,
+     11.0
+    ]
+   },
+   {
+    "step": 8095,
+    "update_seconds": 292.747854197,
+    "peak_committed_bytes": 79625163776,
+    "logical_documents": 91,
+    "own_documents": 44.0,
+    "split": [
+     {
+      "part": "exposure, 32 calls",
+      "seconds": 138.4,
+      "operations": 5014765
+     },
+     {
+      "part": "\u2014 extract_call_dependence",
+      "seconds": 28.6,
+      "operations": 1047634
+     },
+     {
+      "part": "\u2014 extract_call_scores",
+      "seconds": 21.6,
+      "operations": 815172
+     },
+     {
+      "part": "\u2014 extract_soft_mask",
+      "seconds": 23.6,
+      "operations": 1006012
+     },
+     {
+      "part": "\u2014 triplet_own_posterior",
+      "seconds": 14.6,
+      "operations": 712145
+     },
+     {
+      "part": "\u2014 extract_call_draw",
+      "seconds": 12.8,
+      "operations": 204145
+     },
+     {
+      "part": "\u2014 extract_call_pass",
+      "seconds": 3.5,
+      "operations": 153976
+     },
+     {
+      "part": "\u2014 triplet_network",
+      "seconds": 5.7,
+      "operations": 135171
+     },
+     {
+      "part": "\u2014 count laws, pre-openings, soft-mask set, frame, graph",
+      "seconds": 2.7,
+      "operations": 57628
+     },
+     {
+      "part": "\u2014 not attributed",
+      "seconds": 25.3,
+      "operations": null
+     },
+     {
+      "part": "attached_event_likelihood (5)",
+      "seconds": 31.1,
+      "operations": 1012123
+     },
+     {
+      "part": "step_backward (5)",
+      "seconds": 48.6,
+      "operations": 146571
+     },
+     {
+      "part": "rest",
+      "seconds": 74.6,
+      "operations": null
+     }
+    ],
+    "step_backward_per_microbatch": [
+     10.4,
+     9.9,
+     9.8,
+     8.9,
+     9.6
+    ]
+   }
+  ]
+ }
+}
