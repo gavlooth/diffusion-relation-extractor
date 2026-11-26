@@ -1,0 +1,95 @@
+{
+ "tier": 3,
+ "part": "rest",
+ "report": {
+  "status": "COST_TOO_HIGH",
+  "reason": "projection_over_limit",
+  "projection": {
+   "third_progress_line": "ProposedEntities 3/17 documents, 1826 s elapsed, about 8520 s remaining",
+   "seconds_since_start": 1840.434747502,
+   "projected_seconds": 10362
+  },
+  "exit": 143,
+  "seconds": 1840.832684467,
+  "part": "rest"
+ },
+ "report_text": "D9 validation report, 20 documents (first3 + rest): COST_TOO_HIGH (projection_over_limit); seconds 1840.8327; projection {\"third_progress_line\":\"ProposedEntities 3/17 documents, 1826 s elapsed, about 8520 s remaining\",\"seconds_since_start\":1840.434747502,\"projected_seconds\":10362}",
+ "progress_lines": [
+  "ProposedEntities 1/17 documents, 1248 s elapsed, about 19965 s remaining",
+  "ProposedEntities 2/17 documents, 1314 s elapsed, about 9857 s remaining",
+  "ProposedEntities 3/17 documents, 1826 s elapsed, about 8520 s remaining"
+ ],
+ "gold_measurement": [
+  {
+   "document": "Wayne Gretzky Drive",
+   "host_read_seconds": 0.04087603000000106,
+   "host_reads": 15,
+   "kind": "gold_measurement",
+   "labelled_facts": 57,
+   "queries": {
+    "calls": 3,
+    "conditioning": 9,
+    "reveal_queries": 295,
+    "score_evaluations": 1540
+   },
+   "seconds": 1156.223473327
+  },
+  {
+   "document": "Siberia Governorate",
+   "host_read_seconds": 0.015881687000000255,
+   "host_reads": 15,
+   "kind": "gold_measurement",
+   "labelled_facts": 44,
+   "queries": {
+    "calls": 3,
+    "conditioning": 9,
+    "reveal_queries": 85,
+    "score_evaluations": 464
+   },
+   "seconds": 60.264520848000004
+  },
+  {
+   "document": "Clear and Present Danger (film)",
+   "host_read_seconds": 0.04069880999999853,
+   "host_reads": 15,
+   "kind": "gold_measurement",
+   "labelled_facts": 41,
+   "queries": {
+    "calls": 3,
+    "conditioning": 9,
+    "reveal_queries": 215,
+    "score_evaluations": 1304
+   },
+   "seconds": 468.88629905
+  }
+ ],
+ "per_document_seconds": {
+  "Wayne Gretzky Drive": 1248,
+  "Siberia Governorate": 66,
+  "Clear and Present Danger (film)": 512
+ },
+ "six_document_mean_seconds": 485.1666666666667,
+ "note": "Stopped by the registered rule after three of 17 documents: projection 10,362 s against LIMIT 9,251 s. eval_modes writes its report only at the end, so no per-document D9 rows of these three exist beyond the progress and gold_measurement lines. With the six measured documents (946, 68, 71, 1,248, 66, 512 s; mean 485 s) the 20-document projection with gold on is about 9,700 s (162 GPU-minutes).",
+ "raw_input_sha256": {
+  "run.json": "f3b79ee4df53b015fdbf256e8aa18b463b8055606d8a0ca1e074735e755eb2ca",
+  "status.txt": "c089c78f22730e01f3793d2150f33edfeaff345504aab8c2a541d0ade62110c7",
+  "eval.err": "32f14d09f6bc52078dcd1c07ca444d667f1352565f41f6fe10ac5d8adf280320",
+  "eval.out": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "projection.json": "da870a3a535aa9775567fa16cef99c0f676d80e925f278ee68971a187e3b7de6",
+  "cohort-rest.json": "2a6bcde743b8c76212e54f8d1e7409084d9e4f25bf1f0e1db4e798dbe09799a1",
+  "deadlines.json": "d616cf6c6f5f851ca9067c22c378912b869eca5d112b526e005478fdd63a5139"
+ },
+ "run": {
+  "host": "dgx-christos",
+  "run_dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h100/rest",
+  "command": "cd slot-born-opbench/h100/build/src && setsid nohup timeout 9900 bash experiments/tools/h100/run.sh rest $R5/h100/rest 9251 1892",
+  "status_lines": [
+   "02:55:41 h100 part rest start: bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A optimizer_steps 8094 model.bpk ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381; documents 17; gold likelihood on; manifest 2a6bcde743b8c762; limit 9251 s; hang 1892 s; wrapper 9551 s",
+   "03:16:42 progress ProposedEntities 1/17 documents, 1248 s elapsed, about 19965 s remaining",
+   "03:17:47 progress ProposedEntities 2/17 documents, 1314 s elapsed, about 9857 s remaining",
+   "03:26:22 progress ProposedEntities 3/17 documents, 1826 s elapsed, about 8520 s remaining",
+   "03:26:22 STOP (projection_over_limit, projection 10362s): COST_TOO_HIGH",
+   "03:26:22 eval ended: {\"part\":\"rest\",\"exit\":143,\"seconds\":1840.832684467,\"stopped\":\"projection_over_limit\"}"
+  ]
+ }
+}
