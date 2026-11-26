@@ -55,7 +55,7 @@ fn per_slot_exclusion_holds_at_its_slot_only_and_matches_enumeration(){
         let holds=|s:&Vec<[usize;5]>,slot:usize|s[slot]==[1,0,1,1,1];
         let z=toy.log_mass(&target,&target).exp();let marginal=host(call.marginals(&[target.clone()]).relation);
         for slot in 0..2 {for relation in 0..3 {
-            let expected=toy.sequences().iter().filter(|s|Toy::contains(&target,s)&&s[slot][0]==relation).map(|s|toy.probability(s)/z).sum::<f64>();
+            let expected=toy.sequences().iter().filter(|s|Toy::contains(&target,s)&&s[slot][0]==relation).map(|s|toy.probability(s)*toy.soft_weight(s,&target)/z).sum::<f64>();
             assert!((marginal[slot*3+relation]-expected).abs()<3e-5,"slot {slot} relation {relation}");
         }}
         let mass=|evidence:&ChainEvidence,slot:usize|toy.sequences().iter().filter(|s|Toy::contains(evidence,s)&&holds(s,slot)).map(|s|toy.probability(s)).sum::<f64>();
