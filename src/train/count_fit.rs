@@ -562,52 +562,25 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             Ok(done)
         }
         Some("reset") => {
-            // H112: the bundle with its count network at the initial values under the seed
-            // (reset_count_network: zero pooled projections, output layer and gates, so the residual
-            // is exactly zero), every other tensor checked byte-identical to the source's.
-            let device = burn::prelude::Device::ndarray().autodiff();
+            // H112: the one conversion from v17 (`convert_count_baseline`): the count network at its
+            // initial values under the seed, its Adam state zeroed, every other tensor byte-identical
+            // to the source's, config and manifest under the current identity.
             let source = path("--bundle")?;
             let target = path("--out")?;
             let seed = flag(args, "--seed")?.parse::<u64>().map_err(|e| format!("--seed: {e}"))?;
-            let mut model = super::checkpoint_bundle::load_bundle(&source, &device).map_err(|e| e.to_string())?.model;
-            device.seed(seed);
-            model.denoiser.reset_count_network(&device);
-            super::checkpoint_bundle::write_weights_copy(&source, &target, &model).map_err(|e| e.to_string())?;
-            reset_check(&source, &target, seed)
+            let conversion = super::checkpoint_conversion::convert_count_baseline(&source, &target, seed).map_err(|e| e.to_string())?;
+            reset_check(&source, &target, conversion)
         }
         _ => Err("usage: count_fit select|read|fit|reset ...".into()),
     }
 }
 
-/// H112: checks the reset copy `target` of `source`. Every tensor outside the count network is
-/// byte-identical to the source's; the count network's pooled projections, output layer and gates
-/// are zero, so the count residual is exactly zero: on a batch of inputs with a flat baseline the
-/// law loaded from the copy is exactly flat on each row's support. Returns the copy's model,
-/// config and manifest sha256 for the look's pins.
-fn reset_check(source: &Path, target: &Path, seed: u64) -> Result<Value, String> {
-    use burn::store::burn_pack::Reader;
+/// H112: checks the converted bundle `target` of `source` as `load_bundle` reads it: on a batch of
+/// inputs with a flat baseline its law is exactly flat on each row's support, so the count residual
+/// is zero. Returns the conversion's report with the copy's model, config and manifest sha256 for the
+/// look's pins.
+fn reset_check(source: &Path, target: &Path, conversion: Value) -> Result<Value, String> {
     use super::checkpoint_bundle::{CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, checksum};
-    const ZERO_AFTER_RESET: [&str; 4] = ["denoiser.count_document.", "denoiser.count_slot.", "denoiser.count_output.", "denoiser.count_gates"];
-    let tensors = |dir: &Path| Reader::from_file_exact(dir.join(WEIGHTS_FILE)).and_then(Reader::into_tensors).map_err(|e| e.to_string());
-    let (old, new) = (tensors(source)?, tensors(target)?);
-    if old.len() != new.len() { return Err("the copy's tensor inventory differs from the source's".into()); }
-    let old = old.iter().map(|tensor| (tensor.name.clone(), tensor)).collect::<BTreeMap<_, _>>();
-    let (mut identical, mut count) = (0usize, Vec::new());
-    for tensor in &new {
-        let bytes = tensor.to_bytes().map_err(|e| e.to_string())?;
-        let before = old.get(&tensor.name).ok_or_else(|| format!("the source lacks {}", tensor.name))?.to_bytes().map_err(|e| e.to_string())?;
-        let (bytes, before): (&[u8], &[u8]) = (&bytes, &before);
-        if tensor.name.starts_with("denoiser.count_") {
-            let zero = bytes.iter().all(|&byte| byte == 0);
-            if !zero && ZERO_AFTER_RESET.iter().any(|prefix| tensor.name.starts_with(prefix)) {
-                return Err(format!("{} is not zero after the reset", tensor.name));
-            }
-            count.push(json!({"name": tensor.name, "zero": zero, "payload_sha256": sha256_hex(&sha256(bytes))}));
-        } else {
-            if bytes != before { return Err(format!("{} differs from the source", tensor.name)); }
-            identical += 1;
-        }
-    }
     let device = burn::prelude::Device::ndarray();
     let bundle = super::checkpoint_bundle::load_bundle(target, &device).map_err(|e| e.to_string())?;
     let width = 2 * bundle.config.denoiser.hidden;
@@ -624,7 +597,7 @@ fn reset_check(source: &Path, target: &Path, seed: u64) -> Result<Value, String>
         let values = &law[row * support..row * support + input.prior_log_masses.len()];
         if values.iter().any(|value| value.to_bits() != values[0].to_bits()) { return Err(format!("the reset law is not flat on row {row}: the residual is not zero")); }
     }
-    Ok(json!({"kind": "reset_complete", "copy": target, "seed": seed, "identical_tensors": identical, "count_tensors": count, "law_rows_flat": rows,
+    Ok(json!({"kind": "reset_complete", "copy": target, "conversion": conversion, "law_rows_flat": rows,
         "model_sha256": checksum(&target.join(WEIGHTS_FILE)).map_err(|e| e.to_string())?,
         "config_sha256": checksum(&target.join(CONFIG_FILE)).map_err(|e| e.to_string())?,
         "manifest_sha256": checksum(&target.join(MANIFEST_FILE)).map_err(|e| e.to_string())?,

@@ -282,14 +282,20 @@ strict v14 source: four intrinsic coordinates without Adam state, its pinned opt
 and all fifteen retired stop/continue momentum channels in addition to the twelve retained registers.
 Native load never accepts either layout interchangeably.
 
-Count residual under the level-conditioned baseline (H112, merged 2026-11-27): a bundle whose count
-network was fitted under the level-blind baseline p_H062(C = n̂ + m) (final-A and every earlier
-bundle) is not valid with the level-conditioned baseline NegBin(k + n, t·q): its residual corrects
-a law the decoder no longer uses. `load_bundle` (`src/train/checkpoint_bundle.rs`) checks the
-manifest's `model` identity (`multilingual_semantic_relation_soft_masked_slots_born_s1024_v17`)
-and the config's, both unchanged by H112 and H113, so today it loads such a bundle without
-complaint. The only valid route is `count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED`,
-which zeroes the residual and checks every other tensor byte-identical; the reset copy keeps the
-source's identity strings, so the loader cannot tell it from the stale source. Making the loader
-refuse requires a new model identity, with the reset as the conversion and with the v15
-count-input and faithful conversions retargeted; that is not done (reported to the lead).
+Count residual under the level-conditioned baseline (H112, merged 2026-11-27; identity 2026-11-27): a
+count network fitted under the level-blind baseline p_H062(C = n̂ + m) is not valid with the
+level-conditioned baseline NegBin(k + n, t·q): its residual corrects a law the decoder no longer
+uses. Such bundles (final-A and every earlier one) carry the model identity
+`multilingual_semantic_relation_soft_masked_slots_born_s1024_v17`; the current identity is `..._v18`.
+`load_bundle` (`src/train/checkpoint_bundle.rs`), which extraction, evaluation, the count fit and
+training resume all read through, refuses v17 and names the one conversion from it:
+`count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED`
+(`src/train/checkpoint_conversion/count_baseline.rs`). It reads the source through a
+conversion-only reader, puts the count network back at its initial values under the seed (zero pooled
+projections, output layer and gates, so the residual is exactly zero; parameter IDs kept), zeroes
+the count network's Adam moments and local clocks, writes config and manifest under the current
+identity with their new hashes, adds `count_baseline_conversion.json`, and checks every other tensor,
+moment, clock and member byte-identical to the source's. The v15 count-input conversion and both
+faithful conversions (v13, v14) write the current identity directly: they install the current
+count network at its initial values with fresh IDs and no Adam state (v13: zero moments and clock),
+which is the same reset, so their output is valid under the level-conditioned baseline.

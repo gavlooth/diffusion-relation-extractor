@@ -8,7 +8,9 @@
 //! converted law is the prior; 8094's v15 residual was
 //! within 0.0006 nats of it), with fresh parameter IDs and no Adam state. Every other tensor, ID,
 //! moment, clock, cursor and member is kept byte for byte. A v15 bundle given to `load_bundle` is
-//! refused by its model identity and named for this conversion.
+//! refused by its model identity and named for this conversion. The new count network is the one
+//! `count_fit reset` gives (zero residual, no stale Adam state), so the output is valid under the
+//! level-conditioned count baseline and carries the current identity (H112).
 use super::*;
 
 pub const COUNT_INPUTS_CONVERSION_FILE: &str = "count_inputs_conversion.json";
