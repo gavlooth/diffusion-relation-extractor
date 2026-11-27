@@ -623,12 +623,13 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     let record=rows.iter().zip(&at).filter(|(row,_)|row.host.slots>0&&!row.births.terminal&&!row.births.cap_terminal).map(|(_,&d)|d).collect::<Vec<_>>();
     if !record.is_empty() {
         let _phase=dre_core::profile::component("extract_soft_mask",||step.hidden.device());
-        let marginals=soft_mask_marginals(step,&evidence,reference)?;
+        let untempered=soft_mask_pass(step,&evidence);
+        let marginals=untempered.canonical_marginals(reference)?;
         let mut remasked=vec![Vec::new();documents.len()];
         for (report,_,document) in &outcomes {if record.contains(document) {remasked[*document]=report.remasked.clone();}}
         #[cfg(test)]
         tests::CALL_SHAPE.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(&evidence,&remasked);});
-        let left_out=remasked_marginals(step,&evidence,&remasked,&held,&owners,reference)?;
+        let left_out=remasked_marginals(&untempered,&remasked,&held,&owners,reference)?;
         state.record_call(step,&marginals,&left_out,&record.iter().map(|&document|documents[document].row).collect::<Vec<_>>());
     }
     outcomes.into_iter().map(|(report,values,document)|{
@@ -1255,25 +1256,25 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
     Ok(())
 }
 
-/// The marginals the next soft mask is built from: the call's circuit at temperature 1, whatever
-/// the decoding temperature (S1 Algorithm 2 takes the soft mask from the model's distribution;
-/// S2 §5 puts γ on sampling), the same as training's first pass at temperature 1.
-fn soft_mask_marginals(step:&TripletStep,evidence:&[ChainEvidence],reference:&FieldReference)
-    ->Result<dre_relations::chain_circuit::CanonicalFieldMarginals,String>{
-    step.call.untempered().canonical_field_marginals(evidence,reference)
+/// The pass the next soft mask is built from: the call's circuit at temperature 1, whatever the
+/// decoding temperature (S1 Algorithm 2 takes the soft mask from the model's distribution; S2 §5
+/// puts γ on sampling), the same as training's first pass at temperature 1. Its marginals
+/// (`ConditionPass::canonical_marginals`) and the re-masked fields' laws share its sweeps.
+fn soft_mask_pass(step:&TripletStep,evidence:&[ChainEvidence])->dre_relations::chain_circuit::ConditionPass{
+    step.call.untempered().condition_pass(evidence)
 }
 
 /// The soft-mask law of each field the call re-masks, at temperature 1 like the rest of the soft
-/// mask: its exact canonical leave-one-out law given every other revealed field,
-/// per field index with the owners re-masked there. `remasked[d]`: chain document d's re-masked
-/// fields; `owners[d]`: its chain positions' owners.
-fn remasked_marginals(step:&TripletStep,evidence:&[ChainEvidence],remasked:&[Vec<FieldRef>],held:&HeldRows,owners:&[Vec<usize>],reference:&FieldReference)
+/// mask (`untempered` from `soft_mask_pass`): its exact canonical leave-one-out law given every
+/// other revealed field, per field index with the owners re-masked there. `remasked[d]`: chain
+/// document d's re-masked fields; `owners[d]`: its chain positions' owners.
+fn remasked_marginals(untempered:&dre_relations::chain_circuit::ConditionPass,remasked:&[Vec<FieldRef>],held:&HeldRows,owners:&[Vec<usize>],reference:&FieldReference)
     ->Result<Vec<(usize,dre_relations::chain_circuit::CanonicalFieldMarginals,Vec<usize>)>,String> {
     if remasked.iter().all(Vec::is_empty){return Ok(Vec::new());}
     let at=remasked.iter().zip(owners).map(|(fields,owners)|(0..owners.len())
         .map(|position|std::array::from_fn(|field|fields.iter().any(|at|at.field==field&&at.slot==position))).collect::<Vec<[bool;CHAIN_FIELDS]>>())
         .collect::<Vec<_>>();
-    let laws=step.call.untempered().left_out_canonical_marginals(evidence,&at,held,reference)?;
+    let laws=untempered.left_out_canonical_marginals(&at,held,reference)?;
     Ok(laws.into_iter().map(|(field,marginals)|{
         let held_owners=at.iter().zip(owners).flat_map(|(at,owners)|at.iter().zip(owners).filter(|(at,_)|at[field]).map(|(_,&owner)|owner)).collect();
         (field,marginals,held_owners)

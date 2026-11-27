@@ -79,7 +79,7 @@ fn equal_one_row_at_a_time(call:&ChainCall,condition:&[ChainEvidence],rows:&[(us
     let queries=base.dims().1;
     let r=base.potentials[RELATION].dims()[2];
     for group in [usize::MAX,1] {
-        let (_,laws)=call.left_out_laws(condition,&at,&held,group).unwrap();
+        let laws=call.condition_pass(condition).left_out_laws(&at,&held,group).unwrap();
         let fields=laws.iter().map(|law|law.0).collect::<Vec<_>>();
         let mut expected_fields=rows.iter().map(|row|row.2).collect::<Vec<_>>();expected_fields.sort();expected_fields.dedup();
         assert_eq!(fields,expected_fields,"one law per held field");
@@ -155,7 +155,7 @@ fn many_rows(counts:&[usize],queries:usize,states:usize,width:usize,field:usize,
     // All rows in one pass, and groups of 256 and of 4 rows (the pass's byte-law element budget).
     let per_row=4*width;
     let relation=[usize::MAX,per_row*256,per_row*4].map(|elements|{
-        let (_,laws)=call.left_out_laws(&condition,&at,&held,elements).unwrap_or_else(|error|panic!("{rows} rows: {error}"));
+        let laws=call.condition_pass(&condition).left_out_laws(&at,&held,elements).unwrap_or_else(|error|panic!("{rows} rows: {error}"));
         let (_,relation,_)=laws.into_iter().next().expect("the held field's laws");
         let relation=values(relation);
         assert!(relation.iter().all(|v|v.is_finite()),"{rows} rows, {elements} elements per pass: nonfinite held law");
@@ -389,6 +389,34 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
     }}
 }
 
+/// A pass's posterior and β messages come from its kept forward sweep and one differentiating
+/// backward sweep: bitwise the separate sweeps they replaced (`posterior_aliases` of the condition
+/// under itself, a plain backward sweep), on plain and program slots, at the call's temperature
+/// and at 1, whichever of the two is asked first.
+#[test]
+fn pass_posterior_and_messages_equal_their_own_sweeps_cpu(){
+    for bytes in [1,3] {for unit in [false,true] {for posterior_first in [true,false] {
+        let (call,condition)=program_case(bytes);
+        let call=if unit {call.untempered()} else {call};
+        let what=|part:&str|format!("{part}: {bytes} bytes, untempered {unit}, posterior first {posterior_first}");
+        let pass=call.condition_pass(&condition);
+        let own=backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,None).empty_beta;
+        if !posterior_first {let _=pass.right();}
+        let (relation,aliases)=pass.swept_posterior().clone();
+        let (_,expected,expected_aliases)=call.without_autodiff().posterior_aliases(&condition,&condition);
+        assert_eq!(values(relation),values(expected),"{}",what("relation law"));
+        for (f,(law,expected)) in aliases.into_iter().zip(expected_aliases).enumerate() {
+            assert_eq!(values(law),values(expected),"{}",what(&format!("alias law {f}")));
+        }
+        let right=pass.right();
+        assert_eq!(right.len(),own.len());
+        for (slot,((b,s),(eb,es))) in right.iter().zip(&own).enumerate() {
+            assert_eq!(values(b.clone()),values(eb.clone()),"{}",what(&format!("β at slot {slot}")));
+            assert_eq!(values(s.clone()),values(es.clone()),"{}",what(&format!("β scale at slot {slot}")));
+        }
+    }}}
+}
+
 /// (name, condition, target ⊇ condition) on documents of 3/2/3 slots (document 1 padded) with
 /// three bytes per token: alias sets at subject fields, at object fields, at both among hidden
 /// fields, and the last case with an excluded tuple making slot 1 a program slot, so alias sets
@@ -477,7 +505,7 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     for (f,law) in aliases.into_iter().enumerate() {out.push((format!("own alias posterior {f}"),values(law)));}
     let mut held=held_rows(&plain);
     let at=condition.iter().map(|evidence|vec![std::array::from_fn(|f|f==RELATION);evidence.fields.len()]).collect::<Vec<_>>();
-    let (_,laws)=plain.left_out_laws(condition,&at,&held,usize::MAX).unwrap();
+    let laws=plain.condition_pass(condition).left_out_laws(&at,&held,usize::MAX).unwrap();
     for (field,relation,aliases) in laws {
         out.push((format!("held relation law {field}"),values(relation)));
         for (f,law) in aliases.into_iter().enumerate() {out.push((format!("held alias law {field}/{f}"),values(law)));}
@@ -611,7 +639,7 @@ fn single_operation_timings_gpu(){
         let at=vec![(0..q).map(|slot|{let mut flags=[false;CHAIN_FIELDS];flags[RELATION]=slot<q.div_ceil(4);flags}).collect::<Vec<_>>();d];
         let rows=(d*q.div_ceil(4)).next_power_of_two();
         bench("held_row_laws",d,q,rows.min((GATED_ELEMENTS/s2).max(1))*s2,&mut ||{
-            let _=call.left_out_laws(&condition,&at,&held,ChainCall::HELD_ROW_ELEMENTS).unwrap();});
+            let _=call.condition_pass(&condition).left_out_laws(&at,&held,ChainCall::HELD_ROW_ELEMENTS).unwrap();});
         // f. the joint draw with its host read.
         bench("joint_draw",d,q,d*s2,&mut ||{let _=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));});
     }}

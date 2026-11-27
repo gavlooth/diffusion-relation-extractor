@@ -13,8 +13,8 @@ use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_ext
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{AliasEntry, Boundary, Differentiate, DocumentFlows, EndpointComplementDerivatives, backward,
-    complement_derivatives, endpoint_derivatives, finite_shift, forward, log_product_derivative};
+use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, Forward,
+    Intrinsic, Transfer, backward, complement_derivatives, endpoint_derivatives, finite_shift, forward, log_product_derivative};
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
@@ -133,13 +133,27 @@ impl ChainCall {
         }
         let intrinsic = self.intrinsic();
         let transfer = self.transfer(&intrinsic);
-        let mut inputs = self.inputs(evidence, condition);
+        let banks = self.banks(condition);
+        let mut inputs = self.inputs_with(evidence, condition, &banks, None);
         inputs.boundary = boundary;
         let pass = forward(&inputs, &intrinsic, &transfer, true);
+        let (derivatives, _) = self.swept_derivatives(evidence, condition, &banks, &inputs, &intrinsic, &transfer, &pass,
+            masked, flows, posteriors);
+        (pass.log_evidence, derivatives)
+    }
+
+    /// `derivatives` from `pass`, the kept forward sweep of `inputs` (this call's inputs of
+    /// `evidence` under `condition`, built from `banks`), and the β messages entering each slot's
+    /// EMPTY branch that its backward sweep forms on the way (`Backward::empty_beta`).
+    #[allow(clippy::too_many_arguments)]
+    fn swept_derivatives(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
+        inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, pass: &Forward, masked: bool, flows: bool, posteriors: bool)
+        -> (InputDerivatives, Vec<(Tensor<2>, Tensor<1>)>) {
+        let (documents, slots, states) = self.dims();
+        let device = self.gates.device();
         let classes = std::array::from_fn(|field| self.potentials[field].dims()[2]);
-        let derivatives = backward(&inputs, &intrinsic, &transfer, &pass, Some(Differentiate { flows, classes })).derivatives
-            .expect("a sweep that differentiates");
-        let banks = self.banks(condition);
+        let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { flows, classes }));
+        let derivatives = swept.derivatives.expect("a sweep that differentiates");
         let padded = self.padded();
         let mut values = derivatives.values;
         let mut complements = derivatives.complements;
@@ -321,7 +335,7 @@ impl ChainCall {
             }).collect(),2);
             (std::array::from_fn(|field| fields[field].soft.clone().expect("soft evidence")),end)
         });
-        (pass.log_evidence, InputDerivatives {
+        (InputDerivatives {
             potentials: std::array::from_fn(|field| fields[field].potential.clone()),
             tables: std::array::from_fn(|field| fields[field].table.clone()),
             bytes: std::array::from_fn(|field| fields[field + 1].bytes.clone().expect("byte derivative")),
@@ -330,7 +344,7 @@ impl ChainCall {
             relation: fields[RELATION].posterior.clone(),
             gates: derivatives.gates, initial_gates: derivatives.initial_gates,
             virtual_evidence, flows: derivatives.flows.map(pack),
-        })
+        }, swept.empty_beta)
     }
 
     /// ∂/∂a and ∂/∂log π of the split relation normalisers (`ChainCall::relation_normalisers`;
@@ -362,6 +376,16 @@ impl ChainCall {
         let call = self.conditioned_bytes(condition);
         let (log_z, d) = call.derivatives(evidence, condition, false, false, true, boundary);
         (log_z, d.relation.expect("relation posterior"), d.aliases.expect("alias posteriors"))
+    }
+
+    /// `posterior_aliases` of `condition` under itself from a pass's kept forward sweep `pass` of
+    /// `inputs` (this conditioned call's inputs of `condition` under itself, built from `banks`):
+    /// the relation and alias laws and the β messages entering each slot's EMPTY branch that the
+    /// backward sweep forms on the way. The call has slots.
+    pub(crate) fn swept_posterior_aliases(&self, condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS], inputs: &ChainInputs,
+        transfer: &Transfer, pass: &Forward) -> (Tensor<3>, [Tensor<4>; 4], Vec<(Tensor<2>, Tensor<1>)>) {
+        let (d, empty_beta) = self.swept_derivatives(condition, condition, banks, inputs, &self.intrinsic(), transfer, pass, false, false, true);
+        (d.relation.expect("relation posterior"), d.aliases.expect("alias posteriors"), empty_beta)
     }
 
     /// Σ_t sign_t ℓ_t per document through the likelihood operation; with `flows` the

@@ -11,9 +11,12 @@ use crate::pointer::PointerEndpoint;
 use crate::plan::{boolean,int};
 
 /// The filtered law for one condition. Both FFBS and posterior queries read
-/// the identical conditioned byte and token banks. Repeated draws reuse the tape.
+/// the identical conditioned byte and token banks. Repeated draws reuse the tape;
+/// posterior queries reuse the kept forward sweep and one backward sweep.
 pub struct ConditionPass {
     condition: Vec<ChainEvidence>,
+    /// The pass's evidence is its condition: its sweep is the condition's posterior sweep.
+    own: bool,
     call: ChainCall,
     /// The call's banks under the condition; `None` without slots.
     banks: Option<[FieldBank;CHAIN_FIELDS]>,
@@ -21,6 +24,8 @@ pub struct ConditionPass {
     transfer: Transfer,
     forward: Forward,
     generic_draw: OnceCell<GenericDraw>,
+    /// The condition's relation and alias laws in chain layout (`swept_posterior`).
+    swept: OnceCell<(Tensor<3>,[Tensor<4>;4])>,
     posterior: OnceCell<HostPosterior>,
     right: OnceCell<Vec<(Tensor<2>,Tensor<1>)>>,
 }
@@ -61,8 +66,39 @@ impl ConditionPass {
         let banks=(call.dims().1>0).then(||call.banks(condition));
         let inputs=match &banks {Some(banks)=>call.inputs_with(evidence,condition,banks,None),None=>call.inputs(evidence,condition)};
         let forward=forward(&inputs,&intrinsic,&transfer,true);
-        Self {call,banks,inputs,transfer,forward,condition:condition.to_vec(),generic_draw:OnceCell::new(),
-            posterior:OnceCell::new(),right:OnceCell::new()}
+        Self {call,banks,inputs,transfer,forward,own:evidence==condition,condition:condition.to_vec(),generic_draw:OnceCell::new(),
+            swept:OnceCell::new(),posterior:OnceCell::new(),right:OnceCell::new()}
+    }
+
+    /// The β messages entering each slot's EMPTY branch: from the posterior's backward sweep when
+    /// it ran first, else from a backward sweep of their own.
+    fn right(&self)->&Vec<(Tensor<2>,Tensor<1>)> {
+        self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta)
+    }
+
+    /// The condition's relation and alias laws in chain layout (`ChainCall::posterior_aliases` of
+    /// the condition under itself) from this pass's forward sweep and one differentiating backward
+    /// sweep, whose β messages become `right`. The pass's evidence is its condition and it has slots.
+    fn swept_posterior(&self)->&(Tensor<3>,[Tensor<4>;4]) {
+        self.swept.get_or_init(||{
+            assert!(self.own,"a posterior of a pass whose evidence is its condition");
+            let banks=self.banks.as_ref().expect("a pass with slots");
+            let (relation,aliases,right)=self.call.swept_posterior_aliases(&self.condition,banks,&self.inputs,&self.transfer,&self.forward);
+            let _=self.right.set(right);
+            (relation,aliases)
+        })
+    }
+
+    /// `ChainCall::canonical_field_marginals` of the condition under itself, from this pass's sweeps.
+    pub fn canonical_marginals(&self,reference:&FieldReference)->Result<CanonicalFieldMarginals,String>{
+        let call=&self.call;
+        call.check_canonical(&self.condition,reference)?;
+        let (log_evidence,relation,aliases)=if call.dims().1==0 {call.raw_marginals(&self.condition,&self.condition)} else {
+            let (relation,aliases)=self.swept_posterior().clone();
+            let (relation,aliases)=call.in_rows(relation,aliases);
+            (self.forward.log_evidence.clone(),relation,aliases)
+        };
+        call.canonical_marginals(&EvidencePosterior{evidence:self.condition.clone(),log_evidence,relation,aliases},reference)
     }
 
     /// The inputs of `call` under `evidence` and this pass's condition, where `call` and
@@ -81,10 +117,10 @@ impl ConditionPass {
     /// pass as keep the pass's gated partial products (G·rows·S elements) within `GATED_ELEMENTS`:
     /// the plain slots by the plain chain, the program slots as one stacked program. One host read.
     fn replacement_partitions(&self,variants:&[ChainInputs])->Vec<Vec<f64>>{
-        use crate::chain_kernels::{add_messages,backward,Layout,renormalise,slot_program,weigh};
+        use crate::chain_kernels::{add_messages,Layout,renormalise,slot_program,weigh};
         let (d,q,states)=self.call.dims();
         if q==0||variants.is_empty() {return vec![Vec::new();variants.len()];}
-        let right=self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta);
+        let right=self.right();
         let device=self.call.gates.device();
         let (plain,programs):(Vec<(usize,usize)>,Vec<(usize,usize)>)=(0..variants.len()).flat_map(|k|(0..q).map(move |s|(k,s)))
             .partition(|&(k,s)|variants[k].programs[s].is_none());
@@ -136,9 +172,103 @@ impl ConditionPass {
 
     fn posterior(&self)->&HostPosterior {
         self.posterior.get_or_init(||{
-            let (_,relation,aliases)=self.call.posterior_aliases(&self.condition,&self.condition);
+            let (relation,aliases)=self.swept_posterior().clone();
             HostPosterior {relation:host(relation),aliases:aliases.map(host)}
         })
+    }
+
+    /// The held-row conditional law at each requested row and field (`at[d][s][f]`) of the
+    /// condition, per field with requested rows. Remove precisely one observation; keep
+    /// paired-mention and tuple constraints in the posterior.
+    pub fn left_out_canonical_marginals(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,reference:&FieldReference)
+        ->Result<Vec<(usize,CanonicalFieldMarginals)>,String>{
+        let laws=self.left_out_laws(at,held,ChainCall::HELD_ROW_ELEMENTS)?;
+        laws.into_iter().map(|(field,relation,aliases)|Ok((field,self.call.project_canonical(relation,aliases,reference)?))).collect()
+    }
+
+    /// Per field with requested rows, the held-row relation and alias laws of the condition in
+    /// head layout, zero at rows not requested.
+    ///
+    /// A held row's law is its document's law with that one slot's field replaced by the held law
+    /// and hidden. Every other slot is the condition's, so the messages entering the slot (after its
+    /// transfer) and leaving it are this pass's: its forward sweep and `right` give them for every
+    /// row, and each row's law is its slot alone between them. The rows of all fields are taken
+    /// together as one-slot documents, at most `group_elements` byte-law elements of rows per pass.
+    fn left_out_laws(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,group_elements:usize)
+        ->Result<Vec<(usize,Tensor<3>,[Tensor<4>;4])>,String>{
+        let (base,condition)=(&self.call,&self.condition);
+        if at.len()!=base.counts.len()||at.iter().zip(&base.counts).any(|(a,&n)|a.len()!=n){
+            return Err("invalid held marginal row selection".into());
+        }
+        let device=base.gates.device();let (documents,_,states)=base.dims();let r=base.potentials[0].dims()[2];
+        let queries=base.queries;
+        let fields=(0..CHAIN_FIELDS).filter(|&f|at.iter().flatten().any(|flags|flags[f])).collect::<Vec<_>>();
+        // (field, document, slot, head-layout row) of every requested row, field by field.
+        let rows=fields.iter().flat_map(|&field|base.documents.iter().enumerate().flat_map(move |(d,doc)|doc.slots.iter().enumerate()
+            .filter(move |&(s,_)|at[d][s][field]).map(move |(s,&q)|(field,d,s,doc.row*queries+q)))).collect::<Vec<_>>();
+        let mut laws=fields.iter().map(|&field|(field,Tensor::<2>::zeros([base.rows*queries,r],&device),
+            base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();Tensor::<2>::zeros([base.rows*queries,t*c],&device)})))
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            // Slot-major `[Q·D,S]`: row s·D + d is document d's message at slot s.
+            let messages=|list:&[(Tensor<2>,Tensor<1>)]|(Tensor::cat(list.iter().map(|m|m.0.clone()).collect(),0),
+                Tensor::cat(list.iter().map(|m|m.1.clone()).collect(),0));
+            let start=messages(&self.forward.relation_entry);
+            let end=messages(self.right());
+            let held_calls=fields.iter().map(|&field|base.held_field(held,field)).collect::<Vec<_>>();
+            let per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>().max(1);
+            // Rows per pass are also capped by their gated partial products (G·rows·S); powers of two (the
+            // last row repeated, its extra results unread), so calls meet few distinct shapes.
+            let largest=(group_elements/per_row).min(GATED_ELEMENTS/(self.transfer.groups*states).max(1)).max(1);
+            for group in rows.chunks(1<<largest.ilog2()) {
+                let count=group.len().next_power_of_two();
+                let padded=group.iter().chain(std::iter::repeat_n(group.last().expect("chunks are nonempty"),count-group.len()))
+                    .collect::<Vec<_>>();
+                let pairs=padded.iter().map(|&&(_,d,s,_)|(d,s)).collect::<Vec<_>>();
+                let lists=pairs.iter().map(|&(d,s)|(d,vec![s])).collect::<Vec<_>>();
+                let mut call=base.picked_slots(&lists);
+                for (&field,held_call) in fields.iter().zip(&held_calls) {
+                    if !padded.iter().any(|&&(f,..)|f==field) {continue;}
+                    let replaced=held_call.picked_slots(&lists);
+                    let mine=boolean(padded.iter().map(|&&(f,..)|f==field).collect(),[count,1,1],&device);
+                    call.potentials[field]=call.potentials[field].clone()
+                        .mask_where(mine.clone().expand(call.potentials[field].dims()),replaced.potentials[field].clone());
+                    if field!=RELATION {
+                        let f=field-1;
+                        let dims=call.byte_log_probabilities[f].dims();
+                        call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone()
+                            .mask_where(mine.clone().reshape([count,1,1,1]).expand(dims),replaced.byte_log_probabilities[f].clone());
+                        if let (Some(sums),Some(held_sums))=(call.byte_sums.as_mut(),replaced.byte_sums.as_ref()) {
+                            sums[f]=sums[f].clone().mask_where(mine.clone().expand(sums[f].dims()),held_sums[f].clone());
+                        }
+                    }
+                }
+                let conditions=padded.iter().map(|&&(_,d,s,_)|ChainEvidence{fields:vec![condition[d].fields[s].clone()],
+                    absent:condition[d].absent.clone(),slot_absent:vec![condition[d].slot_absent(s).to_vec()],supplied_endpoint_mentions:condition[d].supplied_endpoint_mentions.clone()})
+                    .collect::<Vec<_>>();
+                let mut evidence=conditions.clone();
+                for (row,&&(field,..)) in padded.iter().enumerate() {evidence[row].fields[0][field]=FieldEvidence::Hidden;}
+                let at=int(pairs.iter().map(|&(d,s)|(s*documents+d) as i32).collect(),[count],&device);
+                let boundary=Boundary{start:(start.0.clone().select(0,at.clone()),start.1.clone().select(0,at.clone())),
+                    end:(end.0.clone().select(0,at.clone()),end.1.clone().select(0,at))};
+                let (z,p,a)=call.posterior_aliases_between(&evidence,&conditions,Some(boundary));
+                if host(z).iter().any(|mass|!mass.is_finite()){return Err("held evidence has zero mass".into());}
+                for (field,relation,aliases) in &mut laws {
+                    let mine=group.iter().enumerate().filter(|(_,row)|row.0==*field).collect::<Vec<_>>();
+                    if mine.is_empty() {continue;}
+                    let source=int(mine.iter().map(|(row,_)|*row as i32).collect(),[mine.len()],&device);
+                    let target=int(mine.iter().map(|(_,row)|row.3 as i32).collect(),[mine.len()],&device);
+                    *relation=relation.clone().select_assign(0,target.clone(),p.clone().reshape([count,r]).select(0,source.clone()),IndexingUpdateOp::Add);
+                    for (out,mass) in aliases.iter_mut().zip(&a) {
+                        let [_,_,t,c]=mass.dims();
+                        *out=out.clone().select_assign(0,target.clone(),mass.clone().reshape([count,t*c]).select(0,source.clone()),IndexingUpdateOp::Add);
+                    }
+                }
+            }
+        }
+        Ok(laws.into_iter().map(|(field,relation,aliases)|(field,relation.reshape([base.rows,queries,r]),
+            std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();aliases[f].clone().reshape([base.rows,queries,t,c])})))
+            .collect())
     }
 }
 
@@ -206,7 +336,7 @@ impl ChainCall {
         let (documents,_,states)=plain_call.dims();
         let labels=plain_call.potentials[RELATION].dims()[2];
         let device=plain_call.gates.device();
-        let right=pass.right.get_or_init(||backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,None).empty_beta);
+        let right=pass.right();
         // The pass's messages `[Q·D, ·]`: document d at slot s is row s·D + d.
         let messages=|list:&[(Tensor<2>,Tensor<1>)]|(Tensor::cat(list.iter().map(|m|m.0.clone()).collect(),0),
             Tensor::cat(list.iter().map(|m|m.1.clone()).collect(),0));
@@ -294,7 +424,14 @@ impl ChainCall {
                 self.byte_log_probabilities.each_ref().map(|v|{let [_,_,t,c]=v.dims();Tensor::zeros([self.rows,self.queries,t,c],&device)}));
         }
         let (log_z,relation,aliases)=self.posterior_aliases(evidence,condition);
-        (log_z,self.to_rows(relation),aliases.map(|p|{let [_,_,t,c]=p.dims();
+        let (relation,aliases)=self.in_rows(relation,aliases);
+        (log_z,relation,aliases)
+    }
+
+    /// Chain-layout relation and alias laws `[Dd,Qm,·]` in head layout `[rows,queries,·]`.
+    fn in_rows(&self,relation:Tensor<3>,aliases:[Tensor<4>;4])->(Tensor<3>,[Tensor<4>;4]){
+        let (d,q,_)=self.dims();
+        (self.to_rows(relation),aliases.map(|p|{let [_,_,t,c]=p.dims();
             self.to_rows(p.reshape([d,q,t*c])).reshape([self.rows,self.queries,t,c])}))
     }
 
@@ -469,106 +606,8 @@ impl ChainCall {
     }
 
     /// Byte-law (and for laws, table) elements of the rows one pass takes together
-    /// (`left_out_canonical_marginals`, `slot_queries`).
+    /// (`ConditionPass::left_out_canonical_marginals`, `slot_queries`).
     const HELD_ROW_ELEMENTS:usize=1<<26;
-
-    /// The held-row conditional law at each requested row and field (`at[d][s][f]`), per field
-    /// with requested rows. Remove precisely one observation; keep paired-mention and tuple
-    /// constraints in the posterior.
-    pub fn left_out_canonical_marginals(&self,condition:&[ChainEvidence],at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,reference:&FieldReference)
-        ->Result<Vec<(usize,CanonicalFieldMarginals)>,String>{
-        let (base,laws)=self.left_out_laws(condition,at,held,Self::HELD_ROW_ELEMENTS)?;
-        laws.into_iter().map(|(field,relation,aliases)|Ok((field,base.project_canonical(relation,aliases,reference)?))).collect()
-    }
-
-    /// The conditioned call and, per field with requested rows, the held-row relation and alias
-    /// laws in head layout, zero at rows not requested.
-    ///
-    /// A held row's law is its document's law with that one slot's field replaced by the held law
-    /// and hidden. Every other slot is the base's, so the messages entering the slot (after its
-    /// transfer) and leaving it are the base's: one base sweep gives them for every row, and each
-    /// row's law is its slot alone between them. The rows of all fields are taken together as
-    /// one-slot documents, at most `group_elements` byte-law elements of rows per pass.
-    fn left_out_laws(&self,condition:&[ChainEvidence],at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,group_elements:usize)
-        ->Result<(Self,Vec<(usize,Tensor<3>,[Tensor<4>;4])>),String>{
-        if at.len()!=self.counts.len()||at.iter().zip(&self.counts).any(|(a,&n)|a.len()!=n){
-            return Err("invalid held marginal row selection".into());
-        }
-        let base=self.without_autodiff().conditioned_bytes(condition);
-        let device=base.gates.device();let (documents,_,states)=base.dims();let r=base.potentials[0].dims()[2];
-        let queries=base.queries;
-        let fields=(0..CHAIN_FIELDS).filter(|&f|at.iter().flatten().any(|flags|flags[f])).collect::<Vec<_>>();
-        // (field, document, slot, head-layout row) of every requested row, field by field.
-        let rows=fields.iter().flat_map(|&field|base.documents.iter().enumerate().flat_map(move |(d,doc)|doc.slots.iter().enumerate()
-            .filter(move |&(s,_)|at[d][s][field]).map(move |(s,&q)|(field,d,s,doc.row*queries+q)))).collect::<Vec<_>>();
-        let mut laws=fields.iter().map(|&field|(field,Tensor::<2>::zeros([base.rows*queries,r],&device),
-            base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();Tensor::<2>::zeros([base.rows*queries,t*c],&device)})))
-            .collect::<Vec<_>>();
-        if !rows.is_empty() {
-            let intrinsic=base.intrinsic();let transfer=base.transfer(&intrinsic);
-            let inputs=base.inputs(condition,condition);
-            let pass=forward(&inputs,&intrinsic,&transfer,true);
-            // Slot-major `[Q·D,S]`: row s·D + d is document d's message at slot s.
-            let messages=|list:&[(Tensor<2>,Tensor<1>)]|(Tensor::cat(list.iter().map(|m|m.0.clone()).collect(),0),
-                Tensor::cat(list.iter().map(|m|m.1.clone()).collect(),0));
-            let start=messages(&pass.relation_entry);
-            let end=messages(&backward(&inputs,&intrinsic,&transfer,&pass,None).empty_beta);
-            let held_calls=fields.iter().map(|&field|base.held_field(held,field)).collect::<Vec<_>>();
-            let per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>().max(1);
-            // Rows per pass are also capped by their gated partial products (G·rows·S); powers of two (the
-            // last row repeated, its extra results unread), so calls meet few distinct shapes.
-            let largest=(group_elements/per_row).min(GATED_ELEMENTS/(transfer.groups*states).max(1)).max(1);
-            for group in rows.chunks(1<<largest.ilog2()) {
-                let count=group.len().next_power_of_two();
-                let padded=group.iter().chain(std::iter::repeat_n(group.last().expect("chunks are nonempty"),count-group.len()))
-                    .collect::<Vec<_>>();
-                let pairs=padded.iter().map(|&&(_,d,s,_)|(d,s)).collect::<Vec<_>>();
-                let lists=pairs.iter().map(|&(d,s)|(d,vec![s])).collect::<Vec<_>>();
-                let mut call=base.picked_slots(&lists);
-                for (&field,held_call) in fields.iter().zip(&held_calls) {
-                    if !padded.iter().any(|&&(f,..)|f==field) {continue;}
-                    let replaced=held_call.picked_slots(&lists);
-                    let mine=boolean(padded.iter().map(|&&(f,..)|f==field).collect(),[count,1,1],&device);
-                    call.potentials[field]=call.potentials[field].clone()
-                        .mask_where(mine.clone().expand(call.potentials[field].dims()),replaced.potentials[field].clone());
-                    if field!=RELATION {
-                        let f=field-1;
-                        let dims=call.byte_log_probabilities[f].dims();
-                        call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone()
-                            .mask_where(mine.clone().reshape([count,1,1,1]).expand(dims),replaced.byte_log_probabilities[f].clone());
-                        if let (Some(sums),Some(held_sums))=(call.byte_sums.as_mut(),replaced.byte_sums.as_ref()) {
-                            sums[f]=sums[f].clone().mask_where(mine.clone().expand(sums[f].dims()),held_sums[f].clone());
-                        }
-                    }
-                }
-                let conditions=padded.iter().map(|&&(_,d,s,_)|ChainEvidence{fields:vec![condition[d].fields[s].clone()],
-                    absent:condition[d].absent.clone(),slot_absent:vec![condition[d].slot_absent(s).to_vec()],supplied_endpoint_mentions:condition[d].supplied_endpoint_mentions.clone()})
-                    .collect::<Vec<_>>();
-                let mut evidence=conditions.clone();
-                for (row,&&(field,..)) in padded.iter().enumerate() {evidence[row].fields[0][field]=FieldEvidence::Hidden;}
-                let at=int(pairs.iter().map(|&(d,s)|(s*documents+d) as i32).collect(),[count],&device);
-                let boundary=Boundary{start:(start.0.clone().select(0,at.clone()),start.1.clone().select(0,at.clone())),
-                    end:(end.0.clone().select(0,at.clone()),end.1.clone().select(0,at))};
-                let (z,p,a)=call.posterior_aliases_between(&evidence,&conditions,Some(boundary));
-                if host(z).iter().any(|mass|!mass.is_finite()){return Err("held evidence has zero mass".into());}
-                for (field,relation,aliases) in &mut laws {
-                    let mine=group.iter().enumerate().filter(|(_,row)|row.0==*field).collect::<Vec<_>>();
-                    if mine.is_empty() {continue;}
-                    let source=int(mine.iter().map(|(row,_)|*row as i32).collect(),[mine.len()],&device);
-                    let target=int(mine.iter().map(|(_,row)|row.3 as i32).collect(),[mine.len()],&device);
-                    *relation=relation.clone().select_assign(0,target.clone(),p.clone().reshape([count,r]).select(0,source.clone()),IndexingUpdateOp::Add);
-                    for (out,mass) in aliases.iter_mut().zip(&a) {
-                        let [_,_,t,c]=mass.dims();
-                        *out=out.clone().select_assign(0,target.clone(),mass.clone().reshape([count,t*c]).select(0,source.clone()),IndexingUpdateOp::Add);
-                    }
-                }
-            }
-        }
-        let laws=laws.into_iter().map(|(field,relation,aliases)|(field,relation.reshape([base.rows,queries,r]),
-            std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();aliases[f].clone().reshape([base.rows,queries,t,c])})))
-            .collect();
-        Ok((base,laws))
-    }
 
     /// Confidence of the proposed canonical value and held-row leave-one-out
     /// of revealed predictions. Other slots' original messages are reused.
