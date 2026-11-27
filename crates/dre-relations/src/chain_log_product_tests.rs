@@ -78,6 +78,17 @@ fn cases(device:&Device){
     let (total,flags)=counted(a.clone(),b.clone());assert_eq!(flags,vec![1.0]);close(&total,&expected,1e-5);
     let (actual_da,actual_db)=log_product_derivative(a,b,d);
     close(&host(actual_da),&da,2e-4);close(&host(actual_db),&db,2e-4);
+    // Many sub-ulp contributions must not disappear in the streaming reduction.
+    // After two leading units, 1024 terms of EPSILON/2 change a leaf by about 3e-5.
+    let values=1026;
+    let mut potentials=vec![-95.0+(f32::EPSILON/2.0).ln();values];potentials[0]=0.0;potentials[1]=-95.0;
+    let mut table=vec![0.0;values];table[0]=-95.0;
+    let a=tensor(potentials,[1,1,values],device);let b=tensor(table,[1,values,1],device);
+    let d=tensor(vec![1.0],[1,1,1],device);let (expected,da,db)=oracle(&a,&b,&d);
+    let (total,flags)=counted(a.clone(),b.clone());assert_eq!(flags,vec![1.0]);
+    close(&[total[0]+95.0],&[expected[0]+95.0],1e-5);
+    let (actual_da,actual_db)=log_product_derivative(a,b,d);
+    close(&host(actual_da),&da,1e-5);close(&host(actual_db),&db,1e-5);
     // Equality belongs to the repair path. Exercise the predicate independently of exp's rounding.
     let a=tensor(vec![0.0;2],[1,1,2],device);let b=tensor(vec![0.0;6],[1,2,3],device);
     let t=threshold(2);let mass=tensor(vec![t/2.0,t,t*2.0],[1,1,3],device);let ordinary=tensor(vec![17.0;3],[1,1,3],device);

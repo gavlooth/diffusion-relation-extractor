@@ -156,8 +156,16 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,ordinary:&View<f32>,l
             }
             value=top;
             if top>f32::cast_from(f32::NEG_INFINITY)&&top<f32::cast_from(f32::INFINITY) {
-                let mut sum=0.0f32;
-                for v in 0..a.shape(2) {sum+=(a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)]-top).exp();}
+                // A long tail can matter collectively while each term is below one ulp
+                // of the leading mass. Keep its rounding residual in the rare reduction.
+                let mut sum=0.0f32;let mut rounding=0.0f32;
+                for v in 0..a.shape(2) {
+                    let term=(a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)]-top).exp();
+                    let corrected=term-rounding;
+                    let next=sum+corrected;
+                    rounding=(next-sum)-corrected;
+                    sum=next;
+                }
                 value=top+sum.ln();
             }
         }
