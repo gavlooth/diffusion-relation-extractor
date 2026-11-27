@@ -511,6 +511,135 @@ fn far_below_leaf(depth:f64) {
     assert!(failures.is_empty(),"{}",failures.join("\n"));
 }
 
+/// Leaf normalisers whose every value term lies far below `log_product`'s shifts. In states 1 and
+/// 3 the subject start's table column holds `depth` nats between its two values and both slots'
+/// tempered potentials hold `depth` the other way; relations 1 and 2 likewise. So every term
+/// a + b of those states sits `depth` nats below max_v a + max_v b while the states' leaves are
+/// ordinary (−log 2): a product shifted only by the row and column maxima loses them in f32
+/// (about 87 nats, 103 with subnormals), N = −∞ and the leaf +∞, or the relation's n⁺ off by
+/// about `depth` with nothing raised. Against f64 enumeration of a two-slot toy at decoding
+/// temperature 0.1: every field's normaliser (N, n⁺ and N₁ of the relation), the leaves and EMPTY
+/// leaves, log Z, the posterior laws of every slot (`log_product_derivative` of the hidden fields)
+/// and ∂log Z/∂ψ, ∂log Z/∂log π against central differences of the enumerated log Z.
+#[test]
+fn leaf_normalisers_keep_terms_far_below_both_shifts_cpu(){far_apart_cases(&device());}
+
+#[test]
+fn leaf_normalisers_keep_terms_far_below_both_shifts_gpu(){far_apart_cases(&dre_core::gpu_device());}
+
+fn far_apart_cases(device:&Device) {
+    let failures=[95.0,200.0].into_iter().flat_map(|depth|far_apart_terms(device,depth)).collect::<Vec<_>>();
+    assert!(failures.is_empty(),"{} failures\n{}",failures.len(),failures.join("\n"));
+}
+
+/// The mismatches of one depth.
+fn far_apart_terms(device:&Device,depth:f64)->Vec<String> {
+    fn host<const D:usize>(x:Tensor<D>)->Vec<f64> {x.inner().into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()}
+    fn lse(terms:impl Iterator<Item=f64>)->f64 {
+        let terms=terms.collect::<Vec<_>>();
+        let top=terms.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        if top==f64::NEG_INFINITY {top} else {top+terms.iter().map(|t|(t-top).exp()).sum::<f64>().ln()}
+    }
+    let gamma=0.1;
+    let mut toy=Toy::random(23,2,4,2,3,2,false).at_temperature(gamma);
+    for state in [1,3] {
+        (toy.table[1][0][state],toy.table[1][1][state])=(-depth,0.0);
+        (toy.table[RELATION][1][state],toy.table[RELATION][2][state])=(-depth,0.0);
+    }
+    for slot in 0..2 {
+        toy.potential[1][slot]=vec![0.0,-depth];
+        (toy.potential[RELATION][slot][1],toy.potential[RELATION][slot][2])=(0.0,-depth);
+    }
+    // Slot 0 holds relation 1 and subject start 1 (the far states' value); slot 1 is hidden.
+    let mut condition=ChainEvidence::hidden(2);
+    condition.fields[0][RELATION]=FieldEvidence::Values(vec![1]);
+    condition.fields[0][1]=FieldEvidence::Values(vec![1]);
+    let (states,relations,width)=(toy.states,toy.relations(),toy.width());
+    let call=toy.call(device);
+    let mut failures=Vec::new();
+    let mut check=|what:String,actual:f64,expected:f64,tolerance:f64|{
+        let equal=if expected==f64::NEG_INFINITY {actual==expected} else {actual.is_finite()&&(actual-expected).abs()<=tolerance};
+        if !equal {failures.push(format!("depth {depth}: {what}: {actual} vs {expected}"));}
+    };
+    let relative=|expected:f64|1e-5*expected.abs().max(1.0);
+    // Normalisers: N(q,z) = log Σ_v e^{a + b}; the relation's n⁺ = N_γ⁺ − N₁⁺ + N₁ and N₁.
+    let banks=call.banks(std::slice::from_ref(&condition));
+    let normaliser=|field:usize,slot:usize,state:usize,scale:f64,values:&dyn Fn(usize)->bool|
+        lse((0..toy.potential[field][slot].len()).filter(|&v|values(v)).map(|v|toy.potential[field][slot][v]*scale+toy.table[field][v][state]));
+    for field in 0..CHAIN_FIELDS {
+        let actual=host(banks[field].normaliser.clone());
+        let all=banks[field].empty_normaliser.clone().map(host);
+        for slot in 0..2 {for state in 0..states {
+            let at=slot*states+state;
+            let expected=if field==RELATION {
+                normaliser(field,slot,state,1.0,&|r|r!=0)-normaliser(field,slot,state,gamma,&|r|r!=0)+normaliser(field,slot,state,gamma,&|_|true)
+            } else {normaliser(field,slot,state,1.0,&|_|true)};
+            check(format!("field {field} slot {slot} state {state} normaliser"),actual[at],expected,relative(expected));
+            if let Some(all)=&all {
+                let expected=normaliser(field,slot,state,gamma,&|_|true);
+                check(format!("slot {slot} state {state} N₁"),all[at],expected,relative(expected));
+            }
+        }}
+    }
+    // Leaves: a revealed set's log mass, a hidden relation's log P(fact), a hidden endpoint's 0.
+    let pass=call.condition_pass(std::slice::from_ref(&condition));
+    for field in 0..CHAIN_FIELDS {
+        let leaves=host(pass.inputs.leaves[field].clone());
+        for slot in 0..2 {for state in 0..states {
+            let expected=match (&condition.fields[slot][field],field) {
+                (FieldEvidence::Values(values),_)=>values.iter().map(|&v|toy.leaf(slot,field,state,v)).sum::<f64>().ln(),
+                (_,RELATION)=>(1..relations).map(|r|toy.leaf(slot,RELATION,state,r)).sum::<f64>().ln(),
+                _=>0.0,
+            };
+            check(format!("field {field} slot {slot} state {state} leaf"),leaves[slot*states+state],expected,relative(expected));
+        }}
+    }
+    let empty=host(pass.inputs.empty.clone());
+    for state in 0..states {
+        check(format!("slot 0 state {state} EMPTY leaf"),empty[state],f64::NEG_INFINITY,0.0);
+        let expected=toy.leaf(1,RELATION,state,0).ln();
+        check(format!("slot 1 state {state} EMPTY leaf"),empty[states+state],expected,relative(expected));
+    }
+    let log_z=enumerated(&toy,&condition,&|_|true);
+    check("log Z".into(),f64::from(values(pass.forward.log_evidence.clone())[0]),log_z,relative(log_z));
+    // Posterior laws as probabilities: a lost state takes its whole share away.
+    let law=pass.posterior();
+    for slot in 0..2 {
+        for relation in 0..relations {
+            let expected=(enumerated(&toy,&condition,&|s|s[slot][0]==relation)-log_z).exp();
+            check(format!("slot {slot} relation {relation} law"),law.relation[slot*relations+relation],expected,1e-4);
+        }
+        for field in 1..CHAIN_FIELDS {for value in 0..width {
+            let expected=(enumerated(&toy,&condition,&|s|s[slot][0]!=0&&s[slot][field]==value)-log_z).exp();
+            check(format!("slot {slot} field {field} value {value} law"),law.aliases[field-1][slot*width+value],expected,1e-4);
+        }}
+    }
+    // ∂log Z against central differences of the enumerated f64 log Z.
+    let mut attached=toy.call(&device.clone().autodiff());
+    attached.potentials=attached.potentials.clone().map(|t|t.require_grad());
+    attached.tables=attached.tables.clone().map(|t|t.require_grad());
+    let grads=attached.log_evidence(std::slice::from_ref(&condition)).sum().backward();
+    let step=1e-4;
+    let difference=|moved:&dyn Fn(&mut Toy,f64)|{
+        let at=|delta:f64|{let mut toy=toy.clone();moved(&mut toy,delta);enumerated(&toy,&condition,&|_|true)};
+        (at(step)-at(-step))/(2.0*step)
+    };
+    for field in 0..CHAIN_FIELDS {
+        let potential=host(attached.potentials[field].grad(&grads).expect("potential gradient"));
+        let classes=toy.potential[field][0].len();
+        for slot in 0..2 {for value in 0..classes {
+            let expected=difference(&|toy,delta|toy.potential[field][slot][value]+=delta);
+            check(format!("∂/∂ψ field {field} slot {slot} value {value}"),potential[slot*classes+value],expected,2e-4+1e-3*expected.abs());
+        }}
+        let table=host(attached.tables[field].grad(&grads).expect("table gradient"));
+        for value in 0..classes {for state in 0..states {
+            let expected=difference(&|toy,delta|toy.table[field][value][state]+=delta);
+            check(format!("∂/∂log π field {field} value {value} state {state}"),table[value*states+state],expected,2e-4+1e-3*expected.abs());
+        }}
+    }
+    failures
+}
+
 /// A pass's posterior and β messages come from its kept forward sweep and one differentiating
 /// backward sweep: bitwise the separate sweeps they replaced (`posterior_aliases` of the condition
 /// under itself, a plain backward sweep), on plain and program slots, at the call's temperature
