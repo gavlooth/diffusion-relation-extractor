@@ -653,7 +653,7 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device,real_enco
         mismatches.close(&host(a.denoising_metrics.clone().inner()),&host(b.denoising_metrics.clone().inner()),&format!("microbatch {micro} metrics"));
         assert!(a.relation_gradient.is_none(),"the reference's definitions are no leaf");
     }
-    let gradients=|objective:&JointObjective|objective.gradients.as_ref().expect("an attached objective has gradients");
+    fn gradients(objective:&JointObjective)->&GradientsParams {objective.gradients.as_ref().expect("an attached objective has gradients")}
     let expected=parameter_gradients(model,&reference.iter().map(gradients).collect::<Vec<_>>());
     let actual=parameter_gradients(model,&once.iter().map(gradients).chain(std::iter::once(&encoder)).collect::<Vec<_>>());
     let compared=mismatches.gradients(&expected,&actual);
