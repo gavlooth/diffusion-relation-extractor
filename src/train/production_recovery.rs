@@ -405,7 +405,9 @@ impl AllocationRecovery {
 
     pub fn leave(&self) { *self.context.active.lock() = None; }
 
-    /// Add this microbatch, then resolve/check cumulative outputs before releasing its identity.
+    /// Add one backward's gradients (a microbatch's, or the update's relation-encoder backward,
+    /// which runs outside any microbatch), then resolve/check cumulative outputs before releasing
+    /// the microbatch's identity.
     pub fn accumulate_microbatch(&self,model:&impl Module,accumulated:&mut GradientsParams,grads:GradientsParams) {
         model.visit(&mut GradientSum {accumulated,incoming:grads});
         self.finish_microbatch(model,accumulated);
