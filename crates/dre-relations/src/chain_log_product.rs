@@ -27,7 +27,7 @@ trait LogProductOps: Backend {
     fn log_product(a: FloatTensor<Self>, b: FloatTensor<Self>, counted: bool) -> FloatTensor<Self>;
     fn log_product_adjoints(a: FloatTensor<Self>, b: FloatTensor<Self>, d: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
 }
-fn repair_meta(_a: &TensorSpec, b: &TensorSpec, _mass: &TensorSpec, ordinary: &TensorSpec, counted: &bool) -> TensorSpec {
+fn repair_meta(_a: &TensorSpec, b: &TensorSpec, _mass: &TensorSpec, ordinary: &TensorSpec, _left: &TensorSpec, _right: &TensorSpec, counted: &bool) -> TensorSpec {
     TensorSpec::new(Shape::new([ordinary.shape[0], ordinary.shape[1], b.shape[2] * if *counted {2} else {1}]), ordinary.dtype)
 }
 fn correction_meta(_a: &TensorSpec, _b: &TensorSpec, _mass: &TensorSpec, _total: &TensorSpec,
@@ -35,7 +35,8 @@ fn correction_meta(_a: &TensorSpec, _b: &TensorSpec, _mass: &TensorSpec, _total:
 #[backend_extension(Cube, NdArray: cfg(any(test, feature="cpu-oracle")), Fusion)]
 trait RepairOps: Backend {
     #[fusion(meta=repair_meta)]
-    fn repair(a: FloatTensor<Self>, b: FloatTensor<Self>, mass: FloatTensor<Self>, ordinary: FloatTensor<Self>, counted: bool) -> FloatTensor<Self>;
+    fn repair(a: FloatTensor<Self>, b: FloatTensor<Self>, mass: FloatTensor<Self>, ordinary: FloatTensor<Self>,
+        left: FloatTensor<Self>, right: FloatTensor<Self>, counted: bool) -> FloatTensor<Self>;
     #[fusion(meta=correction_meta)]
     fn correction(a: FloatTensor<Self>, b: FloatTensor<Self>, mass: FloatTensor<Self>, total: FloatTensor<Self>,
         d: FloatTensor<Self>, seed: FloatTensor<Self>, minimum: FloatTensor<Self>, left: bool) -> FloatTensor<Self>;
@@ -49,18 +50,19 @@ impl Shifted {
             let device=a.device();
             return Self { a:Tensor::zeros(a.dims(), &device), b:Tensor::zeros(b.dims(), &device),
                 mass:Tensor::zeros([documents, rows, columns], &device),
-                left:Tensor::zeros([documents, rows, 1], &device), right:Tensor::zeros([documents, 1, columns], &device) };
+                left:Tensor::full([documents, rows, 1], f32::NEG_INFINITY, &device), right:Tensor::full([documents, 1, columns], f32::NEG_INFINITY, &device) };
         }
-        let left=finite_shift(a.clone().max_dim(2));
-        let right=finite_shift(b.clone().max_dim(1));
-        let (a,b)=((a.clone()-left.clone()).exp(),(b.clone()-right.clone()).exp());
+        let left=a.clone().max_dim(2);
+        let right=b.clone().max_dim(1);
+        let (a,b)=((a.clone()-finite_shift(left.clone())).exp(),(b.clone()-finite_shift(right.clone())).exp());
         let mass=a.clone().matmul(b.clone());
         Self {a,b,mass,left,right}
     }
     fn total(&self, a: Tensor<3>, b: Tensor<3>, counted: bool) -> Tensor<3> {
         let ordinary=safe_log(self.mass.clone())+self.left.clone()+self.right.clone();
         Tensor::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(
-            a.into_dispatch(), b.into_dispatch(), self.mass.clone().into_dispatch(), ordinary.into_dispatch(), counted))
+            a.into_dispatch(), b.into_dispatch(), self.mass.clone().into_dispatch(), ordinary.into_dispatch(),
+            self.left.clone().into_dispatch(), self.right.clone().into_dispatch(), counted))
     }
 }
 fn primitive<B: Backend, const D: usize>(tensor: Tensor<D>) -> FloatTensor<B> where DispatchTensor: DispatchKindConversion<B> {
@@ -131,8 +133,8 @@ impl<B:Backend+LogProductOps,C:CheckpointStrategy> LogProductOps for Autodiff<B,
 }
 
 #[cube(launch,address_type="dynamic")]
-fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,ordinary:&View<f32>,output:&mut View<f32>,
-    limit:f32,#[comptime] counted:bool) {
+fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,ordinary:&View<f32>,left:&View<f32>,right:&View<f32>,
+    output:&mut View<f32>,limit:f32,#[comptime] counted:bool) {
     let index=ABSOLUTE_POS as usize;
     let rows=a.shape(1);let columns=b.shape(2);
     if index>=a.shape(0)*rows*columns{terminate!();}
@@ -142,17 +144,22 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,ordinary:&View<f32>,o
     let unsafe_output=mass[at]<=limit;
     let mut value=ordinary[doc*ordinary.stride(0)+q*ordinary.stride(1)+z*ordinary.stride(2)];
     if unsafe_output {
-        let ab=doc*a.stride(0)+q*a.stride(1);let bb=doc*b.stride(0)+z*b.stride(2);
-        let mut top=f32::cast_from(f32::NEG_INFINITY);
-        for v in 0..a.shape(2) {
-            let term=a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)];
-            if term>top||term!=term{top=term;}
-        }
-        value=top;
-        if top>f32::cast_from(f32::NEG_INFINITY)&&top<f32::cast_from(f32::INFINITY) {
-            let mut sum=0.0f32;
-            for v in 0..a.shape(2) {sum+=(a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)]-top).exp();}
-            value=top+sum.ln();
+        // The shifts already identify empty support: do not scan V for each state.
+        value=f32::cast_from(f32::NEG_INFINITY);
+        if left[doc*left.stride(0)+q*left.stride(1)]!=f32::cast_from(f32::NEG_INFINITY)
+            &&right[doc*right.stride(0)+z*right.stride(2)]!=f32::cast_from(f32::NEG_INFINITY) {
+            let ab=doc*a.stride(0)+q*a.stride(1);let bb=doc*b.stride(0)+z*b.stride(2);
+            let mut top=f32::cast_from(f32::NEG_INFINITY);
+            for v in 0..a.shape(2) {
+                let term=a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)];
+                if term>top||term!=term{top=term;}
+            }
+            value=top;
+            if top>f32::cast_from(f32::NEG_INFINITY)&&top<f32::cast_from(f32::INFINITY) {
+                let mut sum=0.0f32;
+                for v in 0..a.shape(2) {sum+=(a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)]-top).exp();}
+                value=top+sum.ln();
+            }
         }
     }
     output[destination]=value;
@@ -194,15 +201,16 @@ fn grid(like:&CubeTensor,count:usize)->CubeCount {
     CubeCount::Static(x as u32,y as u32,1)
 }
 impl RepairOps for CubeBackend {
-    fn repair(a:CubeTensor,b:CubeTensor,mass:CubeTensor,ordinary:CubeTensor,counted:bool)->CubeTensor {
+    fn repair(a:CubeTensor,b:CubeTensor,mass:CubeTensor,ordinary:CubeTensor,left:CubeTensor,right:CubeTensor,counted:bool)->CubeTensor {
         let shape=mass.shape();let count=shape.num_elements();
         let output=if !counted&&ordinary.can_mut()&&ordinary.is_nonoverlapping(){ordinary.clone()}else{
             Self::float_empty(Shape::new([shape[0],shape[1],shape[2]*if counted{2}else{1}]),&a.device,a.dtype.into())
         };
         if count>0 {
-            let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&ordinary,&output]);
+            let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&ordinary,&left,&right,&output]);
             repair_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
-                a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),ordinary.into_tensor_arg(),output.clone().into_tensor_arg(),threshold(a.shape()[2]),counted);
+                a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),ordinary.into_tensor_arg(),
+                left.into_tensor_arg(),right.into_tensor_arg(),output.clone().into_tensor_arg(),threshold(a.shape()[2]),counted);
         }
         output
     }
@@ -221,20 +229,23 @@ impl RepairOps for CubeBackend {
 
 #[cfg(any(test,feature="cpu-oracle"))]
 impl RepairOps for burn::backend::NdArray {
-    fn repair(a:FloatTensor<Self>,b:FloatTensor<Self>,mass:FloatTensor<Self>,ordinary:FloatTensor<Self>,counted:bool)->FloatTensor<Self> {
+    fn repair(a:FloatTensor<Self>,b:FloatTensor<Self>,mass:FloatTensor<Self>,ordinary:FloatTensor<Self>,left:FloatTensor<Self>,right:FloatTensor<Self>,counted:bool)->FloatTensor<Self> {
         use burn::backend::ndarray::NdArrayTensor;
-        let (NdArrayTensor::F32(a),NdArrayTensor::F32(b),NdArrayTensor::F32(mass),NdArrayTensor::F32(ordinary))=(&a,&b,&mass,&ordinary) else{panic!("FP32 log products");};
-        let (a,b,mass,ordinary)=(a.view(),b.view(),mass.view(),ordinary.view());
+        let (NdArrayTensor::F32(a),NdArrayTensor::F32(b),NdArrayTensor::F32(mass),NdArrayTensor::F32(ordinary),NdArrayTensor::F32(left),NdArrayTensor::F32(right))=(&a,&b,&mass,&ordinary,&left,&right) else{panic!("FP32 log products");};
+        let (a,b,mass,ordinary,left,right)=(a.view(),b.view(),mass.view(),ordinary.view(),left.view(),right.view());
         let (docs,rows,values,columns)=(a.shape()[0],a.shape()[1],a.shape()[2],b.shape()[2]);
         let width=columns*if counted{2}else{1};let mut output=vec![0.0f32;docs*rows*width];
         for doc in 0..docs {for q in 0..rows {for z in 0..columns {
             let unsafe_output=mass[[doc,q,z]]<=threshold(values);
             let mut value=ordinary[[doc,q,z]];
             if unsafe_output {
-                // Independent f64 scalar oracle for the device's streaming reduction.
-                let term=|v|f64::from(a[[doc,q,v]])+f64::from(b[[doc,v,z]]);
-                let top=(0..values).map(term).fold(f64::NEG_INFINITY,|top,x|if top.is_nan(){top}else if x.is_nan(){x}else{top.max(x)});
-                value=if top.is_finite(){(top+(0..values).map(|v|(term(v)-top).exp()).sum::<f64>().ln()) as f32}else{top as f32};
+                value=f32::NEG_INFINITY;
+                if left[[doc,q,0]]!=f32::NEG_INFINITY&&right[[doc,0,z]]!=f32::NEG_INFINITY {
+                    // Independent f64 scalar oracle for the device's streaming reduction.
+                    let term=|v|f64::from(a[[doc,q,v]])+f64::from(b[[doc,v,z]]);
+                    let top=(0..values).map(term).fold(f64::NEG_INFINITY,|top,x|if top.is_nan(){top}else if x.is_nan(){x}else{top.max(x)});
+                    value=if top.is_finite(){(top+(0..values).map(|v|(term(v)-top).exp()).sum::<f64>().ln()) as f32}else{top as f32};
+                }
             }
             output[(doc*rows+q)*width+z]=value;
             if counted{output[(doc*rows+q)*width+columns+z]=f32::from(u8::from(unsafe_output));}

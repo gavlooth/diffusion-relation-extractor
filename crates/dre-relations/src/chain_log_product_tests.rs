@@ -81,7 +81,8 @@ fn cases(device:&Device){
     // Equality belongs to the repair path. Exercise the predicate independently of exp's rounding.
     let a=tensor(vec![0.0;2],[1,1,2],device);let b=tensor(vec![0.0;6],[1,2,3],device);
     let t=threshold(2);let mass=tensor(vec![t/2.0,t,t*2.0],[1,1,3],device);let ordinary=tensor(vec![17.0;3],[1,1,3],device);
-    let result=Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),ordinary.into_dispatch(),true));
+    let (left,right)=(a.clone().max_dim(2),b.clone().max_dim(1));
+    let result=Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),ordinary.into_dispatch(),left.into_dispatch(),right.into_dispatch(),true));
     close(&host(result),&[2.0f64.ln(),2.0f64.ln(),17.0,1.0,1.0,0.0],1e-5);
     let a=tensor(vec![f32::NAN,0.0],[1,1,2],device);let b=tensor(vec![0.0;2],[1,2,1],device);
     assert!(host(log_product(a,b))[0].is_nan(),"NaN is not replaced by an empty or ordinary law");
