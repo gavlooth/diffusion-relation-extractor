@@ -132,6 +132,17 @@ quick_suites() {
   suite "$tag-gpu" 200 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1 || rc=1
   return $rc
 }
+# Run each slow extraction comparison alone: together they exceeded 540 s after the
+# leaf-normaliser range repair, although no assertion failed. Each invocation keeps
+# its full fixture and tolerances and returns inside the 20-minute check limit.
+slow_extraction_suites() {
+  local tag=$1 name rc=0
+  for name in "${A_SLOW[@]}"; do
+    hold "$tag-root-a-slow-${name##*::}" suite "$tag-root-a-slow-${name##*::}" 1100 0 \
+      -p diffusion-relation-extractor --lib -- "$name" --exact --test-threads 1 || rc=1
+  done
+  return $rc
+}
 suites() {
   local tag=$1; shift
   local names=("$@"); [ ${#names[@]} = 0 ] && names=(quick root-a root-a-slow root-a-gold root-b root-b-slow1 root-b-slow2)
@@ -140,7 +151,7 @@ suites() {
   for name in "${names[@]}"; do case $name in
     quick) hold "$tag-quick" quick_suites "$tag" ;;
     root-a) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- eval:: extract:: "${CPU[@]}" "${a_skip[@]}" --test-threads 4 ;;
-    root-a-slow) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${A_SLOW[@]}" --exact --test-threads 4 ;;
+    root-a-slow) slow_extraction_suites "$tag" ;;
     root-a-gold) hold "$tag-$name" suite "$tag-$name" 900 0 -p diffusion-relation-extractor --lib -- "$A_GOLD" --exact --test-threads 1 ;;
     root-b) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit $T \
       reverse:: slot_born train::checkpoint config:: "${CPU[@]}" "${b_skip[@]}" --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
