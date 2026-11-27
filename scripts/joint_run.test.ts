@@ -69,8 +69,11 @@ await Bun.sleep((own.sleep ?? 0.05) * 1000);
 if (own.code) { console.log('panicked'); process.exit(own.code); }
 const measurement = { index: own.missing ? index + 1000 : index, id: 'doc-' + index, record_sha256: 'h' + index, calls: 10, tokens: 100,
   max_calls: 320, seconds_including_gold_diagnostics: own.seconds ?? 0.01,
-  steps: [{ step: 1, counts: [1, 0, 0], exhaustive_counts: [1, 0, 0], drawn_facts: 1 }],
-  gold_likelihood: { labelled_facts: 1, exhaustive: true, calls: [{ call: 1, log_probability: -1, slot_scores: null, fields: null }] } };
+  steps: [{ step: 1, counts: [0, 0, 2], exhaustive_counts: [0, 0, 2], drawn_facts: 1, slots: 1 },
+    { step: 10, counts: [1, 1, 1], exhaustive_counts: [1, 1, 1], drawn_facts: 3, slots: 3 }],
+  gold_likelihood: { labelled_facts: 2, exhaustive: true, calls: [
+    { call: 1, slots: 1, revealed_fields: 0, fixed_assigned: 1, fixed_log_p_sum: -2, rematched_assigned: 1, rematched_log_p_sum: -2 },
+    { call: 10, slots: 3, revealed_fields: 9, fixed_assigned: 1, fixed_log_p_sum: -1, rematched_assigned: 2, rematched_log_p_sum: null }] } };
 console.log('NATIVE54_DOCUMENT_COST ' + JSON.stringify({ measurements: [measurement] }));
 console.log('test result: ok. 1 passed; 0 failed');
 `;
@@ -122,7 +125,15 @@ describe('joint_run driver', () => {
     expect(json(join(dir, 'validation', '102', 'requested.json'))).toEqual([1]);
     expect(json(join(dir, 'validation', '104', 'requested.json'))).toEqual([1, 2]);
     expect(readdirSync(join(dir, 'snapshots')).sort()).toEqual(['100', '104', '106', '108']);
-    expect(json(join(dir, 'validation', '104', 'summary.json')).complete).toBe(true);
+    const report = json(join(dir, 'validation', '104', 'summary.json'));
+    expect(report.complete).toBe(true);
+    // First and last call side by side: own slot per fact, re-matched per fact (an impossible fact: ∞, null in JSON).
+    expect([report.documents[0].first.own_slot_per_fact, report.documents[0].last.own_slot_per_fact]).toEqual([2, 1]);
+    expect([report.documents[0].first.rematched_per_fact, report.documents[0].last.rematched_per_fact]).toEqual([2, null]);
+    expect([report.documents[0].first.drawn, report.documents[0].last.drawn, report.documents[0].last.slots]).toEqual([1, 3, 3]);
+    expect(report.last_minus_first.own_slot_per_fact.estimate).toBe(-1);
+    expect([report.first.recall, report.last.recall, report.last.precision_exhaustive]).toEqual([0, 0.5, 0.5]);
+    expect(readFileSync(join(dir, 'validation', '104', 'summary.txt'), 'utf8')).toContain('2.00 (1) 1.00 (1) | 2.00 (1) Infinity (2)');
   });
 
   test('a failed piece is retried after the pause, an environment failure after each longer pause; the same failure once more ends the run', () => {
