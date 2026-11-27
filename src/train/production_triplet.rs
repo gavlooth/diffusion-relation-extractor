@@ -894,7 +894,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 // Documents without a target variable have no content term.
                 content=nll*mask(&scored);
                 if byte_rows.contains(&true) {
-                    byte=(content.clone()-attached.call.event_nll(&byte_targets,&conditions))*mask(&byte_rows);
+                    // A diagnostic outside the loss: its value on the plain call, with no derivatives on the tape.
+                    byte=(content.clone().inner()-attached.call.without_autodiff().event_nll(&byte_targets,&conditions))*mask(&byte_rows).inner();
                 }
             }
             let metrics_profile=dre_core::profile::component("attached_metrics",||device.clone());
