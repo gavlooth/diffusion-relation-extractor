@@ -281,3 +281,15 @@ flows and integer counters are checked against that ABI. The converter separatel
 strict v14 source: four intrinsic coordinates without Adam state, its pinned optimizer receipt,
 and all fifteen retired stop/continue momentum channels in addition to the twelve retained registers.
 Native load never accepts either layout interchangeably.
+
+Count residual under the level-conditioned baseline (H112, merged 2026-11-27): a bundle whose count
+network was fitted under the level-blind baseline p_H062(C = n̂ + m) (final-A and every earlier
+bundle) is not valid with the level-conditioned baseline NegBin(k + n, t·q): its residual corrects
+a law the decoder no longer uses. `load_bundle` (`src/train/checkpoint_bundle.rs`) checks the
+manifest's `model` identity (`multilingual_semantic_relation_soft_masked_slots_born_s1024_v17`)
+and the config's, both unchanged by H112 and H113, so today it loads such a bundle without
+complaint. The only valid route is `count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED`,
+which zeroes the residual and checks every other tensor byte-identical; the reset copy keeps the
+source's identity strings, so the loader cannot tell it from the stale source. Making the loader
+refuse requires a new model identity, with the reset as the conversion and with the v15
+count-input and faithful conversions retargeted; that is not done (reported to the lead).

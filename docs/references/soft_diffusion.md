@@ -131,6 +131,31 @@ A property above may be dropped or weakened only by an entry here, written after
 - **Plain-slot alias leaves and the stepped forward sweep (`slots-born`).** Every relation leaf, EMPTY leaf and draw is built from `ChainCall::bank`, which carries n⁺ and N₁. The stepped sweep (`chain_sweep.rs`) consumes those leaves and EMPTY leaves as inputs, so it reads the split leaf; its own normalisers are the transition normalisers of W, which the split does not touch. The alias-leaf path (`with_alias_leaves`, `endpoint_leaves`) covers endpoint fields only, whose leaves keep their tempered Eq. (10) normaliser, so the split does not apply there; the relation leaf of an alias-set slot is the split one. `alias_leaves_equal_alias_programs` runs at γ = 1 and 0.1 to 1e-5 (byte-law gradients to 1e-5/γ, since byte laws enter divided by γ), and `stepped_forward_equals_the_tensor_sweep` at γ = 0.1 (1e-5).
 - **Checks.** C1-a to C1-e of H107's build admission against independent f64 enumeration (`crates/dre-relations/src/chain_presence_tests.rs`).
 
+## Adaptations adopted on `slots-born` 2026-11-27 (lead, under the owner's autonomy rule; H110, H112, H113)
+
+Adopted by the lead's merge decision from H113 tier 3 (`../../experiments/ledger/H113-forward-schedule-stop-with-stored-reveal-levels.json`, `decision.lead_merge_decision`), not by the owner. Labels as the critics set them:
+
+- **Reveal order (H110): our own design, corrected.** Neither S1 nor S2 has held fields competing with proposals. δ is read on the draw's condition; held fields rank with the selected marks; a held field is re-masked only for a committing candidate.
+- **Level-conditioned count baseline (H112): the exact posterior of the forward process.** NegBin(k + n, t·μ0/(k + μ0)) replaces the level-blind p_H062(C = n̂ + m).
+- **One lifetime per newborn slot (H113): a training/extraction mismatch removed.** Extraction drew τ per field; training shares one τ per slot. Extraction now draws one τ per slot too, so the newborn joint law matches.
+- **Stored reveal levels, persistent dueness and the schedule stop (H113).** Each field carries r = τ(1 − u) and is due once the next level reaches r, staying due until it commits. The trajectory stops when c* = 0 and level/2 is at or below every hidden level. The last call (level 0) commits every hidden field from one joint draw. This replaces the coins, the U < 1/2 decision and FUTILITY_PATIENCE. S2 Algorithm 3 completes the block at k = M, but the timing rule is this design's own.
+- **Keeping the level on re-mask (H113): an extra adaptation, not a necessary one.**
+
+Evidence: H113 tier 3, 4 disjoint documents with gold on, package minus parent:
+- terminal_realized_field_share −0.394 [−0.486, −0.283];
+- last-call F1 −0.015 [−0.093, 0.038];
+- re-matched gold log p −0.80 [−1.81, 0.18];
+- capacity_deficit +8.8 [6.1, 11.4];
+- seconds −24.9 [−29.6, −19.5].
+
+Tier 2 on 5 seen documents gave a share of −0.428 [−0.500, −0.337], and every trajectory ended on the schedule. No quality gain is shown.
+
+Open items:
+- the count residual must be trained under the new baseline, which needs the owner's go; until then bundles are reset (see `../slots_born_design.md` §7);
+- the dependence threshold 0.05 and the halving factor 1/2 remain hand-chosen placeholders;
+- duplicates persist (H111 held);
+- the lists of four of ten documents are far below the trusted count.
+
 ## How the mechanism was lost
 
 No single change removed diffusion; each step was approved as a mechanism swap and none was described by what the model would stop doing.
