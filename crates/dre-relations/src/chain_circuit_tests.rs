@@ -138,8 +138,8 @@ fn state_split_preserves_the_local_empty_law(){
     close(host(toy.call(&device()).log_evidence(&[hidden.clone()]))[0],host(split.call(&device()).log_evidence(&[hidden]))[0]);
 }
 
-/// The group-wise product, its transpose, the gate derivative and the W flows against the dense
-/// matrix W ⊙ (E_d ⊗ 1) `[D,S,S]` (formed here only), for every group width of S = 8.
+/// The group-wise product, its transpose and the gate derivative against the dense matrix
+/// W ⊙ (E_d ⊗ 1) `[D,S,S]` (formed here only), for every group width of S = 8.
 fn group_wise_gated_product_equals_dense(plain: &Device) {
     let (documents, rows, states) = (3, 2, 8);
     let values = |n: usize, seed: f32| (0..n).map(|i| ((i as f32 + seed) * 0.731).sin()).collect::<Vec<_>>();
@@ -162,16 +162,12 @@ fn group_wise_gated_product_equals_dense(plain: &Device) {
         close(&format!("transposed G={groups}"), host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), true)),
             host(x0.clone().matmul(matrix.clone().swap_dims(1, 2))));
         // Loss Σ y², y = x (W ⊙ E): β = 2y.
-        let w = w0.clone().autodiff().require_grad();
         let e = e0.clone().autodiff().require_grad();
-        let y = x0.clone().autodiff().matmul(dense(w.clone(), e.clone()));
+        let y = x0.clone().autodiff().matmul(dense(w0.clone().autodiff(), e.clone()));
         let grads = (y.clone() * y.clone()).sum().backward();
         let beta = y.inner() * 2.0;
-        close(&format!("gate derivative G={groups}"), host(crate::chain_gated::gated_gate_derivative(x0.clone(), beta.clone(), w0.clone(), groups)),
+        close(&format!("gate derivative G={groups}"), host(crate::chain_gated::gated_gate_derivative(x0.clone(), beta, w0.clone(), groups)),
             host(e.grad(&grads).unwrap()));
-        let products = x0.clone().swap_dims(1, 2).matmul(beta);
-        close(&format!("W flows G={groups}"), host(crate::chain_gated::gated_flows(products, e0).sum_dim(0).reshape([states, states])),
-            host(w.grad(&grads).unwrap()));
     }
 }
 

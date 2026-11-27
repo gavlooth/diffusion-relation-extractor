@@ -4,7 +4,7 @@ use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use std::cell::OnceCell;
 use crate::chain_circuit::*;
-use crate::chain_kernels::{Boundary, ChainInputs, Forward, Transfer, backward, forward, safe_log, Leaf, SlotProgram};
+use crate::chain_kernels::{Boundary, ChainInputs, Forward, Transfer, backward, forward, log_masses, safe_log, Leaf, SlotProgram};
 use crate::chain_gated::GATED_ELEMENTS;
 use crate::field_state::FieldReference;
 use crate::pointer::PointerEndpoint;
@@ -117,7 +117,7 @@ impl ConditionPass {
     /// pass as keep the pass's gated partial products (G·rows·S elements) within `GATED_ELEMENTS`:
     /// the plain slots by the plain chain, the program slots as one stacked program. One host read.
     fn replacement_partitions(&self,variants:&[ChainInputs])->Vec<Vec<f64>>{
-        use crate::chain_kernels::{add_messages,Layout,renormalise,slot_program,weigh};
+        use crate::chain_kernels::{add_messages,Layout,log_total,slot_program,weigh};
         let (d,q,states)=self.call.dims();
         if q==0||variants.is_empty() {return vec![Vec::new();variants.len()];}
         let right=self.right();
@@ -153,13 +153,13 @@ impl ConditionPass {
                 let mut p=entry.clone();
                 for (f,leaf) in leaves.iter().enumerate() {
                     p=weigh(p.0,p.1,leaf.clone().select(0,rows.clone()));
-                    if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
+                    if f+1<CHAIN_FIELDS {p=gated.forward_message(p,&layout);}
                 }
                 p
             };
             let (x,scale)=add_messages(positive,weigh(entry.0,entry.1,empty.clone().select(0,rows)));
             let (b,bs)=(after.0.clone().select(0,at.clone()),after.1.clone().select(0,at));
-            safe_log((x*b).sum_dim(1)).reshape([n*d])+scale+bs
+            log_total(x+b)+scale+bs
         }).collect::<Vec<_>>();
         // Rows are the plain (variant, slot) pairs, then the program pairs, D documents each:
         // back to variant, document, slot order.
@@ -326,7 +326,7 @@ impl ChainCall {
     /// messages (`left_out_laws`), a power of two of them per pass within the same limits and
     /// `HELD_ROW_ELEMENTS` table elements. One host read.
     pub fn slot_queries(&self,condition:&[ChainEvidence],document:usize,log_evidence:&[SlotQuery],laws:&[SlotQuery])->SlotAnswers {
-        use crate::chain_kernels::{add_messages,Layout,renormalise,slot_program,weigh};
+        use crate::chain_kernels::{add_messages,Layout,log_total,slot_program,weigh};
         let plain_call=self.without_autodiff();
         let pass=ConditionPass::new(plain_call.conditioned_bytes(condition),condition,condition);
         let log_condition=host(pass.forward.log_evidence.clone());
@@ -377,13 +377,13 @@ impl ChainCall {
                     let mut p=entry.clone();
                     for (f,leaf) in inputs.leaves.iter().enumerate() {
                         p=weigh(p.0,p.1,leaf.clone().reshape([n,states]).select(0,index.clone()));
-                        if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
+                        if f+1<CHAIN_FIELDS {p=gated.forward_message(p,&layout);}
                     }
                     p
                 };
                 let (x,scale)=add_messages(positive,weigh(entry.0,entry.1,empty.clone().select(0,index)));
                 let b=after.0.clone().select(0,message.clone());
-                parts.extend([safe_log((x*b).sum_dim(1)).reshape([m])+scale,entries.1.clone().select(0,message.clone()),after.1.clone().select(0,message)]);
+                parts.extend([log_total(x+b)+scale,entries.1.clone().select(0,message.clone()),after.1.clone().select(0,message)]);
                 order.push(rows.iter().map(|&row|(row<chunk.len()).then_some(start+row)).collect::<Vec<_>>());
             }
         }
@@ -725,7 +725,7 @@ impl ChainCall {
                 banks[f].byte_log_probabilities.as_ref().map(|v|reads.push(v.clone()/f64::from(self.temperature))))
         });
         let mut restricted=std::collections::HashMap::new();
-        let log_message=|reads:&mut HostReads,(x,s):(Tensor<2>,Tensor<1>)|{let d=s.dims()[0];reads.push(safe_log(x)+s.reshape([d,1]))};
+        let log_message=|reads:&mut HostReads,message:(Tensor<2>,Tensor<1>)|reads.push(log_masses(message));
         let normalisers=pass.transfer.normaliser(self.gates.clone().reshape([documents*slots,groups,groups]));
         let mut programs=Vec::with_capacity(slots);let mut messages=Vec::with_capacity(slots);
         for slot in 0..slots {
@@ -773,8 +773,8 @@ impl ChainCall {
             messages.push((out,segments));
             programs.push(program);
         }
-        let stack=|reads:&mut HostReads,messages:&Vec<(Tensor<2>,Tensor<1>)>|reads.push(Tensor::<2>::stack::<3>(messages.iter().map(|(x,s)|safe_log(x.clone())+s.clone().reshape([documents,1])).collect(),1));
-        let empty=reads.push(Tensor::<2>::stack::<3>(pass.forward.relation_entry.iter().enumerate().map(|(slot,(x,s))|safe_log(x.clone())+s.clone().reshape([documents,1])+pass.inputs.empty(slot)).collect(),1));
+        let stack=|reads:&mut HostReads,messages:&Vec<(Tensor<2>,Tensor<1>)>|reads.push(Tensor::<2>::stack::<3>(messages.iter().cloned().map(log_masses).collect(),1));
+        let empty=reads.push(Tensor::<2>::stack::<3>(pass.forward.relation_entry.iter().enumerate().map(|(slot,message)|log_masses(message.clone())+pass.inputs.empty(slot)).collect(),1));
         let (out,positive)=(stack(&mut reads,&pass.forward.out),stack(&mut reads,&pass.forward.positive));
         let (weights,gates,normalisers)=(reads.push(self.log_transition.clone().exp()),reads.push(self.gates.clone()),reads.push(normalisers));
         let mut values=reads.read();
