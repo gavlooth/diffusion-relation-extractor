@@ -417,6 +417,42 @@ fn pass_posterior_and_messages_equal_their_own_sweeps_cpu(){
     }}}
 }
 
+/// A posterior sweep forms no gate derivatives (`Differentiate::gates` off): its leaf, EMPTY and
+/// entry derivatives and its β messages are bitwise those of the sweep that forms them, on plain
+/// and program slots with alias sets.
+#[test]
+fn posterior_sweep_without_gate_derivatives_equals_the_full_sweep_cpu(){
+    use crate::chain_kernels::Differentiate;
+    for bytes in [1,3] {
+        let (call,condition)=program_case(bytes);
+        let pass=call.condition_pass(&condition);
+        let classes=std::array::from_fn(|f|pass.call.potentials[f].dims()[2]);
+        let sweep=|gates:bool|backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,Some(Differentiate{gates,flows:false,classes}));
+        let (full,posterior)=(sweep(true),sweep(false));
+        let what=|part:String|format!("{part}, {bytes} bytes");
+        for ((b,s),(eb,es)) in posterior.empty_beta.iter().zip(&full.empty_beta) {
+            assert_eq!(values(b.clone()),values(eb.clone()),"{}",what("β".into()));
+            assert_eq!(values(s.clone()),values(es.clone()),"{}",what("β scale".into()));
+        }
+        let (mut full,mut posterior)=(full.derivatives.unwrap(),posterior.derivatives.unwrap());
+        assert!(full.gates.is_some()&&full.initial_gates.is_some()&&posterior.gates.is_none()&&posterior.initial_gates.is_none());
+        assert_eq!(values(posterior.empty),values(full.empty),"{}",what("EMPTY".into()));
+        let mut entries=0;
+        for f in 0..CHAIN_FIELDS {
+            assert_eq!(values(posterior.leaves[f].clone()),values(full.leaves[f].clone()),"{}",what(format!("leaf {f}")));
+            let mut same=|a:Option<Tensor<2>>,b:Option<Tensor<2>>,part:&str|{
+                assert_eq!(a.is_some(),b.is_some(),"{}",what(format!("{part} {f}")));
+                if let (Some(a),Some(b))=(a,b) {entries+=1;assert_eq!(values(a),values(b),"{}",what(format!("{part} {f}")));}
+            };
+            same(posterior.values[f].take().map(|v|v.score.unsqueeze()),full.values[f].take().map(|v|v.score.unsqueeze()),"value score");
+            same(posterior.complements[f].take().map(|c|c.derivative),full.complements[f].take().map(|c|c.derivative),"complement");
+            same(posterior.endpoint_values[f].take().map(|c|c.derivative),full.endpoint_values[f].take().map(|c|c.derivative),"endpoint value");
+            same(posterior.endpoint_complements[f].take().map(|c|c.derivative),full.endpoint_complements[f].take().map(|c|c.derivative),"alias set");
+        }
+        assert!(entries>0,"the case has entry derivatives");
+    }
+}
+
 /// (name, condition, target ⊇ condition) on documents of 3/2/3 slots (document 1 padded) with
 /// three bytes per token: alias sets at subject fields, at object fields, at both among hidden
 /// fields, and the last case with an excluded tuple making slot 1 a program slot, so alias sets
@@ -619,7 +655,7 @@ fn single_operation_timings_gpu(){
         let kept=forward(&inputs,&intrinsic,&transfer,true);
         bench("backward_sweep",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,None);});
         let classes=std::array::from_fn(|f|call.potentials[f].dims()[2]);
-        bench("backward_sweep_differentiating",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{flows:false,classes}));});
+        bench("backward_sweep_differentiating",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{gates:true,flows:false,classes}));});
         // c. one posterior as own_posterior keeps it, read as field marginals.
         bench("posterior",d,q,d*s2,&mut ||{let posterior=call.evidence_posterior(&condition);let _=call.field_marginals(&posterior);});
         // d. replacement partitions (all Q slots), scores and dependence.
@@ -686,7 +722,7 @@ fn fusion_setting_cells_gpu(){
     run("backward_sweep",&mut ||read(backward(&inputs,&intrinsic,&transfer,&kept,None).empty_beta.into_iter().map(|m|flat(m.0)).collect()));
     let classes=std::array::from_fn(|f|call.potentials[f].dims()[2]);
     run("backward_sweep_differentiating",&mut ||{
-        let derivatives=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{flows:false,classes})).derivatives.unwrap();
+        let derivatives=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{gates:true,flows:false,classes})).derivatives.unwrap();
         read(derivatives.leaves.into_iter().map(flat3).collect())});
     run("posterior",&mut ||{let posterior=call.evidence_posterior(&condition);let marginals=call.field_marginals(&posterior);
         read(std::iter::once(marginals.relation).chain(marginals.endpoints).map(flat3).collect())});

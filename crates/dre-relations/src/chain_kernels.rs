@@ -736,9 +736,10 @@ pub(crate) struct Derivatives {
     pub complements: [Option<ComplementDerivatives>; 5],
     pub endpoint_values: [Option<EndpointDerivatives>; 5],
     pub endpoint_complements: [Option<EndpointComplementDerivatives>; 5],
-    /// `[D,Q,G,G]` the transition gates E (through the products and the normalisers n).
-    pub gates: Tensor<4>,
-    pub initial_gates: Tensor<2>,
+    /// `[D,Q,G,G]` the transition gates E (through the products and the normalisers n), and the
+    /// initial gates `[D,S]`; formed with `Differentiate::gates`.
+    pub gates: Option<Tensor<4>>,
+    pub initial_gates: Option<Tensor<2>>,
     pub empty:Tensor<3>,
     /// Per document, the derivatives in log ω with every local normaliser held:
     /// the Eq. (9) flows.
@@ -765,10 +766,11 @@ pub(crate) struct EndpointDerivatives {
 }
 pub(crate) struct EndpointComplementDerivatives {pub entries:Vec<(usize,usize,Vec<crate::pointer::PointerEndpoint>,bool)>,pub derivative:Tensor<2>}
 
-/// What a differentiating sweep needs beyond the inputs: whether to form the flows, and
-/// the value axis of each field.
+/// What a differentiating sweep needs beyond the inputs: whether to form the derivatives in the
+/// transition and initial gates (a posterior query reads only the leaf and EMPTY derivatives),
+/// whether to form the flows, and the value axis of each field.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Differentiate { pub flows: bool, pub classes: [usize; 5] }
+pub(crate) struct Differentiate { pub gates: bool, pub flows: bool, pub classes: [usize; 5] }
 
 /// The backward sweep's products: the adjoint entering each slot's EMPTY branch, and the
 /// derivatives when asked.
@@ -782,11 +784,13 @@ struct Sweep<'a> {
     transfer: &'a Transfer,
     log_z: Tensor<1>,
     documents: usize,
+    gates: bool,
     flows: bool,
     classes: [usize; 5],
     slots: usize,
-    /// Current slot: its gate derivative from the products `[D,G,G]`, Σ (x/n)ᵀ β over its
-    /// transfers `[D,S,S]` (formed only with `flows`, for the per-document W flows), and ∂/∂n `[D,S]`.
+    /// Current slot: its gate derivative from the products `[D,G,G]` (formed only with `gates`), Σ (x/n)ᵀ β
+    /// over its transfers `[D,S,S]` (formed only with `flows`, for the per-document W flows), and ∂/∂n `[D,S]`
+    /// (formed only with `gates`).
     direct: Option<Tensor<3>>,
     products: Option<Tensor<3>>,
     normaliser: Option<Tensor<2>>,
@@ -820,6 +824,10 @@ impl Sweep<'_> {
         self.leaves[field] = Some(match self.leaves[field].take() { Some(sum) => sum + value, None => value });
     }
 
+    /// Whether a transfer's adjoint records anything beyond the message (`transfer`); otherwise
+    /// the plain adjoint gives the same message.
+    fn records_transfers(&self) -> bool { self.gates || self.flows }
+
     /// Adjoint through x ↦ (x/n_d) (W ⊙ E_d) for rows of `layout`, recording the
     /// slot's transfer statistics; x the forward message into the transfer.
     fn transfer(&mut self, gated: &Gated, layout: &Layout, owners: Option<&Tensor<1, Int>>, x: &(Tensor<2>, Tensor<1>),
@@ -828,15 +836,19 @@ impl Sweep<'_> {
         if layout.rows > 0 {
             let u = layout.pad(x.0.clone() * self.weight(x.1.clone(), s.clone(), owners)) / gated.normaliser.clone();
             let b = layout.pad(b);
-            let direct = crate::chain_gated::gated_gate_derivative(u.clone(), b.clone(), self.transfer.weights.clone(), self.transfer.groups);
-            self.direct = Some(match self.direct.take() { Some(sum) => sum + direct, None => direct });
+            if self.gates {
+                let direct = crate::chain_gated::gated_gate_derivative(u.clone(), b.clone(), self.transfer.weights.clone(), self.transfer.groups);
+                self.direct = Some(match self.direct.take() { Some(sum) => sum + direct, None => direct });
+            }
             if self.flows {
                 let products = u.clone().swap_dims(1, 2).matmul(b);
                 self.products = Some(match self.products.take() { Some(sum) => sum + products, None => products });
             }
-            let [documents, _, states] = u.dims();
-            let normaliser = (u * layout.pad(moved.clone())).sum_dim(1).reshape([documents, states]).neg();
-            self.normaliser = Some(match self.normaliser.take() { Some(sum) => sum + normaliser, None => normaliser });
+            if self.gates {
+                let [documents, _, states] = u.dims();
+                let normaliser = (u * layout.pad(moved.clone())).sum_dim(1).reshape([documents, states]).neg();
+                self.normaliser = Some(match self.normaliser.take() { Some(sum) => sum + normaliser, None => normaliser });
+            }
         }
         renormalise_signed(moved, s)
     }
@@ -845,14 +857,16 @@ impl Sweep<'_> {
     fn close(&mut self, gates: Tensor<3>, states: usize, device: &Device) {
         let documents = self.documents;
         let groups = self.transfer.groups;
-        let mut gate = Tensor::<3>::zeros([documents, groups, groups], device);
-        if let Some(direct) = self.direct.take() { gate = gate + direct; }
+        if self.gates {
+            let mut gate = Tensor::<3>::zeros([documents, groups, groups], device);
+            if let Some(direct) = self.direct.take() { gate = gate + direct; }
+            if let Some(normaliser) = self.normaliser.take() { gate = gate + self.transfer.normaliser_derivative(normaliser); }
+            self.slot_gates.push(gate);
+        }
         if let Some(products) = self.products.take() {
             let transition = crate::chain_gated::gated_flows(products, gates);
             self.transition = Some(match self.transition.take() { Some(sum) => sum + transition, None => transition });
         }
-        if let Some(normaliser) = self.normaliser.take() { gate = gate + self.transfer.normaliser_derivative(normaliser); }
-        self.slot_gates.push(gate);
         for field in 0..5 {
             let leaf = self.leaves[field].take().unwrap_or_else(|| Tensor::zeros([documents, states], device));
             self.slot_leaves[field].push(leaf);
@@ -898,7 +912,7 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
                 }
                 (e, es) = weigh_signed(e, es, leaf.clone());
                 (e, es) = match (sweep.as_deref_mut(), segment_tape) {
-                    (Some(sweep), Some(tape)) => {
+                    (Some(sweep), Some(tape)) if sweep.records_transfers() => {
                         let first = tape.first.as_ref().expect("entries of a segment with leaves");
                         sweep.transfer(gated, &entry_layout, Some(&entry_owners), first, e, es)
                     }
@@ -916,7 +930,7 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
         }
         if k > 0 {
             (b, s) = match (sweep.as_deref_mut(), segment_tape) {
-                (Some(sweep), Some(tape)) => sweep.transfer(gated, &row_layout, Some(&row_owners), &tape.before, b, s),
+                (Some(sweep), Some(tape)) if sweep.records_transfers() => sweep.transfer(gated, &row_layout, Some(&row_owners), &tape.before, b, s),
                 _ => renormalise_signed(gated.backward(b, &row_layout), s),
             };
         }
@@ -1009,15 +1023,15 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let device = inputs.gates.device();
     if slots==0 {return Backward {empty_beta:Vec::new(),derivatives:differentiate.map(|d|Derivatives {
         leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),values:Default::default(),complements:Default::default(),
-        endpoint_values:Default::default(),endpoint_complements:Default::default(),gates:Tensor::zeros(inputs.gates.dims(),&device),
-        initial_gates:Tensor::zeros([documents,states],&device),empty:Tensor::zeros([documents,0,states],&device),
+        endpoint_values:Default::default(),endpoint_complements:Default::default(),gates:d.gates.then(||Tensor::zeros(inputs.gates.dims(),&device)),
+        initial_gates:d.gates.then(||Tensor::zeros([documents,states],&device)),empty:Tensor::zeros([documents,0,states],&device),
         flows:d.flows.then(||DocumentFlows {initial:Tensor::zeros([documents,states],&device),transition:Tensor::zeros([documents,states,states],&device)})
     })};}
     let gated = slot_transfers(inputs, transfer);
     let own = Layout::own(documents);
     let mut empty_beta=Vec::new();
-    let mut sweep = differentiate.map(|Differentiate { flows, classes }| Sweep {
-        transfer, log_z: forward.log_evidence.clone(), documents, flows, classes, slots, direct: None, products: None, normaliser: None,
+    let mut sweep = differentiate.map(|Differentiate { gates, flows, classes }| Sweep {
+        transfer, log_z: forward.log_evidence.clone(), documents, gates, flows, classes, slots, direct: None, products: None, normaliser: None,
         leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),endpoint_values:Default::default(),endpoint_complements:Default::default(),
         empty:Vec::new(), transition: None,
     });
@@ -1056,11 +1070,11 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
                 (b, s) = weigh_signed(b, s, leaf);
                 if field > 0 {
                     (b, s) = match sweep.as_mut() {
-                        Some(sweep) => {
+                        Some(sweep) if sweep.records_transfers() => {
                             let before = weigh(alpha[field - 1].0.clone(), alpha[field - 1].1.clone(), inputs.leaf(slot, field - 1));
                             sweep.transfer(&current, &own, None, &before, b, s)
                         }
-                        None => renormalise_signed(current.backward(b, &own), s),
+                        _ => renormalise_signed(current.backward(b, &own), s),
                     };
                 }
             }
@@ -1068,8 +1082,8 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         (b,s)=add_messages((b,s),weigh_signed(output_b.clone(),output_s.clone(),inputs.empty(slot)));
         if slot > 0 {
             (b, s) = match sweep.as_mut() {
-                Some(sweep) => sweep.transfer(&current, &own, None, &forward.entry[slot], b, s),
-                None => renormalise_signed(current.backward(b, &own), s),
+                Some(sweep) if sweep.records_transfers() => sweep.transfer(&current, &own, None, &forward.entry[slot], b, s),
+                _ => renormalise_signed(current.backward(b, &own), s),
             };
             (b,s)=add_messages((b,s),(output_b.mask_fill(padding.clone().bool_not().expand([documents,states]),0.0),output_s));
             next = Some((b, s));
@@ -1082,13 +1096,17 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let derivatives = sweep.map(|mut sweep| {
         let reverse = |mut list: Vec<Tensor<2>>| { list.reverse(); list };
         let (b, s) = start.expect("a call with slots");
-        let initial = sweep.posterior(&forward.entry[0], &b, &s, None).mask_fill(inputs.padding(0).expand([documents,states]),0.0);
-        let log_initial = intrinsic.initial(inputs.initial_gates.clone());
-        let initial_total = initial.clone().sum_dim(1);
-        let initial_gates = initial.clone() - log_initial.exp() * initial_total.clone();
+        let initial = sweep.records_transfers().then(||
+            sweep.posterior(&forward.entry[0], &b, &s, None).mask_fill(inputs.padding(0).expand([documents,states]),0.0));
+        let initial_gates = sweep.gates.then(|| {
+            let initial = initial.clone().expect("an initial posterior with gates");
+            let log_initial = intrinsic.initial(inputs.initial_gates.clone());
+            let initial_total = initial.clone().sum_dim(1);
+            initial - log_initial.exp() * initial_total
+        });
         let empty=Tensor::<2>::stack::<3>(reverse(std::mem::take(&mut sweep.empty)),1);
         let flows = sweep.flows.then(|| DocumentFlows {
-            initial: initial.clone(),
+            initial: initial.clone().expect("an initial posterior with flows"),
             transition: sweep.transition.take().map(|t| t * transfer.weights.clone().unsqueeze_dim::<3>(0))
                 .unwrap_or_else(|| Tensor::zeros([documents, states, states], &device)),
         });
@@ -1100,7 +1118,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
             values: std::mem::take(&mut sweep.values), complements: std::mem::take(&mut sweep.complements),
             endpoint_values: std::mem::take(&mut sweep.endpoint_values),
             endpoint_complements:std::mem::take(&mut sweep.endpoint_complements),
-            gates: Tensor::<3>::stack::<4>(gates, 1), initial_gates, empty, flows,
+            gates: sweep.gates.then(|| Tensor::<3>::stack::<4>(gates, 1)), initial_gates, empty, flows,
         }
     });
     Backward { derivatives,empty_beta }
