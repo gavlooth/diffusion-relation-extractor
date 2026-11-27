@@ -187,6 +187,8 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
     let mut min_at=doc*minimum.stride(0);
     if comptime!(left){min_at+=middle*minimum.stride(1);}else{min_at+=last*minimum.stride(2);}
     if minimum[min_at]<=limit {
+        // The seed may dominate many individually sub-ulp shares; retain their residual too.
+        let mut rounding=0.0f32;
         let mut v=middle;let mut extent=a.shape(1);
         if comptime!(left){v=last;extent=b.shape(2);}
         for other in 0..extent {
@@ -196,7 +198,11 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
             let n=total[doc*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
             if mass[at]<=limit&&n>f32::cast_from(f32::NEG_INFINITY) {
                 let term=a[doc*a.stride(0)+q*a.stride(1)+v*a.stride(2)]+b[doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)];
-                value+=d[doc*d.stride(0)+q*d.stride(1)+z*d.stride(2)]*(term-n).exp();
+                let share=d[doc*d.stride(0)+q*d.stride(1)+z*d.stride(2)]*(term-n).exp();
+                let corrected=share-rounding;
+                let next=value+corrected;
+                rounding=(next-value)-corrected;
+                value=next;
             }
         }
     }
