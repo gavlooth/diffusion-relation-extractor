@@ -1,12 +1,13 @@
 #!/bin/bash
-# Update-speed work on slots-born (v18), sourced on dgx-christos. One source copy (ms/build/src, synced from a
-# local checkout per version), one target (ms/build/target), binaries per version in ms/bin-NAME.
+# Update-speed work on slots-born (v18), sourced on dgx-christos. One source copy ($M/build/src, synced from a
+# local checkout per version), one target ($M/build/target), binaries per version in $M/bin-NAME. M is ms unless
+# UPDATE_SPEED_DIR names another directory.
 #   build NAME BIN...        release binaries under runner.lock at -j 6, copied to ms/bin-NAME
 #   suite NAME LIMIT GPU ARGS  `cargo test` with ARGS under runner.lock (and the GPU lock when GPU is 1), log ms/tests/NAME.log
 #   update OUT BIN           one profiled update 8094 -> 8095 on a copy of H096 final-A converted to v18 (both locks)
 #   split OUT                that update's per-part seconds, peak memory, loss and gradient norm (OUT/split.json)
 R5=/home/christos/dre-scratch/experiments/slot-born-opbench
-M=$R5/ms
+M=${UPDATE_SPEED_DIR:-$R5/ms}
 export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:$PATH
 export LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}
 export CARGO_TARGET_DIR=$M/build/target
@@ -79,19 +80,38 @@ split() {
 sync_source() {
   rsync -rlp --checksum --exclude /target --exclude /.git "$1/" "$M/build/src/"
 }
-# The suites this line runs on a merged change: dre-relations CPU, the root CPU selection in two runs (plus the one
-# test that must run alone), the default GPU tests. CPU runs skip every _gpu test.
-# usage: suites TAG [NAME...]; NAMEs from relations-cpu root-a root-b root-alone gpu, all by default.
+# The suites this line runs on a merged change: dre-relations CPU, the root CPU selection (eval::, extract::, then
+# production_gold, batched_, count_fit, the triplet objective, reverse::, slot_born, train::checkpoint, config::) in
+# runs of under 10 minutes each so a training run sharing runner.lock waits little (the tests that take minutes
+# each run in their own groups), the one test that must run alone, the default GPU tests. CPU runs skip every _gpu test.
+# usage: suites TAG [NAME...]; NAMEs from relations-cpu root-a root-a-slow root-b root-b-slow1 root-b-slow2
+# root-alone gpu, all by default.
+A_SLOW=(extract::tests::batched_documents_equal_each_document_alone_cpu extract::tests::extraction_count_context_follows_the_trainer_rule_cpu
+  extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu extract::tests::gold_measurement_equals_one_query_at_a_time_cpu
+  extract::tests::listed_documents_extraction_equals_the_whole_call_cpu)
+T=train::production_loop::source_training::triplet::tests
+B_SLOW1=(train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu
+  train::count_fit::tests::count_fit_recovers_a_planted_law_of_a_state_scalar_and_ignores_a_noise_scalar_cpu
+  $T::batched_objective_equals_each_document_alone_cpu $T::count_reader_reproduces_the_trainer_law_and_target_cpu)
+B_SLOW2=($T::listed_documents_objective_equals_the_whole_call_cpu $T::objective_runs_both_branches_on_trusted_and_partial_documents_cpu
+  $T::relations_once_per_update_equal_a_pass_per_microbatch_cpu $T::slot_born_trusted_vs_partial_consumer_cpu
+  $T::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu)
+skips() { for name in "$@"; do printf -- '--skip\n%s\n' "$name"; done; }
 suites() {
   local tag=$1; shift
-  local names=("$@"); [ ${#names[@]} = 0 ] && names=(relations-cpu root-a root-b root-alone gpu)
+  local names=("$@"); [ ${#names[@]} = 0 ] && names=(relations-cpu root-a root-a-slow root-b root-b-slow1 root-b-slow2 root-alone gpu)
+  local cpu=(--skip _gpu --skip _cuda) a_skip b_skip
+  mapfile -t a_skip < <(skips "${A_SLOW[@]}"); mapfile -t b_skip < <(skips "${A_SLOW[@]}" "${B_SLOW1[@]}" "${B_SLOW2[@]}")
   suite "$tag-build" 1150 0 -p dre-relations -p diffusion-relation-extractor --lib --tests --no-run || return 1
   for name in "${names[@]}"; do case $name in
-    relations-cpu) suite "$tag-$name" 1150 0 -p dre-relations -- --skip _gpu --skip _cuda --test-threads 4 ;;
-    root-a) suite "$tag-$name" 1150 0 -p diffusion-relation-extractor --lib -- eval:: extract:: --skip _gpu --skip _cuda --test-threads 4 ;;
-    root-b) suite "$tag-$name" 1150 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit train::production_loop::source_training::triplet \
-      reverse:: slot_born train::checkpoint config:: --skip _gpu --skip _cuda --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
-    root-alone) suite "$tag-$name" 600 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes ;;
-    gpu) suite "$tag-$name" 1150 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1 ;;
+    relations-cpu) suite "$tag-$name" 570 0 -p dre-relations -- "${cpu[@]}" --test-threads 4 ;;
+    root-a) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- eval:: extract:: "${cpu[@]}" "${a_skip[@]}" --test-threads 4 ;;
+    root-a-slow) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- "${A_SLOW[@]}" --exact --test-threads 5 ;;
+    root-b) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit $T \
+      reverse:: slot_born train::checkpoint config:: "${cpu[@]}" "${b_skip[@]}" --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
+    root-b-slow1) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- "${B_SLOW1[@]}" --exact --test-threads 4 ;;
+    root-b-slow2) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- "${B_SLOW2[@]}" --exact --test-threads 5 ;;
+    root-alone) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes ;;
+    gpu) suite "$tag-$name" 570 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1 ;;
   esac; done
 }
