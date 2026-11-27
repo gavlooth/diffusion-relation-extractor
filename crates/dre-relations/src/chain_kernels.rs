@@ -23,7 +23,7 @@ pub(crate) fn finite_shift<const D: usize>(shift: Tensor<D>) -> Tensor<D> {
     shift.mask_fill(infinite, 0.0)
 }
 
-pub(crate) use crate::chain_log_product::{log_product, log_product_derivative};
+use crate::chain_log_product::{log_product, log_product_derivative};
 
 /// Shift each row of a log message to maximum 0 and add the shift to `scale`; a row
 /// without mass stays −∞ and its scale becomes −∞.

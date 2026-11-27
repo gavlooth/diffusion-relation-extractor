@@ -226,7 +226,8 @@ fn one_entry(bank:&FieldBank,d:usize,s:usize,points:&[PointerEndpoint],except:bo
 /// excluded sets), equal each entry alone.
 #[test]
 fn alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu(){
-    use crate::chain_kernels::{endpoint_derivatives,endpoint_leaves,log_product,log_product_derivative};
+    use crate::chain_kernels::{endpoint_derivatives,endpoint_leaves};
+    use crate::chain_log_product::{log_product,log_product_derivative};
     let call=with_bytes(documents(&[3,2,3],3,4,3,&device()),3);
     let banks=call.banks(&[ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)]);
     let sets=[vec![point(0,0),point(0,2),point(1,1)],vec![point(2,0)],vec![point(1,0),point(1,2),point(2,1)]];
