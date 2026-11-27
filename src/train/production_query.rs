@@ -178,8 +178,8 @@ impl JointObjective {
 /// pass per microbatch, up to f32 summation order. Frozen definitions carry no gradient.
 pub(crate) struct UpdateRelations {encoded:Tensor<2>,leaf:Tensor<2>,gradient:Option<Tensor<2>>}
 impl UpdateRelations {
-    pub(crate) fn encode(model:&RelationExtractor,inventory:&crate::model::PreparedRelationInventory,frozen:bool)->Self {
-        let encoded=model.encode_prepared_relations(inventory);
+    /// `encoded`: the definitions through the encoder (`RelationExtractor::encode_prepared_relations`).
+    pub(crate) fn new(encoded:Tensor<2>,frozen:bool)->Self {
         let leaf=if frozen||!encoded.is_tracked() {encoded.clone().detach()} else {encoded.clone().detach().require_grad()};
         Self {encoded,leaf,gradient:None}
     }

@@ -506,12 +506,15 @@ fn batched_objective_equals_each_document_alone_cpu(){
 }
 
 /// The relation definitions encoded once per update (`UpdateRelations`) give the same objective
-/// and the same gradient in every parameter as the path it replaced, one tracked encoder pass per
-/// microbatch (reproduced here as the reference): two microbatches of five documents through both
-/// branches, the real encoder on the fixture definitions, fixed random banks for the documents and
-/// the same device seed per microbatch on both sides. Values at f32 rounding; gradients at f32
-/// summation order (Σ_m Jᵀg_m against Jᵀ Σ_m g_m).
-fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device){
+/// and the same gradient in every parameter as the path it replaced, one tracked pass of the
+/// definitions per microbatch (reproduced here as the reference): two microbatches of five
+/// documents through both branches, fixed random banks for the documents and the same device seed
+/// per microbatch on both sides. Values at f32 rounding; gradients at f32 summation order
+/// (Σ_m Jᵀg_m against Jᵀ Σ_m g_m). With `real_encoder` the definitions are the real encoder on the
+/// fixture definitions; without it (the CPU twin: the encoder's CPU kernels do not finish in an
+/// hour) they are the definitions' projection of fixed pooled inputs, so the leaf, the summed
+/// gradient and the one backward are the same mechanism through a cheaper function of parameters.
+fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device,real_encoder:bool){
     use burn::module::{Module,ModuleVisitor,Param};
     let (partial,mut config)=example();
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
@@ -559,9 +562,15 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device){
         device.seed(100+micro as u64);
         rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,tokens,false).unwrap()
     };
-    // Reference: a tracked encoder pass inside every microbatch, differentiated by its backward.
-    let reference=(0..microbatches.len()).map(|micro|run(micro,model.encode_prepared_relations(&inventory))).collect::<Vec<_>>();
-    let mut relations=UpdateRelations::encode(&model,&inventory,config.train.freeze_encoder);
+    let definitions=||if real_encoder {model.encode_prepared_relations(&inventory)} else {
+        let [width,_]=model.relation_definition_projection.weight.dims();
+        let count=config.ontology.relations.len();
+        let pooled=(0..count*width).map(|index|((index*7919)%97) as f32/97.0-0.5).collect::<Vec<_>>();
+        model.relation_definition_projection.forward(Tensor::<2>::from_data(TensorData::new(pooled,[count,width]),&device))
+    };
+    // Reference: a tracked pass of the definitions inside every microbatch, differentiated by its backward.
+    let reference=(0..microbatches.len()).map(|micro|run(micro,definitions())).collect::<Vec<_>>();
+    let mut relations=UpdateRelations::new(definitions(),config.train.freeze_encoder);
     let once=(0..microbatches.len()).map(|micro|{
         let mut objective=run(micro,relations.leaf().clone());
         relations.add(objective.relation_gradient.take());
@@ -615,14 +624,13 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device){
 }
 
 #[test]
-#[ignore = "the real encoder's CPU kernels did not finish this test in 3,600 s; the GPU twin is the routine check"]
 fn relations_once_per_update_equal_a_pass_per_microbatch_cpu(){
-    relations_once_per_update_equal_a_pass_per_microbatch(Device::cpu().autodiff());
+    relations_once_per_update_equal_a_pass_per_microbatch(Device::cpu().autodiff(),false);
 }
 
 #[test]
 fn relations_once_per_update_equal_a_pass_per_microbatch_gpu(){
-    relations_once_per_update_equal_a_pass_per_microbatch(dre_core::gpu_device().autodiff());
+    relations_once_per_update_equal_a_pass_per_microbatch(dre_core::gpu_device().autodiff(),true);
 }
 
 /// During the warm-up updates no occurrence takes its own trajectory; outside them the choice is

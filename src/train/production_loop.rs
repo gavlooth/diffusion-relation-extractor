@@ -666,7 +666,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             // Once per attempt, outside any microbatch: a retried attempt starts from fresh
             // definitions and an empty gradient sum, and a failed attempt's sum is dropped with it.
             let mut relations=(!injected).then(||{let _phase=profile::phase("relation_encoder",||device.clone());
-                UpdateRelations::encode(&model,&relation_inventory,config.train.freeze_encoder)});
+                UpdateRelations::new(model.encode_prepared_relations(&relation_inventory),config.train.freeze_encoder)});
             for (micro,physical) in plans.iter().enumerate().take(if injected {0} else {plans.len()}){
                 let relations=relations.as_mut().expect("an attempt that runs microbatches encodes the definitions");
                 let _micro_context=profile::phase_scope(Some(micro),None);

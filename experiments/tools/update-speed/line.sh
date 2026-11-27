@@ -1,0 +1,93 @@
+#!/bin/bash
+# Update-speed work on slots-born (v18), sourced on dgx-christos. One source copy (ms/build/src, synced from a
+# local checkout per version), one target (ms/build/target), binaries per version in ms/bin-NAME.
+#   build NAME BIN...        release binaries under runner.lock at -j 6, copied to ms/bin-NAME
+#   suite NAME LIMIT GPU ARGS  `cargo test` with ARGS under runner.lock (and the GPU lock when GPU is 1), log ms/tests/NAME.log
+#   update OUT BIN           one profiled update 8094 -> 8095 on a copy of H096 final-A converted to v18 (both locks)
+#   split OUT                that update's per-part seconds, peak memory, loss and gradient norm (OUT/split.json)
+R5=/home/christos/dre-scratch/experiments/slot-born-opbench
+M=$R5/ms
+export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:$PATH
+export LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}
+export CARGO_TARGET_DIR=$M/build/target
+RUNNER_LOCK=/home/christos/dre-scratch/experiments/runner.lock GPU_LOCK=/tmp/dre-gpu.lock
+st() { echo "$(date +%H:%M:%S) $*" >> "$M/status.txt"; }
+# Host load below 4 (as for train9-train11), waiting up to 20 minutes.
+quiet() { for _ in $(seq 1 120); do awk -v l="$(cut -d' ' -f1 /proc/loadavg)" 'BEGIN{exit !(l<4)}' && return; sleep 10; done; }
+build() {
+  local name=$1; shift
+  local bins=(); for b in "$@"; do bins+=(--bin "$b"); done
+  (
+    exec 9<>"$RUNNER_LOCK"; flock -x 9
+    st "build $name locks held"
+    cd "$M/build/src" || exit 1
+    local t0; t0=$(date +%s)
+    timeout 1150 cargo build -j 6 --release --offline --features cuda "${bins[@]}" > "$M/build-$name.log" 2>&1
+    local rc=$?
+    mkdir -p "$M/bin-$name"
+    [ $rc = 0 ] && for b in "$@"; do cp "$CARGO_TARGET_DIR/release/$b" "$M/bin-$name/"; done && (cd "$M/bin-$name" && sha256sum -- * > SHA256SUMS)
+    st "build $name exit $rc $(( $(date +%s) - t0 )) s"
+    exit $rc
+  )
+}
+# GPU suites hold both locks; CPU suites only runner.lock and must not select a GPU test (filter with --skip _gpu).
+suite() {
+  local name=$1 limit=$2 gpu=$3; shift 3
+  mkdir -p "$M/tests"
+  (
+    exec 9<>"$RUNNER_LOCK"; flock -x 9
+    if [ "$gpu" = 1 ]; then exec 8<>"$GPU_LOCK"; flock -x 8; export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda; fi
+    st "suite $name locks held"
+    cd "$M/build/src" || exit 1
+    local t0; t0=$(date +%s)
+    RUST_BACKTRACE=1 timeout -s TERM -k 30 "$limit" cargo test -j 6 --release --offline --features cuda "$@" > "$M/tests/$name.log" 2>&1
+    local rc=$?
+    st "suite $name exit $rc $(( $(date +%s) - t0 )) s: $(grep '^test result' "$M/tests/$name.log" | sed 's/; finished.*//' | paste -sd'|')"
+    exit $rc
+  )
+}
+update() {
+  local out=$1 bin=$2
+  quiet
+  st "$(basename "$out") start at load $(cut -d' ' -f1 /proc/loadavg) with $bin"
+  (
+    source "$M/build/src/experiments/tools/h077/common.sh"
+    H077_BIN=$bin H077_OPTIONS=$R5/h087/train/options.json H077_BUNDLE_FROM=$R5/h096/run/final-A-v18 h077_run "$out" 1100 8064 24 8095
+  )
+  st "$(basename "$out") $(tr -d '\n ' < "$out/train.json") $(split "$out" | jq -c '{update,peak_gb,loss,gradient_norm}')"
+}
+split() {
+  local out=$1
+  jq -s '
+    def ph(n): [.[] | select(.kind=="phase_end" and .phase==n and .step!=null) | .wall_seconds] | add // 0;
+    {update: ph("update"), relation_encoder: ph("relation_encoder"), relation_backward: ph("relation_encoder.backward"),
+     encoder: ph("encoder"), backward: ph("step.backward"), optimizer_and_clip: (ph("optimizer") + ph("gradient_norm_clip")),
+     microbatches: [.[] | select(.kind=="phase_end" and .phase=="microbatch") | .wall_seconds]}' "$out/phases.jsonl" > "$out/split-phases.json"
+  jq -s 'group_by(.name) | map({key: .[0].name, value: {seconds: (map(.seconds) | add), calls: length, operations: (map(.operations // 0) | add)}}) | from_entries' \
+    "$out/component-profile.jsonl" > "$out/split-components.json"
+  jq -s '.[0] as $p | .[1] as $c | .[2] as $m | $p + {
+      exposure: $c.exposure_total.seconds, attached_likelihood: $c.attached_event_likelihood.seconds, attached_targets: $c.attached_targets.seconds,
+      pre_opening: $c.attached_pre_opening.seconds, content_pass: $c.attached_content_pass.seconds, metrics: $c.attached_metrics.seconds,
+      setup: $c.rollout_setup.seconds, exposure_calls: $c.extract_call_draw.calls,
+      peak_gb: ($m.cuda_memory.peak_committed_bytes / 1e9), loss: $m.loss, gradient_norm: $m.gradient_norm}
+    | . + {rest: (.update - .exposure - .backward - .relation_backward - .attached_likelihood - .relation_encoder - .encoder - .attached_targets - .pre_opening - .content_pass - .metrics - .setup - .optimizer_and_clip)}' \
+    "$out/split-phases.json" "$out/split-components.json" <(jq -c 'select(.kind=="step")' "$out/metrics.jsonl") > "$out/split.json"
+  cat "$out/split.json"
+}
+# sync_source STAGE: the staged source (rsync'd from a local checkout's tracked files) into ms/build/src; only changed
+# files are rewritten and get new times. No --delete: the copy also holds untracked inputs the tests read.
+sync_source() {
+  rsync -rlp --checksum --exclude /target --exclude /.git "$1/" "$M/build/src/"
+}
+# The suites this line runs on every merged change: dre-relations CPU, the root CPU selection in two runs (plus the one
+# test that must run alone), the default GPU tests. CPU runs skip every _gpu test.
+suites() {
+  local tag=$1
+  suite "$tag-build" 1150 0 -p dre-relations -p diffusion-relation-extractor --lib --tests --no-run || return 1
+  suite "$tag-relations-cpu" 1150 0 -p dre-relations -- --skip _gpu --skip _cuda --test-threads 4
+  suite "$tag-root-a" 1150 0 -p diffusion-relation-extractor --lib -- eval:: extract:: --skip _gpu --skip _cuda --test-threads 4
+  suite "$tag-root-b" 1150 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit train::production_loop::source_training::triplet \
+    reverse:: slot_born train::checkpoint config:: --skip _gpu --skip _cuda --skip the_same_seed_converts_to_the_same_bytes --test-threads 4
+  suite "$tag-root-alone" 600 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes
+  suite "$tag-gpu" 1150 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1
+}
