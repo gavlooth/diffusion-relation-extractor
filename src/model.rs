@@ -22,8 +22,8 @@ pub struct RelationExtractor {
     pub same_entity_linker:SameEntityLinker,
 }
 
-/// Immutable tokenization, packing and pooling selectors shared by an update's
-/// relation-encoder calls. No learned value or neural graph is cached here.
+/// Immutable tokenization, packing and pooling selectors of the relation definitions. No learned
+/// value or neural graph is cached here.
 pub struct PreparedRelationInventory {
     input:Tensor<2,Int>,
     layout:BatchLayout,
@@ -77,8 +77,8 @@ impl RelationExtractor {
         };
         EncoderOutput {h_early:map(raw.h_early),h_final:map(raw.h_final),relays_final:raw.relays_final}
     }
-    /// Prepare the ordered definition inventory independently of encoder values
-    /// and RNG. Training shares this metadata, not neural passes or their VJPs.
+    /// Prepare the ordered definition inventory independently of encoder values. The encoder
+    /// contains no random operation, so one pass serves a whole update (`UpdateRelations`).
     pub fn prepare_relation_inventory(&self,tokenizer:&dre_text::SentencePieceTokenizer,
         definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<PreparedRelationInventory,String> {
         if definitions.is_empty(){return Err("relation definitions must not be empty".into());}
@@ -124,8 +124,7 @@ impl RelationExtractor {
         let counts=Tensor::<2>::from_data(TensorData::new(sequences.iter().map(|s|s.len() as f32).collect::<Vec<_>>(),[inventory,1]),device);
         Ok(PreparedRelationInventory {input,layout,owners,counts})
     }
-    /// Run the unchanged neural pass for this physical microbatch, retaining its
-    /// original encoder RNG position and gradient-accumulation order.
+    /// The definitions through the encoder, mean-pooled per definition, RMS-normalised and projected.
     pub fn encode_prepared_relations(&self,inventory:&PreparedRelationInventory)->Tensor<2> {
         let encoded=self.encode(&inventory.input,&inventory.layout);
         let [rows,tokens,hidden]=encoded.h_final.dims();

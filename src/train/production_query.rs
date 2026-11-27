@@ -159,13 +159,43 @@ pub(crate) struct JointObjective {
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
     /// The pre-opening states read when the objective was asked to (`read_counts`); empty otherwise.
     pub count_states:Vec<CountState>,
+    /// The objective's gradient in the relation definitions it read, when they are a gradient leaf
+    /// (`UpdateRelations::leaf`); the encoder's own gradients come from `UpdateRelations::backward`.
+    pub relation_gradient:Option<Tensor<2>>,
 }
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:Tensor::zeros([JOINT_METRIC_WIDTH],device),
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new()}
+            timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new(),relation_gradient:None}
+    }
+}
+
+/// The relation definitions, encoded once per update attempt. Every microbatch reads the same
+/// encoder output through one gradient leaf; the encoder's backward runs once, on the sum of the
+/// microbatches' gradients in that leaf. Σ_m Jᵀg_m = Jᵀ Σ_m g_m: the same gradients as one encoder
+/// pass per microbatch, up to f32 summation order. Frozen definitions carry no gradient.
+pub(crate) struct UpdateRelations {encoded:Tensor<2>,leaf:Tensor<2>,gradient:Option<Tensor<2>>}
+impl UpdateRelations {
+    pub(crate) fn encode(model:&RelationExtractor,inventory:&crate::model::PreparedRelationInventory,frozen:bool)->Self {
+        let encoded=model.encode_prepared_relations(inventory);
+        let leaf=if frozen||!encoded.is_tracked() {encoded.clone().detach()} else {encoded.clone().detach().require_grad()};
+        Self {encoded,leaf,gradient:None}
+    }
+    /// The definitions every objective of the update reads.
+    pub(crate) fn leaf(&self)->&Tensor<2> {&self.leaf}
+    /// Add one microbatch's gradient in the leaf (`JointObjective::relation_gradient`).
+    pub(crate) fn add(&mut self,gradient:Option<Tensor<2>>) {
+        if let Some(gradient)=gradient {
+            self.gradient=Some(match self.gradient.take() {Some(sum)=>sum+gradient,None=>gradient});
+        }
+    }
+    /// The encoder's backward on the summed leaf gradient: its parameters' gradients, None when no
+    /// microbatch gave one.
+    pub(crate) fn backward(self,model:&RelationExtractor)->Option<GradientsParams> {
+        let gradient=self.gradient?;
+        Some(GradientsParams::from_grads((self.encoded*gradient).sum().backward(),model))
     }
 }
 pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {
@@ -176,8 +206,8 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device,read_counts:bool)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device,read_counts)
+    relations:&Tensor<2>,device:&Device,read_counts:bool)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relations,device,read_counts)
 }
 #[cfg(test)]
 pub(crate) mod exp004_tests {

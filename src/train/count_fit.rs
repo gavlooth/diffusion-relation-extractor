@@ -174,13 +174,13 @@ pub(crate) fn read_states(examples: usize, caps: &[Option<usize>], draw: ReadDra
 /// One microbatch of the trainer's objective with the reader on: one document per row.
 #[allow(clippy::too_many_arguments)]
 fn read_microbatch(model: &RelationExtractor, config: &crate::RelationExtractorConfig, examples: &[ProductionExample], pad: u32,
-    relation_inventory: &crate::model::PreparedRelationInventory, device: &Device, draw: ReadDraw, documents: &[usize], max_calls: usize)
+    relations: &Tensor<2>, device: &Device, draw: ReadDraw, documents: &[usize], max_calls: usize)
     -> Result<Vec<CountState>, String> {
     let physical = PlannedMicrobatch { placement: documents.iter().map(|&index| vec![index]).collect(),
         tokens: documents.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
         slots_per_row: draw.max_slots, oversized_document: false };
     Ok(triplet_objective(model, config, examples, &physical, draw.max_slots, max_calls,
-        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relation_inventory, device, true)?.count_states)
+        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relations, device, true)?.count_states)
 }
 
 /// The law's inputs of kept states, on `device`.
@@ -495,14 +495,16 @@ pub fn command(args: &[String]) -> Result<Value, String> {
                 }
             };
             let pad = bundle.tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
-            let relation_inventory = bundle.model.prepare_relation_inventory(&bundle.tokenizer, &bundle.config.ontology.relations, &device)?;
+            // The definitions do not change during a read: encoded once for every microbatch.
+            let relations = bundle.model.encode_prepared_relations(
+                &bundle.model.prepare_relation_inventory(&bundle.tokenizer, &bundle.config.ontology.relations, &device)?);
             let mut out = fresh(&path("--out")?)?;
             append(&mut out, &json!({"kind": "read_start", "bundle": bundle.dir, "step": resume.next_step, "draw_step": draw.step,
                 "rng_seed": draw.rng_seed, "branch": flag(args, "--branch")?, "key_set": flag(args, "--key-set")?, "documents": examples.len(),
                 "over_length": over_length, "max_slots": draw.max_slots, "max_calls": draw.max_calls, "caps": caps}))?;
             let started = Instant::now();
             let total = read_states(examples.len(), &caps, draw,
-                |documents, max_calls| read_microbatch(&bundle.model, &bundle.config, &examples, pad, &relation_inventory, &device, draw, documents, max_calls),
+                |documents, max_calls| read_microbatch(&bundle.model, &bundle.config, &examples, pad, &relations, &device, draw, documents, max_calls),
                 |states, progress| {
                     let laws = state_laws(&bundle.model, &states.iter().collect::<Vec<_>>(), &device);
                     for (state, law) in states.iter().zip(&laws) {
