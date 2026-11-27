@@ -203,25 +203,33 @@ fn grid(like:&CubeTensor,count:usize)->CubeCount {
 impl RepairOps for CubeBackend {
     fn repair(a:CubeTensor,b:CubeTensor,mass:CubeTensor,ordinary:CubeTensor,left:CubeTensor,right:CubeTensor,counted:bool)->CubeTensor {
         let shape=mass.shape();let count=shape.num_elements();
-        let output=if !counted&&ordinary.can_mut()&&ordinary.is_nonoverlapping(){ordinary.clone()}else{
+        let reuse=!counted&&ordinary.can_mut()&&ordinary.is_nonoverlapping();
+        let output=if reuse{ordinary.clone()}else{
             Self::float_empty(Shape::new([shape[0],shape[1],shape[2]*if counted{2}else{1}]),&a.device,a.dtype.into())
         };
         if count>0 {
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&ordinary,&left,&right,&output]);
+            // Declare input/output sharing to CubeCL, rather than binding the buffer twice.
+            // https://docs.rs/cubecl-core/0.11.1/cubecl_core/frontend/enum.TensorArg.html#method.into_alias
+            let output_arg=output.clone().into_tensor_arg();
+            let output_arg=if reuse{output_arg.into_alias(3)}else{output_arg};
             repair_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
                 a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),ordinary.into_tensor_arg(),
-                left.into_tensor_arg(),right.into_tensor_arg(),output.clone().into_tensor_arg(),threshold(a.shape()[2]),counted);
+                left.into_tensor_arg(),right.into_tensor_arg(),output_arg,threshold(a.shape()[2]),counted);
         }
         output
     }
     fn correction(a:CubeTensor,b:CubeTensor,mass:CubeTensor,total:CubeTensor,d:CubeTensor,seed:CubeTensor,minimum:CubeTensor,left:bool)->CubeTensor {
-        let output=if seed.can_mut()&&seed.is_nonoverlapping(){seed.clone()}else{Self::float_empty(seed.shape(),&a.device,a.dtype.into())};
+        let reuse=seed.can_mut()&&seed.is_nonoverlapping();
+        let output=if reuse{seed.clone()}else{Self::float_empty(seed.shape(),&a.device,a.dtype.into())};
         let count=seed.shape().num_elements();
         if count>0 {
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&total,&d,&seed,&minimum,&output]);
+            let output_arg=output.clone().into_tensor_arg();
+            let output_arg=if reuse{output_arg.into_alias(5)}else{output_arg};
             correction_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
                 a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),total.into_tensor_arg(),d.into_tensor_arg(),
-                seed.into_tensor_arg(),minimum.into_tensor_arg(),output.clone().into_tensor_arg(),threshold(a.shape()[2]),left);
+                seed.into_tensor_arg(),minimum.into_tensor_arg(),output_arg,threshold(a.shape()[2]),left);
         }
         output
     }
