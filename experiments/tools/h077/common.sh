@@ -2,7 +2,7 @@
 # Shared by the H077-H081 GPU runs on dgx-christos: a fresh conversion of faithful-run-2 step 8064 into
 # OUT/latest (or a copy of a saved bundle) with the production options and the given exposure schedule,
 # then one trainer process with the component profile on (opening traces, exposure calls and component
-# profiles on stderr), both locks held.
+# profiles on stderr), both locks held (taken here unless the caller holds them and sets LOCKS_HELD=1).
 # usage (sourced): h077_run OUT TIMEOUT_SECONDS WARMUP_START WARMUP_UPDATES [STOP_AT_STEP, default 8065]
 # environment: H077_OPTIONS (production options JSON; default slot-born-opbench/train3/options.json),
 #              H077_BIN (directory holding prod_train and convert_bundle built from this commit),
@@ -24,8 +24,10 @@ h077_run() {
     '.output=$out | .exposure_own_probability=0.5 | .exposure_warmup_start_step=$start | .exposure_warmup_updates=$updates' \
     "$options" > "$out/options.json"
   source /home/christos/dre-scratch/experiments/slot-born-batched-1750e32b36/env.sh
-  exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
-  exec 8<>/tmp/dre-gpu.lock; flock -x 8
+  if [ -z "${LOCKS_HELD:-}" ]; then
+    exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
+    exec 8<>/tmp/dre-gpu.lock; flock -x 8
+  fi
   cd "$SRC"
   if [ -n "${H077_BUNDLE_FROM:-}" ]; then
     cp -a "$H077_BUNDLE_FROM" "$out/latest"

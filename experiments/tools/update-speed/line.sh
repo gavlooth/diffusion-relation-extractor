@@ -15,11 +15,31 @@ RUNNER_LOCK=/home/christos/dre-scratch/experiments/runner.lock GPU_LOCK=/tmp/dre
 st() { echo "$(date +%H:%M:%S) $*" >> "$M/status.txt"; }
 # Host load below 4 (as for train9-train11), waiting up to 20 minutes.
 quiet() { for _ in $(seq 1 120); do awk -v l="$(cut -d' ' -f1 /proc/loadavg)" 'BEGIN{exit !(l<4)}' && return; sleep 10; done; }
+# locks GPU: runner.lock (and the GPU lock when GPU is 1) for the calling subshell, unless it runs inside a hold.
+locks() {
+  [ -n "${LOCKS_HELD:-}" ] && return
+  exec 9<>"$RUNNER_LOCK"; flock -x 9
+  if [ "$1" = 1 ]; then exec 8<>"$GPU_LOCK"; flock -x 8; fi
+}
+# hold NAME COMMAND...: COMMAND (a line function) with both locks taken once, so a run sharing runner.lock waits once
+# for the steps of one hold. Keep a hold well under 10 minutes.
+hold() {
+  local name=$1; shift
+  (
+    exec 9<>"$RUNNER_LOCK"; flock -x 9; exec 8<>"$GPU_LOCK"; flock -x 8
+    export LOCKS_HELD=1
+    local t0; t0=$(date +%s)
+    st "hold $name: locks held"
+    "$@"; local rc=$?
+    st "hold $name: released after $(( $(date +%s) - t0 )) s, exit $rc"
+    exit $rc
+  )
+}
 build() {
   local name=$1; shift
   local bins=(); for b in "$@"; do bins+=(--bin "$b"); done
   (
-    exec 9<>"$RUNNER_LOCK"; flock -x 9
+    locks 0
     st "build $name locks held"
     cd "$M/build/src" || exit 1
     local t0; t0=$(date +%s)
@@ -36,8 +56,8 @@ suite() {
   local name=$1 limit=$2 gpu=$3; shift 3
   mkdir -p "$M/tests"
   (
-    exec 9<>"$RUNNER_LOCK"; flock -x 9
-    if [ "$gpu" = 1 ]; then exec 8<>"$GPU_LOCK"; flock -x 8; export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda; fi
+    locks "$gpu"
+    if [ "$gpu" = 1 ]; then export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda; fi
     st "suite $name locks held"
     cd "$M/build/src" || exit 1
     local t0; t0=$(date +%s)
@@ -47,9 +67,10 @@ suite() {
     exit $rc
   )
 }
+# update OUT BIN: inside a hold it does not wait for a quiet host (the run sharing the locks is then paused).
 update() {
   local out=$1 bin=$2
-  quiet
+  [ -n "${LOCKS_HELD:-}" ] || quiet
   st "$(basename "$out") start at load $(cut -d' ' -f1 /proc/loadavg) with $bin"
   (
     source "$M/build/src/experiments/tools/h077/common.sh"
@@ -81,11 +102,11 @@ sync_source() {
   rsync -rlp --checksum --exclude /target --exclude /.git "$1/" "$M/build/src/"
 }
 # The suites this line runs on a merged change: dre-relations CPU, the root CPU selection (eval::, extract::, then
-# production_gold, batched_, count_fit, the triplet objective, reverse::, slot_born, train::checkpoint, config::) in
-# runs of under 10 minutes each so a training run sharing runner.lock waits little (the tests that take minutes
-# each run in their own groups), the one test that must run alone, the default GPU tests. CPU runs skip every _gpu test.
-# usage: suites TAG [NAME...]; NAMEs from relations-cpu root-a root-a-slow root-b root-b-slow1 root-b-slow2
-# root-alone gpu, all by default.
+# production_gold, batched_, count_fit, the triplet objective, reverse::, slot_born, train::checkpoint, config::), the
+# one test that must run alone, the default GPU tests. CPU runs skip every _gpu test. Each group is one hold of under
+# 10 minutes so a training run sharing runner.lock waits little; the tests that take minutes each run in their own groups.
+# usage: suites TAG [GROUP...]; GROUPs from quick (test build, relations-cpu, root-alone, gpu) root-a root-a-slow root-b
+# root-b-slow1 root-b-slow2, all by default. Returns non-zero when a group fails.
 A_SLOW=(extract::tests::batched_documents_equal_each_document_alone_cpu extract::tests::extraction_count_context_follows_the_trainer_rule_cpu
   extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu extract::tests::gold_measurement_equals_one_query_at_a_time_cpu
   extract::tests::listed_documents_extraction_equals_the_whole_call_cpu)
@@ -96,22 +117,30 @@ B_SLOW1=(train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy
 B_SLOW2=($T::listed_documents_objective_equals_the_whole_call_cpu $T::objective_runs_both_branches_on_trusted_and_partial_documents_cpu
   $T::relations_once_per_update_equal_a_pass_per_microbatch_cpu $T::slot_born_trusted_vs_partial_consumer_cpu
   $T::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu)
+CPU=(--skip _gpu --skip _cuda)
 skips() { for name in "$@"; do printf -- '--skip\n%s\n' "$name"; done; }
+quick_suites() {
+  local tag=$1
+  suite "$tag-build" 400 0 -p dre-relations -p diffusion-relation-extractor --lib --tests --no-run || return 1
+  local rc=0
+  suite "$tag-relations-cpu" 200 0 -p dre-relations -- "${CPU[@]}" --test-threads 4 || rc=1
+  suite "$tag-root-alone" 100 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes || rc=1
+  suite "$tag-gpu" 200 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1 || rc=1
+  return $rc
+}
 suites() {
   local tag=$1; shift
-  local names=("$@"); [ ${#names[@]} = 0 ] && names=(relations-cpu root-a root-a-slow root-b root-b-slow1 root-b-slow2 root-alone gpu)
-  local cpu=(--skip _gpu --skip _cuda) a_skip b_skip
+  local names=("$@"); [ ${#names[@]} = 0 ] && names=(quick root-a root-a-slow root-b root-b-slow1 root-b-slow2)
+  local a_skip b_skip rc=0
   mapfile -t a_skip < <(skips "${A_SLOW[@]}"); mapfile -t b_skip < <(skips "${A_SLOW[@]}" "${B_SLOW1[@]}" "${B_SLOW2[@]}")
-  suite "$tag-build" 1150 0 -p dre-relations -p diffusion-relation-extractor --lib --tests --no-run || return 1
   for name in "${names[@]}"; do case $name in
-    relations-cpu) suite "$tag-$name" 570 0 -p dre-relations -- "${cpu[@]}" --test-threads 4 ;;
-    root-a) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- eval:: extract:: "${cpu[@]}" "${a_skip[@]}" --test-threads 4 ;;
-    root-a-slow) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- "${A_SLOW[@]}" --exact --test-threads 5 ;;
-    root-b) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit $T \
-      reverse:: slot_born train::checkpoint config:: "${cpu[@]}" "${b_skip[@]}" --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
-    root-b-slow1) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- "${B_SLOW1[@]}" --exact --test-threads 4 ;;
-    root-b-slow2) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- "${B_SLOW2[@]}" --exact --test-threads 5 ;;
-    root-alone) suite "$tag-$name" 570 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes ;;
-    gpu) suite "$tag-$name" 570 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1 ;;
-  esac; done
+    quick) hold "$tag-quick" quick_suites "$tag" ;;
+    root-a) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- eval:: extract:: "${CPU[@]}" "${a_skip[@]}" --test-threads 4 ;;
+    root-a-slow) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${A_SLOW[@]}" --exact --test-threads 5 ;;
+    root-b) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit $T \
+      reverse:: slot_born train::checkpoint config:: "${CPU[@]}" "${b_skip[@]}" --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
+    root-b-slow1) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${B_SLOW1[@]}" --exact --test-threads 4 ;;
+    root-b-slow2) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${B_SLOW2[@]}" --exact --test-threads 5 ;;
+  esac || rc=1; done
+  return $rc
 }
