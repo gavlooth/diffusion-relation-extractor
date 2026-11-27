@@ -50,9 +50,9 @@ pub struct ExtractionLimits {pub max_slots:usize,pub max_calls:usize,pub deadlin
 pub struct ExtractionRequest<'a> {pub source:&'a str,pub language:&'a str,pub limits:ExtractionLimits}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-/// Why a document or trajectory ended: a futility stop (H098: the answer stopped improving) is
-/// reported apart from the count law's natural stop (c* = 0 and U < 1/2).
-pub enum ExtractionExit {NaturalStop,FutilityStop,CallCap,Capacity,Deadline}
+/// Why a document or trajectory ended: the forward schedule's last call (H113: c* = 0 and the
+/// halved level at or below every hidden field's reveal level), capacity, the call cap or a deadline.
+pub enum ExtractionExit {NaturalStop,CallCap,Capacity,Deadline}
 impl ExtractionLimits {
     fn before_readout(self)->Result<(),ExtractError>{
         let reason=if self.deadline.is_some_and(|deadline|Instant::now()>=deadline){Some(ExtractionExit::Deadline)}
@@ -268,8 +268,9 @@ fn record_values(draw:&DocumentSample,owners:&[usize],reference:&FieldReference,
     }).collect()
 }
 
-/// How a row's δ request is met: recorded on the first run, answered on the kept one.
-enum Dependence<'a> {Record(Option<(Condition,Vec<FieldRef>)>),Answer(Option<(&'a [FieldRef],&'a [f64])>)}
+/// How a row's δ request is met: recorded on the first run, answered on the kept one. δ always
+/// reads the call's condition pass, the one the draw used.
+enum Dependence<'a> {Record(Option<Vec<FieldRef>>),Answer(Option<(&'a [FieldRef],&'a [f64])>)}
 
 /// One row's law in a batched reverse call: its share of the call's joint draw, scores and δ.
 pub(super) struct RowLaw<'a> {
@@ -292,9 +293,9 @@ impl CallLaw for RowLaw<'_> {
         Ok((hidden.iter().map(|&field|read(&scores.confidence,field)).collect::<Result<_,_>>()?,
             revealed.iter().map(|&field|read(&scores.remask,field)).collect::<Result<_,_>>()?))
     }
-    fn dependence(&mut self,condition:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+    fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         match &mut self.dependence {
-            Dependence::Record(request)=>{*request=Some((condition.clone(),candidates.to_vec()));Ok(vec![0.0;candidates.len()])},
+            Dependence::Record(request)=>{*request=Some(candidates.to_vec());Ok(vec![0.0;candidates.len()])},
             Dependence::Answer(Some((fields,values))) if *fields==candidates=>Ok(values.to_vec()),
             Dependence::Answer(_)=>Err("δ was asked for candidates the first run did not ask for".into()),
         }
@@ -348,7 +349,7 @@ type GoldStep=(usize,TripletStep,MaskedState,usize);
 /// One document's progress through a batched extraction.
 struct DocumentRun<'a> {
     request:&'a DocumentRequest<'a>,ontology:&'a PreparedExtractionOntology<'a>,started:Instant,
-    source:SourceText,snapshot:[u8;32],frame:DocumentFrame,frozen_ids:Vec<u32>,total_prior:Vec<f64>,
+    source:SourceText,snapshot:[u8;32],frame:DocumentFrame,frozen_ids:Vec<u32>,total_prior:dre_relations::slot_born::CountPrior,
     supplied:Option<Vec<[PointerEndpoint;2]>>,runs:Vec<ExtractionTrajectory>,refinement:RefinementDiagnostics,
     step_checks:Vec<StepCheck>,link_cache:EntityLinkCache,completed:Option<LegalReadout>,first:Option<StepReadout>,
     first_gold:Option<GoldStep>,terminal_gold:Option<GoldStep>,
@@ -417,60 +418,63 @@ fn count_logs(laws:&[dre_relations::triplet_head::MissingCountDistribution])->Re
     Ok(lengths.into_iter().map(|length|{let values=values[start..start+length].to_vec();start+=length;values}).collect())
 }
 
-/// One row of `pre_openings`: its physical row (one document per row), level, count key and call.
-pub(crate) struct OpeningRow {pub row:usize,pub level:f64,pub key:u64,pub call:usize}
+/// One row of `pre_openings`: its physical row (one document per row), level, count key, call and
+/// the smallest stored reveal level over its hidden fields (`None` when none is hidden; H113).
+pub(crate) struct OpeningRow {pub row:usize,pub level:f64,pub key:u64,pub call:usize,pub lowest_hidden:Option<f64>}
 
-/// Frozen pre-opening decisions of `rows` on one step, shared with detached training exposure:
-/// one read of the count laws and one of the content changes for all of them. Count keys are
-/// independent of the content-temperature stream and never consume labels.
-pub(crate) fn pre_openings(step:&TripletStep,state:&MaskedState,rows:&[OpeningRow],seed:u64)
+/// Frozen pre-opening decisions of `rows` on one step, shared with detached training exposure and
+/// the attached decision: one read of the count laws for all of them. Count keys are independent
+/// of the content-temperature stream and never consume labels.
+pub(crate) fn pre_openings(step:&TripletStep,rows:&[OpeningRow],seed:u64)
     ->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
     if rows.is_empty() {return Ok(Vec::new());}
     let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
-    pre_openings_with_laws(step,state,rows,seed,laws)
+    pre_openings_with_laws(step,rows,seed,laws)
 }
 /// `pre_openings` under the given count laws (one per row), with the same keys and opening code;
 /// the H078 trace's counterfactual at n̂ = fact-target slots reads it.
-pub(crate) fn pre_openings_with_laws(step:&TripletStep,state:&MaskedState,rows:&[OpeningRow],seed:u64,
+pub(crate) fn pre_openings_with_laws(step:&TripletStep,rows:&[OpeningRow],seed:u64,
     laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
     if rows.is_empty() {return Ok(Vec::new());}
     let logs=count_logs(laws)?;
-    let content=step.content_changes(state)?;
     let documents=step.call.documents();
     rows.iter().map(|row|{
         let existing=documents.iter().find(|document|document.row==row.row).ok_or("pressure addresses no chain document")?.slots.len();
-        let (law,logs,change)=(laws.get(row.row),logs.get(row.row),content.get(row.row));
-        let (Some(law),Some(logs),Some(&change))=(law,logs,change) else {return Err("pressure addresses no row".into());};
-        Ok(opening_pressure(law,logs,existing,change,row.level,seed,row.key,row.call,None,false,Instant::now())?.0)
+        let (Some(law),Some(logs))=(laws.get(row.row),logs.get(row.row)) else {return Err("pressure addresses no row".into());};
+        Ok(opening_pressure(law,logs,existing,row.lowest_hidden,row.level,seed,row.key,row.call,None,false,Instant::now())?.0)
     }).collect()
 }
 
 /// One row's decision from its normalized missing-count law (`logs`, its log masses, read with
-/// the other rows'), its existing slots and its content change; host arithmetic only.
+/// the other rows'), its existing slots and the smallest stored reveal level over its hidden
+/// fields; host arithmetic only. With the document's prior and the call's content change U (a
+/// reading only, H113), the trace also reads the zero-residual baseline law (H108's posterior at
+/// this level and the law's unrounded filled slots) and its mass beyond the remaining slots.
 #[allow(clippy::too_many_arguments)]
 fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistribution,logs:&[f64],existing_slots:usize,
-    content_change:f64,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&[f64]>,at_call_cap:bool,started:Instant)
+    lowest_hidden:Option<f64>,level:f64,seed:u64,key:u64,call:usize,trace:Option<(&dre_relations::slot_born::CountPrior,f64)>,
+    at_call_cap:bool,started:Instant)
     ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
     let remaining=distribution.max_slots.checked_sub(existing_slots).ok_or("existing slots exceed memory limit")?;
     let law=MissingCountLaw::from_log_masses(logs,0,remaining,None)?;
     let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,key,call,0,draw,70)));
     let count_draws=missing_count_draws(&law,count_uniforms);
-    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,content_change,distribution.stalled)?;
-    let trace=if let Some(total_prior)=total_prior {
-        let prior=MissingCountLaw::from_log_masses(total_prior,distribution.n_hat,remaining,None)?;
+    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,lowest_hidden)?;
+    let trace=if let Some((total_prior,content_change))=trace {
+        let prior=MissingCountLaw::from_log_masses(&total_prior.missing_log_weights(distribution.filled,level,remaining)?,0,remaining,None)?;
         let prior_count_draws=missing_count_draws(&prior,count_uniforms);
-        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,prior_count_draws,content_change,distribution.stalled)?;
+        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,prior_count_draws,lowest_hidden)?;
         let mut prior_births=slot_birth_plan(existing_slots,level,&baseline)?;
         let mut births=slot_birth_plan(existing_slots,level,&decision)?;
         if at_call_cap {prior_births=prior_births.at_call_cap(&baseline);births=births.at_call_cap(&decision);}
         Some(steps::OpeningTrace{trajectory:0,existing_slots,n_hat:distribution.n_hat,max_slots:distribution.max_slots,
             level,next_level:decision.next_level,content_change,expected_missing:decision.expected_missing,
-            answer_expected:distribution.measures.answer_expected,stalled:distribution.stalled,
+            answer_expected:distribution.measures.answer_expected,lowest_hidden,
             expected_f1:decision.expected_f1,probabilities:law.probabilities().to_vec(),prior_probabilities:prior.probabilities().to_vec(),
             count_draws,count_uniforms,represented_facts:Vec::new(),executed_openings:births.newborn_count,executed_next_level:births.next_level,
             openings:decision.openings,tail_cut:decision.tail_cut,at_call_cap,kind:format!("{:?}",decision.kind),
             capacity_reached:remaining==0,
-            prior_mass_beyond_capacity:dre_relations::slot_born::prior_mass_beyond_capacity(total_prior,distribution.n_hat,remaining)?,
+            prior_mass_beyond_capacity:total_prior.missing_mass_beyond(distribution.filled,level,remaining)?,
             prior_openings:baseline.openings,prior_next_level:baseline.next_level,prior_kind:format!("{:?}",baseline.kind),
             prior_expected_f1:baseline.expected_f1,prior_tail_cut:baseline.tail_cut,prior_count_draws,
             prior_executed_openings:prior_births.newborn_count,prior_executed_next_level:prior_births.next_level,
@@ -491,17 +495,14 @@ fn missing_count_draws(law:&MissingCountLaw,uniforms:[f64;4])->[usize;4] {
 /// the prior still held mass beyond it ends for capacity, whichever rule then stopped it.
 pub(crate) fn trajectory_exit(births:&SlotBirthPlan,capacity_reached:bool)->Option<ExtractionExit>{
     (births.terminal||births.cap_terminal).then(||if capacity_reached {ExtractionExit::Capacity}
-        else if births.futile {ExtractionExit::FutilityStop}
         else if births.terminal {ExtractionExit::NaturalStop} else {ExtractionExit::CallCap})
 }
 
-/// A document ends for capacity if any trajectory did, else for the call cap, else by futility if
-/// any trajectory stopped so, else naturally.
+/// A document ends for capacity if any trajectory did, else for the call cap, else by the schedule.
 fn document_termination(exits:impl Iterator<Item=Option<ExtractionExit>>+Clone)->ExtractionExit{
     let any=|exit|exits.clone().any(|value|value==Some(exit));
     if any(ExtractionExit::Capacity) {ExtractionExit::Capacity}
-    else if any(ExtractionExit::CallCap) {ExtractionExit::CallCap}
-    else if any(ExtractionExit::FutilityStop) {ExtractionExit::FutilityStop} else {ExtractionExit::NaturalStop}
+    else if any(ExtractionExit::CallCap) {ExtractionExit::CallCap} else {ExtractionExit::NaturalStop}
 }
 
 /// The growth-free anchor: the first readout of trajectory zero's last run of calls without
@@ -555,7 +556,6 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     let held=state.held_rows(step);
     let mentions=|document:&dre_relations::chain_circuit::ChainDocument|reference.document_index(document.row,document.source_document)
         .and_then(|index|state.supplied_endpoint_mentions(index));
-    let seeds=rows.iter_mut().map(|row|row.rng.random::<u64>()).collect::<Vec<_>>();
     let conditions=rows.iter().map(|row|row.host.condition()).collect::<Vec<_>>();
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     let mut uniforms=documents.iter().map(|document|vec![0.0;ChainUniforms::per_document(document.slots.len())]).collect::<Vec<_>>();
@@ -577,35 +577,31 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         step.call.scores(&pass,&sample,&held)
     });
     let scores_of=|document:usize|scores.as_ref().map(|scores|(scores,document));
-    // First run, on copies: which candidates each row asks δ for, under which kept condition.
+    // First run, on copies: which candidates each row asks δ for.
     let mut requests=Vec::with_capacity(rows.len());
-    for ((row,values),&seed) in rows.iter().zip(&values).zip(&seeds) {
+    for (row,values) in rows.iter().zip(&values) {
         let (mut host,mut rng)=(row.host.clone(),row.rng.clone());
         let mut law=RowLaw{draw:&sample.documents[row.document],values,no_relation:step.no_relation,
             scores:scores_of(row.document),dependence:Dependence::Record(None),rng:&mut rng};
-        run_reverse(&mut host,&mut law,row.births,threshold,seed)?;
+        run_reverse(&mut host,&mut law,row.births,threshold)?;
         requests.push(match law.dependence {Dependence::Record(request)=>request,Dependence::Answer(_)=>None});
     }
     let dependence=if requests.iter().any(Option::is_some) {
         let _phase=dre_core::profile::component("extract_call_dependence",||step.hidden.device());
-        let mut kept=evidence.clone();
         let mut candidates=vec![Vec::new();documents.len()];
         for (row,request) in rows.iter().zip(&requests) {
-            let Some((condition,fields))=request else {continue;};
-            kept[row.document]=condition_evidence(condition,&owners[row.document],reference,step,mentions(&documents[row.document]));
-            candidates[row.document]=fields.clone();
+            if let Some(fields)=request {candidates[row.document]=fields.clone();}
         }
-        let base=(kept!=evidence).then(||step.call.condition_pass(&kept));
-        step.call.dependence(base.as_ref().unwrap_or(&pass),&sample,&candidates)
+        step.call.dependence(&pass,&sample,&candidates)
     }else{vec![Vec::new();documents.len()]};
     // The kept run, with every answer known.
     let mut outcomes=Vec::with_capacity(rows.len());
-    for (((row,values),&seed),request) in rows.iter_mut().zip(values).zip(&seeds).zip(&requests) {
-        let answer=request.as_ref().map(|(_,fields)|(fields.as_slice(),dependence[row.document].as_slice()));
+    for ((row,values),request) in rows.iter_mut().zip(values).zip(&requests) {
+        let answer=request.as_ref().map(|fields|(fields.as_slice(),dependence[row.document].as_slice()));
         let report={
             let mut law=RowLaw{draw:&sample.documents[row.document],values:&values,no_relation:step.no_relation,
                 scores:scores_of(row.document),dependence:Dependence::Answer(answer),rng:&mut *row.rng};
-            run_reverse(row.host,&mut law,row.births,threshold,seed)?
+            run_reverse(row.host,&mut law,row.births,threshold)?
         };
         outcomes.push((report,values,row.document));
     }
@@ -681,11 +677,10 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
     Ok(())
 }
 
-fn run_reverse(host:&mut TrajectoryState,law:&mut RowLaw<'_>,births:&SlotBirthPlan,threshold:f64,seed:u64)->Result<CallReport,String>{
-    let mut reveal_rng=StdRng::seed_from_u64(seed);
+fn run_reverse(host:&mut TrajectoryState,law:&mut RowLaw<'_>,births:&SlotBirthPlan,threshold:f64)->Result<CallReport,String>{
     #[cfg(test)]
-    if tests::RANDOM_MARKS.with(std::cell::Cell::get) {return reverse_call(host,&mut tests::RandomMarks(law),births,threshold,&mut reveal_rng);}
-    reverse_call(host,law,births,threshold,&mut reveal_rng)
+    if tests::RANDOM_MARKS.with(std::cell::Cell::get) {return reverse_call(host,&mut tests::RandomMarks(law),births,threshold);}
+    reverse_call(host,law,births,threshold)
 }
 
 
@@ -787,13 +782,14 @@ impl Extractor {
         let source=SourceText::from_bytes(request.raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
         validate_provided(&source,request.provided,request.facts)?;
         let snapshot=sha256(request.raw);
-        let total_prior=CountPriorInput::h070_document(0,0,request.request.source,request.request.language,request.raw.len(),limits.max_slots)
-            .map_err(ExtractError::Output)?.total_count_log_masses;
+        let total_prior=dre_relations::slot_born::CountPrior::h070(request.request.source,request.request.language,request.raw.len())
+            .map_err(ExtractError::Output)?;
         let frame={let _phase=dre_core::profile::component("extract_encode",||self.device.clone());self.document_frame(&source)?};
         let mut identity=request.id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
         let seed=self.config.train.sampling_seed;
-        let host=TrajectoryState::new(BTreeMap::new()).map_err(ExtractError::Output)?;
+        // No supplied slot is materialised here, so no reveal level is drawn.
+        let host=TrajectoryState::new(BTreeMap::new(),&mut StdRng::seed_from_u64(seed)).map_err(ExtractError::Output)?;
         let runs=(0..trajectories).map(|trajectory|{
             let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
             let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
@@ -902,8 +898,8 @@ impl Extractor {
                         #[cfg(test)]
                         tests::COUNT_CONTEXT.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){
                             hook(r,call,row.level,row.host.slots,priors[r].context,laws[r].measures);});
-                        let (decision,trace)=opening_pressure(&laws[r],&logs[r],row.host.slots,content[r],row.level,seed,row.key,call,
-                            Some(&run.total_prior),last,Instant::now())?;
+                        let (decision,trace)=opening_pressure(&laws[r],&logs[r],row.host.slots,row.host.lowest_hidden_level(),row.level,seed,row.key,call,
+                            Some((&run.total_prior,content[r])),last,Instant::now())?;
                         let mut trace=trace.expect("inference pressure capture was requested");
                         trace.trajectory=trajectory;
                         trace.represented_facts=represented_facts(&state,r*queries..r*queries+row.host.slots,&run.ontology.labels,no_relation);
@@ -918,7 +914,7 @@ impl Extractor {
                                 "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
                                 "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first(),
                                 // F* as the opening rule uses it: the count law's expected F1 of a list sized to its draws.
-                                "f_star":decision.expected_f1,"stalled":laws[r].stalled,
+                                "f_star":decision.expected_f1,"lowest_hidden":trace.lowest_hidden,
                                 // The answer at this decision as the count network reads it (count_features):
                                 // slots with P(EMPTY) < 1/2 and their expected correct facts.
                                 "answer_slots":laws[r].measures.answer_slots,"answer_expected":laws[r].measures.answer_expected,
@@ -950,7 +946,7 @@ impl Extractor {
             for run in runs.iter_mut() {
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     let Some(birth)=&births[row.row] else {continue;};
-                    row.host.append_births(birth)?;
+                    row.host.append_births(birth,&mut row.rng)?;
                     slots[row.row]=row.host.slots;
                     if trajectory==0 {run.zero_growth=Some(birth.newborn_count==0);}
                 }
@@ -983,9 +979,20 @@ impl Extractor {
             let mut outcomes=outcomes.into_iter();
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let statistics=run.statistics.as_mut().expect("an active document has this call's statistics");
-                for row in run.runs.iter_mut() {
+                for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     let Some(birth)=births[row.row].as_ref() else {continue;};
                     let (report,draw)=outcomes.next().expect("one outcome per row call");
+                    if dre_core::profile::component_profile_enabled() && birth.next_level!=0.0 {
+                        // Logging only (H110): a nonterminal call's held predictions with their held-row
+                        // scores, the selected candidates with their confidences and the evicted fields, so
+                        // the evictions a ranking against the selected candidates alone keeps can be counted.
+                        let scored=|&(field,score):&(FieldRef,f64)|serde_json::json!([field.slot,field.field,score]);
+                        eprintln!("{}",serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
+                            "held":report.held.iter().map(scored).collect::<Vec<_>>(),"selected":report.selected.iter().map(scored).collect::<Vec<_>>(),
+                            "evicted":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
+                            "candidates":report.candidates,"deferred":report.deferred,"hidden":report.hidden,"due":report.due,
+                            "returned_changed":report.returned_changed,"returned_same":report.returned_same}));
+                    }
                     let drawn=draw.iter().filter(|fact|fact[RELATION]!=no_relation).count();
                     row.draw=Some(draw);
                     row.level=birth.next_level;
@@ -1004,7 +1011,6 @@ impl Extractor {
                     statistics.soft_mask.endpoint.strength_sum+=soft.endpoint.strength_sum;
                     statistics.soft_mask.endpoint.entropy_sum+=soft.endpoint.entropy_sum;
                     match row.exit {Some(ExtractionExit::NaturalStop)=>statistics.natural_stops+=1,
-                        Some(ExtractionExit::FutilityStop)=>statistics.futility_stops+=1,
                         Some(ExtractionExit::CallCap)=>statistics.call_caps+=1,Some(ExtractionExit::Capacity)=>statistics.capacity_exits+=1,_=>{}}
                 }
                 statistics.call_ms=call_started.elapsed().as_secs_f64()*1000.0;

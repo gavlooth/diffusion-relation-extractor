@@ -39,34 +39,19 @@ impl StateMeasures {
     }
 }
 
-/// What the caller knows about a pass besides the state: its noise level, the row's call index,
-/// the previous pass's measures of the same row, and the row's answer progress (H097): the best
-/// expected correct count of its earlier passes and how many passes in a row have not exceeded it.
+/// What the caller knows about a pass besides the state: its noise level, the row's call index and
+/// the previous pass's measures of the same row.
 #[derive(Debug,Clone,Copy,Default,PartialEq)]
 pub struct CountContext {
     pub level:f64,
     pub call:usize,
     pub previous:Option<StateMeasures>,
-    pub best_answer:Option<f64>,
-    pub stalled:usize,
 }
 
 impl CountContext {
-    /// Consecutive pre-opening passes, this one (`measures`) included, whose answer's expected
-    /// correct count has not exceeded the best of the row's earlier passes; 0 on an improving pass.
-    /// A pass counts only once that best is non-empty (H098, R1): ties at an empty answer are not
-    /// futility, and a row without facts stops through the c*/U branch instead.
-    pub fn stalled(&self,measures:&StateMeasures)->usize {
-        match self.best_answer {
-            Some(best) if best>0.0&&measures.answer_expected<=best => self.stalled+1,
-            _ => 0,
-        }
-    }
-    /// Carries a pass to the row's next one: its measures become the previous, the best and the
-    /// stalled count advance. Training exposure and extraction both call this, for rows that go on.
+    /// Carries a pass to the row's next one: its measures become the previous. Training exposure
+    /// and extraction both call this, for rows that go on.
     pub fn carry(&mut self,measures:StateMeasures) {
-        self.stalled=self.stalled(&measures);
-        self.best_answer=Some(self.best_answer.map_or(measures.answer_expected,|best|best.max(measures.answer_expected)));
         self.previous=Some(measures);
     }
 }
@@ -120,18 +105,11 @@ pub fn count_scalars(measures:&StateMeasures,change:&StateMeasures,context:&Coun
 mod tests {
     use super::*;
 
-    /// H097: the stalled count includes the current pass, counts consecutive passes that do not
-    /// exceed the best of the earlier ones, and resets on a new best.
+    /// A carried pass becomes the next pass's previous measures; level and call are the caller's.
     #[test]
-    fn answer_progress_counts_consecutive_passes_without_a_new_best() {
-        let mut context=CountContext::default();
-        let mut seen=Vec::new();
-        for expected in [0.0,0.0,0.0,0.7,2.0,1.5,2.0,3.0,2.9,2.9,2.8] {
-            let measures=StateMeasures{answer_expected:expected,..StateMeasures::default()};
-            seen.push(context.stalled(&measures));
-            context.carry(measures);
-        }
-        assert_eq!(seen,[0,0,0,0,0,1,2,0,1,2,3],"passes with an empty best never stall (R1)");
-        assert_eq!((context.best_answer,context.stalled,context.previous.map(|m|m.answer_expected)),(Some(3.0),3,Some(2.8)));
+    fn carry_keeps_the_previous_measures_only() {
+        let mut context=CountContext{level:0.5,call:3,..CountContext::default()};
+        for expected in [0.7,2.0,1.5] {context.carry(StateMeasures{answer_expected:expected,..StateMeasures::default()});}
+        assert_eq!((context.level,context.call,context.previous.map(|m|m.answer_expected)),(0.5,3,Some(1.5)));
     }
 }

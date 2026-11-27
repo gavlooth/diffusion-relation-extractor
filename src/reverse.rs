@@ -21,7 +21,8 @@ pub(crate) trait CallLaw {
     /// Proposal log probabilities and held-row leave-one-out scores, including local EMPTY.
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
         ->Result<(Vec<f64>,Vec<f64>),String>;
-    /// δ_i of Eq. (12) for each candidate, given `condition` (the kept revealed set).
+    /// δ_i of Eq. (12) for each candidate, given `condition` (the call's starting condition, the one
+    /// the draw used).
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;
 }
 
@@ -38,6 +39,11 @@ pub(crate) struct Condition {
 pub(crate) struct TrajectoryState {
     /// One birth level per creation rank (supplied initial slots exist at level one).
     birth_levels:Vec<f64>,
+    /// H113: each field's forward reveal level r (design §1: hidden at level t iff r < t), drawn
+    /// once when its slot is materialised and kept through deferral, reveal and re-masking. One
+    /// lifetime tau per slot, r = tau (1 - u) per field (`slot_reveal_levels`). Supplied fields
+    /// never compete and carry NaN.
+    reveal_levels:Vec<[f64;CHAIN_FIELDS]>,
     pub slots:usize,
     supplied:BTreeMap<FieldRef,FieldValue>,
     revealed:BTreeMap<FieldRef,FieldValue>,
@@ -47,8 +53,18 @@ pub(crate) struct TrajectoryState {
     pub remasked_values:BTreeMap<FieldRef,FieldValue>,
 }
 
+/// The forward law of one slot's five reveal levels given its lifetime's range (design §1): one
+/// lifetime tau = high - (high - low) u0 in (low, high], then r_f = tau (1 - u_f) in (0, tau] for
+/// each field, independent given tau. A newborn of the call from t to t' has (low, high) = (t', t];
+/// an initial slot materialised at level one has tau = 1 (high = low = 1).
+pub(crate) fn slot_reveal_levels(low:f64,high:f64,uniforms:[f64;CHAIN_FIELDS+1])->[f64;CHAIN_FIELDS] {
+    let tau=high-(high-low)*uniforms[0];
+    std::array::from_fn(|field|tau*(1.0-uniforms[field+1]))
+}
+
 impl TrajectoryState {
-    pub(crate) fn new(supplied:BTreeMap<FieldRef,FieldValue>)->Result<Self,String> {
+    /// Supplied slots exist at level one; their unsupplied fields draw r ~ U(0, 1] with `rng`.
+    pub(crate) fn new(supplied:BTreeMap<FieldRef,FieldValue>,rng:&mut impl Rng)->Result<Self,String> {
         let mut slots=0;
         let mut empty=BTreeSet::new();
         let mut positive=BTreeSet::new();
@@ -58,15 +74,40 @@ impl TrajectoryState {
             match value {FieldValue::Empty=>empty.insert(field.slot),FieldValue::Value(_)=>positive.insert(field.slot)};
         }
         if !empty.is_disjoint(&positive) {return Err("supplied EMPTY contradicts a positive field of its slot".into());}
-        Ok(Self{slots,birth_levels:vec![1.0;slots],supplied,revealed:BTreeMap::new(),
+        let reveal_levels=(0..slots).map(|slot|{
+            let levels=slot_reveal_levels(1.0,1.0,std::array::from_fn(|_|rng.random::<f64>()));
+            std::array::from_fn(|field|if supplied.contains_key(&FieldRef{slot,field}) {f64::NAN} else {levels[field]})
+        }).collect();
+        Ok(Self{slots,birth_levels:vec![1.0;slots],reveal_levels,supplied,revealed:BTreeMap::new(),
             committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new()})
     }
 
-    pub(crate) fn append_births(&mut self,plan:&SlotBirthPlan)->Result<(),String> {
+    /// Appends the plan's newborns, each with its reveal levels drawn by the forward law between
+    /// the plan's next level and its birth level (`slot_reveal_levels`).
+    pub(crate) fn append_births(&mut self,plan:&SlotBirthPlan,rng:&mut impl Rng)->Result<(),String> {
         if plan.first_newborn_id!=self.slots {return Err("birth plan belongs to a different pre-opening state".into());}
         self.slots=self.slots.checked_add(plan.newborn_count).ok_or("birth ID overflow")?;
         self.birth_levels.resize(self.slots,plan.birth_level);
+        for _ in 0..plan.newborn_count {
+            self.reveal_levels.push(slot_reveal_levels(plan.next_level,plan.birth_level,std::array::from_fn(|_|rng.random::<f64>())));
+        }
         Ok(())
+    }
+
+    /// The stored reveal level of `field` (NaN for a supplied field).
+    pub(crate) fn reveal_level(&self,field:FieldRef)->f64 {self.reveal_levels[field.slot][field.field]}
+
+    /// The hidden fields: unsupplied, unrevealed, and not an endpoint of a slot closed EMPTY.
+    fn hidden_fields(&self)->impl Iterator<Item=FieldRef>+'_ {
+        let closed=self.condition().empty_slots;
+        (0..self.slots).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field}))
+            .filter(move |&at|self.value(at).is_none()&&!(at.field!=RELATION&&closed.contains(&at.slot)))
+    }
+
+    /// The smallest reveal level over the hidden fields; `None` when no field is hidden. The
+    /// opening rule's stop reads it (H113).
+    pub(crate) fn lowest_hidden_level(&self)->Option<f64> {
+        self.hidden_fields().map(|at|self.reveal_level(at)).reduce(f64::min)
     }
 
     fn value(&self,field:FieldRef)->Option<FieldValue> {
@@ -99,8 +140,9 @@ impl TrajectoryState {
 /// What one call did to one document, for the per-call report.
 #[derive(Debug,Clone,Default,PartialEq)]
 pub(crate) struct CallReport {
-    /// Number of hidden fields, forward-law reveal marks and revisable predicted fields.
-    pub hidden:usize,pub width:usize,pub revealed:usize,
+    /// Number of hidden fields, due fields (stored reveal level at or above the next level), the
+    /// call's marks (due fields that may be proposed) and revisable predicted fields.
+    pub hidden:usize,pub due:usize,pub width:usize,pub revealed:usize,
     /// Fields re-masked, of them positive values; candidates 𝒞; committed; deferred.
     pub remasked:Vec<FieldRef>,pub remasked_positive:usize,pub candidates:usize,
     pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
@@ -117,14 +159,20 @@ pub(crate) struct CallReport {
     /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
     /// hidden ∅ fields; the score of the last place.
     pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,pub place_cutoff:Option<f64>,
+    /// Logging only: the held predictions at the call's start with this call's held-row scores
+    /// r_f, and the candidates the dependence check selected (fallback included) with c_i.
+    pub held:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
 }
 
-/// Draw once from the second-pass joint. Sample reveal marks independently from the two
-/// forward laws *before* confidence ranking: a confident old field must not inherit a
-/// newborn's reveal clock (or vice versa). Revealed predictions compete with marked proposals
-/// for their existing places by held-row confidence; supplied values never compete.
+/// Draw once from the second-pass joint. The marks are the due fields: a hidden field is due when
+/// its stored reveal level is at or above the call's next level (H113; at the last call every
+/// hidden field), and it stays due until it commits, so a deferred or re-masked field competes
+/// again at the next call without a new draw. The dependence check (S2 Eq. (12)) reads the
+/// condition the draw used; then the held predictions compete with the selected candidates for
+/// their places by held-row confidence, so a held field is re-masked only for a candidate that
+/// commits. Every selected candidate commits; supplied values never compete.
 pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
-    threshold:f64,rng:&mut impl Rng)->Result<CallReport,String> {
+    threshold:f64)->Result<CallReport,String> {
     if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
         || state.birth_levels[births.first_newborn_id..].iter().any(|&t|t!=births.birth_level) {
         return Err("reverse call does not match appended births".into());
@@ -145,12 +193,8 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
             let at=FieldRef{slot,field};
             if state.value(at).is_some() || field!=RELATION && condition.empty_slots.contains(&slot) {continue;}
             report.hidden+=1;
-            let reveal=last || if newborn {
-                // 1-U is in (0,1], so τ lies above t' even at a zero uniform.
-                let tau=births.birth_level-(births.birth_level-births.next_level)*rng.random::<f64>();
-                rng.random::<f64>()>=births.next_level/tau
-            }else{rng.random::<f64>()<births.existing_reveal_probability};
-            if !reveal {continue;}
+            if !(last || state.reveal_level(at)>=births.next_level) {continue;}
+            report.due+=1;
             let value=law.value(&draw,at);
             // ⊥ is structural: only a relation draw closes the slot. A newborn has no
             // predicted EMPTY reveal on its creation call; even a terminal readout reads the
@@ -173,28 +217,15 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
             else {report.positive_hidden+=1;&mut report.best_positive};
         *best=Some(best.map_or(score,|v|v.max(score)));
     }
-    let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
-        .chain(marked.iter().zip(confidence).map(|(&field,score)|(score,false,field))).collect::<Vec<_>>();
-    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    report.place_cutoff=revealed.len().checked_sub(1).map(|i|ranked[i].0);
-    let mut candidates=Vec::with_capacity(marked.len());
-    for (i,(score,already,field)) in ranked.into_iter().enumerate() {
-        if !already {candidates.push((field,score));continue;}
-        let old_score=state.committed_scores[&field];
-        if i<revealed.len() {
-            report.kept_fields+=1;report.kept_commit_sum+=old_score;report.kept_now_sum+=score;
-        } else {
-            let value=state.revealed.remove(&field).expect("predicted field");
-            state.committed_scores.remove(&field);
-            report.remasked_commit_sum+=old_score;report.remasked_now_sum+=score;
-            report.remasked_positive+=usize::from(value!=FieldValue::Empty);
-            state.remasked_values.insert(field,value);report.remasked.push(field);
-        }
-    }
+    report.held=revealed.iter().copied().zip(remask.iter().copied()).collect();
+    // Every mark is a candidate, by confidence then field order.
+    let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
+    candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     report.candidates=candidates.len();
     report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
     let fields=candidates.iter().map(|&(field,_)|field).collect::<Vec<_>>();
-    let dependence=if fields.len()>1 {law.dependence(&state.condition(),&draw,&fields)?} else {vec![0.0;fields.len()]};
+    // δ under the condition the draw and the scores used (S2 Algorithm 3 line 7, Eq. (12)).
+    let dependence=if fields.len()>1 {law.dependence(&condition,&draw,&fields)?} else {vec![0.0;fields.len()]};
     if dependence.len()!=fields.len()||dependence.iter().any(|value|value.is_nan()) {
         return Err("dependence scores do not match the candidates or are not numbers".into());
     }
@@ -207,6 +238,27 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     if chosen.is_empty() {chosen.extend(lowest);}
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
+    report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
+    // The held predictions keep the first |held| places of held ∪ selected (held first at equal
+    // score, then field order); the ones outside are re-masked.
+    let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
+        .chain(chosen.iter().map(|&i|(candidates[i].1,false,fields[i]))).collect::<Vec<_>>();
+    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    report.place_cutoff=revealed.len().checked_sub(1).map(|i|ranked[i].0);
+    for (i,(score,already,field)) in ranked.into_iter().enumerate() {
+        if !already {continue;}
+        let old_score=state.committed_scores[&field];
+        if i<revealed.len() {
+            report.kept_fields+=1;report.kept_commit_sum+=old_score;report.kept_now_sum+=score;
+        } else {
+            let value=state.revealed.remove(&field).expect("predicted field");
+            state.committed_scores.remove(&field);
+            report.remasked_commit_sum+=old_score;report.remasked_now_sum+=score;
+            report.remasked_positive+=usize::from(value!=FieldValue::Empty);
+            state.remasked_values.insert(field,value);report.remasked.push(field);
+        }
+    }
+    // Every selected candidate commits, also one ranked below the last place.
     for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]),candidates[i].1)?;}
     Ok(report)
 }
@@ -224,3 +276,7 @@ fn commit(state:&mut TrajectoryState,report:&mut CallReport,field:FieldRef,value
 #[cfg(test)]
 #[path="reverse_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path="reverse_order_tests.rs"]
+mod order_tests;

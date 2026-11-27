@@ -1,0 +1,129 @@
+{
+  "id": "H111-revealed-facts-excluded-from-other-slots",
+  "created": "2026-11-26T21:58:47Z",
+  "status": "registered",
+  "revised": "First revision, 2026-11-27, after the critic's review of 699e5727 (verdict revise for both tiers; .agents/H111-critic-review.md in the worktree, untracked), applied in the commit that changes this field; 699e5727 is not rewritten. The critic's replacement fields are applied word for word: faithful_first, contract.D6, prediction, signature, guardrails, tests[1].no_effect_or_harm replaced; tests[0].checks, tests[1].readings, risks extended; tests[1].roster and background_counts.critic_findings added. Where older text disagrees (the top-level no_effect, hard_questions.i_adaptation, tests[1].predicted_signature and the document order in tests[1].cost_basis), the replaced fields govern. Then held unbuilt by the lead (decision).",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h111/report.mjs ENTRY OUT_DIR --tier N",
+    "note": "Registration only: nothing is built and nothing runs until the critic's one pass has returned its changes and they are applied (AGENTS.md, owner's rules of 2026-11-26). Training of any kind is outside this entry and waits for the owner's explicit go. Every tier is a look read against the predictions below; none adopts anything by itself."
+  },
+  "follows": {
+    "entries": ["H110-re-mask-only-for-committing-challengers"],
+    "reason": "H110's treatment (re-mask only for a committing candidate) ran Tartu past call 44 against the parent's 18 and timed out. Its three stopped Tartu trajectories hold 110/113/115 slots, 80/80/83 drawn as facts, but only 37/36/46 distinct triples (31/30/40 distinct entity pairs; the most repeated triple 10/10/8 times) against 30 trusted facts: about half of the fact slots repeat a fact another slot holds. Each repeat raises n-hat (round(slots - sum P(EMPTY)), triplet_head.rs:405-407), hence the count law's expected missing, hence the openings."
+  },
+  "requested_by": "Lead (coordinating agent), 2026-11-26: verify whether extraction excludes facts already revealed in other slots, count the duplicates in both H110 arms, and register one design if extraction lacks it.",
+  "owner_approval": {
+    "registration_and_tiers": {"status": "not required", "reason": "CPU fixtures and one fixed-checkpoint look within 20 minutes; no training and no property weakened (AGENTS.md)."},
+    "training": {"status": "required", "reason": "The shared rule also enters training's exposure and the attached pass's condition on forward rows (below); any training with it needs the owner's explicit go and a new entry."}
+  },
+  "code_verification": {
+    "commit": "re-mask-after-dependence-check 43e0ab49 (source as H110's treatment 3fcfe019).",
+    "extraction": "No exclusion. The reverse call's condition is built by extract.rs:234-255 condition_evidence from the trajectory's revealed values, EMPTY slots and inactive endpoints only; it never sets ChainEvidence.absent or slot_absent. The pre-opening and content passes read MaskedState::to_chain_evidence (crates/dre-relations/src/field_state.rs:460-477), which writes per-field Values/EndpointValues only. So every hidden slot may draw, and every partly revealed slot may complete to, a fact another slot of the same trajectory already holds fully revealed.",
+    "training": "The repeat exclusion of H102 (production_triplet.rs:433-462 content_target, lines 451-457) is target-side only: on a partly labelled record, an unmatched slot of the clean event gets slot_absent = the placed gold facts, each as placed_tuples (production_triplet.rs:418-428): its relations x every alias's subject pair x every alias's object pair, i.e. gold-entity identity over all mention aliases, from labels. It enters only the target of the attached pass's event NLL (event_nll(targets, conditions), production_triplet.rs:874-880; conjunction() merges target and condition slot_absent, chain_circuit.rs:425-430), never its condition: the conditions are to_chain_evidence for forward rows and supplied_condition (supplied fields only) for own rows (production_triplet.rs:842-843). Complete records instead pin unmatched slots to EMPTY. Own-trajectory exposure (production_triplet.rs:609-727) runs refinement_calls with the same condition_evidence as extraction: no exclusion, duplicates allowed.",
+    "d6": "No D6 gap in conditions today: no condition in training, exposure or extraction carries an exclusion. The difference is that training's targets are always duplicate-free (sets), while the decoder's own reverse states are not; the model is asked to produce sets but nothing in its decoding condition says so."
+  },
+  "background_counts": {
+    "source": "experiments/results/H110/look/{treatment,control}/eval.err (commit e7ffddfc): terminal_slot lines of each stopped trajectory (its last call's joint draw, assigned to the document of the next extract_readout) and extract_opening 'represented' lists (the fully revealed facts at each decision). A fact is (relation, subject byte span, object byte span) of the draw; descriptive, seen documents, nothing decided from it.",
+    "at_the_stop": "Treatment, Tartu (3 trajectories): slots 110/113/115, facts 80/80/83, distinct 37/36/46, distinct pairs 31/30/40, most repeated 10/10/8; duplicates 124 of 243 facts: 98 between slots both fully revealed at the terminal call, 25 a slot still hidden drawing a fact already fully revealed elsewhere, 1 between two hidden slots. Control (parent), 4 trajectories each, duplicates/facts: Tartu 47/165 (3 revealed-revealed, 15 hidden onto revealed, 29 hidden-hidden), Carey Business School 10/45 (all hidden-hidden), Ocean Waves (film) 3/31 (1, 2 hidden-hidden), Siberia Governorate 1/29 (hidden-hidden), Glandularia 0/21.",
+    "how_they_form": "Over the decisions (represented lists), treatment Tartu (4 trajectories): 189 times a slot completed a fact that another slot already held fully revealed, 6 times two slots completed the same fact in one call. Control: 3 and 0 (Tartu), none on the other four documents.",
+    "reading": "Once reveals flow (H110), duplicates are made mostly by completing a fact already revealed elsewhere, which a condition-side exclusion blocks; in the parent they come mostly from the last call's joint draw over still-hidden slots, which a per-slot exclusion of revealed facts cannot block (42 of 61 at the stop over the five documents).",
+    "critic_findings": "Findings 2-4 of the critic, with the rule that computed each. (2) From the 163 extract_opening lines of H110 treatment Tartu, binned by n-hat: mean expected missing 5.82, 4.58, 4.31, 3.61, 3.30, 2.96 and mean c* 3.77, 2.58, 2.25, 1.63, 1.36, 1.11 for the 30s to 80s bins, so a lower n-hat goes with more openings in this data; n-hat passes the 30 trusted facts at call 10 in all four trajectories with 2-5 facts fully revealed; in the 80s bin n-hat is about 85 against 54.7 revealed facts and 23.8 distinct, so removing all revealed duplicates leaves n-hat about 54; all three stops are futility stops (stalled 2, c* = 1, expected missing about 3). (3) Of the 98 revealed-revealed duplicates, 72 were completed by a slot whose relation was already held and 26 committed the relation in the same call (reconstructed from the reveal_call held/selected/evicted lists, matched to terminal_slot slot indices; all 98 reconcile): for those 72 EMPTY is unreachable at the completing call, so the excluded mass lands on another boundary value. (4) The 243 Tartu fact slots split into 124 exact-span duplicates (51%), 43 boundary variants of another distinct triple (18%; same relation, both spans overlapping) and 76 remaining classes; per trajectory 37/36/46 distinct triples against 20/26/30 overlap classes, so span identity leaves at least about a fifth of fact slots unblocked."
+  },
+  "claim": "GUESS. If every call's condition excludes, at every other slot of the trajectory, each fact fully revealed in one slot (through the circuit's existing per-slot exclusion program, so the joint stays exact and normalised), then on the H110 decoder fewer slots are filled with facts, n-hat comes nearer the number of distinct facts, surplus slots move to EMPTY, and openings and calls fall, without losing distinct right facts.",
+  "mechanism": "One shared rule, revealed_exclusions(fields) -> per-slot TupleSets: a slot whose five fields are revealed (supplied or predicted) with a positive relation defines the tuple {relation} x {its subject boundary pair, over every alias of both canonical boundaries} x {its object pair, likewise}; that tuple goes into slot_absent of every other slot of the same document that does not itself hold it fully revealed. It is applied where chain evidence is built from a state: extract.rs condition_evidence (reverse call: draw, confidences, held-row scores, delta, soft masks; extraction and training exposure alike) and MaskedState::to_chain_evidence (pre-opening count pass, content pass, the attached pass's condition on forward rows). The exclusion program is the one known negatives and H102's target exclusion already use (ChainEvidence.slot_absent, absent_at, chain_circuit.rs:131-152; per-slot programs in chain_queries.rs:218-219, 545), so draws, marginals, leave-one-out scores and delta stay exact and normalised under it (D8). A re-mask of a field of the holding slot releases the tuple at the next call; the slot holding it keeps no exclusion of its own tuple, so a duplicate already in the state (two slots completed in one call) is not made impossible and leaves by ordinary revision. No constant.",
+  "identity": "Exact canonical byte span identity of the revealed fact (with every token/byte alias of each boundary, as absent_sets builds known negatives from a span via span_endpoints). Training's H102 rule uses gold-entity identity (all mention aliases of the labelled entity), which extraction cannot know in proposed mode (no entity clusters before linking); with supplied entities the supplied mention pairs could widen it, not done here. So the mechanism is shared and the identity is narrower: two slots naming the same entity pair through different mentions are not excluded (treatment Tartu: 36-46 distinct triples against 30-40 distinct pairs).",
+  "deletes": "Nothing is deleted. It adds one function, used by both evidence builders, beside placed_tuples (the gold-side tuple constructor); it uses the existing slot_absent program; no new part of the model, no new constant. It unifies the condition across extraction, exposure and the attached pass (one rule where today none exists), not the target-side H102 rule, which stays as it is.",
+  "hard_questions": {
+    "i_adaptation": "Necessary adaptation: the answer is a set of facts of unknown size (AGENTS task fact; the forward process corrupts a set), so a clean state never holds one fact in two slots and a reverse state that does is outside the forward process's support. S2's sequences allow repeated tokens and S2 has no such constraint; here the slots are exchangeable and an 'all distinct' constraint is not local to a chain, so per-slot evidence from revealed slots is the exact form the circuit can carry.",
+    "ii_what_it_cannot_do": "Two slots hidden in the same draw can still draw the same fact (no per-slot evidence can forbid it without a global all-distinct factor the chain cannot hold exactly); two slots can still complete the same fact in one call (6 of 195 such events in treatment Tartu); the terminal joint draw gets the exclusions of the already revealed facts (it reads the same condition) but not distinctness among its hidden slots, which in the parent made 42 of 61 duplicates at the stop. The pooled readout is already a set (extract.rs:1141-1151 indexes facts by subject, relation, object), so duplicates do not emit twice; they cost slots and inflate n-hat and the openings.",
+    "iii_training": "The rule enters exposure (refinement_calls) and the attached pass's condition on forward rows; own rows keep the supplied-only condition. final-A was trained without it; tests[1] measures the decoding effect on that fixed checkpoint only. Training with it needs the owner's go and a new entry.",
+    "iv_cost": "Every slot that receives an exclusion becomes a per-slot program slot in the circuit (the plain-slot path is kept only without exclusions), so calls with many revealed facts cost more circuit work; tests[1] reports seconds per call."
+  },
+  "signature": [
+    {"metric": "same_state_expected_fact_slots_rule_minus_plain_per_document", "direction": "down", "min_effect": 0},
+    {"metric": "fact_slots_at_stop_per_document", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "last_call_right", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_call_wrong", "direction": "not_up", "tolerance": 0},
+    {"metric": "last_call_missed", "direction": "not_up", "tolerance": 0},
+    {"metric": "unjudged_emitted_per_document", "direction": "not_up", "tolerance": 0},
+    {"metric": "surplus_distinct_triples_at_stop_per_document", "direction": "not_up", "tolerance": 0}
+  ],
+  "no_effect": "Paired treatment-minus-control estimates with canonical-document 95% intervals by the decide.mjs rule, trajectories averaged within document; an interval including zero is unresolved, not equivalence. No effect: the duplicate interval includes zero. Harm: a guardrail interval wholly adverse, in particular distinct right facts falling or the mass of the removed duplicates moving to wrong distinct facts (last-call wrong up, distinct facts up with right not up) instead of EMPTY. No self-set thresholds, document votes or adoption verdict; seen documents are descriptive.",
+  "prediction": "Fact slots at the stop down; same-state expected fact slots lower with the rule than without; surplus distinct triples not up; right not down. Openings and calls are readings with no predicted direction (H110 Tartu: expected missing 5.82 to 2.96 as n-hat goes from the 30s to the 80s).",
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Kept: every unsupplied field stays revisable; the exclusion constrains other slots' values while the holding slot's fact is fully revealed and is released when it is re-masked.",
+    "D3": "Kept and used: the revealed state conditions the circuit as evidence of the current step.",
+    "D4": "Unchanged objective; the attached pass's condition on forward rows gains the rule (training only with the owner's go).",
+    "D5": "Kept: the reverse process starts all hidden; the condition of each call is a function of its state.",
+    "D6": "Kept, not strengthened: one rule in extraction, exposure, both count passes and the forward-row condition; own rows omit it as they omit predicted reveals. final-A never produced the renormalised confidences.",
+    "D7": "Strengthened: a slot now reads, through the circuit, which facts other slots hold.",
+    "D8": "Kept: exclusion inside the circuit by the existing exact program; normalisation exact.",
+    "D9": "tests[1] reports first- and last-call right, wrong and missed; gold likelihood off is labelled mechanism-only, not D9 validation.",
+    "D10": "tests[1] reports seconds per document and per call; program slots may cost more."
+  },
+  "faithful_first": "Extra adaptation, not necessary: S2's condition (revealed values only) runs today and slots_born_design.md §3 assigns duplicates to D7 and the count law; the rule is partial, so the set task fact motivates but does not force it. Allowed: each call's law is the unchanged chain law conditioned exactly on an event of forward probability one. If adopted, recorded as an Extra adaptation section in docs/references/soft_diffusion.md.",
+  "confounders": [
+    "Seen documents (report cohort): descriptive only.",
+    "Exact-span identity: duplicates through different mentions of one entity pair are not excluded and are counted separately (distinct triples and distinct pairs both reported).",
+    "final-A was trained without the rule.",
+    "Both arms use H110's decoder, which itself lengthens trajectories; the H110 parent's numbers on these documents are a cross-run reference only."
+  ],
+  "risks": [
+    "Mass of excluded duplicates may move to wrong distinct facts instead of EMPTY (guardrails last-call wrong and distinct facts).",
+    "Program slots slow calls; a shorter roster may be pinned.",
+    "A slot partly revealed toward a held fact keeps only the other values; if the circuit puts little mass there, the slot may stall.",
+    "Hidden-hidden repeats in one draw need a factor over all slot pairs the chain cannot hold exactly; separate entry.",
+    "Holder/twin exchange after a re-mask can cycle until the level or call cap ends it."
+  ],
+  "operations": {
+    "order": "One critic pass returning exact changes; apply them; then the change on branch re-mask-after-dependence-check, the fixtures and the reader with synthetic tests, committed before any real file is read; tests[0]; tests[1] only if tests[0] passes. No training at any point without the owner's explicit go.",
+    "rules": "Each test readable within 20 minutes from start, build included; if it cannot fit, it does not start. dgx-christos only: CPU under runner.lock at -j 6, GPU under that lock and /tmp/dre-gpu.lock, never beside another job, nothing under /mnt."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "cost_basis": "CPU on dgx-christos under runner.lock, -j 6, in the H110 source checkout (dre-relations and the root crate rebuild; H110's tier (a) took 8.4 minutes there from lock to readable result). Stopped and reported not evaluable at 20 minutes.",
+      "command": "bash experiments/tools/h111/fixtures.sh ENV SRC COMMIT OUT (written with the change)",
+      "purpose": "(a) CPU fixtures of the shared rule and the circuit under it, against enumeration (chain_oracle).",
+      "checks": [
+        "On toy chains enumerated exactly: a tuple fully revealed at one slot has zero mass at every other slot not holding it, for draws, marginals and held-row leave-one-out scores; the condition's joint still sums to one; a slot already holding the tuple keeps its value; re-masking one field of the holder releases the tuple at the next call.",
+        "Values and gradients of log Z under the extraction condition with the rule equal those of the training path's event construction (conjunction of a target carrying the same slot_absent) on the same evidence, within the existing chain-oracle tolerances.",
+        "The rule is one function called by condition_evidence and by MaskedState::to_chain_evidence: both give the same slot_absent on the same revealed state, aliases included; supplied fields count as revealed; partly revealed slots define no tuple; EMPTY slots define none.",
+        "The existing reverse, live extraction and chain tests pass unchanged except where one asserts a duplicate draw; any such assertion is listed with its reason.",
+        "For a duplicate-free target inside the event, log P(target|condition with rule) - log P(target|condition without) = -log P(event|condition) >= 0 by enumeration; a target whose placed alias at another slot equals a revealed span tuple (two entities sharing a mention span) is reported as an emptied event, never scored.",
+        "A slot whose own revealed fields leave only the excluded tuple (supplied mention pairs; a one-relation domain): the exclusion is not written there, the slot is counted (exclusion_skipped_no_support), the partition stays positive, no NaN.",
+        "A slot with relation and three endpoints revealed toward the held tuple: its hidden endpoint's law equals the plain law renormalised without that value, EMPTY has zero mass, and the confidence read by the commit rule is that renormalised value.",
+        "Two calls, both orders: re-masking one field of the holder releases the tuple; once the twin holds it fully revealed the former holder cannot complete it.",
+        "A second slot naming the same entity pair through another mention span is not excluded (scope stated)."
+      ],
+      "predicted_signature": "All checks pass.",
+      "no_effect_or_harm": "Any failure blocks tests[1]."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "cost_basis": "One 20-minute deadline from the moment both locks are held for the treatment build, setup, both arms, scoring and publication. Control: the H110 look's treatment binary unchanged (sha256 4f15d502eef195f8dd20bcad5ce6bcd6adb10ac63390d6ab05424c79901fe0d6, source 3fcfe019), so only the treatment is built. Roster pinned before either arm runs, in the order Glandularia, Ocean Waves (film), Carey Business School, Siberia Governorate: the longest prefix whose expected time fits one arm's share ((time left - 60 s for scoring and publication) / 2), expected time per document = the H110 parent's seconds on it (19.1, 22.1, 29.3, 27.0) times the H110 treatment-to-parent ratio on Tartu (at least 362.5 / 98.0 = 3.70, a lower bound since the treatment was cut off) plus the H110 process start (16.5 s). No document fits: not started. Timeout or a missing planned pair: incomplete, no comparative verdict, no rerun.",
+      "command": "DRE_SOURCE_COMMIT=... bash experiments/tools/h111/look.sh PINS SRC TREATMENT OUT; bun experiments/tools/h111/report.mjs ENTRY OUT --tier 2 (written with the change)",
+      "purpose": "(b) One paired look: H110 alone (control) against H110 plus the exclusion (treatment), final-A as in the H110 look (no reset), seed 20261015, gold likelihood off, the H110 look's flags and DRE_COMPONENT_PROFILE=1, per-arm fresh private copy of the pinned kernel snapshot with the empty Cargo.toml marker and the open-file check, ~/.cache/cubecl hashed before and after and never touched; treatment first. The H110 parent's numbers on these documents (experiments/results/H110/look/control, same final-A, seed and snapshot, other binary) are shown beside them as a cross-run reference only.",
+      "readings": "Per document, trajectories averaged within document, both arms side by side: slots, slots drawn as facts, distinct facts (exact triples) and distinct entity pairs, duplicate fact slots (facts minus distinct triples) split into revealed-revealed, hidden onto revealed and hidden-hidden at the stop; n-hat, expected missing and c* by call (extract_opening); openings; calls; stop kinds; first- and last-call right, wrong and missed; emitted and unjudged; seconds per document and per call. Paired treatment minus control with canonical-document 95% intervals by decide.mjs; no self-set thresholds. Treatment only, logging only, at every pre-opening pass on the same network outputs: marginals without slot_absent; log Z(rule) - log Z(plain); sum(1 - P(EMPTY)) both ways; missing_count_laws with the n-hat override at both n-hats (expected missing, c*). Signature 1 is the per-trajectory sum of the difference, averaged within document. Also: slots receiving an exclusion, program rows per slot, exclusion_skipped_no_support, holder changes (a tuple fully revealed at one slot, released, then fully revealed at another). surplus_distinct_triples = distinct triples at the stop minus last-call right. Implementation check, not a statistic: any hidden-onto-revealed duplicate in a treatment draw, or a revealed-revealed one not from a same-call completion, voids the look.",
+      "roster": "Order Carey Business School, Ocean Waves (film), Siberia Governorate, Glandularia (parent duplicate fact slots 10, 3, 1, 0). x 3.70 is a sizing estimate entering only the roster; scoring margin 41 s (H110 measured), not 60.",
+      "predicted_signature": "Duplicate fact slots at the stop down; slots drawn as facts down; n-hat nearer distinct facts; fewer openings and calls; distinct right facts not down.",
+      "no_effect_or_harm": "NOT EVALUABLE, not no effect, if the control arm shows no completion onto a fact revealed elsewhere and no hidden-onto-revealed duplicate on every roster document. No effect: signature-1 interval includes zero where the control had such events. Harm: any guardrail interval wholly adverse; surplus distinct triples up is the mass-to-wrong-facts reading. Same-state expected missing not lower at the rule's n-hat: the openings link fails. With three or fewer documents an interval can exclude zero only if every document agrees; the per-document table is the reading. Pair identical records and seeds; timeouts and missing pairs listed, never zeros; mechanism-only; no extra run."
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Critic (falsification critic, .agents/H111-critic-review.md, on 699e5727): verdict revise for both tiers. Tier 1: \"Revise: approved once the five added checks are in; any failure blocks tests[1].\" Tier 2: \"Revise: approved as a mechanism-only look with the replaced signature, guardrails, readings, roster order and evaluability rule; the registered duplicate count is an implementation check, not a signature.\" No further review unless the mechanism changes; narrowing the rule to relation-hidden slots, or moving to entity identity, counts as a mechanism change."
+  },
+  "decision": {
+    "verdict": "HELD UNBUILT by the lead, 2026-11-27 (not withdrawn): the exclusion does not address the count overshoot (n-hat passes the trusted count at call 10 with 2-5 facts revealed, before duplicates matter, and removing every revealed duplicate still leaves n-hat about 54 against 30 trusted on H110 Tartu) and its default path is harm (for 72 of the 98 revealed duplicates EMPTY is unreachable, so the excluded mass goes to another distinct value). It may be revisited after the count law stops opening. Nothing built; tests[0] and tests[1] not run."
+  }
+}

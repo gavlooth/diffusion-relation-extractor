@@ -1,0 +1,311 @@
+{
+ "commit": "1af8eb692db7ec377d8b27a0f3e1883b4e0e5fd9",
+ "seconds": 344,
+ "tests_exit": 0,
+ "tests": 57,
+ "libtest_passed": 57,
+ "libtest_failed": 0,
+ "failed": [],
+ "required": [
+  {
+   "name": "slot_born::tests::schedule_stop_fires_exactly_when_the_halved_level_reaches_every_hidden_field",
+   "ran": true
+  },
+  {
+   "name": "slot_born::tests::clock_consistency_under_the_level_conditioned_baseline",
+   "ran": true
+  },
+  {
+   "name": "slot_born::tests::level_conditioned_baseline_equals_the_reference",
+   "ran": true
+  },
+  {
+   "name": "count_features::tests::carry_keeps_the_previous_measures_only",
+   "ran": true
+  },
+  {
+   "name": "reverse::tests::stored_levels_give_the_forward_law_on_mixed_grids",
+   "ran": true
+  },
+  {
+   "name": "reverse::tests::dependence_defers_correlated_fields_and_the_deferred_field_stays_due",
+   "ran": true
+  },
+  {
+   "name": "reverse::tests::supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_slots",
+   "ran": true
+  },
+  {
+   "name": "reverse::tests::stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals",
+   "ran": true
+  },
+  {
+   "name": "reverse::tests::zero_birth_stop_completes_an_actual_joint_draw",
+   "ran": true
+  },
+  {
+   "name": "reverse::tests::local_observation_conflicts_fail_for_both_supplied_and_predicted_fields",
+   "ran": true
+  },
+  {
+   "name": "extract::live_tests::schedule_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu",
+   "ran": true
+  },
+  {
+   "name": "extract::live_tests::detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu",
+   "ran": true
+  },
+  {
+   "name": "extract::live_tests::live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu",
+   "ran": true
+  },
+  {
+   "name": "extract::live_tests::live_extraction_cap_records_executed_batches_not_natural_stop_cpu",
+   "ran": true
+  },
+  {
+   "name": "extract::live_tests::live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu",
+   "ran": true
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::forward_rows_reconstruct_their_keyed_reveal_levels_cpu",
+   "ran": true
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu",
+   "ran": true
+  }
+ ],
+ "reverse_order_fixtures": 5,
+ "outcomes": [
+  {
+   "name": "extract::live_tests::count_state_features_cost_at_256_slots_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::growth_free_anchor_is_the_first_call_of_the_last_run_without_births_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::live_extraction_cap_records_executed_batches_not_natural_stop_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::live_extraction_openings_and_later_batch_keep_logical_ids_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::live_tests::schedule_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "extract::tests::extraction_count_context_follows_the_trainer_rule_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::order_tests::condition_sensitive_law_may_select_differently_from_the_parent",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::order_tests::held_first_ties_commits_below_cutoff_no_marks_and_terminal_parity",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::order_tests::randomized_calls_match_the_top_places_oracle",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::order_tests::three_mark_exact_law_witness_keeps_a_held_field_outranked_only_by_deferred_marks",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::order_tests::two_held_below_two_contenders_committing_or_deferred_with_tied_delta",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::tests::dependence_defers_correlated_fields_and_the_deferred_field_stays_due",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::tests::local_observation_conflicts_fail_for_both_supplied_and_predicted_fields",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::tests::stored_levels_give_the_forward_law_on_mixed_grids",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::tests::stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::tests::supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_slots",
+   "outcome": "ok"
+  },
+  {
+   "name": "reverse::tests::zero_birth_stop_completes_an_actual_joint_draw",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_law_from_written_inputs_equals_the_read_law_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_part_prefixes_and_rollout_calls_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_reads_microbatch_by_microbatch_within_call_caps_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_recovers_a_planted_law_of_a_state_scalar_and_ignores_a_noise_scalar_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_split_is_by_document_pinned_and_refuses_the_cohort_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_fit_state_measures_round_trip_in_state_lines_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::count_fit::tests::count_network_at_zero_output_is_the_prior_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::forward_rows_reconstruct_their_keyed_reveal_levels_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "count_features::tests::carry_keeps_the_previous_measures_only",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::clock_consistency_under_the_level_conditioned_baseline",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::empty_canvas_can_open_and_partial_unknowns_remain_unlabeled",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::empty_one_fact_and_opening_schedule_are_distinct",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::h070_prior_selects_sources_by_name_and_uses_raw_byte_length",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::law_conditions_total_count_and_restricts_capacity",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::level_conditioned_baseline_equals_the_reference",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::missing_mass_beyond_is_the_untruncated_tail",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::preopening_target_deduplicates_and_ignores_hidden_empty_and_later_slots",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::residual_zero_preserves_prior_and_law_has_finite_gradient",
+   "outcome": "ok"
+  },
+  {
+   "name": "slot_born::tests::schedule_stop_fires_exactly_when_the_halved_level_reaches_every_hidden_field",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::eq7_bounds_the_target_likelihood_on_the_toy_chain",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::full_support_soft_mask_cube_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::graph_messages_respect_documents_cube_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::head_shapes_cube_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::level_conditioned_count_law_batched_f32_equals_f64_reference_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::production_count_residual_changes_empty_canvas_birth_decision_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::revealed_potentials_get_no_gradient_cube_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::soft_mask_remap_preserves_full_rows_and_hides_newborns",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::tempered_bytes_follow_the_tempered_joint_cube_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::two_pass_input_and_soft_evidence_cube_cpu",
+   "outcome": "ok"
+  },
+  {
+   "name": "triplet_head::tests::zero_slot_document_reaches_the_production_denoiser_cpu",
+   "outcome": "ok"
+  }
+ ],
+ "pass": true
+}

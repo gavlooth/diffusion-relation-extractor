@@ -185,12 +185,14 @@ fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed:
 }
 
 /// The forward latent identity is retained even when all five fields of a surviving fact
-/// are hidden. It is supervision metadata, not an input to the count law.
+/// are hidden. It is supervision metadata, not an input to the count law. `levels` are the
+/// fields' forward reveal levels tau u_f (H113), read by the attached decision's stop.
 struct Survivor {
     lifetime:f64,
     fact:usize,
     alias:usize,
     reveal:[bool;CHAIN_FIELDS],
+    levels:[f64;CHAIN_FIELDS],
 }
 
 fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
@@ -199,13 +201,22 @@ fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
         let tau=f64::from(indexed_uniform(seed,key,0,fact,0,LIFETIME_PURPOSE));
         if tau<level { continue; }
         let alias=(f64::from(indexed_uniform(seed,key,0,fact,0,ALIAS_PURPOSE))*entry.alternatives.len() as f64) as usize;
-        let reveal=std::array::from_fn(|field|
-            f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE))>=level/tau);
-        kept.push(Survivor{lifetime:tau,fact,alias,reveal});
+        let uniforms:[f64;CHAIN_FIELDS]=std::array::from_fn(|field|f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE)));
+        let reveal=uniforms.map(|uniform|uniform>=level/tau);
+        // The keyed uniform's midpoint, as for the sampled level, keeps every reveal level positive.
+        let levels=uniforms.map(|uniform|tau*(uniform+0.5/16_777_216.0));
+        kept.push(Survivor{lifetime:tau,fact,alias,reveal,levels});
     }
     // Descending lifetime = creation order when reversing from t=1.
     kept.sort_unstable_by(|a,b|b.lifetime.total_cmp(&a.lifetime).then(a.fact.cmp(&b.fact)));
     kept
+}
+
+/// The smallest forward reveal level over a forward row's hidden fields (H113), `None` when none is
+/// hidden: the stop the attached decision reads for a forward-corrupted row.
+fn forward_lowest_hidden(survivors:&[Survivor])->Option<f64>{
+    survivors.iter().flat_map(|survivor|(0..CHAIN_FIELDS).filter(|&field|!survivor.reveal[field]).map(|field|survivor.levels[field]))
+        .reduce(f64::min)
 }
 
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
@@ -605,11 +616,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut calls=vec![0usize;rows];
         drop(setup_profile);
         let exposure_profile=dre_core::profile::component("exposure_total",||device.clone());
+        // Own rows' trajectory states (empty for rows that do not run exposure); the attached
+        // decision reads their stored reveal levels (H113).
+        let mut trajectories=(0..rows).map(|_|crate::reverse::TrajectoryState::new(BTreeMap::new(),&mut StdRng::seed_from_u64(0)))
+            .collect::<Result<Vec<_>,_>>()?;
         if let Some(plain)=plain.as_ref(){
             // Visit real detached trajectories from the empty state, each until its adaptive
             // clock crosses its occurrence's sampled level. Never force births to fit gold.
             let detached=model.denoiser.valid();
-            let mut trajectories=(0..rows).map(|_|crate::reverse::TrajectoryState::new(BTreeMap::new())).collect::<Result<Vec<_>,_>>()?;
             let mut rngs=docs.iter().map(|doc|StdRng::seed_from_u64(doc.key)).collect::<Vec<_>>();
             let plain_cache=dre_relations::triplet_head::TripletSourceCache{
                 early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
@@ -629,8 +643,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,&priors)?;
                 metric[M::DetachedPasses as usize]+=active.len() as f32;
                 let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
-                    pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
-                    .collect::<Vec<_>>(),rng_seed)?};
+                    pre_openings(&pre,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
+                        lowest_hidden:trajectories[row].lowest_hidden_level()}).collect::<Vec<_>>(),rng_seed)?};
                 if read_counts {
                     let inputs=detached.count_law_inputs(&slots.plan,&slots.context,&pre,&state,&priors)?;
                     let queries=slots.plan.slots_per_row();
@@ -655,8 +669,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     }
                     let counter_laws=detached.counterfactual_count_laws(&slots.plan,&slots.context,&pre,&state,&priors,
                         &priors.iter().map(|prior|fact_targets[prior.row]).collect::<Vec<_>>())?;
-                    let counter=pre_openings_with_laws(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
-                        .collect::<Vec<_>>(),rng_seed,&counter_laws)?;
+                    let counter=pre_openings_with_laws(&pre,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
+                        lowest_hidden:trajectories[row].lowest_hidden_level()}).collect::<Vec<_>>(),rng_seed,&counter_laws)?;
                     for ((&row,decision),counterfactual) in active.iter().zip(&decisions).zip(&counter){
                         let law=laws.get(row).ok_or("trace addresses no count law")?;
                         let plan=slot_birth_plan(counts[row],levels[row],decision)?;
@@ -691,7 +705,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     slots=frame(&counts,plain)?;
                     state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
                 }
-                for &row in &advancing{trajectories[row].append_births(births[row].as_ref().expect("an advancing row has births"))?;}
+                for &row in &advancing{trajectories[row].append_births(births[row].as_ref().expect("an advancing row has births"),&mut rngs[row])?;}
                 let post=detached.step(&slots.plan,&slots.slots,&plain_cache,&slots.context,
                     &plain_relations,&slots.domains,&state,&slots.reference,
                     config.guidance.decoding_temperature as f32)?;
@@ -737,7 +751,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
         let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
             &slots.domains,&state,&slots.reference,1.0,&priors)?;
-        let decisions=pre_openings(&pre,&state,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
+        // Own rows read the stored levels their exposure reached (a terminal decision before the
+        // crossing kept the preterminal state); forward rows reconstruct theirs (H113).
+        let decisions=pre_openings(&pre,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
+            lowest_hidden:if docs[row].own {trajectories[row].lowest_hidden_level()} else {forward_lowest_hidden(&docs[row].survivors)}})
             .collect::<Vec<_>>(),rng_seed)?;
         let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
         let queries=slots.plan.slots_per_row();
@@ -799,12 +816,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         for row in 0..rows{
             let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
             let births=if calls[row]+1==max_calls{births.at_call_cap(&decisions[row])}else{births};
-            let at_capacity=before[row]==max_slots&&dre_relations::slot_born::prior_mass_beyond_capacity(
-                &priors[row].total_count_log_masses,laws[row].n_hat,0)?>0.0;
+            let at_capacity=before[row]==max_slots&&priors[row].prior.missing_mass_beyond(laws[row].filled,levels[row],0)?>0.0;
             match trajectory_exit(&births,at_capacity) {
                 Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
-                // The training metric counts both natural stops; extraction reports them apart.
-                Some(ExtractionExit::NaturalStop|ExtractionExit::FutilityStop)=>metric[M::NaturalStops as usize]+=1.0,
+                Some(ExtractionExit::NaturalStop)=>metric[M::NaturalStops as usize]+=1.0,
                 Some(ExtractionExit::CallCap)=>metric[M::CallCapExits as usize]+=1.0,
                 _=>{}
             }

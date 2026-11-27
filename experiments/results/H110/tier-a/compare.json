@@ -1,0 +1,1804 @@
+{
+ "pass": false,
+ "fixtures": 73,
+ "parity_fixtures": 47,
+ "tests": {
+  "treatment": [
+   {
+    "name": "extract::live_tests::live_extraction_cap_records_executed_batches_not_natural_stop_cpu",
+    "outcome": "ok"
+   },
+   {
+    "name": "extract::live_tests::live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu",
+    "outcome": "ok"
+   },
+   {
+    "name": "extract::live_tests::live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu",
+    "outcome": "ok"
+   },
+   {
+    "name": "extract::live_tests::live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu",
+    "outcome": "ok"
+   },
+   {
+    "name": "extract::live_tests::live_extraction_openings_and_later_batch_keep_logical_ids_cpu",
+    "outcome": "ok"
+   },
+   {
+    "name": "reverse::order_tests::condition_sensitive_law_may_select_differently_from_the_parent",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::held_first_ties_commits_below_cutoff_no_marks_and_terminal_parity",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::randomized_calls_match_the_top_places_oracle",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::three_mark_exact_law_witness_keeps_a_held_field_outranked_only_by_deferred_marks",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::two_held_below_two_contenders_committing_or_deferred_with_tied_delta",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::tests::dependence_defers_correlated_fields_and_selects_lowest_if_all_deferred",
+    "outcome": "ok"
+   },
+   {
+    "name": "reverse::tests::local_observation_conflicts_fail_for_both_supplied_and_predicted_fields",
+    "outcome": "ok"
+   },
+   {
+    "name": "reverse::tests::old_and_newborn_fields_follow_different_forward_laws",
+    "outcome": "ok"
+   },
+   {
+    "name": "reverse::tests::random_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals",
+    "outcome": "ok"
+   },
+   {
+    "name": "reverse::tests::supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_slots",
+    "outcome": "ok"
+   },
+   {
+    "name": "reverse::tests::zero_birth_stop_completes_an_actual_joint_draw",
+    "outcome": "ok"
+   }
+  ],
+  "parent": [
+   {
+    "name": "reverse::order_tests::condition_sensitive_law_may_select_differently_from_the_parent",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::held_first_ties_commits_below_cutoff_no_marks_and_terminal_parity",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::randomized_calls_match_the_top_places_oracle",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::three_mark_exact_law_witness_keeps_a_held_field_outranked_only_by_deferred_marks",
+    "outcome": "H110_FIXTURE"
+   },
+   {
+    "name": "reverse::order_tests::two_held_below_two_contenders_committing_or_deferred_with_tied_delta",
+    "outcome": "H110_FIXTURE"
+   }
+  ]
+ },
+ "problems": [
+  "treatment: reverse::order_tests::condition_sensitive_law_may_select_differently_from_the_parent H110_FIXTURE",
+  "treatment: reverse::order_tests::held_first_ties_commits_below_cutoff_no_marks_and_terminal_parity H110_FIXTURE",
+  "treatment: reverse::order_tests::randomized_calls_match_the_top_places_oracle H110_FIXTURE",
+  "treatment: reverse::order_tests::three_mark_exact_law_witness_keeps_a_held_field_outranked_only_by_deferred_marks H110_FIXTURE",
+  "treatment: reverse::order_tests::two_held_below_two_contenders_committing_or_deferred_with_tied_delta H110_FIXTURE",
+  "parent: reverse::order_tests::condition_sensitive_law_may_select_differently_from_the_parent H110_FIXTURE",
+  "parent: reverse::order_tests::held_first_ties_commits_below_cutoff_no_marks_and_terminal_parity H110_FIXTURE",
+  "parent: reverse::order_tests::randomized_calls_match_the_top_places_oracle H110_FIXTURE",
+  "parent: reverse::order_tests::three_mark_exact_law_witness_keeps_a_held_field_outranked_only_by_deferred_marks H110_FIXTURE",
+  "parent: reverse::order_tests::two_held_below_two_contenders_committing_or_deferred_with_tied_delta H110_FIXTURE"
+ ],
+ "rows": [
+  {
+   "fixture": "commit_below_cutoff",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "condition_sensitive",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "held_first_tie",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "no_marks",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_0",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_1",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_10",
+   "problems": [],
+   "parent_evicted": [
+    [
+     3,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     3,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_11",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_12",
+   "problems": [],
+   "parent_evicted": [
+    [
+     5,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     5,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_13",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_14",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_15",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_16",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_17",
+   "problems": [],
+   "parent_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_18",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_19",
+   "problems": [],
+   "parent_evicted": [
+    [
+     7,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     7,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_2",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_20",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_21",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_22",
+   "problems": [],
+   "parent_evicted": [
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_23",
+   "problems": [],
+   "parent_evicted": [
+    [
+     4,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     4,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_24",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_25",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_26",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     3,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     3,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_27",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_28",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_29",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_3",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_30",
+   "problems": [],
+   "parent_evicted": [
+    [
+     4,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     4,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_31",
+   "problems": [],
+   "parent_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_32",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_33",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_34",
+   "problems": [],
+   "parent_evicted": [
+    [
+     7,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     7,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_35",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_36",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_37",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_38",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_39",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_4",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_40",
+   "problems": [],
+   "parent_evicted": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     3,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_41",
+   "problems": [],
+   "parent_evicted": [
+    [
+     5,
+     0
+    ]
+   ],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_42",
+   "problems": [],
+   "parent_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_43",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_44",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_45",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_46",
+   "problems": [],
+   "parent_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_47",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_48",
+   "problems": [],
+   "parent_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_49",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_5",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_50",
+   "problems": [],
+   "parent_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_51",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_52",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_53",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     5,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     5,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_54",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_55",
+   "problems": [],
+   "parent_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_56",
+   "problems": [],
+   "parent_evicted": [
+    [
+     3,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     3,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_57",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_58",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_59",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_6",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_60",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_61",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(1)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_62",
+   "problems": [],
+   "parent_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     2,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     6,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_63",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     5,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     5,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_7",
+   "problems": [],
+   "parent_evicted": [
+    [
+     5,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     5,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     4,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "random_8",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "random_9",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [],
+   "treatment_committed": [],
+   "parity_required": true
+  },
+  {
+   "fixture": "redraw_after_eviction",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     0,
+     0,
+     "Value(2)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     0,
+     0,
+     "Value(2)"
+    ],
+    [
+     1,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "terminal",
+   "problems": [],
+   "parent_evicted": [],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ],
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     1,
+     0,
+     "Value(1)"
+    ],
+    [
+     2,
+     0,
+     "Value(1)"
+    ],
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": true
+  },
+  {
+   "fixture": "two_held_committing",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ],
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ],
+    [
+     3,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "two_held_tied_delta",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ]
+   ],
+   "treatment_evicted": [
+    [
+     1,
+     0
+    ]
+   ],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  },
+  {
+   "fixture": "witness",
+   "problems": [],
+   "parent_evicted": [
+    [
+     0,
+     0
+    ]
+   ],
+   "treatment_evicted": [],
+   "parent_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "treatment_committed": [
+    [
+     2,
+     0,
+     "Value(1)"
+    ]
+   ],
+   "parity_required": false
+  }
+ ]
+}

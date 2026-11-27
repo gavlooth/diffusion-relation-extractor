@@ -1,0 +1,27 @@
+{
+  "order": "package, then parent",
+  "documents": [
+    "Çağlar Söyüncü",
+    "Robert K. Huntington",
+    "Ali Akbar Moradi",
+    "Jonathan Joss"
+  ],
+  "package": {
+    "binary_sha256": "470a11b2edc947392a6912eac56646346987a5ff09db96842788de6518303c43",
+    "model_sha256": "23161d5ac9d364dd39419a2d44d1597558cb6cf2a74ae578f0c9fa6a81841373",
+    "budget_seconds": 562.315,
+    "wall_seconds": 578
+  },
+  "parent": {
+    "binary_sha256": "2cd4a2887d85d8c9a2dae4e8ecabe6d6a244f96b05eab3938d1717725f1e5969",
+    "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+    "budget_seconds": 996.763,
+    "wall_seconds": 1013
+  },
+  "sampling_seed": 20261015,
+  "gold_likelihood": "on",
+  "wall_limit_seconds": 1200,
+  "scoring_reserve_seconds": 41,
+  "process_start_seconds": 16.5,
+  "tools": "36282f15274535e8ec09531bc1ec7f3a3a7996eb"
+}

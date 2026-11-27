@@ -42,24 +42,24 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 
 **The missing-count law q_θ(m | s_t)** (review item 7):
 - It is a normalised categorical over m = 0, …, M − |s_t|, where M is the memory ceiling, so it can never ask for slots that do not fit.
-- H070 freezes the H062 total-count prior for the document's source, language and byte length. For each legal missing count `m`, its baseline logit is `log p_H062(C = n̂ + m)`. Add the learned residual from the document and current slots, then normalize over the remaining capacity. A zero residual recovers the restricted, shifted prior. Unlike the toy's posterior under its deletion process, this prior does not condition on `t`; `t` enters the transition below.
+- H070 freezes the H062 total-count prior for the document's source, language and byte length: a negative binomial with mean μ0 and dispersion k, ratio q = μ0/(k + μ0). H112 (H108's law) conditions it on the level as the toy's posterior does under its deletion process: with n surviving facts at level t (each fact survives to t with probability 1 − t), the missing count is m | n, t ~ NegBin(k + n, t·q). The baseline logit of each legal `m` is that posterior's log weight, with n the unrounded expected filled-slot count slots − Σ_i P(X_i = EMPTY) (a decoder plug-in, not conditioning on revealed facts). Add the learned residual from the document and current slots, then normalize over the remaining capacity. A zero residual recovers the restricted posterior; at t = 0 it holds m = 0 only. The level-blind baseline `log p_H062(C = n̂ + m)` is deleted (H112).
 - Notation: n̂ is the rounded expected number of slots holding a fact, Σ_i P(X_i ≠ EMPTY) from the first pass; μ = E_q[m]; q(m ≥ j) are the tail sums.
 - Toy: even the tightest negative binomial with the right mean loses 1.7–2.2 facts per document that an exact count law keeps.
 
 **One call at level t.** Each step's decisions are made before any draw.
-1. **First pass** (S1, detached in training). It gives the soft mask, the content marginals, q_θ, and the content change U. U is the expected number of field values a second joint draw would change, Σ_f (1 − Σ_v p_f(v)²), taken over the unsupplied fields and read from the full distributions.
+1. **First pass** (S1, detached in training). It gives the soft mask, the content marginals and q_θ. The content change U, the expected number of field values a second joint draw would change, Σ_f (1 − Σ_v p_f(v)²), is reported as a reading only; since H113 no rule reads it.
 2. **Opening cut** (item 1). c\* is the number of j ≥ 1 with q(m ≥ j) > F\*/2, where F\* is the expected F1 of the list that maximises expected F1. F\*/2 is the F1-optimal threshold for calibrated probabilities (Lipton, Elkan and Narayanaswamy, ECML-PKDD 2014). Opening is due if c\* ≥ 1.
 3. **Openings and the next level** (item 5):
    - Due, and μ > n̂ + 1: open n̂ + 1 slots and set t′ = t·(1 − (n̂ + 1)/μ). This is the level at which the law's expected births βμ, with β = (t − t′)/t the exact share under nested deletion, equal the number opened.
    - Due, and μ ≤ n̂ + 1 (the last opening): open c\* slots and set t′ = t/2.
-   - Not due, and U ≥ 1/2: open nothing; set t′ = t/2.
-   - Not due, and U < 1/2: **stop.** The level goes to 0, every remaining field takes its value in this call's joint draw, and the list is read out.
-   - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate.
-4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t.
+   - Not due, and every hidden field's stored reveal level (step 5) is at or above t/2, or no field is hidden: **stop** (H113). The halved level would make every hidden field due, which is the forward process's own end, so the level goes to 0, every remaining field takes its value in this call's joint draw (as S2 Algorithm 3 completes a block at its last step; the timing is this design's), and the list is read out.
+   - Not due otherwise: open nothing; set t′ = t/2.
+   - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate. At capacity the law holds m = 0 only, so c\* = 0 and the rule above decides; the exit is labelled capacity.
+   - There is no other stop: the H097 futility rule and its patience constant, and the U < 1/2 rule, are deleted (H113). What that gives up: an escape while openings continue, and an uncertainty veto.
+4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t. Each newborn slot draws one lifetime τ ~ U(t′, t] and each of its fields a reveal level r = τ(1 − u) ∈ (0, τ] (design §1's forward law, one lifetime per slot as training's forward corruption draws it); the levels are stored with the state and never redrawn.
 5. **Second pass and circuit** over all slots: the exact chain joint. EMPTY is an ordinary relation value with null endpoints. One joint draw is made:
-   - a hidden field of a slot that existed before this call is revealed with probability (t − t′)/t;
-   - a newborn's field draws τ ~ U(t′, t) and stays hidden with probability t′/τ (item 2; the forward rate). Toy: this gives ln 2 at level 0.5 on every grid, against 0.653 for the previous rule;
-   - reveals are ranked by confidence with S2 Algorithm 3's dependence deferral, and learned re-masking may act while t′ > 0 (D2, D5).
+   - the call's marks are the due fields: a hidden field is due when its stored reveal level is at or above t′ (H113). A due field stays due until it commits, so a field the dependence check defers, or a held prediction re-masked by the place competition (which keeps its level), competes again at the next call without a new draw. For one field's first mark this is the old law, (t − t′)/t for a field of an older slot and the newborn rate above; the stored level adds memory;
+   - every mark is a candidate; S2 Algorithm 3's dependence deferral decides first, on the condition the draw used; learned re-masking may act while t′ > 0 (D2, D5), and a held prediction is re-masked only for a selected candidate that outranks it for the held places (H110; `src/reverse.rs`).
 6. **Closing** (item 3). A slot closes when its relation field is revealed as EMPTY. It keeps its ID and stays in the chain, so a later re-mask can reopen it (D2). No slot is closed while its relation field is hidden, and no slot is closed in the call that created it.
 
 **Why the openings are rounded, not drawn.**
@@ -69,7 +69,7 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 - The cut at the last opening (item 1) matters less than the review expected: against drawing at that call it changes the facts lost by −0.05 to +0.16. Where it helps is low pressure. On documents with P(at least one fact) = 0.39, the earlier "expected missing under 1/2" gate lost 0.485 facts by stopping at once with an empty list; the cut loses 0.099.
 
 **Termination and cost.**
-- The level only decreases, and C bounds the calls.
+- The level only decreases, and C bounds the calls. Once births cease, the stop fires no later than the call at which t/2 reaches the smallest positive reveal level over the materialised unsupplied fields (H113).
 - Toy (the kept clock, F known): F = 0 takes 1 call; F = 1, 2; F = 3, 3; F = 28, 6; F = 202, 9. The uniform clock took 12 in every case, and round 1's rules 7.4 for F = 1.
 - The ceiling was reached on 0.7% of documents with the reading law, and on none otherwise.
 - Price: slots that find no fact stay as revealed EMPTY. That is 8–12 per E document when the law is unsure, and slot-calls 19–42% above the uniform clock's; slot-calls are 47% below when the count is known.
@@ -151,7 +151,7 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 
 Retain each document's first and terminal completed legal outputs without an opt-in flag or a separate full-capacity diagnostic pass. A natural stop with no births gives a valid empty output serving as both. A deadline before the first legal output gives `NoReadout`, not count zero. If an output was completed before the deadline, keep the last such output and report why extraction ended and how long it took. Do not use the old prefix-stop score to evaluate slot creation.
 
-With no slot left, the count law holds only zero missing; that is the ceiling, not a model decision. Each pre-opening trace records `capacity_reached` and the H070 prior's mass beyond the remaining slots (`prior_mass_beyond_capacity`), and each call counts such trajectories (`capacity_reached`). A trajectory that met the ceiling while that prior mass was positive ends as `capacity`, whichever rule stopped it afterwards; a document ends as `capacity` if any trajectory did, else `call_cap` if any did, else `natural_stop` (a timeout is `deadline`). Training counts its states the same way.
+With no slot left, the count law holds only zero missing; that is the ceiling, not a model decision. Each pre-opening trace records `capacity_reached` and the level-conditioned prior's mass beyond the remaining slots, P(m > remaining | n, t) (`CountPrior::missing_mass_beyond`, traced as `prior_mass_beyond_capacity`), and each call counts such trajectories (`capacity_reached`). A trajectory that met the ceiling while that prior mass was positive ends as `capacity`, whichever rule stopped it afterwards; a document ends as `capacity` if any trajectory did, else `call_cap` if any did, else `natural_stop` (a timeout is `deadline`). Training counts its states the same way.
 
 Report rows: an empty answer on a document with nothing to find has F1 1, both per document and in the per-call and first/terminal rows. Per-call rows (`per_step`) hold observed calls only and state beside each row how many documents had no legal readout (`documents_without_readout`) and how many references those miss (`missed_without_readout`). Each readout row names the call of trajectory zero whose state gave its gold log P (`gold_call`). A trusted count is the number of distinct trusted facts.
 
@@ -205,7 +205,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | new: cost ceiling C; memory ceiling M | Chosen by measured gain against cost (C) and from device memory (M); reported when hit. M bounds the count law's support. |
 | new: F\*/2 opening cut | Derived for listing: the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. Used for opening, it assumes the count law knows as much about a newborn as the circuit will; where the circuit knows more, opening lower would pay. Left open. |
 | new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). |
-| new: one half in "U < 1/2" | Rounding the expected number of changed values to zero, as for the cut; adopted from the review. |
+| one half in "U < 1/2"; FUTILITY_PATIENCE = 2 (H097) | REMOVED with their rules (H113): the stop is the forward schedule's (§1 step 3). The 0.05 dependence threshold stays an unchanged placeholder, not a paper-derived value. |
 
 ## 7. Native input partition and operational admission (2026-11-24)
 
@@ -281,3 +281,15 @@ flows and integer counters are checked against that ABI. The converter separatel
 strict v14 source: four intrinsic coordinates without Adam state, its pinned optimizer receipt,
 and all fifteen retired stop/continue momentum channels in addition to the twelve retained registers.
 Native load never accepts either layout interchangeably.
+
+Count residual under the level-conditioned baseline (H112, merged 2026-11-27): a bundle whose count
+network was fitted under the level-blind baseline p_H062(C = n̂ + m) (final-A and every earlier
+bundle) is not valid with the level-conditioned baseline NegBin(k + n, t·q): its residual corrects
+a law the decoder no longer uses. `load_bundle` (`src/train/checkpoint_bundle.rs`) checks the
+manifest's `model` identity (`multilingual_semantic_relation_soft_masked_slots_born_s1024_v17`)
+and the config's, both unchanged by H112 and H113, so today it loads such a bundle without
+complaint. The only valid route is `count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED`,
+which zeroes the residual and checks every other tensor byte-identical; the reset copy keeps the
+source's identity strings, so the loader cannot tell it from the stale source. Making the loader
+refuse requires a new model identity, with the reset as the conversion and with the v15
+count-input and faithful conversions retargeted; that is not done (reported to the lead).

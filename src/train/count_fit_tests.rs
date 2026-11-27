@@ -34,15 +34,15 @@ fn log_normalized(logits: &[f64]) -> Vec<f64> {
     logits.iter().map(|value| value - total).collect()
 }
 
-/// States whose targets are drawn from the H070 prior plus the planted residual (max 12 slots). Every
-/// scalar is drawn at random; only `INFORMATIVE` enters the law.
+/// States whose targets are drawn from the H070 prior's posterior at level 1/2 (the baseline) plus the
+/// planted residual (max 12 slots). Every scalar is drawn at random; only `INFORMATIVE` enters the law.
 fn planted_states(count: usize, hidden: usize, seed: u64) -> Vec<(CountState, Vec<f64>)> {
     let mut rng = StdRng::seed_from_u64(seed);
-    let masses = dre_relations::slot_born::h070_total_count_log_masses("redocred", "en", 3000, 12).unwrap();
+    let baseline = dre_relations::slot_born::CountPrior::h070("redocred", "en", 3000).unwrap();
     (0..count).map(|_| {
         let n_hat = rng.random_range(0..8usize);
-        let support = (masses.len() - n_hat).min(12 - n_hat + 1);
-        let prior = masses[n_hat..n_hat + support].to_vec();
+        let prior = baseline.missing_log_weights(n_hat as f64, 0.5, 12 - n_hat).unwrap();
+        let support = prior.len();
         let scalars = (0..COUNT_SCALARS).map(|_| rng.random::<f32>() * 2.0).collect::<Vec<_>>();
         let law = log_normalized(&prior.iter().enumerate().map(|(m, mass)| mass + planted(m, scalars[INFORMATIVE])).collect::<Vec<_>>());
         let (mut draw, mut target) = (rng.random::<f64>(), support - 1);

@@ -1,0 +1,7 @@
+2026-11-26T23:47:33+01:00 waiting for /home/christos/dre-scratch/experiments/runner.lock as pid 3926980; commit 67e8a771dd49b0445c5bda0c1ca347ee709a5212
+2026-11-26T23:47:33+01:00 runner.lock held; wall limit 1200 s from now
+2026-11-26T23:49:42+01:00 tests exit 0; 1071 s left
+2026-11-26T23:55:38+01:00 count_fit build exit 0; 715 s left
+2026-11-26T23:55:51+01:00 reset exit 0; 702 s left
+2026-11-26T23:55:51+01:00 summary written: pass false; 702 s left of 1200
+2026-11-26T23:57:04+01:00 summary re-read with 4b958425 (outcome parse fixed): pass true

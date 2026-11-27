@@ -1,0 +1,36 @@
+{
+  "order": "treatment, then control",
+  "treatment_documents": [
+    "Tartu",
+    "Glandularia",
+    "Ocean Waves (film)",
+    "Carey Business School",
+    "Siberia Governorate"
+  ],
+  "control_documents": [
+    "Glandularia",
+    "Ocean Waves (film)",
+    "Carey Business School",
+    "Siberia Governorate"
+  ],
+  "control_saved": {
+    "Tartu": "/home/christos/dre-scratch/experiments/slot-born-opbench/h110/tools/experiments/results/H110/look/treatment/eval.err"
+  },
+  "binaries": {
+    "treatment": "f02c561b82e048de1c81603d60894895a61bddbc448bf1d06c4d7e44a4e8c82c 67e8a771dd49b0445c5bda0c1ca347ee709a5212",
+    "control": "4f15d502eef195f8dd20bcad5ce6bcd6adb10ac63390d6ab05424c79901fe0d6 3fcfe019356aa2913a89d5461f4b87ea864091f4"
+  },
+  "bundles": {
+    "treatment_model_sha256": "23161d5ac9d364dd39419a2d44d1597558cb6cf2a74ae578f0c9fa6a81841373",
+    "control_model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381"
+  },
+  "sampling_seed": 20261015,
+  "treatment_budget_seconds": 544.649,
+  "treatment_wall_seconds": 577,
+  "control_budget_seconds": 906.112,
+  "control_wall_seconds": 922,
+  "wall_limit_seconds": 1200,
+  "scoring_reserve_seconds": 41,
+  "process_start_seconds": 16.5,
+  "tools": "4b958425e0945e0ae75f1f12a7dc904b78afad7d"
+}

@@ -1,0 +1,10 @@
+2026-11-26T23:57:15+01:00 waiting for both locks as pid 3932429 christos@spark-05bb; tools 4b958425e0945e0ae75f1f12a7dc904b78afad7d; treatment 67e8a771dd49b0445c5bda0c1ca347ee709a5212
+2026-11-26T23:57:15+01:00 both locks held; wall limit 1200 s from now
+2026-11-26T23:57:50+01:00 treatment build at 67e8a771dd49b0445c5bda0c1ca347ee709a5212 exit 0; 1165.076397761 s left
+2026-11-26T23:57:52+01:00 treatment start, 577 s wall, 1162.880883779 s left
+2026-11-27T00:01:11+01:00 treatment ended: {"exit":0,"seconds":199.097171427,"gpu_minutes":3.3182861904500003,"timed_out":false}
+2026-11-27T00:01:11+01:00 check passed: the treatment process held /home/christos/dre-scratch/experiments/slot-born-opbench/h112/look/treatment/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db /home/christos/dre-scratch/experiments/slot-born-opbench/h112/look/treatment/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-tshm /home/christos/dre-scratch/experiments/slot-born-opbench/h112/look/treatment/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal; /home/christos/.cache/cubecl unchanged
+2026-11-27T00:01:12+01:00 control start, 922 s wall, 963.189204330 s left
+2026-11-27T00:09:21+01:00 control ended: {"exit":0,"seconds":489.150425211,"gpu_minutes":8.152507086850001,"timed_out":false}
+2026-11-27T00:09:26+01:00 scored; 469.090916300 s of 1200 left
+2026-11-27T00:11:09+01:00 re-read with e7847ec7 (deadline document lines kept with it): H112 tests[1]: NO_EFFECT; mechanism-only (gold likelihood off), not D9 validation

@@ -1,0 +1,38 @@
+{
+  "documents": [
+    "Tartu",
+    "Glandularia",
+    "Ocean Waves (film)",
+    "Carey Business School",
+    "Siberia Governorate"
+  ],
+  "package": {
+    "binary": "470a11b2edc947392a6912eac56646346987a5ff09db96842788de6518303c43 1af8eb692db7ec377d8b27a0f3e1883b4e0e5fd9",
+    "model_sha256": "23161d5ac9d364dd39419a2d44d1597558cb6cf2a74ae578f0c9fa6a81841373",
+    "budget_seconds": 1108.240,
+    "wall_seconds": 1124
+  },
+  "parent": {
+    "report": "/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/control/report.json",
+    "report_sha256": "c8760cb8f8ee14970c7cd57ffe77f69a759d6a43c3bf628d9eebb2d8d13b5013",
+    "log": "/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/control/eval.err",
+    "log_sha256": "98a402737c16e0dc8591486dcabe654257d9e81c12142e42edce9885de4f8660",
+    "binary_sha256": "2cd4a2887d85d8c9a2dae4e8ecabe6d6a244f96b05eab3938d1717725f1e5969",
+    "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+    "note": "H110 look control arm, cross-run"
+  },
+  "h112": {
+    "report": "/home/christos/dre-scratch/experiments/slot-born-opbench/h112/look/treatment/report.json",
+    "report_sha256": "0ff5fe663e7f5cca0579778a6a66272ad56d02ea5d226d4b62892c4ddbabe185",
+    "log": "/home/christos/dre-scratch/experiments/slot-born-opbench/h112/look/treatment/eval.err",
+    "log_sha256": "1b1b5fc5045dc0c79daf58325591ead51fa4cb49323415aa450410ad153e5c4b",
+    "binary_sha256": "f02c561b82e048de1c81603d60894895a61bddbc448bf1d06c4d7e44a4e8c82c",
+    "model_sha256": "23161d5ac9d364dd39419a2d44d1597558cb6cf2a74ae578f0c9fa6a81841373",
+    "note": "H112 look treatment arm, cross-run"
+  },
+  "sampling_seed": 20261015,
+  "wall_limit_seconds": 1200,
+  "scoring_reserve_seconds": 41,
+  "process_start_seconds": 16.5,
+  "tools": "36282f15274535e8ec09531bc1ec7f3a3a7996eb"
+}
