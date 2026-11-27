@@ -389,6 +389,128 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
     }}
 }
 
+/// The toy's mass in f64 summed over its sequences inside `evidence` and accepted by `keep`.
+fn enumerated(toy:&Toy,evidence:&ChainEvidence,keep:&dyn Fn(&[crate::chain_oracle::Tuple])->bool)->f64 {
+    toy.sequences().iter().filter(|s|Toy::contains(evidence,s)&&keep(s)).map(|s|toy.probability(s)).sum::<f64>().ln()
+}
+
+/// β after slot `after` at `state` in f64: the mass of every continuation inside `evidence` from
+/// that state, by enumeration of the later slots' tuples with the toy's explicit matrices.
+fn enumerated_suffix(toy:&Toy,evidence:&ChainEvidence,after:usize,state:usize)->f64 {
+    let (tuples,rest)=(toy.tuples(),toy.slots-after-1);
+    let fits=|slot:usize,tuple:&crate::chain_oracle::Tuple|evidence.fields[slot].iter().enumerate()
+        .all(|(field,value)|match value {FieldEvidence::Values(values)=>values.contains(&tuple[field]),_=>true});
+    let step=|slot:usize,message:&[f64]|(0..toy.states).map(|to|(0..toy.states).map(|from|message[from]*toy.transfer(slot,from,to)).sum()).collect::<Vec<f64>>();
+    let mut total=0.0;
+    for code in 0..tuples.len().pow(rest as u32) {
+        let tail=(0..rest).map(|k|tuples[code/tuples.len().pow(k as u32)%tuples.len()]).collect::<Vec<_>>();
+        if !tail.iter().enumerate().all(|(k,tuple)|fits(after+1+k,tuple)) {continue;}
+        let mut message=vec![0.0;toy.states];message[state]=1.0;
+        for (k,tuple) in tail.iter().enumerate() {
+            let slot=after+1+k;
+            message=step(slot,&message);
+            for (z,mass) in message.iter_mut().enumerate() {*mass*=toy.leaf(slot,0,z,tuple[0]);}
+            if tuple[0]==0 {continue;}
+            for field in 1..CHAIN_FIELDS {
+                message=step(slot,&message);
+                for (z,mass) in message.iter_mut().enumerate() {*mass*=toy.leaf(slot,field,z,tuple[field]);}
+            }
+        }
+        total+=message.iter().sum::<f64>();
+    }
+    total
+}
+
+/// The fault of snapshot 8166, document 16 (`invalid proposal or held-row scores`): at decoding
+/// temperature 0.1 a revealed field's leaf lies `depth` nats down in one state group and 100 more
+/// in the other, while the right message entering it favours that other group by about 100 nats
+/// (gates that cost 100 nats to change group, and a later field 100 nats against the first
+/// group). Linear f32 messages flushed that slot's right message to zero and every one left of
+/// it, so the slots there had zero posteriors, −∞ replacement partitions and NaN re-mask scores.
+/// Against f64 enumeration: log Z, every slot's right message (β after the slot) at every state,
+/// every slot's relation and endpoint laws, the replacement partitions of held rows and their
+/// re-mask scores, finite and equal to the oracle tolerance on log masses (relative 1e-5; a law
+/// as log p + log Z, exactly zero where the law has no mass; a score to 1e-5 of its larger
+/// partition). The posterior weight e^{scales − log Z} is f32 at |log Z| ≈ 200, so a law is
+/// exact only to about that many ulps of log Z, as before this change.
+#[test]
+fn messages_keep_states_far_below_a_tempered_leaf_cpu(){
+    for depth in [95.0,200.0] {far_below_leaf(depth);}
+}
+
+fn far_below_leaf(depth:f64) {
+    let gamma=0.1;
+    let mut toy=Toy::random(11,3,4,2,2,2,false).at_temperature(gamma);
+    for slot in &mut toy.gates {for (g,row) in slot.iter_mut().enumerate() {for (c,gate) in row.iter_mut().enumerate() {
+        *gate=if g==c {50.0} else {-50.0};
+    }}}
+    // Slot 1's subject start, value 0: leaf −depth in states 0 and 1, −depth − 100 in states 2 and 3.
+    toy.potential[1][1]=vec![-depth-50.0,0.0];
+    toy.table[1]=vec![vec![0.0,0.0,-50.0,-50.0],vec![-50.0,-50.0,0.0,0.0]];
+    // Slot 2's object start, value 0: leaf −100 in states 0 and 1, −log 2 in states 2 and 3.
+    toy.potential[3][2]=vec![0.0,50.0];
+    toy.table[3]=vec![vec![-50.0,-50.0,0.0,0.0],vec![0.0,0.0,-50.0,-50.0]];
+    let mut condition=ChainEvidence::hidden(3);
+    for (slot,field,value) in [(0,RELATION,1),(0,2,1),(1,RELATION,1),(1,1,0),(2,RELATION,1),(2,3,0)] {
+        condition.fields[slot][field]=FieldEvidence::Values(vec![value]);
+    }
+    let call=toy.call(&device());
+    let pass=call.condition_pass(std::slice::from_ref(&condition));
+    let mut failures=Vec::new();
+    let mut check=|what:String,actual:f64,expected:f64,tolerance:f64|{
+        let equal=if expected==f64::NEG_INFINITY {actual==expected} else {actual.is_finite()&&(actual-expected).abs()<=tolerance};
+        if !equal {failures.push(format!("depth {depth}: {what}: {actual} vs {expected}"));}
+    };
+    let log_z=enumerated(&toy,&condition,&|_|true);
+    let relative=|expected:f64|1e-5*expected.abs().max(1.0);
+    check("log Z".into(),f64::from(values(pass.forward.log_evidence.clone())[0]),log_z,relative(log_z));
+    for (slot,message) in pass.right().iter().enumerate() {
+        let right=values(crate::chain_kernels::log_masses(message.clone()));
+        for (state,&actual) in right.iter().enumerate() {
+            let expected=enumerated_suffix(&toy,&condition,slot,state).ln();
+            check(format!("β after slot {slot}, state {state}"),f64::from(actual),expected,relative(expected));
+        }
+    }
+    let law=pass.posterior();
+    let width=toy.width();
+    for slot in 0..3 {
+        for relation in 0..2 {
+            let expected=enumerated(&toy,&condition,&|s|s[slot][0]==relation)-log_z;
+            check(format!("slot {slot} relation {relation}"),law.relation[slot*2+relation].ln(),expected,relative(log_z));
+        }
+        for field in 1..CHAIN_FIELDS {for value in 0..width {
+            let expected=enumerated(&toy,&condition,&|s|s[slot][0]!=0&&s[slot][field]==value)-log_z;
+            check(format!("slot {slot} field {field} value {value}"),law.aliases[field-1][slot*width+value].ln(),expected,relative(log_z));
+        }}
+    }
+    // Held laws near the call's (0.9 of each potential plus 1, after the temperature), on every
+    // revealed field but slot 1's subject start.
+    let held_at=[(0,RELATION),(0,2),(1,RELATION),(2,RELATION),(2,3)];
+    let shift=|tensor:&Tensor<3>|tensor.clone()*(0.9*gamma)+gamma;
+    let mut held=HeldRows{relation:shift(&pass.call.potentials[RELATION]),endpoints:std::array::from_fn(|f|shift(&pass.call.potentials[f+1])),
+        byte_queries:std::array::from_fn(|_|Tensor::zeros([1,3,1],&device())),held:vec![vec![[false;CHAIN_FIELDS];3]],byte_sums:None};
+    for &(slot,field) in &held_at {held.held[0][slot][field]=true;}
+    let sample=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));
+    let scores=call.scores(&pass,&sample,&held);
+    for field in [RELATION,2,3] {
+        let held_call=pass.call.held_field(&held,field);
+        let mut rest=condition.clone();
+        for &(slot,f) in &held_at {if f==field {rest.fields[slot][field]=FieldEvidence::Hidden;}}
+        let masses=pass.replacement_partitions(&[pass.inputs_at(&held_call,field,std::slice::from_ref(&condition)),
+            pass.inputs_at(&held_call,field,std::slice::from_ref(&rest))]);
+        for &(slot,_) in held_at.iter().filter(|&&(_,f)|f==field) {
+            let mut replaced=toy.clone();
+            replaced.potential[field][slot]=toy.potential[field][slot].iter().map(|p|0.9*p+1.0).collect();
+            let mut hidden=condition.clone();hidden.fields[slot][field]=FieldEvidence::Hidden;
+            let (joint,other)=(enumerated(&replaced,&condition,&|_|true),enumerated(&replaced,&hidden,&|_|true));
+            check(format!("joint partition of ({slot},{field})"),masses[0][slot],joint,relative(joint));
+            check(format!("other partition of ({slot},{field})"),masses[1][slot],other,relative(other));
+            check(format!("re-mask score of ({slot},{field})"),scores.remask[0][slot][field].unwrap(),joint-other,relative(joint.abs().max(other.abs())));
+        }
+    }
+    assert!(failures.is_empty(),"{}",failures.join("\n"));
+}
+
 /// A pass's posterior and β messages come from its kept forward sweep and one differentiating
 /// backward sweep: bitwise the separate sweeps they replaced (`posterior_aliases` of the condition
 /// under itself, a plain backward sweep), on plain and program slots, at the call's temperature

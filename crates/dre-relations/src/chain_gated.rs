@@ -1,12 +1,13 @@
-//! The gated transition product x · (W ⊙ (E_d ⊗ 1)) for every document d at once, group-wise:
-//! E_d is constant on the b×b blocks of W (S = G·b), so
+//! The block-weighted transition product x · (W ⊙ (E_d ⊗ 1)) for every block of rows d at once,
+//! group-wise: E_d is constant on the b×b blocks of W (S = G·b), so
 //!   y[z′] = Σ_c E_d[c, g(z′)] · Σ_{z∈c} x[z] W[z, z′],
 //! one matrix product batched over the G source groups (W read once for every row) and a
-//! gate-weighted sum over c. No `[D,S,S]` matrix is formed; the largest tensor is the
-//! `[G, rows, S]` partial product (rows = D·P). The gate derivative of a transfer is read from the
-//! same partial product; only the per-document W flows (when asked) form `[D,S,S]`.
+//! weighted sum over c. No `[D,S,S]` matrix is formed; the largest tensor is the `[G, rows, S]`
+//! partial product (rows = D·P). The chain's transfers (`chain_kernels::Gated`) pass one row per
+//! block, whose E_d are that row's gates with its source groups' shifts folded in, each at most
+//! one. The gate derivative of a transfer is read from the same partial product.
 //!
-//! Shapes: x `[D,P,S]` (P rows per document), W `[S,S]`, gates E `[D,G,G]` with S = G·b.
+//! Shapes: x `[D,P,S]` (P rows per block), W `[S,S]`, weights E `[D,G,G]` with S = G·b.
 //! With `transposed` the product is x · (W ⊙ (E_d ⊗ 1))ᵀ = x · (Wᵀ ⊙ (E_dᵀ ⊗ 1)).
 use burn::backend::{Backend, Dispatch, TensorMetadata, backend_extension, tensor::FloatTensor, wgpu::CubeBackend};
 use burn::prelude::{Shape, Tensor};
@@ -78,9 +79,10 @@ pub(crate) fn gated_product(x: Tensor<3>, weights: Tensor<2>, gates: Tensor<3>, 
     Tensor::cat(x.split(per, 0).into_iter().zip(gates.split(per, 0)).map(|(x, gates)| one(x, gates)).collect(), 0)
 }
 
-/// One transfer's gate derivative ∂/∂E_d[c,h] = Σ_{p, z∈c, z′∈h} x[d,p,z] β[d,p,z′] W[z,z′] `[D,G,G]`
-/// for x the (normalised) message into the product and β the adjoint out of it, both `[D,P,S]`:
-/// Σ_{p,j} β[d,p,h,j] · U[c,d,p,h,j] with U the product's partial (no `[D,S,S]` formed).
+/// Block sums Σ_{p, z∈c, z′∈h} x[d,p,z] β[d,p,z′] W[z,z′] `[D,G,G]` of x the linear rows into the
+/// product and β the linear adjoint rows out of it, both `[D,P,S]` (a transfer's gate derivative
+/// once each block carries its rows' shifts): Σ_{p,j} β[d,p,h,j] · U[c,d,p,h,j] with U the
+/// product's partial (no `[D,S,S]` formed).
 pub(crate) fn gated_gate_derivative(x: Tensor<3>, beta: Tensor<3>, weights: Tensor<2>, groups: usize) -> Tensor<3> {
     let [documents, _, _] = x.dims();
     let per = documents_per_kernel(&x, groups);
@@ -94,14 +96,4 @@ pub(crate) fn gated_gate_derivative(x: Tensor<3>, beta: Tensor<3>, weights: Tens
     };
     if documents <= per { return one(x, beta); }
     Tensor::cat(x.split(per, 0).into_iter().zip(beta.split(per, 0)).map(|(x, beta)| one(x, beta)).collect(), 0)
-}
-
-/// The per-document Eq. (9) W flows of a slot from P = Σ (x/n)ᵀ β `[D,S,S]` over its transfers:
-/// P ⊙ (E_d ⊗ 1), which times W is the slot's share of ∂/∂ log W. Formed only when flows are asked.
-pub(crate) fn gated_flows(products: Tensor<3>, gates: Tensor<3>) -> Tensor<3> {
-    let [documents, states, _] = products.dims();
-    let groups = gates.dims()[1];
-    let width = states / groups;
-    (products.reshape([documents, groups, width, groups, width]) * gates.reshape([documents, groups, 1, groups, 1]))
-        .reshape([documents, states, states])
 }

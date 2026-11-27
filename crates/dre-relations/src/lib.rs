@@ -7,8 +7,6 @@ pub mod failure;
 mod chain_gated;
 mod chain_kernels;
 mod chain_likelihood;
-#[allow(dead_code)]
-mod chain_sweep;
 #[cfg(test)]
 mod chain_likelihood_tests;
 mod chain_queries;
