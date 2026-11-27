@@ -534,10 +534,11 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let evidence=vec![ChainEvidence::hidden(queries)];
     let held=state.held_rows(&decoding);
     let owners=vec![decoding.call.documents()[0].slots.clone()];
-    let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&owners,&reference).unwrap();
+    let untempered=soft_mask_pass(&decoding,&evidence);
+    let left_out=remasked_marginals(&untempered,&[],&held,&owners,&reference).unwrap();
     assert!(left_out.is_empty());
     let mut recorded=state.clone();
-    recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence,&reference).unwrap(),&left_out,&[0]);
+    recorded.record_call(&decoding,&untempered.canonical_marginals(&reference).unwrap(),&left_out,&[0]);
     let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
     let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
     for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
