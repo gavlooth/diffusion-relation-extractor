@@ -23,24 +23,101 @@ pub(crate) fn finite_shift<const D: usize>(shift: Tensor<D>) -> Tensor<D> {
     shift.mask_fill(infinite, 0.0)
 }
 
-/// log Σ_v exp(a[d,q,v] + b[d,v,z]) by a shifted matrix product, `[D,Q,S]`.
-/// Exact for any shift; the shifts are the row maxima of each side.
+/// Width in nats of a level of `log_product`: a factor e^x with x ∈ (−LEVEL, 0] is above
+/// 2^-62, so a product of two is above 2^-124, a normal f32 (normals reach 2^(MIN_EXP − 1) =
+/// 2^-126) with two binary orders to spare for rounding.
+const LEVEL: f32 = ((-f32::MIN_EXP - 1) / 2) as f32 * std::f32::consts::LN_2;
+
+/// log Σ_k e^{x[k]} along `dim` (−∞ where nothing has mass).
+fn log_sum<const D: usize>(x: Tensor<D>, dim: usize) -> Tensor<D> {
+    let top = finite_shift(x.clone().max_dim(dim));
+    safe_log((x - top.clone()).exp().sum_dim(dim)) + top
+}
+
+/// The pieces of log Σ_v e^{a[d,q,v] + b[d,v,z]} for a `[D,Q,V]` and b `[D,V,S]`. Each side is
+/// cut into levels of LEVEL nats below its largest entry, a per row q, b per column z: entry x
+/// of level m enters as e^{x − (top − m·LEVEL)} ∈ (2^-62, 1] and its level's shift
+/// top − m·LEVEL is kept beside it. A pair of levels (m, l) is one block of the matrix product
+/// (all pairs in one batched product, levels stacked along Q and S), every term of a block is a
+/// normal f32, and the blocks meet in log space. So no term is lost to f32's range however far
+/// apart the potentials and the table's entries lie; one row and one column shift for the whole
+/// product lost every term of a state whose values all sat more than about 87 nats below them.
+struct Levels {
+    /// a's levels `[D, Ma·Q, V]` and their shifts `[D, Ma·Q, 1]`.
+    a: Tensor<3>,
+    a_shift: Tensor<3>,
+    /// b's levels `[D, V, Mb·S]` and their shifts `[D, 1, Mb·S]`.
+    b: Tensor<3>,
+    b_shift: Tensor<3>,
+    /// The blocks' linear masses `[D, Ma·Q, Mb·S]`.
+    product: Tensor<3>,
+    counts: [usize; 2],
+}
+
+impl Levels {
+    fn new(a: Tensor<3>, b: Tensor<3>) -> Self {
+        // Each entry's level ⌊(top − x)/LEVEL⌋ (+∞ at −∞; a NaN stays in level 0 and reaches the
+        // product) and its row's or column's top.
+        let depth = |x: &Tensor<3>, axis: usize| {
+            let top = finite_shift(x.clone().max_dim(axis));
+            let depth = (top.clone() - x.clone()).div_scalar(LEVEL).floor();
+            (depth.clone().mask_fill(depth.is_nan(), 0.0), top)
+        };
+        let ((a_depth, a_top), (b_depth, b_top)) = (depth(&a, 2), depth(&b, 1));
+        let counts = if a.dims().contains(&0) || b.dims().contains(&0) { [1, 1] } else {
+            let deepest = |depth: &Tensor<3>| depth.clone().mask_fill(depth.clone().is_inf(), 0.0).max();
+            let deepest = Tensor::cat(vec![deepest(&a_depth), deepest(&b_depth)], 0);
+            let deepest = dre_core::profile::host_readback("chain_kernels",
+                || deepest.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy"));
+            [deepest[0] as usize + 1, deepest[1] as usize + 1]
+        };
+        let levels = |x: Tensor<3>, depth: Tensor<3>, top: Tensor<3>, count: usize, stack: usize| {
+            let relative = x - top.clone();
+            let (factors, shifts): (Vec<_>, Vec<_>) = (0..count).map(|m| {
+                let lift = m as f32 * LEVEL;
+                ((relative.clone().mask_fill(depth.clone().not_equal_elem(m as f32), f32::NEG_INFINITY) + lift).exp(), top.clone() - lift)
+            }).unzip();
+            (Tensor::cat(factors, stack), Tensor::cat(shifts, stack))
+        };
+        let (a, a_shift) = levels(a, a_depth, a_top, counts[0], 1);
+        let (b, b_shift) = levels(b, b_depth, b_top, counts[1], 2);
+        let product = a.clone().matmul(b.clone());
+        Self { a, a_shift, b, b_shift, product, counts }
+    }
+
+    /// log Σ_v e^{a + b} `[D,Q,S]`: the blocks' log masses summed over both sides' levels.
+    fn total(&self) -> Tensor<3> {
+        let [documents, rows, columns] = self.product.dims();
+        let [a_levels, b_levels] = self.counts;
+        let (q, s) = (rows / a_levels, columns / b_levels);
+        let blocks = safe_log(self.product.clone()) + self.a_shift.clone() + self.b_shift.clone();
+        let over_a = log_sum(blocks.reshape([documents, a_levels, q * columns]), 1);
+        log_sum(over_a.reshape([documents, q, b_levels, s]), 2).reshape([documents, q, s])
+    }
+}
+
+/// log Σ_v exp(a[d,q,v] + b[d,v,z]) `[D,Q,S]`, exact over f32's whole range (`Levels`).
 pub(crate) fn log_product(a: Tensor<3>, b: Tensor<3>) -> Tensor<3> {
-    let left = finite_shift(a.clone().max_dim(2));
-    let right = finite_shift(b.clone().max_dim(1));
-    safe_log((a - left.clone()).exp().matmul((b - right.clone()).exp())) + left + right
+    Levels::new(a, b).total()
 }
 
 /// ∂/∂a `[D,Q,V]` and ∂/∂b `[D,V,S]` of Σ_{q,z} d[q,z] · log_product(a, b)[q,z]: each
-/// value's share e^{a + b − log_product} of state z, weighted by d and summed.
+/// value's share e^{a + b − log_product} of state z, weighted by d and summed. In each block
+/// (m, l) the share is a's level entry times b's times e^{shifts − log_product}, at most 2^124
+/// where the block has mass (its terms are within 2^-124 of its shifts and log_product holds
+/// them); blocks without mass give nothing.
 pub(crate) fn log_product_derivative(a: Tensor<3>, b: Tensor<3>, derivative: Tensor<3>) -> (Tensor<3>, Tensor<3>) {
-    let left = finite_shift(a.clone().max_dim(2));
-    let right = finite_shift(b.clone().max_dim(1));
-    let (a, b) = ((a - left).exp(), (b - right).exp());
-    let total = a.clone().matmul(b.clone());
-    let empty = total.clone().lower_equal_elem(0.0);
-    let ratio = (derivative / total.clamp_min(TINY)).mask_fill(empty, 0.0);
-    (a.clone() * ratio.clone().matmul(b.clone().swap_dims(1, 2)), b * a.swap_dims(1, 2).matmul(ratio))
+    let ([documents, q, v], s) = (a.dims(), b.dims()[2]);
+    let levels = Levels::new(a, b);
+    let [a_levels, b_levels] = levels.counts;
+    let spread = |x: Tensor<3>| x.repeat_dim(1, a_levels).repeat_dim(2, b_levels);
+    let empty = levels.product.clone().lower_equal_elem(0.0);
+    let ratio = (spread(derivative) * (levels.a_shift.clone() + levels.b_shift.clone() - spread(levels.total())).exp())
+        .mask_fill(empty, 0.0);
+    let Levels { a, b, .. } = levels;
+    let a_part = (a.clone() * ratio.clone().matmul(b.clone().swap_dims(1, 2))).reshape([documents, a_levels, q, v]).sum_dim(1);
+    let b_part = (b * a.swap_dims(1, 2).matmul(ratio)).reshape([documents, v, b_levels, s]).sum_dim(2);
+    (a_part.reshape([documents, q, v]), b_part.reshape([documents, v, s]))
 }
 
 /// Shift each row of a log message to maximum 0 and add the shift to `scale`; a row
