@@ -79,15 +79,19 @@ split() {
 sync_source() {
   rsync -rlp --checksum --exclude /target --exclude /.git "$1/" "$M/build/src/"
 }
-# The suites this line runs on every merged change: dre-relations CPU, the root CPU selection in two runs (plus the one
+# The suites this line runs on a merged change: dre-relations CPU, the root CPU selection in two runs (plus the one
 # test that must run alone), the default GPU tests. CPU runs skip every _gpu test.
+# usage: suites TAG [NAME...]; NAMEs from relations-cpu root-a root-b root-alone gpu, all by default.
 suites() {
-  local tag=$1
+  local tag=$1; shift
+  local names=("$@"); [ ${#names[@]} = 0 ] && names=(relations-cpu root-a root-b root-alone gpu)
   suite "$tag-build" 1150 0 -p dre-relations -p diffusion-relation-extractor --lib --tests --no-run || return 1
-  suite "$tag-relations-cpu" 1150 0 -p dre-relations -- --skip _gpu --skip _cuda --test-threads 4
-  suite "$tag-root-a" 1150 0 -p diffusion-relation-extractor --lib -- eval:: extract:: --skip _gpu --skip _cuda --test-threads 4
-  suite "$tag-root-b" 1150 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit train::production_loop::source_training::triplet \
-    reverse:: slot_born train::checkpoint config:: --skip _gpu --skip _cuda --skip the_same_seed_converts_to_the_same_bytes --test-threads 4
-  suite "$tag-root-alone" 600 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes
-  suite "$tag-gpu" 1150 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1
+  for name in "${names[@]}"; do case $name in
+    relations-cpu) suite "$tag-$name" 1150 0 -p dre-relations -- --skip _gpu --skip _cuda --test-threads 4 ;;
+    root-a) suite "$tag-$name" 1150 0 -p diffusion-relation-extractor --lib -- eval:: extract:: --skip _gpu --skip _cuda --test-threads 4 ;;
+    root-b) suite "$tag-$name" 1150 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit train::production_loop::source_training::triplet \
+      reverse:: slot_born train::checkpoint config:: --skip _gpu --skip _cuda --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
+    root-alone) suite "$tag-$name" 600 0 -p diffusion-relation-extractor --lib -- the_same_seed_converts_to_the_same_bytes ;;
+    gpu) suite "$tag-$name" 1150 1 -p diffusion-relation-extractor -p dre-relations --lib -- gpu --test-threads 1 ;;
+  esac; done
 }

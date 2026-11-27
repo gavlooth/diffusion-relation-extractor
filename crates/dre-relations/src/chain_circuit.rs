@@ -711,7 +711,7 @@ impl ChainCall {
         ChainInputs { leaves, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs, boundary:None }
     }
     /// The same call with every tensor detached and off the autodiff backend.
-    pub(crate) fn without_autodiff(&self) -> Self {
+    pub fn without_autodiff(&self) -> Self {
         fn plain<const D: usize>(t: &Tensor<D>) -> Tensor<D> { t.clone().detach().inner() }
         Self {
             documents: self.documents.clone(), counts: self.counts.clone(),

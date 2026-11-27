@@ -312,6 +312,33 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
     }}
 }
 
+/// The event NLL of the plain call (`without_autodiff`, the value path alone) equals the tracked
+/// call's value, which also forms every derivative: the training byte-NLL diagnostic reads the
+/// plain path. Token and raw-byte events, soft evidence and γ ≠ 1.
+#[test]
+fn plain_event_nll_equals_the_tracked_value() {
+    use crate::chain_oracle::RawToy;
+    let (targets, conditions): (Vec<ChainEvidence>, Vec<ChainEvidence>) = cases().into_iter().unzip();
+    for (seed, soft) in [(81, false), (82, true)] {
+        let mut call = Toy::random(seed, 3, 4, 2, 3, 2, soft).call_repeated(&device().autodiff(), targets.len());
+        leaves(&mut call);
+        assert_eq!(host(call.without_autodiff().event_nll(&targets, &conditions)), host(call.event_nll(&targets, &conditions)), "seed {seed}");
+    }
+    for temperature in [1.0, 0.65] {for soft in [false, true] {
+        let toy = RawToy::new(temperature, soft);
+        for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
+            let mut target = RawToy::exact([1, 1, 2, 0, 1]);
+            target.absent = condition.absent.clone();
+            target.supplied_endpoint_mentions = condition.supplied_endpoint_mentions.clone();
+            let (mut call, _, _) = toy.call_with_potentials(&device().autodiff());
+            other_leaves(&mut call);
+            let (target, condition) = ([target], [condition]);
+            assert_eq!(host(call.without_autodiff().event_nll(&target, &condition)), host(call.event_nll(&target, &condition)),
+                "temperature {temperature}, soft={soft}");
+        }
+    }}
+}
+
 #[test]
 fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
     use crate::chain_oracle::RawToy;
