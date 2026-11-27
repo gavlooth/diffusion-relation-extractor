@@ -22,15 +22,9 @@ use crate::chain_kernels::{finite_shift, safe_log};
 
 fn threshold(values: usize) -> f32 { values as f32 * (f32::MIN_POSITIVE / f32::EPSILON) }
 
-fn total_meta(a: &TensorSpec, b: &TensorSpec, counted: &bool) -> TensorSpec {
-    TensorSpec::new(Shape::new([a.shape[0], a.shape[1], b.shape[2] * if *counted { 2 } else { 1 }]), a.dtype)
-}
-fn adjoints_meta(a: &TensorSpec, b: &TensorSpec, _d: &TensorSpec) -> (TensorSpec, TensorSpec) { (a.clone(), b.clone()) }
-#[backend_extension(Cube, NdArray: cfg(any(test, feature="cpu-oracle")), Autodiff, Fusion)]
+#[backend_extension(Cube, NdArray: cfg(any(test, feature="cpu-oracle")), Autodiff)]
 trait LogProductOps: Backend {
-    #[fusion(meta=total_meta)]
     fn log_product(a: FloatTensor<Self>, b: FloatTensor<Self>, counted: bool) -> FloatTensor<Self>;
-    #[fusion(meta=adjoints_meta)]
     fn log_product_adjoints(a: FloatTensor<Self>, b: FloatTensor<Self>, d: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
 }
 fn repair_meta(_a: &TensorSpec, b: &TensorSpec, _mass: &TensorSpec, ordinary: &TensorSpec, counted: &bool) -> TensorSpec {
@@ -104,7 +98,7 @@ macro_rules! product_backend {
         }
     }
 }
-product_backend!(CubeBackend);
+product_backend!(burn::backend::Cube);
 #[cfg(any(test,feature="cpu-oracle"))]
 product_backend!(burn::backend::NdArray);
 
@@ -162,7 +156,10 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,ordinary:&View<f32>,o
         }
     }
     output[destination]=value;
-    if comptime!(counted){output[destination+columns*output.stride(2)]=f32::cast_from(unsafe_output);}
+    if comptime!(counted){
+        let counted_destination=destination+columns*output.stride(2);
+        output[counted_destination]=f32::cast_from(unsafe_output);
+    }
 }
 #[cube(launch,address_type="dynamic")]
 fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,d:&View<f32>,seed:&View<f32>,
@@ -199,7 +196,9 @@ fn grid(like:&CubeTensor,count:usize)->CubeCount {
 impl RepairOps for CubeBackend {
     fn repair(a:CubeTensor,b:CubeTensor,mass:CubeTensor,ordinary:CubeTensor,counted:bool)->CubeTensor {
         let shape=mass.shape();let count=shape.num_elements();
-        let output=Self::float_empty(Shape::new([shape[0],shape[1],shape[2]*if counted{2}else{1}]),&a.device,a.dtype.into());
+        let output=if !counted&&ordinary.can_mut()&&ordinary.is_nonoverlapping(){ordinary.clone()}else{
+            Self::float_empty(Shape::new([shape[0],shape[1],shape[2]*if counted{2}else{1}]),&a.device,a.dtype.into())
+        };
         if count>0 {
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&ordinary,&output]);
             repair_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
@@ -208,7 +207,7 @@ impl RepairOps for CubeBackend {
         output
     }
     fn correction(a:CubeTensor,b:CubeTensor,mass:CubeTensor,total:CubeTensor,d:CubeTensor,seed:CubeTensor,minimum:CubeTensor,left:bool)->CubeTensor {
-        let output=Self::float_empty(seed.shape(),&a.device,a.dtype.into());
+        let output=if seed.can_mut()&&seed.is_nonoverlapping(){seed.clone()}else{Self::float_empty(seed.shape(),&a.device,a.dtype.into())};
         let count=seed.shape().num_elements();
         if count>0 {
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&total,&d,&seed,&minimum,&output]);
