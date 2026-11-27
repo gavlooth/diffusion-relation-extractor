@@ -8,6 +8,8 @@
 //! span more than that across states). Only the transfer's matrix product is linear.
 use burn::prelude::*;
 
+use crate::chain_log_product::{log_product, log_product_derivative};
+
 /// Smallest positive normal f32; masses at or below zero read as −∞ in log space.
 const TINY: f32 = f32::MIN_POSITIVE;
 
@@ -22,8 +24,6 @@ pub(crate) fn finite_shift<const D: usize>(shift: Tensor<D>) -> Tensor<D> {
     let infinite = shift.clone().is_inf();
     shift.mask_fill(infinite, 0.0)
 }
-
-use crate::chain_log_product::{log_product, log_product_derivative};
 
 /// Shift each row of a log message to maximum 0 and add the shift to `scale`; a row
 /// without mass stays −∞ and its scale becomes −∞.
