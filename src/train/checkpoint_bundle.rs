@@ -545,21 +545,51 @@ fn load_native_weights<M: Module>(model: &mut M, path: &Path) -> Result<(), Bund
     Ok(())
 }
 
-/// Load only the current architecture and explicit policy identity.
+/// Load only the current architecture and explicit policy identity. An older form is refused with
+/// the conversion that reads it named.
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
+    let conversion = match manifest.ablation_switches.get("model").map(String::as_str) {
+        Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL) => Some("v17 checkpoint: its count residual was fitted under the \
+            level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
+        Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) => Some("v15 checkpoint: its count network lacks the H095 state inputs; \
+            convert it with convert_bundle count-inputs"),
+        _ => None,
+    };
+    if let Some(conversion) = conversion { return Err(BundleError::Format(conversion.into())); }
+    let config = bundle_config_value(dir)?;
+    read_native(dir, device, manifest, config)
+}
+
+/// The conversion-only reader of a v17 bundle, for `count_fit reset` (the one conversion from v17):
+/// every check of `load_bundle`, with the model identity of manifest and config read as the current
+/// one the conversion writes. The returned manifest carries that identity.
+pub(crate) fn load_count_baseline_source(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
+    let mut manifest = verified_bundle_manifest(dir)?;
+    let mut config = bundle_config_value(dir)?;
+    let source = Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL);
+    if manifest.ablation_switches.get("model").map(String::as_str) != source || config["model"].as_str() != source {
+        return Err(BundleError::Format("count_fit reset reads only the v17 form".into()));
+    }
+    manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
+    config["model"] = crate::config::TRIPLET_MODEL.into();
+    read_native(dir, device, manifest, config)
+}
+
+fn bundle_config_value(dir: &Path) -> Result<serde_json::Value, BundleError> {
+    let path = dir.join(CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).map_err(io(&path))?;
+    serde_json::from_str(&text).map_err(|error| BundleError::Json(path, error.to_string()))
+}
+
+fn read_native(dir: &Path, device: &Device, manifest: BundleManifest, config: serde_json::Value) -> Result<Bundle, BundleError> {
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
-    if model_identity==Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) {
-        return Err(BundleError::Format("v15 checkpoint: its count network lacks the H095 state inputs; convert it with convert_bundle count-inputs".into()));
-    }
     if model_identity!=Some(crate::config::TRIPLET_MODEL) || policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires the current soft-masked diffusion identity; convert stored bundles with convert_bundle current".into()));
+        return Err(BundleError::Format("native checkpoint requires the current soft-masked diffusion identity; v13 and v14 bundles convert with convert_bundle faithful".into()));
     }
-    let config_path = dir.join(CONFIG_FILE);
-    let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
-    let config=RelationExtractorConfig::from_bundle_json(&config_text)
-        .map_err(|error| BundleError::Json(config_path.clone(),error))?;
+    let config=RelationExtractorConfig::from_bundle_value(config)
+        .map_err(|error| BundleError::Json(dir.join(CONFIG_FILE),error))?;
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
     if policy!=Some(config.learned_output_policy.as_str()) {
         return Err(BundleError::Format("manifest learned output policy differs from its configuration".into()));
@@ -591,7 +621,6 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
 /// the source's parameter names, IDs, shapes and dtypes, so the optimizer inventory still holds and
 /// training resumes from the copy as from the source.
 pub fn write_weights_copy(source: &Path, target: &Path, model: &RelationExtractor) -> Result<(), BundleError> {
-    use burn::store::burn_pack::Reader;
     if target.exists() { return Err(BundleError::Format(format!("{} exists; a weights copy needs a fresh directory", target.display()))); }
     let mut manifest = verified_bundle_manifest(source)?;
     std::fs::create_dir_all(target).map_err(io(target))?;
@@ -601,7 +630,18 @@ pub fn write_weights_copy(source: &Path, target: &Path, model: &RelationExtracto
         if checksum(&to)? != file.sha256 { return Err(BundleError::Format(format!("{} changed while copied", file.file))); }
     }
     let weights = target.join(WEIGHTS_FILE);
-    let mut store = BurnpackStore::from_file(&weights).overwrite(true);
+    write_same_inventory(model, &source.join(WEIGHTS_FILE), &weights)?;
+    let sha256 = checksum(&weights)?;
+    manifest.files.iter_mut().find(|file| file.file == WEIGHTS_FILE).ok_or_else(|| BundleError::Format("source manifest lists no weights".into()))?.sha256 = sha256;
+    let path = target.join(MANIFEST_FILE);
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest).expect("manifest serializes")).map_err(io(&path))
+}
+
+/// Writes `model`'s weights to `weights`, checked to keep the parameter names, IDs, shapes and dtypes
+/// of the pack at `source`, so an optimizer inventory of the source still holds.
+pub(crate) fn write_same_inventory(model: &RelationExtractor, source: &Path, weights: &Path) -> Result<(), BundleError> {
+    use burn::store::burn_pack::Reader;
+    let mut store = BurnpackStore::from_file(weights).overwrite(true);
     model.valid().save_into(&mut store).map_err(|error| BundleError::Weights(format!("{error:?}")))?;
     let identity = |path: &Path| -> Result<Vec<(String, Option<u64>, String, String)>, BundleError> {
         let tensors = Reader::from_file_exact(path).and_then(Reader::into_tensors).map_err(|error| BundleError::Weights(error.to_string()))?;
@@ -610,13 +650,10 @@ pub fn write_weights_copy(source: &Path, target: &Path, model: &RelationExtracto
         identity.sort();
         Ok(identity)
     };
-    if identity(&source.join(WEIGHTS_FILE))? != identity(&weights)? {
+    if identity(source)? != identity(weights)? {
         return Err(BundleError::Format("the copy's parameter names, IDs, shapes or dtypes differ from the source".into()));
     }
-    let sha256 = checksum(&weights)?;
-    manifest.files.iter_mut().find(|file| file.file == WEIGHTS_FILE).ok_or_else(|| BundleError::Format("source manifest lists no weights".into()))?.sha256 = sha256;
-    let path = target.join(MANIFEST_FILE);
-    std::fs::write(&path, serde_json::to_string_pretty(&manifest).expect("manifest serializes")).map_err(io(&path))
+    Ok(())
 }
 
 #[cfg(test)]

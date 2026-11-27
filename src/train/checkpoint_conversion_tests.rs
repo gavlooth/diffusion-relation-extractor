@@ -423,7 +423,8 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
         // The stored κ and ω_s go and return at their initialisation under a new ID (decision 3).
         if dropped {assert!(!new.contains_key(name)||FRESH_PARAMETERS.contains(&name.as_str())&&!old_ids.contains(&new[name].param_id.unwrap()));}
     }
-    assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),FRESH_PARAMETERS.len()+6);
+    assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),
+        FRESH_PARAMETERS.len()+new.keys().filter(|name|name.starts_with("denoiser.count_")).count());
     assert_eq!(report["removed_members"],json!([STORED_COUNT_NETWORK_FILE]));
     // Adam: retained moments byte for byte, moved ones under their ID, new ones at zero.
     let (old_state,new_state)=(Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap(),Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap());
@@ -439,6 +440,7 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     for (_,moment) in new_adam.iter().filter(|(_,moment)|!kept.contains(&moment.param_id.unwrap())) {
         assert!(floats(moment).iter().all(|value|*value==0.0));
     }
+    assert_count_network_reset(&target);
     for file in &original.files {
         if ![CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,STORED_COUNT_NETWORK_FILE].contains(&file.file.as_str()) {
             assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
@@ -607,7 +609,7 @@ fn h070_native_conversion_preserves_weights_moments_clock_cursor_and_column_orie
         if !parameter.name.starts_with("denoiser.gate_head.initial.") {same_tensor(moment,&new_adam[name]);}
     }
     assert_eq!(Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap().scalars(),&old_clock);
-    for name in ["denoiser.count_output.weight","denoiser.count_output.bias"] {assert!(floats(&new[name]).iter().all(|value|*value==0.0));}
+    assert_count_network_reset(&target);
     let old_momentum=table(&source.join(CIRCUIT_MOMENTUM_FILE));let new_momentum=table(&target.join(CIRCUIT_MOMENTUM_FILE));
     for (name,momentum) in &new_momentum {same_tensor(&old_momentum[name],momentum);}
     let before=read_json(&source.join(RESUME_FILE)).unwrap();let after=read_json(&target.join(RESUME_FILE)).unwrap();
@@ -725,21 +727,159 @@ fn v15_bundle_converts_to_the_count_inputs_form_and_resumes() {
     assert_eq!(kept.len(),new_moments.len());
     for (before,after) in kept.iter().zip(&new_moments) {same_tensor(before,after);}
     assert!(!new_moments.iter().any(|moment|fresh.contains(&moment.param_id)),"the new count network has no Adam state");
+    assert_count_network_reset(&target);
     for file in [RESUME_FILE,CIRCUIT_MOMENTUM_FILE] {
         assert_eq!(std::fs::read(source.join(file)).unwrap(),std::fs::read(target.join(file)).unwrap(),"{file} is copied unchanged");
     }
-    // The converted network starts at a zero output layer: its law is the prior, whatever the inputs.
-    let prior=(0..6).map(|m|-(m as f64)).collect::<Vec<_>>();
-    let input=dre_relations::triplet_head::CountLawInput{row:0,document:0,n_hat:2,empty_mass:1.0,filled:2.0,max_slots:12,slots:3,
-        slot_empty:Vec::new(),measures:Default::default(),change:Default::default(),scalars:vec![1.5;dre_relations::count_features::COUNT_SCALARS],
-        pooled:burn::prelude::Tensor::<2>::ones([1,2*bundle.config.denoiser.hidden],&device),prior_log_masses:prior.clone()};
-    let law=bundle.model.denoiser.count_log_probabilities(&[input],&device).into_data().to_vec::<f32>().unwrap();
-    let total=prior.iter().map(|mass|mass.exp()).sum::<f64>().ln();
-    for (a,b) in law.iter().zip(&prior) {assert!((f64::from(*a)-(b-total)).abs()<1e-5);}
+    assert_law_is_prior(&bundle,&device);
     // Training resumes: the optimizer state loads and steps the converted model.
     let mut optimizer=production_optimizer(&bundle.config.train.optimizer).load(target.join(OPTIMIZER_FILE)).unwrap();
     let model=bundle.model;
     let loss=model.denoiser.step_bias.val().square().sum()+model.denoiser.count_first.weight.val().sin().sum()+model.denoiser.count_gates.val().sum();
     let stepped=optimizer.step(0.001,model.clone(),GradientsParams::from_grads(loss.backward(),&model));
     assert!(stepped.denoiser.count_first.weight.val().into_data().iter::<f32>().all(f32::is_finite));
+}
+
+/// A bundle under the current identity has its count network at the reset values: the pooled
+/// projections, output layer and gates zero (the residual is zero), and the count network's Adam
+/// state absent or zero with a zero local clock.
+fn assert_count_network_reset(dir:&Path) {
+    let weights=table(&dir.join(WEIGHTS_FILE));
+    let count=weights.values().filter(|tensor|tensor.name.starts_with("denoiser.count_")).collect::<Vec<_>>();
+    assert_eq!(count.len(),11);
+    for tensor in &count {
+        if ["denoiser.count_document.","denoiser.count_slot.","denoiser.count_output.","denoiser.count_gates"].iter().any(|prefix|tensor.name.starts_with(prefix)) {
+            assert!(floats(tensor).iter().all(|value|*value==0.0),"{} is zero",tensor.name);
+        }
+    }
+    let ids=count.iter().filter_map(|tensor|tensor.param_id).collect::<BTreeSet<_>>();
+    let optimizer=Reader::from_file_exact(dir.join(OPTIMIZER_FILE)).unwrap();
+    for (name,clock) in optimizer.scalars() {
+        let id=name.split_once('.').and_then(|(id,_)|id.parse::<u64>().ok());
+        if name.ends_with(".momentum.time")&&id.is_some_and(|id|ids.contains(&id)) {assert_eq!(usize::try_from(*clock).unwrap(),0,"{name}");}
+    }
+    for moment in optimizer.into_tensors().unwrap() {
+        if moment.param_id.is_some_and(|id|ids.contains(&id)) {assert!(floats(&moment).iter().all(|value|*value==0.0),"{} is zero",moment.name);}
+    }
+}
+
+/// A zero residual: the count law is the prior, whatever the inputs.
+fn assert_law_is_prior(bundle:&super::super::checkpoint_bundle::Bundle,device:&Device) {
+    let prior=(0..6).map(|m|-(m as f64)).collect::<Vec<_>>();
+    let input=dre_relations::triplet_head::CountLawInput{row:0,document:0,n_hat:2,empty_mass:1.0,filled:2.0,max_slots:12,slots:3,
+        slot_empty:Vec::new(),measures:Default::default(),change:Default::default(),scalars:vec![1.5;dre_relations::count_features::COUNT_SCALARS],
+        pooled:burn::prelude::Tensor::<2>::ones([1,2*bundle.config.denoiser.hidden],device),prior_log_masses:prior.clone()};
+    let law=bundle.model.denoiser.count_log_probabilities(&[input],device).into_data().to_vec::<f32>().unwrap();
+    let total=prior.iter().map(|mass|mass.exp()).sum::<f64>().ln();
+    for (a,b) in law.iter().zip(&prior) {assert!((f64::from(*a)-(b-total)).abs()<1e-5);}
+}
+
+/// A v17 bundle (H112's source form): a native fixture whose count network was fitted (its output
+/// layer, gates and document projection moved off zero, with Adam moments and clocks), identities v17.
+fn v17_bundle(root:&Path)->PathBuf {
+    let (tokenizer,config)=fixture_config();
+    let device=Device::ndarray().autodiff();let mut model=config.init(&device).unwrap();
+    let mut optimizer=production_optimizer(&config.train.optimizer);
+    for _ in 0..2 {
+        let denoiser=&model.denoiser;
+        let loss=denoiser.step_bias.val().square().sum()+denoiser.count_output.weight.val().sin().sum()
+            +denoiser.count_document.weight.val().sin().sum()+denoiser.count_gates.val().sin().sum();
+        let gradients=GradientsParams::from_grads(loss.backward(),&model);
+        model=optimizer.step(0.001,model,gradients);
+    }
+    super::super::production_checkpoint::save_production_bundle(&root.join("v17"),"latest",&model,&config,&tokenizer,&optimizer,
+        &CircuitMomentum::zeros(config.denoiser.circuit_states,&device),&serde_json::from_value(native_resume(2)).unwrap()).unwrap();
+    let dir=root.join("v17").join("latest");
+    let mut config_value=read_json(&dir.join(CONFIG_FILE)).unwrap();
+    config_value["model"]=json!(COUNT_BASELINE_SOURCE_MODEL);write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
+    let mut manifest:BundleManifest=serde_json::from_value(read_json(&dir.join(MANIFEST_FILE)).unwrap()).unwrap();
+    manifest.ablation_switches.insert("model".into(),COUNT_BASELINE_SOURCE_MODEL.into());
+    update_files(&dir,&mut manifest,&[CONFIG_FILE]).unwrap();
+    write_json(&dir.join(MANIFEST_FILE),&manifest).unwrap();
+    dir
+}
+
+/// H112: a v17 bundle is refused by `load_bundle` (training resumes through it) and by the resume
+/// check, with `count_fit reset` named; `count_fit reset` converts it: every tensor outside the count
+/// network byte-identical with its ID, the count network at its reset values under its IDs, its Adam
+/// moments and clocks zero, every other moment, clock and member unchanged, config and manifest
+/// under the current identity and nothing else changed; the copy loads, its law is the prior, and
+/// training resumes from it.
+#[test]
+fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
+    let root=Root::new();
+    let source=v17_bundle(&root.0);
+    let device=Device::ndarray().autodiff();
+    let refused=super::super::checkpoint_bundle::load_bundle(&source,&device).err().expect("a v17 bundle does not load").to_string();
+    assert!(refused.contains("count_fit reset"),"{refused}");
+    let original=closed_bundle(&source).unwrap();
+    assert!(super::super::checkpoint_bundle::verified_training_resume(&source,&original).is_err(),"no training resume from v17");
+    let target=root.0.join("converted");
+    let reset=|target:&Path|super::super::count_fit::command(&["reset","--bundle",source.to_str().unwrap(),"--out",target.to_str().unwrap(),
+        "--seed","20261015"].map(String::from));
+    let done=reset(&target).unwrap();
+    assert_eq!(done["kind"],json!("reset_complete"));
+    assert_eq!(done["conversion"]["model"],json!(crate::config::TRIPLET_MODEL));
+    assert!(reset(&target).is_err(),"the conversion needs a fresh directory");
+    assert!(super::super::count_fit::command(&["reset","--bundle",target.to_str().unwrap(),"--out",root.0.join("again").to_str().unwrap(),
+        "--seed","1"].map(String::from)).is_err(),"a converted bundle is not a v17 form");
+    assert_eq!(closed_bundle(&source).unwrap(),original,"the source is unchanged");
+    let bundle=super::super::checkpoint_bundle::load_bundle(&target,&device).unwrap();
+    assert_eq!(bundle.config.model,crate::config::TRIPLET_MODEL);
+    assert!(bundle.validated_resume.is_some(),"the copy carries the training state");
+    // Weights: only the count network changes, every ID kept.
+    let (old,new)=(table(&source.join(WEIGHTS_FILE)),table(&target.join(WEIGHTS_FILE)));
+    assert_eq!(old.keys().collect::<Vec<_>>(),new.keys().collect::<Vec<_>>());
+    let count=|name:&str|name.starts_with("denoiser.count_");
+    for (name,tensor) in &new {
+        if count(name) {assert_eq!(tensor.param_id,old[name].param_id,"{name}");} else {same_tensor(&old[name],tensor);}
+    }
+    for name in ["denoiser.count_output.weight","denoiser.count_document.weight","denoiser.count_gates"] {
+        assert!(floats(&old[name]).iter().any(|value|*value!=0.0),"the source's {name} is fitted");
+    }
+    assert_count_network_reset(&target);
+    // Adam: the count network's moments and clocks zeroed, every other one unchanged.
+    let ids=new.iter().filter(|(name,_)|count(name)).filter_map(|(_,tensor)|tensor.param_id).collect::<BTreeSet<_>>();
+    let of_count=|name:&str|name.split_once('.').and_then(|(id,_)|id.parse::<u64>().ok()).is_some_and(|id|ids.contains(&id));
+    let (old_state,new_state)=(Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap(),Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap());
+    assert_eq!(old_state.metadata(),new_state.metadata());
+    assert_eq!(old_state.scalars().keys().collect::<Vec<_>>(),new_state.scalars().keys().collect::<Vec<_>>());
+    let mut clocks=0;
+    for (name,value) in old_state.scalars() {
+        if of_count(name)&&name.ends_with(".momentum.time") {assert_ne!(usize::try_from(*value).unwrap(),0);clocks+=1;}
+        else {assert_eq!(new_state.scalars()[name],*value,"{name}");}
+    }
+    let (old_adam,new_adam)=(table(&source.join(OPTIMIZER_FILE)),table(&target.join(OPTIMIZER_FILE)));
+    assert_eq!(old_adam.keys().collect::<Vec<_>>(),new_adam.keys().collect::<Vec<_>>());
+    let mut zeroed=0;
+    for (name,moment) in &old_adam {
+        if of_count(name) {zeroed+=1;assert!(floats(moment).iter().any(|value|*value!=0.0),"the source's {name} is not zero");}
+        else {same_tensor(moment,&new_adam[name]);}
+    }
+    assert!(clocks>0&&zeroed>0,"the fixture's count network has Adam state");
+    assert_eq!(done["conversion"]["zeroed_adam_moments"].as_array().unwrap().len(),zeroed);
+    assert_eq!(done["conversion"]["zeroed_adam_clocks"].as_object().unwrap().len(),clocks);
+    // Members: config changes only its identity, the manifest its identity, the conversion switch and
+    // the rewritten files' hashes; every other member byte for byte.
+    let (mut before,after)=(read_json(&source.join(CONFIG_FILE)).unwrap(),read_json(&target.join(CONFIG_FILE)).unwrap());
+    before["model"]=json!(crate::config::TRIPLET_MODEL);
+    assert_eq!(before,after,"the config changes only its identity");
+    let converted=closed_bundle(&target).unwrap();
+    let mut switches=original.ablation_switches.clone();
+    switches.insert("model".into(),crate::config::TRIPLET_MODEL.into());
+    switches.insert("count_baseline_conversion".into(),converted.ablation_switches["count_baseline_conversion"].clone());
+    assert_eq!(converted.ablation_switches,switches);
+    for file in &original.files {
+        if ![CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE].contains(&file.file.as_str()) {
+            assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
+        }
+    }
+    assert_eq!(converted.files.len(),original.files.len()+1,"one member added: {COUNT_BASELINE_CONVERSION_FILE}");
+    assert_law_is_prior(&bundle,&device);
+    // Training resumes: the optimizer state loads and steps the converted count network.
+    let mut optimizer=production_optimizer(&bundle.config.train.optimizer).load(target.join(OPTIMIZER_FILE)).unwrap();
+    let model=bundle.model;
+    let loss=model.denoiser.step_bias.val().square().sum()+model.denoiser.count_output.weight.val().sin().sum();
+    let stepped=optimizer.step(0.001,model.clone(),GradientsParams::from_grads(loss.backward(),&model));
+    assert!(stepped.denoiser.count_output.weight.val().into_data().iter::<f32>().all(f32::is_finite));
 }
