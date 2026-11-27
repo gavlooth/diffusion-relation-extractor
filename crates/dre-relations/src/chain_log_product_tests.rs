@@ -70,6 +70,14 @@ fn cases(device:&Device){
     let (total,flags)=counted(a.clone(),b.clone());
     assert_eq!(flags,vec![1.0,1.0,1.0,0.0]);close(&total,&expected,1e-5);
     let (actual_da,actual_db)=log_product_derivative(a,b,d);close(&host(actual_da),&da,2e-4);close(&host(actual_db),&db,2e-4);
+    // The dominant term can lose one factor while a smaller term has two normal
+    // factors (and can survive as a subnormal product on a backend retaining them).
+    let a=tensor(vec![0.0,-95.0,-47.0],[1,1,3],device);
+    let b=tensor(vec![-200.0,0.0,-49.0],[1,3,1],device);
+    let d=tensor(vec![-0.7],[1,1,1],device);let (expected,da,db)=oracle(&a,&b,&d);
+    let (total,flags)=counted(a.clone(),b.clone());assert_eq!(flags,vec![1.0]);close(&total,&expected,1e-5);
+    let (actual_da,actual_db)=log_product_derivative(a,b,d);
+    close(&host(actual_da),&da,2e-4);close(&host(actual_db),&db,2e-4);
     // Equality belongs to the repair path. Exercise the predicate independently of exp's rounding.
     let a=tensor(vec![0.0;2],[1,1,2],device);let b=tensor(vec![0.0;6],[1,2,3],device);
     let t=threshold(2);let mass=tensor(vec![t/2.0,t,t*2.0],[1,1,3],device);let ordinary=tensor(vec![17.0;3],[1,1,3],device);
