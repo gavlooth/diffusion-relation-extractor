@@ -1,0 +1,12 @@
+{
+  "binary_sha256": "470a11b2edc947392a6912eac56646346987a5ff09db96842788de6518303c43",
+  "cohort_sha256": "f73b4eb65f31ddd63b4fe5754ad67ce709e93e5f12f7d8ccc9da77ed75cf0428",
+  "deadlines_sha256": "6ec56cbfcec95f8145fa12f300409a3cdb8c0bd8e86dcc853308cd8ee0dd36ba",
+  "model_sha256": "23161d5ac9d364dd39419a2d44d1597558cb6cf2a74ae578f0c9fa6a81841373",
+  "config_sha256": "1c6a728898feb63e1ef8a36936a34bb8b9e64e3597b83b87fa8a3da0d7406d9c",
+  "args": "--bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h112/tier-1/reset-bundle --output /home/christos/dre-scratch/experiments/slot-born-opbench/h113/look/package/report.json --max-slots 256 --max-calls 320 --max-padded-tokens 1 --documents 5 --cohort /home/christos/dre-scratch/experiments/slot-born-opbench/h113/look/package/cohort.json --trusted-inventory /home/christos/dre-scratch/experiments/slot-born-opbench/h107/tools/data/h070-trusted-facts.json --trusted-inventory-sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1 --deadlines /home/christos/dre-scratch/experiments/slot-born-opbench/h113/look/package/deadlines.json --gold-likelihood off --modes proposed --threads 1",
+  "environment": "CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1",
+  "working_directory": "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/look/package/kernel-environment",
+  "wall_seconds": 1124,
+  "tools_commit": "36282f15274535e8ec09531bc1ec7f3a3a7996eb"
+}
