@@ -103,13 +103,17 @@ sync_source() {
 }
 # The suites this line runs on a merged change: dre-relations CPU, the root CPU selection (eval::, extract::, then
 # production_gold, batched_, count_fit, the triplet objective, reverse::, slot_born, train::checkpoint, config::), the
-# one test that must run alone, the default GPU tests. CPU runs skip every _gpu test. Each group is one hold of under
-# 10 minutes so a training run sharing runner.lock waits little; the tests that take minutes each run in their own groups.
-# usage: suites TAG [GROUP...]; GROUPs from quick (test build, relations-cpu, root-alone, gpu) root-a root-a-slow root-b
-# root-b-slow1 root-b-slow2, all by default. Returns non-zero when a group fails.
+# one test that must run alone, the default GPU tests. CPU runs skip every _gpu test. Each group but root-a-gold is one
+# hold of under 10 minutes so a training run sharing runner.lock waits little; the tests that take minutes each run in
+# their own groups.
+# The gold measurement test alone takes 8 to 15 minutes on the CPU (492 s alone in h113, the long pole of 778 s and 872 s
+# root-a runs in ms; past 540 s with the other slow tests), so it runs alone in root-a-gold with 900 s, the largest
+# measured time with a margin, under the 20-minute limit.
+# usage: suites TAG [GROUP...]; GROUPs from quick (test build, relations-cpu, root-alone, gpu) root-a root-a-slow
+# root-a-gold root-b root-b-slow1 root-b-slow2, all by default. Returns non-zero when a group fails.
 A_SLOW=(extract::tests::batched_documents_equal_each_document_alone_cpu extract::tests::extraction_count_context_follows_the_trainer_rule_cpu
-  extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu extract::tests::gold_measurement_equals_one_query_at_a_time_cpu
-  extract::tests::listed_documents_extraction_equals_the_whole_call_cpu)
+  extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu extract::tests::listed_documents_extraction_equals_the_whole_call_cpu)
+A_GOLD=extract::tests::gold_measurement_equals_one_query_at_a_time_cpu
 T=train::production_loop::source_training::triplet::tests
 B_SLOW1=(train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu
   train::count_fit::tests::count_fit_recovers_a_planted_law_of_a_state_scalar_and_ignores_a_noise_scalar_cpu
@@ -130,13 +134,14 @@ quick_suites() {
 }
 suites() {
   local tag=$1; shift
-  local names=("$@"); [ ${#names[@]} = 0 ] && names=(quick root-a root-a-slow root-b root-b-slow1 root-b-slow2)
+  local names=("$@"); [ ${#names[@]} = 0 ] && names=(quick root-a root-a-slow root-a-gold root-b root-b-slow1 root-b-slow2)
   local a_skip b_skip rc=0
-  mapfile -t a_skip < <(skips "${A_SLOW[@]}"); mapfile -t b_skip < <(skips "${A_SLOW[@]}" "${B_SLOW1[@]}" "${B_SLOW2[@]}")
+  mapfile -t a_skip < <(skips "${A_SLOW[@]}" "$A_GOLD"); mapfile -t b_skip < <(skips "${A_SLOW[@]}" "$A_GOLD" "${B_SLOW1[@]}" "${B_SLOW2[@]}")
   for name in "${names[@]}"; do case $name in
     quick) hold "$tag-quick" quick_suites "$tag" ;;
     root-a) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- eval:: extract:: "${CPU[@]}" "${a_skip[@]}" --test-threads 4 ;;
-    root-a-slow) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${A_SLOW[@]}" --exact --test-threads 5 ;;
+    root-a-slow) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${A_SLOW[@]}" --exact --test-threads 4 ;;
+    root-a-gold) hold "$tag-$name" suite "$tag-$name" 900 0 -p diffusion-relation-extractor --lib -- "$A_GOLD" --exact --test-threads 1 ;;
     root-b) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- production_gold batched_ count_fit $T \
       reverse:: slot_born train::checkpoint config:: "${CPU[@]}" "${b_skip[@]}" --skip the_same_seed_converts_to_the_same_bytes --test-threads 4 ;;
     root-b-slow1) hold "$tag-$name" suite "$tag-$name" 540 0 -p diffusion-relation-extractor --lib -- "${B_SLOW1[@]}" --exact --test-threads 4 ;;
