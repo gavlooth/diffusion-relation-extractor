@@ -539,38 +539,53 @@ pub(crate) struct RowCall<'a> {
     pub document:usize,pub trajectory:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub rng:&'a mut StdRng,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: `refinement_calls` on every document of the call, unlisted ones under hidden evidence
+    /// and zero uniforms, computed and unread: the whole call the listed-document call replaced.
+    pub(crate) static EVERY_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// One reverse call for every listed row at once (`reverse_call` per row, its law answered from
 /// one circuit pass, one joint draw, one score call and one dependence call for all rows). The
 /// rows' dependence requests are first recorded by running each row's reverse call on a copy of
-/// its state, then answered; the second run is the one kept. Unlisted documents of the call are
-/// left unchanged and unread. Outcomes in row order.
+/// its state, then answered; the second run is the one kept. The call runs on the rows' documents
+/// alone (`ChainCall::documents_subset`): unlisted documents of the call are neither computed nor
+/// read, and stay unchanged. Outcomes in row order.
 pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     rows:&mut [RowCall<'_>],threshold:f64)->Result<Vec<(CallReport,Vec<[usize;CHAIN_FIELDS]>)>,String>{
+    let all=step.call.documents();
+    for row in rows.iter() {
+        let document=all.get(row.document).ok_or("row call addresses no chain document")?;
+        if document.slots.len()!=row.host.slots {return Err("content call differs from materialized slots".into());}
+    }
+    let mut listed=rows.iter().map(|row|row.document).collect::<Vec<_>>();
+    #[cfg(test)]
+    if EVERY_DOCUMENT.with(std::cell::Cell::get) {listed=(0..all.len()).collect();}
+    listed.sort_unstable();listed.dedup();
+    // Each row's document in the call on the listed documents.
+    let at=rows.iter().map(|row|listed.binary_search(&row.document).expect("a row's document is listed")).collect::<Vec<_>>();
+    let step=&TripletStep{call:step.call.documents_subset(&listed),..step.clone()};
     let documents=step.call.documents();
     let queries=step.hidden.dims()[1];
     let owners=documents.iter().map(|document|document.slots.iter().map(|&slot|document.row*queries+slot).collect::<Vec<_>>()).collect::<Vec<_>>();
-    for row in rows.iter() {
-        let document=documents.get(row.document).ok_or("row call addresses no chain document")?;
-        if document.slots.len()!=row.host.slots {return Err("content call differs from materialized slots".into());}
-    }
     let held=state.held_rows(step);
     let mentions=|document:&dre_relations::chain_circuit::ChainDocument|reference.document_index(document.row,document.source_document)
         .and_then(|index|state.supplied_endpoint_mentions(index));
     let conditions=rows.iter().map(|row|row.host.condition()).collect::<Vec<_>>();
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     let mut uniforms=documents.iter().map(|document|vec![0.0;ChainUniforms::per_document(document.slots.len())]).collect::<Vec<_>>();
-    for (row,condition) in rows.iter_mut().zip(&conditions) {
-        let document=&documents[row.document];
-        evidence[row.document]=condition_evidence(condition,&owners[row.document],reference,step,mentions(document));
-        for value in &mut uniforms[row.document] {*value=row.rng.random::<f64>();}
+    for ((row,condition),&d) in rows.iter_mut().zip(&conditions).zip(&at) {
+        evidence[d]=condition_evidence(condition,&owners[d],reference,step,mentions(&documents[d]));
+        for value in &mut uniforms[d] {*value=row.rng.random::<f64>();}
     }
     let pass={let _phase=dre_core::profile::component("extract_call_pass",||step.hidden.device());step.call.condition_pass(&evidence)};
     let sample={let _phase=dre_core::profile::component("extract_call_draw",||step.hidden.device());
         step.call.sample(&pass,&ChainUniforms{documents:uniforms})};
-    let values=rows.iter().map(|row|record_values(&sample.documents[row.document],&owners[row.document],reference,step.no_relation))
+    let values=at.iter().map(|&d|record_values(&sample.documents[d],&owners[d],reference,step.no_relation))
         .collect::<Result<Vec<_>,_>>()?;
     if dre_core::profile::component_profile_enabled() && rows.iter().any(|row|row.births.next_level==0.0) {
-        terminal_slot_dump(step,&evidence,&values,&owners,rows,reference)?;
+        terminal_slot_dump(step,&evidence,&values,&owners,rows,&at,reference)?;
     }
     let scores=rows.iter().any(|row|row.births.next_level!=0.0).then(||{
         let _phase=dre_core::profile::component("extract_call_scores",||step.hidden.device());
@@ -579,33 +594,33 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     let scores_of=|document:usize|scores.as_ref().map(|scores|(scores,document));
     // First run, on copies: which candidates each row asks δ for.
     let mut requests=Vec::with_capacity(rows.len());
-    for (row,values) in rows.iter().zip(&values) {
+    for ((row,values),&d) in rows.iter().zip(&values).zip(&at) {
         let (mut host,mut rng)=(row.host.clone(),row.rng.clone());
-        let mut law=RowLaw{draw:&sample.documents[row.document],values,no_relation:step.no_relation,
-            scores:scores_of(row.document),dependence:Dependence::Record(None),rng:&mut rng};
+        let mut law=RowLaw{draw:&sample.documents[d],values,no_relation:step.no_relation,
+            scores:scores_of(d),dependence:Dependence::Record(None),rng:&mut rng};
         run_reverse(&mut host,&mut law,row.births,threshold)?;
         requests.push(match law.dependence {Dependence::Record(request)=>request,Dependence::Answer(_)=>None});
     }
     let dependence=if requests.iter().any(Option::is_some) {
         let _phase=dre_core::profile::component("extract_call_dependence",||step.hidden.device());
         let mut candidates=vec![Vec::new();documents.len()];
-        for (row,request) in rows.iter().zip(&requests) {
-            if let Some(fields)=request {candidates[row.document]=fields.clone();}
+        for (&d,request) in at.iter().zip(&requests) {
+            if let Some(fields)=request {candidates[d]=fields.clone();}
         }
         step.call.dependence(&pass,&sample,&candidates)
     }else{vec![Vec::new();documents.len()]};
     // The kept run, with every answer known.
     let mut outcomes=Vec::with_capacity(rows.len());
-    for ((row,values),request) in rows.iter_mut().zip(values).zip(&requests) {
-        let answer=request.as_ref().map(|fields|(fields.as_slice(),dependence[row.document].as_slice()));
+    for (((row,values),request),&d) in rows.iter_mut().zip(values).zip(&requests).zip(&at) {
+        let answer=request.as_ref().map(|fields|(fields.as_slice(),dependence[d].as_slice()));
         let report={
-            let mut law=RowLaw{draw:&sample.documents[row.document],values:&values,no_relation:step.no_relation,
-                scores:scores_of(row.document),dependence:Dependence::Answer(answer),rng:&mut *row.rng};
+            let mut law=RowLaw{draw:&sample.documents[d],values:&values,no_relation:step.no_relation,
+                scores:scores_of(d),dependence:Dependence::Answer(answer),rng:&mut *row.rng};
             run_reverse(row.host,&mut law,row.births,threshold)?
         };
-        outcomes.push((report,values,row.document));
+        outcomes.push((report,values,d));
     }
-    let record=rows.iter().filter(|row|row.host.slots>0&&!row.births.terminal&&!row.births.cap_terminal).map(|row|row.document).collect::<Vec<_>>();
+    let record=rows.iter().zip(&at).filter(|(row,_)|row.host.slots>0&&!row.births.terminal&&!row.births.cap_terminal).map(|(_,&d)|d).collect::<Vec<_>>();
     if !record.is_empty() {
         let _phase=dre_core::profile::component("extract_soft_mask",||step.hidden.device());
         let marginals=soft_mask_marginals(step,&evidence,reference)?;
@@ -635,9 +650,9 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
 /// the most likely boundary of each endpoint, with their probabilities), which fields the condition
 /// holds, and the joint draw the readout reads (relation and endpoint bytes); beside it the same
 /// call's relation law at temperature 1 (`unit`: P(no relation), the most likely relation, and the
-/// relations above 1%) and the call's decoding temperature.
+/// relations above 1%) and the call's decoding temperature. `at[i]`: row i's document in `step`'s call.
 fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[usize;CHAIN_FIELDS]>],
-    owners:&[Vec<usize>],rows:&[RowCall<'_>],reference:&FieldReference)->Result<(),String>{
+    owners:&[Vec<usize>],rows:&[RowCall<'_>],at:&[usize],reference:&FieldReference)->Result<(),String>{
     let marginals=step.call.canonical_field_marginals(evidence,reference)?;
     let read=|tensor:Tensor<3>|->Result<(Vec<f32>,usize),String>{
         let width=tensor.dims()[2];
@@ -648,9 +663,9 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
     let mut endpoints=Vec::with_capacity(4);
     for tensor in marginals.endpoints {endpoints.push(read(tensor)?);}
     let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
-    for (row,values) in rows.iter().zip(values).filter(|(row,_)|row.births.next_level==0.0) {
-        let document=&step.call.documents()[row.document];
-        for (slot,&owner) in owners[row.document].iter().enumerate() {
+    for ((row,values),&d) in rows.iter().zip(values).zip(at).filter(|((row,_),_)|row.births.next_level==0.0) {
+        let document=&step.call.documents()[d];
+        for (slot,&owner) in owners[d].iter().enumerate() {
             let boundaries=reference.boundaries(owner);
             let byte=|index:usize|boundaries.get(index).copied();
             let law=&relation[owner*labels..(owner+1)*labels];
@@ -663,7 +678,7 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
                 let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
                 serde_json::json!([byte(index),p])
             }).collect::<Vec<_>>();
-            let hidden=(0..CHAIN_FIELDS).map(|field|matches!(evidence[row.document].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
+            let hidden=(0..CHAIN_FIELDS).map(|field|matches!(evidence[d].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
             let draw=values[slot];
             eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
                 "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
