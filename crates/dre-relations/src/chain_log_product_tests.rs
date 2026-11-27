@@ -1,5 +1,6 @@
 use super::*;
 use burn::prelude::{Device,TensorData};
+use crate::chain_kernels::safe_log;
 
 fn host<const D:usize>(x:Tensor<D>)->Vec<f64>{x.inner().into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()}
 fn tensor(data:Vec<f32>,shape:[usize;3],device:&Device)->Tensor<3>{Tensor::from_data(TensorData::new(data,shape),device)}
@@ -105,26 +106,28 @@ fn cases(device:&Device){
     close(&host(actual_da),&da,1e-5);close(&host(actual_db),&db,1e-5);
     // The same collective-rounding rule applies to both adjoint reductions.
     let half_ulp=f32::EPSILON/2.0;
-    let correction=|a:Tensor<3>,b:Tensor<3>,shape:[usize;3],left|{
+    let correction=|a:Tensor<3>,b:Tensor<3>,left|{
         let (rows,columns)=(a.dims()[1],b.dims()[2]);
         let mut d=vec![half_ulp;rows*columns];d[0]=0.0;
         let mass=tensor(vec![0.0;rows*columns],[1,rows,columns],device);
         let total=tensor(vec![0.0;rows*columns],[1,rows,columns],device);
-        let d=tensor(d,[1,rows,columns],device);let mut seed=vec![0.0;shape.iter().product()];seed[0]=1.0;
-        let seed=tensor(seed,shape,device);let minimum=tensor(vec![0.0;if left{rows}else{columns}],if left{[1,rows,1]}else{[1,1,columns]},device);
+        let d=tensor(d,[1,rows,columns],device);
+        // The shifted path's share is 1 (factor 1 times its GEMM 1); every other share is off that path.
+        let (factor,gemm)=(tensor(vec![1.0],[1,1,1],device),tensor(vec![1.0],[1,1,1],device));
+        let minimum=tensor(vec![0.0],[1,1,1],device);
         host(Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::correction(a.into_dispatch(),b.into_dispatch(),
-            mass.into_dispatch(),total.into_dispatch(),d.into_dispatch(),seed.into_dispatch(),minimum.into_dispatch(),left)))[0]
+            mass.into_dispatch(),total.into_dispatch(),d.into_dispatch(),factor.into_dispatch(),gemm.into_dispatch(),minimum.into_dispatch(),left)))[0]
     };
     let expected=1.0+1024.0*f64::from(half_ulp);
-    let left=correction(tensor(vec![0.0],[1,1,1],device),tensor(vec![0.0;1025],[1,1,1025],device),[1,1,1],true);
-    let right=correction(tensor(vec![0.0;1025],[1,1025,1],device),tensor(vec![0.0],[1,1,1],device),[1,1,1],false);
+    let left=correction(tensor(vec![0.0],[1,1,1],device),tensor(vec![0.0;1025],[1,1,1025],device),true);
+    let right=correction(tensor(vec![0.0;1025],[1,1025,1],device),tensor(vec![0.0],[1,1,1],device),false);
     close(&[left,right],&[expected,expected],1e-5);
     // Equality belongs to the repair path. Exercise the predicate independently of exp's rounding.
     let a=tensor(vec![0.0;2],[1,1,2],device);let b=tensor(vec![0.0;6],[1,2,3],device);
-    let t=threshold(2);let mass=tensor(vec![t/2.0,t,t*2.0],[1,1,3],device);let ordinary=tensor(vec![17.0;3],[1,1,3],device);
+    let t=threshold(2);let mass=tensor(vec![t/2.0,t,t*2.0],[1,1,3],device);
     let (left,right)=(a.clone().max_dim(2),b.clone().max_dim(1));
-    let result=Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),ordinary.into_dispatch(),left.into_dispatch(),right.into_dispatch(),true));
-    close(&host(result),&[2.0f64.ln(),2.0f64.ln(),17.0,1.0,1.0,0.0],1e-5);
+    let result=Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),true));
+    close(&host(result),&[2.0f64.ln(),2.0f64.ln(),(2.0*f64::from(t)).ln(),1.0,1.0,0.0],1e-5);
     let a=tensor(vec![f32::NAN,0.0],[1,1,2],device);let b=tensor(vec![0.0;2],[1,2,1],device);
     assert!(host(log_product(a,b))[0].is_nan(),"NaN is not replaced by an empty or ordinary law");
 }
