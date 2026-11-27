@@ -560,8 +560,8 @@ impl Mismatches {
 
 /// Five documents through both branches (own: 0, 2, 4; forward: 1, 3), trusted and partial, on an
 /// untrained model with fixed random banks standing in for the encoder; the encoder trains (the
-/// production H087 options). Every parameter is read at seed 7, so each run's own device seed
-/// alone decides its draws (the linker's dropout), whichever run reads a parameter first.
+/// production H087 options). Every parameter is read once at construction, and the linker's
+/// dropout is off, so a run draws nothing from the device's shared random stream.
 struct MixedFixture {config:RelationExtractorConfig,examples:Vec<ProductionExample>,seed:u64,model:RelationExtractor,
     banks:Vec<(Tensor<3>,Tensor<3>)>,device:Device}
 impl MixedFixture {
@@ -582,7 +582,10 @@ impl MixedFixture {
         let own=|seed:u64,index:usize|indexed_uniform(seed,source_key(&examples[index],0,index,seed),0,0,0,EXPOSURE_PURPOSE)<0.5;
         let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
         device.seed(7);
-        let model=config.init(&device).unwrap();
+        let mut model=config.init(&device).unwrap();
+        // The linker's dropout would draw from the device's random stream, which tests running beside
+        // this one share on the CPU: off, so both sides of a comparison draw nothing.
+        model.same_entity_linker.mlp.first_dropout.prob=0.0;model.same_entity_linker.mlp.second_dropout.prob=0.0;
         let hidden=config.denoiser.hidden;
         let banks=examples.iter().map(|example|{
             let bank=||Tensor::<3>::random([1,example.tokenized.len(),hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
