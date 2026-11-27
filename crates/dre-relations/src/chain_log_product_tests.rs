@@ -64,6 +64,20 @@ fn cases(device:&Device){
         let grads=(log_product(a.clone(),b.clone())*d).sum().backward();
         close(&host(a.grad(&grads).unwrap()),&da,2e-4);close(&host(b.grad(&grads).unwrap()),&db,2e-4);
     }
+    // The conservative detector also repairs representable products. Preserve
+    // today's finite, correct result and adjoints on both sides of its threshold.
+    for depth in [60.0f32,75.0] {
+        let a=tensor(vec![0.0,-depth],[1,1,2],device);let b=tensor(vec![-depth,0.0],[1,2,1],device);
+        let d=tensor(vec![1.0],[1,1,1],device);let shifted=Shifted::new(&a,&b);
+        let ordinary=host(safe_log(shifted.mass.clone())+shifted.left+shifted.right);
+        let (total,flags)=counted(a.clone(),b.clone());assert_eq!(flags,vec![if depth==60.0{0.0}else{1.0}]);
+        close(&[total[0]+f64::from(depth)],&[ordinary[0]+f64::from(depth)],1e-5);
+        let ratio=d.clone()/shifted.mass;
+        let old_da=shifted.a.clone()*ratio.clone().matmul(shifted.b.clone().swap_dims(1,2));
+        let old_db=shifted.b*shifted.a.swap_dims(1,2).matmul(ratio);
+        let (da,db)=log_product_derivative(a,b,d);
+        close(&host(da),&host(old_da),1e-5);close(&host(db),&host(old_db),1e-5);
+    }
     let a=tensor(vec![f32::NEG_INFINITY,f32::NEG_INFINITY,0.0,-200.0],[1,2,2],device);
     let b=tensor(vec![f32::NEG_INFINITY,0.0,f32::NEG_INFINITY,0.0],[1,2,2],device);
     let d=tensor(vec![1.0;4],[1,2,2],device);let (expected,da,db)=oracle(&a,&b,&d);
