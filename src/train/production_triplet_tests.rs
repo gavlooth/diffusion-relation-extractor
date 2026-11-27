@@ -530,7 +530,10 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device,real_enco
     let own=|seed:u64,index:usize|indexed_uniform(seed,source_key(&examples[index],0,index,seed),0,0,0,EXPOSURE_PURPOSE)<0.5;
     let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    let mut model=config.init(&device).unwrap();
+    // The linker's dropout would draw from the device's random stream, which tests running beside
+    // this one share on the CPU: off, so both sides draw nothing.
+    model.same_entity_linker.mlp.first_dropout.prob=0.0;model.same_entity_linker.mlp.second_dropout.prob=0.0;
     let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     let inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device).unwrap();
     let hidden=config.denoiser.hidden;
@@ -538,9 +541,8 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device,real_enco
         let bank=||Tensor::<3>::random([1,example.tokenized.len(),hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         (bank(),bank())
     }).collect::<Vec<_>>();
-    // Parameters draw their initial values when first read: read every one now, while the stream
-    // is at seed 7, so each microbatch's own seed alone decides its draws (the linker's dropout) on
-    // both sides, whichever side reads a parameter first.
+    // Parameters draw their initial values when first read: read every one now, so both sides read
+    // the same values whichever side reads a parameter first.
     struct Read;
     impl ModuleVisitor for Read {fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}}
     model.visit(&mut Read);
