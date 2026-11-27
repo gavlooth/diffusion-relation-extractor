@@ -12,7 +12,8 @@ const strings = (value) => Array.isArray(value) && value.every(text);
 export function parseMetric(metric) {
   if (METRICS.has(metric)) return { kind: metric };
   if (["completion:direct_bound", "completion:gold_ce", "completion:latent_surprisal", "completion:latent_disagreement",
-    "completion:unknown_empty_share", "completion:unknown_entropy", "completion:missing_count_rps", "completion:none_missing_brier"].includes(metric)) {
+    "completion:unknown_empty_share", "completion:unknown_entropy", "completion:missing_count_rps", "completion:none_missing_brier",
+    "completion:missing_count_nll", "completion:later_missing_count_nll"].includes(metric)) {
     return { kind: "completion", field: metric.slice(11) };
   }
   if (typeof metric === "string" && /^stage:[a-z][a-z0-9_]*$/.test(metric)) {

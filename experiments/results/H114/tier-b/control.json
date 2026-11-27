@@ -1,0 +1,1711 @@
+{
+  "cohort": {
+    "document_count": 30,
+    "sha256": "15659b58e70e0de38b9b3f33826fb2d22f0ce9901911cf14fc4fd84935d09063"
+  },
+  "completion": {
+    "documents": [
+      {
+        "gold_event_sha256": "b078532322a0744dfb034d90dda52910c6a4c70d53c5e1321f95938997e719cf",
+        "id": "Alan Tew",
+        "language": "en",
+        "matching_sha256": "2ae324fa15f6280fc500b38afe96c64e4fa085328952df07f167290572544b34",
+        "occurrence": "call0",
+        "record_sha256": "05430fc003c3c2cc7c91dfa48474e9ab2758936226e59edbfd317ad392cf1d90",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.760272741317749,
+              "missing_count_nll": 3.524540424346924,
+              "missing_count_rps": 4.346546468287806
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.767214672906058,
+              "missing_count_nll": 3.5370407104492188,
+              "missing_count_rps": 4.513082137936071
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.7755484921591624,
+              "missing_count_nll": 3.551711082458496,
+              "missing_count_rps": 4.70584601812733
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.7811275209699358,
+              "missing_count_nll": 3.561595916748047,
+              "missing_count_rps": 4.83428531375272
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.7924789019993375,
+              "missing_count_nll": 3.5822677612304688,
+              "missing_count_rps": 5.099641736048085
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "029fe7415a72d0589606a4ab15fc6493c9ed567e6518c7f5114f9cc0e4da5365",
+        "id": "First Amendment Center",
+        "language": "en",
+        "matching_sha256": "8cbf5c2faacfcff153919dedb2f72ab3cd4df867490fbce7d6b17449422ae2ed",
+        "occurrence": "call0",
+        "record_sha256": "c91fcff556b919c6fbb9b045c4ff53363dfa848a8b885b8c2eeb3ec3bd3bb305",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.290042579174042,
+              "missing_count_nll": 5.430158615112305,
+              "missing_count_rps": 18.626465668847075
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.352056205272675,
+              "missing_count_nll": 5.50347900390625,
+              "missing_count_rps": 19.048229985933894
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.422170490026474,
+              "missing_count_nll": 5.584982872009277,
+              "missing_count_rps": 19.51588877113906
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.4674020409584045,
+              "missing_count_nll": 5.637546062469482,
+              "missing_count_rps": 19.81690470214688
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.556986570358276,
+              "missing_count_nll": 5.742314338684082,
+              "missing_count_rps": 20.41584493894518
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "157326474fb5f61eb17d545495db04b194d92c77bb1d35480eaa6e76c631b309",
+        "id": "Pai Hsien-yung",
+        "language": "en",
+        "matching_sha256": "6bcfe7e6a033a183d421ab0b8371ab28c482a2db1e6924197b4b8d9699b430ad",
+        "occurrence": "call0",
+        "record_sha256": "ac9f69cb2b87e343194383864505373598332bdd2f9abc1c2a1bf7477854ede8",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 7.197012805938721,
+              "missing_count_nll": 4.418187141418457,
+              "missing_count_rps": 10.141151521540225
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 7.14618444442749,
+              "missing_count_nll": 4.388843536376953,
+              "missing_count_rps": 9.848913013239628
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 7.090463256835937,
+              "missing_count_nll": 4.357577800750732,
+              "missing_count_rps": 9.534148828700973
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 7.055098819732666,
+              "missing_count_nll": 4.338139533996582,
+              "missing_count_rps": 9.336700304118228
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.986148929595947,
+              "missing_count_nll": 4.301005840301514,
+              "missing_count_rps": 8.95580488551013
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "2d77b4ec4f37b066eb9ca5204e554b546fe6b0148607700df83131eaa23d955a",
+        "id": "Milton, New South Wales",
+        "language": "en",
+        "matching_sha256": "7d23406905602266fc48eb4a877847b76cedf6aef955b63b4e0315ad9e78b75a",
+        "occurrence": "call0",
+        "record_sha256": "828f978b15edfc8bc537b384cd359bc4beb4b36c43a682e155e3ff99c7ea1d51",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2009260654449463,
+              "missing_count_nll": 3.451432228088379,
+              "missing_count_rps": 3.2818792413331406
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.200770139694214,
+              "missing_count_nll": 3.456646203994751,
+              "missing_count_rps": 3.368776828736774
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2012948989868164,
+              "missing_count_nll": 3.46327805519104,
+              "missing_count_rps": 3.473640042242739
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2020221948623657,
+              "missing_count_nll": 3.468010425567627,
+              "missing_count_rps": 3.54574870266047
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.204359769821167,
+              "missing_count_nll": 3.478480339050293,
+              "missing_count_rps": 3.6996463259696166
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "d581a4d20c3014d26e6062ead6d46f061c51552aa77d9207314bb41af0f86cad",
+        "id": "6157965",
+        "language": "pt",
+        "matching_sha256": "d3bc4f8846b0bde36f504812962849e07e2f5c95cd6798364d94aabbfece8f74",
+        "occurrence": "call0",
+        "record_sha256": "627884526fa126554211690264974a7bb292d2867a1254d5484a3deac6a6836d",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 12.339628458023071,
+              "missing_count_nll": 4.9251708984375,
+              "missing_count_rps": 16.299114499821762
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 12.28958789507548,
+              "missing_count_nll": 4.889991760253906,
+              "missing_count_rps": 15.692909856699902
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 12.234026590983072,
+              "missing_count_nll": 4.852921485900879,
+              "missing_count_rps": 15.046047638042227
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 12.198654254277548,
+              "missing_count_nll": 4.830101013183594,
+              "missing_count_rps": 14.64383308924089
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 12.129716793696085,
+              "missing_count_nll": 4.787023067474365,
+              "missing_count_rps": 13.876605107691784
+            },
+            "pool": 4
+          }
+        ],
+        "source": "sredfm"
+      },
+      {
+        "gold_event_sha256": "198c297a1e17c9f1ab60b3adf8a35a3ded8e1080450d248c9ced30ac72fe9b3d",
+        "id": "Dodecatheon frigidum",
+        "language": "en",
+        "matching_sha256": "5651bc4aaffca596ea52958616e01ef80b0bbbefbf68a05f2f0e4c46d2a47813",
+        "occurrence": "call0",
+        "record_sha256": "1ca97b664f4cc1c8cc7947e4a22a5c96b3e2be727ffd7c5f6bc223374427de28",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.175020252261311,
+              "missing_count_nll": 4.039104461669922,
+              "missing_count_rps": 10.260744708334228
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.205136435572058,
+              "missing_count_nll": 4.0840630531311035,
+              "missing_count_rps": 10.552464902827989
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2392236636485903,
+              "missing_count_nll": 4.134315490722656,
+              "missing_count_rps": 10.877123940009596
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.261224675318226,
+              "missing_count_nll": 4.166876792907715,
+              "missing_count_rps": 11.086682734820489
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.304802342271432,
+              "missing_count_nll": 4.2321295738220215,
+              "missing_count_rps": 11.504855324774516
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "ebce21e1b62746189127700f884a89bcc16f4e00ee46c7c177fdbb5de2b65c2b",
+        "id": "Land and Sea",
+        "language": "en",
+        "matching_sha256": "2f6e2ae4eb62ae022f9fba81e17bf1a702a9d6d6fbe129ba7b9ea997d5505c78",
+        "occurrence": "call0",
+        "record_sha256": "1bf011afbd0757a54bec63a69e3e4750025ccc0fba22666e2597df953448ad99",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.0398706078529356,
+              "missing_count_nll": 3.510498046875,
+              "missing_count_rps": 3.062801641859292
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.0264247477054598,
+              "missing_count_nll": 3.5056607723236084,
+              "missing_count_rps": 3.045802068151164
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.0120388984680178,
+              "missing_count_nll": 3.501232624053955,
+              "missing_count_rps": 3.035983116323163
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.003085732460022,
+              "missing_count_nll": 3.498891592025757,
+              "missing_count_rps": 3.034605801746885
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.986128479242325,
+              "missing_count_nll": 3.4953908920288086,
+              "missing_count_rps": 3.0431559048847308
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "cb721f79bc63a8f37a1dfd69b5015d1027cc14d04386ac0ed6715f22f7c5251a",
+        "id": "Christa Cowrie",
+        "language": "en",
+        "matching_sha256": "94c8f5d3c5c6a8670d16f22e09ad1b417b9399a86718784ab01a0d24e7d26a02",
+        "occurrence": "call0",
+        "record_sha256": "9283624fd353a5691cc8b0f54163660c4bbfbd39ed45a00dc008b10e1403dac8",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.26082436243693,
+              "missing_count_nll": 3.5509724617004395,
+              "missing_count_rps": 6.495938714312806
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.285087823867798,
+              "missing_count_nll": 3.5788986682891846,
+              "missing_count_rps": 6.730095539555537
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.3127083778381348,
+              "missing_count_nll": 3.610438108444214,
+              "missing_count_rps": 6.9931616723468455
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.3307923475901284,
+              "missing_count_nll": 3.6310527324676514,
+              "missing_count_rps": 7.164286762094058
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.367328405380249,
+              "missing_count_nll": 3.6727728843688965,
+              "missing_count_rps": 7.508695556695178
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "ed53987d8e33ce3ea4b31eb9981dfb3a19a5092c38037a2486b727754c46f2ad",
+        "id": "Melado River",
+        "language": "en",
+        "matching_sha256": "d69cc791cfec835241a5ea7305606edd0830d4a64029bb0c080da58b7ddd85b9",
+        "occurrence": "call0",
+        "record_sha256": "1a5e4747349cee47c616d204b5e333df0a3a2cbb0aeb1b0f7a1ca124ddc1c244",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.942224979400635,
+              "missing_count_nll": 4.7245683670043945,
+              "missing_count_rps": 13.683778477401185
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.888726870218912,
+              "missing_count_nll": 4.691040992736816,
+              "missing_count_rps": 13.296008471484848
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.829662402470907,
+              "missing_count_nll": 4.655261993408203,
+              "missing_count_rps": 12.876976240381673
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.792073965072632,
+              "missing_count_nll": 4.6329827308654785,
+              "missing_count_rps": 12.613321230488433
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.718677600224813,
+              "missing_count_nll": 4.590334892272949,
+              "missing_count_rps": 12.102750940558593
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "d4ba8fca85a2ee5c78367c64a193e4f37b7ad295b0e9ca31c20ec860fdbff9fe",
+        "id": "Peter Arnoldus Petersen",
+        "language": "en",
+        "matching_sha256": "de202e55a17ab69f95ffd47297e39f5ba7fea614a13425c537a5cf321f7db415",
+        "occurrence": "call0",
+        "record_sha256": "a0d830d8bee894beaac6d0ae07a6e629948627fee5cbed7ec8d92a878df11b1a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.816960573196411,
+              "missing_count_nll": 3.4440791606903076,
+              "missing_count_rps": 4.1020724976371
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.818710994720459,
+              "missing_count_nll": 3.4570841789245605,
+              "missing_count_rps": 4.258332949098573
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.821200370788574,
+              "missing_count_nll": 3.4722707271575928,
+              "missing_count_rps": 4.438596915146696
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.8231042861938476,
+              "missing_count_nll": 3.482463836669922,
+              "missing_count_rps": 4.558392405791412
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.8275685787200926,
+              "missing_count_nll": 3.5036940574645996,
+              "missing_count_rps": 4.805182903536431
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "48d230751f3a1450cb1bd6efe14cfb90ff472ca1c77b011cad0d9ca6d937a5f7",
+        "id": "Dixon of Dock Green",
+        "language": "en",
+        "matching_sha256": "1bd46d1174e657f17dbde7f2f3811cd73510331703e078abbeee69a13896802b",
+        "occurrence": "call0",
+        "record_sha256": "e70205ed95c01cad6cdd6af1974ebe2d8c443f7d486a45c7876f89b8b4bf9bbb",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.087400794029236,
+              "missing_count_nll": 3.6018011569976807,
+              "missing_count_rps": 7.038460136226024
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.112198770046234,
+              "missing_count_nll": 3.632667303085327,
+              "missing_count_rps": 7.2812364429845635
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.140203893184662,
+              "missing_count_nll": 3.667429208755493,
+              "missing_count_rps": 7.553288063819207
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.158440589904785,
+              "missing_count_nll": 3.6900973320007324,
+              "missing_count_rps": 7.72988963205222
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.1950552463531494,
+              "missing_count_nll": 3.735853433609009,
+              "missing_count_rps": 8.084486291897262
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "d42fbc3554b374f54f52267f9cdcc4f41019fab46bedaed91abe517f3337d20f",
+        "id": "Ibergeregg Pass",
+        "language": "en",
+        "matching_sha256": "2c1dc6d05d9226e4ab5a769014373341959e39c3700ff4d67da5cac48ce6846e",
+        "occurrence": "call0",
+        "record_sha256": "99d9a8b2b94697c31283f80e5e90efe995ce74985e9a7ce348d919ab66ceeb30",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.626077890396118,
+              "missing_count_nll": 3.6179440021514893,
+              "missing_count_rps": 3.6849392738869025
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.607477903366089,
+              "missing_count_nll": 3.6061723232269287,
+              "missing_count_rps": 3.5992756005435953
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.587455630302429,
+              "missing_count_nll": 3.5941100120544434,
+              "missing_count_rps": 3.512888609162248
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.574986457824707,
+              "missing_count_nll": 3.5868842601776123,
+              "missing_count_rps": 3.4620245778676138
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.551243305206299,
+              "missing_count_nll": 3.57373046875,
+              "missing_count_rps": 3.3717248828267103
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "3771463e2ce3f592bcb7b69ff4f7dd70441295295e9e4e908c8c10dbc797a185",
+        "id": "Edith Tudor-Hart",
+        "language": "en",
+        "matching_sha256": "015eeb85fa6528edcf4a5453425185ed5e88fcd9f50f0b74e015f1269d9188dc",
+        "occurrence": "call0",
+        "record_sha256": "77de5c308ffb97ce0f7eb4cf1bd125e7929d04ab6afbda02b71011e8b9fd9b74",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.6783779114484787,
+              "missing_count_nll": 3.5003840923309326,
+              "missing_count_rps": 4.948113483769418
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.695752002298832,
+              "missing_count_nll": 3.517976999282837,
+              "missing_count_rps": 5.1457836458921475
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.7157293558120728,
+              "missing_count_nll": 3.538214683532715,
+              "missing_count_rps": 5.371303876590801
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.7287892401218414,
+              "missing_count_nll": 3.551640272140503,
+              "missing_count_rps": 5.519860440406542
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.755167566239834,
+              "missing_count_nll": 3.579258441925049,
+              "missing_count_rps": 5.823015792089757
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "4f1d8e06e3e5ade8edfc35a17703494f215f03d505cc7a2c193070e711abd114",
+        "id": "Mäkki",
+        "language": "en",
+        "matching_sha256": "8e678448c82c42f386d9aba54bd1b448b029d16b5c221b82955268ba3f2bf606",
+        "occurrence": "call0",
+        "record_sha256": "dd7c78a88ac9a72d52e7955f6c5624311319d50054ba9ac16df5cc8dfe9bdddc",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.547936487197876,
+              "missing_count_nll": 3.4378302097320557,
+              "missing_count_rps": 2.87735447923386
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.5379475593566894,
+              "missing_count_nll": 3.436460256576538,
+              "missing_count_rps": 2.8951358319493763
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.5272713184356688,
+              "missing_count_nll": 3.4358298778533936,
+              "missing_count_rps": 2.9233203653031197
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.5206950664520265,
+              "missing_count_nll": 3.435908317565918,
+              "missing_count_rps": 2.9460810247456277
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.50838680267334,
+              "missing_count_nll": 3.437164545059204,
+              "missing_count_rps": 3.00188021801146
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "257c15697710c4137b42ffb1f79e1d7acb982482c96cc6d9aa2131bfdb16c202",
+        "id": "Mayor of Seattle",
+        "language": "en",
+        "matching_sha256": "d2787b32f0e9c8d8fea682560a5727f666b3ebd43605bff0940ff6782a372cef",
+        "occurrence": "call0",
+        "record_sha256": "138fa68c40e5106193ee0b9adc7cd1f666f18993435f4444d4bde0397a6d5481",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.8241917424731784,
+              "missing_count_nll": 3.5388858318328857,
+              "missing_count_rps": 3.3219630962197595
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.816510942247179,
+              "missing_count_nll": 3.5406746864318848,
+              "missing_count_rps": 3.3790389622272916
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.8084809250301785,
+              "missing_count_nll": 3.543576240539551,
+              "missing_count_rps": 3.452273776854828
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.8035999536514282,
+              "missing_count_nll": 3.545943021774292,
+              "missing_count_rps": 3.5048190517199664
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.7946102619171143,
+              "missing_count_nll": 3.551786422729492,
+              "missing_count_rps": 3.621637520659699
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "f32f1cc8ed776f1f33d5faa69661f8ab26e846ce5e31567f9dac296ea0ee49c0",
+        "id": "Negri River (Australia)",
+        "language": "en",
+        "matching_sha256": "bf0c4a7993488a2c4b53e89a22be7350d5d57a810e7400d546b7732998a125ca",
+        "occurrence": "call0",
+        "record_sha256": "5a53205abf25e487eefe86b00f27a0de5e91b16e5a842913d64a66a6daee84f5",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.5841598138213158,
+              "missing_count_nll": 3.462031126022339,
+              "missing_count_rps": 5.338551987445508
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.6014929190278053,
+              "missing_count_nll": 3.4838104248046875,
+              "missing_count_rps": 5.544379383393092
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.6213274523615837,
+              "missing_count_nll": 3.508605480194092,
+              "missing_count_rps": 5.7772628522357685
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.634233422577381,
+              "missing_count_nll": 3.5249176025390625,
+              "missing_count_rps": 5.929633224276524
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 2.659959629178047,
+              "missing_count_nll": 3.5581719875335693,
+              "missing_count_rps": 6.238270328648551
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "9f15c6565f3a22d4f3e09268f6616c691c99e7d6067a5e156fe75db573982171",
+        "id": "Carlos Sastre",
+        "language": "en",
+        "matching_sha256": "3a771657b48b00d7430776fdc3c5f09e103dcccb18f14642434602fafba69ebb",
+        "occurrence": "call0",
+        "record_sha256": "f07cdd58ccd4ce6a01200eab2120a1063ee9b547bc164915fba0cef67cc65487",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.496148427327474,
+              "missing_count_nll": 3.7112128734588623,
+              "missing_count_rps": 7.531472649858256
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.5233109394709268,
+              "missing_count_nll": 3.7394206523895264,
+              "missing_count_rps": 7.818513801963356
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.5541831254959106,
+              "missing_count_nll": 3.7713510990142822,
+              "missing_count_rps": 8.14149625053258
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.574288805325826,
+              "missing_count_nll": 3.7922606468200684,
+              "missing_count_rps": 8.351887029362695
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.6147318283716836,
+              "missing_count_nll": 3.8346736431121826,
+              "missing_count_rps": 8.776020567286771
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "4fdfe4a3230bfbcecf854720fd9a036bebefe2c82b3a0ca9661ecc1b77ce9ed6",
+        "id": "Etheostoma etowahae",
+        "language": "en",
+        "matching_sha256": "66e43e4fe42752791a06c1f8125f2b96ed05630213e1ef6dca9590f2dc12b4ed",
+        "occurrence": "call0",
+        "record_sha256": "a50d9b3a188a0f03a1f13f3059208a9df7f4e062aa10be8451a33a4093ef05cd",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.3634018898010254,
+              "missing_count_nll": 3.5650877952575684,
+              "missing_count_rps": 5.608099313863798
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.3790738582611084,
+              "missing_count_nll": 3.5852108001708984,
+              "missing_count_rps": 5.834080453658111
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.3972549438476562,
+              "missing_count_nll": 3.6082472801208496,
+              "missing_count_rps": 6.090874455229226
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.4093689918518066,
+              "missing_count_nll": 3.6234703063964844,
+              "missing_count_rps": 6.259486892260805
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.434363603591919,
+              "missing_count_nll": 3.654656410217285,
+              "missing_count_rps": 6.602378538377332
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "f098f4e71c17463a0d56b63711b73557dbaf705e650e0d4506ad15e3a5d9a1b4",
+        "id": "Rosarito Beach",
+        "language": "en",
+        "matching_sha256": "a34a571ea5551c85a5596bfcdafc300d79451b42652ab5f08d03038f05555b65",
+        "occurrence": "call0",
+        "record_sha256": "ec0867e8e9c9902c0d985ce54817dc2f698ede4f0c1441a31595a817036a9e71",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 5.113355227879116,
+              "missing_count_nll": 3.7860498428344727,
+              "missing_count_rps": 4.384685900382731
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 5.084316185542515,
+              "missing_count_nll": 3.7734310626983643,
+              "missing_count_rps": 4.2762361680791185
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 5.052354301725115,
+              "missing_count_nll": 3.7605137825012207,
+              "missing_count_rps": 4.16690014994646
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 5.032111849103655,
+              "missing_count_nll": 3.752781629562378,
+              "missing_count_rps": 4.102528890900427
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.992870330810547,
+              "missing_count_nll": 3.7387163639068604,
+              "missing_count_rps": 3.9882484694255687
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "9e65ab59f22dbf7fbf6a79d4e4536ceb8bc5b77353a1d79144f5453814633472",
+        "id": "Developmentalism",
+        "language": "en",
+        "matching_sha256": "e10784abadeb462598c0d4422e66195b7e65a7486cfe95d909eaa8cbe746352c",
+        "occurrence": "call0",
+        "record_sha256": "92499f1afcf3759c9f5825bd3a89588ef640bcf7d8a479a58912113f7257a9c7",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.524711942672729,
+              "missing_count_nll": 5.274324417114258,
+              "missing_count_rps": 22.20509683322102
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.588523244857788,
+              "missing_count_nll": 5.344437599182129,
+              "missing_count_rps": 22.781705640833813
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.660435438156128,
+              "missing_count_nll": 5.422544956207275,
+              "missing_count_rps": 23.42149311091221
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.706829786300659,
+              "missing_count_nll": 5.473018646240234,
+              "missing_count_rps": 23.833572282925758
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 6.798814105987549,
+              "missing_count_nll": 5.573887825012207,
+              "missing_count_rps": 24.654269645295074
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "ac8b3d4ec530a4ff7799bd3fb90d90e506e38c57291f0ddb429ddea17f3e05ab",
+        "id": "Elliott Morris",
+        "language": "en",
+        "matching_sha256": "e653b8ca0bf3d3c31b13ff2bc7c3c83c095499899580bf0128deb4f02c403364",
+        "occurrence": "call0",
+        "record_sha256": "e6887e6ceda38840e4763b41c1f005af2257d297869062b279d11555fb6f7a96",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.297981341679891,
+              "missing_count_nll": 3.5591354370117188,
+              "missing_count_rps": 3.2672944364929486
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.289600928624471,
+              "missing_count_nll": 3.5582778453826904,
+              "missing_count_rps": 3.2948272108711074
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.280925671259562,
+              "missing_count_nll": 3.55826997756958,
+              "missing_count_rps": 3.3355575402486375
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2757213910420737,
+              "missing_count_nll": 3.558777332305908,
+              "missing_count_rps": 3.3673345330757845
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2662839889526367,
+              "missing_count_nll": 3.5609517097473145,
+              "missing_count_rps": 3.4432085001709996
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "132bc5e21927dedef9a296dbe57d0cb449f0495df511f08e4c39ddb22b8bbbeb",
+        "id": "List of awards and nominations received by Amy Grant",
+        "language": "en",
+        "matching_sha256": "bc2a3bffacce9b81f599b4221e32525c8dfb3b26e670e40b1c50a550d6447128",
+        "occurrence": "call0",
+        "record_sha256": "b38df61066dc7d869d16c50bb51509f7c04622e11cd6afd1124a8ae16513b18a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 5.040821075439453,
+              "missing_count_nll": 4.0215911865234375,
+              "missing_count_rps": 5.909398534450106
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 5.009709318478902,
+              "missing_count_nll": 4.004842758178711,
+              "missing_count_rps": 5.732589042442946
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.97551949818929,
+              "missing_count_nll": 3.9874579906463623,
+              "missing_count_rps": 5.54965668409136
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.953869581222534,
+              "missing_count_nll": 3.9769086837768555,
+              "missing_count_rps": 5.439131347282129
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.911870718002319,
+              "missing_count_nll": 3.957364320755005,
+              "missing_count_rps": 5.235841432808346
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "b646677d4d4b4cb5bd7314efa25fa2fa214b349b8385b6f16bf2bbb4c8dcecfa",
+        "id": "Balhannah",
+        "language": "en",
+        "matching_sha256": "140f0830968c1f62f3df7bf0712c0b349bf6f43a3e69b14b4552c0ae4c2986a4",
+        "occurrence": "call0",
+        "record_sha256": "0f796269fe4618e5ac5387f13c5225ae20b7d96d4fff8196038b802de066b4cf",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 9.937004225594658,
+              "missing_count_nll": 4.216590881347656,
+              "missing_count_rps": 8.110097833378138
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 9.885558945792061,
+              "missing_count_nll": 4.191764831542969,
+              "missing_count_rps": 7.861932986033172
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 9.829080172947474,
+              "missing_count_nll": 4.165457725524902,
+              "missing_count_rps": 7.596866167526431
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 9.793211119515556,
+              "missing_count_nll": 4.149184703826904,
+              "missing_count_rps": 7.431847860618977
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 9.723280225481306,
+              "missing_count_nll": 4.118292331695557,
+              "missing_count_rps": 7.116486225025483
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "181e4e13db0df60fd26d10235538f9f57fa16f7cdbce998e59d8b3c2cd4b0ee0",
+        "id": "Frank G. Wisner",
+        "language": "en",
+        "matching_sha256": "44c5ed77f5eb13f2fa4a030027c07f49aa07132481a3d66d0242c89d933a81c3",
+        "occurrence": "call0",
+        "record_sha256": "8c00cc625f1c499de1b9d1c4ef336013c38e9bde325f389365e15d92d603d614",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.156980514526367,
+              "missing_count_nll": 3.466627359390259,
+              "missing_count_rps": 3.7349192105721554
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.1594226360321045,
+              "missing_count_nll": 3.4759151935577393,
+              "missing_count_rps": 3.863420304045531
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.1628404458363852,
+              "missing_count_nll": 3.487032175064087,
+              "missing_count_rps": 4.013999137288982
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.1654265721639,
+              "missing_count_nll": 3.4946348667144775,
+              "missing_count_rps": 4.115293857142498
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.1714440186818442,
+              "missing_count_nll": 3.5107767581939697,
+              "missing_count_rps": 4.326680170605335
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "198c297a1e17c9f1ab60b3adf8a35a3ded8e1080450d248c9ced30ac72fe9b3d",
+        "id": "George Smits",
+        "language": "en",
+        "matching_sha256": "45db2bdb47ffc2c2d602e7b7b477dde847e4963d1871065d9c8f6c074719716d",
+        "occurrence": "call0",
+        "record_sha256": "d4afdc4c59d49aff0df27efc3bf86828588aa9d7633036085f6a03f4a8dd3770",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.032986995577812,
+              "missing_count_nll": 4.461267471313477,
+              "missing_count_rps": 13.61853787772132
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.072098481655121,
+              "missing_count_nll": 4.515138626098633,
+              "missing_count_rps": 13.98576713702124
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.116324096918106,
+              "missing_count_nll": 4.575249671936035,
+              "missing_count_rps": 14.393788379974223
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.144861379265786,
+              "missing_count_nll": 4.614142417907715,
+              "missing_count_rps": 14.656832306155763
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 4.201402205228805,
+              "missing_count_nll": 4.6919660568237305,
+              "missing_count_rps": 15.18109897336036
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "73948f5d3bd5883103cb6e3804d3a5863f631692e672de21a2f0300fc164b9aa",
+        "id": "Boating on the River Epte",
+        "language": "en",
+        "matching_sha256": "4659fb966966eddc61549dcab51b4e1c3654f8a5ba8c812f2285797148f56482",
+        "occurrence": "call0",
+        "record_sha256": "ded95db80995a59d298cc23b3435581cfcce29231cbae671f26f281a8a07dbd5",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.241474083491734,
+              "missing_count_nll": 3.8510398864746094,
+              "missing_count_rps": 5.562433256666039
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.236888885498047,
+              "missing_count_nll": 3.8615903854370117,
+              "missing_count_rps": 5.775757072207781
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2324552876608714,
+              "missing_count_nll": 3.8742830753326416,
+              "missing_count_rps": 6.026494576073109
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.229970966066633,
+              "missing_count_nll": 3.88299298286438,
+              "missing_count_rps": 6.19555141217804
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.225893429347447,
+              "missing_count_nll": 3.9015538692474365,
+              "missing_count_rps": 6.5492518192492435
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "257d304413d71f24a45f01f129c417246336dcda662e6e13ac1f72751c601ab6",
+        "id": "Legislative Assembly of Lower Canada",
+        "language": "en",
+        "matching_sha256": "1a8f1d7a7b0cff236cda8e5115b2135677983db600b375bd1ca9e7b5779f065f",
+        "occurrence": "call0",
+        "record_sha256": "a982f00cb72878dfb34c8d9afc63cf42bf81458e29bafa0df560983d5480607f",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.648721981048584,
+              "missing_count_nll": 3.5123708248138428,
+              "missing_count_rps": 3.0694490055185195
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.6294620990753175,
+              "missing_count_nll": 3.5091683864593506,
+              "missing_count_rps": 3.069574323694996
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.6087488651275637,
+              "missing_count_nll": 3.506549119949341,
+              "missing_count_rps": 3.079014531678246
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.595820999145508,
+              "missing_count_nll": 3.5053696632385254,
+              "missing_count_rps": 3.0901697402599684
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.571116828918457,
+              "missing_count_nll": 3.5041747093200684,
+              "missing_count_rps": 3.123952510032879
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "9dd05b6d818053eecce7972375fdbbd28871964538c7d4f9e92c910a41d63cbc",
+        "id": "Michael Rosbash",
+        "language": "en",
+        "matching_sha256": "a5dec8cce4495c84895f9868e8fdf4f483a8fd2c9c116dfe146cefdb35c94ec2",
+        "occurrence": "call0",
+        "record_sha256": "6c0078a7527a90676b7968cde5e94684fd29b9d31fb56077a0fea2001331d522",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.3420937259991965,
+              "missing_count_nll": 3.8373327255249023,
+              "missing_count_rps": 8.991274344155999
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.373134818341997,
+              "missing_count_nll": 3.8755083084106445,
+              "missing_count_rps": 9.276809380872244
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.4083636270629034,
+              "missing_count_nll": 3.9183249473571777,
+              "missing_count_rps": 9.595497215643404
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.4311445222960577,
+              "missing_count_nll": 3.94614839553833,
+              "missing_count_rps": 9.801697480349489
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.4763446715142994,
+              "missing_count_nll": 4.0020952224731445,
+              "missing_count_rps": 10.214265463674218
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "6dbe9ea0f8c200adc140e3df01fd3897ad56a3a0d5753fa1854484c2af8aa430",
+        "id": "Impeachment March",
+        "language": "en",
+        "matching_sha256": "8222f60d34134bcdb38e96d0565d854ae27edf023dd9aba85a8b96c7805aeb4f",
+        "occurrence": "call0",
+        "record_sha256": "29ace2523e4abc29ebf412dccad8db334085f78b72f1bd4d468721f530e3d7b6",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.432644193822687,
+              "missing_count_nll": 4.437267303466797,
+              "missing_count_rps": 10.304492636102536
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.384519880468195,
+              "missing_count_nll": 4.408829689025879,
+              "missing_count_rps": 9.993748212131655
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.331658515063198,
+              "missing_count_nll": 4.378602981567383,
+              "missing_count_rps": 9.66010497367929
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.298083467917008,
+              "missing_count_nll": 4.35984992980957,
+              "missing_count_rps": 9.4513973299345
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 8.232627023350108,
+              "missing_count_nll": 4.324117660522461,
+              "missing_count_rps": 9.050132437880288
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      },
+      {
+        "gold_event_sha256": "3adfdbf9c31e3b4661317b7eedb06165e56a784ddeb51ddbaf533208c50d3ab0",
+        "id": "Run's House (song)",
+        "language": "en",
+        "matching_sha256": "b85911ad3f580532ec39676b4ea07889474520b52974d3b75b1d3ec14c56221f",
+        "occurrence": "call0",
+        "record_sha256": "067a94e63c2c939bb9f522503ce1f801e4e987217cbcbf956f57bb76284e85e0",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.1644437313079834,
+              "missing_count_nll": 3.6053223609924316,
+              "missing_count_rps": 6.258954108710833
+            },
+            "pool": 0
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.183988372484843,
+              "missing_count_nll": 3.6285784244537354,
+              "missing_count_rps": 6.506999558506138
+            },
+            "pool": 1
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.2063918908437095,
+              "missing_count_nll": 3.655057668685913,
+              "missing_count_rps": 6.787569841091296
+            },
+            "pool": 2
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.220994154612223,
+              "missing_count_nll": 3.672478199005127,
+              "missing_count_rps": 6.971104483155786
+            },
+            "pool": 3
+          },
+          {
+            "fresh": 0,
+            "measurements": {
+              "later_missing_count_nll": 3.250088612238566,
+              "missing_count_nll": 3.707998275756836,
+              "missing_count_rps": 7.342827812935676
+            },
+            "pool": 4
+          }
+        ],
+        "source": "redocred"
+      }
+    ]
+  },
+  "completion_law": "Zero-projection control over the registered replay window",
+  "completion_replicates": {
+    "fresh_scores": 1,
+    "pools": 5
+  },
+  "evaluator_sha256": "1f7dfa8ed869b2bc4d640028753cde82f6ad7e86",
+  "format": "dre-completion-diagnostic-1",
+  "model_sha256": "79f518a9aa1731d28baa44fc505e7d759c517c261f67117233eae120ace4a547",
+  "replay": {
+    "count_updates": 33,
+    "endpoints": [
+      8106,
+      8118,
+      8130,
+      8142,
+      8154
+    ],
+    "seed": 20261015,
+    "states_sha256": "9abc2dbb991a7a8876895230eb0b683375acd8e99914dac65c52fb6b60d13761",
+    "window_sha256": "25855573a57d4f947547f991b477e1cf6ece7e6c563814061f104d0e4018d962"
+  }
+}

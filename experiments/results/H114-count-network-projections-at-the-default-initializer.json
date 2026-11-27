@@ -1,0 +1,96 @@
+[
+  {
+    "id": "H114-count-network-projections-at-the-default-initializer",
+    "test_index": 1,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] completion:missing_count_nll: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "15659b58e70e0de38b9b3f33826fb2d22f0ce9901911cf14fc4fd84935d09063",
+    "n_documents": 30,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:missing_count_nll",
+        "sources": [],
+        "direction": "down",
+        "control": 3.9379587078094485,
+        "treatment": 3.9617948039372757,
+        "point_estimate": 0.023836096127827222,
+        "ci95": [
+          0.001330550074577497,
+          0.04530549867947938
+        ],
+        "n_documents": 30,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "completion:later_missing_count_nll",
+        "sources": [],
+        "direction": "not_up",
+        "control": 4.572311421103911,
+        "treatment": 4.569181445034333,
+        "point_estimate": -0.0031299760695775447,
+        "ci95": [
+          -0.03337902317059331,
+          0.025526731076109796
+        ],
+        "n_documents": 30,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "diagnostics": [
+      {
+        "metric": "completion:missing_count_rps",
+        "sources": [],
+        "direction": "diagnostic_only",
+        "control": 7.698915587726763,
+        "treatment": 7.884469725513467,
+        "point_estimate": 0.1855541377867045,
+        "ci95": [
+          -0.03338166970451804,
+          0.3723482656061281
+        ],
+        "n_documents": 30
+      }
+    ],
+    "entry_commit": "0d19c56680e461c1b93c737ae45333f4abf53e28",
+    "entry_sha256": "1d58d3dd16ab563e4951d38c449791f415484f4dad42235f174c47d153213451",
+    "report_inventory": {
+      "control": {
+        "sha256": "4727e10590a71b551cb4dc5d27b2918139c316a3e8cf43edbae49260204e90e4",
+        "evaluator_sha256": "1f7dfa8ed869b2bc4d640028753cde82f6ad7e86",
+        "model_sha256": "79f518a9aa1731d28baa44fc505e7d759c517c261f67117233eae120ace4a547",
+        "cohort_sha256": "15659b58e70e0de38b9b3f33826fb2d22f0ce9901911cf14fc4fd84935d09063"
+      },
+      "treatment": {
+        "sha256": "6cc9cf4c7df9c2ac109f56a93aa202b7b4cdb1b1d21d7ccf5510af4896ab75e8",
+        "evaluator_sha256": "1f7dfa8ed869b2bc4d640028753cde82f6ad7e86",
+        "model_sha256": "9cf52333fbd2ec8585e0c59a5a1508b090d33a9c1d2bd45da53c6d3f5cf2a369",
+        "cohort_sha256": "15659b58e70e0de38b9b3f33826fb2d22f0ce9901911cf14fc4fd84935d09063"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/Documents/code/dre-count-start/experiments/results/H114/tier-b/control.json",
+      "treatment": "/home/heefoo/Documents/code/dre-count-start/experiments/results/H114/tier-b/treatment.json"
+    },
+    "decided_at": "2026-11-27T12:05:17.202Z"
+  }
+]

@@ -299,3 +299,6 @@ moment, clock and member byte-identical to the source's. The v15 count-input con
 faithful conversions (v13, v14) write the current identity directly: they install the current
 count network at its initial values with fresh IDs and no Adam state (v13: zero moments and clock),
 which is the same reset, so their output is valid under the level-conditioned baseline.
+The zero pooled projections stay: starting them at the default initializer instead was tested (H114,
+killed 2026-11-27) and made the held-out call-0 count NLL worse (+0.024 [+0.001, +0.045] nats in a
+paired replay of the run's first 60 updates), because the open document path memorised the fit documents.
