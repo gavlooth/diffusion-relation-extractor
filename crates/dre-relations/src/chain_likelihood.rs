@@ -82,12 +82,13 @@ impl EventFlowLeaves {
     }
 }
 
-/// ∂ log Z per document in each tensor of the call (and the per-document flows).
+/// ∂ log Z per document in each tensor of the call (and the per-document flows). A posterior query
+/// forms no gate derivatives.
 struct InputDerivatives {
     potentials: [Tensor<3>; CHAIN_FIELDS],
     tables: [Tensor<3>; CHAIN_FIELDS],
-    gates: Tensor<4>,
-    initial_gates: Tensor<2>,
+    gates: Option<Tensor<4>>,
+    initial_gates: Option<Tensor<2>>,
     bytes: [Tensor<4>; 4],
     byte_sums: [Tensor<3>; 4],
     aliases: Option<[Tensor<4>; 4]>,
@@ -121,7 +122,8 @@ impl ChainCall {
             let zero = |tensor: &Tensor<3>| Tensor::zeros(tensor.dims(), &device);
             return (Tensor::zeros([documents], &device), InputDerivatives {
                 potentials: self.potentials.each_ref().map(zero), tables: self.tables.each_ref().map(zero),
-                gates: Tensor::zeros(self.gates.dims(), &device), initial_gates: Tensor::zeros(self.initial_gates.dims(), &device),
+                gates: (!posteriors).then(|| Tensor::zeros(self.gates.dims(), &device)),
+                initial_gates: (!posteriors).then(|| Tensor::zeros(self.initial_gates.dims(), &device)),
                 bytes: self.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device)),
                 byte_sums: std::array::from_fn(|field| zero(&self.potentials[field + 1])),
                 aliases: posteriors.then(|| self.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device))),
@@ -152,7 +154,7 @@ impl ChainCall {
         let (documents, slots, states) = self.dims();
         let device = self.gates.device();
         let classes = std::array::from_fn(|field| self.potentials[field].dims()[2]);
-        let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { flows, classes }));
+        let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { gates: !posteriors, flows, classes }));
         let derivatives = swept.derivatives.expect("a sweep that differentiates");
         let padded = self.padded();
         let mut values = derivatives.values;
@@ -638,8 +640,8 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
             put(BYTES + field, flat(d.bytes[field].clone(), documents));
             if likelihood.byte_sums { put(BYTE_SUMS + field, flat(d.byte_sums[field].clone(), documents)); }
         }
-        put(10, flat(d.gates, documents));
-        put(11, flat(d.initial_gates, documents));
+        put(10, flat(d.gates.expect("gate derivatives of a likelihood term"), documents));
+        put(11, flat(d.initial_gates.expect("initial gate derivatives of a likelihood term"), documents));
         if let Some((values, end)) = d.virtual_evidence {
             for (field, values) in values.into_iter().enumerate() { put(VIRTUAL + field, flat(values, documents)); }
             put(VIRTUAL + CHAIN_FIELDS, flat(end, documents));
