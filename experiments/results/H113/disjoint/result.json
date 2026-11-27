@@ -1,0 +1,2035 @@
+{
+ "entry": "H113-forward-schedule-stop-with-stored-reveal-levels",
+ "entry_sha256": "3d85fc79a85cdadc7e25fff6710e1750a663c0addac8338ce2f0b0b0e7ef08f5",
+ "test": 2,
+ "verdict": "EFFECT_WITHOUT_F1_HARM",
+ "guardrails_wholly_adverse": [],
+ "fixed_target_gold_log_p_wholly_lower": false,
+ "label": "gold likelihood measured; both arms in this look",
+ "comparison": "package minus parent",
+ "documents": [
+  {
+   "id": "Çağlar Söyüncü",
+   "package": {
+    "id": "Çağlar Söyüncü",
+    "reported": true,
+    "termination": "natural_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.3012852509017672,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 227,
+    "hidden": 69,
+    "fact_realized": 170,
+    "fact_hidden": 57,
+    "empty_realized": 57,
+    "empty_hidden": 12,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "schedule": 4
+    },
+    "patience_stops": 0,
+    "calls": 14,
+    "slots_at_stop": 22.75,
+    "trusted": 34,
+    "capacity_deficit": 11.25,
+    "first_zero_cut_call": 7.5,
+    "zero_cut_calls": 4.25,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 214.25,
+    "deferred": 143.5,
+    "commits": 70.75,
+    "evictions": 31.25,
+    "commits_minus_evictions": 39.5,
+    "returned_changed": 2.5,
+    "returned_same": 22.75,
+    "fact_slots": 34,
+    "distinct_facts": 24,
+    "duplicate_fact_slots": 10,
+    "first": [
+     0,
+     1,
+     34
+    ],
+    "last": [
+     1,
+     4,
+     33
+    ],
+    "growth_free": [
+     1,
+     5,
+     33
+    ],
+    "emitted": 5,
+    "unjudged": 0,
+    "seconds": 41.681157271000004,
+    "gold_calls": [
+     1,
+     11
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.006932233420646574,
+      "lowest_hidden_at_stop": 0.0062168029762227,
+      "first_zero_cut_call": 7,
+      "zero_cut_calls": 4,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 21,
+       "fact_realized": 40,
+       "fact_hidden": 16,
+       "empty_realized": 13,
+       "empty_hidden": 3,
+       "realized": 53,
+       "hidden": 19,
+       "share": 0.3584905660377358
+      },
+      "slots_at_stop": 21,
+      "candidates": 176,
+      "deferred": 115,
+      "commits": 61,
+      "evictions": 27,
+      "commits_minus_evictions": 34,
+      "returned_changed": 2,
+      "returned_same": 19,
+      "fact_slots": 8,
+      "distinct_facts": 4,
+      "duplicate_fact_slots": 4
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.006680419917762205,
+      "lowest_hidden_at_stop": 0.003793327151387116,
+      "first_zero_cut_call": 8,
+      "zero_cut_calls": 3,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 25,
+       "fact_realized": 40,
+       "fact_hidden": 7,
+       "empty_realized": 17,
+       "empty_hidden": 5,
+       "realized": 57,
+       "hidden": 12,
+       "share": 0.21052631578947367
+      },
+      "slots_at_stop": 25,
+      "candidates": 256,
+      "deferred": 173,
+      "commits": 83,
+      "evictions": 38,
+      "commits_minus_evictions": 45,
+      "returned_changed": 2,
+      "returned_same": 30,
+      "fact_slots": 8,
+      "distinct_facts": 5,
+      "duplicate_fact_slots": 3
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.006757545691081588,
+      "lowest_hidden_at_stop": 0.006343296598053278,
+      "first_zero_cut_call": 7,
+      "zero_cut_calls": 4,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 21,
+       "fact_realized": 50,
+       "fact_hidden": 27,
+       "empty_realized": 11,
+       "empty_hidden": 2,
+       "realized": 61,
+       "hidden": 29,
+       "share": 0.47540983606557374
+      },
+      "slots_at_stop": 21,
+      "candidates": 185,
+      "deferred": 130,
+      "commits": 55,
+      "evictions": 23,
+      "commits_minus_evictions": 32,
+      "returned_changed": 1,
+      "returned_same": 14,
+      "fact_slots": 10,
+      "distinct_facts": 7,
+      "duplicate_fact_slots": 3
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 13,
+      "calls_seen": 14,
+      "level_at_stop": 0.0008887302424053159,
+      "lowest_hidden_at_stop": 0.0007315703715134838,
+      "first_zero_cut_call": 8,
+      "zero_cut_calls": 6,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 24,
+       "fact_realized": 40,
+       "fact_hidden": 7,
+       "empty_realized": 16,
+       "empty_hidden": 2,
+       "realized": 56,
+       "hidden": 9,
+       "share": 0.16071428571428573
+      },
+      "slots_at_stop": 24,
+      "candidates": 240,
+      "deferred": 156,
+      "commits": 84,
+      "evictions": 37,
+      "commits_minus_evictions": 47,
+      "returned_changed": 5,
+      "returned_same": 28,
+      "fact_slots": 8,
+      "distinct_facts": 8,
+      "duplicate_fact_slots": 0
+     }
+    ],
+    "gold_first": {
+     "targets": 34,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 34,
+     "fixed_finite": 1,
+     "rematched_finite": 21
+    }
+   },
+   "parent": {
+    "id": "Çağlar Söyüncü",
+    "reported": true,
+    "termination": "futility_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.8212724851040598,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 464,
+    "hidden": 371,
+    "fact_realized": 340,
+    "fact_hidden": 292,
+    "empty_realized": 124,
+    "empty_hidden": 79,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "patience": 4
+    },
+    "patience_stops": 4,
+    "calls": 15,
+    "slots_at_stop": 48,
+    "trusted": 34,
+    "capacity_deficit": 2,
+    "first_zero_cut_call": null,
+    "zero_cut_calls": 0,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 322.75,
+    "deferred": 248.5,
+    "commits": 74.25,
+    "evictions": 51,
+    "commits_minus_evictions": 23.25,
+    "returned_changed": 3.5,
+    "returned_same": 15.5,
+    "fact_slots": 68,
+    "distinct_facts": 56,
+    "duplicate_fact_slots": 12,
+    "first": [
+     0,
+     1,
+     34
+    ],
+    "last": [
+     4,
+     5,
+     30
+    ],
+    "growth_free": [
+     4,
+     9,
+     30
+    ],
+    "emitted": 9,
+    "unjudged": 0,
+    "seconds": 67.03543089099999,
+    "gold_calls": [
+     1,
+     14
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 13,
+      "calls_seen": 14,
+      "level_at_stop": 0.0003051599320750032,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 57,
+       "fact_realized": 115,
+       "fact_hidden": 103,
+       "empty_realized": 34,
+       "empty_hidden": 21,
+       "realized": 149,
+       "hidden": 124,
+       "share": 0.8322147651006712
+      },
+      "slots_at_stop": 57,
+      "candidates": 433,
+      "deferred": 326,
+      "commits": 107,
+      "evictions": 82,
+      "commits_minus_evictions": 25,
+      "returned_changed": 8,
+      "returned_same": 24,
+      "fact_slots": 23,
+      "distinct_facts": 18,
+      "duplicate_fact_slots": 5
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 14,
+      "calls_seen": 15,
+      "level_at_stop": 0.00011332852948364884,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 62,
+       "fact_realized": 95,
+       "fact_hidden": 66,
+       "empty_realized": 43,
+       "empty_hidden": 21,
+       "realized": 138,
+       "hidden": 87,
+       "share": 0.6304347826086957
+      },
+      "slots_at_stop": 62,
+      "candidates": 484,
+      "deferred": 359,
+      "commits": 125,
+      "evictions": 74,
+      "commits_minus_evictions": 51,
+      "returned_changed": 5,
+      "returned_same": 31,
+      "fact_slots": 19,
+      "distinct_facts": 15,
+      "duplicate_fact_slots": 4
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 6,
+      "calls_seen": 7,
+      "level_at_stop": 0.07730684233717085,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 26,
+       "fact_realized": 45,
+       "fact_hidden": 44,
+       "empty_realized": 17,
+       "empty_hidden": 14,
+       "realized": 62,
+       "hidden": 58,
+       "share": 0.9354838709677419
+      },
+      "slots_at_stop": 26,
+      "candidates": 81,
+      "deferred": 67,
+      "commits": 14,
+      "evictions": 10,
+      "commits_minus_evictions": 4,
+      "returned_changed": 0,
+      "returned_same": 2,
+      "fact_slots": 9,
+      "distinct_facts": 9,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.0020961264428818087,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 47,
+       "fact_realized": 85,
+       "fact_hidden": 79,
+       "empty_realized": 30,
+       "empty_hidden": 23,
+       "realized": 115,
+       "hidden": 102,
+       "share": 0.8869565217391304
+      },
+      "slots_at_stop": 47,
+      "candidates": 293,
+      "deferred": 242,
+      "commits": 51,
+      "evictions": 38,
+      "commits_minus_evictions": 13,
+      "returned_changed": 1,
+      "returned_same": 5,
+      "fact_slots": 17,
+      "distinct_facts": 14,
+      "duplicate_fact_slots": 3
+     }
+    ],
+    "gold_first": {
+     "targets": 34,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 34,
+     "fixed_finite": 1,
+     "rematched_finite": 34
+    }
+   }
+  },
+  {
+   "id": "Robert K. Huntington",
+   "package": {
+    "id": "Robert K. Huntington",
+    "reported": true,
+    "termination": "natural_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.38235294117647056,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 123,
+    "hidden": 49,
+    "fact_realized": 65,
+    "fact_hidden": 38,
+    "empty_realized": 58,
+    "empty_hidden": 11,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "schedule": 4
+    },
+    "patience_stops": 0,
+    "calls": 11,
+    "slots_at_stop": 17.75,
+    "trusted": 29,
+    "capacity_deficit": 11.25,
+    "first_zero_cut_call": 6.5,
+    "zero_cut_calls": 3.5,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 123.25,
+    "deferred": 90.25,
+    "commits": 33,
+    "evictions": 14.5,
+    "commits_minus_evictions": 18.5,
+    "returned_changed": 1.5,
+    "returned_same": 8.5,
+    "fact_slots": 13,
+    "distinct_facts": 11,
+    "duplicate_fact_slots": 2,
+    "first": [
+     0,
+     0,
+     29
+    ],
+    "last": [
+     1,
+     8,
+     28
+    ],
+    "growth_free": [
+     0,
+     3,
+     29
+    ],
+    "emitted": 9,
+    "unjudged": 0,
+    "seconds": 19.359892207999998,
+    "gold_calls": [
+     1,
+     10
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 9,
+      "calls_seen": 10,
+      "level_at_stop": 0.013862187674166542,
+      "lowest_hidden_at_stop": 0.029034328639326278,
+      "first_zero_cut_call": 7,
+      "zero_cut_calls": 3,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 18,
+       "fact_realized": 20,
+       "fact_hidden": 15,
+       "empty_realized": 14,
+       "empty_hidden": 3,
+       "realized": 34,
+       "hidden": 18,
+       "share": 0.5294117647058824
+      },
+      "slots_at_stop": 18,
+      "candidates": 118,
+      "deferred": 89,
+      "commits": 29,
+      "evictions": 13,
+      "commits_minus_evictions": 16,
+      "returned_changed": 0,
+      "returned_same": 7,
+      "fact_slots": 4,
+      "distinct_facts": 3,
+      "duplicate_fact_slots": 1
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.02220847502869861,
+      "lowest_hidden_at_stop": 0.018174862303345807,
+      "first_zero_cut_call": 7,
+      "zero_cut_calls": 2,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 18,
+       "fact_realized": 20,
+       "fact_hidden": 12,
+       "empty_realized": 14,
+       "empty_hidden": 5,
+       "realized": 34,
+       "hidden": 17,
+       "share": 0.5
+      },
+      "slots_at_stop": 18,
+      "candidates": 136,
+      "deferred": 104,
+      "commits": 32,
+      "evictions": 15,
+      "commits_minus_evictions": 17,
+      "returned_changed": 1,
+      "returned_same": 7,
+      "fact_slots": 4,
+      "distinct_facts": 3,
+      "duplicate_fact_slots": 1
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.003581395694349328,
+      "lowest_hidden_at_stop": 0.0021386685229312927,
+      "first_zero_cut_call": 6,
+      "zero_cut_calls": 5,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 18,
+       "fact_realized": 15,
+       "fact_hidden": 6,
+       "empty_realized": 15,
+       "empty_hidden": 3,
+       "realized": 30,
+       "hidden": 9,
+       "share": 0.3
+      },
+      "slots_at_stop": 18,
+      "candidates": 129,
+      "deferred": 91,
+      "commits": 38,
+      "evictions": 17,
+      "commits_minus_evictions": 21,
+      "returned_changed": 3,
+      "returned_same": 10,
+      "fact_slots": 3,
+      "distinct_facts": 3,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 9,
+      "calls_seen": 10,
+      "level_at_stop": 0.009836439583151595,
+      "lowest_hidden_at_stop": 0.036745944874891835,
+      "first_zero_cut_call": 6,
+      "zero_cut_calls": 4,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 17,
+       "fact_realized": 10,
+       "fact_hidden": 5,
+       "empty_realized": 15,
+       "empty_hidden": 0,
+       "realized": 25,
+       "hidden": 5,
+       "share": 0.2
+      },
+      "slots_at_stop": 17,
+      "candidates": 110,
+      "deferred": 77,
+      "commits": 33,
+      "evictions": 13,
+      "commits_minus_evictions": 20,
+      "returned_changed": 2,
+      "returned_same": 10,
+      "fact_slots": 2,
+      "distinct_facts": 2,
+      "duplicate_fact_slots": 0
+     }
+    ],
+    "gold_first": {
+     "targets": 29,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 29,
+     "fixed_finite": 1,
+     "rematched_finite": 18
+    }
+   },
+   "parent": {
+    "id": "Robert K. Huntington",
+    "reported": true,
+    "termination": "futility_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.8334072344633568,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 279,
+    "hidden": 228,
+    "fact_realized": 190,
+    "fact_hidden": 181,
+    "empty_realized": 89,
+    "empty_hidden": 47,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "patience": 4
+    },
+    "patience_stops": 4,
+    "calls": 14,
+    "slots_at_stop": 31.75,
+    "trusted": 29,
+    "capacity_deficit": 2.5,
+    "first_zero_cut_call": null,
+    "zero_cut_calls": 0,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 136.5,
+    "deferred": 103.75,
+    "commits": 32.75,
+    "evictions": 20,
+    "commits_minus_evictions": 12.75,
+    "returned_changed": 0.75,
+    "returned_same": 4.25,
+    "fact_slots": 38,
+    "distinct_facts": 35,
+    "duplicate_fact_slots": 3,
+    "first": [
+     0,
+     0,
+     29
+    ],
+    "last": [
+     0,
+     8,
+     29
+    ],
+    "growth_free": [
+     0,
+     10,
+     29
+    ],
+    "emitted": 8,
+    "unjudged": 0,
+    "seconds": 45.126178114000005,
+    "gold_calls": [
+     1,
+     7
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 6,
+      "calls_seen": 7,
+      "level_at_stop": 0.012456734573164176,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 26,
+       "fact_realized": 45,
+       "fact_hidden": 45,
+       "empty_realized": 17,
+       "empty_hidden": 11,
+       "realized": 62,
+       "hidden": 56,
+       "share": 0.9032258064516129
+      },
+      "slots_at_stop": 26,
+      "candidates": 69,
+      "deferred": 51,
+      "commits": 18,
+      "evictions": 12,
+      "commits_minus_evictions": 6,
+      "returned_changed": 0,
+      "returned_same": 0,
+      "fact_slots": 9,
+      "distinct_facts": 9,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 13,
+      "calls_seen": 14,
+      "level_at_stop": 0.00035355961514056867,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 50,
+       "fact_realized": 65,
+       "fact_hidden": 58,
+       "empty_realized": 37,
+       "empty_hidden": 16,
+       "realized": 102,
+       "hidden": 74,
+       "share": 0.7254901960784313
+      },
+      "slots_at_stop": 50,
+      "candidates": 340,
+      "deferred": 260,
+      "commits": 80,
+      "evictions": 52,
+      "commits_minus_evictions": 28,
+      "returned_changed": 2,
+      "returned_same": 17,
+      "fact_slots": 13,
+      "distinct_facts": 11,
+      "duplicate_fact_slots": 2
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 7,
+      "calls_seen": 8,
+      "level_at_stop": 0.039837795853146146,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 27,
+       "fact_realized": 50,
+       "fact_hidden": 48,
+       "empty_realized": 17,
+       "empty_hidden": 9,
+       "realized": 67,
+       "hidden": 57,
+       "share": 0.8507462686567164
+      },
+      "slots_at_stop": 27,
+      "candidates": 85,
+      "deferred": 64,
+      "commits": 21,
+      "evictions": 11,
+      "commits_minus_evictions": 10,
+      "returned_changed": 1,
+      "returned_same": 0,
+      "fact_slots": 10,
+      "distinct_facts": 9,
+      "duplicate_fact_slots": 1
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 6,
+      "calls_seen": 7,
+      "level_at_stop": 0.06433382333048553,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 24,
+       "fact_realized": 30,
+       "fact_hidden": 30,
+       "empty_realized": 18,
+       "empty_hidden": 11,
+       "realized": 48,
+       "hidden": 41,
+       "share": 0.8541666666666666
+      },
+      "slots_at_stop": 24,
+      "candidates": 52,
+      "deferred": 40,
+      "commits": 12,
+      "evictions": 5,
+      "commits_minus_evictions": 7,
+      "returned_changed": 0,
+      "returned_same": 0,
+      "fact_slots": 6,
+      "distinct_facts": 6,
+      "duplicate_fact_slots": 0
+     }
+    ],
+    "gold_first": {
+     "targets": 29,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 29,
+     "fixed_finite": 1,
+     "rematched_finite": 26
+    }
+   }
+  },
+  {
+   "id": "Ali Akbar Moradi",
+   "package": {
+    "id": "Ali Akbar Moradi",
+    "reported": true,
+    "termination": "natural_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.5862356534889626,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 176,
+    "hidden": 104,
+    "fact_realized": 130,
+    "fact_hidden": 84,
+    "empty_realized": 46,
+    "empty_hidden": 20,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "schedule": 4
+    },
+    "patience_stops": 0,
+    "calls": 10,
+    "slots_at_stop": 18,
+    "trusted": 23,
+    "capacity_deficit": 5,
+    "first_zero_cut_call": 5.5,
+    "zero_cut_calls": 2.75,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 112,
+    "deferred": 82,
+    "commits": 30,
+    "evictions": 12,
+    "commits_minus_evictions": 18,
+    "returned_changed": 0.5,
+    "returned_same": 5.5,
+    "fact_slots": 26,
+    "distinct_facts": 26,
+    "duplicate_fact_slots": 0,
+    "first": [
+     0,
+     0,
+     23
+    ],
+    "last": [
+     2,
+     16,
+     21
+    ],
+    "growth_free": [
+     2,
+     14,
+     21
+    ],
+    "emitted": 18,
+    "unjudged": 0,
+    "seconds": 16.59858122,
+    "gold_calls": [
+     1,
+     9
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.017597484734936043,
+      "lowest_hidden_at_stop": 0.01373452055509894,
+      "first_zero_cut_call": 6,
+      "zero_cut_calls": 3,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 16,
+       "fact_realized": 20,
+       "fact_hidden": 15,
+       "empty_realized": 12,
+       "empty_hidden": 4,
+       "realized": 32,
+       "hidden": 19,
+       "share": 0.59375
+      },
+      "slots_at_stop": 16,
+      "candidates": 103,
+      "deferred": 81,
+      "commits": 22,
+      "evictions": 9,
+      "commits_minus_evictions": 13,
+      "returned_changed": 0,
+      "returned_same": 4,
+      "fact_slots": 4,
+      "distinct_facts": 4,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 7,
+      "calls_seen": 8,
+      "level_at_stop": 0.013286192606239235,
+      "lowest_hidden_at_stop": 0.008176014286746315,
+      "first_zero_cut_call": 5,
+      "zero_cut_calls": 3,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 19,
+       "fact_realized": 35,
+       "fact_hidden": 18,
+       "empty_realized": 12,
+       "empty_hidden": 2,
+       "realized": 47,
+       "hidden": 20,
+       "share": 0.425531914893617
+      },
+      "slots_at_stop": 19,
+      "candidates": 119,
+      "deferred": 78,
+      "commits": 41,
+      "evictions": 14,
+      "commits_minus_evictions": 27,
+      "returned_changed": 0,
+      "returned_same": 8,
+      "fact_slots": 7,
+      "distinct_facts": 7,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 9,
+      "calls_seen": 10,
+      "level_at_stop": 0.005507842528629861,
+      "lowest_hidden_at_stop": 0.002860443541322382,
+      "first_zero_cut_call": 6,
+      "zero_cut_calls": 4,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 18,
+       "fact_realized": 35,
+       "fact_hidden": 21,
+       "empty_realized": 11,
+       "empty_hidden": 3,
+       "realized": 46,
+       "hidden": 24,
+       "share": 0.5217391304347826
+      },
+      "slots_at_stop": 18,
+      "candidates": 167,
+      "deferred": 127,
+      "commits": 40,
+      "evictions": 18,
+      "commits_minus_evictions": 22,
+      "returned_changed": 2,
+      "returned_same": 9,
+      "fact_slots": 7,
+      "distinct_facts": 7,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 5,
+      "calls_seen": 6,
+      "level_at_stop": 0.032077007005961056,
+      "lowest_hidden_at_stop": 0.02034882565946319,
+      "first_zero_cut_call": 5,
+      "zero_cut_calls": 1,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 19,
+       "fact_realized": 40,
+       "fact_hidden": 30,
+       "empty_realized": 11,
+       "empty_hidden": 11,
+       "realized": 51,
+       "hidden": 41,
+       "share": 0.803921568627451
+      },
+      "slots_at_stop": 19,
+      "candidates": 59,
+      "deferred": 42,
+      "commits": 17,
+      "evictions": 7,
+      "commits_minus_evictions": 10,
+      "returned_changed": 0,
+      "returned_same": 1,
+      "fact_slots": 8,
+      "distinct_facts": 8,
+      "duplicate_fact_slots": 0
+     }
+    ],
+    "gold_first": {
+     "targets": 23,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 23,
+     "fixed_finite": 1,
+     "rematched_finite": 16
+    }
+   },
+   "parent": {
+    "id": "Ali Akbar Moradi",
+    "reported": true,
+    "termination": "futility_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.8126357967413171,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 384,
+    "hidden": 310,
+    "fact_realized": 270,
+    "fact_hidden": 244,
+    "empty_realized": 114,
+    "empty_hidden": 66,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "patience": 4
+    },
+    "patience_stops": 4,
+    "calls": 13,
+    "slots_at_stop": 42,
+    "trusted": 23,
+    "capacity_deficit": 0,
+    "first_zero_cut_call": null,
+    "zero_cut_calls": 0,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 188.75,
+    "deferred": 141.5,
+    "commits": 47.25,
+    "evictions": 28.75,
+    "commits_minus_evictions": 18.5,
+    "returned_changed": 1.25,
+    "returned_same": 6.25,
+    "fact_slots": 54,
+    "distinct_facts": 52,
+    "duplicate_fact_slots": 2,
+    "first": [
+     0,
+     0,
+     23
+    ],
+    "last": [
+     2,
+     12,
+     21
+    ],
+    "growth_free": [
+     2,
+     27,
+     21
+    ],
+    "emitted": 14,
+    "unjudged": 0,
+    "seconds": 47.635164929000005,
+    "gold_calls": [
+     1,
+     9
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.03946260231825721,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 37,
+       "fact_realized": 70,
+       "fact_hidden": 67,
+       "empty_realized": 23,
+       "empty_hidden": 10,
+       "realized": 93,
+       "hidden": 77,
+       "share": 0.8279569892473119
+      },
+      "slots_at_stop": 37,
+      "candidates": 117,
+      "deferred": 82,
+      "commits": 35,
+      "evictions": 19,
+      "commits_minus_evictions": 16,
+      "returned_changed": 0,
+      "returned_same": 2,
+      "fact_slots": 14,
+      "distinct_facts": 14,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.03846888941119252,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 36,
+       "fact_realized": 65,
+       "fact_hidden": 61,
+       "empty_realized": 23,
+       "empty_hidden": 15,
+       "realized": 88,
+       "hidden": 76,
+       "share": 0.8636363636363636
+      },
+      "slots_at_stop": 36,
+      "candidates": 131,
+      "deferred": 100,
+      "commits": 31,
+      "evictions": 19,
+      "commits_minus_evictions": 12,
+      "returned_changed": 1,
+      "returned_same": 1,
+      "fact_slots": 13,
+      "distinct_facts": 13,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 12,
+      "calls_seen": 13,
+      "level_at_stop": 0.0003114495752148657,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 53,
+       "fact_realized": 70,
+       "fact_hidden": 57,
+       "empty_realized": 39,
+       "empty_hidden": 19,
+       "realized": 109,
+       "hidden": 76,
+       "share": 0.6972477064220184
+      },
+      "slots_at_stop": 53,
+      "candidates": 326,
+      "deferred": 251,
+      "commits": 75,
+      "evictions": 42,
+      "commits_minus_evictions": 33,
+      "returned_changed": 3,
+      "returned_same": 13,
+      "fact_slots": 14,
+      "distinct_facts": 13,
+      "duplicate_fact_slots": 1
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 9,
+      "calls_seen": 10,
+      "level_at_stop": 0.015131875634071035,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 42,
+       "fact_realized": 65,
+       "fact_hidden": 59,
+       "empty_realized": 29,
+       "empty_hidden": 22,
+       "realized": 94,
+       "hidden": 81,
+       "share": 0.8617021276595744
+      },
+      "slots_at_stop": 42,
+      "candidates": 181,
+      "deferred": 133,
+      "commits": 48,
+      "evictions": 35,
+      "commits_minus_evictions": 13,
+      "returned_changed": 1,
+      "returned_same": 9,
+      "fact_slots": 13,
+      "distinct_facts": 12,
+      "duplicate_fact_slots": 1
+     }
+    ],
+    "gold_first": {
+     "targets": 23,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 23,
+     "fixed_finite": 1,
+     "rematched_finite": 23
+    }
+   }
+  },
+  {
+   "id": "Jonathan Joss",
+   "package": {
+    "id": "Jonathan Joss",
+    "reported": true,
+    "termination": "natural_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.40959561272061273,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 183,
+    "hidden": 73,
+    "fact_realized": 125,
+    "fact_hidden": 60,
+    "empty_realized": 58,
+    "empty_hidden": 13,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "schedule": 4
+    },
+    "patience_stops": 0,
+    "calls": 15,
+    "slots_at_stop": 20.75,
+    "trusted": 37,
+    "capacity_deficit": 16.25,
+    "first_zero_cut_call": 6.75,
+    "zero_cut_calls": 4.5,
+    "positive_cuts_after_first_zero": 0,
+    "candidates": 198,
+    "deferred": 147.75,
+    "commits": 50.25,
+    "evictions": 22.75,
+    "commits_minus_evictions": 27.5,
+    "returned_changed": 3.25,
+    "returned_same": 15,
+    "fact_slots": 25,
+    "distinct_facts": 24,
+    "duplicate_fact_slots": 1,
+    "first": [
+     0,
+     0,
+     37
+    ],
+    "last": [
+     1,
+     3,
+     36
+    ],
+    "growth_free": [
+     1,
+     17,
+     36
+    ],
+    "emitted": 4,
+    "unjudged": 0,
+    "seconds": 28.558409190000003,
+    "gold_calls": [
+     1,
+     10
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 9,
+      "calls_seen": 10,
+      "level_at_stop": 0.013523058686801384,
+      "lowest_hidden_at_stop": 0.009642306280738299,
+      "first_zero_cut_call": 7,
+      "zero_cut_calls": 3,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 20,
+       "fact_realized": 35,
+       "fact_hidden": 25,
+       "empty_realized": 13,
+       "empty_hidden": 4,
+       "realized": 48,
+       "hidden": 29,
+       "share": 0.6041666666666666
+      },
+      "slots_at_stop": 20,
+      "candidates": 161,
+      "deferred": 127,
+      "commits": 34,
+      "evictions": 15,
+      "commits_minus_evictions": 19,
+      "returned_changed": 1,
+      "returned_same": 10,
+      "fact_slots": 7,
+      "distinct_facts": 7,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 14,
+      "calls_seen": 15,
+      "level_at_stop": 0.0004626635677676921,
+      "lowest_hidden_at_stop": 0.0002804909000585473,
+      "first_zero_cut_call": 8,
+      "zero_cut_calls": 7,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 24,
+       "fact_realized": 35,
+       "fact_hidden": 6,
+       "empty_realized": 17,
+       "empty_hidden": 0,
+       "realized": 52,
+       "hidden": 6,
+       "share": 0.11538461538461539
+      },
+      "slots_at_stop": 24,
+      "candidates": 279,
+      "deferred": 195,
+      "commits": 84,
+      "evictions": 38,
+      "commits_minus_evictions": 46,
+      "returned_changed": 9,
+      "returned_same": 29,
+      "fact_slots": 7,
+      "distinct_facts": 7,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.0034770406779039468,
+      "lowest_hidden_at_stop": 0.04337474696209779,
+      "first_zero_cut_call": 5,
+      "zero_cut_calls": 4,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 16,
+       "fact_realized": 15,
+       "fact_hidden": 8,
+       "empty_realized": 13,
+       "empty_hidden": 5,
+       "realized": 28,
+       "hidden": 13,
+       "share": 0.4642857142857143
+      },
+      "slots_at_stop": 16,
+      "candidates": 129,
+      "deferred": 102,
+      "commits": 27,
+      "evictions": 12,
+      "commits_minus_evictions": 15,
+      "returned_changed": 0,
+      "returned_same": 6,
+      "fact_slots": 3,
+      "distinct_facts": 3,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "schedule",
+      "patience_stop": false,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.006810667060434663,
+      "lowest_hidden_at_stop": 0.005328813611211558,
+      "first_zero_cut_call": 7,
+      "zero_cut_calls": 4,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 23,
+       "fact_realized": 40,
+       "fact_hidden": 21,
+       "empty_realized": 15,
+       "empty_hidden": 4,
+       "realized": 55,
+       "hidden": 25,
+       "share": 0.45454545454545453
+      },
+      "slots_at_stop": 23,
+      "candidates": 223,
+      "deferred": 167,
+      "commits": 56,
+      "evictions": 26,
+      "commits_minus_evictions": 30,
+      "returned_changed": 3,
+      "returned_same": 15,
+      "fact_slots": 8,
+      "distinct_facts": 7,
+      "duplicate_fact_slots": 1
+     }
+    ],
+    "gold_first": {
+     "targets": 37,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 37,
+     "fixed_finite": 1,
+     "rematched_finite": 20
+    }
+   },
+   "parent": {
+    "id": "Jonathan Joss",
+    "reported": true,
+    "termination": "futility_stop",
+    "trajectories": 4,
+    "no_prediction": false,
+    "terminal_realized_field_share": 0.7874600774285201,
+    "defined_trajectories": 4,
+    "trajectories_without_realized_fields": [],
+    "realized": 348,
+    "hidden": 272,
+    "fact_realized": 260,
+    "fact_hidden": 225,
+    "empty_realized": 88,
+    "empty_hidden": 47,
+    "exits": {
+     "natural_stop": 4
+    },
+    "triggers": {
+     "patience": 4
+    },
+    "patience_stops": 4,
+    "calls": 15,
+    "slots_at_stop": 35,
+    "trusted": 37,
+    "capacity_deficit": 4,
+    "first_zero_cut_call": 13,
+    "zero_cut_calls": 0.25,
+    "positive_cuts_after_first_zero": 0.25,
+    "candidates": 203.5,
+    "deferred": 152,
+    "commits": 51.5,
+    "evictions": 32.5,
+    "commits_minus_evictions": 19,
+    "returned_changed": 1,
+    "returned_same": 8.75,
+    "fact_slots": 52,
+    "distinct_facts": 52,
+    "duplicate_fact_slots": 0,
+    "first": [
+     0,
+     0,
+     37
+    ],
+    "last": [
+     1,
+     25,
+     36
+    ],
+    "growth_free": [
+     1,
+     20,
+     36
+    ],
+    "emitted": 26,
+    "unjudged": 0,
+    "seconds": 46.032609076,
+    "gold_calls": [
+     1,
+     9
+    ],
+    "per_trajectory": [
+     {
+      "trajectory": 0,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.014265463751606923,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 30,
+       "fact_realized": 50,
+       "fact_hidden": 46,
+       "empty_realized": 20,
+       "empty_hidden": 13,
+       "realized": 70,
+       "hidden": 59,
+       "share": 0.8428571428571429
+      },
+      "slots_at_stop": 30,
+      "candidates": 98,
+      "deferred": 69,
+      "commits": 29,
+      "evictions": 18,
+      "commits_minus_evictions": 11,
+      "returned_changed": 0,
+      "returned_same": 2,
+      "fact_slots": 10,
+      "distinct_facts": 10,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 1,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 8,
+      "calls_seen": 9,
+      "level_at_stop": 0.028271212876592167,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 30,
+       "fact_realized": 65,
+       "fact_hidden": 55,
+       "empty_realized": 17,
+       "empty_hidden": 9,
+       "realized": 82,
+       "hidden": 64,
+       "share": 0.7804878048780488
+      },
+      "slots_at_stop": 30,
+      "candidates": 91,
+      "deferred": 52,
+      "commits": 39,
+      "evictions": 21,
+      "commits_minus_evictions": 18,
+      "returned_changed": 2,
+      "returned_same": 2,
+      "fact_slots": 13,
+      "distinct_facts": 13,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 2,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 10,
+      "calls_seen": 11,
+      "level_at_stop": 0.003611086077914316,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": null,
+      "zero_cut_calls": 0,
+      "positive_cuts_after_first_zero": 0,
+      "burden": {
+       "slots": 35,
+       "fact_realized": 60,
+       "fact_hidden": 57,
+       "empty_realized": 23,
+       "empty_hidden": 8,
+       "realized": 83,
+       "hidden": 65,
+       "share": 0.7831325301204819
+      },
+      "slots_at_stop": 35,
+      "candidates": 222,
+      "deferred": 174,
+      "commits": 48,
+      "evictions": 30,
+      "commits_minus_evictions": 18,
+      "returned_changed": 1,
+      "returned_same": 8,
+      "fact_slots": 12,
+      "distinct_facts": 12,
+      "duplicate_fact_slots": 0
+     },
+     {
+      "trajectory": 3,
+      "exit": "natural_stop",
+      "trigger": "patience",
+      "patience_stop": true,
+      "stop_call": 14,
+      "calls_seen": 15,
+      "level_at_stop": 0.0000037109652857483437,
+      "lowest_hidden_at_stop": null,
+      "first_zero_cut_call": 13,
+      "zero_cut_calls": 1,
+      "positive_cuts_after_first_zero": 1,
+      "burden": {
+       "slots": 45,
+       "fact_realized": 85,
+       "fact_hidden": 67,
+       "empty_realized": 28,
+       "empty_hidden": 17,
+       "realized": 113,
+       "hidden": 84,
+       "share": 0.7433628318584071
+      },
+      "slots_at_stop": 45,
+      "candidates": 403,
+      "deferred": 313,
+      "commits": 90,
+      "evictions": 61,
+      "commits_minus_evictions": 29,
+      "returned_changed": 1,
+      "returned_same": 23,
+      "fact_slots": 17,
+      "distinct_facts": 17,
+      "duplicate_fact_slots": 0
+     }
+    ],
+    "gold_first": {
+     "targets": 37,
+     "fixed_finite": 1,
+     "rematched_finite": 1
+    },
+    "gold_last": {
+     "targets": 37,
+     "fixed_finite": 1,
+     "rematched_finite": 30
+    }
+   }
+  }
+ ],
+ "intervals": {
+  "terminal_realized_field_share": {
+   "control": 0.8136938984343134,
+   "treatment": 0.4198673645719532,
+   "difference": -0.39382653386236016,
+   "ci95": [
+    -0.4855207637445895,
+    -0.2825636807609875
+   ],
+   "documents": 4
+  },
+  "last_call_right": {
+   "control": 1.75,
+   "treatment": 1.25,
+   "difference": -0.5,
+   "ci95": [
+    -2.25,
+    0.75
+   ],
+   "documents": 4
+  },
+  "last_call_wrong": {
+   "control": 12.5,
+   "treatment": 7.75,
+   "difference": -4.75,
+   "ci95": [
+    -16.5,
+    2.75
+   ],
+   "documents": 4
+  },
+  "last_call_missed": {
+   "control": 29,
+   "treatment": 29.5,
+   "difference": 0.5,
+   "ci95": [
+    -0.75,
+    2.25
+   ],
+   "documents": 4
+  },
+  "unjudged_emitted_per_document": {
+   "control": 0,
+   "treatment": 0,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "first_call_right": {
+   "control": 0,
+   "treatment": 0,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "first_call_wrong": {
+   "control": 0.25,
+   "treatment": 0.25,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "first_call_missed": {
+   "control": 30.75,
+   "treatment": 30.75,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "emitted": {
+   "control": 14.25,
+   "treatment": 9,
+   "difference": -5.25,
+   "ci95": [
+    -16.25,
+    2.5
+   ],
+   "documents": 4
+  },
+  "capacity_deficit": {
+   "control": 2.125,
+   "treatment": 10.9375,
+   "difference": 8.8125,
+   "ci95": [
+    6.0625,
+    11.375
+   ],
+   "documents": 4
+  },
+  "calls": {
+   "control": 14.25,
+   "treatment": 12.5,
+   "difference": -1.75,
+   "ci95": [
+    -3,
+    -0.5
+   ],
+   "documents": 4
+  },
+  "slots_at_stop": {
+   "control": 39.1875,
+   "treatment": 19.8125,
+   "difference": -19.375,
+   "ci95": [
+    -24.625,
+    -14.125
+   ],
+   "documents": 4
+  },
+  "commits_minus_evictions": {
+   "control": 18.375,
+   "treatment": 25.875,
+   "difference": 7.5,
+   "ci95": [
+    1.75,
+    13.625
+   ],
+   "documents": 4
+  },
+  "returned_changed": {
+   "control": 1.625,
+   "treatment": 1.9375,
+   "difference": 0.3125,
+   "ci95": [
+    -0.875,
+    1.5
+   ],
+   "documents": 4
+  },
+  "returned_same": {
+   "control": 8.6875,
+   "treatment": 12.9375,
+   "difference": 4.25,
+   "ci95": [
+    1,
+    6.75
+   ],
+   "documents": 4
+  },
+  "candidates": {
+   "control": 212.875,
+   "treatment": 161.875,
+   "difference": -51,
+   "ci95": [
+    -92.625,
+    -9.375
+   ],
+   "documents": 4
+  },
+  "deferred": {
+   "control": 161.4375,
+   "treatment": 115.875,
+   "difference": -45.5625,
+   "ci95": [
+    -82.25,
+    -8.875
+   ],
+   "documents": 4
+  },
+  "seconds": {
+   "control": 51.457345752500004,
+   "treatment": 26.549509972250004,
+   "difference": -24.90783578025,
+   "ci95": [
+    -29.616006186750003,
+    -19.547221390999997
+   ],
+   "documents": 4
+  },
+  "fact_field_hidden_share": {
+   "control": 0.8886792452830189,
+   "treatment": 0.48775510204081635,
+   "difference": -0.40092414324220255,
+   "ci95": [
+    -0.49637672244094483,
+    -0.2885672806460393
+   ],
+   "documents": 4
+  },
+  "empty_field_hidden_share": {
+   "control": 0.5759036144578313,
+   "treatment": 0.2557077625570776,
+   "difference": -0.3201958519007537,
+   "ci95": [
+    -0.4034175052211885,
+    -0.20620057767886735
+   ],
+   "documents": 4
+  },
+  "duplicate_fact_slot_share": {
+   "control": 0.08018867924528301,
+   "treatment": 0.1326530612244898,
+   "difference": 0.05246438197920679,
+   "ci95": [
+    -0.018328645313492424,
+    0.11380971497390605
+   ],
+   "documents": 4
+  },
+  "last_call_f1": {
+   "control": 0.07777777777777778,
+   "treatment": 0.06289308176100629,
+   "difference": -0.01488469601677149,
+   "ci95": [
+    -0.0929654100272056,
+    0.037489102005231034
+   ],
+   "documents": 4
+  },
+  "first_call_f1": {
+   "control": 0,
+   "treatment": 0,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "growth_free_f1": {
+   "control": 0.07142857142857142,
+   "treatment": 0.04819277108433735,
+   "difference": -0.023235800344234073,
+   "ci95": [
+    -0.0849389806173726,
+    0.015974788089545763
+   ],
+   "documents": 4
+  },
+  "first_call_fixed_gold_log_p_common_targets": {
+   "control": -7.682677138188954,
+   "treatment": -7.682677138188954,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "last_call_fixed_gold_log_p_common_targets": {
+   "control": -7.72438226156566,
+   "treatment": -6.813413672458999,
+   "difference": 0.9109685891066608,
+   "ci95": [
+    -0.038022618030538524,
+    2.674453394359321
+   ],
+   "documents": 4
+  },
+  "first_call_rematched_gold_log_p_common_targets": {
+   "control": -7.682677138188954,
+   "treatment": -7.682677138188954,
+   "difference": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "documents": 4
+  },
+  "last_call_rematched_gold_log_p_common_targets": {
+   "control": -9.92736736272074,
+   "treatment": -10.728455001513348,
+   "difference": -0.8010876387926071,
+   "ci95": [
+    -1.8089282692662536,
+    0.18023086982647207
+   ],
+   "documents": 4
+  }
+ },
+ "incomplete_pairs": [],
+ "problems": [],
+ "manifest": {
+  "order": "package, then parent",
+  "documents": [
+   "Çağlar Söyüncü",
+   "Robert K. Huntington",
+   "Ali Akbar Moradi",
+   "Jonathan Joss"
+  ],
+  "package": {
+   "binary_sha256": "470a11b2edc947392a6912eac56646346987a5ff09db96842788de6518303c43",
+   "model_sha256": "23161d5ac9d364dd39419a2d44d1597558cb6cf2a74ae578f0c9fa6a81841373",
+   "budget_seconds": 562.315,
+   "wall_seconds": 578
+  },
+  "parent": {
+   "binary_sha256": "2cd4a2887d85d8c9a2dae4e8ecabe6d6a244f96b05eab3938d1717725f1e5969",
+   "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+   "budget_seconds": 996.763,
+   "wall_seconds": 1013
+  },
+  "sampling_seed": 20261015,
+  "gold_likelihood": "on",
+  "wall_limit_seconds": 1200,
+  "scoring_reserve_seconds": 41,
+  "process_start_seconds": 16.5,
+  "tools": "36282f15274535e8ec09531bc1ec7f3a3a7996eb"
+ },
+ "arms": {
+  "package": {
+   "report_sha256": "5a5a173ee51d9c9791a3c00dadb87805a3d914ee078d77986c49f43706ceefc4",
+   "log_sha256": "60732d2d9f80ba40a8fef28df5f969ce3417590463ccdd485f5c44b9b5b700b6",
+   "gold_likelihood": "measured",
+   "memory": {
+    "peak_cuda_bytes": 5594429952,
+    "peak_rss_bytes": 764862464
+   }
+  },
+  "parent": {
+   "report_sha256": "baa3cc9400b80b5a5cc07b1a8f1745508a6fd7d4dc0a39fe2f8adb77025cf95d",
+   "log_sha256": "aa1cd12961dc74c3bb94edbbf02d27f60574986a4c66eda05f4d1e12c22d72b2",
+   "gold_likelihood": "measured",
+   "memory": {
+    "peak_cuda_bytes": 5594429952,
+    "peak_rss_bytes": 866594816
+   }
+  }
+ }
+}

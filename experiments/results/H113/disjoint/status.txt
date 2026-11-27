@@ -1,0 +1,8 @@
+2026-11-27T01:06:13+01:00 waiting for both locks as pid 4079083 christos@spark-05bb; tools 36282f15274535e8ec09531bc1ec7f3a3a7996eb; package 470a11b2edc947392a6912eac56646346987a5ff09db96842788de6518303c43
+2026-11-27T01:06:13+01:00 both locks held; wall limit 1200 s from now
+2026-11-27T01:06:15+01:00 package start, 578 s wall, 1198.222945344 s left
+2026-11-27T01:08:39+01:00 package ended: {"exit":0,"seconds":143.795808638,"gpu_minutes":2.3965968106333335,"timed_out":false}
+2026-11-27T01:08:39+01:00 check passed: the package process held /home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/package/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db /home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/package/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-tshm /home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/package/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal; /home/christos/.cache/cubecl unchanged
+2026-11-27T01:08:39+01:00 parent start, 1013 s wall, 1053.834753325 s left
+2026-11-27T01:12:42+01:00 parent ended: {"exit":0,"seconds":242.388616885,"gpu_minutes":4.039810281416667,"timed_out":false}
+2026-11-27T01:12:46+01:00 scored; 806.648213665 s of 1200 left

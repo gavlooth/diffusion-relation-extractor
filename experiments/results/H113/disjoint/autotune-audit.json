@@ -1,0 +1,191 @@
+{
+ "base": {
+  "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/audit-base/kernel-environment/target/environment",
+  "files": {
+   "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/audit-base/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db": "e1527e4cd74f05495b16ace0fc327bcfab218ab734751b26092b820e08a4e351",
+   "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/audit-base/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal": "c58dd0d20e5c669dd74441e6d8b92f45fa797bb2c9fad4d29c7cd1c806a4f9bc"
+  },
+  "integrity": [
+   "ok"
+  ],
+  "autotune_entries": 1406,
+  "unverifiable": []
+ },
+ "arms": {
+  "parent": {
+   "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/parent/kernel-environment/target/environment",
+   "files": {
+    "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/parent/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db": "cc4f80ad438515f33eb6fb251b97507ea554b90fa1689029c03bcd98533bb8c0",
+    "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/parent/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal": "c341c6eb31a31dc60ed089c62474402178696fcb3106590b15775500700c7c07"
+   },
+   "snapshot_keys": 1406,
+   "end_keys": 1411,
+   "added": [
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":8,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":64,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":512,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 0,
+      "name": "fused_reduce_fallback"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":1,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl-kernel-matmul-tune-base",
+     "key": "{\"checksum\":\"f8afebf0bd2882ee9d95825980948e26\",\"key\":{\"analysis\":{\"kind\":\"General\",\"scale_global\":\"Medium\"},\"definition\":{\"elem_lhs\":{\"Float\":\"F32\"},\"elem_out\":{\"Float\":\"F32\"},\"elem_rhs\":{\"Float\":\"F32\"},\"k\":256,\"lhs_pow2_factor\":4,\"lhs_storage\":\"Plain\",\"lhs_stride_factor\":9,\"m\":32,\"matrix_layout_lhs\":\"Contiguous\",\"matrix_layout_rhs\":\"Contiguous\",\"n\":1024,\"rhs_pow2_factor\":4,\"rhs_storage\":\"Plain\",\"rhs_stride_factor\":10}}}",
+     "selection": {
+      "fastest_index": 8,
+      "name": "matmul_double_unit_min_tile_size"
+     }
+    }
+   ],
+   "removed": [],
+   "changed": [],
+   "snapshot_selections_retained": true,
+   "unverifiable": [],
+   "integrity": [
+    "ok"
+   ],
+   "compiled_kernel_entries": 17080
+  },
+  "package": {
+   "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/package/kernel-environment/target/environment",
+   "files": {
+    "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/package/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db": "abb1fba0ddb2f8a7e57f5ee6cca7cc3735a6cee5c3e7d2950f5905120414008d",
+    "/home/christos/dre-scratch/experiments/slot-born-opbench/h113/disjoint/package/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal": "2e5cf2d54baa8b4b66622c05020cfe0b7a3cdc6b9cf86b4a040ef5ef1df1f9ec"
+   },
+   "snapshot_keys": 1406,
+   "end_keys": 1411,
+   "added": [
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":8,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":64,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":512,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 0,
+      "name": "fused_reduce_fallback"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":1,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 2,
+      "name": "fused_plane"
+     }
+    },
+    {
+     "operation": "burn_cubecl-kernel-matmul-tune-base",
+     "key": "{\"checksum\":\"f8afebf0bd2882ee9d95825980948e26\",\"key\":{\"analysis\":{\"kind\":\"General\",\"scale_global\":\"Medium\"},\"definition\":{\"elem_lhs\":{\"Float\":\"F32\"},\"elem_out\":{\"Float\":\"F32\"},\"elem_rhs\":{\"Float\":\"F32\"},\"k\":256,\"lhs_pow2_factor\":4,\"lhs_storage\":\"Plain\",\"lhs_stride_factor\":9,\"m\":32,\"matrix_layout_lhs\":\"Contiguous\",\"matrix_layout_rhs\":\"Contiguous\",\"n\":1024,\"rhs_pow2_factor\":4,\"rhs_storage\":\"Plain\",\"rhs_stride_factor\":10}}}",
+     "selection": {
+      "fastest_index": 8,
+      "name": "matmul_double_unit_min_tile_size"
+     }
+    }
+   ],
+   "removed": [],
+   "changed": [],
+   "snapshot_selections_retained": true,
+   "unverifiable": [],
+   "integrity": [
+    "ok"
+   ],
+   "compiled_kernel_entries": 17089
+  }
+ },
+ "pairs": {
+  "parent,package": {
+   "common_added_same_selection": [
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":8,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":64,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 3,
+      "name": "fused_cube"
+     }
+    },
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":512,\"vector_size\":1024}}}",
+     "selection": {
+      "fastest_index": 0,
+      "name": "fused_reduce_fallback"
+     }
+    },
+    {
+     "operation": "burn_cubecl-kernel-matmul-tune-base",
+     "key": "{\"checksum\":\"f8afebf0bd2882ee9d95825980948e26\",\"key\":{\"analysis\":{\"kind\":\"General\",\"scale_global\":\"Medium\"},\"definition\":{\"elem_lhs\":{\"Float\":\"F32\"},\"elem_out\":{\"Float\":\"F32\"},\"elem_rhs\":{\"Float\":\"F32\"},\"k\":256,\"lhs_pow2_factor\":4,\"lhs_storage\":\"Plain\",\"lhs_stride_factor\":9,\"m\":32,\"matrix_layout_lhs\":\"Contiguous\",\"matrix_layout_rhs\":\"Contiguous\",\"n\":1024,\"rhs_pow2_factor\":4,\"rhs_storage\":\"Plain\",\"rhs_stride_factor\":10}}}",
+     "selection": {
+      "fastest_index": 8,
+      "name": "matmul_double_unit_min_tile_size"
+     }
+    }
+   ],
+   "conflicts": [
+    {
+     "operation": "burn_cubecl_fusion-optim-reduce-tune",
+     "key": "{\"checksum\":\"1d16f5a3490550ae8efe097eb0ee9fb2\",\"key\":{\"fuse_num_ops\":2,\"fuse_num_reads\":4,\"fuse_num_writes\":4,\"reduce_key\":{\"axis_is_contiguous\":true,\"elem_acc\":{\"Float\":\"F32\"},\"elem_input\":{\"Float\":\"F32\"},\"elem_output\":{\"Float\":\"F32\"},\"vector_count\":1,\"vector_size\":1024}}}",
+     "selections": [
+      {
+       "fastest_index": 3,
+       "name": "fused_cube"
+      },
+      {
+       "fastest_index": 2,
+       "name": "fused_plane"
+      }
+     ],
+     "reason": "different selection"
+    }
+   ],
+   "only_first": [],
+   "only_second": []
+  }
+ }
+}
