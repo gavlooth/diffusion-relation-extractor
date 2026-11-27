@@ -729,6 +729,36 @@ impl ChainCall {
             query_source:self.query_source.clone(),
         }
     }
+
+    /// The call on its documents `listed` (indices into `documents()`, ascending) alone: every
+    /// per-document tensor gathered to them and cut to the widest listed document's slots; the
+    /// head layout (rows, queries, byte sums, source metadata) unchanged, so `to_chain` and
+    /// `to_rows` map as before and unlisted rows read zero. Every document is its own chain (its
+    /// own gates, padded slots identities), so each listed document's laws, draws and scores are
+    /// the full call's.
+    pub fn documents_subset(&self, listed: &[usize]) -> Self {
+        assert!(listed.windows(2).all(|pair| pair[0] < pair[1]) && listed.last().is_none_or(|&d| d < self.documents.len()),
+            "listed documents ascend inside the call");
+        let (_, slots, _) = self.dims();
+        let counts = listed.iter().map(|&d| self.counts[d]).collect::<Vec<_>>();
+        // A call with slots keeps at least one, the padded column its empty documents read.
+        let width = counts.iter().copied().max().unwrap_or(0).max(slots.min(1));
+        let index = int(listed.iter().map(|&d| d as i32).collect(), [listed.len()], &self.gates.device());
+        let pick2 = |t: &Tensor<2>| t.clone().select(0, index.clone());
+        let pick3 = |t: &Tensor<3>| { let [_, _, v] = t.dims(); t.clone().select(0, index.clone()).slice([0..listed.len(), 0..width, 0..v]) };
+        let pick4 = |t: &Tensor<4>| { let [_, _, a, b] = t.dims(); t.clone().select(0, index.clone()).slice([0..listed.len(), 0..width, 0..a, 0..b]) };
+        Self {
+            documents: listed.iter().map(|&d| self.documents[d].clone()).collect(), counts,
+            potentials: self.potentials.each_ref().map(pick3), tables: self.tables.each_ref().map(|t| t.clone().select(0, index.clone())),
+            gates: pick4(&self.gates), initial_gates: pick2(&self.initial_gates),
+            virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence { values: v.values.each_ref().map(pick3), end: pick3(&v.end),
+                byte_factors: v.byte_factors.as_ref().map(|factors| factors.each_ref().map(pick4)) }),
+            log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
+            no_relation: self.no_relation, groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
+            byte_sums: self.byte_sums.clone(), byte_log_probabilities: self.byte_log_probabilities.each_ref().map(pick4),
+            query_source: self.query_source.clone(),
+        }
+    }
 }
 
 /// The alias sets `(document, slot, aliases, false)` of `field` in the slots `plain` marks.

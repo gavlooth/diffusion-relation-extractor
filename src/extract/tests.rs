@@ -310,6 +310,59 @@ fn batched_documents_equal_each_document_alone_cpu(){
     }
 }
 
+/// The refinement call on its listed documents (`ChainCall::documents_subset`) extracts what the
+/// whole call it replaced did (`EVERY_DOCUMENT`): three documents, two trajectories each, as one
+/// batch, one reaching its call cap while the others continue and one at the slot ceiling, so
+/// stopped rows sit unlisted beside listed ones. Same seeds: identical decisions (every draw), and
+/// every report row at 1e-5.
+fn listed_documents_extraction_equals_the_whole_call(device:Device){
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
+        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=2;
+    // Above every δ of this untrained model: no decision rests on a near tie (as the batched test).
+    config.guidance.dependence_threshold=1e3;
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    let texts=["Ada Lovelace worked with Charles Babbage in London.",
+        "Marie Curie met Pierre Curie in Paris.",
+        "Alan Turing studied in Cambridge. Turing then moved to Manchester."];
+    let limits=[(3,2),(1,3),(3,4)].map(|(max_slots,max_calls)|ExtractionLimits{max_slots,max_calls,deadline:None});
+    let ids=["early","capacity","open"];
+    let documents=(0..3).map(|index|DocumentRequest{id:ids[index],raw:texts[index].as_bytes(),provided:None,
+        mode:ExtractionMode::ProposedEntities,facts:None,
+        request:ExtractionRequest{source:"redfm",language:"en",limits:limits[index]},gold:None}).collect::<Vec<_>>();
+    let ontologies=(0..3).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
+    STAND_IN_ENCODER.with(|cell|cell.set(true));
+    let run=|every:bool|{
+        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(every));
+        let extractions=extractor.extract_documents(&documents,&ontologies,&relations).into_iter()
+            .map(|result|result.unwrap().0).collect::<Vec<_>>();
+        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(false));
+        extractions
+    };
+    let (whole,listed)=(run(true),run(false));
+    STAND_IN_ENCODER.with(|cell|cell.set(false));
+    let calls=whole.iter().map(|extraction|extraction.refinement.steps.len()).collect::<Vec<_>>();
+    assert!(calls[0]<calls[1].max(calls[2]),"a document stops while the batch continues: {calls:?}");
+    for (index,(whole,listed)) in whole.iter().zip(&listed).enumerate() {
+        let (whole,listed)=(report(whole),report(listed));
+        assert_eq!(decision_digest(&whole),decision_digest(&listed),"document {index}: decisions");
+        assert_reports_close(&whole,&listed,&format!("document {index}"));
+    }
+}
+
+#[test]
+fn listed_documents_extraction_equals_the_whole_call_cpu(){listed_documents_extraction_equals_the_whole_call(Device::cpu());}
+
+#[test]
+fn listed_documents_extraction_equals_the_whole_call_gpu(){listed_documents_extraction_equals_the_whole_call(dre_core::gpu_device());}
+
 /// H099: eval_modes' `--gold-likelihood off` changes nothing but the gold block. One labelled
 /// document on a tiny CPU model (stand-in banks), extracted in one batch with the gold measurement
 /// on and off: the extractions have the same decisions and numbers; the rows eval_modes builds
