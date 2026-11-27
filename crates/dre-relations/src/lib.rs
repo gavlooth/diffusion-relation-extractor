@@ -6,6 +6,7 @@ pub mod relation_domains;
 pub mod failure;
 mod chain_gated;
 mod chain_kernels;
+mod chain_log_product;
 mod chain_likelihood;
 #[cfg(test)]
 mod chain_likelihood_tests;
