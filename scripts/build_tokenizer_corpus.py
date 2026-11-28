@@ -200,7 +200,8 @@ def collect(root):
                             script = "Mixed" if mixed_document else script_of(text, expected)
                             h = hashlib.sha256(text.encode()).digest()
                             key = hashlib.sha256(str(SEED).encode() + h).digest()
-                            db.execute("INSERT INTO lines VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET source=excluded.source,language=excluded.language,script=excluded.script,url=excluded.url,docid=excluded.docid,shard=excluded.shard,rownum=excluded.rownum,line=excluded.line WHERE (excluded.source,excluded.language,excluded.shard,excluded.rownum,excluded.line)<(lines.source,lines.language,lines.shard,lines.rownum,lines.line)", (h,key,source,language,script,text,record.get("url", ""),str(record.get("id", "")),path,rownum,line_no))
+                            docid = "" if record.get("id") is None else str(record["id"])
+                            db.execute("INSERT INTO lines VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET source=excluded.source,language=excluded.language,script=excluded.script,url=excluded.url,docid=excluded.docid,shard=excluded.shard,rownum=excluded.rownum,line=excluded.line WHERE (excluded.source,excluded.language,excluded.shard,excluded.rownum,excluded.line)<(lines.source,lines.language,lines.shard,lines.rownum,lines.line)", (h,key,source,language,script,text,record.get("url", ""),docid,path,rownum,line_no))
                             count += 1
                             if count >= limit: break
                         if count >= limit: break
@@ -275,11 +276,15 @@ def condition_source_budgets(cells, targets, budgets, caps, minima):
     raise ValueError("Source-conditioned temperature quotas do not converge within unique-data capacities")
 
 def remove_heldout_documents(db, rows):
-    """Remove complete source documents, keeping Wikipedia language partitions separate."""
+    """Remove complete source documents; absent IDs use immutable shard/row coordinates."""
+    db.execute("CREATE TEMP TABLE held_rows(source TEXT,shard TEXT,rownum INTEGER,PRIMARY KEY(source,shard,rownum)) WITHOUT ROWID")
+    db.executemany("INSERT OR IGNORE INTO held_rows VALUES (?,?,?)",
+                   [(r[0], r[6], r[7]) for r in rows])
     db.execute("CREATE TEMP TABLE held_docs(source TEXT,partition TEXT,docid TEXT,PRIMARY KEY(source,partition,docid)) WITHOUT ROWID")
     db.executemany("INSERT OR IGNORE INTO held_docs VALUES (?,?,?)",
-                   [(r[0], r[6].split("/", 1)[0] if r[0] == "wikipedia" else "", r[1]) for r in rows])
-    db.execute("DELETE FROM lines WHERE EXISTS (SELECT 1 FROM held_docs h WHERE h.source=lines.source AND h.docid=lines.docid AND h.partition=CASE WHEN lines.source='wikipedia' THEN substr(lines.shard,1,instr(lines.shard,'/')-1) ELSE '' END)")
+                   [(r[0], r[6].split("/", 1)[0] if r[0] == "wikipedia" else "", r[1])
+                    for r in rows if r[1] not in (None, "", "None")])
+    db.execute("DELETE FROM lines WHERE EXISTS (SELECT 1 FROM held_rows h WHERE h.source=lines.source AND h.shard=lines.shard AND h.rownum=lines.rownum) OR EXISTS (SELECT 1 FROM held_docs h WHERE h.source=lines.source AND h.docid=lines.docid AND h.partition=CASE WHEN lines.source='wikipedia' THEN substr(lines.shard,1,instr(lines.shard,'/')-1) ELSE '' END)")
 
 
 
@@ -288,8 +293,10 @@ def finalize(root, heldout, output, heldout_links=()):
     from scipy.optimize import Bounds, LinearConstraint, milp
     from scipy.sparse import lil_matrix, vstack
     db = connect(root)
-    if len(list(db.execute("SELECT source,path FROM shards"))) != len(inventory(root)):
-        raise ValueError("All nonempty source partitions must finish audit first")
+    audited = set(db.execute("SELECT source,path FROM shards"))
+    expected = {(task[0], task[4]) for task in inventory(root)}
+    if audited != expected:
+        raise ValueError(f"Source partition audit differs from pinned inventory: missing={sorted(expected-audited)}, unexpected={sorted(audited-expected)}")
     db.execute("CREATE INDEX IF NOT EXISTS language_shuffle_idx ON lines(language,shuffle)")
     db.execute("CREATE INDEX IF NOT EXISTS script_shuffle_idx ON lines(script,shuffle)")
     db.execute("CREATE INDEX IF NOT EXISTS document_id_idx ON lines(docid)")

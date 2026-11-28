@@ -28,6 +28,9 @@ Mixed-script classification examines the **complete source document**, so differ
 
 The finalizer re-audits unknown-language script partitions through one streaming primary-key scan. It does not repeatedly sort the full unknown-language partition for each 1,000-line batch.
 
+Finalization verifies the exact `(source, shard path)` set against the pinned inventory; an equal
+number of wrong or stale shards is not a completed audit.
+
 Allocation starts with `n_script^0.3`, then conditional `n_language,script^0.3`, with the specified minima, caps, and measured unique capacities. Proportional conditioning enforces source budgets, script bounds, language caps and unique cell capacities before integer allocation. This avoids flat unconditioned L1 optima that could arbitrarily remove tail languages when English is forced to one million lines. Integer allocation minimizes deviation from conditioned weights while enforcing exactly 80/10/10, Latin ≤30%, Han/other single scripts ≤12%, English ≤10%, other languages ≤8%, 1% regression-script minima up to available capacity, and 2% mixed-script reservation up to capacity. English Wikipedia (including `simple`) is ineligible because the fixed one-million-line FineWeb budget already exhausts the English cap. Infeasible production allocations fail rather than repeating tiny corpora or reducing the line count. Shortfalls refer to audited-pool capacity, not unmeasured publisher-wide capacity.
 
 Selection and external shuffle use seed **20261014**, ranking unique lines by seed-prefixed SHA256. `tokenizer-provenance.jsonl` records source, language, script, page URL/ID, immutable shard path, row/window coordinates, and normalized text checksum for every selected line. Full text and the per-line sidecar stay on the Spark.
@@ -46,6 +49,11 @@ The definitive supplemental SHA256 is `c6c3e9e646ed6f78e2497c3171cc03133e5f8f71c
 
 
 Tokenizer diagnostics reserve at least 200 unique real lines from every §1.1 regression language plus 200 additional mixed-script lines. Their **complete source documents** are removed from the training pool. These are tokenization/offset diagnostics, not extraction gold sets. Finalization rolls back candidate-database filtering after writing artifacts, so failed/repeated finalization does not accumulate old diagnostic exclusions.
+
+Diagnostic document reservation uses immutable `(source, shard, row)` coordinates for every selected
+line, plus publisher document IDs where present (Wikipedia IDs remain language-partition scoped).
+Missing IDs do not merge unrelated documents into a single empty-ID document. These builder fixes do
+not regenerate or change the already published tokenizer, corpus manifest, or historical measurements.
 
 ## Spark commands
 

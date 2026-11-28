@@ -1,7 +1,7 @@
 //! Four-stream initialization (spec §1.2): `X_ts = scale_s ⊙ e_t + offset_s` from the projected token
 //! features `e_t ∈ R[d]`, with trainable per-stream scales and offsets that start near `1` and `0`, so the
 //! four streams begin near-identical but slightly perturbed. Padded positions are exactly `0`.
-// Simplification E03 (task adaptation): all four streams derive from the same token embedding and differ
+// Simplification E03 (spec design): all four streams derive from the same token embedding and differ
 // only by per-stream affine parameters; they are not four independently encoded views of the source.
 
 use burn::module::Param;

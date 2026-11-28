@@ -1,3 +1,7 @@
+//! Simplification E21 (coverage boundary): these ignored device diagnostics cover generic math,
+//! dispatch, BF16 support and SwiGLU autodiff, not encoder/attention-kernel admission.
+//! Component-specific attention and encoder regressions live in their own crates.
+
 #[cfg(test)]
 mod tests {
     use burn::{

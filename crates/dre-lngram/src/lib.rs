@@ -44,7 +44,7 @@ pub struct LngramConfig {
     /// Width of the input and output features.
     #[config(default = 640)]
     pub d_model: usize,
-    // Simplification E12 (task adaptation): defaults are independent configuration dimensions:
+    // Simplification E12 (spec design): defaults are independent configuration dimensions:
     // routes=64, bits_per_route=4, memory_dim=8 and orders=[2,3]; none of the first three constrains orders.
     /// Number of discrete routes `R`.
     #[config(default = 64)]
@@ -87,12 +87,19 @@ pub struct LngramConfig {
 impl LngramConfig {
     /// Symbols per route, `K = 2^bits_per_route`.
     pub fn alphabet(&self) -> usize {
+        assert!((1..=16).contains(&self.bits_per_route), "bits_per_route must be in 1..=16");
         1 << self.bits_per_route
     }
 
-    /// Rows of the table for `order`: `R · K^order`.
+    /// Rows of the table for `order`: `R · K^order`, within the routing kernel's i32 address space.
     pub fn table_rows(&self, order: usize) -> usize {
-        self.routes * self.alphabet().pow(order as u32)
+        assert!(self.routes > 0, "Lngram needs at least one route");
+        assert!(order > 0, "n-gram orders start at 1");
+        let exponent = u32::try_from(order).expect("n-gram order exceeds u32");
+        self.alphabet().checked_pow(exponent)
+            .and_then(|rows| self.routes.checked_mul(rows))
+            .filter(|&rows| rows <= i32::MAX as usize)
+            .expect("Lngram table exceeds i32 address space")
     }
 
     pub fn init(&self, device: &Device) -> Lngram {
@@ -102,10 +109,9 @@ impl LngramConfig {
         sorted.dedup();
         assert!(sorted.len() == self.orders.len(), "n-gram orders must be distinct: {:?}", self.orders);
         assert!(sorted[0] >= 1, "n-gram orders start at 1: {:?}", self.orders);
-        assert!((1..=16).contains(&self.bits_per_route), "bits_per_route must be in 1..=16");
+        // Validate the exact exponential support before allocation or narrowing to kernel indices.
         for &order in &self.orders {
-            let rows = self.table_rows(order);
-            assert!(rows <= i32::MAX as usize, "table for order {order} has {rows} rows, more than i32 addresses");
+            self.table_rows(order);
         }
         let weights = Initializer::Normal { mean: 0.0, std: self.init_std };
         let norm = || RmsNormConfig::new(self.d_model).with_epsilon(self.norm_epsilon).init(device);

@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn lngram_config_address_space_is_checked_before_allocation() {
+    let native = LngramConfig::new();
+    assert_eq!(native.table_rows(2), 16_384);
+    assert_eq!(native.table_rows(3), 262_144);
+    let binary = LngramConfig::new().with_routes(1).with_bits_per_route(1);
+    assert_eq!(binary.table_rows(30), 1usize << 30);
+    assert!(std::panic::catch_unwind(|| binary.table_rows(31)).is_err());
+    assert!(std::panic::catch_unwind(|| native.table_rows(16)).is_err());
+    assert!(std::panic::catch_unwind(|| native.table_rows(usize::MAX)).is_err());
+    assert!(std::panic::catch_unwind(|| native.table_rows(0)).is_err());
+    assert!(std::panic::catch_unwind(|| LngramConfig::new().with_routes(usize::MAX).table_rows(1)).is_err());
+    assert!(std::panic::catch_unwind(|| LngramConfig::new().with_routes(0).table_rows(1)).is_err());
+    assert!(std::panic::catch_unwind(|| LngramConfig::new().with_bits_per_route(usize::MAX).alphabet()).is_err());
+}
+
 // This oracle is scalar arithmetic over small explicit CUDA operands, not a CPU
 // model backend. The probability VJP is independently checked by differences.
 fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[i32], order: usize, expectation: bool) -> Vec<f64> {

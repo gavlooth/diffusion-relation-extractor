@@ -52,13 +52,13 @@ class CorpusPolicyTests(unittest.TestCase):
     def test_reserving_wikipedia_page_keeps_same_number_in_another_language(self):
         import sqlite3
         with sqlite3.connect(":memory:") as db:
-            db.execute("CREATE TABLE lines(source TEXT,docid TEXT,shard TEXT)")
-            db.executemany("INSERT INTO lines VALUES (?,?,?)", [
-                ("wikipedia", "17", "20231101.el/train-0.parquet"),
-                ("wikipedia", "17", "20231101.el/train-1.parquet"),
-                ("wikipedia", "17", "20231101.ja/train-0.parquet"),
-                ("wikipedia", "18", "20231101.el/train-0.parquet"),
-                ("fineweb", "17", "data/train-0.parquet"),
+            db.execute("CREATE TABLE lines(source TEXT,docid TEXT,shard TEXT,rownum INTEGER)")
+            db.executemany("INSERT INTO lines VALUES (?,?,?,?)", [
+                ("wikipedia", "17", "20231101.el/train-0.parquet", 0),
+                ("wikipedia", "17", "20231101.el/train-1.parquet", 1),
+                ("wikipedia", "17", "20231101.ja/train-0.parquet", 0),
+                ("wikipedia", "18", "20231101.el/train-0.parquet", 1),
+                ("fineweb", "17", "data/train-0.parquet", 0),
             ])
             corpus.remove_heldout_documents(db, [
                 ("wikipedia", "17", "held-out", "ell", "Grek", "", "20231101.el/train-0.parquet", 0),
@@ -68,6 +68,36 @@ class CorpusPolicyTests(unittest.TestCase):
                 ("wikipedia", "18", "20231101.el/train-0.parquet"),
                 ("wikipedia", "17", "20231101.ja/train-0.parquet"),
             ])
+
+    def test_reserving_document_without_id_removes_only_its_complete_row(self):
+        import sqlite3
+        for missing in ("", "None", None):
+            with self.subTest(docid=missing), sqlite3.connect(":memory:") as db:
+                db.execute("CREATE TABLE lines(source TEXT,docid TEXT,shard TEXT,rownum INTEGER,text TEXT)")
+                db.executemany("INSERT INTO lines VALUES (?,?,?,?,?)", [
+                    ("fineweb2", missing, "data/train-0.parquet", 7, "diagnostic"),
+                    ("fineweb2", missing, "data/train-0.parquet", 7, "same document"),
+                    ("fineweb2", missing, "data/train-0.parquet", 8, "different document"),
+                    ("fineweb2", missing, "data/train-1.parquet", 7, "different shard"),
+                    ("fineweb", missing, "data/train-0.parquet", 7, "different source"),
+                ])
+                corpus.remove_heldout_documents(db, [
+                    ("fineweb2", missing, "diagnostic", "ell", "Grek", "", "data/train-0.parquet", 7),
+                ])
+                self.assertEqual({row[0] for row in db.execute("SELECT text FROM lines")},
+                                 {"different document", "different shard", "different source"})
+
+    def test_finalization_requires_exact_pinned_shards_not_equal_counts(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with corpus.connect(root) as db:
+                db.execute("INSERT INTO shards VALUES (?,?,?)", ("fineweb2", "wrong.parquet", "{}"))
+            task = ("fineweb2", "ell_Grek", "ell", "Grek", "pinned.parquet", 1)
+            with patch.object(corpus, "inventory", return_value=[task]):
+                with self.assertRaisesRegex(ValueError, "missing=.*pinned.parquet.*unexpected=.*wrong.parquet"):
+                    corpus.finalize(root, [], root / "manifest.json")
 
     def test_code_switching_has_separate_stratum(self):
         self.assertEqual(corpus.script_of("English words العربية المكتوبة", "Arab"), "Mixed")

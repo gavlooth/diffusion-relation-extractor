@@ -37,6 +37,11 @@ e^(n)_t     = Concat_r E^(n)[g^(n)_{t,r}]                    [R·d_m]
 e^(n)_t     = 0 when the n-gram ending at t is not complete (see "Prefix positions")
 ```
 
+Configuration computes `R·K^n` with checked exponentiation/multiplication and rejects zero routes,
+zero order, host overflow, and supports larger than `i32::MAX` before allocation. This bound comes
+from the routing kernels' signed 32-bit addresses, not a restriction to the default two orders.
+The native tables and all accepted addresses are unchanged.
+
 Context-aware readout (§2.4, single-table version, `inject` in `Single_table_Lngram.py`):
 
 ```text
