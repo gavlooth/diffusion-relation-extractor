@@ -8,6 +8,8 @@
 //! span more than that across states). Only the transfer's matrix product is linear.
 use burn::prelude::*;
 
+use crate::chain_log_product::{log_product, log_product_derivative};
+
 /// Smallest positive normal f32; masses at or below zero read as −∞ in log space.
 const TINY: f32 = f32::MIN_POSITIVE;
 
@@ -21,26 +23,6 @@ pub(crate) fn safe_log<const D: usize>(x: Tensor<D>) -> Tensor<D> {
 pub(crate) fn finite_shift<const D: usize>(shift: Tensor<D>) -> Tensor<D> {
     let infinite = shift.clone().is_inf();
     shift.mask_fill(infinite, 0.0)
-}
-
-/// log Σ_v exp(a[d,q,v] + b[d,v,z]) by a shifted matrix product, `[D,Q,S]`.
-/// Exact for any shift; the shifts are the row maxima of each side.
-pub(crate) fn log_product(a: Tensor<3>, b: Tensor<3>) -> Tensor<3> {
-    let left = finite_shift(a.clone().max_dim(2));
-    let right = finite_shift(b.clone().max_dim(1));
-    safe_log((a - left.clone()).exp().matmul((b - right.clone()).exp())) + left + right
-}
-
-/// ∂/∂a `[D,Q,V]` and ∂/∂b `[D,V,S]` of Σ_{q,z} d[q,z] · log_product(a, b)[q,z]: each
-/// value's share e^{a + b − log_product} of state z, weighted by d and summed.
-pub(crate) fn log_product_derivative(a: Tensor<3>, b: Tensor<3>, derivative: Tensor<3>) -> (Tensor<3>, Tensor<3>) {
-    let left = finite_shift(a.clone().max_dim(2));
-    let right = finite_shift(b.clone().max_dim(1));
-    let (a, b) = ((a - left).exp(), (b - right).exp());
-    let total = a.clone().matmul(b.clone());
-    let empty = total.clone().lower_equal_elem(0.0);
-    let ratio = (derivative / total.clamp_min(TINY)).mask_fill(empty, 0.0);
-    (a.clone() * ratio.clone().matmul(b.clone().swap_dims(1, 2)), b * a.swap_dims(1, 2).matmul(ratio))
 }
 
 /// Shift each row of a log message to maximum 0 and add the shift to `scale`; a row

@@ -14,7 +14,8 @@ use burn::prelude::*;
 
 use crate::chain_circuit::*;
 use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, Forward,
-    Intrinsic, Transfer, backward, complement_derivatives, endpoint_derivatives, finite_shift, forward, log_product_derivative};
+    Intrinsic, Transfer, backward, complement_derivatives, endpoint_derivatives, finite_shift, forward};
+use crate::chain_log_product::log_product_derivative;
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.

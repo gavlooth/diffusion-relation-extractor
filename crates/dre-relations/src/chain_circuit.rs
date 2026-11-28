@@ -8,7 +8,8 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 
-use crate::chain_kernels::{AliasEntry, ChainInputs, Intrinsic, Transfer, finite_shift, log_product};
+use crate::chain_kernels::{AliasEntry, ChainInputs, Intrinsic, Transfer, finite_shift};
+use crate::chain_log_product::log_product;
 use crate::plan::{boolean, int};
 use crate::pointer::PointerEndpoint;
 use crate::pointer::SourcePointerContext;
