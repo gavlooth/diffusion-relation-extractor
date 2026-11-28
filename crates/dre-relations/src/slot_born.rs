@@ -378,7 +378,23 @@ impl CountPrior {
             log_mass+=((shape+m as f64)/(m as f64+1.0)).ln()+ratio.ln();
             held+=log_mass.exp();
         }
-        Ok((1.0-held).max(0.0))
+        // Above the mode, sum the decreasing tail directly: 1 - held would erase small
+        // positive tails and could incorrectly report a capacity-limited run as a natural stop.
+        let first = remaining as f64 + 1.0;
+        let next_ratio = (shape + first) / (first + 1.0) * ratio;
+        if next_ratio <= 1.0 {
+            let mut mass = (log_mass + ((shape + remaining as f64) / first).ln() + ratio.ln()).exp();
+            let mut tail = mass;
+            let mut missing = first;
+            loop {
+                mass *= (shape + missing) / (missing + 1.0) * ratio;
+                let next = tail + mass;
+                if next == tail { return Ok(tail.min(1.0)); }
+                tail = next;
+                missing += 1.0;
+            }
+        }
+        Ok((1.0-held).clamp(0.0,1.0))
     }
 }
 
@@ -646,6 +662,25 @@ mod tests {
         println!("H112_CLOCK {}",serde_json::json!({"rows":report,"invariant_failures":invariant_failures,"cease_failures":cease_failures}));
         assert_eq!(invariant_failures,0,"n + E[m] departs from mu0 by more than 1e-9 on some prior at f = 1");
         assert_eq!(cease_failures,0,"openings do not cease by call 10 for some prior and fill share");
+    }
+
+    #[test]
+    fn missing_mass_beyond_preserves_positive_tails_below_cdf_precision() {
+        // NegBin(shape=1, ratio=1/2) is geometric: P(m > R) = 2^(-R-1).
+        let geometric = CountPrior { mean: 1.0, dispersion: 1.0 };
+        for remaining in [0usize, 10, 60, 100] {
+            let expected = 0.5f64.powi(remaining as i32 + 1);
+            let actual = geometric.missing_mass_beyond(0.0, 1.0, remaining).unwrap();
+            assert!(actual > 0.0);
+            assert!((actual / expected - 1.0).abs() < 1e-12, "{remaining}: {actual} != {expected}");
+        }
+        // Shape two has P(m > R) = (R + 3) / 2^(R + 2), independently summed in closed form.
+        let shape_two = CountPrior { mean: 2.0, dispersion: 2.0 };
+        for remaining in [0usize, 10, 60, 100] {
+            let expected = (remaining as f64 + 3.0) * 0.5f64.powi(remaining as i32 + 2);
+            let actual = shape_two.missing_mass_beyond(0.0, 1.0, remaining).unwrap();
+            assert!((actual / expected - 1.0).abs() < 1e-12, "{remaining}: {actual} != {expected}");
+        }
     }
 
     #[test]

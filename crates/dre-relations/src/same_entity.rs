@@ -439,10 +439,11 @@ impl SameEntityLinker {
 
     /// `a_m = [h_start; h_end; interior mean]` for the mentions `used`, `[used, 3h]`. The interior is the span without
     /// its first and last token, `[start + 1, end − 1)`; its mean is `(prefix[end − 1] − prefix[start + 1]) / (width − 2)`
-    /// from one row prefix sum, and exactly 0 for mentions of 1 or 2 tokens (same prefix index on both sides).
+    /// from a document-local prefix sum, and exactly 0 for mentions of 1 or 2 tokens.
     /// If every used interior is empty, no mask or prefix is needed. Otherwise tokens outside the used interiors
     /// are selected to zero before the sum, so unrelated nonfinite source positions cannot contaminate a valid
-    /// mention. Memory is `O(B·T·h + used·h)` whatever the span lengths.
+    /// mention. Prefixes restart per document to avoid cancellation from another document's large values.
+    /// Memory is `O(B·T·h + used·h)` whatever the span lengths.
     fn mention_vectors(&self, source: Tensor<3>, all: &[LinkMention], used: &[usize]) -> Tensor<2> {
         let [rows, tokens, hidden] = source.dims();
         let device = source.device();
@@ -458,17 +459,20 @@ impl SameEntityLinker {
         let mut lower = Vec::with_capacity(count);
         let mut widths = Vec::with_capacity(count);
         let mut interiors = Vec::with_capacity(count);
+        let mut documents = BTreeMap::<(usize, usize), (usize, usize, usize)>::new();
         for m in used.iter().map(|&m| &all[m]) {
             debug_assert!(m.row<rows&&m.token_start<m.token_end&&m.token_end<=tokens,"mention source interval outside physical source");
             starts.push((m.row * tokens + m.token_start) as i32);
             ends.push((m.row * tokens + m.token_end - 1) as i32);
             let interior_start = m.token_start + 1;
             let interior_end = (m.token_end - 1).max(interior_start);
-            upper.push((m.row * (tokens + 1) + interior_end) as i32);
-            lower.push((m.row * (tokens + 1) + interior_start) as i32);
             widths.push((interior_end - interior_start).max(1) as f32);
             if interior_start < interior_end {
                 interiors.push((m.row, interior_start, interior_end));
+                documents.entry((m.row, m.document)).and_modify(|range| {
+                    range.0 = range.0.min(interior_start);
+                    range.1 = range.1.max(interior_end);
+                }).or_insert((interior_start, interior_end, 0));
             }
         }
         let int = |values: Vec<i32>, axis_rows: usize| {
@@ -482,11 +486,29 @@ impl SameEntityLinker {
         } else {
             let outside = crate::plan::source_union_missing(rows, tokens, interiors, &device);
             let clean = source.clone().mask_fill(outside, 0.0);
-            let prefix = Tensor::cat(vec![Tensor::zeros([rows, 1, hidden], &device), clean.cumsum(1)], 1)
-                .reshape([rows * (tokens + 1), hidden]);
+            let mut pieces = Vec::with_capacity(2 * documents.len());
+            let mut prefix_rows = 0;
+            for (&(row, _), range) in &mut documents {
+                range.2 = prefix_rows;
+                pieces.push(Tensor::zeros([1, hidden], &device));
+                pieces.push(clean.clone().slice([row..row + 1, range.0..range.1])
+                    .cumsum(1).reshape([range.1 - range.0, hidden]));
+                prefix_rows += range.1 - range.0 + 1;
+            }
+            for m in used.iter().map(|&m| &all[m]) {
+                if m.token_end - m.token_start > 2 {
+                    let &(first, _, base) = &documents[&(m.row, m.document)];
+                    lower.push((base + m.token_start + 1 - first) as i32);
+                    upper.push((base + m.token_end - 1 - first) as i32);
+                } else {
+                    lower.push(0);
+                    upper.push(0);
+                }
+            }
+            let prefix = Tensor::cat(pieces, 0);
             let widths = Tensor::<2>::from_data(TensorData::new(widths, [count, 1]), &device);
-            (prefix.clone().select(0, int(upper, rows * (tokens + 1)))
-                - prefix.select(0, int(lower, rows * (tokens + 1)))) / widths
+            (prefix.clone().select(0, int(upper, prefix_rows))
+                - prefix.select(0, int(lower, prefix_rows))) / widths
         };
         let flat = source.reshape([rows * tokens, hidden]);
         let start = flat.clone().select(0, int(starts,rows*tokens));
@@ -537,9 +559,9 @@ pub struct LinkedEntities {
 /// The number of decided links among one document's pairs, `probabilities` sorted descending: the
 /// decision is derived from the probabilities by the exact expected-F1 rule (the owner's rule of
 /// 2026-11-19 for inclusion, applied to links), with no threshold. Each pair is scored and trained
-/// alone (`link_targets`), so the true links are independent with these probabilities; under
-/// independence an F1-optimal set holds the most probable pairs (Lewis 1995, the probability
-/// ranking principle for F), so only its size k is chosen. With A the true links among the k and
+/// alone (`link_targets`); using independent Bernoulli links is a decision surrogate, not a
+/// joint law established by that training. Under this assumption an F1-optimal set holds the most
+/// probable pairs (Lewis 1995, the probability ranking principle for F), so only its size k is chosen. With A the true links among the k and
 /// B the rest, E[F1_k] = E[2A / (k + A + B)] for k ≥ 1, and 1/(k + s) = ∫₀¹ x^{k+s−1} dx gives
 /// E[F1_k] = 2 ∫₀¹ x^k G(x) Σ_{i<k} p_i / (1 − p_i + p_i x) dx, G(x) = Π_i (1 − p_i + p_i x): a
 /// polynomial of degree k + n − 1 ≤ 2n − 1, which n-point Gauss–Legendre integrates exactly.
@@ -960,6 +982,26 @@ mod tests {
         assert!(linker.mlp.first.weight.val().grad(&gradients).is_none(), "MLP received a gradient");
         let source = h.grad(&gradients).expect("anchor gradient").into_data().try_to_vec_as::<f32>().expect("float data");
         assert!(source.iter().all(|&g| g == 0.0));
+    }
+
+    #[test]
+    fn mention_interior_values_and_gradients_ignore_other_packed_documents() {
+        let device = Device::ndarray().autodiff();
+        let linker = SameEntityLinkerConfig::new().with_source_hidden(1).init(&device);
+        let mentions = [
+            mention(0, 0, (0, 3), (0, 3), "abc"),
+            mention(0, 1, (4, 8), (0, 4), "defg"),
+        ];
+        let source = Tensor::<3>::from_data(
+            TensorData::new(vec![0.0f32, 1e20, 0.0, f32::NAN, 0.0, 3.0, 5.0, 0.0, f32::NAN], [1, 9, 1]),
+            &device,
+        ).require_grad();
+        let vectors = linker.mention_vectors(source.clone(), &mentions, &[0, 1]);
+        let target = vectors.slice([1..2, 2..3]);
+        assert_eq!(target.clone().to_data().try_to_vec_as::<f32>().unwrap(), vec![4.0]);
+        let gradients = target.sum().backward();
+        assert_eq!(source.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(),
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0]);
     }
 
     #[test]
