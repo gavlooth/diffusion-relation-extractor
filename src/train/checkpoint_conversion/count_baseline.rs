@@ -27,9 +27,12 @@ pub fn convert_count_baseline(source: &Path, target: &Path, seed: u64) -> Result
     let mut model = super::super::checkpoint_bundle::load_count_baseline_source(source, &device)?.model;
     device.seed(seed);
     model.denoiser.reset_count_network(&device);
-    copy_members(source, &temporary.0, &original, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE])?;
+    copy_members(source, &temporary.0, &original, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, objective::MOMENTUM])?;
     let mut config = read_json(&source.join(CONFIG_FILE))?;
     config["model"] = json!(crate::config::TRIPLET_MODEL);
+    let mut manifest = original.clone();
+    upgrade_weighting(&mut config, &mut manifest)?;
+    objective::copy_completed_flows(source, &temporary.0, model.denoiser.chain_circuit.states())?;
     write_json(&temporary.0.join(CONFIG_FILE), &config)?;
     super::super::checkpoint_bundle::write_same_inventory(&model, &source.join(WEIGHTS_FILE), &temporary.0.join(WEIGHTS_FILE))?;
     let tensors = |path: &Path| Reader::from_file_exact(path).and_then(Reader::into_tensors).map_err(weights_error);
@@ -74,12 +77,11 @@ pub fn convert_count_baseline(source: &Path, target: &Path, seed: u64) -> Result
         "source_manifest_sha256": source_hash, "optimizer_steps": original.optimizer_steps, "reset_seed": seed,
         "identical_tensors": identical, "reset_parameters": tensor_inventory(&reset)?,
         "zeroed_adam_moments": zeroed, "zeroed_adam_clocks": clocks_reset,
-        "preservation": "every tensor outside the count network, every parameter ID, every other Adam moment and clock, circuit momentum, cursor, RNG, schedule and member unchanged; the count network is at its initial values under the seed (zero pooled projections, output layer and gates: the residual is zero)"});
+        "preservation": "non-count model and Adam state, completed circuit momentum, cursor, RNG and schedule retained; count network reset and no pending whole-row flows enter the new objective"});
     write_json(&temporary.0.join(COUNT_BASELINE_CONVERSION_FILE), &report)?;
-    let mut manifest = original.clone();
     manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
     manifest.ablation_switches.insert("count_baseline_conversion".into(), COUNT_BASELINE_CONVERSION_FORMAT.into());
-    update_files(&temporary.0, &mut manifest, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, COUNT_BASELINE_CONVERSION_FILE])?;
+    update_files(&temporary.0, &mut manifest, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, objective::MOMENTUM, COUNT_BASELINE_CONVERSION_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE), &manifest)?;
     unchanged(source, &original, &source_hash)?;
     closed_bundle(&temporary.0)?;

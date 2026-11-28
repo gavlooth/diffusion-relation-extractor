@@ -16,9 +16,9 @@ pub const NO_RELATION:&str="NO_RELATION";
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v18";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-/// S2 Eq.(7) per-document clean joint plus trusted pre-opening count target, inverse-noise
-/// weighting, S1 two passes and forward/own-trajectory exposure through the same transition.
-pub const JOINT_WEIGHTING_POLICY:&str="eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12";
+/// Only the hidden fields of forward survivors receive the inverse-noise weight.
+/// Own-trajectory targets, the rest of the joint event and the trusted count retain unit weight.
+pub const JOINT_WEIGHTING_POLICY:&str="eq7_inverse_t_forward_hidden_survivors_unit_remaining_document_joint_v13";
 pub const CIRCUIT_POLICY:&str="codpula_chain_shared_transition_end_stop_gates_slot_grids_v2";
 pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3";
 /// Anemone momentum on the Eq.(9) flows (S2 A.1 "Anemone EM with momentum 0.9").
@@ -425,9 +425,10 @@ mod validation_tests {
     }
 
     #[test]
-    fn h070_rejects_old_objective_and_random_policies_on_native_resume() {
+    fn native_resume_rejects_superseded_weighting_and_random_policies() {
         let mut value=serde_json::to_value(config()).unwrap();
         for (key,old) in [("joint_weighting_policy","eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11"),
+            ("joint_weighting_policy","eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12"),
             ("proposal_rng_policy","document_occurrence_logical_slot_semantic_field_noise_purpose_v4")] {
             let current=value["train"][key].clone();
             value["train"][key]=serde_json::json!(old);

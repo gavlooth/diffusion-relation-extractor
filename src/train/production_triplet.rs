@@ -30,7 +30,7 @@ const LIFETIME_PURPOSE: usize = 42;
 const ALIAS_PURPOSE: usize = 43;
 const REVEAL_PURPOSE: usize = 44;
 const EXPOSURE_PURPOSE: usize = 45;
-/// S2 Table 5 inverse-mask weighting.
+/// S2 Table 5 inverse-mask weighting, restricted to forward-hidden survivor fields.
 const INVERSE_MASK_FLOOR: f64 = 1e-2;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -476,6 +476,31 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
     ContentTarget{joint,byte_points,positive_fields,empties,excluded_slots}
 }
 
+/// B contains only the original forward survivors' hidden clean fields. The full event T
+/// retains newborn content, EMPTY, checked negatives and duplicate exclusions. Both partitions
+/// must use the original condition C: making B the API's condition would also change soft
+/// evidence selection and the prescribed gradients of revealed fields.
+fn forward_hidden_target(condition:&ChainEvidence,target:&ChainEvidence,survivors:usize)->(ChainEvidence,usize){
+    let mut bound=condition.clone();
+    let mut fields=0;
+    for slot in 0..survivors {
+        for field in 0..CHAIN_FIELDS {
+            if matches!(condition.fields[slot][field],FieldEvidence::Hidden)
+                && !matches!(target.fields[slot][field],FieldEvidence::Hidden) {
+                bound.fields[slot][field]=target.fields[slot][field].clone();
+                fields+=1;
+            }
+        }
+    }
+    (bound,fields)
+}
+
+/// NLL(T|C) + (w−1) NLL(B|C) = w NLL(B|C) + NLL(T|B,C), under ONE fixed joint.
+/// Own rows have no forward bound; all their targets and every count target keep unit weight.
+fn forward_hidden_extra_weight(own:bool,level:f64)->f64{
+    if own {0.0} else {1.0/level.max(INVERSE_MASK_FLOOR)-1.0}
+}
+
 /// One document of a microbatch: its example, packed encoder row and token range there.
 struct BatchDocument { index:usize, packed:usize, range:std::ops::Range<usize> }
 
@@ -845,6 +870,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let known_negative=(0..rows).map(|row|absent_count[row]>0&&after[row]>0).collect::<Vec<_>>();
         let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
         let mut repeat_excluded=vec![0;rows];
+        let mut forward_fields=vec![0;rows];
+        let extra_weights=docs.iter().zip(&levels).map(|(doc,&level)|forward_hidden_extra_weight(doc.own,level)).collect::<Vec<_>>();
+        let mut forward_nll=Tensor::<1>::zeros([rows],device);
+        let mut forward_extra=Tensor::<1>::zeros([rows],device);
         let mut content=Tensor::<1>::zeros([rows],device);
         let mut byte=Tensor::<1>::zeros([rows],device);
         if after.iter().any(|&count|count>0) {
@@ -864,6 +893,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let conditions=(0..rows).map(|row|if docs[row].own{supplied_condition(&attached,&state,row)}else{Ok(evidence[row].clone())})
                 .collect::<Result<Vec<_>,String>>()?;
             let mut targets=conditions.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
+            let mut forward_targets=conditions.clone();
             let mut byte_targets=targets.clone();
             let mut byte_rows=vec![false;rows];
             // Every row is placed under the same conditions: one marginal computation for all.
@@ -885,6 +915,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     }
                     byte_targets[row]=tokens;byte_rows[row]=true;
                 }
+                let (forward,fields)=forward_hidden_target(&conditions[row],&target.joint,doc.survivors.len());
+                forward_targets[row]=forward;forward_fields[row]=fields;
                 targets[row]=target.joint;
             }
             drop(targets_profile);
@@ -892,13 +924,26 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             if scored.contains(&true) {
                 let _component=dre_core::profile::component("attached_event_likelihood",||device.clone());
                 let mask=|flags:&[bool]|Tensor::<1>::from_floats(flags.iter().map(|&flag|if flag {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),device);
-                let nll=if device.is_autodiff(){
+                let (nll,leaves)=if device.is_autodiff(){
                     let (nll,leaves)=attached.call.event_nll_with_flows(&targets,&conditions);
+                    (nll,Some(leaves))
+                }else{(attached.call.event_nll(&targets,&conditions),None)};
+                let mut forward_leaves=None;
+                if forward_fields.iter().any(|&fields|fields>0) {
+                    let nll=if device.is_autodiff(){
+                        let (nll,leaves)=attached.call.event_nll_with_flows(&forward_targets,&conditions);
+                        forward_leaves=Some(leaves);nll
+                    }else{attached.call.event_nll(&forward_targets,&conditions)};
+                    forward_nll=nll*mask(&forward_fields.iter().map(|&fields|fields>0).collect::<Vec<_>>());
+                    forward_extra=forward_nll.clone()*Tensor::<1>::from_floats(
+                        extra_weights.iter().map(|&weight|weight as f32).collect::<Vec<_>>().as_slice(),device);
+                }
+                if let Some(leaves)=leaves {
                     let reach=attached.call.reach(&(0..rows).map(|row|ChainEvidence::hidden(after[row])).collect::<Vec<_>>(),
                         &scored.iter().map(|&scored|if scored {1.0} else {0.0}).collect::<Vec<_>>());
-                    flow_leaves.push((leaves,reach,scored.iter().filter(|&&scored|scored).count(),variables.iter().sum::<usize>()));
-                    nll
-                }else{attached.call.event_nll(&targets,&conditions)};
+                    // Two event partitions, but one document reach and one original target count.
+                    flow_leaves.push((leaves,forward_leaves,reach,scored.iter().filter(|&&scored|scored).count(),variables.iter().sum::<usize>()));
+                }
                 // Documents without a target variable have no content term.
                 content=nll*mask(&scored);
                 if byte_rows.contains(&true) {
@@ -929,26 +974,31 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let loss_profile=dre_core::profile::component("attached_loss_linker",||device.clone());
         let count=Tensor::cat(count_terms,0);
         let nll=content+count.clone();
-        // Simplification T09 (unsupported reuse): inverse-time weight, floored at 0.01, multiplies the whole content-plus-categorical-count event on forward and own rows, not only the forward hidden-field terms derived at rate 1/t.
-        let weights=levels.iter().map(|&level|1.0/level.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
+        // Simplification T09 (paper rule / task adaptation): inverse-time weighting applies only
+        // to forward-hidden survivor fields B. Chain rule preserves the full original event T:
+        // NLL(T|C)+(w−1)NLL(B|C)=w NLL(B|C)+NLL(T|B,C). Own rows and count keep unit weight.
+        let weighted_nll=nll.clone()+forward_extra.clone();
         // Simplification T10 (design choice): the entity linker is an auxiliary loss, separate from the diffusion joint and not multiplied by inverse-level weight.
         let linker=Tensor::cat(documents.iter().map(|document|linker_loss(model,&source,examples,std::slice::from_ref(document)))
             .collect::<Result<Vec<_>,_>>()?,0);
-        let values=host(Tensor::cat(vec![nll.clone().inner(),byte.inner(),count.inner(),linker.clone().inner()],0));
-        loss=loss+(nll*Tensor::<1>::from_floats(weights.iter().map(|&weight|weight as f32).collect::<Vec<_>>().as_slice(),device)+linker)
-            .sum()/normalizer;
+        let values=host(Tensor::cat(vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
+            weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner()],0));
+        loss=loss+(weighted_nll+linker).sum()/normalizer;
         drop(loss_profile);
         for row in 0..rows {
             let doc=&docs[row];
-            let values=[values[row],values[rows+row],values[2*rows+row],values[3*rows+row]];
+            let values=[values[row],values[rows+row],values[2*rows+row],values[3*rows+row],
+                values[4*rows+row],values[5*rows+row],values[6*rows+row]];
             if values.iter().any(|v|!v.is_finite()){return Err(format!("non-finite slot-born objective in {}: {values:?}",examples[batch[row].index].record.id));}
-            let weighted=values[0]*weights[row] as f32;
+            let weighted=values[4];
             let level=levels[row];
             let soft=doc.soft&&before[row]>0;
             let variables=variables[row]+usize::from(missing[row].is_some());
             let duplicates=duplicate_slots[row];
             for (field,value) in [(M::Objective,weighted/normalizer as f32),(M::LinkerLoss,values[3]/normalizer as f32),
                 (M::TargetVariables,variables as f32),(M::TargetNll,values[0]),(M::WeightedNll,weighted),(M::ByteNll,values[1]),
+                (M::ForwardHiddenFields,forward_fields[row] as f32),(M::ForwardHiddenNll,values[5]),
+                (M::ForwardHiddenExtraNll,values[6]),(M::UnitRemainderNll,values[0]-values[5]),
                 (M::CountNll,values[2]),(M::CountTargets,u8::from(missing[row].is_some()) as f32),(M::MissingTargets,missing[row].unwrap_or(0) as f32),
                 (M::CountOverflows,u8::from(beyond_capacity[row]) as f32),
                 (M::Documents,1.0),(M::ExhaustiveDocuments,u8::from(doc.complete) as f32),(M::LabelledFacts,doc.gold.len() as f32),
@@ -983,8 +1033,16 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let _phase=profile::phase("step.backward",||device.clone());
         let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};
         let flows_profile=dre_core::profile::component("flow_extract",||device.clone());
-        for (leaves,reach,documents,targets) in flow_leaves{
-            accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(leaves.extract(&grads),normalizer,reach,documents,targets),
+        for (leaves,forward_leaves,reach,documents,targets) in flow_leaves{
+            let mut flows=leaves.extract(&grads);
+            if let Some(leaves)=forward_leaves {
+                let extra=leaves.extract(&grads);
+                flows.positive.initial=flows.positive.initial+extra.positive.initial;
+                flows.positive.transition=flows.positive.transition+extra.positive.transition;
+                flows.negative.initial=flows.negative.initial+extra.negative.initial;
+                flows.negative.transition=flows.negative.transition+extra.negative.transition;
+            }
+            accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(flows,normalizer,reach,documents,targets),
                 model.denoiser.chain_circuit.states())?;
         }
         drop(flows_profile);

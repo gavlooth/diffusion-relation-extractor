@@ -554,6 +554,9 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
             level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
         Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) => Some("v15 checkpoint: its count network lacks the H095 state inputs; \
             convert it with convert_bundle count-inputs"),
+        Some(crate::config::TRIPLET_MODEL) if manifest.ablation_switches.get("joint_weighting_policy")
+            ==Some(&serde_json::json!(super::checkpoint_conversion::WHOLE_ROW_POLICY).to_string()) =>
+            Some("whole-row inverse-time objective: convert with convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256"),
         _ => None,
     };
     if let Some(conversion) = conversion { return Err(BundleError::Format(conversion.into())); }
@@ -573,6 +576,7 @@ pub(crate) fn load_count_baseline_source(dir: &Path, device: &Device) -> Result<
     }
     manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
     config["model"] = crate::config::TRIPLET_MODEL.into();
+    super::checkpoint_conversion::upgrade_weighting(&mut config,&mut manifest)?;
     read_native(dir, device, manifest, config)
 }
 

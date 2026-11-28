@@ -433,6 +433,7 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
         return Err(invalid("stopped source lacks its full retired circuit momentum register inventory"));
     }
     validate_native_circuit_momentum(&kept_momentum,states)?;
+    objective::clear_pending(&mut kept_momentum);
     let temporary=new_output(source,target)?;
     copy_members(source,&temporary.0,original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE])?;
     write_json(&temporary.0.join(CONFIG_FILE),&config)?;write_json(&temporary.0.join(RESUME_FILE),&resume_value)?;
@@ -445,7 +446,7 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
         "new_parameter_seed":seed,"initialized_parameters":tensor_inventory(&added)?,"trimmed_parameter_ids":trimmed,
         "removed_parameters":DROPPED_CHAIN_PARAMETERS,"removed_circuit_momentum":removed_momentum,"config":config_changes,
         "trusted_inventory_sha256":options.trusted_inventory_sha256,"max_slots":options.max_slots,"max_calls":options.max_calls,
-        "preservation":"retained tensor bytes, IDs, Adam moments/local clocks, circuit momentum, cursor, RNG and schedule unchanged; only initial-gate last output and matching moments sliced"});
+        "preservation":"retained tensor bytes, IDs, Adam moments/local clocks, completed circuit momentum, cursor, RNG and schedule unchanged; initial-gate last output and matching moments sliced; pending circuit flows restart under the new objective"});
     write_json(&temporary.0.join(FAITHFUL_CONVERSION_FILE),&report)?;
     let mut manifest=original.clone();manifest.ablation_switches=ablation_switches(&config);
     manifest.ablation_switches.insert("faithful_conversion".into(),"dre-h070-native-chain-conversion-1".into());

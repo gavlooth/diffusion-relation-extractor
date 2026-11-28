@@ -5,8 +5,10 @@
 //!   state-copying migration remains an explicit separate source schema.
 //! - `convert_bundle count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED`: a v15 bundle into the
 //!   current count network (H095: state scalars behind group gates); the law is unchanged.
+//! - `convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256`: continue a v18 whole-row-weighted
+//!   checkpoint under forward-hidden-only weighting without mixing two objectives in a pending update.
 use std::path::Path;
-use diffusion_relation_extractor::train::checkpoint_conversion::{convert_count_inputs,convert_to_faithful};
+use diffusion_relation_extractor::train::checkpoint_conversion::{convert_count_inputs,convert_objective,convert_to_faithful};
 use serde_json::json;
 
 fn main()->Result<(),Box<dyn std::error::Error>>{
@@ -18,7 +20,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
         }
         ["count-inputs",source,target,manifest_sha256,seed]=>
             (source,target,convert_count_inputs(Path::new(source),Path::new(target),manifest_sha256,seed.parse()?)?),
-        _=>return Err("usage: convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED | count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED".into()),
+        ["objective",source,target,manifest_sha256]=>
+            (source,target,convert_objective(Path::new(source),Path::new(target),manifest_sha256)?),
+        _=>return Err("usage: convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED | count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED | objective SOURCE NEW_DIR MANIFEST_SHA256".into()),
     };
     // The output loads as training and extraction load it (CPU backend, no GPU).
     let bundle=diffusion_relation_extractor::load_bundle(Path::new(target),&burn::prelude::Device::ndarray())?;

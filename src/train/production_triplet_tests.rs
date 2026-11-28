@@ -271,6 +271,117 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     assert!(residual.iter().all(|v|v.is_finite()) && residual.iter().any(|&v|v!=0.0));
 }
 
+/// T09 keeps the original full target, weighting only the forward survivors' hidden
+/// fields. Newborn content, EMPTY, checked negatives and alias-union repeat exclusions
+/// remain in the unit-weight conditional remainder; own rows have no forward term.
+#[test]
+fn forward_hidden_partition_keeps_newborns_and_exclusions_at_unit_weight_cpu(){
+    let gold=vec![GoldTriplet{label:1,alternatives:vec![
+        RawAlternative{tokens:[1,0,0,1,1],bytes:[0,1,0,1]},
+        RawAlternative{tokens:[1,0,1,1,1],bytes:[0,0,0,1]}]},
+        GoldTriplet{label:2,alternatives:vec![RawAlternative{tokens:[2,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let mut condition=ChainEvidence::hidden(3);
+    condition.fields[0][0]=FieldEvidence::Values(vec![1]);
+    let negative=TupleSet{relations:vec![2],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
+    for complete in [false,true] {
+        let full=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,0,2);
+        let original=full.joint.clone();
+        let (bound,fields)=forward_hidden_target(&condition,&full.joint,1);
+        assert_eq!(fields,4);
+        assert_eq!(bound.fields[0],full.joint.fields[0],"exact byte targets retained");
+        assert_eq!(&bound.fields[1..],&condition.fields[1..],"newborn and spare slots excluded from B");
+        assert_eq!(bound.absent,condition.absent,"checked negatives remain in the remainder");
+        assert_eq!(bound.slot_absent,condition.slot_absent,"repeat alias unions remain in the remainder");
+        assert_eq!(full.joint,original,"partition never changes the original target");
+        let (own,fields)=forward_hidden_target(&condition,&full.joint,0);
+        assert_eq!((own,fields),(condition.clone(),0));
+        let (observed,fields)=forward_hidden_target(&full.joint,&full.joint,1);
+        assert_eq!((observed,fields),(full.joint,0),"fully supplied fields are not reweighted");
+    }
+    for level in [0.001,0.01,0.2,1.0] {
+        assert_eq!(forward_hidden_extra_weight(true,level),0.0,"own rows have unit weight at every reached level");
+        assert_eq!(forward_hidden_extra_weight(false,level),1.0/level.max(INVERSE_MASK_FLOOR)-1.0);
+    }
+}
+
+/// Exact same-C partition values, neural gradients and both intrinsic flow channels on
+/// a tiny real soft-masked head. The count score has derivative 1/D, never w(t)/D.
+#[test]
+fn forward_hidden_chain_rule_matches_neural_gradients_and_intrinsic_flows_cpu(){
+    use burn::module::{Module,ModuleVisitor,Param};
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+    let device=Device::cpu().autodiff();device.seed(91);
+    for complete in [false,true] {for own in [false,true] {
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![3]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
+    let domains=RelationDomains::all(&plan,3,2,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let hidden=MaskedState::hidden(&plan,&domains,&reference,3,2).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
+    let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    let marginals=pre.own_canonical_marginals(&hidden,&reference).unwrap();
+    let state=hidden.with_soft_mask(pre.soft_mask(&marginals,&reference));
+    let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
+    let gold=vec![GoldTriplet{label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
+        GoldTriplet{label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let condition=ChainEvidence::hidden(3);
+    let negative=TupleSet{relations:vec![1],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
+        let target=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,2,context.none);
+        let (bound,fields)=forward_hidden_target(&condition,&target.joint,if own {0} else {1});
+        assert_eq!(fields,if own {0} else {5});
+        let (targets,conditions,bounds)=([target.joint],[condition.clone()],[bound]);
+        let extra=forward_hidden_extra_weight(own,0.2);
+        let normalizer=7.0;
+        let count=Tensor::<1>::from_floats([0.7],&device).require_grad();
+        let (full,full_leaves)=post.call.event_nll_with_flows(&targets,&conditions);
+        let (forward,forward_leaves)=post.call.event_nll_with_flows(&bounds,&conditions);
+        let values=host(Tensor::cat(vec![full.clone().inner(),forward.clone().inner()],0));
+        let residual=values[0]-values[1];
+        assert!(residual>=-1e-4,"nested events have a nonnegative same-law conditional NLL");
+        let loss=(full+forward*extra+count.clone()).sum()/normalizer;
+        let total=host(loss.clone().inner())[0];
+        let expected=((1.0+extra)*f64::from(values[1])+f64::from(residual)+0.7)/normalizer;
+        assert!((f64::from(total)-expected).abs()<1e-4);
+        // One shared forward and one backward: Burn consumes the tape. Subtract the
+        // algebraic reference so each neural parameter receives the gradient difference.
+        // Only the production term owns the flow leaves and count input checked below.
+        let reference_full=post.call.event_nll(&targets,&conditions);
+        let reference_hidden=post.call.event_nll(&bounds,&conditions);
+        let reference=((reference_hidden.clone()*(1.0+extra))+(reference_full-reference_hidden)).sum()/normalizer;
+        let gradients=(loss-reference).backward();
+        assert!((f64::from(host(count.grad(&gradients).unwrap().inner())[0])-1.0/normalizer).abs()<1e-6);
+        let first=full_leaves.extract(&gradients);let second=forward_leaves.extract(&gradients);
+        let ordinary=post.call.flows(&targets,&conditions,&[1.0]);
+        let additional=post.call.flows(&bounds,&conditions,&[extra]);
+        let values=|set:dre_relations::chain_circuit::FlowSet|[host(set.initial),host(set.transition)].concat();
+        for (actual,extra,expected,addition) in [
+            (first.positive,second.positive,ordinary.positive,additional.positive),
+            (first.negative,second.negative,ordinary.negative,additional.negative)] {
+            for ((a,b),(c,d)) in values(actual).into_iter().zip(values(extra)).zip(values(expected).into_iter().zip(values(addition))) {
+                assert!((f64::from(a+b)*normalizer-f64::from(c+d)).abs()<1e-4,"Eq.(9) receives the same weighted joint partitions");
+            }
+        }
+        let difference=GradientsParams::from_grads(gradients,&head);
+        struct Compare<'a>{difference:&'a GradientsParams,compared:usize}
+        impl ModuleVisitor for Compare<'_>{
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
+                if let Some(delta)=self.difference.get::<D>(param.id) {
+                    assert!(host(delta).into_iter().all(|v|v.abs()<1e-4),"neural partition gradient difference");
+                    self.compared+=1;
+                }
+            }
+        }
+        let mut compare=Compare{difference:&difference,compared:0};head.visit(&mut compare);
+        assert!(compare.compared>0);
+    }}
+}
+
 /// Decision 3's sign measurement (plan §B5 step 7, §A2.5): on the same frames (document, update,
 /// seed: the same time, masks, alignment and draws), the gradient of the soft-evidence strength κ
 /// with S1's soft input open and with it closed (E_MASK at the hidden fields while λ keeps acting
@@ -391,6 +502,14 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
     assert!(scored>=1.0,"the forward one-fact document always fits");
     assert!(beyond>=1.0,"two facts never fit one slot");
     assert!(metrics[M::CountNll as usize].is_finite());
+    let nll=metrics[M::TargetNll as usize];
+    let bound=metrics[M::ForwardHiddenNll as usize];
+    let extra=metrics[M::ForwardHiddenExtraNll as usize];
+    let weighted=metrics[M::WeightedNll as usize];
+    assert!((weighted-(nll+extra)).abs()<1e-4*(1.0+weighted.abs()));
+    assert!((metrics[M::UnitRemainderNll as usize]-(nll-bound)).abs()<1e-4*(1.0+nll.abs()));
+    let report=denoising_values_report(&metrics);
+    assert_eq!(report["objective_partition"]["inverse_time_extra_nll"],json!(f64::from(extra)));
 }
 
 /// The batched objective equals the sum of each document's objective alone (a microbatch of one):
@@ -455,6 +574,15 @@ fn batched_objective_equals_each_document_alone_cpu(){
     // batch and its documents alone: the total without the linker term is the objective metric.
     let metrics=host(together.denoising_metrics.clone().inner());
     let alone_metrics=alone.iter().map(|objective|host(objective.denoising_metrics.clone().inner())).collect::<Vec<_>>();
+    for (row,values) in alone_metrics.iter().enumerate() {
+        let (nll,weighted,extra)=(values[M::TargetNll as usize],values[M::WeightedNll as usize],values[M::ForwardHiddenExtraNll as usize]);
+        close(&[weighted],&[nll+extra],"per-document exact partition");
+        if wanted[row] {
+            assert_eq!(extra,0.0,"own trajectory {row} never inherits inverse-time weighting");
+            assert_eq!(values[M::ForwardHiddenFields as usize],0.0);
+            close(&[weighted],&[nll],"own content and count unit weight");
+        }
+    }
     let set=[M::Microbatches,M::SoftMaskScaleRelation,M::SoftMaskSteepnessRelation,M::SoftMaskCentreRelation,M::SoftMaskScaleEndpoint,
         M::SoftMaskSteepnessEndpoint,M::SoftMaskCentreEndpoint,M::SoftEvidenceRelation,M::SoftEvidenceEndpoint].map(|metric|metric as usize);
     let summed=sum(alone_metrics.clone());

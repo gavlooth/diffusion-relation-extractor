@@ -82,6 +82,47 @@ pub(crate) fn native_bundle(dir:&Path,step:usize)->PathBuf {
     dir.join("latest")
 }
 
+fn whole_row_config(config:&mut Value, manifest:&mut BundleManifest) {
+    config["train"]["joint_weighting_policy"]=json!(WHOLE_ROW_POLICY);
+    manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(WHOLE_ROW_POLICY).to_string());
+}
+
+#[test]
+fn whole_row_conversion_discards_only_unfinished_circuit_batch_cpu() {
+    let root=Root::new();
+    let source=native_bundle(&root.0,2);
+    let mut manifest=closed_bundle(&source).unwrap();
+    let mut config=read_json(&source.join(CONFIG_FILE)).unwrap();
+    whole_row_config(&mut config,&mut manifest);
+    write_json(&source.join(CONFIG_FILE),&config).unwrap();
+    let file=source.join(CIRCUIT_MOMENTUM_FILE);
+    let reader=Reader::from_file_exact(&file).unwrap();
+    let (meta,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut data=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+    for t in &mut data {
+        *t=bridge::from_data(TensorData::new(vec![1f32;t.shape.iter().product()],t.shape.to_vec()),t.name.clone(),t.param_id);
+    }
+    write_pack(&file,data,meta,scalars).unwrap();
+    update_files(&source,&mut manifest,&[CONFIG_FILE,CIRCUIT_MOMENTUM_FILE]).unwrap();
+    write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+    let pin=checksum(&source.join(MANIFEST_FILE)).unwrap();
+    let target=root.0.join("new-policy");
+    assert!(convert_objective(&source,&target,&"0".repeat(64)).is_err());
+    assert!(!target.exists());
+    convert_objective(&source,&target,&pin).unwrap();
+    assert_eq!(closed_bundle(&source).unwrap(),manifest);
+    let after=table(&target.join(CIRCUIT_MOMENTUM_FILE));
+    for (name,t) in table(&file) {
+        if name.starts_with("pending.") { assert!(floats(&after[&name]).iter().all(|&x| x==0.0)); }
+        else { same_tensor(&t,&after[&name]); }
+    }
+    for name in [WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE] {
+        assert_eq!(checksum(&source.join(name)).unwrap(),checksum(&target.join(name)).unwrap());
+    }
+    assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err());
+    assert!(super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap().validated_resume.is_some());
+}
+
 #[derive(Module,Debug)]
 struct Tiny {encoder:Linear,denoiser:dre_relations::triplet_head::TripletDenoiser}
 fn tiny(device:&Device)->Tiny {
@@ -684,9 +725,11 @@ fn v15_bundle(root:&Path)->PathBuf {
     write_pack(&dir.join(OPTIMIZER_FILE),moments,paths,clocks).unwrap();
     super::super::production_checkpoint::write_optimizer_inventory(&dir).unwrap();
     let mut config_value=read_json(&dir.join(CONFIG_FILE)).unwrap();
-    config_value["model"]=json!(COUNT_INPUTS_SOURCE_MODEL);write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
+    config_value["model"]=json!(COUNT_INPUTS_SOURCE_MODEL);
     let mut manifest:BundleManifest=serde_json::from_value(read_json(&dir.join(MANIFEST_FILE)).unwrap()).unwrap();
     manifest.ablation_switches.insert("model".into(),COUNT_INPUTS_SOURCE_MODEL.into());
+    whole_row_config(&mut config_value,&mut manifest);
+    write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
     update_files(&dir,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE]).unwrap();
     write_json(&dir.join(MANIFEST_FILE),&manifest).unwrap();
     dir
@@ -791,9 +834,11 @@ fn v17_bundle(root:&Path)->PathBuf {
         &CircuitMomentum::zeros(config.denoiser.circuit_states,&device),&serde_json::from_value(native_resume(2)).unwrap()).unwrap();
     let dir=root.join("v17").join("latest");
     let mut config_value=read_json(&dir.join(CONFIG_FILE)).unwrap();
-    config_value["model"]=json!(COUNT_BASELINE_SOURCE_MODEL);write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
+    config_value["model"]=json!(COUNT_BASELINE_SOURCE_MODEL);
     let mut manifest:BundleManifest=serde_json::from_value(read_json(&dir.join(MANIFEST_FILE)).unwrap()).unwrap();
     manifest.ablation_switches.insert("model".into(),COUNT_BASELINE_SOURCE_MODEL.into());
+    whole_row_config(&mut config_value,&mut manifest);
+    write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
     update_files(&dir,&mut manifest,&[CONFIG_FILE]).unwrap();
     write_json(&dir.join(MANIFEST_FILE),&manifest).unwrap();
     dir
@@ -863,10 +908,12 @@ fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
     // the rewritten files' hashes; every other member byte for byte.
     let (mut before,after)=(read_json(&source.join(CONFIG_FILE)).unwrap(),read_json(&target.join(CONFIG_FILE)).unwrap());
     before["model"]=json!(crate::config::TRIPLET_MODEL);
+    before["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
     assert_eq!(before,after,"the config changes only its identity");
     let converted=closed_bundle(&target).unwrap();
     let mut switches=original.ablation_switches.clone();
     switches.insert("model".into(),crate::config::TRIPLET_MODEL.into());
+    switches.insert("joint_weighting_policy".into(),json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
     switches.insert("count_baseline_conversion".into(),converted.ablation_switches["count_baseline_conversion"].clone());
     assert_eq!(converted.ablation_switches,switches);
     for file in &original.files {

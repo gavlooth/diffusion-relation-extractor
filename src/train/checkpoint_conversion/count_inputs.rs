@@ -36,6 +36,8 @@ pub fn convert_count_inputs(source: &Path, target: &Path, expected_manifest_sha2
     let mut config_value = read_json(&source.join(CONFIG_FILE))?;
     if config_value["model"] != json!(COUNT_INPUTS_SOURCE_MODEL) { return Err(invalid("source config identity differs from its manifest")); }
     config_value["model"] = json!(crate::config::TRIPLET_MODEL);
+    let mut manifest = original.clone();
+    upgrade_weighting(&mut config_value, &mut manifest)?;
     let config = RelationExtractorConfig::from_bundle_value(config_value.clone()).map_err(BundleError::Config)?;
     let reader = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
     let (metadata, scalars) = (reader.metadata().clone(), reader.scalars().clone());
@@ -75,7 +77,8 @@ pub fn convert_count_inputs(source: &Path, target: &Path, expected_manifest_sha2
     clocks.retain(|key, _| !key.split_once('.').is_some_and(|(id, _)| id.parse::<u64>().is_ok_and(|id| gone.contains(&id))));
     super::super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors, &moments, &paths, &clocks)?;
     let temporary = new_output(source, target)?;
-    copy_members(source, &temporary.0, &original, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE])?;
+    copy_members(source, &temporary.0, &original, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, objective::MOMENTUM])?;
+    objective::copy_completed_flows(source, &temporary.0, config.denoiser.circuit_states)?;
     write_json(&temporary.0.join(CONFIG_FILE), &config_value)?;
     write_pack(&temporary.0.join(WEIGHTS_FILE), tensors, metadata, scalars)?;
     write_pack(&temporary.0.join(OPTIMIZER_FILE), moments, paths, clocks)?;
@@ -83,12 +86,11 @@ pub fn convert_count_inputs(source: &Path, target: &Path, expected_manifest_sha2
     let report = json!({"format": COUNT_INPUTS_CONVERSION_FORMAT, "source_model": COUNT_INPUTS_SOURCE_MODEL, "model": crate::config::TRIPLET_MODEL,
         "source_manifest_sha256": source_hash, "optimizer_steps": original.optimizer_steps, "new_parameter_seed": seed,
         "removed_parameters": V15_COUNT_PARAMETERS, "initialized_parameters": tensor_inventory(&added)?,
-        "preservation": "every tensor outside the count network, its parameter ID, Adam moments and clocks, circuit momentum, cursor, RNG and schedule unchanged; the count network is new at its initial values (zero output: the law is the prior)"});
+        "preservation": "non-count model and Adam state, completed circuit momentum, cursor, RNG and schedule retained; count network starts at the prior and no pending whole-row flows enter the new objective"});
     write_json(&temporary.0.join(COUNT_INPUTS_CONVERSION_FILE), &report)?;
-    let mut manifest = original.clone();
     manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
     manifest.ablation_switches.insert("count_inputs_conversion".into(), COUNT_INPUTS_CONVERSION_FORMAT.into());
-    update_files(&temporary.0, &mut manifest, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, COUNT_INPUTS_CONVERSION_FILE])?;
+    update_files(&temporary.0, &mut manifest, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, objective::MOMENTUM, COUNT_INPUTS_CONVERSION_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE), &manifest)?;
     unchanged(source, &original, &source_hash)?;
     closed_bundle(&temporary.0)?;

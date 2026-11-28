@@ -20,7 +20,8 @@ pub(super) enum DenoisingMetric {
     TransitionGateSquares,
     ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts,
     CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
-    DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, RepeatExcludedSlots, Count,
+    DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, RepeatExcludedSlots,
+    ForwardHiddenFields, ForwardHiddenNll, ForwardHiddenExtraNll, UnitRemainderNll, Count,
 }
 /// Additive sums. Count likelihood has its own trusted-record denominator; surplus slots
 /// on partial records are not negative examples. `objective` is a document mean.
@@ -37,6 +38,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "count_nll", "count_targets", "missing_target_sum", "assigned_facts", "pre_birth_slots", "openings", "own_documents",
     "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
     "missing_beyond_capacity", "repeat_excluded_slots",
+    "forward_hidden_fields", "forward_hidden_nll", "forward_hidden_extra_nll", "unit_remainder_nll",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -130,6 +132,12 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "partial": {"labelled_facts": partial_facts, "target_nll_per_fact": ratio(partial_nll, partial_facts),
             "weighted_nll_per_fact": ratio(partial_weighted, partial_facts)}}));
     report.insert("trusted_count_nll_mean".into(), json!(ratio(value(M::CountNll as usize),value(M::CountTargets as usize))));
+    report.insert("objective_partition".into(),json!({
+        "forward_hidden_fields":value(M::ForwardHiddenFields as usize),
+        "forward_hidden_nll":value(M::ForwardHiddenNll as usize),
+        "inverse_time_extra_nll":value(M::ForwardHiddenExtraNll as usize),
+        "unit_remainder_nll":value(M::UnitRemainderNll as usize),
+        "policy":"forward_hidden_survivor_joint_inverse_time; remaining_content_conditional_and_count_unit; own_unit"}));
     report.insert("assignment_coverage".into(),json!(ratio(value(M::AssignedFacts as usize),value(M::LabelledFacts as usize))));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
@@ -143,7 +151,7 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "objective_semantics": "Document mean of w(t) times the materialized clean joint NLL (including byte factors) plus w(t) times the pre-birth missing-count NLL on explicitly trusted records only, w(t)=1/max(t,1e-2). Unknown partial slots are marginalized; only trusted unmatched slots get local EMPTY targets.",
+        "objective_semantics": "Document mean of NLL(T|C)+(w(t)-1)NLL(B|C)+trusted pre-birth count NLL, w(t)=1/max(t,1e-2). B contains only hidden fields of forward-surviving facts; it is empty on own rows. By the exact chain rule this is w(t)NLL(B|C)+NLL(T|B,C)+count, with one unchanged joint and original condition C (including byte and soft-evidence factors). Newborn content, EMPTY, exclusions, own rows and categorical count retain unit weight. Unknown partial slots are marginalized; only trusted unmatched slots get local EMPTY targets.",
         "alignment_semantics": "Forward survivors keep their sampled identities. Remaining distinct facts match one-to-one to remaining opened slots by detached marginal-product cost; unassigned reference counts remain visible in assignment coverage.",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "training_passes": "Document-keyed mixture of whole-slot forward corruption and detached own-trajectory exposure. The pre-birth step selects openings from its own count law and supplies full-support detached feedback on the S1 coin. The attached content step runs only over materialized slots.",
