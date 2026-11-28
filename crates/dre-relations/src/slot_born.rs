@@ -16,6 +16,7 @@ impl MissingCountLaw {
         remaining_capacity: usize,
         residual_logits: Option<&[f64]>,
     ) -> Result<Self, String> {
+        // Simplification R07 (operational limit): the count law renormalizes only over counts that fit the caller's remaining slot capacity; mass beyond capacity is excluded here (and tracked separately by the extraction path).
         let support = remaining_capacity.checked_add(1).ok_or("count support overflows usize")?;
         if total_count_log_mass.len().saturating_sub(n_hat) < support {
             return Err("count prior does not cover the full remaining capacity".into());
@@ -121,11 +122,14 @@ pub fn opening_decision(
         return Err("count draw is outside legal support".into());
     }
     let expected_missing = law.expected_missing();
+    // Simplification R08 (design choice): the F1-optimal list-size objective is estimated from four supplied count draws, not integrated exactly over the count law.
     let expected_f1 = (0..=remaining)
         .map(|list_size| {
             four_count_draws.iter().map(|&missing| list_f1(n_hat, list_size, missing)).sum::<f64>() / 4.0
         })
         .fold(0.0, f64::max);
+    // Simplification R25 (design choice): c* is the reverse count cutoff where the descending
+    // missing-count tail first exceeds F*/2; F* is separately estimated from four supplied draws (R08).
     let mut tail_cut = 0;
     let mut tail = 0.0;
     for missing in (1..law.probabilities.len()).rev() {
@@ -134,6 +138,9 @@ pub fn opening_decision(
             tail_cut += 1;
         }
     }
+    // Simplification R26 (design choice): when c* > 0 and μ > n_hat + 1, openings advance by
+    // t(1 - openings/μ); otherwise the continuing clock halves (or naturally stops). Heuristic, not exact reverse time.
+    // Simplification R11 (design choice): the reverse opening count is a deterministic rounded heuristic (n_hat + 1 or the tail cut), not a draw from the exact missing-count law.
     let (openings, next_level, kind) = if tail_cut > 0 {
         let openings = if expected_missing > n_hat as f64 + 1.0 {
             n_hat.saturating_add(1).min(remaining)
@@ -289,6 +296,7 @@ pub fn partial_supervision<Identity: Ord + Clone>(
     })
 }
 
+// Simplification R10 (design choice): the frozen H070 count prior restricts the base document-count family to a negative binomial parameterized by source/language/byte-length terms, not a free empirical count distribution.
 /// The pinned H070 document prior: a negative binomial over the document's total fact count C with
 /// mean μ0 (`mean`) and dispersion k (`dispersion`); H062 fitted terms for REDFM, SREDFM and
 /// Re-DocRED, and the H063 teacher-weighted initialization terms for KLUE and WebRED.

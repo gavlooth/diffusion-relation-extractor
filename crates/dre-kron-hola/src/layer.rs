@@ -34,8 +34,12 @@ pub struct BidirKronHolaConfig {
     /// Numerical replay tile; it does not determine HOLA visibility.
     #[config(default = 16)]
     pub numerical_tile: usize,
+    /// Simplification E07 (design choice): HOLA always retains at most 64 selected source positions per head
+    /// and direction, even when more memory is available; this is a model-support cap, not resource eviction.
     #[config(default = 64)]
     pub cache_capacity: usize,
+    /// Simplification E08 (design choice): 256-token logical spans bound exact within-chunk attention;
+    /// the separate top-surprise cache carries selected earlier positions.
     /// Logical chunks begin at each document's own directional position zero.
     #[config(default = 256)]
     pub local_span: usize,

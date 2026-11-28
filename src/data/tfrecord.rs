@@ -26,6 +26,7 @@ fn fields<'a>(mut bytes:&'a [u8],mut visitor:impl FnMut(u64,u8,&'a [u8],u64)->Re
     }Ok(())
 }
 fn feature(bytes:&[u8])->Result<Value> {
+// Simplification X20 (operational limit): decode only WebRED's scalar bytes/int64 feature values; reject other protobuf feature kinds and multi-valued lists instead of implementing general TensorFlow Example support.
     let mut result=None;
     fields(bytes,|kind,wire,list,_| {
         if wire!=2 {return Err("invalid feature wire".into());}

@@ -118,6 +118,9 @@ impl LocalGlobalRelayAttention {
         let relay_v = dre_core::project(&self.relay_value, relays.clone(), self.mixed)
             .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
 
+        // Simplification E22 (precision adaptation): mixed hybrid attention stores source/relay QKV and
+        // output in BF16; dot products, softmax, saved normalization and backward reductions accumulate FP32.
+        // This introduces BF16 rounding, so the mixed path is not bit-equivalent to FP32.
         let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let source_outputs = source_windowed_attention(
             source_q.cast(dtype),source_k.clone().cast(dtype),source_v.clone().cast(dtype),
@@ -144,6 +147,8 @@ impl LocalGlobalRelayAttention {
 
 }
 
+/// Simplification E16 (design choice): each source query sees its ±24 same-document source window plus only
+/// its own 16 relay keys in one softmax; this sparse support replaces full source-to-source all-pairs attention.
 fn source_windowed_attention(q:Tensor<4>,k:Tensor<4>,v:Tensor<4>,relay_k:Tensor<4>,relay_v:Tensor<4>,layout:&BatchLayout)->Tensor<4> {
     #[cfg(any(test, feature = "cpu-oracle"))]
     if q.clone().inner().device()==Device::ndarray() {
@@ -171,6 +176,8 @@ fn relay_outside_mask(layout:&BatchLayout,heads:usize,relays:usize,device:&Devic
 }
 
 /// The document axis is executable padding; only source positions from each real interval and its own 16 relays are keys.
+/// Simplification E16 (design choice): each intermediate relay query sees every source key of its own document
+/// and that document's 16 relay keys; the document mask excludes all foreign source rows and relay states.
 fn relay_read(query:Tensor<4>,source_k:Tensor<4>,source_v:Tensor<4>,relay_k:Tensor<4>,relay_v:Tensor<4>,layout:&BatchLayout)->Tensor<4> {
     let [documents,heads,relays,width]=query.dims();
     let tokens=source_k.dims()[2];

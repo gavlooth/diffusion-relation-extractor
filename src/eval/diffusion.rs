@@ -288,6 +288,9 @@ impl DiffusionDocument {
             elapsed_ms:extraction.elapsed_ms,pressure:super::pressure::score(example,&extraction.refinement,config)?,..Default::default()};
         let mut ranked=Vec::with_capacity(readouts.len());
         for readout in readouts{
+            // Simplification X29 (D9 measurement boundary): fixed/rematched logPs sum assigned
+            // gold facts, not the joint pooled output; trajectory zero supplies the frame and may
+            // have stopped before the pooled terminal readout.
             // Trajectory zero may have stopped before the last pooled legal readout.
             let frame=likelihood.and_then(|run|if readout.step==readouts[0].step{run.calls.first()}else{run.calls.last()});
             let (summary,rows,facts)=score(readout,frame)?;

@@ -319,6 +319,7 @@ pub(super) fn cohort(options:&Options, extractor:&Extractor)->Result<(Vec<Produc
 /// Exact source-byte mention alternatives only; ambiguous native identities remain a union.
 pub fn exact_entity_matches(record:&crate::data::Record,
     mentions:impl Clone+Iterator<Item=(usize,usize)>)->Vec<usize> {
+// Simplification X18 (task adaptation): proposed mentions match native entities only by exact raw-byte interval; overlap/approximate textual matches are not credited.
     record.entities.iter().enumerate().filter(|(_,gold)|
         gold.mentions.iter().any(|m|mentions.clone().any(|span|span==(m.start,m.end))))
         .map(|(index,_)|index).collect()
@@ -386,6 +387,7 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
         let mut scored=false;
         for &s in subjects.iter(){for &o in objects.iter(){
             endpoints.insert((s,o));
+            // Simplification X23 (task adaptation): on partial records, score only candidate pairs with a known judgment; an unjudged emitted fact is not silently counted false. Trusted complete lists score all facts.
             if example.trusted_facts.is_some()||(rated.contains(&(s,o))&&example.record.relation_judgement(s,o,&slot.predicate_id).is_some()){
                 scored=true;if slot.emitted&&label!=nr{predicted.insert([s,o,label]);}
             }

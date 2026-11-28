@@ -1,5 +1,7 @@
 //! Source-only `[B, T, d]` banks: `H_early` after block 5; `H_final` after A4 block 15 / A5 block 20.
 //!
+//! Simplification E05 (design choice): each bank contracts four streams to one learned weighted sum and
+//! normalizes it, so consumers do not receive the streams independently; relay states are excluded too.
 //! Follows the readout of the reference implementation the oHC paper builds on (Megatron-LM hybrid stack,
 //! `learned_output_contract` followed by the final norm):
 //!

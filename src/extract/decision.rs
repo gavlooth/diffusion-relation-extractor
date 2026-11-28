@@ -48,6 +48,7 @@ impl SizeJoint {
 }
 
 /// GFM restricted to the facts in `allowed`; ties keep the smaller output, then the lower indices.
+// Simplification X15 (paper rule/task adaptation): GFM is exact for the finite empirical trajectory law, not an analytic integration over the model's full document distribution.
 pub(super) fn decide(law:&SizeJoint,allowed:&[bool])->Decision {
     // A fact no sample holds has f_ik = 0 for every k: it never raises E[F1], so it is never chosen.
     let pool=(0..law.joint.len()).filter(|&fact|allowed[fact]&&law.probability(fact)>0.0).collect::<Vec<_>>();

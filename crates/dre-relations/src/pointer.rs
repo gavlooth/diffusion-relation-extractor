@@ -354,6 +354,7 @@ impl PointerHead {
         let outside = context.outside.clone().slice([0..b, range.clone()]);
         let query_missing=context.query_missing.clone().slice([0..b,range]);
         let hidden=hidden.mask_fill(query_missing.clone(),0.0);
+        // Simplification R01 (design choice): the end query conditions on the network's expected start embedding, not the sampled/revealed start; the circuit still couples both fields through its hidden-state transition, but has no explicit span-pair factor.
         let score = |head: &Linear, query: Tensor<3>| (products.scores(head.forward(query), context.values.clone()) / (h as f64).sqrt())
             .mask_fill(outside.clone(), f32::NEG_INFINITY);
         let subject_start = score(&self.subject_start_query, hidden.clone());

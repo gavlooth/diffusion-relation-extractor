@@ -144,6 +144,8 @@ def inventory(root):
             elif path.startswith("20231101."):
                 partitions[parts[0]].append(path)
         for partition, paths in sorted(partitions.items()):
+            # Simplification E09 (operational limit): deterministic seed-ranked shard selection audits one
+            # shard per partition (two FineWeb shards); omitted shards cannot affect this candidate pool.
             paths.sort(key=lambda p: hashlib.sha256(f"{SEED}:{source}:{p}".encode()).digest())
             if source == "wikipedia":
                 language = partition.split(".", 1)[1]
@@ -181,6 +183,9 @@ def collect(root):
                 del pending[future]
                 source, partition, language, expected, path, total = task
                 limit = 1250000 if source == "fineweb" else 16000 if expected == "Latn" else 300000 if source == "fineweb2" else 50000
+                # Simplification E10 (operational limit): deterministic shard prefixes cap the candidate pool
+                # by source and script; hash ranking samples without replacement only inside that pool.
+                # Latin FineWeb2 and later rows are especially underrepresented by this scan limit.
                 # Deterministic prefix of one seed-selected shard defines a bounded audit
                 # pool. The final hash-ranked selection samples WITHOUT replacement.
                 count = 0; rows = 0; candidates = 0
@@ -371,6 +376,9 @@ def finalize(root, heldout, output, heldout_links=()):
     total = 10000000
     caps = {s:3000000 if s == "Latn" else 200000 if s == "Mixed" else 1200000 for s in ns}
     minima = {s:100000 for s in MIN_SCRIPTS}; minima["Mixed"] = 200000
+    # Simplification E11 (design choice): tokenizer training uses fixed 10M-line quotas,
+    # hierarchical count^.3 balancing and hard per-script/language/source caps; it is not
+    # proportional sampling of underlying corpora, and quotas cannot recover absent candidate data.
     script_targets = capped_weights(ns,total,caps,minima)
     targets = {}
     for script, quota in script_targets.items():

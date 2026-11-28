@@ -13,6 +13,8 @@
 //! ```
 //!
 //! The db10 filter is fixed, as in the paper's WNet-Dyn (a learned filter is only one of its ablations).
+//! Simplification E06 (paper rule): production uses a fixed db10 filter, not a learned one; task adaptation
+//! is in the four-level, ten-group dimensions and document-symmetric boundaries, not a trainable transform.
 //! Every level is computed per document of a packed row with a symmetric boundary extension, so no information
 //! crosses document edges and documents of any length (including shorter than the filter) are handled.
 

@@ -528,6 +528,8 @@ impl ConstraintSolver {
                 }
                 ComponentStatus::Exact
             } else {
+                // Simplification R24 (operational-limit fallback): oversized components use
+                // probability-ordered greedy hard-valid assignments, not a global MAP optimum.
                 let mut priority = component.clone();
                 priority.sort_unstable_by(|&a,&b| fact_probabilities[b].total_cmp(&fact_probabilities[a]).then(a.cmp(&b)));
                 for i in priority {

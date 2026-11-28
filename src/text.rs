@@ -19,6 +19,7 @@ pub struct TokenizedSource {
 
 impl TokenizedSource {
     /// NFC with the raw offset map, then SentencePiece on the NFC text (spec §9 pseudocode).
+    /// Simplification X07 (task adaptation): model input is normalized NFC, while source bytes and their alignment remain authoritative for grounding.
     pub fn new(tokenizer: &SentencePieceTokenizer, source: SourceText) -> Result<Self, TokenizerError> {
         let normalized = normalize_nfc(&source);
         let encoding = tokenizer.encode(&normalized)?;

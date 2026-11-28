@@ -70,6 +70,9 @@ impl OperatorKind {
     }
 }
 
+/// Simplification E02 (design choice): the fixed schedule spends global source communication on sparse H
+/// blocks and uses local, memory, wavelet and per-token operators elsewhere, rather than global self-attention
+/// at every block.
 /// The native schedule `[L,W,N,K,F,H,W,N,K,F,H,W,N,K,F]`.
 pub fn spec_schedule() -> Vec<OperatorKind> {
     use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};

@@ -58,6 +58,7 @@ impl CountContext {
 
 /// The measures of a row's slots `owners` (owner indices of `state`) with their P(EMPTY) `slot_empty`.
 pub fn state_measures(state:&MaskedState,owners:&[usize],slot_empty:&[f32],previous:Option<&StateMeasures>)->StateMeasures {
+    // Simplification R09 (design choice): the count feature uses a hard P(fact)>0.5 slot count and counts duplicates only among fully revealed exact field tuples, ignoring uncertain/partial duplicate evidence.
     let present=slot_empty.iter().map(|&empty|1.0-f64::from(empty)).collect::<Vec<_>>();
     let answer=present.iter().filter(|&&p|p>0.5);
     let opened_from=previous.map_or(present.len(),|previous|previous.slots as usize).min(present.len());

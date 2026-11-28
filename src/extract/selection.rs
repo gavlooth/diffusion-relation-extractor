@@ -44,6 +44,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     for mut facts in components(&decision.chosen,keys) {
         facts.sort_by(|&a,&b|law.column(b,size).total_cmp(&law.column(a,size)).then(a.cmp(&b)));
         let count=u32::try_from(facts.len()).ok().and_then(|len|1usize.checked_shl(len));
+        // Simplification X05 (operational limit): when exact subset enumeration exceeds solver budgets, only prefixes of one greedy feasible set are searched; reports mark this fallback, so constrained expected-F1 optimality is no longer guaranteed.
         let exact=if facts.len()<=limits.max_component_slots {count.filter(|&count|count<=limits.max_assignments&&count<=remaining)} else {None};
         let mut assignments=0;let mut family=Vec::new();
         let status=if let Some(count)=exact {

@@ -4,6 +4,7 @@
 //! split into its documents by `slot_documents`, each document's slots in row order.
 //! Every per-document list in this module (evidence, uniforms, samples, scores)
 //! follows `ChainCall::documents()`.
+// Simplification R14 (design choice): EMPTY is a local relation value and the chain continues through later slots; count/birth decisions live outside this circuit rather than in an absorbing END state.
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
@@ -14,6 +15,7 @@ use crate::plan::{boolean, int};
 use crate::pointer::PointerEndpoint;
 use crate::pointer::SourcePointerContext;
 
+// Simplification R12 (task adaptation): the joint is represented as five fields per slot (relation plus four source-pointer endpoints), not as a token-sequence language-model state space.
 /// Fields of a slot in chain order.
 pub const CHAIN_FIELDS: usize = 5;
 pub const RELATION: usize = 0;
@@ -46,6 +48,7 @@ impl ChainCircuitConfig {
     }
 }
 
+// Simplification R13 (design choice): inter-slot and within-slot dependencies pass through one finite S-state chain; it supplies no exact global all-different/duplicate constraint.
 /// Intrinsic ω (ρ, W; trained by Eq.(9)) and the leaf projections
 /// w^R, w^f (trained with the network).
 #[derive(Module, Debug)]
@@ -279,6 +282,8 @@ pub(crate) struct QuerySource {
     pub tokens: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<crate::pointer::SourceToken>>>>>,
 }
 
+/// Simplification R18 (design choice): each offset distribution is conditioned on its endpoint
+/// token, then marginalized into that token's potential; byte offsets are not chain-state variables.
 /// Shared byte normalization for current and held rows. All-masked padding is
 /// finite while computing log_softmax, but has no legal byte in the result.
 pub(crate) fn byte_log_law(query: Tensor<3>, source: Tensor<3>, outside: Tensor<3, Bool>) -> Tensor<4> {
@@ -583,6 +588,11 @@ impl ChainCall {
             byte_temperature:self.temperature }
     }
 
+    /// Simplification R17 (design choice): temperature sharpens relation identity within positive
+    /// mass but leaves EMPTY-versus-positive presence at temperature one, not fully tempered.
+    ///
+    /// The byte-offset conditional is token-conditioned only; offset is marginalized into the
+    /// endpoint token potential rather than represented as a latent chain-state variable (R18).
     /// The relation leaf's normalisers. Extra adaptation (H107 candidate 1): exempt per-slot
     /// presence, not fact identity, from S2 §5 tempering. With a = log ψ/γ (the call's potential)
     /// and b = γa = log ψ, per chain state s the EMPTY leaf is b_E + t_E,s − N₁(s) = log P₁(E|s)

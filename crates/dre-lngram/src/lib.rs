@@ -22,6 +22,10 @@ use dre_core::{BatchLayout, DocumentLayout};
 pub use statistics::{CodeStatistics, HostRouteCodes, OrderUtilization};
 
 /// How the discretizer receives gradients through the hard addressing path (paper §2.5, App. A).
+/// Simplification E20 (paper-backed training approximation): the default one-bit rule substitutes a
+/// counterfactual surrogate for the hard lookup's unavailable ordinary derivative; it is not the derivative
+/// of the discrete address. Forward addressing and table lookup remain exact. LocalExpectation is another
+/// paper-backed surrogate, not a straight-through exact gradient.
 #[derive(Config, Debug, Copy, PartialEq, Eq)]
 pub enum SurrogateGradient {
     /// One-bit counterfactual (App. A.3, `Approximate_gradient_backpropagation.py`):
@@ -40,6 +44,8 @@ pub struct LngramConfig {
     /// Width of the input and output features.
     #[config(default = 640)]
     pub d_model: usize,
+    // Simplification E12 (task adaptation): defaults are independent configuration dimensions:
+    // routes=64, bits_per_route=4, memory_dim=8 and orders=[2,3]; none of the first three constrains orders.
     /// Number of discrete routes `R`.
     #[config(default = 64)]
     pub routes: usize,

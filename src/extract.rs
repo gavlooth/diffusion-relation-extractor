@@ -455,10 +455,12 @@ fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistr
     lowest_hidden:Option<f64>,level:f64,seed:u64,key:u64,call:usize,trace:Option<(&dre_relations::slot_born::CountPrior,f64)>,
     at_call_cap:bool,started:Instant)
     ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
+    // Simplification X17 (operational limit): the caller's remaining slot capacity truncates the count-law support; this is reported as capacity, never treated as a learned count decision.
     let remaining=distribution.max_slots.checked_sub(existing_slots).ok_or("existing slots exceed memory limit")?;
     let law=MissingCountLaw::from_log_masses(logs,0,remaining,None)?;
     let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,key,call,0,draw,70)));
     let count_draws=missing_count_draws(&law,count_uniforms);
+    // Simplification X02 (design choice): openings use the law's expected-F1 cut and rounded expected share, not reverse sampling of missing counts; toy comparisons favored recovering facts over count-sample fidelity (slots_born_design.md §1).
     let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,lowest_hidden)?;
     let trace=if let Some((total_prior,content_change))=trace {
         let prior=MissingCountLaw::from_log_masses(&total_prior.missing_log_weights(distribution.filled,level,remaining)?,0,remaining,None)?;
@@ -508,6 +510,8 @@ fn document_termination(exits:impl Iterator<Item=Option<ExtractionExit>>+Clone)-
 /// The growth-free anchor: the first readout of trajectory zero's last run of calls without
 /// births. A call that opens slots clears it; once trajectory zero has stopped
 /// (`zero_growth` is None) its slots are final and the anchor stays.
+// Simplification X28 (owner-approved D9 adaptation): only trajectory zero defines this anchor;
+// pooled readouts can still include other trajectories that continue opening slots.
 fn growth_free<T>(anchor:&mut Option<T>,zero_growth:Option<bool>,candidate:impl FnOnce()->T){
     match zero_growth {
         Some(false)=>*anchor=None,
@@ -516,6 +520,8 @@ fn growth_free<T>(anchor:&mut Option<T>,zero_growth:Option<bool>,candidate:impl 
     }
 }
 
+/// Simplification X27 (task adaptation): instrumentation counts only ordered, nonempty spans;
+/// terminal output applies its stricter source-span validator, so sampled invalid spans disappear.
 /// The facts the revealed and supplied fields of `owners` already state.
 fn represented_facts(state:&MaskedState,owners:std::ops::Range<usize>,labels:&[String],empty:usize)
     ->Vec<([usize;2],String,[usize;2])>{
@@ -798,6 +804,7 @@ impl Extractor {
         let source=SourceText::from_bytes(request.raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
         validate_provided(&source,request.provided,request.facts)?;
         let snapshot=sha256(request.raw);
+        // Simplification X13 (design choice): H070 starts the count law from the frozen H062 source/language/byte-length prior; the document's neural residual adapts this transferred baseline (slots_born_design.md §5, §7).
         let total_prior=dre_relations::slot_born::CountPrior::h070(request.request.source,request.request.language,request.raw.len())
             .map_err(ExtractError::Output)?;
         let frame={let _phase=dre_core::profile::component("extract_encode",||self.device.clone());self.document_frame(&source)?};
@@ -825,6 +832,7 @@ impl Extractor {
     /// never depends on the other documents of its batch.
     fn extract_documents<'a>(&self,documents:&'a [DocumentRequest<'a>],ontologies:&'a [PreparedExtractionOntology<'a>],relations:&Tensor<2>)
         ->Vec<Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>>{
+        // Simplification X14 (design choice): finite R-trajectory pooling stands in for integrating the final document law; R is a cost/variance setting, not an exact expectation.
         let trajectories=self.config.guidance.readout_trajectories;
         let mut runs=documents.iter().zip(ontologies).map(|(request,ontology)|self.prepare_document(request,ontology,trajectories))
             .collect::<Vec<_>>();
@@ -906,6 +914,7 @@ impl Extractor {
             let mut births=vec![None;rows];
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let limits=run.request.request.limits;
+                // Simplification X03 (operational limit): max_calls terminates a trajectory even if the learned opening schedule has not naturally stopped; it is a cost/safety ceiling, not a learned stop law.
                 let last=call+1==limits.max_calls;
                 let mut traces=Vec::new();
                 let outcome=(||->Result<(),String>{
@@ -1149,6 +1158,7 @@ impl Extractor {
     /// frequency, and each trajectory's sample of fact indices for the expected-F1 decision.
     fn pool(&self,source:&SourceText,boundaries:&[usize],documents:&[Vec<[usize;CHAIN_FIELDS]>],
         ontology:&PreparedExtractionOntology<'_>,provided:Option<&[EntityMentions]>)->Result<Pooled,ExtractError> {
+        // Simplification X04 (task adaptation): the sampled reverse law is represented by a finite empirical law over readout trajectories; duplicates collapse to set membership and the resulting frequencies are explicitly uncalibrated.
         let entity_of:BTreeMap<(usize,usize),usize>=provided.into_iter().flatten().enumerate().flat_map(|(index,entity)|
             entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),index))).collect();
         let key=|span:(usize,usize)|entity_of.get(&span).map_or((usize::MAX,span.0,span.1),|&entity|(entity,0,0));
@@ -1161,6 +1171,7 @@ impl Extractor {
             for (subject,relation,object,query) in raw {
                 let fact=FinalFact{query,subject,object,relation,probability:0.0};
                 if !terminal::valid_fact(source,&fact,&ontology.labels,&ontology.allowed,ontology.no_relation) {diagnostics.boundary_no_answer+=1;continue;}
+                // Simplification X21 (task adaptation): provided-mode mention aliases collapse to entity identity, so alternate spans of one entity-pair fact share one event and the first observed spans represent it.
                 let at=*index.entry((key(subject),relation,key(object))).or_insert_with(||{facts.push(fact);counts.push(0);facts.len()-1});
                 if sample.insert(at) {counts[at]+=1;}
             }
@@ -1355,6 +1366,7 @@ impl Extractor {
             }
             for (pair,p) in missing.into_iter().zip(probabilities){
                 cache.probabilities.insert(pair,p);
+                // Simplification X06 (design choice): only pairs in this readout's induced candidate graph are clustered, using the fixed 0.5 linker threshold; this is not global clustering over every source mention.
                 if p>=0.5{cache.positive.entry(pair.0).or_default().push(pair.1);cache.positive.entry(pair.1).or_default().push(pair.0);}
             }
         }

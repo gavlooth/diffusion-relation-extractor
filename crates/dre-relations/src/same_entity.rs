@@ -3,6 +3,8 @@
 //! Every unordered pair of mentions inside one document of the physical batch is scored by one learned head:
 //!
 //! ```text
+//! Simplification R20 (design choice): each mention is compressed to its start, end, and mean
+//! interior representation (zero for one/two-token mentions), losing interior token order.
 //! a_m   = [h_start ; h_end ; mean_{start < t < end−1} h_t]            interior mean (0 for 1–2 token mentions)
 //! x_ij  = [a_i + a_j ; |a_i − a_j| ; a_i ⊙ a_j ; g_ij ; p_i + p_j ; |p_i − p_j| ; p_i ⊙ p_j]
 //! ℓ_ij  = W_o · MLP(x_ij),   links of a document = the expected-F1 set of the pairs' sigmoid(ℓ_ij)
@@ -11,6 +13,8 @@
 //! `g_ij` are exact text match, Unicode full case folding, scalar-character trigram Jaccard, acronym match,
 //! and a one-hot token-gap bucket. Unicode normalization is unary host metadata; pair comparisons and
 //! sorted-set intersections run on the GPU. Every term is exactly symmetric under swapping the mentions.
+//! Simplification R21 (design choice): exact/case-folded match, trigram Jaccard, acronym, and gap
+//! features are hand-built lexical proxies; none is a hard equivalence rule or full mention model.
 //! Only requested pairs are scored in fixed tiles of `pair_chunk` pairs.
 //!
 //! Predicted links are grouped into entities as connected components; each entity keeps the original byte spans
@@ -529,6 +533,7 @@ pub struct LinkedEntities {
     pub entities: Vec<LinkedEntity>,
 }
 
+/// Simplification R22 (design choice): this exact calculation assumes independent pairwise links, which pairwise BCE does not establish; transitive closure can connect a pair without a selected direct edge.
 /// The number of decided links among one document's pairs, `probabilities` sorted descending: the
 /// decision is derived from the probabilities by the exact expected-F1 rule (the owner's rule of
 /// 2026-11-19 for inclusion, applied to links), with no threshold. Each pair is scored and trained
@@ -591,6 +596,8 @@ pub fn link_groups(batch: &LinkBatch, probabilities: &[f32]) -> LinkedEntities {
         let decided = decided_links(&pairs.iter().map(|&index| f64::from(probabilities[index])).collect::<Vec<_>>());
         links.extend(pairs[..decided].iter().map(|&index| batch.pairs[index]));
     }
+    // Simplification R22 (continued): selected pair edges become entity identity by transitive
+    // closure; components can merge mentions without a selected direct edge between them.
     let component = connected_components(count, links.into_iter());
     let mut order: Vec<usize> = (0..count).collect();
     order.sort_by_key(|&index| (batch.mentions[index].row, batch.mentions[index].document, index));

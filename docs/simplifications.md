@@ -1,0 +1,45 @@
+# Production simplifications
+
+This guide explains the live `Simplification Tnn`, `Rnn`, `Xnn`, and `Enn` comments. Each marker identifies one code decision or boundary; it is not, by itself, evidence of a quality defect.
+
+## Find the source markers
+
+From the repository root:
+
+```sh
+rg -n 'Simplification [TREX][0-9]+ \(' src crates scripts
+```
+
+## Families and coverage
+
+- **T — training:** [production objective and matching](../src/train/production_triplet.rs), [count fit](../src/train/count_fit.rs), and [production optimizer loop](../src/train/production_loop.rs).
+- **R — relation model and circuit:** [relation crate](../crates/dre-relations/src/), including [pointer queries](../crates/dre-relations/src/pointer.rs), [count and slot-birth law](../crates/dre-relations/src/slot_born.rs), [count inputs](../crates/dre-relations/src/triplet_head.rs), and [chain circuit](../crates/dre-relations/src/chain_circuit.rs).
+- **X — decoding, extraction, data, and operational scripts:** [source modules](../src/), especially [reverse calls](../src/reverse.rs), [extraction and pooling](../src/extract.rs), [readout selection](../src/extract/decision.rs), [data conversion](../src/data/), and [scripts](../scripts/).
+- **E — encoder and upstream representation:** [encoder](../crates/dre-encoder/src/), [attention](../crates/dre-attention/src/), [relay streams](../crates/dre-ohc/src/), [Kron/HOLA](../crates/dre-kron-hola/src/), [wavelet](../crates/dre-wavelet/src/), [long n-grams](../crates/dre-lngram/src/), [text](../crates/dre-text/src/), [core](../crates/dre-core/src/), and [tokenizer-corpus construction](../scripts/build_tokenizer_corpus.py).
+
+Third-party `vendor/`, tests, and test-only or archived experiment code are excluded.
+
+## Read the classifications
+
+- **Task adaptation:** the task or data representation requires the change (for example, source-byte spans rather than text-token outputs).
+- **Design choice / project design:** an implementation choice beyond what the task or cited paper forces.
+- **Operational limit:** a capacity, scan, search, or call budget restricts reachable inputs or outputs.
+- **Approximation / surrogate:** sampling, plug-in expectations, or heuristics replace an exact expectation, joint, or derivative.
+- **Paper rule / paper-backed** and **precision adaptation:** identify a sourced mechanism or arithmetic/storage choice; these are not automatically defects.
+- **Unsupported reuse:** a source weighting or mechanism is carried into an objective where its derivation does not apply.
+
+An exact computation can still operate on a restricted support or a finite sample. For example, expected-F1 selection is exact for its empirical trajectory distribution, not for the model's full document law. **Recorded** effects are established by the implementation, a derivation, or a measurement; **suspected** effects are unmeasured risks. Neither label alone establishes a learned-quality effect.
+
+## Consequential examples
+
+| Marker and source | What the implementation does | Consequence and evidence |
+|---|---|---|
+| [T02](../src/train/production_triplet.rs#L204), [T03](../src/train/production_triplet.rs#L255) | Corruption samples one legal mention-alias realization; detached Hungarian placement instead scores each fact-slot pair using its best legal alias. | These are distinct policies: sampled alias for the corrupted target, best-match alias for assignment. The selected assignment is then scored by the exact joint; alias alternatives are not marginalized during assignment. **Recorded** policy. |
+| [T09](../src/train/production_triplet.rs#L932) | `1/max(t, 0.01)` weights the whole `content + count` event on forward and own rows, not just forward hidden-field terms derived at `1/t`. | The floor clips inverse-time weighting near zero, and the weight reaches the count loss too. This is an **unsupported reuse** of the inverse-time factor, not a claim that the whole objective has the intended weighting. The linker auxiliary is outside that weighted event. **Recorded** in code. |
+| [R01](../crates/dre-relations/src/pointer.rs), [R06](../crates/dre-relations/src/triplet_head.rs) | Pointer features use an expected start representation; the count posterior uses fractional expected occupancy as a plug-in survivor count. | `P(end | E[start])` need not equal `E[P(end | start)]`; the occupancy plug-in does not marginalize over slot counts. The chain still couples its start/end variables. **Recorded** choices; quality effect unmeasured. |
+| [R08, R11, R25](../crates/dre-relations/src/slot_born.rs) and [X02](../src/extract.rs) | Four draws estimate the expected-F1 opening cut; opening counts are deterministically rounded rather than sampled from the missing-count law. | Finite-draw uncertainty and a decoder decision replace exact reverse-process birth sampling. The toy comparison motivates the rule, not learned-quality evidence. **Recorded** mechanism. |
+| [X04](../src/extract.rs), [X14](../src/extract.rs), [X15](../src/extract/decision.rs) | Pool a finite set of sampled trajectories, deduplicate facts within each trajectory, then maximize expected F1 under that empirical law. | The maximization is exact for the finite sample law; its frequencies and selected output need not match the full model law, and frequency is not calibrated fact correctness. **Recorded** boundary. |
+| [X03, X17](../src/extract.rs) | Caller call/slot ceilings can end decoding or restrict the count-law support. | A ceiling-limited result is not a natural stop or proof that no facts remain; capacity is separately reported. **Recorded** operational limit. |
+| [E07](../crates/dre-kron-hola/src/layer.rs), [E15](../crates/dre-attention/src/lib.rs), [E19](../crates/dre-attention/src/layer.rs) | Cache, local-attention, and rotary-position bounds restrict the encoder's supported context. | The operation is exact on its declared support; distant context beyond that support cannot affect the representation through those paths. **Recorded** architecture limits. |
+
+The historical coefficient **2** belongs to H033's superseded direct and own terms in §7, before H051 ([historical text, line 272](references/soft_diffusion.md#L272)). It is not a current objective coefficient. Approved deviations remain specific to their named property and case; variable call counts or one partial-label rule do not approve other stop or training policies.

@@ -69,6 +69,7 @@ impl Record {
     /// Judge one directed positive assertion, not every label on an annotated pair.
     /// WebRED stores the already-namespaced rated predicate in `candidate_label`.
     pub(crate) fn relation_judgement(&self, subject: usize, object: usize, label: &str) -> Option<bool> {
+        // Simplification X12 (task adaptation): negative judgments are dataset-specific—closed-world Re-DocRED labels, KLUE's annotated pair, and WebRED's explicit NO_RELATION vote; absence elsewhere remains unknown.
         let mut negative = self.source == "redocred";
         for relation in self.relations.iter().filter(|relation| relation.subject == subject && relation.object == object) {
             if label != "NO_RELATION" && relation.label == label { return Some(true); }
@@ -115,6 +116,7 @@ pub fn convert(v: &Value, source: &str, language: &str, split: &str, names: &BTr
             for e in array(v, "entities")? { r.entities.push(fm_entity(e, &r.text, &map, r.entities.len())?); }
             for raw in array(v, "relations")? {
                 let predicate = &raw["predicate"]; let code = field(predicate, "uri")?;
+                // Simplification X08 (task adaptation): SREDFM supervision keeps only publisher-approved >0.75 annotations with a mapped predicate; REDFM keeps its full released relation inventory.
                 if source == "sredfm" && (raw["confidence"].as_f64().ok_or("missing confidence")? <= 0.75 || !names.contains_key(code)) { continue; }
                 let mut ids = [0; 2];
                 for (i, key) in ["subject", "object"].iter().enumerate() {
@@ -177,6 +179,7 @@ fn convert_docred(v: &Value, language: &str, split: &str) -> Result<Record> {
             let a=bounds.get(begin).ok_or("token start outside sentence")?.0;
             let b=bounds.get(end-1).ok_or("token end outside sentence")?.1;
             let name=field(mention,"name")?;let reconstructed=&r.text[a..b];
+            // Simplification X10 (task adaptation/data limitation): DocRED supplies token arrays, not original spacing; text is reconstructed with spaces/newlines and mention checks ignore whitespace, while reconstructed bytes are the grounded source.
             // Token arrays do not retain original punctuation spacing. Compare
             // characters without whitespace, never change authoritative text.
             if !name.chars().filter(|c|!c.is_whitespace()).eq(reconstructed.chars().filter(|c|!c.is_whitespace())) {
@@ -228,6 +231,7 @@ fn convert_webred(v:&Value,language:&str,split:&str)->Result<Record> {
     }
     let positive=index(&v["num_pos_raters"])?;let total=index(&v["num_raters"])?;
     if total==0 || positive>total {return Err("invalid human votes".into());}
+    // Simplification X11 (task adaptation): WebRED's majority vote is collapsed to one binary positive/NO_RELATION label; the vote fraction survives only as metadata.
     let code=field(v,"relation_id")?;let mut rel=relation(0,1,if positive*2>total {format!("webred:{code}")} else {"NO_RELATION".into()});
     rel.metadata=json!({"candidate_label":format!("webred:{code}"),"candidate_name":v.get("relation_name"),"positive_votes":positive,"total_votes":total,"positive_probability":positive as f64/total as f64,
         "marked_sentence":marked,"removed_annotation_byte_spans":removed,"annotation_transformation":"delete_markup_only-v1",

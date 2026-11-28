@@ -136,6 +136,7 @@ impl SchemaDomain {
 pub fn schema_domain(config: &RelationExtractorConfig, requested: Option<&str>) -> Result<SchemaDomain, String> {
     let id = requested.or(config.default_output_schema.as_deref())
         .ok_or("an explicit output schema or bundle default is required")?;
+    // Simplification X22 (task adaptation): inference requires an explicit schema/native-label mapping; it never guesses a dataset from relation-ID text or admits labels from other schemas.
     let schema = config.output_schemas.iter().find(|schema| schema.id == id)
         .ok_or_else(|| format!("unknown output schema {id}"))?;
     let mut labels = Vec::with_capacity(schema.labels.len());

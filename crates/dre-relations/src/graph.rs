@@ -78,6 +78,8 @@ impl GraphMixer {
     }
 
     /// Blend complete-document attention with its exact self-only message, sharing Q/K/V.
+    /// Simplification R23 (design choice): one document-independent scalar shares cross-slot interaction
+    /// strength across slots/heads instead of learning a separate gate per query/head.
     pub fn forward_with_interaction(&self, x: Tensor<3>, slots: &SlotTensors, interaction: Tensor<1>) -> Tensor<3> {
         self.forward_impl(x, slots, Some(interaction))
     }

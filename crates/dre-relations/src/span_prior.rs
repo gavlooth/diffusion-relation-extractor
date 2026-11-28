@@ -113,6 +113,7 @@ pub struct SpanPriorOutput {
     pub cache: SpanPriorCache,
 }
 
+// Simplification R02 (operational limit): interval features enumerate at most `max_width` tokens; this truncates the auxiliary prior's candidate intervals only, not the circuit's legal endpoint draws or tuple spans.
 fn intervals(layout: &DocumentLayout, max_width: usize) -> Vec<SpanInterval> {
     let mut spans = Vec::new();
     for (row, documents) in layout.documents_per_row().iter().enumerate() {
@@ -233,6 +234,7 @@ fn span_features(source: Tensor<2>, prefix: Tensor<2>, tokens: usize, spans: &[S
     Tensor::cat(vec![source.clone().select(0, start), source.select(0, end), interior], 1)
 }
 impl SpanPriorOutput {
+    // Simplification R03 (design choice): all intervals are reduced to separate start/end token log-mean-exp priors before reaching slots, discarding interval identity and start–end pairing.
     /// Exact original stable endpoint log-mean-exp over EVERY scored interval.
     /// NONE and padding remain zero, with no threshold or top-k operation.
     pub fn token_priors(&self, layout: &BatchLayout) -> [Tensor<2>; 2] {

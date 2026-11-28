@@ -39,6 +39,8 @@ pub(crate) struct Condition {
 pub(crate) struct TrajectoryState {
     /// One birth level per creation rank (supplied initial slots exist at level one).
     birth_levels:Vec<f64>,
+    /// Simplification X24 (design choice; extra adaptation, not necessary): each field's sampled forward
+    /// reveal coordinate persists across re-masking rather than being redrawn.
     /// H113: each field's forward reveal level r (design §1: hidden at level t iff r < t), drawn
     /// once when its slot is materialised and kept through deferral, reveal and re-masking. One
     /// lifetime tau per slot, r = tau (1 - u) per field (`slot_reveal_levels`). Supplied fields
@@ -204,6 +206,8 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
         }
     }
     report.width=marked.len();
+    // Simplification X26 (mixed basis): S2 completes the block at `k=M`; this design's own
+    // slot-born terminal timing commits marked fields from one joint draw without ordinary ranking.
     if last {
         for field in marked {commit(state,&mut report,field,law.value(&draw,field),0.0)?;}
         return Ok(report);
@@ -234,11 +238,14 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     // Lowest δ first, then the higher confidence, then field order: the fallback when no δ < τ.
     let lowest=(0..fields.len()).min_by(|&a,&b|dependence[a].total_cmp(&dependence[b])
         .then(candidates[b].1.total_cmp(&candidates[a].1)).then(fields[a].cmp(&fields[b])));
+    // Simplification X01 (design choice): use S2's δ-threshold rule, with one minimum-δ fallback when none qualifies; τ is the configured 0.05 placeholder, not an approximate dependence query.
     let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>();
     if chosen.is_empty() {chosen.extend(lowest);}
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
+    // Simplification X25 (H110 project design, not an owner-approved choice): held predictions
+    // compete with selected candidates; prior commits may be re-masked below the held-row cutoff.
     // The held predictions keep the first |held| places of held ∪ selected (held first at equal
     // score, then field order); the ones outside are re-masked.
     let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))

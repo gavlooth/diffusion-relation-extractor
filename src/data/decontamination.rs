@@ -209,6 +209,7 @@ impl HeldoutIndex {
             let other = &self.signatures[id as usize];
             // Necessary bound, not an approximate prefilter: a >=0.8 union
             // estimate must share >=0.8 * min(sample cardinalities).
+            // Simplification X19 (design choice): this 13-scalar-shingle / bottom-128 MinHash ≥0.8 rule is a near-duplicate heuristic, not exhaustive semantic decontamination; exact text and source-family identities were checked first.
             if shared * 5 >= self.scratch.len().min(other.len()) * 4 && jaccard(&self.scratch, other) >= 0.8 {
                 return Some("minhash_13gram_jaccard_ge_0_8");
             }

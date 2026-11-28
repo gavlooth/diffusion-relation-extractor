@@ -3,6 +3,8 @@ use burn::prelude::*;
 use dre_core::BatchLayout;
 
 /// Number of document-local positions available in attention rotary tables.
+/// Simplification E19 (operational limit): rotary support is fixed at 4096 positions per document; the table
+/// is not extended for longer documents.
 pub const ROTARY_MAX_TOKENS: usize = 4096;
 
 /// Dimensions for the document-local attention mixer.
@@ -69,6 +71,7 @@ impl LocalAttention {
         // BF16 local-kernel storage failed the original f64 cancellation fixture.
         // Keep just this kernel boundary FP32; the dense projections remain mixed.
         // See docs/references/precision.md for the measured gate.
+        // Simplification E18 (precision adaptation): this FP32 exception is limited to pure-local kernel storage, not an encoder-wide precision setting.
         #[cfg(any(test, feature = "cpu-oracle"))]
         let attended = if q.clone().inner().device()==Device::ndarray() {
             crate::oracle::oracle_windowed_attention(q,k,v,layout)
@@ -82,6 +85,8 @@ impl LocalAttention {
 }
 
 /// Gather the existing adjacent-pair RoPE coefficients once for both source projections.
+/// Simplification E17 (design choice): source Q/K use document-local rotary positions, while relay Q/K are
+/// unrotated; the global relay slots are not assigned synthetic source-token positions.
 /// Physical padding uses position zero and is removed after rotation; relay projections are not rotated.
 pub(crate) fn rotate_document_sources(rotary:&RotaryEncoding,q:Tensor<4>,k:Tensor<4>,layout:&BatchLayout)->(Tensor<4>,Tensor<4>) {
     let [batch,heads,tokens,width]=q.dims();

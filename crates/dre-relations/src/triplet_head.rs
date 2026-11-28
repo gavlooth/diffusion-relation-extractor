@@ -24,6 +24,7 @@ use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseG
 pub const COUNT_POOLED_WIDTH:usize=32;
 /// Inputs of `count_first`, the state's (H096): the two projections, ln(1+n̂), the state scalars.
 pub const COUNT_FIRST_INPUTS:usize=2*COUNT_POOLED_WIDTH+1+COUNT_SCALARS;
+// Simplification R04 (design choice): the per-document count residual is restricted to this shared 7-feature basis, rather than an independently learned residual logit for every legal missing count.
 /// The fixed basis of the missing count m the state vector is scored against (H096, review F1):
 /// 1, ln(1+m), ln(1+m)², and one-hots of m = 0..3.
 pub const COUNT_BASIS:usize=7;
@@ -89,6 +90,7 @@ pub struct CountLawInput {
     pub measures:StateMeasures,
     pub change:StateMeasures,
     pub scalars:Vec<f32>,
+    /// Simplification R05 (design choice): count context compresses all source tokens and all current slots to two means, so it cannot retain their order or detailed per-item configuration.
     /// The mean of the document's final source states, then the mean of its slots' hidden states: `[1, 2h]`.
     pub pooled:Tensor<2>,
     /// The baseline's log weights of the missing count `m` on the legal support: the posterior of
@@ -407,6 +409,7 @@ impl TripletDenoiser {
             let (n_hat,empty_mass,filled)=if chain_index.is_some()&&empty_values.is_some() {
                 let empty_sum=slot_empty.iter().sum::<f32>();
                 let filled=(slot_indices.len() as f32-empty_sum).max(0.0);
+                // Simplification R06 (design choice): H108 plugs fractional expected occupancy into the negative-binomial survivor posterior as if it were observed count evidence; it does not marginalize over latent occupied-slot counts.
                 (filled.round() as usize,f64::from(empty_sum),f64::from(filled))
             }else{(0,0.0,0.0)};
             let (n_hat,filled)=n_hat_override.map_or((n_hat,filled),|n_hats|(n_hats[index],n_hats[index] as f64));
@@ -521,6 +524,8 @@ impl TripletDenoiser {
                 +inactive*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
                 +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0)));
         }
+        // Simplification R19 (design choice): average each endpoint pair to one subject/object
+        // query vector; endpoint-specific representations do not survive into the slot query.
         let subject=project(&self.subject_field,(endpoints[0].clone()+endpoints[1].clone())*0.5,self.mixed);
         let object=project(&self.object_field,(endpoints[2].clone()+endpoints[3].clone())*0.5,self.mixed);
         let query=identity+relation+subject+object+self.step_bias.val().reshape([1,1,h]);
@@ -546,6 +551,7 @@ fn neutral_log<const D:usize>(p:Tensor<D>)->Tensor<D> {
     p.clamp_min(f32::MIN_POSITIVE).log().mask_fill(zero,0.0)
 }
 
+// Simplification R15 (design choice): the owner requires soft evidence, and this implementation applies it after Eq.(10) leaf normalization; hidden-field guesses can therefore reweight the joint partition instead of only changing that field's locally normalized leaf.
 /// Soft evidence after Eq.(10)'s normalisation (plan §A2.5 (ii), decision 3): the factor
 /// m_f(v)^{κ_fam λ_f} of the FULL marginal on every hidden field with a soft mask, κ per family.
 /// λ is zero on revealed and supplied fields, so the factor vanishes there. EMPTY's factor is the

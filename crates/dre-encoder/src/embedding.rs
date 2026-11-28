@@ -1,5 +1,8 @@
 //! Factorized token embedding (spec §1.2): `E: [V, 256]` lookup, then `P: 256 → 640` projection.
 //!
+//! Simplification E01 (design choice): the 640-wide encoder input factors through a learned 256-wide
+//! token representation; this removes 384 independent input coordinates per token versus a full-width table.
+//!
 //! ```text
 //! ids [B,T] → E[ids] [B,T,256] → select valid → · P [B,T,640] → select valid
 //! ```

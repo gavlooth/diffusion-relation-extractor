@@ -21,6 +21,7 @@
 //! Q/K/V and masking, comparison only), <https://github.com/huggingface/transformers/blob/main/src/transformers/models/longformer/modeling_longformer.py>.
 //! Unlike Longformer's symmetric global attention, this read is one-way: slots attend to source positions only.
 
+// Simplification R16 (design choice): sparse global attention reads token positions only and excludes encoder relay representations from its source bank.
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use dre_core::{Precision, project};

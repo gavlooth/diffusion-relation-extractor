@@ -79,6 +79,7 @@ pub fn training_rows(inventory: &Value) -> Result<Vec<TrustedRow>, String> {
 
 /// The pinned order (sha256 of `seed:hash`), split into parts of `sizes` = [fit, stopping, reporting].
 /// Refuses any document whose listed or canonical hash is in `refused` (the validation cohort).
+// Simplification T13 (design choice): the optional count fit uses a seeded hash order of trusted training documents to make disjoint fit, stopping, and reporting sets; it refuses either validation-cohort hash.
 pub fn select(rows: &[TrustedRow], seed: &str, sizes: [usize; 3], refused: &BTreeSet<String>) -> Result<Selection, String> {
     if let Some(row) = rows.iter().find(|row| refused.contains(&row.hash) || refused.contains(&row.listed_hash)) {
         return Err(format!("{} ({}) is a refused document in the training split", row.id, row.hash));
@@ -270,6 +271,7 @@ pub(crate) fn mean_nll(model: &RelationExtractor, states: &[&CountState], device
 /// autodiff `device`) on `fit`, stopping on `stopping`, from the network's initial values under
 /// `seed` (zero pooled projections and output: the prior), reducing the rate on plateau; returns the
 /// model with the best pass's network and one line per pass.
+// Simplification T12 (design choice): this offline fit resets only the count residual to its zero-output prior and fits it on recorded rollout states, optimizing count NLL alone rather than the full production objective.
 pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &[&CountState], seed: u64, device: &Device,
     mut report: impl FnMut(Value) -> Result<(), String>) -> Result<(RelationExtractor, Vec<Value>), String> {
     if fit.is_empty() || stopping.is_empty() { return Err("the count fit needs fit and stopping states".into()); }

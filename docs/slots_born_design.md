@@ -5,6 +5,8 @@ Branch `slots-born` from run-hardening 3ad8346, 2026-11-24.
 - **Owner's request:** slots come into existence during the diffusion calls, driven by how strongly the document still calls for another fact. There is no fixed list, no stop law and no canvas.
 - **Review:** this revision follows the review of 3f4bc42 (agent://SlotsCloseAstraReview). Main adopted its items 1–7; this note changes them where toy rounds 2 and 3 showed them wrong (`experiments/slots_born_toy/outcomes-round2.md`, written in "toy" below).
 - **Contract:** `docs/references/soft_diffusion.md` (S1, S2, D1–D10).
+For the code-level simplification inventory and marker legend, see [`docs/simplifications.md`](simplifications.md).
+
 ## CPU reference status (2026-11-24)
 
 `experiments/tools/h070/cpu-check.mjs` runs the offline TypeScript reference and named Rust cases in the relation and extraction crates. The TypeScript checks cover the registered count law, transitions, pre-opening targets, a small exact joint, and legal empty output versus no output. The Rust cases exercise production functions. A missing or ignored named case is not a pass. Neither set measures learned quality.

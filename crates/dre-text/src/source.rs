@@ -10,6 +10,8 @@ use std::sync::Arc;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Simplification E14 (task adaptation): spans expose UTF-8 byte offsets only, not code-point or grapheme
+/// coordinates; logical byte order is retained for RTL text.
 /// Half-open byte range `[start_byte, end_byte)` in logical (storage) order.
 ///
 /// Right-to-left scripts keep logical order: offsets never refer to visual screen positions.

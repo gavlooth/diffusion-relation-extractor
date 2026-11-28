@@ -10,6 +10,8 @@ use crate::STREAMS;
 pub struct RelayStreamInitConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
+    /// Simplification E04 (design choice): this fixed-size bank compresses arbitrary document-wide context;
+    /// relay updates communicate through 16 slots rather than full global source self-attention.
     #[config(default = 16)]
     pub relay_slots: usize,
     #[config(default = 640)]

@@ -197,6 +197,7 @@ pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
     optimizer.with_group((*TABLES).clone(),LngramTableAdamW(adam.with_weight_decay(crate::config::LNGRAM_TABLE_WEIGHT_DECAY as f32).build()),None)
 }
 /// Parameters outside the global clip: the soft-mask scalars, κ and the gate head.
+// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, and router parameters use separate un-decayed rates outside the neural global clip; the observed ~1e-3 clip scale drove these Adam gradients into ε's regime.
 fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let gates=&model.denoiser.gate_head;
     let mut ids=model.denoiser.soft_mask_ids();

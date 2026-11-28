@@ -61,6 +61,7 @@ struct Document {
 
 /// One index per distinct entity-level reference, irrespective of mention multiplicity.
 fn gold_identities(example:&ProductionExample,config:&RelationExtractorConfig)->Result<Vec<[usize;3]>,String>{
+    // Simplification T01 (task adaptation): mention variants collapse to one entity-pair/relation identity; mention multiplicity is not a separate fact target.
     let mut identities=BTreeSet::new();
     if let Some(trusted)=&example.trusted_facts {
         identities.extend(trusted.iter().copied());
@@ -200,6 +201,7 @@ fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
     for (fact,entry) in gold.iter().enumerate() {
         let tau=f64::from(indexed_uniform(seed,key,0,fact,0,LIFETIME_PURPOSE));
         if tau<level { continue; }
+        // Simplification T02 (task adaptation): each surviving fact samples one legal mention-alias realization; the target is not marginalized over its aliases.
         let alias=(f64::from(indexed_uniform(seed,key,0,fact,0,ALIAS_PURPOSE))*entry.alternatives.len() as f64) as usize;
         let uniforms:[f64;CHAIN_FIELDS]=std::array::from_fn(|field|f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE)));
         let reveal=uniforms.map(|uniform|uniform>=level/tau);
@@ -250,6 +252,7 @@ pub(super) type PlacementMarginals=std::cell::OnceCell<Vec<(usize,Vec<f32>)>>;
 /// The surrogate ranks assignments only; training scores ONE exact joint event afterwards.
 /// `evidence`: one per chain document of the call; `marginals`: the call's marginals under
 /// `evidence` (`PlacementMarginals`); `document`: the one placed.
+// Simplification T03 (design choice): opened slots are assigned by Hungarian matching on detached products of field marginals, with each fact-slot pair using its best legal alias; only the selected assignment is then scored under the exact joint.
 fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[ChainEvidence], marginals:&PlacementMarginals,
     document:usize, gold:&[GoldTriplet], survivors:&[Survivor])->Result<Vec<Option<(usize,usize)>>,String>{
     let condition=evidence.get(document).ok_or("placement addresses no chain document")?;
@@ -326,6 +329,7 @@ fn consistent_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[Gold
 /// slots alone (the H089 R1 count), and the fully revealed slots that repeat a covered identity.
 fn own_coverage(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->[usize;3]{
     let slots_of=consistent_slots(state,owners.clone(),gold);
+    // Simplification T04 (task adaptation): coverage uses one deterministic maximum matching of slot-compatible identities, not a posterior over ambiguous placements.
     let ids=(0..gold.len()).collect::<Vec<_>>();
     let covered=pre_opening_missing_target(&ids,&slots_of).covered_identities.len();
     let revealed=owners.zip(&slots_of).filter(|(slot,_)|state.owner_conditioning(*slot).iter().all(Option::is_some))
@@ -381,6 +385,7 @@ fn count_state(input:&dre_relations::triplet_head::CountLawInput,example:usize,d
 /// the law; it is counted and its count term skipped, never clipped and never a failed run.
 enum CountTarget { Unknown, BeyondCapacity, Scored { missing: usize, nll: Tensor<1> } }
 
+// Simplification T05 (design choice): only trusted complete inventories get a missing-count target; partial-label records leave unplaced facts and unmatched slots unknown rather than learning their count.
 fn supervised_count(complete:bool,facts:usize,covered:usize,log_q:&Tensor<1>)->Result<CountTarget,String>{
     if !complete{return Ok(CountTarget::Unknown);}
     let remaining_capacity=log_q.dims()[0]-1;
@@ -440,6 +445,7 @@ fn placed_tuples(fact:&GoldTriplet)->TupleSet{
 /// complete record; on a partly labelled one it stays unknown (it may be an unlabelled true fact
 /// or EMPTY) but may not repeat a fact already placed in another slot (H102): the placed facts
 /// are excluded at that slot only.
+// Simplification T06 (design choice): partial records supervise placed known facts and exclusions only; gold facts that never receive a slot have no direct content-field loss (count supervision is trusted-only).
 fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:&[GoldTriplet],
     absent:Vec<TupleSet>,complete:bool,no_relation:usize,none:usize)->ContentTarget{
     let mut joint=condition.clone();
@@ -528,6 +534,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
     let mut count_states:Vec<CountState>=Vec::new();
+    // Simplification T07 (paper rule): each row contributes one document-level joint event; no division by target-field count, so rows with more scored variables can carry larger NLLs.
     let normalizer=examples.len().max(1) as f64;
     let labels=relations.dims()[0];
     let no_relation=config.no_relation_label();
@@ -617,6 +624,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let exposure_profile=dre_core::profile::component("exposure_total",||device.clone());
         // Own rows' trajectory states (empty for rows that do not run exposure); the attached
         // decision reads their stored reveal levels (H113).
+        // Simplification T08 (design choice): own-trajectory exposure uses one sampled trajectory per occurrence, not an expectation over multiple paths.
         let mut trajectories=(0..rows).map(|_|crate::reverse::TrajectoryState::new(BTreeMap::new(),&mut StdRng::seed_from_u64(0)))
             .collect::<Result<Vec<_>,_>>()?;
         if let Some(plain)=plain.as_ref(){
@@ -921,7 +929,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let loss_profile=dre_core::profile::component("attached_loss_linker",||device.clone());
         let count=Tensor::cat(count_terms,0);
         let nll=content+count.clone();
+        // Simplification T09 (unsupported reuse): inverse-time weight, floored at 0.01, multiplies the whole content-plus-categorical-count event on forward and own rows, not only the forward hidden-field terms derived at rate 1/t.
         let weights=levels.iter().map(|&level|1.0/level.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
+        // Simplification T10 (design choice): the entity linker is an auxiliary loss, separate from the diffusion joint and not multiplied by inverse-level weight.
         let linker=Tensor::cat(documents.iter().map(|document|linker_loss(model,&source,examples,std::slice::from_ref(document)))
             .collect::<Result<Vec<_>,_>>()?,0);
         let values=host(Tensor::cat(vec![nll.clone().inner(),byte.inner(),count.inner(),linker.clone().inner()],0));
@@ -1012,6 +1022,7 @@ fn terminal_link_mentions(record: &crate::data::Record, document: &Document, con
 fn linker_loss(model: &RelationExtractor, context: &SourcePointerContext, examples: &[ProductionExample],
     documents: &[Document]) -> Result<Tensor<1>, String> {
     use dre_relations::same_entity::{LinkBatch, link_targets};
+    // Simplification T11 (design choice): linker supervision is a separate loss on detached encoder output, with no diffusion-time weighting.
     let mut loss = Tensor::zeros([1], &context.h_final.device());
     for document in documents {
         let record = &examples[document.example].record;

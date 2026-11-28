@@ -84,6 +84,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
         source_id,
         source:source.filter(|s|!s.is_empty()).ok_or("--source is required")?,
         language:language.filter(|s|!s.is_empty()).ok_or("--language is required")?,
+    // Simplification X16 (operational limit): the CLI has no implicit slot/call budget; callers must choose both ceilings explicitly.
         max_slots:max_slots.filter(|&n|n>0).ok_or("--max-slots must be positive")?,
         max_calls:max_calls.filter(|&n|n>0).ok_or("--max-calls must be positive")?,
         timeout_ms,

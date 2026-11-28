@@ -26,6 +26,8 @@ pub(super) struct Inventory {
 
 /// Facts with a positive relation the output may name and nonempty exact source spans; the rest
 /// are counted as boundary failures (a NONE endpoint or a span that is not one source interval).
+/// Simplification X27 (task adaptation): invalid/reversed or non-source-boundary spans are
+/// rejected after sampling, not resampled or probability-renormalized.
 pub(super) fn valid_fact(source:&SourceText,fact:&FinalFact,labels:&[String],allowed:&[usize],no_relation:usize)->bool {
     let valid_span=|span:(usize,usize)|ByteSpan::new(span.0,span.1).ok()
         .is_some_and(|span|span.start()<span.end()&&source.check_span(span).is_ok());
@@ -75,6 +77,7 @@ pub(super) fn output(source_id:&str,source:&SourceText,labels:&[String],inventor
         if emitted[index] {
             relations.push(RelationOutput {subject_entity_id:subject.clone(),object_entity_id:object.clone(),
                 predicate_id:labels[fact.relation].clone(),subject_span,object_span,
+                // Simplification X09 (task adaptation): extraction predicts triples and grounded spans, not supporting evidence spans, so it leaves evidence empty rather than inferring it from the source.
                 fact_probability:None,confidence:None,raw_score:Some(fact.probability),evidence:Vec::new(),
                 fields_resolved_from_masks:vec!["subject","predicate","object"]});
         }
