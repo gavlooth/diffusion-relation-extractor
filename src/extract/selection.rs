@@ -63,6 +63,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
                 grown.push(i);assignments+=1;
                 if !feasible(&grown)? {grown.pop();}
             }
+            remaining-=assignments;
             // Past the limits only the prefixes of the grown set (in f order at the decided size)
             // compete; the status says the component was not solved exactly.
             family.extend((0..=grown.len()).map(|length|grown[..length].to_vec()));

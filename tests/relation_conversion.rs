@@ -81,3 +81,17 @@ fn cached_page_qids_exclude_translated_source_families() {
     record.language="fr".into();record.id="different-native-page-id".into();record.source_title=None;
     assert_eq!(index.exclusion(&record),Some("source_family_identity"));
 }
+
+#[test]
+fn webred_majority_preserves_ties_and_large_valid_vote_counts() {
+    for (positive,total,expected) in [(0,2,false),(1,2,false),(2,3,true),
+        (usize::MAX/2,usize::MAX,false),(usize::MAX/2+1,usize::MAX,true),(usize::MAX,usize::MAX,true)] {
+        let native=serde_json::json!({"id":"votes","sentence":"SUBJ{Ada} met OBJ{Bob}.","relation_id":"R",
+            "num_pos_raters":positive,"num_raters":total});
+        let record=convert(&native,"webred","en","test",&BTreeMap::new()).unwrap();
+        assert_eq!(record.relations[0].label,if expected {"webred:R"} else {"NO_RELATION"});
+    }
+    let negative=serde_json::json!({"id":"votes","sentence":"SUBJ{Ada} met OBJ{Bob}.","relation_id":"R",
+        "num_pos_raters":-1,"num_raters":1});
+    assert!(convert(&negative,"webred","en","test",&BTreeMap::new()).is_err());
+}

@@ -232,7 +232,7 @@ fn convert_webred(v:&Value,language:&str,split:&str)->Result<Record> {
     let positive=index(&v["num_pos_raters"])?;let total=index(&v["num_raters"])?;
     if total==0 || positive>total {return Err("invalid human votes".into());}
     // Simplification X11 (task adaptation): WebRED's majority vote is collapsed to one binary positive/NO_RELATION label; the vote fraction survives only as metadata.
-    let code=field(v,"relation_id")?;let mut rel=relation(0,1,if positive*2>total {format!("webred:{code}")} else {"NO_RELATION".into()});
+    let code=field(v,"relation_id")?;let mut rel=relation(0,1,if positive>total/2 {format!("webred:{code}")} else {"NO_RELATION".into()});
     rel.metadata=json!({"candidate_label":format!("webred:{code}"),"candidate_name":v.get("relation_name"),"positive_votes":positive,"total_votes":total,"positive_probability":positive as f64/total as f64,
         "marked_sentence":marked,"removed_annotation_byte_spans":removed,"annotation_transformation":"delete_markup_only-v1",
         "source_name":v.get("source_name"),"target_name":v.get("target_name"),"source_frame_index":v.get("id")});r.relations.push(rel);Ok(r)

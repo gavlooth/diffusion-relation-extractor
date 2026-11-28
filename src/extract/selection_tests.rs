@@ -38,3 +38,17 @@ fn constrained_choice_matches_brute_force_over_subsets_of_the_decision() {
         if feasible(&selection.decision.chosen).unwrap() {assert_eq!(chosen,selection.decision.chosen);}
     }
 }
+
+/// The global ceiling includes greedy fallback work, not only exact enumeration.
+#[test]
+fn fallback_components_share_the_total_assignment_budget() {
+    let law=SizeJoint::from_samples(&[vec![0,1,2,3,4,5]],6);
+    let keys=vec![vec![0],vec![0],vec![1],vec![1],vec![2],vec![2]];
+    let limits=SolverLimits{max_component_slots:0,max_assignments:2,max_total_assignments:3};
+    let selection=select(&law,&[true;6],&keys,limits,|set| {
+        Ok((0..3).all(|key|set.iter().filter(|&&fact|keys[fact][0]==key).count()<=1))
+    }).unwrap();
+    assert_eq!(selection.components.iter().map(|component|component.assignments).collect::<Vec<_>>(),vec![2,1,0]);
+    assert!(selection.components.iter().all(|component|component.status==ComponentStatus::FallbackSizeLimit));
+    assert_eq!(selection.chosen.iter().filter(|&&chosen|chosen).count(),2);
+}

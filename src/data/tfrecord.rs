@@ -34,8 +34,10 @@ fn feature(bytes:&[u8])->Result<Value> {
             if field!=1 {return Err("unexpected feature list field".into());}
             let value=match (kind,wire) {
                 (1,2)=>Value::String(std::str::from_utf8(body).map_err(|e|e.to_string())?.into()),
-                (3,0)=>Value::from(n),
-                (3,2)=>{let mut i=0;let n=varint(body,&mut i)?;if i!=body.len() {return Err("multi-valued WebRED integer".into());}Value::from(n)},
+                // Int64List uses signed int64 (TensorFlow feature.proto), encoded as a
+                // two's-complement varint rather than an unsigned count.
+                (3,0)=>Value::from(n as i64),
+                (3,2)=>{let mut i=0;let n=varint(body,&mut i)?;if i!=body.len() {return Err("multi-valued WebRED integer".into());}Value::from(n as i64)},
                 _=>return Err("unsupported WebRED feature kind".into()),
             };if result.replace(value).is_some() {return Err("multi-valued WebRED feature".into());}Ok(())
         })
@@ -65,4 +67,26 @@ pub fn read_frame(reader:&mut impl Read,buffer:&mut Vec<u8>)->Result<bool> {
     if size>16*1024*1024 {return Err("WebRED frame exceeds 16 MiB".into());}
     buffer.resize(size,0);reader.read_exact(buffer).map_err(|e|e.to_string())?;reader.read_exact(&mut crc).map_err(|e|e.to_string())?;
     if u32::from_le_bytes(crc)!=masked_crc(buffer) {return Err("TFRecord data CRC mismatch".into());}Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_int64_features_preserve_signed_values() {
+        for value in [i64::MIN,-1,0,1,i64::MAX] {
+            let mut encoded=Vec::new();let mut remaining=value as u64;
+            while remaining>=128 {encoded.push((remaining as u8&127)|128);remaining>>=7;}
+            encoded.push(remaining as u8);
+            // Int64List.value accepts packed and unpacked varints.
+            for packed in [false,true] {
+                let mut list=vec![if packed {10}else{8}];
+                if packed {list.push(encoded.len() as u8);}
+                list.extend_from_slice(&encoded);
+                let mut bytes=vec![26,list.len() as u8];bytes.extend_from_slice(&list);
+                assert_eq!(feature(&bytes).unwrap().as_i64(),Some(value));
+            }
+        }
+    }
 }
