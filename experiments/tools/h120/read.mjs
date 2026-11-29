@@ -47,9 +47,16 @@ const changed = targetSteps.map(number => findStep(changedMetrics, number));
 const firstSaved = saved[0]; const firstChanged = changed[0];
 // The trainer writes an update's sums under denoising.denoising_pass (denoising_report, src/train/production_query.rs).
 const denoise = row => row?.denoising?.denoising_pass;
+// A value read for the verdict; null when the field is absent or not a finite number.
 const numeric = (row, key) => {
   const value = denoise(row)?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+};
+// A field the trainer wrote but not as a finite number (serde_json writes NaN and ±∞ as null):
+// tests[1] calls that BROKEN, not a missing reading.
+const nonFinite = (row, key) => {
+  const sums = denoise(row);
+  return sums !== undefined && sums !== null && key in sums && !(typeof sums[key] === 'number' && Number.isFinite(sums[key]));
 };
 const exactFields = ['documents', 'labelled_facts', 'own_documents', 'noise_time', 'pre_birth_slots', 'openings'];
 const exactState = ['assigned_facts', 'empty_targets', 'repeat_excluded_slots', 'target_variables'];
@@ -78,18 +85,26 @@ const expectedCompletion = 'slot_born_forward_draw_placement_agreeing_slots_keep
 const expectedReport = 'slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2';
 const convertedManifest = readJSON(join(out, '.converted-bundle-manifest.json'));
 const conversionByteChecks = readJSON(join(out, '.conversion-byte-checks.json'));
+// V2 rests on what probe.sh compared: the converted copy's members byte for byte with the
+// snapshot's (each of the four, and no other), the snapshot manifest unchanged since it was pinned,
+// the receipt naming that manifest, and the new identities in the receipt and the converted manifest.
+const bytePinned = ['model.bpk', 'optimizer.bpk', 'optimizer_inventory.json', 'resume.json'];
 const v2 = provenance.source_manifest_sha256 === currentManifestSha
-  && conversion.source_modified === false
   && conversion.report?.source_manifest_sha256 === currentManifestSha
   && conversion.report?.target?.completion_policy === expectedCompletion
   && conversion.report?.target?.report_policy === expectedReport
   && convertedManifest.ablation_switches?.completion_policy === expectedCompletion
   && convertedManifest.ablation_switches?.report_policy === expectedReport
-  && conversionByteChecks.every(check => check.equal);
+  && JSON.stringify(conversionByteChecks.map(check => check.member)) === JSON.stringify(bytePinned)
+  && conversionByteChecks.every(check => check.equal && check.source_sha256 === check.converted_sha256);
 
 const finiteFields = row => ['loss', 'gradient_norm'].every(field => typeof row?.[field] === 'number' && Number.isFinite(row[field]));
 const finishedChanged = changed.filter(Boolean);
 const allFinishedFinite = finishedChanged.every(finiteFields);
+// The sums the verdict reads, at the first update on both sides and at every finished update of the changed side.
+const verdictSums = ['unit_remainder_nll', 'count_nll', 'forward_hidden_nll'];
+const nonFiniteValues = [['saved', firstSaved, step + 1], ...changed.map((row, index) => ['changed', row, targetSteps[index]])]
+  .flatMap(([side, row, number]) => row ? verdictSums.filter(field => nonFinite(row, field)).map(field => ({ side, step: number, field })) : []);
 const unitSaved = numeric(firstSaved, 'unit_remainder_nll');
 const unitChanged = numeric(firstChanged, 'unit_remainder_nll');
 const maximumRelativeDifference = Math.max(...Object.values(relativeDifferences).filter(Number.isFinite));
@@ -98,7 +113,8 @@ const unitRelativeIncrease = unitSaved === null || unitChanged === null ? null :
 const holdSeconds = Number(readFileSync(join(out, 'hold-seconds.txt'), 'utf8').trim());
 const trainerExit = Number(readFileSync(join(out, 'trainer-exit.txt'), 'utf8').trim());
 const timerEnded = trainerExit === 124;
-const runFailed = ![0, 124].includes(trainerExit) || finishedChanged.length === 0 || !allFinishedFinite || !Number.isFinite(holdSeconds) || holdSeconds > 1200;
+const runFailed = ![0, 124].includes(trainerExit) || finishedChanged.length === 0 || !allFinishedFinite || nonFiniteValues.length > 0
+  || !Number.isFinite(holdSeconds) || holdSeconds > 1200;
 const validity = { V1: { pass: v1, exact_state: sameData, relative_differences: relativeDifferences, tolerance: relativeTolerance },
   V2: { pass: v2, source_manifest_sha256: currentManifestSha, conversion_byte_checks: conversionByteChecks,
     completion_policy: convertedManifest.ablation_switches?.completion_policy, report_policy: convertedManifest.ablation_switches?.report_policy },
@@ -107,13 +123,13 @@ const validity = { V1: { pass: v1, exact_state: sameData, relative_differences: 
 const allValid = v1 && v2 && v3 && v4;
 const marginPass = unitRelativeIncrease !== null && unitRelativeIncrease > maximumRelativeDifference;
 const verdict = runFailed ? 'BROKEN' : !allValid ? 'NOT_MEASURED' : marginPass ? 'SHOWN' : 'NOT_SHOWN';
+// Per update and side (tests[1] readings, D10): the sums, loss, gradient norm, seconds and memory.
 const readings = targetSteps.map((number, index) => {
-  const row = changed[index]; const base = saved[index];
   const fields = ['assigned_facts', 'labelled_facts', 'assignment_coverage', 'target_variables', 'target_nll', 'unit_remainder_nll',
     'forward_hidden_nll', 'count_nll', 'empty_targets', 'repeat_excluded_slots'];
-  return { step: number, saved: base ? Object.fromEntries(fields.map(field => [field, numeric(base, field)])) : null,
-    changed: row ? { ...Object.fromEntries(fields.map(field => [field, numeric(row, field)])), loss: row.loss, gradient_norm: row.gradient_norm,
-      seconds: row.seconds, memory: row.memory ?? null, cuda_memory: row.cuda_memory ?? null } : null };
+  const side = row => row ? { ...Object.fromEntries(fields.map(field => [field, numeric(row, field)])), loss: row.loss, gradient_norm: row.gradient_norm,
+    seconds: row.seconds, memory: row.memory ?? null, cuda_memory: row.cuda_memory ?? null } : null;
+  return { step: number, saved: side(saved[index]), changed: side(changed[index]) };
 });
 const result = { entry: 'H120-forward-draw-places-facts', tier: 3, snapshot_step: step, verdict,
   implementation_commit: provenance.implementation_commit, provenance_sha256: hash(join(out, 'provenance.json')),
@@ -126,6 +142,7 @@ const result = { entry: 'H120-forward-draw-places-facts', tier: 3, snapshot_step
     exact_targets: stateComparisons },
   updates_with_finite_loss_and_gradient_norm_changed_side: finishedChanged.filter(finiteFields).length,
   updates_finished_changed_side: finishedChanged.length, all_finished_changed_updates_finite: allFinishedFinite,
+  non_finite_values: nonFiniteValues,
   updates: readings,
   status: statusText.trim().split('\n') };
 writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });

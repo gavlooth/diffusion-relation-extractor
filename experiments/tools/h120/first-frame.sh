@@ -5,6 +5,8 @@
 #   OUT/first-frame/STEP/document-INDEX.log   one process per document, the driver's validation process
 #   OUT/first-frame/STEP/repeat-INDEX.log     the second run of one snapshot and document (its difference
 #                                             from the first measures the check's tolerance)
+#   OUT/first-frame/STEP/conversion.json      the sha256 of the snapshot manifest converted and of the
+#                                             converted manifest, and the max slots the processes ran with
 # One invocation is one hold of at most 1200 s. It measures the documents still to be measured (of
 # the STEPs named, or of the whole before-window) and exits 124 when its timer ends first: run it
 # again until it exits 0. Files already written are kept, so several short holds finish the window.
@@ -17,7 +19,10 @@
 # OUT/first-frame-tool/bin with their sha256 in provenance.json.
 # Bundles: each snapshot is copied with cp -a --reflink=auto and convert_bundle objective runs on
 # the copy with its pinned manifest sha256; weights, Adam state, inventory and resume file are
-# compared with the snapshot's byte for byte. This is CPU work outside both locks.
+# compared with the snapshot's byte for byte. This is CPU work outside both locks. A snapshot whose
+# manifest sha256 is not the one its saved validation logs record, or a run.json whose max slots
+# are not theirs, is not measured again (its documents stay to be measured, and read.mjs report
+# leaves the before-window NOT_MEASURED).
 # Hold: runner.lock, then /tmp/dre-gpu.lock; the 1200 s start when both are granted and every
 # document's timer ends END_RESERVE seconds before them. The processes run from
 # OUT/first-frame-tool/kernel-environment, a private copy of the run's burn.toml, cubecl.toml and
@@ -27,8 +32,9 @@
 # No file under RUN_DIR is written. Bundle copies, the kernel store copy and the worktree are
 # removed on every exit; the hold's minutes are appended to experiments/budget.jsonl.
 # Exit: 0 every named document is written and reproduces its saved validation; 124 the timer ended
-# with documents left; 4 a written document does not reproduce the saved one (read.mjs report then
-# returns NOT_MEASURED for the window); 1 a process failed; 2 or 3 the inputs or the setup.
+# with documents left; 4 a written document does not reproduce the saved one or ran on another
+# bundle or setting (read.mjs report then returns NOT_MEASURED for the window); 1 a process failed,
+# or a snapshot is not kept or is not the one its validation used; 2 or 3 the inputs or the setup.
 # usage: CARGO_TARGET_DIR=SHARED_TARGET bash experiments/tools/h120/first-frame.sh RUN_DIR CONVERSION_STEP COMMIT OUT [STEP...]
 #   (PATH holds cargo, bun and jq)
 set -euo pipefail
@@ -170,6 +176,15 @@ if [[ ${#PENDING[@]} -gt 0 ]]; then
     snapshot=$RUN_DIR/snapshots/$step
     if [[ ! -f $snapshot/manifest.json ]]; then status "snapshot $step is not kept: its validation cannot be measured again"; UNAVAILABLE=1; continue; fi
     manifest_sha=$(sha "$snapshot/manifest.json")
+    # The bundle and setting the saved validation used: its logs' manifest sha256 and max slots.
+    saved_sha=$(jq -r --argjson step "$step" '.validations[] | select(.step == $step) | .manifest_sha256 | if length == 1 then .[0] // "" else "" end' "$WORK/state.json")
+    saved_slots=$(jq -r --argjson step "$step" '.validations[] | select(.step == $step) | .max_slots | if length == 1 then .[0] // "" | tostring else "" end' "$WORK/state.json")
+    if [[ $manifest_sha != "$saved_sha" ]]; then
+      status "snapshot $step: manifest sha256 $manifest_sha is not ${saved_sha:-a single value}, the one its saved validation logs record: not measured again"; UNAVAILABLE=1; continue
+    fi
+    if [[ $max_slots != "$saved_slots" ]]; then
+      status "snapshot $step: run.json max slots $max_slots are not ${saved_slots:-a single value}, the saved validation's: not measured again"; UNAVAILABLE=1; continue
+    fi
     copy=$WORK/.source-$step; converted=$WORK/.converted-$step
     cp -a --reflink=auto "$snapshot" "$copy"
     [[ $(sha "$copy/manifest.json") == "$manifest_sha" ]] || { status "snapshot $step: the copy's manifest differs"; exit 3; }
@@ -178,9 +193,16 @@ if [[ ${#PENDING[@]} -gt 0 ]]; then
       cmp -s "$snapshot/$member" "$converted/$member" || { status "snapshot $step: conversion changed $member"; exit 3; }
     done
     [[ $(jq -er .report.source_manifest_sha256 "$WORK/conversion-$step.json") == "$manifest_sha" ]] || { status "snapshot $step: conversion receipt names another manifest"; exit 3; }
+    # The record read.mjs report checks each document against; documents measured in an earlier
+    # hold ran on the conversion it already holds, so a different one stops here.
+    record=$LOGS/$step/conversion.json
+    mkdir -p "$LOGS/$step"
     jq -n --arg source_manifest_sha256 "$manifest_sha" --arg converted_manifest_sha256 "$(sha "$converted/manifest.json")" --arg model_sha256 "$(sha "$converted/model.bpk")" \
+      --argjson max_slots "$max_slots" --argjson call_ceiling "$CALL_CEILING" \
       '{source_manifest_sha256:$source_manifest_sha256,converted_manifest_sha256:$converted_manifest_sha256,model_sha256:$model_sha256,
-        byte_identical:["model.bpk","optimizer.bpk","optimizer_inventory.json","resume.json"]}' > "$WORK/conversion-$step-checks.json"
+        byte_identical:["model.bpk","optimizer.bpk","optimizer_inventory.json","resume.json"],max_slots:$max_slots,call_ceiling:$call_ceiling}' > "$converted-record.json"
+    if [[ -f $record ]] && ! cmp -s "$record" "$converted-record.json"; then status "snapshot $step: this conversion differs from $record, the one its earlier documents ran on"; exit 3; fi
+    mv "$converted-record.json" "$record"
     rm -rf "$copy"
     CONVERTED[$step]=$converted
     status "snapshot $step copied and converted; weights, Adam state, inventory and resume file byte-identical"
@@ -273,15 +295,15 @@ fi
 state > "$WORK/state.json" || { status 'the reader could not check the written documents'; exit 3; }
 summary=$(jq -c '{repeat_difference, tolerance, largest_difference_between_saved_and_remeasured,
   states: (.documents | group_by(.state) | map({(.[0].state): length}) | add),
-  not_reproduced: [.documents[] | select(.state == "not reproduced" or .state == "written without the law") | "\(.step)/\(.index)"]}' "$WORK/state.json")
+  not_reproduced: [.documents[] | select(.state == "not reproduced" or .state == "written without the law" or .state == "another bundle or setting") | "\(.step)/\(.index)"]}' "$WORK/state.json")
 status "check: $summary"
 left=$(jq -r --argjson named "$named" '[.documents[] | select(.state == "pending" and (($named | length) == 0 or (.step as $s | $named | index($s))))] | length' "$WORK/state.json")
-bad=$(jq -r '[.documents[] | select(.state == "not reproduced" or .state == "written without the law")] | length' "$WORK/state.json")
+bad=$(jq -r '[.documents[] | select(.state == "not reproduced" or .state == "written without the law" or .state == "another bundle or setting")] | length' "$WORK/state.json")
 no_tolerance=$(jq -r 'if .tolerance == null and ([.documents[] | select(.state != "pending" and .state != "saved in the validation log")] | length) > 0 then 1 else 0 end' "$WORK/state.json")
 if [[ ${TIMER_ENDED:-0} -eq 1 ]]; then status "the hold's timer ended with $left documents left: run again"; exit 124; fi
 if [[ $no_tolerance -eq 1 ]]; then status 'no repeat with two real numbers yet, so the check has no tolerance: run again'; exit 1; fi
-if [[ $bad -gt 0 ]]; then status "$bad written documents do not reproduce their saved validation: the before-window is NOT_MEASURED while they stand"; exit 4; fi
+if [[ $bad -gt 0 ]]; then status "$bad written documents do not reproduce their saved validation or ran on another bundle or setting: the before-window is NOT_MEASURED while they stand"; exit 4; fi
 if [[ ${FAILED:-0} -eq 1 || ${UNAVAILABLE:-0} -eq 1 || $left -gt 0 ]]; then
-  status "not finished: $left documents left (a failed process or a snapshot not kept)"; exit 1
+  status "not finished: $left documents left (a failed process, or a snapshot not kept or not the one its validation used)"; exit 1
 fi
 status 'every named document is written and reproduces its saved validation'
