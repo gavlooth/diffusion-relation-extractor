@@ -1,13 +1,14 @@
 {
   "id": "H119-decoding-temperature-set-by-the-validation-sweep",
   "created": "2026-11-29T08:45:00Z",
+  "revised": "2026-11-29, after the critic's one pass on 8ebd8044 (verdict revise, five required changes, applied in the commit that adds this field; the registration commit is not rewritten): test processes run in the driver's source directory; documents ordered by labelled facts per saved second instead of cheapest first; V3 derived from the paired documents instead of 'three documents'; judged F1 from summed counts with right facts per emitted fact beside it and as a guardrail; the reproduction checked inside the hold before any value runs, V2 also on gold-likelihood calls, binaries checked before copying and copies removed on any failure. Adopted from the optional list: a document counts only when its process ended with code 0.",
   "status": "registered",
   "pipeline": "dedicated",
   "summary": "The decoding temperature 0.1 (src/config.rs:168) is a placeholder: docs/faithful_head_plan.md:328 records it as S2's value for intermediate budgets (App. B.5) with the rule 'a validation sweep over {0.05, 0.1, 0.3, 0.5}, scored by validation F1; until swept: 0.1', and docs/slots_born_design.md:201 keeps it fixed until set from a checkpoint. The sweep was registered once on another checkpoint and decoder (H107 tests[1]) and never run. This entry runs it on the live slot-born head at one saved snapshot, inside one 20-minute hold, and repeats it on two more snapshots only if a value looks better.",
   "requested_by": "Owner, 2026-11-29: the fixed 0.1 is a pathology; asked whether to run the documented sweep before the forward-draw placement change ('i dont know, pick one'). Picked: the sweep first, because it is independent of that change, costs one hold and gives the 0.1 arm's standing before the objective changes.",
   "decision_rule": {
     "command": "bun experiments/tools/h119/sweep.mjs report RUN_DIR STEP OUT",
-    "note": "sweep.mjs writes OUT/result.json. Verdict on the claim (precedence NOT_MEASURED, SURVIVES, KILLED): NOT_MEASURED when a validity check fails or fewer than three documents were measured under every value; SURVIVES when the 95% document interval of last-call right facts at 0.5 minus 0.1 lies wholly below zero; KILLED otherwise. Selection reading, reported beside the verdict and not part of it: a swept value is a candidate only when the interval of its last-call judged F1 minus 0.1's lies wholly above zero; otherwise 0.1 stays, now as a swept value on this head at this size. No config value changes from this entry: a candidate first repeats on tests[1], and a change of the value also changes training's exposure states (src/train/production_triplet.rs:743), which is a separate entry."
+    "note": "sweep.mjs writes OUT/result.json. Verdict on the claim (precedence NOT_MEASURED, SURVIVES, KILLED): NOT_MEASURED when a validity check fails or the paired documents cannot decide (V3); SURVIVES when the 95% document interval of last-call right facts at 0.5 minus 0.1 lies wholly below zero; KILLED otherwise. Selection reading, reported beside the verdict and not part of it: a swept value is a candidate only when the interval of its last-call judged F1 minus 0.1's lies wholly above zero and its right-facts-per-emitted-fact interval does not lie wholly below zero; otherwise 0.1 stays, now as a swept value on this head at this size. No config value changes from this entry: a candidate first repeats on tests[1], and a change of the value also changes training's exposure states (src/train/production_triplet.rs:743), which is a separate entry."
   },
   "claim": "GUESS, scoped to snapshot 9150 of slot-born-run-1 and the validation documents the hold reaches: decoding at 0.5 instead of 0.1 gives fewer last-call right facts, and no swept value (0.05, 0.3, 0.5) gives a higher last-call judged F1 than 0.1 beyond the document interval.",
   "mechanism": "S2 section 5 divides the network's log-potentials by gamma before the leaf normalisation, so each draw concentrates on the network's preferred value (crates/dre-relations/src/chain_circuit.rs:360-371; per-slot presence is exempt, docs/references/soft_diffusion.md:123-131). At snapshot 9102, on the first growth-free frame, the mean probability of drawing a tracked gold fact in its matched slot was 0.033 at temperature 1 and 0.104 at 0.1 (83 facts, 12 documents; sharpening raised 11 facts and lowered 72). The guess is that the facts the model does recover are the few it ranks first, so a higher temperature loses them faster than it finds others; 0.05 changes little because 0.1 is already close to picking the first-ranked value.",
@@ -19,13 +20,15 @@
   "signature": [
     { "metric": "last_call_right_facts_at_0.5_minus_0.1", "direction": "down", "min_effect": 0 }
   ],
-  "guardrails": [],
+  "guardrails": [
+    { "metric": "last_call_right_facts_per_emitted_fact_minus_0.1", "direction": "not_down", "tolerance": 0 }
+  ],
   "readings": {
-    "documents": "The run's validation documents (run.json validation.documents), cheapest first by the saved validation's seconds; each document runs under every value before the next document starts, so the 20-minute limit removes whole documents and never unpairs one. Documents not reached are listed. The paired set is the documents measured under all three values and in the saved validation.",
-    "validity": "V1: the reproduction document's per-step counts, drawn facts, slots and every extract_readout line equal the saved validation's. V2: every terminal_slot line of an arm logs that arm's temperature and every saved one logs 0.1. V3: at least three paired documents. Any failure is NOT_MEASURED.",
-    "quality": "Judged counts only (right, wrong, missed against labelled facts; an output on an unlabelled pair is neither), summed over documents before ratios: recall, judged precision, judged F1. Every document here is partly labelled, so this is not exhaustive F1. First call and last call side by side per value (D9).",
-    "intervals": "Value minus 0.1 at the last call for right facts, wrong facts, recall, judged precision and judged F1: the driver's document bootstrap (2000 resamples, seed 20261121, scripts/joint_run.ts:480-496). It covers document choice only.",
-    "cost": "Per value: calls, seconds, drawn facts, emitted slots, distinct raw facts and slots at the last call (D10)."
+    "documents": "The run's validation documents (run.json validation.documents), ordered by labelled facts per second of the saved validation, most first (the order reads no outcome); each document runs under every value before the next document starts, so the 20-minute limit removes whole documents and never unpairs one. Documents not reached are listed. The paired set is the documents whose process ended with code 0 under all three values and that are in the saved validation.",
+    "validity": "V1: the first document's per-step counts, drawn facts, slots and every extract_readout line equal the saved validation's; checked inside the hold before any value runs, and unequal ends the hold. V2: every terminal_slot line and gold-likelihood call of an arm logs that arm's temperature, at least one per document; saved ones log 0.1. V3: the paired documents can decide: the document interval of minus the saved 0.1 right facts (0.5 losing all of them) lies wholly below zero. Any failure is NOT_MEASURED.",
+    "quality": "Judged counts only (right, wrong, missed against labelled facts; an output on an unlabelled pair is neither), summed over documents before ratios: recall, judged precision, judged F1 = 2 right / (2 right + wrong + missed), and right facts per emitted fact. Every document here is partly labelled, so this is not exhaustive F1, and judged F1 can rise with the number of outputs alone; right facts per emitted fact stands beside it for that reason. First call and last call side by side per value (D9).",
+    "intervals": "Value minus 0.1 at the last call for right facts, wrong facts, emitted facts, recall, judged precision, right facts per emitted fact and judged F1: the driver's document bootstrap (2000 resamples, seed 20261121, scripts/joint_run.ts:480-496). It covers document choice only.",
+    "cost": "Per value: calls, seconds, drawn facts, distinct raw facts and slots at the last call (D10)."
   },
   "no_effect": "The interval of last-call right facts at 0.5 minus 0.1 includes zero or lies above it: the reading that sharpening protects the recovered facts is not supported at this size, recorded as KILLED. Independently, when no value's judged-F1 interval lies above zero, the sweep at this size does not separate the values and 0.1 stays.",
   "predictions": [
@@ -47,10 +50,10 @@
     "Three values are compared with 0.1 without a multiplicity correction.",
     "At most 12 partly labelled documents; judged counts only. One document holds 46 of the 95 labelled facts, so the document interval is wide.",
     "The 0.1 arm is a saved run; its equality with a fresh run is checked on one document only.",
-    "The time limit removes the slowest documents first; the paired set is then not the full validation set and is reported as such.",
+    "The time limit removes the documents with the fewest labelled facts per second first; the paired set is then not the full validation set and is reported as such.",
     "A value changes the trajectories (calls, births, slots), so counts of drawn facts are not comparable slot by slot."
   ],
-  "operations": "On dgx-christos. The tool is copied to /home/christos/dre-scratch/experiments/H119-decoding-temperature-set-by-the-validation-sweep/ and its sha256 recorded in OUT/provenance.json. Bundle copies are made before the locks are taken; the hold takes runner.lock and /tmp/dre-gpu.lock, so the training driver waits and resumes by itself. The hold appends its minutes to experiments/budget.jsonl.",
+  "operations": "On dgx-christos. The tool is copied to /home/christos/dre-scratch/experiments/H119-decoding-temperature-set-by-the-validation-sweep/ and its sha256 recorded in OUT/provenance.json. Bundle copies are made before the locks are taken and removed whatever happens; the hold takes runner.lock and /tmp/dre-gpu.lock, so the training driver waits and resumes by itself. Started with setsid nohup; each test process runs in run.json's source directory, as the driver's do (burn.toml, cubecl.toml). The hold appends its minutes to experiments/budget.jsonl.",
   "tests": [
     {
       "tier": 2,
@@ -70,6 +73,6 @@
       "runs_regardless_of": [0]
     }
   ],
-  "review": { "status": "pending", "notes": "" },
+  "review": { "status": "approved", "notes": "One pass by the independent falsification critic on 8ebd8044 (2026-11-29): verdict revise, five required changes, all applied in the commit that sets this status (see revised). The critic's bootstrap replay on the saved 9150 counts showed the cheapest-first order could not decide (a guaranteed KILLED on the first three to six documents). No further review unless the mechanism changes." },
   "decision": null
 }
