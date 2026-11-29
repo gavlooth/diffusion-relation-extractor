@@ -1,7 +1,11 @@
 //! D9 read-only queries on the actual post-birth circuit. Gold facts are placed on a call's
-//! slots one-to-one by the report's own detached cost matching (`matched_aliases`); training
-//! places by the forward draw. The scored event is the disjoint union of the fact's exact
-//! raw-boundary aliases at one real slot, never a law over final lists.
+//! slots by training's own-trajectory placement (`placed_facts`: a slot whose shown values agree
+//! with a fact keeps one, the others take the uncovered facts in the document's keyed lifetime
+//! order); the first frame's slots are held for the fixed-target number and every call's frame
+//! is placed again for the re-matched one. The detached cost matching that was training's
+//! placement before H120 (`matched_aliases`) is scored beside them. The scored event is the
+//! disjoint union of the fact's exact raw-boundary aliases at one real slot, never a law over
+//! final lists.
 use super::*;
 use dre_relations::chain_circuit::SlotQuery;
 use dre_relations::field_state::MaskedState;
@@ -20,8 +24,13 @@ pub(crate) struct TargetScore {
 #[derive(Debug,Clone,Serialize)]
 pub(crate) struct GoldTarget {
     pub entity_triple:[usize;3],
+    /// At the slot training's placement gave the fact on the run's first frame, held fixed.
     pub fixed:Option<TargetScore>,
+    /// At the slot training's placement gives the fact on this call's frame.
     pub rematched:Option<TargetScore>,
+    /// At the slot the detached cost matching gives the fact on this call's frame: the re-matched
+    /// number as reports defined it while cost matching was training's placement.
+    pub cost_matched:Option<TargetScore>,
     pub decoding_fixed:Option<TargetScore>,
     pub fixed_slot_empty_probability:Option<f64>,
     pub fixed_slot_empty_log_p:Option<f64>,
@@ -48,6 +57,8 @@ pub(crate) struct GoldCall {
     pub rematched_assigned:usize,
     pub rematched_log_p_sum:f64,
     pub rematched_moved_targets:usize,
+    pub cost_matched_assigned:usize,
+    pub cost_matched_log_p_sum:f64,
 }
 #[derive(Debug,Clone,Default,Serialize)]
 pub(crate) struct DocumentGoldLikelihood {
@@ -59,8 +70,15 @@ pub(crate) struct DocumentGoldLikelihood {
     /// and at the terminal call; empty without that call.
     pub settled_calls:Vec<GoldCall>,
 }
+/// The report's placement draws are keyed by the document alone: `source_key` at step 0 and
+/// occurrence 0 under this seed, a stream label and not a tuned value. Every report of a document
+/// therefore places its facts by the same lifetime order and alias draws, whatever the checkpoint.
+const PLACEMENT_SEED:u64=0;
 pub(crate) struct GoldLikelihoodRun {
     gold:Vec<GoldTriplet>,
+    /// The document's facts by descending keyed lifetime (`creation_order`) and its placement key.
+    order:Vec<(usize,f64)>,
+    key:u64,
     identities:Vec<[usize;3]>,
     fixed:Option<Vec<Option<(usize,usize)>>>,
     result:DocumentGoldLikelihood,
@@ -105,15 +123,23 @@ fn reveal_curve(first:&[f32],laws:&[Vec<f64>],label:usize)->Result<[Reveal;5],St
 }
 
 /// The slot queries of one fact on one call: ranges into the untempered log evidence queries
-/// (`fixed`, `rematched` when it moved), into the decoding ones (`decoding`) and into the
-/// untempered law queries (`reveal`).
+/// (`fixed`; `rematched` when its slot differs; `cost_matched` when its slot differs from both),
+/// into the decoding ones (`decoding`) and into the untempered law queries (`reveal`).
 struct FactQueries {fixed:Option<std::ops::Range<usize>>,rematched:Option<std::ops::Range<usize>>,
-    decoding:Option<std::ops::Range<usize>>,reveal:Option<std::ops::Range<usize>>}
+    cost_matched:Option<std::ops::Range<usize>>,decoding:Option<std::ops::Range<usize>>,reveal:Option<std::ops::Range<usize>>}
 
-/// The report's one-to-one placement of gold facts on a call's slots: the Hungarian assignment
-/// of detached marginal-product costs under `evidence`, each fact-slot pair at its cheapest
-/// legal alias. It gives the first frame's fixed slots and every call's re-matched slots (D9).
-/// The surrogate ranks assignments only; the report scores exact joint events afterwards.
+/// Per fact its slot and alias, from a placement per slot.
+fn fact_positions(placed:Vec<Option<(usize,usize)>>,facts:usize)->Vec<Option<(usize,usize)>>{
+    let mut positions=vec![None;facts];
+    for (slot,target) in placed.into_iter().enumerate(){if let Some((fact,alias))=target {positions[fact]=Some((slot,alias));}}
+    positions
+}
+
+/// The one-to-one placement of gold facts on a call's slots that training used before H120: the
+/// Hungarian assignment of detached marginal-product costs under `evidence`, each fact-slot pair
+/// at its cheapest legal alias. The report scores it beside training's current placement so
+/// reports saved under it stay comparable (`cost_matched`). The surrogate ranks assignments only;
+/// the report scores exact joint events afterwards.
 /// `evidence`: one per chain document of the call; `document`: the one placed.
 fn matched_aliases(step:&TripletStep,evidence:&[ChainEvidence],document:usize,gold:&[GoldTriplet])->Result<Vec<Option<(usize,usize)>>,String>{
     let condition=evidence.get(document).ok_or("placement addresses no chain document")?;
@@ -164,7 +190,9 @@ impl GoldLikelihoodRun {
         let identities=gold_identities(example,config)?;
         let gold=gold_triplets(example,config,context,&doc)?;
         let result=DocumentGoldLikelihood{labelled_facts:gold.len(),exhaustive:example.trusted_facts.is_some(),..Default::default()};
-        Ok(Self{gold,identities,fixed:None,result,queries:GoldQueries::default()})
+        let key=source_key(example,0,0,PLACEMENT_SEED);
+        let order=creation_order(gold.len(),PLACEMENT_SEED,key);
+        Ok(Self{gold,order,key,identities,fixed:None,result,queries:GoldQueries::default()})
     }
     /// Measure the document of physical `row` on `step` (a call over any number of rows). Every
     /// fact's queries are slot queries of one condition: one sweep of it per circuit, then all of
@@ -186,9 +214,12 @@ impl GoldLikelihoodRun {
         }
         let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
         evidence[document]=condition;
-        let matched=matched_aliases(step,&evidence,document,&self.gold)?;
-        let mut positions=vec![None;self.gold.len()];
-        for (slot,target) in matched.into_iter().enumerate(){if let Some((fact,alias))=target {positions[fact]=Some((slot,alias));}}
+        // Training's own-trajectory placement on this frame: the state's shown values and the
+        // document's keyed draws decide, not the model's probabilities.
+        let owners=row*queries..row*queries+slots;
+        if !slot_owners.iter().copied().eq(owners.clone()) {return Err("D9 placement expects the row's slots in creation order".into());}
+        let positions=fact_positions(placed_facts(state,owners,&self.gold,&self.order,None,PLACEMENT_SEED,self.key),self.gold.len());
+        let cost_positions=fact_positions(matched_aliases(step,&evidence,document,&self.gold)?,self.gold.len());
         let fixed=self.fixed.get_or_insert_with(||positions.clone());
         let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
             .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
@@ -214,10 +245,13 @@ impl GoldLikelihoodRun {
         let mut plans=Vec::with_capacity(self.gold.len());
         for (index,fact) in self.gold.iter().enumerate(){
             let (fixed_slot,rematched_slot)=(fixed[index].map(|(slot,_)|slot),positions[index].map(|(slot,_)|slot));
+            let cost_slot=cost_positions[index].map(|(slot,_)|slot);
+            let cost_apart=cost_slot!=fixed_slot&&cost_slot!=rematched_slot;
             let reveal=fixed[index].filter(|(slot,_)|matches!(own.fields[*slot][0],FieldEvidence::Hidden));
             let plan=FactQueries{
                 fixed:fixed_slot.map(|slot|aliases(&mut unit_queries,fact,slot)).transpose()?,
                 rematched:if rematched_slot==fixed_slot {None} else {rematched_slot.map(|slot|aliases(&mut unit_queries,fact,slot)).transpose()?},
+                cost_matched:if cost_apart {cost_slot.map(|slot|aliases(&mut unit_queries,fact,slot)).transpose()?} else {None},
                 decoding:fixed_slot.map(|slot|aliases(&mut decoding_queries,fact,slot)).transpose()?,
                 // Fixed held-out relation: reveal only previously unsupplied endpoints, one by one.
                 reveal:reveal.map(|(slot,alias)|{
@@ -231,10 +265,11 @@ impl GoldLikelihoodRun {
                     start..reveal_queries.len()
                 }),
             };
-            let scored=usize::from(fixed_slot.is_some())*2+usize::from(rematched_slot.is_some()&&rematched_slot!=fixed_slot);
+            let scored=usize::from(fixed_slot.is_some())*2+usize::from(rematched_slot.is_some()&&rematched_slot!=fixed_slot)
+                +usize::from(cost_slot.is_some()&&cost_apart);
             self.queries.score_evaluations+=scored*fact.alternatives.len();
             self.queries.reveal_queries+=if reveal.is_some(){5}else{0};
-            plans.push((plan,fixed_slot,rematched_slot,reveal));
+            plans.push((plan,fixed_slot,rematched_slot,cost_slot,reveal));
         }
         let mut denominators=[0.;2];
         let (mut unit_masses,mut decoding_masses,mut reveal_laws)=(Vec::new(),Vec::new(),Vec::new());
@@ -248,7 +283,7 @@ impl GoldLikelihoodRun {
         }
         let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
         let soft_rows=soft.filter(|_|fixed.iter().any(Option::is_some)).map(|mask|mask.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())).transpose()?;
-        for (index,(fact,(plan,fixed_slot,rematched_slot,reveal))) in self.gold.iter().zip(plans).enumerate(){
+        for (index,(fact,(plan,fixed_slot,rematched_slot,cost_slot,reveal))) in self.gold.iter().zip(plans).enumerate(){
             let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
                 let mask=soft?;let owner=slot_owners[slot];
                 if !mask.present[owner] || state.revealed_indices()[owner][0].is_some(){return None;}
@@ -260,16 +295,20 @@ impl GoldLikelihoodRun {
             let rematched=if rematched_slot==fixed_slot {fixed.clone()} else {
                 plan.rematched.zip(rematched_slot).map(|(range,slot)|union(&unit_masses[range],denominators[0],slot)).transpose()?
             };
+            let cost_matched=if cost_slot==fixed_slot {fixed.clone()} else if cost_slot==rematched_slot {rematched.clone()} else {
+                plan.cost_matched.zip(cost_slot).map(|(range,slot)|union(&unit_masses[range],denominators[0],slot)).transpose()?
+            };
             let decoding_fixed=plan.decoding.zip(fixed_slot).map(|(range,slot)|union(&decoding_masses[range],denominators[1],slot)).transpose()?;
             if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}
             if let Some(target)=&rematched {row_call.rematched_assigned+=1;row_call.rematched_log_p_sum+=target.log_p;}
             if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}
+            if let Some(target)=&cost_matched {row_call.cost_matched_assigned+=1;row_call.cost_matched_log_p_sum+=target.log_p;}
             let empty=fixed_slot.map(|slot|f64::from(marginal[slot_owners[slot]*labels+state.no_relation]));
             let relation_reveal=plan.reveal.zip(reveal).map(|(range,(slot,_))|{
                 let owner=slot_owners[slot];
                 reveal_curve(&marginal[owner*labels..(owner+1)*labels],&reveal_laws[range],fact.label)
             }).transpose()?;
-            row_call.targets.push(GoldTarget{entity_triple:self.identities[index],fixed,rematched,decoding_fixed,
+            row_call.targets.push(GoldTarget{entity_triple:self.identities[index],fixed,rematched,cost_matched,decoding_fixed,
                 fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
                 input_soft_relation_argmax,relation_reveal});
         }

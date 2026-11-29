@@ -253,11 +253,19 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
 
 /// The aliases of `fact` that agree with `shown` at slot `owner`: their canonical values there
 /// equal every value shown (a field showing nothing agrees with any value). An alias the slot
-/// cannot hold agrees with nothing.
+/// cannot hold agrees with nothing: one outside its legal support, or, where the caller supplied
+/// the document's mention pairs (extraction with given entities; training supplies none), one
+/// whose subject or object pair is not among them.
 fn agreeing_aliases<'a>(state:&'a MaskedState,owner:usize,fact:&'a GoldTriplet,shown:&'a [Option<usize>;5])->impl Iterator<Item=usize>+'a{
-    fact.alternatives.iter().enumerate().filter(move |(_,alias)|state.canonical_assignment(owner,&GoldTriplet::assignment(alias))
-        .is_ok_and(|canonical|canonical.iter().zip(shown).all(|(value,field)|field.is_none_or(|field|field==*value))))
-        .map(|(index,_)|index)
+    let mentions=state.reference().owner_document(owner).and_then(|(row,document)|state.reference().document_index(row,document))
+        .and_then(|index|state.supplied_endpoint_mentions(index));
+    fact.alternatives.iter().enumerate().filter(move |(_,alias)|{
+        let assignment=GoldTriplet::assignment(alias);
+        let ends=assignment.endpoints;
+        mentions.is_none_or(|pairs|pairs.contains(&[ends[0],ends[1]])&&pairs.contains(&[ends[2],ends[3]]))
+            &&state.canonical_assignment(owner,&assignment)
+                .is_ok_and(|canonical|canonical.iter().zip(shown).all(|(value,field)|field.is_none_or(|field|field==*value)))
+    }).map(|(index,_)|index)
 }
 
 /// The own-state count target's coverage, the forward branch's definition (H089): a slot covers a
@@ -296,59 +304,63 @@ fn own_coverage(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
 }
 
 /// Which labelled fact, under which of its aliases, each slot of one row is taught (`owners`: the
-/// row's real slots). The forward draw decides, never the model's probabilities (H120).
+/// row's real slots; `order`: `creation_order`; `survivors`: a forward row's, `None` on an
+/// own-trajectory row). The forward draw decides, never the model's probabilities (H120).
 /// Forward row: slot i holds survivor i, and the newborn slots after them take the deleted facts
 /// in the same descending lifetime order, so each slot is taught the fact the forward process
 /// holds there at a lower level.
 /// Own-trajectory row: a slot that shows a value and agrees with a fact keeps one by the count
-/// target's rule (`consistent_slots`, one-to-one in `pre_opening_missing_target`, ties toward the
-/// higher lifetime). The fully hidden slots, newborns included, then take the uncovered facts in
-/// descending lifetime order: a keyed uniform draw without replacement. A slot that shows values
-/// and keeps no fact is wrong on a complete record; it is taught as a hidden slot after them,
-/// because the count target counts its fact as missing and the newborn slots are opened for it.
-/// On a partly labelled record it may hold an unlabelled fact and takes none.
+/// target's rule (`consistent_slots`, one-to-one in `pre_opening_missing_target`; ties by the
+/// matching's slot order, each slot trying its facts from the highest lifetime). The fully hidden
+/// slots, newborns included, then take the uncovered facts in descending lifetime order: a keyed
+/// uniform draw without replacement. A slot that shows values and keeps no fact comes after them,
+/// on every record, and takes the next uncovered fact if one is left: the count target counts that
+/// fact as missing and the newborn slots are opened for it, so they come first.
 /// A slot takes its fact under the keyed alias draw over the aliases it can hold.
+/// The D9 report places gold facts on a decoding frame by the own-trajectory rule (`gold_likelihood`).
 // Simplification T03 (task adaptation): a document's facts have no fixed positions, so the forward draw's lifetime order says which slot is taught which fact; each occurrence scores that one placement, with one alias per placed fact, under the exact joint, not an expectation over placements.
-fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,doc:&Occurrence,seed:u64)->Vec<Option<(usize,usize)>>{
+fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet],order:&[(usize,f64)],
+    survivors:Option<&[Survivor]>,seed:u64,key:u64)->Vec<Option<(usize,usize)>>{
     let first=owners.start;
     let mut placed=vec![None;owners.len()];
-    let mut covered=vec![false;doc.gold.len()];
+    let mut covered=vec![false;gold.len()];
     let mut free=Vec::with_capacity(owners.len());
-    if doc.own {
+    if let Some(survivors)=survivors {
+        for (slot,survivor) in survivors.iter().enumerate(){
+            placed[slot]=Some((survivor.fact,survivor.alias));covered[survivor.fact]=true;
+        }
+        free.extend(owners.clone().skip(survivors.len()));
+    } else {
         let hidden=|owner:usize|state.owner_conditioning(owner).iter().all(Option::is_none);
-        // Facts are named by their place in the lifetime order, so the matching prefers the higher lifetime.
-        let mut place=vec![0;doc.gold.len()];
-        for (position,&(fact,_)) in doc.order.iter().enumerate(){place[fact]=position;}
+        // Facts are named by their place in the lifetime order, so each slot tries its facts from the highest lifetime.
+        let mut place=vec![0;gold.len()];
+        for (position,&(fact,_)) in order.iter().enumerate(){place[fact]=position;}
         let (showing,consistent):(Vec<usize>,Vec<TargetSlot<usize>>)=owners.clone().filter(|&owner|!hidden(owner)).map(|owner|{
-            let mut slot=consistent_slot(state,owner,&doc.gold);
+            let mut slot=consistent_slot(state,owner,gold);
             slot.possible_identities.iter_mut().for_each(|fact|*fact=place[*fact]);
             (owner,slot)
         }).unzip();
-        let kept=pre_opening_missing_target(&(0..doc.gold.len()).collect::<Vec<_>>(),&consistent);
+        let kept=pre_opening_missing_target(&(0..gold.len()).collect::<Vec<_>>(),&consistent);
         for (&position,&slot) in kept.covered_identities.iter().zip(&kept.covering_slots){
-            let (owner,fact):(usize,usize)=(showing[slot],doc.order[position].0);
-            let aliases=agreeing_aliases(state,owner,&doc.gold[fact],&state.owner_conditioning(owner)).collect::<Vec<_>>();
-            placed[owner-first]=Some((fact,aliases[drawn_alias(seed,doc.key,fact,aliases.len())]));
+            let (owner,fact):(usize,usize)=(showing[slot],order[position].0);
+            let aliases=agreeing_aliases(state,owner,&gold[fact],&state.owner_conditioning(owner)).collect::<Vec<_>>();
+            placed[owner-first]=Some((fact,aliases[drawn_alias(seed,key,fact,aliases.len())]));
             covered[fact]=true;
         }
         free.extend(owners.clone().filter(|&owner|hidden(owner)));
-        if doc.complete {free.extend(owners.clone().filter(|&owner|!hidden(owner)&&placed[owner-first].is_none()));}
-    } else {
-        for (slot,survivor) in doc.survivors.iter().enumerate(){
-            placed[slot]=Some((survivor.fact,survivor.alias));covered[survivor.fact]=true;
-        }
-        free.extend(owners.clone().skip(doc.survivors.len()));
+        free.extend(owners.clone().filter(|&owner|!hidden(owner)&&placed[owner-first].is_none()));
     }
-    let mut waiting=doc.order.iter().map(|&(fact,_)|fact).filter(|&fact|!covered[fact]).collect::<VecDeque<_>>();
+    let mut waiting=order.iter().map(|&(fact,_)|fact).filter(|&fact|!covered[fact]).collect::<VecDeque<_>>();
     for owner in free {
-        // A slot takes the first waiting fact it can hold: without caller-supplied fields, the first waiting fact.
+        // A slot takes the first waiting fact it can hold: without caller-supplied fields or
+        // mention pairs, the first waiting fact.
         let supplied=state.supplied_indices()[owner];
         let Some((position,aliases))=waiting.iter().enumerate().find_map(|(position,&fact)|{
-            let aliases=agreeing_aliases(state,owner,&doc.gold[fact],&supplied).collect::<Vec<_>>();
+            let aliases=agreeing_aliases(state,owner,&gold[fact],&supplied).collect::<Vec<_>>();
             (!aliases.is_empty()).then_some((position,aliases))
         }) else {continue;};
         let fact=waiting.remove(position).expect("the position was found in the queue");
-        placed[owner-first]=Some((fact,aliases[drawn_alias(seed,doc.key,fact,aliases.len())]));
+        placed[owner-first]=Some((fact,aliases[drawn_alias(seed,key,fact,aliases.len())]));
     }
     placed
 }
@@ -710,8 +722,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let changes=pre.content_changes(&state)?;
                     let queries=slots.plan.slots_per_row();
                     let mut fact_targets=laws.iter().map(|law|law.n_hat).collect::<Vec<_>>();
+                    // Exposure rows are own-trajectory rows.
                     for &row in &active {
-                        fact_targets[row]=placed_facts(&state,row*queries..row*queries+counts[row],&docs[row],rng_seed).iter().flatten().count();
+                        fact_targets[row]=placed_facts(&state,row*queries..row*queries+counts[row],&docs[row].gold,&docs[row].order,None,
+                            rng_seed,docs[row].key).iter().flatten().count();
                     }
                     let counter_laws=detached.counterfactual_count_laws(&slots.plan,&slots.context,&pre,&state,&priors,
                         &priors.iter().map(|prior|fact_targets[prior.row]).collect::<Vec<_>>())?;
@@ -914,7 +928,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             for row in 0..rows {
                 if after[row]==0 {continue;}
                 let doc=&docs[row];
-                let placed=placed_facts(&state,row*queries..row*queries+after[row],doc,rng_seed);
+                let placed=placed_facts(&state,row*queries..row*queries+after[row],&doc.gold,&doc.order,
+                    (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key);
                 matched[row]=placed.iter().flatten().count();
                 let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none);
                 positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;

@@ -411,7 +411,7 @@ fn gold_likelihood_off_changes_only_the_gold_block_cpu(){
     let unmeasured=find(&off_rows,"fixed_target_gold_log_p");
     assert!(!unmeasured.is_empty()&&unmeasured.iter().all(|value|!value.is_number()),"no number without the measurement: {unmeasured:?}");
     crate::eval::modes::omit_gold_likelihood(&mut on_rows);crate::eval::modes::omit_gold_likelihood(&mut off_rows);
-    for key in ["fixed_target_gold_log_p","rematched_gold_log_p","labelled_log_p_sum","gold_likelihood","fixed_hidden_relation_probe","fixed_target_gold_log_p_ci95"] {
+    for key in ["fixed_target_gold_log_p","rematched_gold_log_p","cost_matched_gold_log_p","cost_matched_log_p_sum","labelled_log_p_sum","gold_likelihood","fixed_hidden_relation_probe","fixed_target_gold_log_p_ci95"] {
         assert!(find(&on_rows,key).is_empty(),"{key} omitted");
     }
     assert_eq!(decision_digest(&on_rows),decision_digest(&off_rows),"report decisions");
@@ -492,10 +492,13 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
         "largest_gap":largest_gap(&gold_batched,&gold_reference),
         "targets":targets.len(),"fixed":targets.iter().filter(|t|t.fixed.is_some()).count(),
         "rematched":targets.iter().filter(|t|t.rematched.is_some()).count(),
+        "cost_matched":targets.iter().filter(|t|t.cost_matched.is_some()).count(),
         "moved":calls.iter().map(|call|call.rematched_moved_targets).sum::<usize>(),
         "reveals":targets.iter().filter(|t|t.relation_reveal.is_some()).count(),
         "facts":likelihood.labelled_facts}));
     assert!(targets.iter().any(|target|target.fixed.as_ref().is_some_and(|score|score.log_p.is_finite())),"a finite fixed-target score");
+    assert!(targets.iter().any(|target|target.cost_matched.is_some()),"the cost-matched score beside the re-matched one");
+    assert!(likelihood.calls.first().is_some_and(|call|call.rematched_moved_targets==0),"the first frame's placement is the fixed one");
     assert!(targets.iter().any(|target|target.relation_reveal.is_some()),"a reveal curve");
     assert_reports_close(&gold_batched,&gold_reference,"gold");
     let rows=|(extraction,likelihood):(Extraction,Option<_>)|{

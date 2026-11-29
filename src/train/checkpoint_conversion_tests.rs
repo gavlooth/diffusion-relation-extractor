@@ -82,13 +82,17 @@ pub(crate) fn native_bundle(dir:&Path,step:usize)->PathBuf {
     dir.join("latest")
 }
 
-/// Rewrite a fresh bundle's objective identity as an earlier one: placement by cost matching,
-/// under the joint weighting `weighting`.
+/// The D9 report policy a bundle carried while cost matching was training's placement.
+const EARLIER_REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
+/// Rewrite a fresh bundle's objective identity as an earlier one: placement by cost matching and
+/// its report, under the joint weighting `weighting`.
 fn earlier_objective(config:&mut Value, manifest:&mut BundleManifest, weighting:&str) {
     config["train"]["joint_weighting_policy"]=json!(weighting);
     config["completion_policy"]=json!(MATCHED_PLACEMENT_POLICY);
+    config["report_policy"]=json!(EARLIER_REPORT_POLICY);
     manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(weighting).to_string());
     manifest.ablation_switches.insert("completion_policy".into(),MATCHED_PLACEMENT_POLICY.into());
+    manifest.ablation_switches.insert("report_policy".into(),EARLIER_REPORT_POLICY.into());
 }
 
 /// H120 (and T09 before it): a v18 bundle saved under placement by cost matching, with either
@@ -123,9 +127,10 @@ fn placement_by_cost_matching_converts_with_weights_and_optimizer_unchanged_cpu(
         assert!(convert_objective(&source,&target,&"0".repeat(64)).is_err());
         assert!(!target.exists());
         let report=convert_objective(&source,&target,&pin).unwrap();
-        assert_eq!(report["source"],json!({"joint_weighting_policy":weighting,"completion_policy":MATCHED_PLACEMENT_POLICY}));
+        assert_eq!(report["source"],json!({"joint_weighting_policy":weighting,"completion_policy":MATCHED_PLACEMENT_POLICY,
+            "report_policy":EARLIER_REPORT_POLICY}));
         assert_eq!(report["target"],json!({"joint_weighting_policy":crate::config::JOINT_WEIGHTING_POLICY,
-            "completion_policy":crate::config::COMPLETION_POLICY}));
+            "completion_policy":crate::config::COMPLETION_POLICY,"report_policy":crate::config::REPORT_POLICY}));
         assert_eq!(closed_bundle(&source).unwrap(),manifest);
         let after=table(&target.join(CIRCUIT_MOMENTUM_FILE));
         for (name,t) in table(&file) {
@@ -137,8 +142,10 @@ fn placement_by_cost_matching_converts_with_weights_and_optimizer_unchanged_cpu(
         }
         let converted=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
         assert!(converted.validated_resume.is_some(),"training resumes from the converted bundle");
-        assert_eq!(converted.config.completion_policy,crate::config::COMPLETION_POLICY);
-        assert_eq!(closed_bundle(&target).unwrap().ablation_switches["completion_policy"],crate::config::COMPLETION_POLICY);
+        assert_eq!((converted.config.completion_policy.as_str(),converted.config.report_policy.as_str()),
+            (crate::config::COMPLETION_POLICY,crate::config::REPORT_POLICY));
+        let switches=closed_bundle(&target).unwrap().ablation_switches;
+        assert_eq!((switches["completion_policy"].as_str(),switches["report_policy"].as_str()),(crate::config::COMPLETION_POLICY,crate::config::REPORT_POLICY));
         // A converted bundle is not a source again.
         assert!(convert_objective(&target,&root.0.join("again"),&checksum(&target.join(MANIFEST_FILE)).unwrap()).is_err());
     }
@@ -931,12 +938,14 @@ fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
     before["model"]=json!(crate::config::TRIPLET_MODEL);
     before["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
     before["completion_policy"]=json!(crate::config::COMPLETION_POLICY);
+    before["report_policy"]=json!(crate::config::REPORT_POLICY);
     assert_eq!(before,after,"the config changes only its identity");
     let converted=closed_bundle(&target).unwrap();
     let mut switches=original.ablation_switches.clone();
     switches.insert("model".into(),crate::config::TRIPLET_MODEL.into());
     switches.insert("joint_weighting_policy".into(),json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
     switches.insert("completion_policy".into(),crate::config::COMPLETION_POLICY.into());
+    switches.insert("report_policy".into(),crate::config::REPORT_POLICY.into());
     switches.insert("count_baseline_conversion".into(),converted.ablation_switches["count_baseline_conversion"].clone());
     assert_eq!(converted.ablation_switches,switches);
     for file in &original.files {

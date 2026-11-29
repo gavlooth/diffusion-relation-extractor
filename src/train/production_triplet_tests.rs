@@ -187,11 +187,6 @@ fn shown_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[boo
     MaskedState::revealed(&plan,&domains,&reference,labels,labels-1,assignments,reveal).unwrap()
 }
 
-/// One document occurrence around `gold` for a placement: its keyed lifetime order and its branch.
-fn occurrence(gold:&[GoldTriplet],seed:u64,key:u64,own:bool,complete:bool,survivors:Vec<Survivor>)->Occurrence{
-    Occurrence{key,sampled_level:0.5,soft:false,own,gold:gold.to_vec(),complete,order:creation_order(gold.len(),seed,key),survivors}
-}
-
 /// H120: on a forward row the survivors hold the first slots in descending lifetime order, and
 /// every newborn slot is taught the next deleted fact in that order under its keyed alias. Spare
 /// newborn slots get no fact, and with fewer newborn slots than deleted facts the lowest
@@ -206,17 +201,17 @@ fn forward_rows_teach_newborn_slots_the_deleted_facts_in_lifetime_order_cpu(){
     let order=creation_order(gold.len(),seed,key);
     assert!(order.windows(2).all(|pair|pair[0].1>=pair[1].1),"highest lifetime first");
     assert!(order.iter().all(|&(fact,lifetime)|lifetime==f64::from(indexed_uniform(seed,key,0,fact,0,LIFETIME_PURPOSE))));
-    let doc=occurrence(&gold,seed,key,false,false,forward_slots(&gold,&order,level,seed,key));
-    let kept=doc.survivors.len();
+    let survivors=forward_slots(&gold,&order,level,seed,key);
+    let kept=survivors.len();
     assert!(kept>0&&kept+1<gold.len(),"the level keeps some facts and deletes at least two: {kept}");
     assert!(order.iter().enumerate().all(|(position,&(_,lifetime))|(position<kept)==(lifetime>=level)),"the survivors are the lifetimes that reach the level");
     for slots in [kept,kept+1,gold.len(),gold.len()+2] {
         let (mut assignments,mut reveal)=(vec![None;slots],vec![[false;5];slots]);
-        for (slot,survivor) in doc.survivors.iter().enumerate(){
+        for (slot,survivor) in survivors.iter().enumerate(){
             assignments[slot]=Some(GoldTriplet::assignment(&gold[survivor.fact].alternatives[survivor.alias]));
             reveal[slot]=survivor.reveal;
         }
-        let placed=placed_facts(&shown_state(labels,&assignments,&reveal),0..slots,&doc,seed);
+        let placed=placed_facts(&shown_state(labels,&assignments,&reveal),0..slots,&gold,&order,Some(survivors.as_slice()),seed,key);
         assert_eq!(placed.len(),slots);
         for (slot,target) in placed.iter().enumerate(){
             assert_eq!(*target,order.get(slot).map(|&(fact,_)|(fact,drawn_alias(seed,key,fact,2))),"slot {slot} of {slots}");
@@ -225,12 +220,12 @@ fn forward_rows_teach_newborn_slots_the_deleted_facts_in_lifetime_order_cpu(){
 }
 
 /// H120: on an own-trajectory row a slot whose shown values agree with a labelled fact keeps one,
-/// whatever the fact's lifetime, under an alias that agrees with what it shows; between two facts
-/// it agrees with, it keeps the higher lifetime. The fully hidden slots, newborns included, take
-/// the uncovered facts in descending lifetime order. A slot agreeing with no fact (another
-/// relation, or a shown EMPTY) takes a fact only on a complete record and only after the hidden
-/// slots; on a partly labelled record it stays unknown. The facts on the keeping and hidden slots
-/// before the opening number what the count target calls covered.
+/// whatever the fact's lifetime, under an alias that agrees with what it shows; of two facts it
+/// agrees with and no other slot wants, it keeps the higher lifetime. The fully hidden slots,
+/// newborns included, take the uncovered facts in descending lifetime order. A slot agreeing with
+/// no fact (another relation, or a shown EMPTY) takes a fact only after the hidden slots; the
+/// placement does not read whether the record is complete. The facts on the keeping and hidden
+/// slots before the opening number what the count target calls covered.
 #[test]
 fn own_rows_keep_consistent_slots_and_fill_hidden_slots_in_lifetime_order_cpu(){
     let (labels,seed)=(5,331);
@@ -253,17 +248,17 @@ fn own_rows_keep_consistent_slots_and_fill_hidden_slots_in_lifetime_order_cpu(){
         shown_state(labels,&assignments,&reveal)
     };
     for key in 0..24u64 {
-        let facts=creation_order(gold.len(),seed,key).into_iter().map(|(fact,_)|fact).collect::<Vec<_>>();
+        let order=creation_order(gold.len(),seed,key);
+        let facts=order.iter().map(|&(fact,_)|fact).collect::<Vec<_>>();
         let kept=*facts.iter().find(|&&fact|fact==2||fact==3).unwrap();
         let waiting=facts.iter().copied().filter(|&fact|fact==1||(fact!=kept&&(fact==2||fact==3))).collect::<Vec<_>>();
-        let placed=|slots:usize,complete:bool|placed_facts(&state(slots),0..slots,&occurrence(&gold,seed,key,true,complete,Vec::new()),seed);
+        let placed=|slots:usize|placed_facts(&state(slots),0..slots,&gold,&order,None,seed,key);
         let (keeps,whole,alias)=(Some((kept,0usize)),Some((0usize,0usize)),Some((4usize,1usize)));
         let (first,second)=(Some((waiting[0],0usize)),Some((waiting[1],0usize)));
-        let before=placed(6,false);
-        assert_eq!(before,vec![keeps,first,None,whole,None,alias],"key {key}: partly labelled, before the opening");
-        assert_eq!(placed(6,true),vec![keeps,first,second,whole,None,alias],"key {key}: complete, before the opening");
-        assert_eq!(placed(7,true),vec![keeps,first,None,whole,None,alias,second],"key {key}: complete, the newborn slot comes first");
-        assert_eq!(placed(8,false),vec![keeps,first,None,whole,None,alias,second,None],"key {key}: partly labelled, two newborn slots");
+        let before=placed(6);
+        assert_eq!(before,vec![keeps,first,second,whole,None,alias],"key {key}: before the opening, the slot of another relation takes what the hidden slot left");
+        assert_eq!(placed(7),vec![keeps,first,None,whole,None,alias,second],"key {key}: the newborn slot comes first");
+        assert_eq!(placed(8),vec![keeps,first,None,whole,None,alias,second,None],"key {key}: two newborn slots");
         // One rule for count and content: the count target's covered facts are those on the keeping and hidden slots.
         let covered=own_coverage(&state(6),0..6,&gold)[0];
         assert_eq!((covered,[0,1,3,5].iter().filter(|&&slot|before[slot].is_some()).count()),(4,4),"key {key}");
@@ -303,16 +298,17 @@ fn placement_reads_no_model_output_and_repeats_under_the_same_key_cpu(){
         let marginals=pre.own_canonical_marginals(&plain,&reference).unwrap();
         let soft=plain.clone().with_soft_mask(pre.soft_mask(&marginals,&reference));
         assert!(soft.soft_mask().is_some());
-        for (own,complete) in [(true,false),(true,true),(false,false)] {
-            let doc=occurrence(&gold,331,7,own,complete,Vec::new());
-            let placed=placed_facts(&plain,0..4,&doc,331);
-            assert_eq!(placed_facts(&soft,0..4,&doc,331),placed,"the soft mask changes nothing");
-            assert_eq!(placed_facts(&soft,0..4,&occurrence(&gold,331,7,own,complete,Vec::new()),331),placed,"the same key repeats the placement");
+        let order=creation_order(gold.len(),331,7);
+        let none:&[Survivor]=&[];
+        for survivors in [None,Some(none)] {
+            let placed=placed_facts(&plain,0..4,&gold,&order,survivors,331,7);
+            assert_eq!(placed_facts(&soft,0..4,&gold,&order,survivors,331,7),placed,"the soft mask changes nothing");
+            assert_eq!(placed_facts(&soft,0..4,&gold,&creation_order(gold.len(),331,7),survivors,331,7),placed,"the same key repeats the placement");
             assert_eq!(placed.iter().flatten().count(),4,"four slots take the four facts");
             placements.push(placed);
         }
     }
-    assert_eq!(placements[..3],placements[3..],"another head places the same facts");
+    assert_eq!(placements[..2],placements[2..],"another head places the same facts");
     let facts=|seed:u64,key:u64|creation_order(32,seed,key).into_iter().map(|(fact,_)|fact).collect::<Vec<_>>();
     assert_eq!(facts(331,7),facts(331,7));
     assert_ne!(facts(331,7),facts(331,8),"another document occurrence draws another order");
@@ -382,10 +378,9 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let post=head.step(&post_plan,&post_plan.tensors(&device),&cache,&post_context,&relations,
         &post_domains,&post_state,&post_ref,1.0).unwrap();
     let condition=supplied_condition(&post,&post_state,0).unwrap();
-    // An own-trajectory row: slot 0 keeps fact 0, its repeat in slot 1 keeps nothing, the hidden
-    // slot 2 takes fact 1, and no fact is left for a newborn slot, complete record or not.
-    let placed=placed_facts(&post_state,0..after,&occurrence(&gold,31,73,true,false,Vec::new()),31);
-    assert_eq!(placed_facts(&post_state,0..after,&occurrence(&gold,31,73,true,true,Vec::new()),31),placed);
+    // An own-trajectory row: slot 0 keeps fact 0, the hidden slot 2 takes fact 1, and no fact is
+    // left for the repeat in slot 1 or for a newborn slot.
+    let placed=placed_facts(&post_state,0..after,&gold,&creation_order(gold.len(),31,73),None,31,73);
     assert_eq!(placed.iter().map(|target|target.map(|(fact,_)|fact)).collect::<Vec<_>>(),
         [Some(0usize),None,Some(1)].into_iter().chain(std::iter::repeat_n(None,after-before)).collect::<Vec<_>>());
     let span=|token|[PointerEndpoint{token,byte_offset:0},PointerEndpoint{token,byte_offset:1}];

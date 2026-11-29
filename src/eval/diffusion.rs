@@ -34,6 +34,9 @@ pub(super) struct OutputStep {
     pub distinct_predicted_entity_facts:u64,pub duplicate_entity_facts:u64,
     pub trusted_exact_counts:u64,pub trusted_absolute_error_sum:u64,pub trusted_available_predictions:u64,
     pub reference_targets:u64,pub rematched_assigned:u64,pub rematched_log_p_sum:f64,pub rematched_moved_targets:u64,
+    /// The same facts at the slots of the detached cost matching (training's placement before
+    /// H120), so reports saved under it stay comparable.
+    pub cost_matched_assigned:u64,pub cost_matched_log_p_sum:f64,
     /// Exact log P(labelled facts) at this call summed over documents, their labelled facts, and
     /// documents without a measurement at this call.
     pub labelled_log_p_sum:f64,pub labelled_facts:u64,pub gold_likelihood_unavailable_documents:u64,
@@ -70,9 +73,9 @@ impl CalibrationBin {
     }
 }
 /// Names of `OutputStep::metrics`, in order.
-const METRICS:[&str;11]=["judged_only_precision","recall","f1","fixed_target_gold_log_p","matched_volume_recall",
+const METRICS:[&str;12]=["judged_only_precision","recall","f1","fixed_target_gold_log_p","matched_volume_recall",
     "exhaustive_precision","rematched_gold_log_p","trusted_exact_count_accuracy","trusted_mean_absolute_count_error",
-    "fixed_assignment_coverage","rematched_assignment_coverage"];
+    "fixed_assignment_coverage","rematched_assignment_coverage","cost_matched_gold_log_p"];
 /// F1 of judged counts. Nothing predicted and nothing to find is a perfect answer.
 fn f1(tp:u64,fp:u64,missed:u64)->f64 {
     if 2*tp+fp+missed==0 {1.0} else {2.0*tp as f64/(2*tp+fp+missed) as f64}
@@ -84,6 +87,7 @@ impl OutputStep {
             exhaustive_documents,labelled_log_p_sum,labelled_facts,gold_likelihood_unavailable_documents,
             failed_documents,completed_ms,distinct_predicted_entity_facts,duplicate_entity_facts,trusted_exact_counts,trusted_absolute_error_sum,
             trusted_available_predictions,reference_targets,rematched_assigned,rematched_log_p_sum,rematched_moved_targets,
+            cost_matched_assigned,cost_matched_log_p_sum,
             reveal_targets,wrong_soft_relation_inputs,recovered_soft_relation_inputs,
             matched_volume_documents,matched_volume_facts,matched_volume_true_positives,
             pooled_facts,drawn_facts,chosen_size_sum,expected_f1_sum,realised_f1_sum);
@@ -100,7 +104,8 @@ impl OutputStep {
     }
     /// `METRICS`: judged-only precision, recall and F1 over every document; the labelled-fact log
     /// probability; recall at matched volume (`None` unless every document of the step was
-    /// measured at matched volume); precision over the exhaustive documents (`None` without one).
+    /// measured at matched volume); precision over the exhaustive documents (`None` without one);
+    /// last, the labelled-fact log probability at the cost-matched slots.
     fn metrics(&self)->[Option<f64>;METRICS.len()]{
         let [tp,fp,missed]=self.counts;
         let ratio=|n:u64,d:u64|if d==0{0.0}else{n as f64/d as f64};
@@ -113,7 +118,8 @@ impl OutputStep {
             (self.exhaustive_documents>0).then(||self.trusted_exact_counts as f64/self.exhaustive_documents as f64),
             (self.trusted_available_predictions>0).then(||self.trusted_absolute_error_sum as f64/self.trusted_available_predictions as f64),
             (self.reference_targets>0).then(||ratio(self.labelled_facts,self.reference_targets)),
-            (self.reference_targets>0).then(||ratio(self.rematched_assigned,self.reference_targets))]
+            (self.reference_targets>0).then(||ratio(self.rematched_assigned,self.reference_targets)),
+            (self.cost_matched_assigned>0&&self.cost_matched_log_p_sum.is_finite()).then(||self.cost_matched_log_p_sum/self.cost_matched_assigned as f64)]
     }
     fn report(&self)->Value{
         let metrics=self.metrics();
@@ -148,6 +154,7 @@ impl OutputStep {
                 self.labelled_log_p_sum=row.fixed_log_p_sum;self.labelled_facts=row.fixed_assigned as u64;
                 self.rematched_assigned=row.rematched_assigned as u64;self.rematched_log_p_sum=row.rematched_log_p_sum;
                 self.rematched_moved_targets=row.rematched_moved_targets as u64;
+                self.cost_matched_assigned=row.cost_matched_assigned as u64;self.cost_matched_log_p_sum=row.cost_matched_log_p_sum;
                 for target in &row.targets{
                     let Some(curve)=target.relation_reveal else{continue};
                     self.reveal_targets+=1;
@@ -514,11 +521,13 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
 
 /// The report keys that carry the gold likelihood (D9): the per-call measurement and its sums,
 /// the fixed-hidden relation probe, and the likelihood metrics with their intervals.
-const GOLD_KEYS:[&str;15]=["labelled_log_p_sum","labelled_facts","gold_likelihood_unavailable_documents","gold_call",
-    "rematched_assigned","rematched_log_p_sum","rematched_moved_targets","reveal_targets","reveal_probability_sum",
+const GOLD_KEYS:[&str;17]=["labelled_log_p_sum","labelled_facts","gold_likelihood_unavailable_documents","gold_call",
+    "rematched_assigned","rematched_log_p_sum","rematched_moved_targets","cost_matched_assigned","cost_matched_log_p_sum",
+    "reveal_targets","reveal_probability_sum",
     "reveal_max_normalization_error","wrong_soft_relation_inputs","recovered_soft_relation_inputs",
     "fixed_hidden_relation_probe","labelled_log_p_per_fact_ci95","gold_likelihood"];
-const GOLD_METRICS:[&str;4]=["fixed_target_gold_log_p","rematched_gold_log_p","fixed_assignment_coverage","rematched_assignment_coverage"];
+const GOLD_METRICS:[&str;5]=["fixed_target_gold_log_p","rematched_gold_log_p","fixed_assignment_coverage","rematched_assignment_coverage",
+    "cost_matched_gold_log_p"];
 /// Remove every gold-likelihood key from a report made without the measurement (eval_modes
 /// `--gold-likelihood off`), so no unmeasured likelihood reads as a number or a blank.
 pub(crate) fn omit_gold_likelihood(value:&mut Value){

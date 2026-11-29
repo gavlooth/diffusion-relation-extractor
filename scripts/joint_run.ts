@@ -45,10 +45,12 @@
 //
 // The reverse process on fixed native-54 documents (R = 1, under `max_slots` and `max_calls`) through
 // the native54 GPU test of the pinned library test binary. Per document, at the first and the last
-// call: the untempered log P of each labelled fact at its own slot (the slot the detached matcher
-// gave it when it was first placed, held fixed) and at its re-matched slot (one-to-one at that call),
-// per scored fact; the judged-only counts; the drawn and born counts against the labelled count;
-// calls and seconds. The summary pairs last minus first with a document bootstrap interval (D9).
+// call: the untempered log P of each labelled fact at its own slot (the slot training's placement
+// gave it on the first frame, held fixed), at its re-matched slot (training's placement on that
+// call's frame) and at its cost-matched slot (the detached cost matching, training's placement
+// before H120, kept so earlier summaries stay comparable), per scored fact; the judged-only counts;
+// the drawn and born counts against the labelled count; calls and seconds. The summary pairs last
+// minus first with a document bootstrap interval (D9).
 // The whole set is validated after every `full_every`-th piece; the start bundle (piece 0) and the
 // other pieces validate `piece_documents`.
 //
@@ -337,7 +339,8 @@ function documentsFor(step: number) {
 // The native54 test's NATIVE54_DOCUMENT_COST measurement, the fields read here. A log P sum is null
 // when a scored fact's event is impossible (serde writes −∞ as null).
 type GoldCall = { call: number; slots: number; revealed_fields: number;
-  fixed_assigned: number; fixed_log_p_sum: number | null; rematched_assigned: number; rematched_log_p_sum: number | null };
+  fixed_assigned: number; fixed_log_p_sum: number | null; rematched_assigned: number; rematched_log_p_sum: number | null;
+  cost_matched_assigned: number; cost_matched_log_p_sum: number | null };
 type Counts = [number, number, number]; // judged-only [tp, fp, missed]
 type Measurement = { index: number; id: string; record_sha256: string; calls: number; tokens: number; max_calls: number;
   seconds_including_gold_diagnostics: number;
@@ -521,6 +524,7 @@ function summary(step: number) {
     const call = (c: GoldCall, s: Measurement['steps'][number]) => ({ call: c.call, slots: s.slots, revealed_fields: c.revealed_fields,
       own_slot_facts: c.fixed_assigned, own_slot_per_fact: perFact(c.fixed_log_p_sum, c.fixed_assigned),
       rematched_facts: c.rematched_assigned, rematched_per_fact: perFact(c.rematched_log_p_sum, c.rematched_assigned),
+      cost_matched_facts: c.cost_matched_assigned, cost_matched_per_fact: perFact(c.cost_matched_log_p_sum, c.cost_matched_assigned),
       counts: s.counts, exhaustive_counts: s.exhaustive_counts, drawn: s.drawn_facts });
     return { index: m.index, id: m.id, record_sha256: m.record_sha256, exhaustive: m.gold_likelihood.exhaustive,
       labelled_facts: facts, calls: m.calls, seconds: m.seconds_including_gold_diagnostics,
@@ -556,6 +560,7 @@ function summary(step: number) {
     last_minus_first: {
       own_slot_per_fact: paired(meanDifference((d, at) => d[at].own_slot_per_fact)),
       rematched_per_fact: paired(meanDifference((d, at) => d[at].rematched_per_fact)),
+      cost_matched_per_fact: paired(meanDifference((d, at) => d[at].cost_matched_per_fact)),
       f1: paired(qualityDifference('f1')), recall: paired(qualityDifference('recall')),
       precision_exhaustive: paired(qualityDifference('precision_exhaustive')), tp: paired(qualityDifference('tp')),
       drawn_minus_labelled_absolute_exhaustive: paired(meanDifference((d, at) => d.exhaustive ? Math.abs(d[at].drawn - d.labelled_facts) : null)),
@@ -569,11 +574,12 @@ function summary(step: number) {
     (timedOut.length ? `; ran out of slot time twice: ${timedOut.join(',')}` : '') +
     (failed.length ? `; failed: ${failed.map(f => `${f.index} (${f.reasons.join(', ')})`).join(', ')}` : '') +
     (notTried.length ? `; not tried: ${notTried.join(',')}` : ''),
-    'index  kind  facts  calls  s     | own-slot −logP/fact (facts) first  last | re-matched −logP/fact (facts) first  last | drawn first last | born first last | tp fp missed first | last',
+    'index  kind  facts  calls  s     | own-slot −logP/fact (facts) first  last | re-matched −logP/fact (facts) first  last | cost-matched −logP/fact (facts) first  last | drawn first last | born first last | tp fp missed first | last',
     ...documents.map(d => [String(d.index).padStart(5), d.exhaustive ? 'exh ' : 'part', String(d.labelled_facts).padStart(5),
       String(d.calls).padStart(5), number(d.seconds, 0).padStart(5), '|',
       `${number(d.first.own_slot_per_fact)} (${d.first.own_slot_facts})`, `${number(d.last.own_slot_per_fact)} (${d.last.own_slot_facts})`, '|',
       `${number(d.first.rematched_per_fact)} (${d.first.rematched_facts})`, `${number(d.last.rematched_per_fact)} (${d.last.rematched_facts})`, '|',
+      `${number(d.first.cost_matched_per_fact)} (${d.first.cost_matched_facts})`, `${number(d.last.cost_matched_per_fact)} (${d.last.cost_matched_facts})`, '|',
       d.first.drawn, d.last.drawn, '|', d.first.slots, d.last.slots, '|', d.first.counts.join(' '), '|', d.last.counts.join(' ')].join(' ')),
     `first call: P(exh) ${number(report.first.precision_exhaustive, 3)} R ${number(report.first.recall, 3)} F1 ${number(report.first.f1, 3)} tp ${report.first.tp}`,
     `last call:  P(exh) ${number(report.last.precision_exhaustive, 3)} R ${number(report.last.recall, 3)} F1 ${number(report.last.f1, 3)} tp ${report.last.tp}`,

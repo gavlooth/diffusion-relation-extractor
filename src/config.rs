@@ -52,7 +52,10 @@ pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_dr
 /// whose shown values agree with a fact keeps it. A bundle saved under placement by cost matching
 /// converts with `convert_bundle objective`.
 pub const COMPLETION_POLICY:&str="slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2";
-pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
+/// D9: first, growth-free and terminal readouts; the gold log probability at the slots training's
+/// placement gives the facts (held from the first frame, and placed again on each frame), with the
+/// cost-matched number of earlier reports beside it (H120).
+pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2";
 /// How a document's slots come to exist, written into bundle manifests.
 pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
@@ -438,8 +441,13 @@ mod validation_tests {
             assert!(RelationExtractorConfig::from_bundle_value(value.clone()).is_err());
             value["train"][key]=current;
         }
-        // Placement by cost matching (before H120) is a conversion source, never a loadable identity.
-        value["completion_policy"]=serde_json::json!("slot_born_one_to_one_alias_matching_after_opening_v1");
-        assert!(RelationExtractorConfig::from_bundle_value(value).is_err());
+        // Placement by cost matching and its report (before H120) are conversion sources, never loadable identities.
+        for (key,old) in [("completion_policy","slot_born_one_to_one_alias_matching_after_opening_v1"),
+            ("report_policy","slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1")] {
+            let current=value[key].clone();
+            value[key]=serde_json::json!(old);
+            assert!(RelationExtractorConfig::from_bundle_value(value.clone()).is_err());
+            value[key]=current;
+        }
     }
 }

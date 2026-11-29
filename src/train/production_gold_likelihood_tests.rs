@@ -74,9 +74,8 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     }
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     evidence[document]=condition;
-    let matched=matched_aliases(step,&evidence,document,&run.gold)?;
-    let mut positions=vec![None;run.gold.len()];
-    for (slot,target) in matched.into_iter().enumerate(){if let Some((fact,alias))=target {positions[fact]=Some((slot,alias));}}
+    let positions=fact_positions(placed_facts(state,row*queries..row*queries+slots,&run.gold,&run.order,None,PLACEMENT_SEED,run.key),run.gold.len());
+    let cost_positions=fact_positions(matched_aliases(step,&evidence,document,&run.gold)?,run.gold.len());
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
     let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
@@ -91,6 +90,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     for (index,fact) in run.gold.iter().enumerate(){
         let fixed_slot=fixed[index].map(|(slot,_)|slot);
         let rematched_slot=positions[index].map(|(slot,_)|slot);
+        let cost_slot=cost_positions[index].map(|(slot,_)|slot);
         let reveal=fixed[index].filter(|(slot,_)|matches!(evidence[document].fields[*slot][0],FieldEvidence::Hidden));
         let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
             let mask=soft?;let owner=slot_owners[slot];
@@ -102,15 +102,71 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
         let score=|slot:usize|score_at(step,&unit,&evidence,document,fact,slot);
         let fixed=fixed_slot.map(score).transpose()?;
         let rematched=if rematched_slot==fixed_slot{fixed.clone()}else{rematched_slot.map(score).transpose()?};
+        let cost_matched=if cost_slot==fixed_slot{fixed.clone()}else if cost_slot==rematched_slot{rematched.clone()}else{cost_slot.map(score).transpose()?};
         let decoding_fixed=fixed_slot.map(|slot|score_at(step,&step.call,&evidence,document,fact,slot)).transpose()?;
         if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}
         if let Some(target)=&rematched {row_call.rematched_assigned+=1;row_call.rematched_log_p_sum+=target.log_p;}
         if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}
+        if let Some(target)=&cost_matched {row_call.cost_matched_assigned+=1;row_call.cost_matched_log_p_sum+=target.log_p;}
         let empty=fixed_slot.map(|slot|f64::from(empties[slot_owners[slot]]));
-        row_call.targets.push(GoldTarget{entity_triple:run.identities[index],fixed,rematched,decoding_fixed,
+        row_call.targets.push(GoldTarget{entity_triple:run.identities[index],fixed,rematched,cost_matched,decoding_fixed,
             fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
             input_soft_relation_argmax,relation_reveal:reveal.map(|(slot,alias)|reveal_curve(&unit,&evidence,document,slot_owners[slot],slot,fact,alias)).transpose()?});
     }
     run.result.calls.push(row_call);
     Ok(())
+}
+
+/// D9 since H120: the fixed and re-matched slots are training's own-trajectory placement on the
+/// frame under the document's key, the first frame's held for the fixed number, and the
+/// cost-matched score stands beside them. Two frames of one tiny head: every slot hidden, then
+/// slot 2 showing the fact the first frame put on slot 0.
+#[test]
+fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu(){
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+    let device=Device::cpu();
+    device.seed(73);
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let no_relation=2;
+    let plan=SlotPlan::queries(&layout.host,&[vec![3]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
+    let domains=RelationDomains::all(&plan,3,no_relation,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let gold=vec![GoldTriplet{label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
+        GoldTriplet{label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let cache=head.prepare(features.clone(),features,&layout);
+    let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
+    let key=7;
+    let order=creation_order(gold.len(),PLACEMENT_SEED,key);
+    let (first,second)=(order[0].0,order[1].0);
+    let mut run=GoldLikelihoodRun{gold:gold.clone(),order,key,identities:vec![[0,1,0],[1,0,1]],fixed:None,
+        result:DocumentGoldLikelihood::default(),queries:GoldQueries::default()};
+    let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
+    let shown=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
+        &[None,None,Some(GoldTriplet::assignment(&gold[first].alternatives[0]))],&[[false;5],[false;5],[true;5]]).unwrap();
+    for (call,state) in [(1,&hidden),(2,&shown)] {
+        let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference,1.0).unwrap();
+        run.measure(call,&step,state,0,None).unwrap();
+    }
+    let calls=run.finish().calls;
+    let fixed=|call:&GoldCall|call.targets.iter().map(|target|target.fixed.as_ref().map(|score|score.slot)).collect::<Vec<_>>();
+    let rematched=|call:&GoldCall|call.targets.iter().map(|target|target.rematched.as_ref().map(|score|score.slot)).collect::<Vec<_>>();
+    // Every slot hidden: slot i takes the fact with the i-th highest lifetime.
+    let mut by_lifetime=vec![None;2];
+    by_lifetime[first]=Some(0usize);by_lifetime[second]=Some(1);
+    assert_eq!((fixed(&calls[0]),rematched(&calls[0])),(by_lifetime.clone(),by_lifetime.clone()));
+    // The fact shown on slot 2 is re-matched there and the other takes the first hidden slot; the fixed slots stay.
+    let mut on_frame=vec![None;2];
+    on_frame[first]=Some(2usize);on_frame[second]=Some(0);
+    assert_eq!((fixed(&calls[1]),rematched(&calls[1])),(by_lifetime,on_frame));
+    assert_eq!((calls[0].rematched_moved_targets,calls[1].rematched_moved_targets),(0,2));
+    for call in &calls {
+        assert_eq!((call.fixed_assigned,call.rematched_assigned,call.cost_matched_assigned),(2,2,2));
+        assert!(call.rematched_log_p_sum.is_finite()&&call.cost_matched_log_p_sum.is_finite());
+        assert!(call.targets.iter().all(|target|target.cost_matched.is_some()));
+    }
 }

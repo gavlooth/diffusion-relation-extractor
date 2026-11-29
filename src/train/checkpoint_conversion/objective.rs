@@ -9,10 +9,13 @@ pub(super) use super::super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE
 pub(crate) const WHOLE_ROW_POLICY: &str = "eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12";
 /// Facts placed on opened slots by cost matching under the model's detached marginals (before H120).
 pub(crate) const MATCHED_PLACEMENT_POLICY: &str = "slot_born_one_to_one_alias_matching_after_opening_v1";
+/// The D9 report whose fixed and re-matched slots came from that cost matching (before H120).
+const MATCHED_REPORT_POLICY: &str = "slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
 
 /// Rewrite a stored objective identity as the current one, in config and manifest. A source
-/// records placement by cost matching, with either joint weighting such a bundle was saved
-/// under: the whole-row one or the current one. Returns the source's joint weighting.
+/// records placement by cost matching and the report that followed it, with either joint
+/// weighting such a bundle was saved under: the whole-row one or the current one. Returns the
+/// source's joint weighting.
 pub(crate) fn upgrade_objective(config: &mut Value, manifest: &mut BundleManifest) -> Result<String, BundleError> {
     let weighting = config["train"]["joint_weighting_policy"].clone();
     if ![Some(WHOLE_ROW_POLICY), Some(crate::config::JOINT_WEIGHTING_POLICY)].contains(&weighting.as_str())
@@ -23,10 +26,16 @@ pub(crate) fn upgrade_objective(config: &mut Value, manifest: &mut BundleManifes
         || manifest.ablation_switches.get("completion_policy").map(String::as_str) != Some(MATCHED_PLACEMENT_POLICY) {
         return Err(invalid("source must record placement by cost matching in config and manifest"));
     }
+    if config["report_policy"].as_str() != Some(MATCHED_REPORT_POLICY)
+        || manifest.ablation_switches.get("report_policy").map(String::as_str) != Some(MATCHED_REPORT_POLICY) {
+        return Err(invalid("source must record the cost-matched report policy in config and manifest"));
+    }
     config["train"]["joint_weighting_policy"] = json!(crate::config::JOINT_WEIGHTING_POLICY);
     config["completion_policy"] = json!(crate::config::COMPLETION_POLICY);
+    config["report_policy"] = json!(crate::config::REPORT_POLICY);
     manifest.ablation_switches.insert("joint_weighting_policy".into(), json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
     manifest.ablation_switches.insert("completion_policy".into(), crate::config::COMPLETION_POLICY.into());
+    manifest.ablation_switches.insert("report_policy".into(), crate::config::REPORT_POLICY.into());
     Ok(weighting.as_str().unwrap_or_default().to_owned())
 }
 
@@ -70,8 +79,9 @@ pub fn convert_objective(source: &Path, target: &Path, expected_manifest_sha256:
     write_json(&temporary.0.join(CONFIG_FILE), &config)?;
     copy_completed_flows(source, &temporary.0, config.denoiser.circuit_states)?;
     let report = json!({"source_manifest_sha256": hash,
-        "source": {"joint_weighting_policy": source_weighting, "completion_policy": MATCHED_PLACEMENT_POLICY},
-        "target": {"joint_weighting_policy": crate::config::JOINT_WEIGHTING_POLICY, "completion_policy": crate::config::COMPLETION_POLICY},
+        "source": {"joint_weighting_policy": source_weighting, "completion_policy": MATCHED_PLACEMENT_POLICY, "report_policy": MATCHED_REPORT_POLICY},
+        "target": {"joint_weighting_policy": crate::config::JOINT_WEIGHTING_POLICY, "completion_policy": crate::config::COMPLETION_POLICY,
+            "report_policy": crate::config::REPORT_POLICY},
         "optimizer_steps": manifest.optimizer_steps, "pending_circuit_batch": "cleared", "completed_momentum": "preserved"});
     write_json(&temporary.0.join(REPORT), &report)?;
     update_files(&temporary.0, &mut manifest, &[CONFIG_FILE, MOMENTUM, REPORT])?;
