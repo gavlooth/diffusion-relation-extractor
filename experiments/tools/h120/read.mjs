@@ -35,7 +35,8 @@ const findStep = (rows, number) => {
 const saved = targetSteps.map(number => findStep(runMetrics, number));
 const changed = targetSteps.map(number => findStep(changedMetrics, number));
 const firstSaved = saved[0]; const firstChanged = changed[0];
-const denoise = row => row?.denoising;
+// The trainer writes an update's sums under denoising.denoising_pass (denoising_report, src/train/production_query.rs).
+const denoise = row => row?.denoising?.denoising_pass;
 const numeric = (row, key) => {
   const value = denoise(row)?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value : null;

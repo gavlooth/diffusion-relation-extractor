@@ -5,12 +5,19 @@
 # is selected under runner.lock. COMMIT is the implementation commit; OUT is a fresh directory
 # under /home/christos/dre-scratch/experiments/H120-forward-draw-places-facts.
 # The runner builds prod_train and convert_bundle from COMMIT in a temporary detached worktree,
-# release/offline/features=cuda. Build is before the locks; copy and conversion happen under
-# runner.lock but before the GPU lock. The 1200 s hold starts only when both locks are granted.
+# release/offline/features=cuda, at -j 6 while it holds runner.lock (the machine's rule for CPU
+# builds), into the caller's CARGO_TARGET_DIR (the shared target directory: only this repository's
+# crates are compiled), within 1200 s of that grant; the lock is released after the build, so the
+# saved run takes its turn. Copy and conversion happen in a second hold of runner.lock, before the
+# GPU lock. The 1200 s hold starts only when both locks are granted; the trainer's timer ends
+# END_RESERVE seconds before it, so the locks are released inside the 1200 s.
 # The run options, source directory, data and selected snapshot come from RUN_DIR/run.json and
-# RUN_DIR/snapshots/<selected step>. Updates +1..+3 of its saved piece are the paired arm. No file
-# under RUN_DIR is written. Bundle copies and the temporary worktree are removed on every exit.
-# usage: bash experiments/tools/h120/probe.sh RUN_DIR SNAPSHOT_STEP IMPLEMENTATION_COMMIT OUT
+# RUN_DIR/snapshots/<selected step>. The trainer runs from OUT/kernel-environment, a private copy
+# of the run's burn.toml, cubecl.toml and compiled-kernel store. Updates +1..+3 of its saved piece
+# are the paired arm. No file under RUN_DIR is written. Bundle copies, the kernel store copy and
+# the temporary worktree are removed on every exit.
+# usage: CARGO_TARGET_DIR=SHARED_TARGET bash experiments/tools/h120/probe.sh RUN_DIR SNAPSHOT_STEP IMPLEMENTATION_COMMIT OUT
+#   (PATH holds cargo, bun and jq)
 set -euo pipefail
 
 RUN_DIR=$(realpath "$1")
@@ -24,11 +31,15 @@ RUNNER_LOCK=$ROOT/runner.lock
 GPU_LOCK=/tmp/dre-gpu.lock
 BUDGET=$ROOT/budget.jsonl
 LIMIT=1200
+# The trainer's timer ends this many seconds before LIMIT: timeout's 1 s kill grace and the time a
+# killed trainer takes to give the GPU back, before the hold is recorded and the locks released.
+END_RESERVE=10
 FAST_CORES=5-9,15-19
 
 [[ $STEP =~ ^[0-9]+$ && $STEP -gt 0 ]] || { echo 'SNAPSHOT_STEP must be a positive integer' >&2; exit 2; }
 [[ -d $RUN_DIR/snapshots/$STEP && -f $RUN_DIR/snapshots/$STEP/manifest.json ]] || { echo "missing snapshot $RUN_DIR/snapshots/$STEP" >&2; exit 2; }
 [[ ! -e $OUT ]] || { echo "$OUT exists" >&2; exit 2; }
+[[ -n ${CARGO_TARGET_DIR:-} ]] || { echo 'CARGO_TARGET_DIR must name the shared target directory' >&2; exit 2; }
 mkdir -p "$OUT"
 mkdir -p "$OUT/bin"
 STATUS=$OUT/status.txt
@@ -36,11 +47,12 @@ status() { printf '%s %s\n' "$(date -Is)" "$*" >> "$STATUS"; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 
 WORKTREE=$OUT/.build-source
-TARGET=$OUT/.build-target
+TARGET=$CARGO_TARGET_DIR
 SOURCE_COPY=$OUT/.source-bundle
 CONVERTED=$OUT/.converted-bundle
 TRAIN_DIR=$OUT/changed
 OPTIONS=$OUT/changed-options.json
+KERNELS=$OUT/kernel-environment
 BUILD_ACTIVE=0
 RUNNER_LOCKED=0
 GPU_LOCKED=0
@@ -64,9 +76,8 @@ cleanup() {
   fi
   if [[ $GPU_LOCKED -eq 1 ]]; then flock -u 8; fi
   if [[ $RUNNER_LOCKED -eq 1 ]]; then flock -u 9; fi
-  rm -rf "$SOURCE_COPY" "$CONVERTED" "$TRAIN_DIR/latest" "$TRAIN_DIR/.latest.tmp"
+  rm -rf "$SOURCE_COPY" "$CONVERTED" "$TRAIN_DIR/latest" "$TRAIN_DIR/.latest.tmp" "$KERNELS/target"
   if [[ $BUILD_ACTIVE -eq 1 && -d $WORKTREE ]]; then git -C "$REPO" worktree remove --force "$WORKTREE" >/dev/null 2>&1; fi
-  rm -rf "$TARGET"
   if [[ -f $STATUS ]]; then status "exiting rc=$rc trainer_rc=$TRAIN_RC"; fi
   exit "$rc"
 }
@@ -77,21 +88,28 @@ trap 'if [[ -n ${TRAIN_PID:-} ]]; then kill -TERM -- "-$TRAIN_PID" 2>/dev/null; 
 status "preparing commit=$COMMIT step=$STEP; source run is read-only"
 git -C "$REPO" cat-file -e "$COMMIT^{commit}" || { status "commit unavailable"; exit 3; }
 
-# A clean detached checkout and separate target directory pin both executable artifacts to COMMIT.
+# A clean detached checkout pins both executable artifacts to COMMIT: its files are newer than
+# everything in the shared target directory, so cargo compiles every crate of this repository from it.
 git -C "$REPO" worktree add --detach "$WORKTREE" "$COMMIT" >> "$STATUS" 2>&1
 BUILD_ACTIVE=1
+status "waiting for runner lock to build"
+exec 9>"$RUNNER_LOCK"
+flock -x 9
+RUNNER_LOCKED=1
+status "runner lock acquired for the build; $LIMIT s limit"
 (
   cd "$WORKTREE"
-  CARGO_TARGET_DIR="$TARGET" cargo build --release --offline --features cuda --bin prod_train --bin convert_bundle
-)
+  timeout --signal=TERM --kill-after=30 "$LIMIT" cargo build -j 6 --release --offline --features cuda --bin prod_train --bin convert_bundle
+) > "$OUT/build.log" 2>&1 || { status 'build failed or passed its limit (build.log)'; exit 3; }
 cp "$TARGET/release/prod_train" "$OUT/bin/prod_train"
 cp "$TARGET/release/convert_bundle" "$OUT/bin/convert_bundle"
 PROD_SHA=$(sha "$OUT/bin/prod_train")
 CONVERT_SHA=$(sha "$OUT/bin/convert_bundle")
 [[ $(git -C "$WORKTREE" rev-parse HEAD) == "$COMMIT" ]] || { status 'build worktree commit mismatch'; exit 3; }
-status "pinned build complete prod_train=$PROD_SHA convert_bundle=$CONVERT_SHA"
+flock -u 9
+RUNNER_LOCKED=0
+status "pinned build complete prod_train=$PROD_SHA convert_bundle=$CONVERT_SHA; runner lock released"
 status "waiting for runner lock before selecting the newest complete saved snapshot"
-exec 9>"$RUNNER_LOCK"
 flock -x 9
 RUNNER_LOCKED=1
 status "runner lock acquired; saved run is paused"
@@ -149,6 +167,14 @@ jq -n --arg commit "$COMMIT" --arg prod_train_sha256 "$PROD_SHA" --arg convert_b
 mkdir -p "$TRAIN_DIR"
 cp -a --reflink=auto "$CONVERTED" "$TRAIN_DIR/latest"
 jq --arg output "$TRAIN_DIR" '.output=$output' "$options_path" > "$OPTIONS"
+# The trainer runs from a private copy of the run's backend files and compiled-kernel store: it
+# reads the saved side's burn.toml, cubecl.toml and kernel choices and writes nothing under RUN_DIR.
+# CubeCL keeps its store in the outermost directory above the working directory that holds a
+# Cargo.toml; the empty one keeps it here.
+mkdir -p "$KERNELS/target"
+cp "$source_dir/burn.toml" "$source_dir/cubecl.toml" "$KERNELS/"
+: > "$KERNELS/Cargo.toml"
+cp -a --reflink=auto "$source_dir/target/environment" "$KERNELS/target/environment" || { status 'kernel store copy failed'; exit 3; }
 
 
 status "waiting for GPU lock; bundle copy and conversion completed outside GPU hold"
@@ -167,13 +193,16 @@ source "$GPU_ENV_FILE"
 set +e
 mkdir -p "$TRAIN_DIR"
 : > "$OUT/changed/train.log"
-remaining=$(awk -v start="$GRANT_EPOCH" -v now="$(date +%s.%N)" 'BEGIN {left=1200-(now-start); if (left > 0) printf "%.3f", left}')
+remaining=$(awk -v start="$GRANT_EPOCH" -v now="$(date +%s.%N)" -v limit="$((LIMIT-END_RESERVE))" 'BEGIN {left=limit-(now-start); if (left > 0) printf "%.3f", left}')
 if [[ -n $remaining ]]; then
-  setsid timeout --verbose --signal=TERM --kill-after=1 "$remaining" taskset -c "$FAST_CORES" env RUST_MIN_STACK=16777216 RUST_BACKTRACE=1 \
+  setsid timeout --verbose --signal=TERM --kill-after=1 "$remaining" taskset -c "$FAST_CORES" env -C "$KERNELS" RUST_MIN_STACK=16777216 RUST_BACKTRACE=1 \
     "$OUT/bin/prod_train" --config "$OPTIONS" --stop-at-step "$((STEP+3))" > "$OUT/changed/train.log" 2>&1 &
   TRAIN_PID=$!
   wait "$TRAIN_PID"
   TRAIN_RC=$?
+  # The trainer finishes its update on SIGTERM, so the timer has to kill it and timeout reports 137;
+  # an end by the timer is 124 for the reader, whatever signal ended the trainer.
+  if grep -q '^timeout: sending signal' "$OUT/changed/train.log"; then TRAIN_RC=124; fi
   TRAIN_PID=
 else
   TRAIN_RC=124
