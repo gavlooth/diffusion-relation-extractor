@@ -1,19 +1,22 @@
 #!/usr/bin/env bun
 // H120 readers. `probe`: tests[1]'s result; the only verdict is computed here, after probe.sh has finished.
 // `report`: decision_rule's verdict from the validation windows (report.mjs).
+// `first-frame`: where the before-window's re-measurement stands, as JSON (first-frame.sh reads it).
 // Usage on dgx-christos: bun experiments/tools/h120/read.mjs probe RUN_DIR SNAPSHOT_STEP OUT
 //                        bun experiments/tools/h120/read.mjs report RUN_DIR CONVERSION_STEP OUT
+//                        bun experiments/tools/h120/read.mjs first-frame RUN_DIR CONVERSION_STEP OUT
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [action, runArgument, stepText, outArgument] = process.argv.slice(2);
-if (!['probe', 'report'].includes(action) || !runArgument || !stepText || !outArgument) {
-  throw new Error('usage: read.mjs probe RUN_DIR SNAPSHOT_STEP OUT | read.mjs report RUN_DIR CONVERSION_STEP OUT');
+if (!['probe', 'report', 'first-frame'].includes(action) || !runArgument || !stepText || !outArgument) {
+  throw new Error('usage: read.mjs probe RUN_DIR SNAPSHOT_STEP OUT | read.mjs report|first-frame RUN_DIR CONVERSION_STEP OUT');
 }
-if (action === 'report') {
-  const { report } = await import('./report.mjs');
-  report(runArgument, Number(stepText), outArgument);
+if (action !== 'probe') {
+  const { report, firstFrame } = await import('./report.mjs');
+  if (action === 'report') report(runArgument, Number(stepText), outArgument);
+  else console.log(JSON.stringify(firstFrame(runArgument, Number(stepText), outArgument)));
   process.exit(0);
 }
 const run = resolve(runArgument); const step = Number(stepText); const out = resolve(outArgument);

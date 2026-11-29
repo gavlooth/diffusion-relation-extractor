@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { report } from './report.mjs';
+import { firstFrame, report } from './report.mjs';
 
 const LABELS = ['NO_RELATION', 'P131', 'P161', 'P17'];
 // Twelve documents, 95 labelled facts, nine with more than one (the entry's set).
@@ -150,9 +150,25 @@ test('the first slot’s law not saved, or its re-measurement not reproduced: NO
   const moved = read(build({ change: wider, remeasured: (step, index, spec) => { if (step === 9006 && index === 4) spec.drawn = 4; } }));
   expect(moved.not_measured_because).toEqual([{ check: 'first-slot relation law',
     detail: 'validation 9006 document 4: the re-measured call 1 does not reproduce the saved one' }]);
+  // A difference above the repeat's own and below the f32 tolerance passes and is printed; one above it does not.
+  const near = read(build({ change: wider, remeasured: (step, index, spec) => { if (step === 9006 && index === 4) spec.log_p_shift = 1e-5; } }));
+  expect(near.verdict).toBe('SURVIVES');
+  expect(near.first_frame_remeasurement).toMatchObject({ f32_tolerance: 1e-4, tolerance: 1e-4 });
+  expect(near.first_frame_remeasurement.repeat_difference).toBeCloseTo(5e-7, 9);
+  expect(near.first_frame_remeasurement.largest_difference_between_saved_and_remeasured).toBeCloseTo(5e-6, 9);
   const shifted = read(build({ change: wider, remeasured: (step, index, spec) => { if (step === 9006 && index === 4) spec.log_p_shift = 1e-3; } }));
   expect(shifted.not_measured_because.length).toBe(1);
-  expect(shifted.first_frame_remeasurement.tolerance).toBeCloseTo(5e-7, 9);
+  expect(shifted.first_frame_remeasurement.largest_difference_between_saved_and_remeasured).toBeCloseTo(1e-3 / 2.001, 9);
+});
+
+test('where the re-measurement stands: pending, reproduced and not reproduced documents', () => {
+  const state = fixture => { try { return firstFrame(fixture.run, 9162, fixture.out); } finally { rmSync(fixture.root, { recursive: true }); } };
+  const none = state(build({ firstFrame: false }));
+  expect(none).toMatchObject({ before: BEFORE, tolerance: null, repeat_difference: null });
+  expect(none.documents.map(row => row.state)).toEqual(Array(5 * 12).fill('pending'));
+  const done = state(build({ remeasured: (step, index, spec) => { if (step === 9054 && index === 7) spec.drawn = 4; } }));
+  expect(done.tolerance).toBe(1e-4);
+  expect(done.documents.filter(row => row.state !== 'reproduced').map(row => [row.step, row.index, row.state])).toEqual([[9054, 7, 'not reproduced']]);
 });
 
 test('a decoding setting that changes, or another point than the entry’s at 9102: NOT_MEASURED', () => {

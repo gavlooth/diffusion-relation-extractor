@@ -21,6 +21,9 @@ const LABELLED_FACTS = 95;
 const MULTI_FACT_DOCUMENTS = 9;
 const BOOTSTRAP = { samples: 2000, seed: 20261121 };
 const KNOWN_POINT = { step: 9102, complete: 18 };
+// tests[1] V1's relative tolerance, the f32 tolerance of the objective's own CPU tests; the entry's
+// operations use it as the floor of the re-measurement's tolerance.
+const F32_TOLERANCE = 1e-4;
 const MIGRATED = { completion_policy: 'slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2',
   report_policy: 'slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2' };
 
@@ -86,11 +89,10 @@ function goldNumbers(call) {
     rematched: pair(call.rematched_assigned, call.rematched_log_p_sum), cost_matched: costMatched };
 }
 
-export function report(runArgument, conversionStep, outArgument) {
-  const run = resolve(runArgument); const out = resolve(outArgument);
-  if (!Number.isSafeInteger(conversionStep) || conversionStep <= OBJECTIVE_CHANGE_STEP) {
-    throw new Error(`CONVERSION_STEP must be a step after ${OBJECTIVE_CHANGE_STEP}`);
-  }
+// The run's settings and the two windows by the entry's letter: before = every full validation
+// saved after 8946 and before the conversion step, after = the same number following it; a full
+// validation at the conversion step itself is in neither.
+function windows(run, conversionStep) {
   const settings = readJSON(join(run, 'run.json'));
   const options = readJSON(settings.options);
   const requested = settings.validation.documents;
@@ -103,12 +105,74 @@ export function report(runArgument, conversionStep, outArgument) {
   const fullSteps = (existsSync(root) ? readdirSync(root) : []).filter(name => /^\d+$/.test(name)).map(Number)
     .filter(step => step > OBJECTIVE_CHANGE_STEP && fullPiece(step)).sort((a, b) => a - b);
   const saved = fullSteps.filter(step => savedSummary(step) !== null);
-  // The entry's letter: before = saved before the conversion step, after = the same number following
-  // it; a full validation at the conversion step itself is in neither window.
   const before = saved.filter(step => step < conversionStep);
   const atConversion = saved.filter(step => step === conversionStep);
   const following = saved.filter(step => step > conversionStep);
-  const after = following.slice(0, before.length);
+  return { settings, options, requested, validationDir, savedSummary, fullSteps, saved, before, atConversion, following, after: following.slice(0, before.length) };
+}
+
+const firstCall = log => log.measurement.gold_likelihood.calls[0];
+// The tolerance of the re-measurement's check (the entry's operations): the larger of the largest
+// relative difference between two runs of the new binary on one snapshot and document and the
+// f32 tolerance tests[1] V1 uses; none without a measured repeat.
+function repeatTolerance(firstFrameRoot) {
+  const repeatDifferences = [];
+  for (const name of existsSync(firstFrameRoot) ? readdirSync(firstFrameRoot).filter(name => /^\d+$/.test(name)) : []) {
+    const [first, second] = [logsOf(join(firstFrameRoot, name), /^document-\d+\.log$/), logsOf(join(firstFrameRoot, name), /^repeat-\d+\.log$/)];
+    for (const [index, repeat] of second) {
+      const [a, b] = [first.get(index) && firstCall(first.get(index))?.cost_matched_log_p_sum, firstCall(repeat)?.cost_matched_log_p_sum];
+      if (typeof a === 'number' && typeof b === 'number') repeatDifferences.push({ step: Number(name), index, relative_difference: relative(a, b) });
+    }
+  }
+  const repeatDifference = repeatDifferences.length ? Math.max(...repeatDifferences.map(row => row.relative_difference)) : null;
+  return { repeatDifferences, repeatDifference, tolerance: repeatDifference === null ? null : Math.max(repeatDifference, F32_TOLERANCE) };
+}
+// Every number of call 1 the old log also holds and that does not depend on where gold facts are placed.
+function reproduce(old, again, tolerance) {
+  const [a, b] = [firstCall(old), firstCall(again)];
+  const exact = [['call', a.call, b.call], ['slots', a.slots, b.slots], ['revealed_fields', a.revealed_fields, b.revealed_fields],
+    ['decoding_temperature', a.decoding_temperature, b.decoding_temperature],
+    ['labelled_facts', old.measurement.gold_likelihood.labelled_facts, again.measurement.gold_likelihood.labelled_facts],
+    ['first_call_judged_counts', old.measurement.steps[0].counts, again.measurement.steps[0].counts],
+    ['first_call_drawn_facts', old.measurement.steps[0].drawn_facts, again.measurement.steps[0].drawn_facts],
+    ['cost_matched_assigned', goldNumbers(a).cost_matched.facts, goldNumbers(b).cost_matched.facts]]
+    .map(([field, x, y]) => ({ field, old: x, again: y, equal: JSON.stringify(x) === JSON.stringify(y) }));
+  const [x, y] = [goldNumbers(a).cost_matched.log_p_sum, goldNumbers(b).cost_matched.log_p_sum];
+  const difference = x === null || y === null ? null : relative(x, y);
+  const real = { field: 'cost_matched_log_p_sum', old: x, again: y, relative_difference: difference, tolerance,
+    equal: x === null && y === null ? true : difference !== null && tolerance !== null && difference <= tolerance };
+  return { pass: exact.every(row => row.equal) && real.equal, exact, real };
+}
+
+// Where the before-window's re-measurement stands, for first-frame.sh and its closing check: per
+// validation and document, whether the law is in the validation's own log, still to be measured,
+// reproduced or not reproduced.
+export function firstFrame(runArgument, conversionStep, outArgument) {
+  const run = resolve(runArgument); const root = join(resolve(outArgument), 'first-frame');
+  const { requested, validationDir, before } = windows(run, conversionStep);
+  const { tolerance, repeatDifference, repeatDifferences } = repeatTolerance(root);
+  const documents = [];
+  for (const step of before) {
+    const [saved, again] = [logsOf(validationDir(step), /^slot-\d+\.log$/), logsOf(join(root, String(step)), /^document-\d+\.log$/)];
+    for (const index of requested) {
+      const [old, fresh] = [saved.get(index), again.get(index)];
+      const check = old && firstCall(old) && fresh && firstCall(fresh) ? reproduce(old, fresh, tolerance) : null;
+      const state = !old || !firstCall(old) ? 'no saved validation log' : firstCall(old).first_slot_relation_law?.length ? 'saved in the validation log'
+        : !check ? 'pending' : !firstCall(fresh).first_slot_relation_law?.length ? 'written without the law' : check.pass ? 'reproduced' : 'not reproduced';
+      documents.push({ step, index, state, ...(check ? { relative_difference: check.real.relative_difference, reproduction: check } : {}) });
+    }
+  }
+  const observed = documents.map(row => row.relative_difference).filter(Number.isFinite);
+  return { conversion_step: conversionStep, before, repeat_difference: repeatDifference, f32_tolerance: F32_TOLERANCE, tolerance,
+    largest_difference_between_saved_and_remeasured: observed.length ? Math.max(...observed) : null, repeat_pairs: repeatDifferences, documents };
+}
+
+export function report(runArgument, conversionStep, outArgument) {
+  const run = resolve(runArgument); const out = resolve(outArgument);
+  if (!Number.isSafeInteger(conversionStep) || conversionStep <= OBJECTIVE_CHANGE_STEP) {
+    throw new Error(`CONVERSION_STEP must be a step after ${OBJECTIVE_CHANGE_STEP}`);
+  }
+  const { settings, options, requested, validationDir, savedSummary, fullSteps, saved, before, atConversion, following, after } = windows(run, conversionStep);
   const windowSteps = [...before, ...after];
   const reasons = [];
   const fail = (check, detail) => reasons.push({ check, detail });
@@ -128,37 +192,11 @@ export function report(runArgument, conversionStep, outArgument) {
     try { return { manifest: readJSON(join(dir, 'manifest.json')), config: readJSON(join(dir, 'config.json')) }; } catch { return null; }
   };
 
-  // The re-measured call 1 of a validation saved without the first slot's law (the entry's
-  // operations), and the tolerance its check uses: the largest relative difference between two
-  // runs of one snapshot and document.
+  // The re-measured call 1 of a validation saved without the first slot's law (the entry's operations).
   const firstFrameRoot = join(out, 'first-frame');
   const remeasured = new Map();
-  const firstCall = log => log.measurement.gold_likelihood.calls[0];
-  const repeatDifferences = [];
-  for (const name of existsSync(firstFrameRoot) ? readdirSync(firstFrameRoot).filter(name => /^\d+$/.test(name)) : []) {
-    const [first, second] = [logsOf(join(firstFrameRoot, name), /^document-\d+\.log$/), logsOf(join(firstFrameRoot, name), /^repeat-\d+\.log$/)];
-    for (const [index, repeat] of second) {
-      const [a, b] = [first.get(index) && firstCall(first.get(index)).cost_matched_log_p_sum, firstCall(repeat).cost_matched_log_p_sum];
-      if (typeof a === 'number' && typeof b === 'number') repeatDifferences.push({ step: Number(name), index, relative_difference: relative(a, b) });
-    }
-  }
-  const tolerance = repeatDifferences.length ? Math.max(...repeatDifferences.map(row => row.relative_difference)) : null;
-  // Every number of call 1 the old log also holds and that does not depend on where gold facts are placed.
-  const reproduction = (old, again) => {
-    const [a, b] = [firstCall(old), firstCall(again)];
-    const exact = [['call', a.call, b.call], ['slots', a.slots, b.slots], ['revealed_fields', a.revealed_fields, b.revealed_fields],
-      ['decoding_temperature', a.decoding_temperature, b.decoding_temperature],
-      ['labelled_facts', old.measurement.gold_likelihood.labelled_facts, again.measurement.gold_likelihood.labelled_facts],
-      ['first_call_judged_counts', old.measurement.steps[0].counts, again.measurement.steps[0].counts],
-      ['first_call_drawn_facts', old.measurement.steps[0].drawn_facts, again.measurement.steps[0].drawn_facts],
-      ['cost_matched_assigned', goldNumbers(a).cost_matched.facts, goldNumbers(b).cost_matched.facts]]
-      .map(([field, x, y]) => ({ field, old: x, again: y, equal: JSON.stringify(x) === JSON.stringify(y) }));
-    const [x, y] = [goldNumbers(a).cost_matched.log_p_sum, goldNumbers(b).cost_matched.log_p_sum];
-    const difference = x === null || y === null ? null : relative(x, y);
-    const real = { field: 'cost_matched_log_p_sum', old: x, again: y, relative_difference: difference, tolerance,
-      equal: x === null && y === null ? true : difference !== null && tolerance !== null && difference <= tolerance };
-    return { pass: exact.every(row => row.equal) && real.equal, exact, real };
-  };
+  const { tolerance, repeatDifference, repeatDifferences } = repeatTolerance(firstFrameRoot);
+  const reproduction = (old, again) => reproduce(old, again, tolerance);
 
   // One document of one validation.
   const readDocument = (step, index, log, shot) => {
@@ -353,6 +391,8 @@ export function report(runArgument, conversionStep, outArgument) {
   const rows = [...window(before).map(v => row(v, 'before')), ...window(atConversion).map(v => row(v, 'at the conversion step, in neither window, not used')),
     ...window(after).map(v => row(v, 'after'))];
   const beforeDistances = rows.filter(r => r.window === 'before').map(r => r.first_slot_distance_to_label_mix).filter(x => x !== null);
+  const observed = rows.flatMap(r => r.per_document.map(d => d.first_slot_reproduction?.real.relative_difference)).filter(Number.isFinite);
+  const observedDifference = observed.length ? Math.max(...observed) : null;
   const result = { entry: ENTRY, conversion_step: conversionStep, verdict, wording, not_measured_because: reasons,
     windows: { before, after, at_conversion_step_unused: atConversion, later_not_used: following.slice(before.length),
       full_grid_steps_without_a_saved_validation: fullSteps.filter(step => !saved.includes(step)),
@@ -365,7 +405,8 @@ export function report(runArgument, conversionStep, outArgument) {
       last_call_judged_wrong_facts_after_window_minus_before_window: differences.last_call_judged_wrong_facts },
     readings: { ...differences, before_window_first_slot_distance_spread: beforeDistances.length ? { low: Math.min(...beforeDistances), high: Math.max(...beforeDistances) } : null,
       not_compared_across_the_conversion: 'fixed-target and re-matched gold log P change definition at the conversion (readings.D9); only the cost-matched number spans both windows' },
-    first_frame_remeasurement: { tolerance, repeat_pairs: repeatDifferences },
+    first_frame_remeasurement: { repeat_difference: repeatDifference, f32_tolerance: F32_TOLERANCE, tolerance,
+      largest_difference_between_saved_and_remeasured: observedDifference, repeat_pairs: repeatDifferences },
     validity_not_recorded: 'evaluator: the saved validation files carry no identity of the judged-count evaluator, and the library test binary changes at deployment by design; the cohort identity and every document id and record hash are checked instead',
     cost, validations: rows };
   mkdirSync(out, { recursive: true });
@@ -395,6 +436,7 @@ export function report(runArgument, conversionStep, outArgument) {
     `terminal draws ${span(differences.terminal_draws)}; distinct tuples ${span(differences.terminal_distinct_tuples)}`,
     `cost-matched −log P per fact: first call ${span(differences.first_call_cost_matched_per_fact)}; last call ${span(differences.last_call_cost_matched_per_fact)}`,
     `before-window first-slot distance per validation: ${beforeDistances.map(x => number(x, 3)).join(', ') || '–'}`,
+    `re-measured call 1: repeat difference ${number(repeatDifference, 9)}, tolerance used ${number(tolerance, 9)} (floor ${F32_TOLERANCE}), largest difference between a saved log and its re-measurement ${number(observedDifference, 9)}`,
     'relation of the fact the cost matching puts on the first slot, per multi-fact document over the validations:',
     ...multiFact.map(index => `  ${String(index).padStart(3)}: ${rows.map(r => r.per_document.find(d => d.index === index)?.cost_matched_first_slot_relation ?? '–').join(' ')}`),
     cost ? `cost: seconds per update ${number(cost.before.seconds_per_update, 1)} before (${cost.before.updates} updates), ${number(cost.after.seconds_per_update, 1)} after (${cost.after.updates}); peak memory ${cost.before.peak_committed_bytes ?? '–'} and ${cost.after.peak_committed_bytes ?? '–'} bytes` : 'cost: no trainer metrics read',
