@@ -59,6 +59,12 @@ pub(crate) struct GoldCall {
     pub rematched_moved_targets:usize,
     pub cost_matched_assigned:usize,
     pub cost_matched_log_p_sum:f64,
+    /// The first slot's whole untempered relation law on this call's frame under the supplied
+    /// values only, `[label]` with the EMPTY entry at `no_relation_label`; `relation_reveal[0]`
+    /// of the fact on that slot is one entry of it. Empty when the call was not measured
+    /// (no slot or no labelled fact). H120 reads its distance to the document's label mix.
+    pub first_slot_relation_law:Vec<f32>,
+    pub no_relation_label:usize,
 }
 #[derive(Debug,Clone,Default,Serialize)]
 pub(crate) struct DocumentGoldLikelihood {
@@ -223,7 +229,7 @@ impl GoldLikelihoodRun {
         let fixed=self.fixed.get_or_insert_with(||positions.clone());
         let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
             .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
-            ..Default::default()};
+            no_relation_label:state.no_relation,..Default::default()};
         let unit=step.call.untempered();
         let own=&evidence[document];
         // The untempered relation marginal of the condition `[owner·labels + label]`.
@@ -235,6 +241,7 @@ impl GoldLikelihoodRun {
             let relation=unit.marginals(&evidence).relation;
             labels=relation.dims()[2];
             marginal=relation.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
+            row_call.first_slot_relation_law=marginal[slot_owners[0]*labels..(slot_owners[0]+1)*labels].to_vec();
         }
         let (mut unit_queries,mut decoding_queries,mut reveal_queries)=(Vec::<SlotQuery>::new(),Vec::<SlotQuery>::new(),Vec::<SlotQuery>::new());
         let aliases=|queries:&mut Vec<SlotQuery>,fact:&GoldTriplet,slot:usize|->Result<std::ops::Range<usize>,String>{

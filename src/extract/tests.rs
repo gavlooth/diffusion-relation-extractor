@@ -500,6 +500,8 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
     assert!(targets.iter().any(|target|target.cost_matched.is_some()),"the cost-matched score beside the re-matched one");
     assert!(likelihood.calls.first().is_some_and(|call|call.rematched_moved_targets==0),"the first frame's placement is the fixed one");
     assert!(targets.iter().any(|target|target.relation_reveal.is_some()),"a reveal curve");
+    assert!(calls.iter().all(|call|call.first_slot_relation_law.len()==if call.slots>0 {extractor.config.ontology.labels.len()} else {0}),
+        "the first slot's whole relation law on every call that has a slot");
     assert_reports_close(&gold_batched,&gold_reference,"gold");
     let rows=|(extraction,likelihood):(Extraction,Option<_>)|{
         let mut value=crate::eval::modes::document_reports(&example,&extraction,&extractor.config,likelihood);untimed(&mut value);value

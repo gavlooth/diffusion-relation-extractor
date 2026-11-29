@@ -79,11 +79,15 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
     let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
-        ..Default::default()};
+        no_relation_label:state.no_relation,..Default::default()};
     let unit=step.call.untempered();
     let mut empties=Vec::new();
     if slots>0 && !run.gold.is_empty() {
-        empties=unit.marginals(&evidence).empty.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
+        let marginals=unit.marginals(&evidence);
+        empties=marginals.empty.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
+        let [rows,queries,labels]=marginals.relation.dims();
+        row_call.first_slot_relation_law=marginals.relation.reshape([rows*queries,labels])
+            .slice([slot_owners[0]..slot_owners[0]+1,0..labels]).into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
     }
     let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
     let soft_rows=soft.filter(|_|fixed.iter().any(Option::is_some)).map(|mask|mask.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())).transpose()?;
@@ -169,4 +173,16 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         assert!(call.rematched_log_p_sum.is_finite()&&call.cost_matched_log_p_sum.is_finite());
         assert!(call.targets.iter().all(|target|target.cost_matched.is_some()));
     }
+    // The first slot's whole relation law is saved with its EMPTY entry: it sums to 1 at the f32
+    // tolerance of the objective's CPU tests (1e-4), and on the hidden frame the reveal curve's
+    // first point of the fact on slot 0 is the law's entry at that fact's relation.
+    for call in &calls {
+        assert_eq!((call.no_relation_label,call.first_slot_relation_law.len()),(no_relation,3));
+        let mass=call.first_slot_relation_law.iter().map(|&p|f64::from(p)).sum::<f64>();
+        assert!((mass-1.0).abs()<1e-4,"first-slot relation law sums to {mass}");
+    }
+    let on_first_slot=&calls[0].targets[first];
+    assert_eq!(on_first_slot.fixed.as_ref().map(|score|score.slot),Some(0));
+    assert_eq!(on_first_slot.relation_reveal.expect("a hidden slot has its reveal curve")[0].gold_probability,
+        f64::from(calls[0].first_slot_relation_law[gold[first].label]));
 }
