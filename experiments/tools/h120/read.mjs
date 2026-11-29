@@ -1,13 +1,20 @@
 #!/usr/bin/env bun
-// H120 tests[1] result reader. The only verdict is computed here, after probe.sh has finished.
+// H120 readers. `probe`: tests[1]'s result; the only verdict is computed here, after probe.sh has finished.
+// `report`: decision_rule's verdict from the validation windows (report.mjs).
 // Usage on dgx-christos: bun experiments/tools/h120/read.mjs probe RUN_DIR SNAPSHOT_STEP OUT
+//                        bun experiments/tools/h120/read.mjs report RUN_DIR CONVERSION_STEP OUT
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [action, runArgument, stepText, outArgument] = process.argv.slice(2);
-if (action !== 'probe' || !runArgument || !stepText || !outArgument) {
-  throw new Error('usage: read.mjs probe RUN_DIR SNAPSHOT_STEP OUT');
+if (!['probe', 'report'].includes(action) || !runArgument || !stepText || !outArgument) {
+  throw new Error('usage: read.mjs probe RUN_DIR SNAPSHOT_STEP OUT | read.mjs report RUN_DIR CONVERSION_STEP OUT');
+}
+if (action === 'report') {
+  const { report } = await import('./report.mjs');
+  report(runArgument, Number(stepText), outArgument);
+  process.exit(0);
 }
 const run = resolve(runArgument); const step = Number(stepText); const out = resolve(outArgument);
 if (!Number.isSafeInteger(step) || step <= 0) throw new Error('SNAPSHOT_STEP must be a positive integer');
