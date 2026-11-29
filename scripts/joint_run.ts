@@ -337,10 +337,15 @@ function documentsFor(step: number) {
 }
 
 // The native54 test's NATIVE54_DOCUMENT_COST measurement, the fields read here. A log P sum is null
-// when a scored fact's event is impossible (serde writes −∞ as null).
+// when a scored fact's event is impossible (serde writes −∞ as null). The cost-matched fields are
+// absent from logs written before H120's report identity.
 type GoldCall = { call: number; slots: number; revealed_fields: number;
   fixed_assigned: number; fixed_log_p_sum: number | null; rematched_assigned: number; rematched_log_p_sum: number | null;
-  cost_matched_assigned: number; cost_matched_log_p_sum: number | null };
+  cost_matched_assigned?: number; cost_matched_log_p_sum?: number | null };
+// Said in summary.json and summary.txt for a document whose validation log lacks them; no number
+// stands in for them, so the step is summarised and the run goes on.
+const COST_MATCHED_ABSENT = 'no cost-matched fields in the validation log: it was written by a library test binary from before '
+  + 'H120 (report identity slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1); measure the step again with the current binary';
 type Counts = [number, number, number]; // judged-only [tp, fp, missed]
 type Measurement = { index: number; id: string; record_sha256: string; calls: number; tokens: number; max_calls: number;
   seconds_including_gold_diagnostics: number;
@@ -524,7 +529,8 @@ function summary(step: number) {
     const call = (c: GoldCall, s: Measurement['steps'][number]) => ({ call: c.call, slots: s.slots, revealed_fields: c.revealed_fields,
       own_slot_facts: c.fixed_assigned, own_slot_per_fact: perFact(c.fixed_log_p_sum, c.fixed_assigned),
       rematched_facts: c.rematched_assigned, rematched_per_fact: perFact(c.rematched_log_p_sum, c.rematched_assigned),
-      cost_matched_facts: c.cost_matched_assigned, cost_matched_per_fact: perFact(c.cost_matched_log_p_sum, c.cost_matched_assigned),
+      ...(c.cost_matched_assigned === undefined ? { cost_matched_absent: COST_MATCHED_ABSENT }
+        : { cost_matched_facts: c.cost_matched_assigned, cost_matched_per_fact: perFact(c.cost_matched_log_p_sum ?? null, c.cost_matched_assigned) }),
       counts: s.counts, exhaustive_counts: s.exhaustive_counts, drawn: s.drawn_facts });
     return { index: m.index, id: m.id, record_sha256: m.record_sha256, exhaustive: m.gold_likelihood.exhaustive,
       labelled_facts: facts, calls: m.calls, seconds: m.seconds_including_gold_diagnostics,
@@ -552,6 +558,7 @@ function summary(step: number) {
     const [a, b] = [quality(draw, 'first')[key], quality(draw, 'last')[key]];
     return a === null || b === null ? null : b - a;
   };
+  const withoutCostMatched = documents.filter(d => 'cost_matched_absent' in d.first || 'cost_matched_absent' in d.last).map(d => d.index);
   const report = {
     step, piece: pieceIndex(step), complete: missing.length === 0,
     requested, measured: documents.map(d => d.index), timed_out: timedOut, failed, not_tried: notTried,
@@ -560,7 +567,8 @@ function summary(step: number) {
     last_minus_first: {
       own_slot_per_fact: paired(meanDifference((d, at) => d[at].own_slot_per_fact)),
       rematched_per_fact: paired(meanDifference((d, at) => d[at].rematched_per_fact)),
-      cost_matched_per_fact: paired(meanDifference((d, at) => d[at].cost_matched_per_fact)),
+      cost_matched_per_fact: withoutCostMatched.length ? { unavailable: `${COST_MATCHED_ABSENT}; documents ${withoutCostMatched.join(',')}` }
+        : paired(meanDifference((d, at) => d[at].cost_matched_per_fact ?? null)),
       f1: paired(qualityDifference('f1')), recall: paired(qualityDifference('recall')),
       precision_exhaustive: paired(qualityDifference('precision_exhaustive')), tp: paired(qualityDifference('tp')),
       drawn_minus_labelled_absolute_exhaustive: paired(meanDifference((d, at) => d.exhaustive ? Math.abs(d[at].drawn - d.labelled_facts) : null)),
@@ -574,16 +582,18 @@ function summary(step: number) {
     (timedOut.length ? `; ran out of slot time twice: ${timedOut.join(',')}` : '') +
     (failed.length ? `; failed: ${failed.map(f => `${f.index} (${f.reasons.join(', ')})`).join(', ')}` : '') +
     (notTried.length ? `; not tried: ${notTried.join(',')}` : ''),
+    ...(withoutCostMatched.length ? [`cost-matched: ${COST_MATCHED_ABSENT}; documents ${withoutCostMatched.join(',')}`] : []),
     'index  kind  facts  calls  s     | own-slot −logP/fact (facts) first  last | re-matched −logP/fact (facts) first  last | cost-matched −logP/fact (facts) first  last | drawn first last | born first last | tp fp missed first | last',
     ...documents.map(d => [String(d.index).padStart(5), d.exhaustive ? 'exh ' : 'part', String(d.labelled_facts).padStart(5),
       String(d.calls).padStart(5), number(d.seconds, 0).padStart(5), '|',
       `${number(d.first.own_slot_per_fact)} (${d.first.own_slot_facts})`, `${number(d.last.own_slot_per_fact)} (${d.last.own_slot_facts})`, '|',
       `${number(d.first.rematched_per_fact)} (${d.first.rematched_facts})`, `${number(d.last.rematched_per_fact)} (${d.last.rematched_facts})`, '|',
-      `${number(d.first.cost_matched_per_fact)} (${d.first.cost_matched_facts})`, `${number(d.last.cost_matched_per_fact)} (${d.last.cost_matched_facts})`, '|',
+      ...[d.first, d.last].map(c => 'cost_matched_absent' in c ? 'not-in-log' : `${number(c.cost_matched_per_fact)} (${c.cost_matched_facts})`), '|',
       d.first.drawn, d.last.drawn, '|', d.first.slots, d.last.slots, '|', d.first.counts.join(' '), '|', d.last.counts.join(' ')].join(' ')),
     `first call: P(exh) ${number(report.first.precision_exhaustive, 3)} R ${number(report.first.recall, 3)} F1 ${number(report.first.f1, 3)} tp ${report.first.tp}`,
     `last call:  P(exh) ${number(report.last.precision_exhaustive, 3)} R ${number(report.last.recall, 3)} F1 ${number(report.last.f1, 3)} tp ${report.last.tp}`,
-    ...Object.entries(report.last_minus_first).map(([k, v]) => `last − first ${k}: ${number(v.estimate, 3)} [${number(v.interval.low, 3)}, ${number(v.interval.high, 3)}]`)];
+    ...Object.entries(report.last_minus_first).map(([k, v]) => 'unavailable' in v ? `last − first ${k}: unavailable: ${v.unavailable}`
+      : `last − first ${k}: ${number(v.estimate, 3)} [${number(v.interval.low, 3)}, ${number(v.interval.high, 3)}]`)];
   writeFileSync(join(dir, 'summary.txt'), lines.join('\n') + '\n');
   log({ kind: 'validation_summary', step, complete: report.complete, path: join(dir, 'summary.txt') });
   console.log(lines.join('\n'));

@@ -76,6 +76,8 @@ const measurement = { index: own.missing ? index + 1000 : index, id: 'doc-' + in
       cost_matched_assigned: 1, cost_matched_log_p_sum: -3 },
     { call: 10, slots: 3, revealed_fields: 9, fixed_assigned: 1, fixed_log_p_sum: -1, rematched_assigned: 2, rematched_log_p_sum: null,
       cost_matched_assigned: 2, cost_matched_log_p_sum: -4 }] } };
+// A log the library test binary wrote before H120: no cost-matched fields.
+if (own.before_cost_matched) for (const call of measurement.gold_likelihood.calls) { delete call.cost_matched_assigned; delete call.cost_matched_log_p_sum; }
 console.log('NATIVE54_DOCUMENT_COST ' + JSON.stringify({ measurements: [measurement] }));
 console.log('test result: ok. 1 passed; 0 failed');
 `;
@@ -223,6 +225,26 @@ describe('joint_run driver', () => {
     appendFileSync(join(dir, 'validation', '102', 'attempts.jsonl'), '{"index":');
     expect(driver(dir, 'summary', '102').exitCode).toBe(0);
   }, 60_000);
+
+  test('a step validated by a binary without the cost-matched fields is summarised with that named, no number in their place', () => {
+    const dir = makeRun({}, { 100: { 2: { before_cost_matched: true } } });
+    mkdirSync(join(dir, 'snapshots', '100'), { recursive: true });
+    expect(driver(dir, 'validate', '100', '--indices', '1,2').exitCode).toBe(0);
+    const report = json(join(dir, 'validation', '100', 'summary.json'));
+    expect(report.complete).toBe(true);
+    const [current, earlier] = report.documents;
+    expect([current.first.cost_matched_per_fact, current.last.cost_matched_per_fact]).toEqual([3, 2]);
+    for (const call of [earlier.first, earlier.last]) {
+      expect(call.cost_matched_absent).toStartWith('no cost-matched fields in the validation log');
+      expect('cost_matched_per_fact' in call || 'cost_matched_facts' in call).toBe(false);
+    }
+    expect(report.last_minus_first.cost_matched_per_fact).toEqual({ unavailable: expect.stringMatching(/before H120 .*; documents 2$/) });
+    expect(report.last_minus_first.own_slot_per_fact.estimate).toBe(-1);
+    const text = readFileSync(join(dir, 'validation', '100', 'summary.txt'), 'utf8');
+    expect(text).not.toContain('NaN');
+    expect(text).toContain('2.00 (1) Infinity (2) | not-in-log not-in-log |');
+    expect(text).toContain('last − first cost_matched_per_fact: unavailable: no cost-matched fields');
+  }, 30_000);
 
   test('holds take documents while their limits fit in hold_seconds; never-measured documents share a hold; the hold timer is the sum of limits and kill graces', () => {
     const dir = makeRun({});
