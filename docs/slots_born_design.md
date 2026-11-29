@@ -131,7 +131,8 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 **State and identity.** A newborn has all five fields hidden (E_MASK input, λ = 0), a birth level t, and a stable ID equal to its creation rank. Chain order is creation order.
 
 **Order inside one batch.** The order inside a batch is the forward draw's:
-- in training, slots hold their facts in descending τ order, newborn slots included (H120), which is random with respect to content, so the model meets any order;
+- on forward rows in training, slots hold their facts in descending τ order, newborn slots included (H120), which is random with respect to content, so the model meets any order;
+- on own-trajectory rows a slot whose shown values agree with a labelled fact keeps one whatever its τ, and only the other slots take the uncovered facts in descending τ order (corrected 2026-11-29: the line above said this of every training row);
 - source order inside a batch was rejected because training cannot reproduce extraction's batch boundaries for slots already present.
 
 **Duplicates.** Avoiding duplicates rests on slots reading each other (D7) and on the count law reading contents. Toy: with 30% duplicate newborns, the kept clock re-creates the lost facts, and coverage is 1.000.
