@@ -232,6 +232,8 @@ pub struct TargetSlot<Identity> {
 pub struct MissingTarget<Identity> {
     pub distinct_reference_count: usize,
     pub covered_identities: Vec<Identity>,
+    /// For each covered identity, the index in `slots` of the slot that covers it.
+    pub covering_slots: Vec<usize>,
     pub missing_count: usize,
 }
 
@@ -255,16 +257,17 @@ pub fn pre_opening_missing_target<Identity: Ord + Clone>(
     slots: &[TargetSlot<Identity>],
 ) -> MissingTarget<Identity> {
     let identities: Vec<_> = references.iter().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let candidates: Vec<_> = slots.iter().filter(|slot| slot.born_before_decision && slot.state == SlotTargetState::Fact).collect();
-    let edges: Vec<Vec<usize>> = candidates.iter().map(|slot| {
+    let candidates: Vec<_> = slots.iter().enumerate().filter(|(_, slot)| slot.born_before_decision && slot.state == SlotTargetState::Fact).collect();
+    let edges: Vec<Vec<usize>> = candidates.iter().map(|(_, slot)| {
         slot.possible_identities.iter().filter_map(|identity| identities.binary_search(identity).ok()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
     }).collect();
     let mut owners = vec![None; identities.len()];
     for slot in 0..edges.len() {
         augment(slot, &edges, &mut owners, &mut vec![false; identities.len()]);
     }
-    let covered_identities: Vec<_> = owners.iter().enumerate().filter_map(|(index, owner)| owner.map(|_| identities[index].clone())).collect();
-    MissingTarget { distinct_reference_count: identities.len(), missing_count: identities.len() - covered_identities.len(), covered_identities }
+    let (covered_identities, covering_slots): (Vec<_>, Vec<_>) = owners.iter().enumerate()
+        .filter_map(|(index, owner)| owner.map(|candidate| (identities[index].clone(), candidates[candidate].0))).unzip();
+    MissingTarget { distinct_reference_count: identities.len(), missing_count: identities.len() - covered_identities.len(), covered_identities, covering_slots }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -527,6 +530,9 @@ mod tests {
         let target = pre_opening_missing_target(&refs, &slots);
         assert_eq!(target.distinct_reference_count, 2);
         assert_eq!(target.covered_identities, ["a", "b"]);
+        assert_eq!(target.covering_slots, [1, 0]);
+        // A covering slot is named by its index among all the slots given, skipped ones included.
+        assert_eq!(pre_opening_missing_target(&["a"], &[slots[2].clone(), slots[1].clone()]).covering_slots, [1]);
         assert_eq!(target.missing_count, 0);
         let duplicates = [
             TargetSlot { born_before_decision: true, state: SlotTargetState::Fact, possible_identities: vec!["a"] },
