@@ -11,6 +11,8 @@ if (action !== 'probe' || !runArgument || !stepText || !outArgument) {
 }
 const run = resolve(runArgument); const step = Number(stepText); const out = resolve(outArgument);
 if (!Number.isSafeInteger(step) || step <= 0) throw new Error('SNAPSHOT_STEP must be a positive integer');
+const selectedStep = Number(readFileSync(join(out, 'snapshot-step.txt'), 'utf8').trim());
+if (selectedStep !== step) throw new Error(`reader step ${step} differs from probe snapshot ${selectedStep}`);
 const readJSON = path => JSON.parse(readFileSync(path, 'utf8'));
 const lines = path => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
