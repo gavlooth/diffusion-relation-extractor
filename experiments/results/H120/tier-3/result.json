@@ -1,0 +1,332 @@
+{
+  "entry": "H120-forward-draw-places-facts",
+  "tier": 3,
+  "snapshot_step": 9282,
+  "verdict": "SHOWN",
+  "implementation_commit": "de36b586a0420647aa3aa1ab043a7de42496ff7f",
+  "provenance_sha256": "493189e82da1de52a79b63ae8b7e480543a97f423d7b1423b270517a1e9d7b2b",
+  "binary_sha256": "502406666728dbbdb939e99127058d62e34c22b76c8ae873015067fda7ef3b2c",
+  "source_bundle_manifest_sha256": "09f3a0bd36adbe2c85633db55aac66f5020194d53ef6061a53f4a09fbd989cca",
+  "hold_seconds": 625.064,
+  "trainer_exit": 0,
+  "timer_ended": false,
+  "validity": {
+    "V1": {
+      "pass": true,
+      "exact_state": [
+        {
+          "field": "documents",
+          "saved": 93,
+          "changed": 93,
+          "equal": true
+        },
+        {
+          "field": "labelled_facts",
+          "saved": 211,
+          "changed": 211,
+          "equal": true
+        },
+        {
+          "field": "own_documents",
+          "saved": 39,
+          "changed": 39,
+          "equal": true
+        },
+        {
+          "field": "noise_time",
+          "saved": 36.056931495666504,
+          "changed": 36.056931495666504,
+          "equal": true
+        },
+        {
+          "field": "pre_birth_slots",
+          "saved": 737,
+          "changed": 737,
+          "equal": true
+        },
+        {
+          "field": "openings",
+          "saved": 225,
+          "changed": 225,
+          "equal": true
+        }
+      ],
+      "relative_differences": {
+        "count_nll": 0,
+        "forward_hidden_nll": 0
+      },
+      "tolerance": 0.0001
+    },
+    "V2": {
+      "pass": true,
+      "source_manifest_sha256": "09f3a0bd36adbe2c85633db55aac66f5020194d53ef6061a53f4a09fbd989cca",
+      "conversion_byte_checks": [
+        {
+          "member": "model.bpk",
+          "source_sha256": "e0f5d70f62da0cbdb51a15b49f206e33f952202064ac9e33f4d7ecf0a850bb02",
+          "converted_sha256": "e0f5d70f62da0cbdb51a15b49f206e33f952202064ac9e33f4d7ecf0a850bb02",
+          "equal": true
+        },
+        {
+          "member": "optimizer.bpk",
+          "source_sha256": "cce0ae935c1fb799b4e1e242180082f72b8a2c595dd075a84e4d7dedf81149c7",
+          "converted_sha256": "cce0ae935c1fb799b4e1e242180082f72b8a2c595dd075a84e4d7dedf81149c7",
+          "equal": true
+        },
+        {
+          "member": "optimizer_inventory.json",
+          "source_sha256": "5ebdc953363e4279402fc0dbbd36efe48f23ce8fc964bcf98b346bf37a3f4e82",
+          "converted_sha256": "5ebdc953363e4279402fc0dbbd36efe48f23ce8fc964bcf98b346bf37a3f4e82",
+          "equal": true
+        },
+        {
+          "member": "resume.json",
+          "source_sha256": "b0e78d08309a893aa1e8bcbf9d9847e6a38c2b47ec831d3ea125bcbce0e16d50",
+          "converted_sha256": "b0e78d08309a893aa1e8bcbf9d9847e6a38c2b47ec831d3ea125bcbce0e16d50",
+          "equal": true
+        }
+      ],
+      "completion_policy": "slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2",
+      "report_policy": "slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2"
+    },
+    "V3": {
+      "pass": true,
+      "queued": {
+        "time": "2026-11-29T13:39:10.872Z",
+        "kind": "piece_queued",
+        "start": 9282,
+        "target": 9294
+      },
+      "completed": {
+        "time": "2026-11-29T14:03:52.414Z",
+        "kind": "piece_done",
+        "start": 9282,
+        "target": 9294,
+        "reached": 9294,
+        "code": 0,
+        "stopped": false,
+        "seconds": 1481.540574951172,
+        "lock_wait_seconds": 0.000425048828125,
+        "log": "/home/christos/dre-scratch/experiments/slot-born-run-1/pieces/9282-9294.log",
+        "skipped_batches": 0,
+        "skipped_documents": 0,
+        "skipped_by_kind": {},
+        "skipped_batches_total": 0
+      },
+      "saved_updates_present": [
+        true,
+        true,
+        true
+      ]
+    },
+    "V4": {
+      "pass": true,
+      "exact_targets": [
+        {
+          "field": "assigned_facts",
+          "saved": 188,
+          "changed": 188,
+          "equal": true
+        },
+        {
+          "field": "empty_targets",
+          "saved": 0,
+          "changed": 0,
+          "equal": true
+        },
+        {
+          "field": "repeat_excluded_slots",
+          "saved": 708,
+          "changed": 708,
+          "equal": true
+        },
+        {
+          "field": "target_variables",
+          "saved": 1535,
+          "changed": 1535,
+          "equal": true
+        }
+      ]
+    }
+  },
+  "first_update": {
+    "saved_unit_remainder_nll": 680.5374298095703,
+    "changed_unit_remainder_nll": 1753.6931991577148,
+    "changed_minus_saved": 1073.1557693481445,
+    "relative_increase": 1.5769239461941684,
+    "maximum_relative_state_difference": 0,
+    "margin_pass": true,
+    "exact_targets": [
+      {
+        "field": "assigned_facts",
+        "saved": 188,
+        "changed": 188,
+        "equal": true
+      },
+      {
+        "field": "empty_targets",
+        "saved": 0,
+        "changed": 0,
+        "equal": true
+      },
+      {
+        "field": "repeat_excluded_slots",
+        "saved": 708,
+        "changed": 708,
+        "equal": true
+      },
+      {
+        "field": "target_variables",
+        "saved": 1535,
+        "changed": 1535,
+        "equal": true
+      }
+    ]
+  },
+  "updates_with_finite_loss_and_gradient_norm_changed_side": 3,
+  "updates_finished_changed_side": 3,
+  "all_finished_changed_updates_finite": true,
+  "updates": [
+    {
+      "step": 9283,
+      "saved": {
+        "assigned_facts": 188,
+        "labelled_facts": 211,
+        "assignment_coverage": 0.8909952606635071,
+        "target_variables": 1535,
+        "target_nll": 839.0760879516602,
+        "unit_remainder_nll": 680.5374298095703,
+        "forward_hidden_nll": 158.53870105743408,
+        "count_nll": 0,
+        "empty_targets": 0,
+        "repeat_excluded_slots": 708
+      },
+      "changed": {
+        "assigned_facts": 188,
+        "labelled_facts": 211,
+        "assignment_coverage": 0.8909952606635071,
+        "target_variables": 1535,
+        "target_nll": 1912.2318878173828,
+        "unit_remainder_nll": 1753.6931991577148,
+        "forward_hidden_nll": 158.53870105743408,
+        "count_nll": 0,
+        "empty_targets": 0,
+        "repeat_excluded_slots": 708,
+        "loss": 24.72828495502472,
+        "gradient_norm": 103.28648814250826,
+        "seconds": 199.144721715,
+        "memory": {
+          "available_bytes": 120550039552,
+          "process_peak_rss_bytes": 1350443008,
+          "process_rss_bytes": 938557440,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 2101723136,
+          "peak_committed_bytes": 52745576448,
+          "peak_reserved_bytes": 52745576448,
+          "reserved_bytes": 2101723136
+        }
+      }
+    },
+    {
+      "step": 9284,
+      "saved": {
+        "assigned_facts": 218,
+        "labelled_facts": 269,
+        "assignment_coverage": 0.8104089219330854,
+        "target_variables": 1581,
+        "target_nll": 927.3932876586914,
+        "unit_remainder_nll": 760.1737728118896,
+        "forward_hidden_nll": 167.21955633163452,
+        "count_nll": 0,
+        "empty_targets": 0,
+        "repeat_excluded_slots": 542
+      },
+      "changed": {
+        "assigned_facts": 218,
+        "labelled_facts": 269,
+        "assignment_coverage": 0.8104089219330854,
+        "target_variables": 1580,
+        "target_nll": 1781.2673034667969,
+        "unit_remainder_nll": 1615.2360763549805,
+        "forward_hidden_nll": 166.03120183944702,
+        "count_nll": 0,
+        "empty_targets": 0,
+        "repeat_excluded_slots": 541,
+        "loss": 11.649915039539337,
+        "gradient_norm": 34.74644660620439,
+        "seconds": 125.382854373,
+        "memory": {
+          "available_bytes": 119298826240,
+          "process_peak_rss_bytes": 1350443008,
+          "process_rss_bytes": 1006096384,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 3148201984,
+          "peak_committed_bytes": 46098440192,
+          "peak_reserved_bytes": 46098440192,
+          "reserved_bytes": 3148201984
+        }
+      }
+    },
+    {
+      "step": 9285,
+      "saved": {
+        "assigned_facts": 95,
+        "labelled_facts": 134,
+        "assignment_coverage": 0.7089552238805971,
+        "target_variables": 1102,
+        "target_nll": 708.0548095703125,
+        "unit_remainder_nll": 702.6740570068359,
+        "forward_hidden_nll": 5.380738258361816,
+        "count_nll": 38.21065902709961,
+        "empty_targets": 6,
+        "repeat_excluded_slots": 624
+      },
+      "changed": {
+        "assigned_facts": 95,
+        "labelled_facts": 134,
+        "assignment_coverage": 0.7089552238805971,
+        "target_variables": 1130,
+        "target_nll": 2099.1661987304688,
+        "unit_remainder_nll": 2094.0223693847656,
+        "forward_hidden_nll": 5.143829822540283,
+        "count_nll": 57.50572204589844,
+        "empty_targets": 6,
+        "repeat_excluded_slots": 652,
+        "loss": 210.43798065185547,
+        "gradient_norm": 635.7574222924967,
+        "seconds": 209.412018284,
+        "memory": {
+          "available_bytes": 120121581568,
+          "process_peak_rss_bytes": 1908592640,
+          "process_rss_bytes": 1215406080,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 2101723136,
+          "peak_committed_bytes": 68142588416,
+          "peak_reserved_bytes": 68142588416,
+          "reserved_bytes": 2101723136
+        }
+      }
+    }
+  ],
+  "status": [
+    "2026-11-29T14:50:24+01:00 preparing commit=de36b586a0420647aa3aa1ab043a7de42496ff7f step=9246; source run is read-only",
+    "Preparing worktree (detached HEAD de36b58)",
+    "HEAD is now at de36b58 H120: place the uncovered facts one-to-one when slots differ in what they hold",
+    "2026-11-29T14:50:24+01:00 waiting for runner lock to build",
+    "2026-11-29T15:03:52+01:00 runner lock acquired for the build; 1200 s limit",
+    "2026-11-29T15:09:45+01:00 pinned build complete prod_train=502406666728dbbdb939e99127058d62e34c22b76c8ae873015067fda7ef3b2c convert_bundle=c02f016732d82186a243501388712775275a06622fb7e3fe0ef10d998dd9df99; runner lock released",
+    "2026-11-29T15:09:45+01:00 waiting for runner lock before selecting the newest complete saved snapshot",
+    "2026-11-29T15:14:26+01:00 runner lock acquired; saved run is paused",
+    "2026-11-29T15:14:26+01:00 selected newest complete saved snapshot step=9282",
+    "2026-11-29T15:14:44+01:00 waiting for GPU lock; bundle copy and conversion completed outside GPU hold",
+    "2026-11-29T15:14:44+01:00 both locks granted; 1200 s wall limit starts now",
+    "2026-11-29T15:25:09+01:00 trainer exit=0",
+    "2026-11-29T15:25:09+01:00 exiting rc=0 trainer_rc=0"
+  ]
+}

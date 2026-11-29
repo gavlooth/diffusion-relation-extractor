@@ -1,0 +1,10 @@
+{
+  "implementation_commit": "de36b586a0420647aa3aa1ab043a7de42496ff7f",
+  "prod_train_sha256": "502406666728dbbdb939e99127058d62e34c22b76c8ae873015067fda7ef3b2c",
+  "convert_bundle_sha256": "c02f016732d82186a243501388712775275a06622fb7e3fe0ef10d998dd9df99",
+  "source_bundle": "/home/christos/dre-scratch/experiments/slot-born-run-1/snapshots/9282",
+  "source_manifest_sha256": "09f3a0bd36adbe2c85633db55aac66f5020194d53ef6061a53f4a09fbd989cca",
+  "converted_manifest_sha256": "aba114deb1bc346e9eac465d6f9f3a7840a25519caae063268a791f88948cd2b",
+  "completion_policy": "slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2",
+  "report_policy": "slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2"
+}
