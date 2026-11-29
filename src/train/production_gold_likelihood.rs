@@ -1,10 +1,12 @@
-//! D9 read-only queries on the actual post-birth circuit. One-to-one placement is
-//! training's detached matcher. The scored event is the disjoint union of the
-//! fact's exact raw-boundary aliases at one real slot, never a law over final lists.
+//! D9 read-only queries on the actual post-birth circuit. Gold facts are placed on a call's
+//! slots one-to-one by the report's own detached cost matching (`matched_aliases`); training
+//! places by the forward draw. The scored event is the disjoint union of the fact's exact
+//! raw-boundary aliases at one real slot, never a law over final lists.
 use super::*;
 use dre_relations::chain_circuit::SlotQuery;
 use dre_relations::field_state::MaskedState;
 use dre_relations::pointer::SourcePointerContext;
+use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet_head::TripletStep;
 
 #[derive(Debug,Clone,Serialize)]
@@ -108,6 +110,53 @@ fn reveal_curve(first:&[f32],laws:&[Vec<f64>],label:usize)->Result<[Reveal;5],St
 struct FactQueries {fixed:Option<std::ops::Range<usize>>,rematched:Option<std::ops::Range<usize>>,
     decoding:Option<std::ops::Range<usize>>,reveal:Option<std::ops::Range<usize>>}
 
+/// The report's one-to-one placement of gold facts on a call's slots: the Hungarian assignment
+/// of detached marginal-product costs under `evidence`, each fact-slot pair at its cheapest
+/// legal alias. It gives the first frame's fixed slots and every call's re-matched slots (D9).
+/// The surrogate ranks assignments only; the report scores exact joint events afterwards.
+/// `evidence`: one per chain document of the call; `document`: the one placed.
+fn matched_aliases(step:&TripletStep,evidence:&[ChainEvidence],document:usize,gold:&[GoldTriplet])->Result<Vec<Option<(usize,usize)>>,String>{
+    let condition=evidence.get(document).ok_or("placement addresses no chain document")?;
+    let slots=condition.fields.len();
+    let mut placed=vec![None;slots];
+    if slots==0 || gold.is_empty(){return Ok(placed);}
+    let marginals=step.call.marginals(evidence);
+    let read=|tensor:Tensor<3>|(tensor.dims()[2],host(tensor.inner()));
+    // Width and host values per field.
+    let fields=[marginals.relation].into_iter().chain(marginals.endpoints).map(read).collect::<Vec<_>>();
+    let chain=&step.call.documents()[document];let queries=step.hidden.dims()[1];
+    let owner=|slot:usize|chain.row*queries+chain.slots[slot];
+    let mut best=Vec::with_capacity(gold.len());
+    let mut costs=Vec::with_capacity(gold.len());
+    // One impossible edge costs more than an entire feasible matching, including
+    // f64 underflow-floor costs. Omit those edges from the returned assignment.
+    let impossible=(1+slots.min(gold.len())) as f64*CHAIN_FIELDS as f64*(-f64::MIN_POSITIVE.ln());
+    for fact in gold {
+        let mut aliases=Vec::with_capacity(slots);
+        let mut row=Vec::with_capacity(slots);
+        for slot in 0..slots {
+            let candidate=fact.alternatives.iter().enumerate().filter(|(_,alias)|{
+                let ends=GoldTriplet::assignment(alias).endpoints;
+                condition.fields[slot].iter().zip(alias.tokens).enumerate().all(|(field,(e,v))|match e{
+                    FieldEvidence::Hidden=>true,FieldEvidence::Values(legal)=>legal.contains(&v),
+                    FieldEvidence::EndpointValues(legal)=>field>0 && legal.contains(&ends[field-1]),
+                }) && condition.supplied_endpoint_mentions.as_ref().is_none_or(|m|
+                    m.contains(&[ends[0],ends[1]]) && m.contains(&[ends[2],ends[3]]))
+            }).map(|(i,value)|{
+                let cost=fields.iter().zip(value.tokens).map(|((width,p),v)|
+                    -f64::from(p[owner(slot)*width+v]).max(f64::MIN_POSITIVE).ln()).sum::<f64>();
+                (i,cost)
+            }).min_by(|a,b|a.1.total_cmp(&b.1));
+            aliases.push(candidate.map(|(alias,_)|alias));row.push(candidate.map_or(impossible,|(_,cost)|cost));
+        }
+        best.push(aliases);costs.push(row);
+    }
+    for (slot,row) in match_triplet_costs(&costs,slots)?.matches {
+        placed[slot]=best[row][slot].map(|alias|(row,alias));
+    }
+    Ok(placed)
+}
+
 impl GoldLikelihoodRun {
     /// The document in physical `row` of `context` (one document per row).
     pub(crate) fn new(config:&RelationExtractorConfig,example:&ProductionExample,context:&SourcePointerContext,row:usize)->Result<Self,String>{
@@ -137,7 +186,7 @@ impl GoldLikelihoodRun {
         }
         let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
         evidence[document]=condition;
-        let matched=matched_aliases(step,&evidence,&PlacementMarginals::new(),document,&self.gold,&[])?;
+        let matched=matched_aliases(step,&evidence,document,&self.gold)?;
         let mut positions=vec![None;self.gold.len()];
         for (slot,target) in matched.into_iter().enumerate(){if let Some((fact,alias))=target {positions[fact]=Some((slot,alias));}}
         let fixed=self.fixed.get_or_insert_with(||positions.clone());

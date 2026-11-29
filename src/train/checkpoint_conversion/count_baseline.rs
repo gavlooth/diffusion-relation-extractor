@@ -31,7 +31,7 @@ pub fn convert_count_baseline(source: &Path, target: &Path, seed: u64) -> Result
     let mut config = read_json(&source.join(CONFIG_FILE))?;
     config["model"] = json!(crate::config::TRIPLET_MODEL);
     let mut manifest = original.clone();
-    upgrade_weighting(&mut config, &mut manifest)?;
+    upgrade_objective(&mut config, &mut manifest)?;
     objective::copy_completed_flows(source, &temporary.0, model.denoiser.chain_circuit.states())?;
     write_json(&temporary.0.join(CONFIG_FILE), &config)?;
     super::super::checkpoint_bundle::write_same_inventory(&model, &source.join(WEIGHTS_FILE), &temporary.0.join(WEIGHTS_FILE))?;

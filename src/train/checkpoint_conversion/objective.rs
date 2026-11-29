@@ -1,19 +1,33 @@
-//! The T09 change leaves parameter shapes and completed optimizer steps alone. An unfinished
-//! Eq. (9) batch contains weighted statistics from the old loss, not optimizer history.
+//! A change of the objective's identity (the T09 weighting, then H120's placement by the forward
+//! draw) leaves parameter shapes and completed optimizer steps alone. An unfinished Eq. (9) batch
+//! holds statistics of the source objective, not optimizer history.
 use super::*;
 use super::super::checkpoint_bundle::{validate_native_circuit_momentum, verified_training_resume};
 pub(super) use super::super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE as MOMENTUM;
 
+/// The inverse-time weight on every target of a forward row (before T09).
 pub(crate) const WHOLE_ROW_POLICY: &str = "eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12";
+/// Facts placed on opened slots by cost matching under the model's detached marginals (before H120).
+pub(crate) const MATCHED_PLACEMENT_POLICY: &str = "slot_born_one_to_one_alias_matching_after_opening_v1";
 
-pub(crate) fn upgrade_weighting(config: &mut Value, manifest: &mut BundleManifest) -> Result<(), BundleError> {
-    let policy = &mut config["train"]["joint_weighting_policy"];
-    if policy.as_str() != Some(WHOLE_ROW_POLICY) || manifest.ablation_switches.get("joint_weighting_policy") != Some(&policy.to_string()) {
-        return Err(invalid("source must record the whole-row inverse-time policy in config and manifest"));
+/// Rewrite a stored objective identity as the current one, in config and manifest. A source
+/// records placement by cost matching, with either joint weighting such a bundle was saved
+/// under: the whole-row one or the current one. Returns the source's joint weighting.
+pub(crate) fn upgrade_objective(config: &mut Value, manifest: &mut BundleManifest) -> Result<String, BundleError> {
+    let weighting = config["train"]["joint_weighting_policy"].clone();
+    if ![Some(WHOLE_ROW_POLICY), Some(crate::config::JOINT_WEIGHTING_POLICY)].contains(&weighting.as_str())
+        || manifest.ablation_switches.get("joint_weighting_policy") != Some(&weighting.to_string()) {
+        return Err(invalid("source must record the whole-row or the current joint weighting policy in config and manifest"));
     }
-    *policy = json!(crate::config::JOINT_WEIGHTING_POLICY);
-    manifest.ablation_switches.insert("joint_weighting_policy".into(), policy.to_string());
-    Ok(())
+    if config["completion_policy"].as_str() != Some(MATCHED_PLACEMENT_POLICY)
+        || manifest.ablation_switches.get("completion_policy").map(String::as_str) != Some(MATCHED_PLACEMENT_POLICY) {
+        return Err(invalid("source must record placement by cost matching in config and manifest"));
+    }
+    config["train"]["joint_weighting_policy"] = json!(crate::config::JOINT_WEIGHTING_POLICY);
+    config["completion_policy"] = json!(crate::config::COMPLETION_POLICY);
+    manifest.ablation_switches.insert("joint_weighting_policy".into(), json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
+    manifest.ablation_switches.insert("completion_policy".into(), crate::config::COMPLETION_POLICY.into());
+    Ok(weighting.as_str().unwrap_or_default().to_owned())
 }
 
 pub(super) fn clear_pending(tensors: &mut [Tensor]) {
@@ -45,7 +59,7 @@ pub fn convert_objective(source: &Path, target: &Path, expected_manifest_sha256:
     let original = closed_bundle(source)?;
     let mut manifest = original.clone();
     let mut value = read_json(&source.join(CONFIG_FILE))?;
-    upgrade_weighting(&mut value, &mut manifest)?;
+    let source_weighting = upgrade_objective(&mut value, &mut manifest)?;
     let config = RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key, expected) in ablation_switches(&config) {
         if manifest.ablation_switches.get(&key) != Some(&expected) { return Err(invalid(format!("source policy differs: {key}"))); }
@@ -55,9 +69,10 @@ pub fn convert_objective(source: &Path, target: &Path, expected_manifest_sha256:
     copy_members(source, &temporary.0, &original, &[CONFIG_FILE, MOMENTUM])?;
     write_json(&temporary.0.join(CONFIG_FILE), &config)?;
     copy_completed_flows(source, &temporary.0, config.denoiser.circuit_states)?;
-    let report = json!({"source_manifest_sha256": hash, "old_policy": WHOLE_ROW_POLICY,
-        "new_policy": crate::config::JOINT_WEIGHTING_POLICY, "optimizer_steps": manifest.optimizer_steps,
-        "pending_circuit_batch": "cleared", "completed_momentum": "preserved"});
+    let report = json!({"source_manifest_sha256": hash,
+        "source": {"joint_weighting_policy": source_weighting, "completion_policy": MATCHED_PLACEMENT_POLICY},
+        "target": {"joint_weighting_policy": crate::config::JOINT_WEIGHTING_POLICY, "completion_policy": crate::config::COMPLETION_POLICY},
+        "optimizer_steps": manifest.optimizer_steps, "pending_circuit_batch": "cleared", "completed_momentum": "preserved"});
     write_json(&temporary.0.join(REPORT), &report)?;
     update_files(&temporary.0, &mut manifest, &[CONFIG_FILE, MOMENTUM, REPORT])?;
     write_json(&temporary.0.join(MANIFEST_FILE), &manifest)?;

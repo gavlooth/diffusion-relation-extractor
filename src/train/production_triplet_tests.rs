@@ -139,7 +139,8 @@ fn time_and_masks_are_keyed_by_the_document_cpu() {
 #[test]
 fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
     let gold=(0..32).map(|label|GoldTriplet{label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
-    let coarse=forward_slots(&gold,0.8,331,7);let fine=forward_slots(&gold,0.2,331,7);
+    let order=creation_order(gold.len(),331,7);
+    let coarse=forward_slots(&gold,&order,0.8,331,7);let fine=forward_slots(&gold,&order,0.2,331,7);
     assert!(!coarse.is_empty() && coarse.len()<fine.len() && fine.len()<gold.len());
     for (earlier,later) in coarse.iter().zip(&fine){
         assert_eq!(earlier.fact,later.fact);
@@ -154,20 +155,168 @@ fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
 #[test]
 fn forward_rows_reconstruct_their_keyed_reveal_levels_cpu(){
     let gold=(0..32).map(|label|GoldTriplet{label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
+    let order=creation_order(gold.len(),331,7);
     for level in [0.8,0.5,0.2] {
-        let survivors=forward_slots(&gold,level,331,7);
+        let survivors=forward_slots(&gold,&order,level,331,7);
         let mut lowest:Option<f64>=None;
-        for survivor in &survivors {
+        for (survivor,&(fact,lifetime)) in survivors.iter().zip(&order) {
+            assert_eq!(survivor.fact,fact,"slots hold the facts in descending lifetime order");
             for field in 0..CHAIN_FIELDS {
                 let uniform=f64::from(indexed_uniform(331,7,0,survivor.fact,field,REVEAL_PURPOSE));
-                assert_eq!(survivor.levels[field],survivor.lifetime*(uniform+0.5/16_777_216.0));
+                assert_eq!(survivor.levels[field],lifetime*(uniform+0.5/16_777_216.0));
                 assert!(survivor.levels[field]>0.0);
-                assert_eq!(survivor.reveal[field],uniform>=level/survivor.lifetime);
+                assert_eq!(survivor.reveal[field],uniform>=level/lifetime);
                 if !survivor.reveal[field] {lowest=Some(lowest.map_or(survivor.levels[field],|l|l.min(survivor.levels[field])));}
             }
         }
         assert_eq!(forward_lowest_hidden(&survivors),lowest,"level {level}");
     }
+}
+
+/// A one-row state over the two-token text "ab" with `labels` relation values (EMPTY last) and one
+/// slot per assignment, the flagged fields shown at their assignment's values.
+fn shown_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]])->MaskedState{
+    let device=Device::cpu().autodiff();
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![assignments.len()]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let context=SourcePointerContext::new(&plan,features,&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],Tensor::<1>::from_floats([0.0,0.0],&device)).unwrap();
+    let domains=RelationDomains::all(&plan,labels,labels-1,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    MaskedState::revealed(&plan,&domains,&reference,labels,labels-1,assignments,reveal).unwrap()
+}
+
+/// One document occurrence around `gold` for a placement: its keyed lifetime order and its branch.
+fn occurrence(gold:&[GoldTriplet],seed:u64,key:u64,own:bool,complete:bool,survivors:Vec<Survivor>)->Occurrence{
+    Occurrence{key,sampled_level:0.5,soft:false,own,gold:gold.to_vec(),complete,order:creation_order(gold.len(),seed,key),survivors}
+}
+
+/// H120: on a forward row the survivors hold the first slots in descending lifetime order, and
+/// every newborn slot is taught the next deleted fact in that order under its keyed alias. Spare
+/// newborn slots get no fact, and with fewer newborn slots than deleted facts the lowest
+/// lifetimes stay without a slot.
+#[test]
+fn forward_rows_teach_newborn_slots_the_deleted_facts_in_lifetime_order_cpu(){
+    let labels=33;
+    // Two aliases per fact at the same raw boundaries.
+    let gold=(0..labels-1).map(|label|GoldTriplet{label,alternatives:vec![
+        RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]},RawAlternative{tokens:[label,0,1,1,1],bytes:[0,0,0,1]}]}).collect::<Vec<_>>();
+    let (seed,key,level)=(331,7,0.8);
+    let order=creation_order(gold.len(),seed,key);
+    assert!(order.windows(2).all(|pair|pair[0].1>=pair[1].1),"highest lifetime first");
+    assert!(order.iter().all(|&(fact,lifetime)|lifetime==f64::from(indexed_uniform(seed,key,0,fact,0,LIFETIME_PURPOSE))));
+    let doc=occurrence(&gold,seed,key,false,false,forward_slots(&gold,&order,level,seed,key));
+    let kept=doc.survivors.len();
+    assert!(kept>0&&kept+1<gold.len(),"the level keeps some facts and deletes at least two: {kept}");
+    assert!(order.iter().enumerate().all(|(position,&(_,lifetime))|(position<kept)==(lifetime>=level)),"the survivors are the lifetimes that reach the level");
+    for slots in [kept,kept+1,gold.len(),gold.len()+2] {
+        let (mut assignments,mut reveal)=(vec![None;slots],vec![[false;5];slots]);
+        for (slot,survivor) in doc.survivors.iter().enumerate(){
+            assignments[slot]=Some(GoldTriplet::assignment(&gold[survivor.fact].alternatives[survivor.alias]));
+            reveal[slot]=survivor.reveal;
+        }
+        let placed=placed_facts(&shown_state(labels,&assignments,&reveal),0..slots,&doc,seed);
+        assert_eq!(placed.len(),slots);
+        for (slot,target) in placed.iter().enumerate(){
+            assert_eq!(*target,order.get(slot).map(|&(fact,_)|(fact,drawn_alias(seed,key,fact,2))),"slot {slot} of {slots}");
+        }
+    }
+}
+
+/// H120: on an own-trajectory row a slot whose shown values agree with a labelled fact keeps one,
+/// whatever the fact's lifetime, under an alias that agrees with what it shows; between two facts
+/// it agrees with, it keeps the higher lifetime. The fully hidden slots, newborns included, take
+/// the uncovered facts in descending lifetime order. A slot agreeing with no fact (another
+/// relation, or a shown EMPTY) takes a fact only on a complete record and only after the hidden
+/// slots; on a partly labelled record it stays unknown. The facts on the keeping and hidden slots
+/// before the opening number what the count target calls covered.
+#[test]
+fn own_rows_keep_consistent_slots_and_fill_hidden_slots_in_lifetime_order_cpu(){
+    let (labels,seed)=(5,331);
+    let one=|tokens:[usize;5]|RawAlternative{tokens,bytes:[0,1,0,1]};
+    // Subject "a" with object "b", or the reverse; fact 4's object is also mentioned as "ab".
+    let gold=vec![GoldTriplet{label:0,alternatives:vec![one([0,0,0,1,1])]},GoldTriplet{label:0,alternatives:vec![one([0,1,1,0,0])]},
+        GoldTriplet{label:1,alternatives:vec![one([1,0,0,1,1])]},GoldTriplet{label:1,alternatives:vec![one([1,1,1,0,0])]},
+        GoldTriplet{label:2,alternatives:vec![one([2,0,0,1,1]),one([2,0,0,0,1])]}];
+    let value=|fact:usize,alias:usize|GoldTriplet::assignment(&gold[fact].alternatives[alias]);
+    let relation_only=[true,false,false,false,false];
+    let other=FieldAssignment{relation:3,endpoints:value(0,0).endpoints};
+    let empty=FieldAssignment{relation:labels-1,endpoints:value(0,0).endpoints};
+    // Slot 0 shows relation 1 (facts 2 and 3), slot 1 nothing, slot 2 a relation no fact has, slot 3
+    // all of fact 0, slot 4 EMPTY, slot 5 relation 2 with the object start of fact 4's second alias.
+    // Later slots are newborn.
+    let state=|slots:usize|{
+        let mut assignments=vec![Some(value(2,0)),None,Some(other.clone()),Some(value(0,0)),Some(empty.clone()),Some(value(4,1))];
+        let mut reveal=vec![relation_only,[false;5],relation_only,[true;5],relation_only,[true,false,false,true,false]];
+        assignments.resize(slots,None);reveal.resize(slots,[false;5]);
+        shown_state(labels,&assignments,&reveal)
+    };
+    for key in 0..24u64 {
+        let facts=creation_order(gold.len(),seed,key).into_iter().map(|(fact,_)|fact).collect::<Vec<_>>();
+        let kept=*facts.iter().find(|&&fact|fact==2||fact==3).unwrap();
+        let waiting=facts.iter().copied().filter(|&fact|fact==1||(fact!=kept&&(fact==2||fact==3))).collect::<Vec<_>>();
+        let placed=|slots:usize,complete:bool|placed_facts(&state(slots),0..slots,&occurrence(&gold,seed,key,true,complete,Vec::new()),seed);
+        let (keeps,whole,alias)=(Some((kept,0usize)),Some((0usize,0usize)),Some((4usize,1usize)));
+        let (first,second)=(Some((waiting[0],0usize)),Some((waiting[1],0usize)));
+        let before=placed(6,false);
+        assert_eq!(before,vec![keeps,first,None,whole,None,alias],"key {key}: partly labelled, before the opening");
+        assert_eq!(placed(6,true),vec![keeps,first,second,whole,None,alias],"key {key}: complete, before the opening");
+        assert_eq!(placed(7,true),vec![keeps,first,None,whole,None,alias,second],"key {key}: complete, the newborn slot comes first");
+        assert_eq!(placed(8,false),vec![keeps,first,None,whole,None,alias,second,None],"key {key}: partly labelled, two newborn slots");
+        // One rule for count and content: the count target's covered facts are those on the keeping and hidden slots.
+        let covered=own_coverage(&state(6),0..6,&gold)[0];
+        assert_eq!((covered,[0,1,3,5].iter().filter(|&&slot|before[slot].is_some()).count()),(4,4),"key {key}");
+    }
+}
+
+/// H120: the placement reads the shown values and the keyed forward draws only. A state that also
+/// carries a head's soft mask (the model's marginals) is placed exactly as the same state without
+/// it, for two differently initialised heads; the same key repeats the placement, and another
+/// document occurrence or seed orders the facts differently.
+#[test]
+fn placement_reads_no_model_output_and_repeats_under_the_same_key_cpu(){
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+    let device=Device::cpu().autodiff();
+    let no_relation=2;
+    let one=|tokens:[usize;5]|GoldTriplet{label:tokens[0],alternatives:vec![RawAlternative{tokens,bytes:[0,1,0,1]}]};
+    let gold=vec![one([0,0,0,1,1]),one([1,1,1,0,0]),one([1,0,0,1,1]),one([0,1,1,0,0])];
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![4]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
+    let shown=GoldTriplet::assignment(&gold[1].alternatives[0]);
+    let mut placements=Vec::new();
+    for head_seed in [73,91] {
+        device.seed(head_seed);
+        let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+            .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
+        let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
+            row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
+        let domains=RelationDomains::all(&plan,3,no_relation,&device);
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        // Slot 0 shows the relation of facts 1 and 2; the other three slots are hidden.
+        let plain=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
+            &[Some(shown.clone()),None,None,None],&[[true,false,false,false,false],[false;5],[false;5],[false;5]]).unwrap();
+        let cache=head.prepare(features.clone(),features.clone(),&layout);
+        let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&plain,&reference,1.0).unwrap();
+        let marginals=pre.own_canonical_marginals(&plain,&reference).unwrap();
+        let soft=plain.clone().with_soft_mask(pre.soft_mask(&marginals,&reference));
+        assert!(soft.soft_mask().is_some());
+        for (own,complete) in [(true,false),(true,true),(false,false)] {
+            let doc=occurrence(&gold,331,7,own,complete,Vec::new());
+            let placed=placed_facts(&plain,0..4,&doc,331);
+            assert_eq!(placed_facts(&soft,0..4,&doc,331),placed,"the soft mask changes nothing");
+            assert_eq!(placed_facts(&soft,0..4,&occurrence(&gold,331,7,own,complete,Vec::new()),331),placed,"the same key repeats the placement");
+            assert_eq!(placed.iter().flatten().count(),4,"four slots take the four facts");
+            placements.push(placed);
+        }
+    }
+    assert_eq!(placements[..3],placements[3..],"another head places the same facts");
+    let facts=|seed:u64,key:u64|creation_order(32,seed,key).into_iter().map(|(fact,_)|fact).collect::<Vec<_>>();
+    assert_eq!(facts(331,7),facts(331,7));
+    assert_ne!(facts(331,7),facts(331,8),"another document occurrence draws another order");
+    assert_ne!(facts(331,7),facts(332,7),"another seed draws another order");
 }
 
 /// Four trusted facts, one covered, one slot left: the count term is skipped and the document is
@@ -233,8 +382,12 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let post=head.step(&post_plan,&post_plan.tensors(&device),&cache,&post_context,&relations,
         &post_domains,&post_state,&post_ref,1.0).unwrap();
     let condition=supplied_condition(&post,&post_state,0).unwrap();
-    let placed=matched_aliases(&post,std::slice::from_ref(&condition),&PlacementMarginals::new(),0,&gold,&[]).unwrap();
-    assert_eq!(placed.iter().flatten().count(),2);
+    // An own-trajectory row: slot 0 keeps fact 0, its repeat in slot 1 keeps nothing, the hidden
+    // slot 2 takes fact 1, and no fact is left for a newborn slot, complete record or not.
+    let placed=placed_facts(&post_state,0..after,&occurrence(&gold,31,73,true,false,Vec::new()),31);
+    assert_eq!(placed_facts(&post_state,0..after,&occurrence(&gold,31,73,true,true,Vec::new()),31),placed);
+    assert_eq!(placed.iter().map(|target|target.map(|(fact,_)|fact)).collect::<Vec<_>>(),
+        [Some(0usize),None,Some(1)].into_iter().chain(std::iter::repeat_n(None,after-before)).collect::<Vec<_>>());
     let span=|token|[PointerEndpoint{token,byte_offset:0},PointerEndpoint{token,byte_offset:1}];
     let negative=TupleSet{relations:vec![1],subjects:vec![span(0)],objects:vec![span(1)]};
     let partial=content_target(&condition,&placed,&gold,vec![negative.clone()],false,no_relation,context.none);

@@ -74,7 +74,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     }
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     evidence[document]=condition;
-    let matched=matched_aliases(step,&evidence,&PlacementMarginals::new(),document,&run.gold,&[])?;
+    let matched=matched_aliases(step,&evidence,document,&run.gold)?;
     let mut positions=vec![None;run.gold.len()];
     for (slot,target) in matched.into_iter().enumerate(){if let Some((fact,alias))=target {positions[fact]=Some((slot,alias));}}
     let fixed=run.fixed.get_or_insert_with(||positions.clone());

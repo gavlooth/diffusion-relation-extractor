@@ -37,7 +37,7 @@ pub fn convert_count_inputs(source: &Path, target: &Path, expected_manifest_sha2
     if config_value["model"] != json!(COUNT_INPUTS_SOURCE_MODEL) { return Err(invalid("source config identity differs from its manifest")); }
     config_value["model"] = json!(crate::config::TRIPLET_MODEL);
     let mut manifest = original.clone();
-    upgrade_weighting(&mut config_value, &mut manifest)?;
+    upgrade_objective(&mut config_value, &mut manifest)?;
     let config = RelationExtractorConfig::from_bundle_value(config_value.clone()).map_err(BundleError::Config)?;
     let reader = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
     let (metadata, scalars) = (reader.metadata().clone(), reader.scalars().clone());

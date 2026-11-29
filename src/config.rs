@@ -47,8 +47,11 @@ pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
 /// slots with local revisable EMPTY, held-row leave-one-out re-masking and δ below threshold.
 pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_held_row_remask_delta_threshold_v1";
-/// Gold facts placed on slots by one-to-one matching after the opening decision.
-pub const COMPLETION_POLICY:&str="slot_born_one_to_one_alias_matching_after_opening_v1";
+/// Gold facts placed on slots by the forward draw after the opening decision (H120): newborn and
+/// hidden slots take the uncovered facts in descending lifetime order, and an own-trajectory slot
+/// whose shown values agree with a fact keeps it. A bundle saved under placement by cost matching
+/// converts with `convert_bundle objective`.
+pub const COMPLETION_POLICY:&str="slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2";
 pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
 /// How a document's slots come to exist, written into bundle manifests.
 pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";
@@ -425,7 +428,7 @@ mod validation_tests {
     }
 
     #[test]
-    fn native_resume_rejects_superseded_weighting_and_random_policies() {
+    fn native_resume_rejects_superseded_weighting_placement_and_random_policies() {
         let mut value=serde_json::to_value(config()).unwrap();
         for (key,old) in [("joint_weighting_policy","eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11"),
             ("joint_weighting_policy","eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12"),
@@ -435,5 +438,8 @@ mod validation_tests {
             assert!(RelationExtractorConfig::from_bundle_value(value.clone()).is_err());
             value["train"][key]=current;
         }
+        // Placement by cost matching (before H120) is a conversion source, never a loadable identity.
+        value["completion_policy"]=serde_json::json!("slot_born_one_to_one_alias_matching_after_opening_v1");
+        assert!(RelationExtractorConfig::from_bundle_value(value).is_err());
     }
 }

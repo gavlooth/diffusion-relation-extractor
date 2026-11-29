@@ -5,8 +5,10 @@
 //!   state-copying migration remains an explicit separate source schema.
 //! - `convert_bundle count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED`: a v15 bundle into the
 //!   current count network (H095: state scalars behind group gates); the law is unchanged.
-//! - `convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256`: continue a v18 whole-row-weighted
-//!   checkpoint under forward-hidden-only weighting without mixing two objectives in a pending update.
+//! - `convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256`: continue a v18 checkpoint saved
+//!   under placement by cost matching (with the whole-row or the forward-hidden-only weighting)
+//!   under the current objective, where the forward draw places facts, without mixing two
+//!   objectives in a pending circuit update. Weights, Adam state and resume file are copied unchanged.
 use std::path::Path;
 use diffusion_relation_extractor::train::checkpoint_conversion::{convert_count_inputs,convert_objective,convert_to_faithful};
 use serde_json::json;

@@ -96,8 +96,14 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 **Training** (D6: the same rule as extraction; item 6).
 - One document, t ~ U(0,1), and the state s_t from the forward process, plus exposure states with spare and duplicate slots. Then the first pass.
 - The next level t′ and the number of newborns follow step 3's rule from the model's own law. Neither the true count nor t′ ~ U(0,t) sets them.
-- For trusted complete lists, match distinct reference facts one-to-one to opened slots. The missing-count target is the number of distinct reference facts not represented by those matches; it is not the fact count minus the number of slots. Duplicates, wrong facts and EMPTY slots do not count as covered facts.
-- On trusted records, unmatched opened slots may be trained as EMPTY because the list is complete; unmatched references remain missing and are represented in the count target.
+- For trusted complete lists, the missing-count target is the number of distinct reference facts not covered before the opening: a slot covers a fact its shown values agree with, one-to-one. It is not the fact count minus the number of slots. Duplicates, wrong facts and EMPTY slots do not count as covered facts.
+- **Which fact a slot is taught (H120, 2026-11-29).** The forward draw decides, never the model's probabilities.
+  - Forward row: slot i holds the fact with the i-th highest lifetime τ. The survivors come first; each newborn slot takes the next deleted fact in that order, under the fact's keyed alias. A slot is therefore taught the fact the forward process holds there at a lower level.
+  - Own-trajectory row: a slot whose shown values agree with a labelled fact keeps one, by the count target's one-to-one rule with ties toward the higher lifetime, under an alias that agrees with what it shows. The fully hidden slots, newborns included, take the uncovered facts in descending lifetime order, which is a keyed uniform draw without replacement.
+  - An own-trajectory slot whose shown values agree with no fact left for it (a wrong value, a shown EMPTY, a repeat): on a complete record it is taught as a hidden slot after the fully hidden ones, so it takes a fact only when hidden and newborn slots are fewer than the uncovered facts, and EMPTY otherwise. This agrees with the count target, which counts its fact as missing and asks for a new slot. On a partly labelled record it may hold an unlabelled fact: it stays unknown and may not repeat a placed fact (H102).
+  - Necessary adaptation: a document's facts are a set with no fixed positions and slots are created during decoding, so the forward process's own order pairs facts with slots. One placement and one alias per placed fact are scored under the exact joint.
+  - Deleted from the objective: the one-to-one cost matching under the model's detached marginals. With fewer free slots than uncovered facts it kept the facts the model already found likely (81.0% of labelled fact occurrences got a slot over updates 8986–9157, and the first slot of the 46-fact validation document was given a P131 fact at all 17 saved validations). It remains in the D9 report for the re-matched number. Ledger: `experiments/ledger/H120-forward-draw-places-facts.json`.
+- On trusted records, opened slots left without a fact may be trained as EMPTY because the list is complete; references left without a slot remain missing and are represented in the count target.
 - Partly labelled records use the same model-chosen opening rule as extraction. Supervise known positives and checked negatives only; marginalize slots that do not match known annotations. Do not assign EMPTY or a zero-missing target just because no labelled facts remain.
 - Let `C` be the existing supervised document event and `B` its restriction to still-hidden fields of surviving forward-corrupted facts. On an own-trajectory row `B` is the unconstrained event. Score `−log P(C) − (w(t)−1) log P(B)`, with both probabilities conditioned on the same input state and newborn slots. By the chain rule this is `−w(t) log P(B) − log P(C | B)`: opened slots and the remaining constraints are not independent field losses. The inverse-time weight `w(t) = 1/max(t, 10⁻²)` applies only to `B` (S2 Eq. (7), Table 5). Add the trusted count NLL once and keep the per-document denominator; neither the count nor own-trajectory targets inherit the inverse-time weight.
 - Only documents with a trusted complete list carry the count term: Re-DocRED by project convention, and the strict audits of REDFM/SREDFM, with their evaluation halves kept out of fitting.
@@ -122,8 +128,8 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 
 **State and identity.** A newborn has all five fields hidden (E_MASK input, λ = 0), a birth level t, and a stable ID equal to its creation rank. Chain order is creation order.
 
-**Order inside one batch.** The order inside a batch is learned through the one-to-one matching:
-- in training, present slots appear in τ order, which is random with respect to content, so the model meets any order;
+**Order inside one batch.** The order inside a batch is the forward draw's:
+- in training, slots hold their facts in descending τ order, newborn slots included (H120), which is random with respect to content, so the model meets any order;
 - source order inside a batch was rejected because training cannot reproduce extraction's batch boundaries for slots already present.
 
 **Duplicates.** Avoiding duplicates rests on slots reading each other (D7) and on the count law reading contents. Toy: with 30% duplicate newborns, the kept clock re-creates the lost facts, and coverage is 1.000.
@@ -138,12 +144,12 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
   - A closed slot stays in the chain and can be re-masked.
   - The 2026-11-20 completed-block exception is withdrawn (there are no blocks).
 - **D3** The soft state is the input, with the full distribution (the top-3 cut is removed, §6), and it conditions the circuit as soft evidence. "No slot" is different from a hidden field.
-- **D4** The forward process deletes whole slots as well as masking fields. Training denoises corrupted states (two passes), with the count term derived from the corruption.
+- **D4** The forward process deletes whole slots as well as masking fields. Training denoises corrupted states (two passes), with the count term derived from the corruption. The fact a slot denoises toward is the forward draw's, not a choice of the model being trained (H120).
 - **D5**
   - Start with zero slots at t = 1. Openings, reveals and closings run on a level that only decreases.
   - A document stops only by §1 step 3.
   - The number of calls adapts per document under a ceiling C, which is chosen by measured gain against cost.
-- **D6** Training and extraction share the same opening rule, newborn state, IDs, matching and supplied-field handling. Exposure to spare and duplicate slots is measured. Open gap: partly labelled documents show no surplus slots (§1).
+- **D6** Training and extraction share the same opening rule, newborn state, IDs and supplied-field handling; training teaches slots in creation order, the order in which extraction appends them (H120). Exposure to spare and duplicate slots is measured. Open gap: partly labelled documents show no surplus slots (§1).
 - **D7** Every slot reads the others, and the document is read even with no slots.
 - **D8** Openings are decisions from the normalised count law inside the transition. Facts and EMPTY come from the circuit, with no separate scorer.
 - **D9** The first and last calls are paired on the same documents. A target fact that never got a slot counts as missed. Coverage per opened slot is reported separately from content likelihood.
@@ -170,7 +176,8 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 - dense readout and END-at-L targets (extract.rs:250, 324, 534–541; field_state.rs:348–379; production_triplet.rs:295–315, 411–435, 466–494);
 - `SOFT_MASK_TOP_K` and `top_mass`;
 - the stopping-time count readers (src/bin/count_score.rs, src/eval/count_score.rs, src/extract/count_score.rs);
-- the subsequence alignment with gap exclusion, where a trusted list's newborns are now placed by one-to-one matching.
+- the subsequence alignment with gap exclusion, where a trusted list's newborns were then placed by one-to-one matching;
+- that one-to-one cost matching in the objective, with its marginals cache (H120, 2026-11-29: `matched_aliases` and `PlacementMarginals` in production_triplet.rs at fcf9f53e). The forward draw places facts (§1 "Training"); the D9 report keeps the matching for its re-matched number (production_gold_likelihood.rs).
 
 **Kept from 8064:** the encoder, relation and pointer heads, byte distributions, chain ρ and W with the leaf projections, the transition gate head, the graph mixer, the soft-mask scalars and κ.
 
@@ -272,7 +279,13 @@ completion and report policies; manifests also record `source_query_formula` and
 actual `max_slots` and `max_calls` (from the conversion options or the training state), not a
 fixed slot rule or call count. A bundle converted before these identities (2026-11-24) carries
 the retired strings and the removed `guidance.block_steps` key, and native load refuses it:
-convert again from the immutable 8064 source into a new directory.
+convert again from the immutable 8064 source into a new directory. The completion policy names
+how gold facts are placed on slots: `slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2`
+since H120. A v18 bundle saved under `slot_born_one_to_one_alias_matching_after_opening_v1` is
+refused by native load and converts with `convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256`:
+weights, Adam state, optimizer inventory and resume file are copied unchanged, completed circuit
+momentum is kept, and the unfinished circuit accumulation is cleared so one Eq. (9) step never
+mixes flows of two placements.
 
 Native v15 bundle validation requires exactly the two intrinsic coordinates `initial` and
 `transition`, and rejects retired stop parameters even if a receipt lists them. Training resumes
