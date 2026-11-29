@@ -176,6 +176,12 @@ fn forward_rows_reconstruct_their_keyed_reveal_levels_cpu(){
 /// A one-row state over the two-token text "ab" with `labels` relation values (EMPTY last) and one
 /// slot per assignment, the flagged fields shown at their assignment's values.
 fn shown_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]])->MaskedState{
+    supplied_state(labels,assignments,reveal,&vec![None;assignments.len()])
+}
+
+/// `shown_state` with the fields the caller supplies for each slot (`MaskedState::with_supplied`).
+fn supplied_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]],
+    supplied:&[Option<dre_relations::field_state::FieldConstraint>])->MaskedState{
     let device=Device::cpu().autodiff();
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![assignments.len()]]).unwrap();
@@ -185,6 +191,7 @@ fn shown_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[boo
     let domains=RelationDomains::all(&plan,labels,labels-1,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
     MaskedState::revealed(&plan,&domains,&reference,labels,labels-1,assignments,reveal).unwrap()
+        .with_supplied(supplied,&reference,&domains).unwrap()
 }
 
 /// H120: on a forward row the survivors hold the first slots in descending lifetime order, and
@@ -262,6 +269,65 @@ fn own_rows_keep_consistent_slots_and_fill_hidden_slots_in_lifetime_order_cpu(){
         // One rule for count and content: the count target's covered facts are those on the keeping and hidden slots.
         let covered=own_coverage(&state(6),0..6,&gold)[0];
         assert_eq!((covered,[0,1,3,5].iter().filter(|&&slot|before[slot].is_some()).count()),(4,4),"key {key}");
+    }
+}
+
+/// H120: slots that can hold different facts each get one whenever a one-to-one placement exists,
+/// whichever fact has the higher lifetime. Slots differ only through values the caller supplied
+/// for them (`MaskedState::with_supplied`; training supplies none, and extraction's mention pairs
+/// are the document's, the same for every slot). Fact 0 can go on either slot, fact 1 on slot 0
+/// alone. First row: neither slot keeps a fact; taking the facts one at a time left fact 1
+/// without a slot when fact 0 had the higher lifetime. Second row: slot 0 keeps whichever fact has
+/// the higher lifetime and exchanges it for the other when slot 1 can hold only the one it kept.
+#[test]
+fn slots_that_hold_different_facts_each_get_one_in_either_lifetime_order_cpu(){
+    use dre_relations::field_state::FieldConstraint;
+    let labels=5;
+    let one=|tokens:[usize;5]|RawAlternative{tokens,bytes:[0,1,0,1]};
+    // Subject "a" and object "b" under relations 0 and 1.
+    let gold=vec![GoldTriplet{label:0,alternatives:vec![one([0,0,0,1,1])]},GoldTriplet{label:1,alternatives:vec![one([1,0,0,1,1])]}];
+    let fact=GoldTriplet::assignment(&gold[0].alternatives[0]);
+    // A relation no fact has, and an assignment whose object starts at "a", where no fact's does.
+    let other=FieldAssignment{relation:3,endpoints:fact.endpoints};
+    let reversed=GoldTriplet::assignment(&one([0,1,1,0,0]));
+    let (relation,subject,object)=([true,false,false,false,false],[false,true,false,false,false],[false,false,false,true,false]);
+    let supplied=|known:[bool;5]|Some(FieldConstraint{values:fact.clone(),known});
+    // In both rows slot 1 is given relation 0 (fact 0 alone) and shows an object start of neither fact, so it keeps nothing.
+    let rows=[
+        // Slot 0 is given the subject start (both facts) and shows the relation of neither.
+        supplied_state(labels,&[Some(other),Some(reversed.clone())],&[relation,object],&[supplied(subject),supplied(relation)]),
+        // Slot 0 is given nothing and shows the subject start of both facts: it keeps one.
+        supplied_state(labels,&[Some(fact.clone()),Some(reversed)],&[subject,object],&[None,supplied(relation)]),
+    ];
+    for (row,state) in rows.iter().enumerate() {
+        for order in [[(0usize,0.75),(1,0.25)],[(1,0.75),(0,0.25)]] {
+            assert_eq!(placed_facts(state,0..2,&gold,&order,None,331,7),vec![Some((1,0)),Some((0,0))],"row {row}, fact {} has the higher lifetime",order[0].0);
+        }
+    }
+}
+
+/// H120: without caller-supplied values every free slot can hold every fact, so placing the facts
+/// one-to-one moves none of them: the k-th free slot (the hidden and newborn slots in slot order,
+/// then the slot that shows a value and keeps no fact) takes the k-th waiting fact in lifetime
+/// order, with fewer free slots than waiting facts, as many, and more.
+#[test]
+fn rows_without_supplied_values_give_the_k_th_free_slot_the_k_th_waiting_fact_cpu(){
+    let (labels,seed)=(8,331);
+    let gold=(0..6).map(|label|GoldTriplet{label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
+    let whole=GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let other=FieldAssignment{relation:6,endpoints:whole.endpoints};
+    for key in 0..8u64 {
+        let order=creation_order(gold.len(),seed,key);
+        let waiting=order.iter().map(|&(fact,_)|fact).filter(|&fact|fact!=0).collect::<Vec<_>>();
+        for slots in [2,3,5,7,9] {
+            // Slot 0 shows all of fact 0 and keeps it; slot 1 shows a relation no fact has; the others are hidden.
+            let (mut assignments,mut reveal)=(vec![Some(whole.clone()),Some(other.clone())],vec![[true;5],[true,false,false,false,false]]);
+            assignments.resize(slots,None);reveal.resize(slots,[false;5]);
+            let mut expected=vec![None;slots];
+            expected[0]=Some((0,0));
+            for (slot,&fact) in (2..slots).chain([1]).zip(&waiting) {expected[slot]=Some((fact,0));}
+            assert_eq!(placed_facts(&shown_state(labels,&assignments,&reveal),0..slots,&gold,&order,None,seed,key),expected,"key {key}, {slots} slots");
+        }
     }
 }
 

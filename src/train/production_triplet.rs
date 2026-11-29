@@ -3,10 +3,10 @@
 //! supervises that decision or labels slots without a fact EMPTY. Partial records score placed
 //! positives and checked negatives, marginalizing the rest of the materialized joint.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
-use dre_relations::slot_born::{pre_opening_missing_target,SlotTargetState,TargetSlot};
+use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
 use dre_relations::count_features::StateMeasures;
 use crate::train::production_circuit_optimizer::UpdateFlows;
 
@@ -316,6 +316,13 @@ fn own_coverage(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
 /// uniform draw without replacement. A slot that shows values and keeps no fact comes after them,
 /// on every record, and takes the next uncovered fact if one is left: the count target counts that
 /// fact as missing and the newborn slots are opened for it, so they come first.
+/// A slot the caller supplied values for can hold only the facts that agree with them, so the
+/// uncovered facts are placed one-to-one: in lifetime order, a fact takes the first empty slot, in
+/// the slot order above, that can hold it. When no empty slot can, facts placed before it move to
+/// other slots that can hold them (a keeping slot only exchanges its fact for another it agrees
+/// with) if that gives it a slot. A fact that has a slot never loses one: as many facts are
+/// placed as the slots can hold, and a later fact never puts out an earlier one. Without supplied
+/// values no fact moves (the comment at the loop).
 /// A slot takes its fact under the keyed alias draw over the aliases it can hold.
 /// The D9 report places gold facts on a decoding frame by the own-trajectory rule (`gold_likelihood`).
 // Simplification T03 (task adaptation): a document's facts have no fixed positions, so the forward draw's lifetime order says which slot is taught which fact; each occurrence scores that one placement, with one alias per placed fact, under the exact joint, not an expectation over placements.
@@ -324,12 +331,18 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     let first=owners.start;
     let mut placed=vec![None;owners.len()];
     let mut covered=vec![false;gold.len()];
-    let mut free=Vec::with_capacity(owners.len());
+    // The slots a fact can be placed on, in the order it tries them, each with the values its fact
+    // must agree with; beside them, the fact each holds. The free slots come first, holding nothing.
+    let mut ranked:Vec<(usize,[Option<usize>;5])>=Vec::with_capacity(owners.len());
+    let mut holders:Vec<Option<usize>>=Vec::with_capacity(owners.len());
+    // A free slot's fact must agree with the values the caller supplied there.
+    let free=|owner:usize|(owner,state.supplied_indices()[owner]);
     if let Some(survivors)=survivors {
         for (slot,survivor) in survivors.iter().enumerate(){
             placed[slot]=Some((survivor.fact,survivor.alias));covered[survivor.fact]=true;
         }
-        free.extend(owners.clone().skip(survivors.len()));
+        ranked.extend(owners.clone().skip(survivors.len()).map(&free));
+        holders.resize(ranked.len(),None);
     } else {
         let hidden=|owner:usize|state.owner_conditioning(owner).iter().all(Option::is_none);
         // Facts are named by their place in the lifetime order, so each slot tries its facts from the highest lifetime.
@@ -341,25 +354,45 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
             (owner,slot)
         }).unzip();
         let kept=pre_opening_missing_target(&(0..gold.len()).collect::<Vec<_>>(),&consistent);
+        let mut keeps:Vec<Option<usize>>=vec![None;owners.len()];
         for (&position,&slot) in kept.covered_identities.iter().zip(&kept.covering_slots){
-            let (owner,fact):(usize,usize)=(showing[slot],order[position].0);
-            let aliases=agreeing_aliases(state,owner,&gold[fact],&state.owner_conditioning(owner)).collect::<Vec<_>>();
-            placed[owner-first]=Some((fact,aliases[drawn_alias(seed,key,fact,aliases.len())]));
-            covered[fact]=true;
+            let fact=order[position].0;
+            keeps[showing[slot]-first]=Some(fact);covered[fact]=true;
         }
-        free.extend(owners.clone().filter(|&owner|hidden(owner)));
-        free.extend(owners.clone().filter(|&owner|!hidden(owner)&&placed[owner-first].is_none()));
+        ranked.extend(owners.clone().filter(|&owner|hidden(owner)).map(&free));
+        ranked.extend(owners.clone().filter(|&owner|!hidden(owner)&&keeps[owner-first].is_none()).map(&free));
+        holders.resize(ranked.len(),None);
+        // A keeping slot's fact must agree with everything the slot shows.
+        for owner in owners.clone() {
+            if keeps[owner-first].is_some() {ranked.push((owner,state.owner_conditioning(owner)));holders.push(keeps[owner-first]);}
+        }
     }
-    let mut waiting=order.iter().map(|&(fact,_)|fact).filter(|&fact|!covered[fact]).collect::<VecDeque<_>>();
-    for owner in free {
-        // A slot takes the first waiting fact it can hold: without caller-supplied fields or
-        // mention pairs, the first waiting fact.
-        let supplied=state.supplied_indices()[owner];
-        let Some((position,aliases))=waiting.iter().enumerate().find_map(|(position,&fact)|{
-            let aliases=agreeing_aliases(state,owner,&gold[fact],&supplied).collect::<Vec<_>>();
-            (!aliases.is_empty()).then_some((position,aliases))
-        }) else {continue;};
-        let fact=waiting.remove(position).expect("the position was found in the queue");
+    let accepts=|fact:usize,slot:usize|agreeing_aliases(state,ranked[slot].0,&gold[fact],&ranked[slot].1).next().is_some();
+    let mut empty=holders.iter().filter(|holder|holder.is_none()).count();
+    // What each fact can be placed on, built only when a fact finds no empty slot that can hold it.
+    let mut wanted:Option<Vec<Vec<usize>>>=None;
+    // Without supplied values every free slot can hold every fact a slot of the row can hold: the
+    // legal relations, the source positions and any mention pairs are the document's, the same for
+    // each slot. A waiting fact then takes the first empty slot directly, and once no slot is
+    // empty the loop ends. No fact moves: the k-th free slot holds the k-th waiting fact, the
+    // placement as it was before facts could move
+    // (`rows_without_supplied_values_give_the_k_th_free_slot_the_k_th_waiting_fact_cpu`).
+    // `augment` is reached only when the empty slots differ in what they can hold.
+    for &(fact,_) in order {
+        if empty==0 {break;}
+        if covered[fact] {continue;}
+        let direct=(0..holders.len()).find(|&slot|holders[slot].is_none()&&accepts(fact,slot));
+        if let Some(slot)=direct {
+            holders[slot]=Some(fact);
+        } else {
+            let wanted=wanted.get_or_insert_with(||(0..gold.len()).map(|fact|(0..ranked.len()).filter(|&slot|accepts(fact,slot)).collect()).collect());
+            if !augment(fact,wanted,&mut holders,&mut vec![false;ranked.len()]) {continue;}
+        }
+        empty-=1;
+    }
+    for ((owner,values),holder) in ranked.iter().zip(&holders){
+        let Some(fact)=*holder else {continue;};
+        let aliases=agreeing_aliases(state,*owner,&gold[fact],values).collect::<Vec<_>>();
         placed[owner-first]=Some((fact,aliases[drawn_alias(seed,key,fact,aliases.len())]));
     }
     placed

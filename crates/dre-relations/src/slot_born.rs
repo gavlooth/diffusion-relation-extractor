@@ -237,14 +237,18 @@ pub struct MissingTarget<Identity> {
     pub missing_count: usize,
 }
 
-fn augment(slot: usize, edges: &[Vec<usize>], owners: &mut [Option<usize>], seen: &mut [bool]) -> bool {
-    for &identity in &edges[slot] {
-        if seen[identity] {
+/// One step of a maximum one-to-one assignment: `taker` takes the first of `wanted[taker]` that
+/// nothing holds or whose holder can move on to another of its own, so no earlier taker loses its
+/// place. `holders[thing]` is the taker that has a thing; `seen` starts all false for each new
+/// taker. A thing nothing holds is not preferred over an earlier one whose holder can move.
+pub fn augment(taker: usize, wanted: &[Vec<usize>], holders: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+    for &thing in &wanted[taker] {
+        if seen[thing] {
             continue;
         }
-        seen[identity] = true;
-        if owners[identity].is_none_or(|previous| augment(previous, edges, owners, seen)) {
-            owners[identity] = Some(slot);
+        seen[thing] = true;
+        if holders[thing].is_none_or(|previous| augment(previous, wanted, holders, seen)) {
+            holders[thing] = Some(taker);
             return true;
         }
     }
