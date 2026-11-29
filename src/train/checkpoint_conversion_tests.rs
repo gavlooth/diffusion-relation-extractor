@@ -962,3 +962,33 @@ fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
     let stepped=optimizer.step(0.001,model.clone(),GradientsParams::from_grads(loss.backward(),&model));
     assert!(stepped.denoiser.count_output.weight.val().into_data().iter::<f32>().all(f32::is_finite));
 }
+
+/// The v15 and v17 conversions read only the whole-row weighting their sources were saved under: a
+/// source recording the current weighting is refused and nothing is written, as before H120. Only
+/// the v18 objective conversion reads either weighting (H120 change.migration).
+#[test]
+fn count_conversions_refuse_a_source_under_the_current_weighting_cpu() {
+    let root=Root::new();
+    let current=|dir:&Path|{
+        let mut config_value=read_json(&dir.join(CONFIG_FILE)).unwrap();
+        let mut manifest:BundleManifest=serde_json::from_value(read_json(&dir.join(MANIFEST_FILE)).unwrap()).unwrap();
+        earlier_objective(&mut config_value,&mut manifest,crate::config::JOINT_WEIGHTING_POLICY);
+        write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
+        update_files(dir,&mut manifest,&[CONFIG_FILE]).unwrap();
+        write_json(&dir.join(MANIFEST_FILE),&manifest).unwrap();
+    };
+    let v15=v15_bundle(&root.0);
+    current(&v15);
+    let target=root.0.join("v15-converted");
+    let refused=convert_count_inputs(&v15,&target,&checksum(&v15.join(MANIFEST_FILE)).unwrap(),5).err()
+        .expect("a v15 source under the current weighting is refused").to_string();
+    assert!(refused.contains("whole-row joint weighting"),"{refused}");
+    assert!(!target.exists());
+    let v17=v17_bundle(&root.0);
+    current(&v17);
+    let target=root.0.join("v17-converted");
+    let refused=super::super::count_fit::command(&["reset","--bundle",v17.to_str().unwrap(),"--out",target.to_str().unwrap(),
+        "--seed","20261015"].map(String::from)).err().expect("a v17 source under the current weighting is refused");
+    assert!(refused.contains("whole-row joint weighting"),"{refused}");
+    assert!(!target.exists());
+}

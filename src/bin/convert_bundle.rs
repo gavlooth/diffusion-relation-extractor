@@ -26,9 +26,10 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
             (source,target,convert_objective(Path::new(source),Path::new(target),manifest_sha256)?),
         _=>return Err("usage: convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED | count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED | objective SOURCE NEW_DIR MANIFEST_SHA256".into()),
     };
-    // The output loads as training and extraction load it (CPU backend, no GPU).
+    // The output loads as training and extraction load it (CPU backend, no GPU). Every conversion
+    // refuses to finish when its source changed (`unchanged`); callers compare the bytes they keep.
     let bundle=diffusion_relation_extractor::load_bundle(Path::new(target),&burn::prelude::Device::ndarray())?;
-    println!("{}",json!({"source":source,"output":target,"source_modified":false,"report":report,
+    println!("{}",json!({"source":source,"output":target,"report":report,
         "loaded":{"model_parameters_on":"cpu","model":bundle.config.model,"circuit_states":bundle.config.denoiser.circuit_states}}));
     Ok(())
 }

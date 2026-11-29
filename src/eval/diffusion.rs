@@ -698,6 +698,35 @@ mod tests{
         assert!(result["paired_first_last"]["pressure"].is_object());
     }
 
+    /// H120 D9: the cost-matched number stands beside the others in every per-step row, in both
+    /// roles of the first/terminal pair with its interval, and as a paired difference; an
+    /// impossible cost-matched fact leaves it unavailable, not a number.
+    #[test]
+    fn cost_matched_gold_log_p_is_reported_per_step_and_paired_cpu(){
+        let measured=|call:usize,cost_matched_log_p_sum:f64|{
+            let mut row=OutputStep{step:call,documents:1,..Default::default()};
+            row.add_gold_likelihood(Some(&GoldCall{call,fixed_assigned:2,fixed_log_p_sum:-4.0,rematched_assigned:2,rematched_log_p_sum:-4.0,
+                cost_matched_assigned:2,cost_matched_log_p_sum,..GoldCall::default()}));
+            row
+        };
+        let document=DiffusionDocument{id:"same".into(),record_sha256:"same".into(),source:"redocred".into(),
+            steps:vec![measured(1,-6.0),measured(12,-2.0)],..Default::default()};
+        let result=report([&document,&document],100,42);
+        let rows=&result["per_step"];
+        assert_eq!((rows[0]["cost_matched_gold_log_p"].as_f64(),rows[1]["cost_matched_gold_log_p"].as_f64()),(Some(-3.0),Some(-1.0)));
+        let pair=&result["paired_first_last"];
+        assert_eq!((pair["first"]["cost_matched_gold_log_p"].as_f64(),pair["terminal"]["cost_matched_gold_log_p"].as_f64()),(Some(-3.0),Some(-1.0)));
+        assert_eq!(pair["first"]["cost_matched_gold_log_p_ci95"],json!([-3.0,-3.0]));
+        assert_eq!(pair["terminal"]["cost_matched_gold_log_p_ci95"],json!([-1.0,-1.0]));
+        assert_eq!(pair["differences"]["cost_matched_gold_log_p"]["last_minus_first"],2.0);
+        assert_eq!(pair["differences"]["cost_matched_gold_log_p"]["ci95"],json!([2.0,2.0]));
+        let mut impossible=document.clone();
+        impossible.steps[1].cost_matched_log_p_sum=f64::NEG_INFINITY;
+        let result=report([&impossible],100,42);
+        assert!(result["per_step"][1]["cost_matched_gold_log_p"].is_null());
+        assert!(result["paired_first_last"]["differences"]["cost_matched_gold_log_p"].is_null());
+    }
+
     /// Calls per document against its trusted count, and the share of opening calls that opened
     /// exactly one slot, counted over every trajectory's pre-opening trace.
     #[test]

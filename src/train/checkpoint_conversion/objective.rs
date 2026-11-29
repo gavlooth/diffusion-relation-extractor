@@ -12,15 +12,21 @@ pub(crate) const MATCHED_PLACEMENT_POLICY: &str = "slot_born_one_to_one_alias_ma
 /// The D9 report whose fixed and re-matched slots came from that cost matching (before H120).
 const MATCHED_REPORT_POLICY: &str = "slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
 
-/// Rewrite a stored objective identity as the current one, in config and manifest. A source
-/// records placement by cost matching and the report that followed it, with either joint
-/// weighting such a bundle was saved under: the whole-row one or the current one. Returns the
+/// Rewrite a stored objective identity as the current one, in config and manifest, for the v15 and
+/// v17 conversions (`count_inputs`, `count_baseline` and its reader): their sources record placement
+/// by cost matching, the report that followed it and the whole-row weighting, the only one they
+/// were saved under; a source under any other weighting is refused, as before H120. Returns the
 /// source's joint weighting.
 pub(crate) fn upgrade_objective(config: &mut Value, manifest: &mut BundleManifest) -> Result<String, BundleError> {
+    upgrade(config, manifest, &[WHOLE_ROW_POLICY], "the whole-row joint weighting policy")
+}
+
+/// The rewrite for a source under one of `weightings`, which the refusal names as `named`.
+fn upgrade(config: &mut Value, manifest: &mut BundleManifest, weightings: &[&str], named: &str) -> Result<String, BundleError> {
     let weighting = config["train"]["joint_weighting_policy"].clone();
-    if ![Some(WHOLE_ROW_POLICY), Some(crate::config::JOINT_WEIGHTING_POLICY)].contains(&weighting.as_str())
+    if !weighting.as_str().is_some_and(|source| weightings.contains(&source))
         || manifest.ablation_switches.get("joint_weighting_policy") != Some(&weighting.to_string()) {
-        return Err(invalid("source must record the whole-row or the current joint weighting policy in config and manifest"));
+        return Err(invalid(format!("source must record {named} in config and manifest")));
     }
     if config["completion_policy"].as_str() != Some(MATCHED_PLACEMENT_POLICY)
         || manifest.ablation_switches.get("completion_policy").map(String::as_str) != Some(MATCHED_PLACEMENT_POLICY) {
@@ -68,7 +74,9 @@ pub fn convert_objective(source: &Path, target: &Path, expected_manifest_sha256:
     let original = closed_bundle(source)?;
     let mut manifest = original.clone();
     let mut value = read_json(&source.join(CONFIG_FILE))?;
-    let source_weighting = upgrade_objective(&mut value, &mut manifest)?;
+    // A v18 source was saved under either joint weighting (H120 change.migration).
+    let source_weighting = upgrade(&mut value, &mut manifest, &[WHOLE_ROW_POLICY, crate::config::JOINT_WEIGHTING_POLICY],
+        "the whole-row or the current joint weighting policy")?;
     let config = RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key, expected) in ablation_switches(&config) {
         if manifest.ablation_switches.get(&key) != Some(&expected) { return Err(invalid(format!("source policy differs: {key}"))); }

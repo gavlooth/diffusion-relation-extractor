@@ -373,11 +373,13 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     let mut wanted:Option<Vec<Vec<usize>>>=None;
     // Without supplied values every free slot can hold every fact a slot of the row can hold: the
     // legal relations, the source positions and any mention pairs are the document's, the same for
-    // each slot. A waiting fact then takes the first empty slot directly, and once no slot is
-    // empty the loop ends. No fact moves: the k-th free slot holds the k-th waiting fact, the
-    // placement as it was before facts could move
+    // each slot. A waiting fact then takes the first empty slot directly, unless no slot can hold it
+    // at all, and once no slot is empty the loop ends. No fact moves: the k-th free slot holds the
+    // k-th waiting fact that some slot can hold, the placement as it was before facts could move
     // (`rows_without_supplied_values_give_the_k_th_free_slot_the_k_th_waiting_fact_cpu`).
-    // `augment` is reached only when the empty slots differ in what they can hold.
+    // `augment` is reached when no empty slot can hold the waiting fact: when the empty slots
+    // differ in what they can hold, or when the fact has no legal alias on any slot of the row, in
+    // which case its list in `wanted` is empty and `augment` returns false at once.
     for &(fact,_) in order {
         if empty==0 {break;}
         if covered[fact] {continue;}

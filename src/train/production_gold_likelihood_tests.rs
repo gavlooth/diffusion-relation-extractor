@@ -152,9 +152,14 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
     let shown=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
         &[None,None,Some(GoldTriplet::assignment(&gold[first].alternatives[0]))],&[[false;5],[false;5],[true;5]]).unwrap();
+    // The run's decoding temperature (config default 0.1), so the untempered law the report saves
+    // can be told from the tempered one decoding uses.
+    let temperature=0.1f32;
+    let mut steps=Vec::new();
     for (call,state) in [(1,&hidden),(2,&shown)] {
-        let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference,1.0).unwrap();
+        let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference,temperature).unwrap();
         run.measure(call,&step,state,0,None).unwrap();
+        steps.push((step,state));
     }
     let calls=run.finish().calls;
     let fixed=|call:&GoldCall|call.targets.iter().map(|target|target.fixed.as_ref().map(|score|score.slot)).collect::<Vec<_>>();
@@ -185,4 +190,20 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     assert_eq!(on_first_slot.fixed.as_ref().map(|score|score.slot),Some(0));
     assert_eq!(on_first_slot.relation_reveal.expect("a hidden slot has its reveal curve")[0].gold_probability,
         f64::from(calls[0].first_slot_relation_law[gold[first].label]));
+    for ((step,state),call) in steps.iter().zip(&calls) {
+        let evidence=vec![supplied_condition(step,state,0).unwrap()];
+        // The cost-matched slots are the detached one-to-one cost matching's on this frame.
+        let cost_matched=fact_positions(matched_aliases(step,&evidence,0,&gold).unwrap(),gold.len()).into_iter()
+            .map(|position|position.map(|(slot,_)|slot)).collect::<Vec<_>>();
+        assert_eq!(call.targets.iter().map(|target|target.cost_matched.as_ref().map(|score|score.slot)).collect::<Vec<_>>(),cost_matched);
+        assert!(cost_matched[0].is_some()&&cost_matched[0]!=cost_matched[1],"one slot per fact");
+        // The saved law is the untempered one, at the same 1e-4, and differs from the tempered law by more.
+        assert_eq!(call.decoding_temperature,temperature);
+        let law=&call.first_slot_relation_law;
+        let row=|relation:Tensor<3>|relation.into_data().convert::<f32>().to_vec::<f32>().expect("relation law")[..law.len()].to_vec();
+        let (untempered,tempered)=(row(step.call.untempered().marginals(&evidence).relation),row(step.call.marginals(&evidence).relation));
+        let largest=|other:&[f32]|law.iter().zip(other).map(|(a,b)|(a-b).abs()).fold(0f32,f32::max);
+        assert!(largest(&untempered)<1e-4,"saved law {law:?}, untempered {untempered:?}");
+        assert!(largest(&tempered)>1e-4,"saved law {law:?}, tempered {tempered:?}");
+    }
 }
