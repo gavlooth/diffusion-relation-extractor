@@ -238,6 +238,24 @@ fn legal_spans(sizes: &[usize; CHAIN_FIELDS]) -> Fields {
 }
 
 #[test]
+fn legal_span_sum_moves_shared_transition_after_start_prefix() {
+    let starts = [[2, 3], [5, 7], [11, 13], [17, 19]];
+    let ends = [[23, 29], [31, 37], [41, 43], [47, 53]];
+    let transition = [[59, 61], [67, 71]];
+    let mut prefix = [0, 0];
+    for (end, leaf) in ends.into_iter().enumerate() {
+        for (to, emission) in leaf.into_iter().enumerate() {
+            let actual = (prefix[0] * transition[0][to] + prefix[1] * transition[1][to]) * emission;
+            let expected: i32 = starts[..end].iter().map(|row| {
+                (row[0] * transition[0][to] + row[1] * transition[1][to]) * emission
+            }).sum();
+            assert_eq!(actual, expected, "end {end}, outgoing state {to}");
+        }
+        for (sum, start) in prefix.iter_mut().zip(starts[end]) { *sum += start; }
+    }
+}
+
+#[test]
 fn sparse_prefix_matches_every_lexicographic_cut() {
     // Each endpoint can decide the strict comparison, including the last
     // digit. Illegal query keys still receive the prefix of legal prior keys.
