@@ -13,7 +13,8 @@
   "mechanism": "Count distinct positive terminal slot facts by document and trajectory from the saved terminal_slot records. Within-draw collision count is positive terminal slots minus distinct facts in that same document/trajectory. Cross-draw agreement is separately counted as facts present in multiple trajectories for the same document. The terminal slot stream is observational evidence about the current sampler, not a simulation of the proposed ordered law.",
   "source": {
     "entry": "H110-re-mask-only-for-committing-challengers",
-    "checkpoint": "h096 final-A; pinned in experiments/results/H110/look/control/provenance.json, source bundle manifest was not archived in the local H110 evidence",
+    "checkpoint": "bundle /home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A; report model_sha256 ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381; report SHA256 pins its source manifest",
+    "evaluator_sha256": "2cd4a2887d85d8c9a2dae4e8ecabe6d6a244f96b05eab3938d1717725f1e5969",
     "control_commit": "6c154bb96c725eb33a89d5461f4b87ea864091f4",
     "treatment_commit": "3fcfe019356aa2913a89d5461f4b87ea864091f4",
     "cohort_sha256": "401e999a3804fd44dd5c25856d7b940f1455b8b41a8476174cce979daf35aaca",
