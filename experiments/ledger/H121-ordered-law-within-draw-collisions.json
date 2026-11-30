@@ -2,7 +2,7 @@
   "id": "H121-ordered-law-within-draw-collisions",
   "created": "2026-11-30T12:00:00Z",
   "status": "registered",
-  "revised": "2026-11-30, after one independent falsification-critic pass on registration commit d26242f99cf21eb04d7718a403aa53ac73df418e (verdict REVISE). Applied its required corrections: strict block parsing with no dropped/trailing terminal events; document × trajectory keys and unique terminal snapshot validation; ontology and source-byte span validation; per-document scored counts with aggregate reconciliation; separate duplicate excess from gold-relative count error/FN; completion status and checkpoint/config/source pins; entry identity/content checks in the runner command. The critic's one-pass review is complete; no mechanism change and no additional review round.",
+  "revised": "2026-11-30, after independent falsification-critic passes on registration commits d26242f99cf21eb04d7718a403aa53ac73df418e and 194a92ec921a8e5a7c56671f72e0fee0508a6d93. Applied required corrections for strict event/document grouping; ontology and source-span validation; scored count reconciliation; successful run/checkpoint/config/source pins; and unique terminal opening/slot joins. The second pass required explicit binding of source rows to report manifest and canonical cohort identities, including source/language; this correction is applied, pending review.",
   "pipeline": "dedicated",
   "summary": "Ordered fact circuit plan step 2: test for same-draw repeated non-EMPTY facts in complete, already-saved H110 parent trajectories. This is an offline prevalence diagnostic only; it neither evaluates an ordered-law treatment nor estimates quality or recall gain.",
   "requested_by": "Assignment: register and run the cheapest useful comparison for ordered fact circuit plan step 2.",
@@ -11,7 +11,7 @@
     "note": "The dedicated tier-1 runner command writes reports/result.json and prints its direct evidence verdict. SURVIVES means at least one validated within-draw span-key collision exists in the pinned historical control evidence; KILLED means none exists. H110 treatment timed out before per-document reports, so no paired quality comparison is valid. `decide.mjs` cannot produce a meaningful paired verdict for this one-arm diagnostic and is deliberately not used; no result means an ordered law improves recall or quality."
   },
   "claim": "GUESS: at least one complete terminal joint draw in the pinned H110 control evidence repeats a non-EMPTY fact under exact relation plus directed canonical byte-span pairs. The same fact in separate trajectory draws is a cross-draw agreement, not a collision.",
-  "mechanism": "Parse each saved event stream block through its following extract_readout, retain document identity from that boundary and trajectory identity from extract_opening/terminal_slot. Require exactly one final terminal-slot block per document; validate terminal slots against the unique terminal opening and its expected slot count. For each complete positive fact use key (relation, subject start, subject end, object start, object end). Relation 0 is EMPTY; incomplete positive slots are counted separately and not treated as facts. Count repeated keys within a document × trajectory separately from keys appearing in multiple trajectories.",
+  "mechanism": "Parse each saved event stream block through its following extract_readout, retain document identity from that boundary and trajectory identity from extract_opening/terminal_slot. Require exact source-row, manifest line-hash, report canonical record-hash, source/language, and scored-document identity joins for all five documents. Require exactly one final terminal-slot block per document; validate terminal slots against the unique terminal opening and its expected slot count. For each complete positive fact use key (relation, subject start, subject end, object start, object end). Relation 0 is EMPTY; incomplete positive slots are counted separately and not treated as facts. Count repeated keys within a document × trajectory separately from keys appearing in multiple trajectories.",
   "source": {
     "entry": "H110-re-mask-only-for-committing-challengers",
     "checkpoint_bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
@@ -45,7 +45,7 @@
   ],
   "readings": {
     "unit": "A complete fact is (relation ID, subject byte-span pair, directed object byte-span pair). Relation IDs are validated against the pinned config ontology; index 0 is NO_RELATION. Four registered trajectories (0–3) are expected per document. Only a pair in the same document and trajectory is a within-draw duplicate.",
-    "validity": "Abort on any input hash/identity mismatch, failed or timed-out control, malformed event, unconsumed event block, missing/repeated/ambiguous terminal key, span outside source bytes, incomplete cohort/readout coverage, absent per-document counts, or count reconciliation failure.",
+    "validity": "Abort on any input hash/identity mismatch, including source row to manifest, canonical record, source/language and scored-report joins; failed or timed-out control; malformed event; unconsumed event block; missing/repeated/ambiguous terminal key; span outside verified source bytes; incomplete cohort/readout coverage; absent per-document counts; or count reconciliation failure.",
     "cost": "Read-only CPU parse and scoring diagnostics; no model load, inference, GPU, build, training pause, or live training change."
   },
   "faithful_first": "This measures the saved unconstrained chain draws only. It makes no claim that duplicate removal adds distinct correct facts; a positive prevalence result justifies a separately registered exact ordered-law comparison.",
@@ -70,7 +70,7 @@
       "purpose": "Audit same-draw collisions versus cross-draw agreements; separately describe scored selected-output count error and missed labelled outputs.",
       "checks": [
         "Verify hashes for log, report, successful run record, checkpoint config, and exact source bytes.",
-        "Verify checkpoint model, evaluator, cohort, source record roster, and relation ontology.",
+        "Bind each source row's exact line hash, canonical cohort identity, source/language, and scored report identity; reconcile every identity before span validation.",
         "Consume each relevant JSON event exactly once; require exactly one final terminal block per document and an unambiguous complete terminal opening/slot join.",
         "Validate byte-span pairs and count only complete positive facts; keep EMPTY and incomplete positive slots separate.",
         "Reconcile per-document TP/FP/FN to the report aggregate; report gold-relative error separately from duplicate excess.",
@@ -79,8 +79,8 @@
     }
   ],
   "review": {
-    "status": "approved",
-    "notes": "One independent falsification-critic pass, complete-context review dated 2026-11-30: verdict REVISE; all required corrections are recorded in revised and applied. Review is complete under the one-pass protocol; no further round unless the mechanism changes."
+    "status": "pending",
+    "notes": "The first complete-context review returned REVISE; its findings were applied. A second complete-context review returned REVISE on source-row identity binding; that correction is applied and awaits final review."
   },
   "decision": null
 }

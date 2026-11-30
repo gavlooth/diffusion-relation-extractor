@@ -68,8 +68,14 @@ const labels = config.ontology?.labels;
 if (!Array.isArray(labels) || labels[0] !== 'NO_RELATION' || labels.length < 2) {
   fail('Pinned checkpoint ontology does not define EMPTY at relation index zero');
 }
-const cohortRecords = report.cohort?.manifest?.records ?? [];
-if (cohortRecords.map(({ id }) => id).join('\0') !== identity.documents.join('\0')) {
+if (report.cohort.manifest?.source_file !== paths.source
+    || report.cohort.manifest?.source_sha256 !== pins.source) {
+  fail('Report manifest does not bind the exact pinned source file');
+}
+const manifestRecords = report.cohort?.manifest?.records ?? [];
+const cohortRecords = report.cohort?.records ?? [];
+if (manifestRecords.map(({ id }) => id).join('\0') !== identity.documents.join('\0')
+    || cohortRecords.map(({ id }) => id).join('\0') !== identity.documents.join('\0')) {
   fail('Pinned report has an unexpected five-document roster');
 }
 const sourceRecords = new Map();
@@ -77,11 +83,31 @@ for (const line of bytes.source.toString('utf8').split('\n')) {
   if (!line) continue;
   const record = JSON.parse(line);
   if (identity.documents.includes(record.id)) {
-    if (sourceRecords.has(record.id) || typeof record.text !== 'string') fail(`Ambiguous or malformed source record ${record.id}`);
-    sourceRecords.set(record.id, Buffer.byteLength(record.text, 'utf8'));
+    if (sourceRecords.has(record.id) || typeof record.text !== 'string'
+        || typeof record.source !== 'string' || typeof record.language !== 'string') {
+      fail(`Ambiguous or malformed source record ${record.id}`);
+    }
+    sourceRecords.set(record.id, {
+      text_bytes: Buffer.byteLength(record.text, 'utf8'),
+      source: record.source,
+      language: record.language,
+      line_sha256: sha(Buffer.from(line, 'utf8')),
+    });
   }
 }
 if (sourceRecords.size !== identity.documents.length) fail('Pinned source does not contain every cohort document exactly once');
+for (let i = 0; i < identity.documents.length; i++) {
+  const manifestRecord = manifestRecords[i];
+  const cohortRecord = cohortRecords[i];
+  const sourceRecord = sourceRecords.get(identity.documents[i]);
+  if (manifestRecord.source !== cohortRecord.source || manifestRecord.language !== cohortRecord.language
+      || sourceRecord.source !== cohortRecord.source || sourceRecord.language !== cohortRecord.language
+      || sourceRecord.line_sha256 !== manifestRecord.line_sha256
+      || cohortRecord.line_sha256 !== manifestRecord.line_sha256
+      || cohortRecord.record_sha256 !== manifestRecord.line_sha256) {
+    fail(`Source, manifest, and canonical cohort identity differ for ${identity.documents[i]}`);
+  }
+}
 
 const modes = report.modes?.proposed_entities;
 const reportDocuments = modes?.documents;
@@ -92,7 +118,8 @@ const scoredByDocument = new Map();
 for (let i = 0; i < identity.documents.length; i++) {
   const expectedDoc = cohortRecords[i];
   const scoredDoc = reportDocuments[i];
-  if (scoredDoc.id !== expectedDoc.id || scoredDoc.record_sha256 !== expectedDoc.record_sha256) {
+  if (scoredDoc.id !== expectedDoc.id || scoredDoc.source !== expectedDoc.source
+      || scoredDoc.language !== expectedDoc.language || scoredDoc.record_sha256 !== expectedDoc.record_sha256) {
     fail(`Scored document identity mismatch at ${expectedDoc.id}`);
   }
   const counts = scoredDoc.counts;
@@ -101,6 +128,7 @@ for (let i = 0; i < identity.documents.length; i++) {
   }
   scoredByDocument.set(expectedDoc.id, counts);
 }
+
 for (const field of ['tp', 'fp', 'fn_']) {
   const sum = [...scoredByDocument.values()].reduce((total, counts) => total + counts[field], 0);
   if (sum !== modes.overall?.counts?.[field]) fail(`Per-document ${field} counts do not reconcile to the report aggregate`);
@@ -136,7 +164,7 @@ if (blocksByDocument.size !== identity.documents.length
 
 function spanKey(value, document) {
   if (value === null || (Array.isArray(value) && value.length === 2 && value.every((point) => point === null))) return null;
-  const size = sourceRecords.get(document);
+  const size = sourceRecords.get(document).text_bytes;
   if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isSafeInteger)
       || value[0] < 0 || value[0] >= value[1] || value[1] > size) {
     fail(`Malformed byte span in a positive terminal relation in ${document}`);
@@ -158,6 +186,15 @@ for (const document of identity.documents) {
     fail(`Expected exactly one terminal-slot block at the last readout for ${document}`);
   }
   const openings = blocks.flatMap((block) => block.openings);
+  for (const opening of openings) {
+    if (!Number.isSafeInteger(opening.call) || opening.call < 0
+        || !identity.trajectories.includes(opening.trajectory)
+        || !Number.isSafeInteger(opening.slots) || opening.slots < 0
+        || !Number.isSafeInteger(opening.newborns) || opening.newborns < 0
+        || typeof opening.terminal !== 'boolean') {
+      fail(`Malformed opening identity or count in ${document}`);
+    }
+  }
   const slots = terminalBlocks[0].slots;
   const keyedResult = keyed({ openings, slots });
   if (keyedResult.problems.length || keyedResult.count_mismatches.length) {
@@ -174,7 +211,7 @@ for (const document of identity.documents) {
   const factsByTrajectory = new Map(identity.trajectories.map((trajectory) => [trajectory, []]));
   const seenSlots = new Set();
   for (const event of slots) {
-    if (!Number.isSafeInteger(event.trajectory) || !Number.isSafeInteger(event.slot)
+    if (!Number.isSafeInteger(event.trajectory) || !Number.isSafeInteger(event.slot) || event.slot < 0
         || !terminalTrajectories.has(event.trajectory)) fail(`Terminal slot lacks a terminal trajectory key in ${document}`);
     const slotKey = `${event.trajectory}:${event.slot}`;
     if (seenSlots.has(slotKey)) fail(`Duplicate terminal slot key ${slotKey} in ${document}`);
