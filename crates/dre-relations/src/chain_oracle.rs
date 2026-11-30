@@ -654,3 +654,6 @@ fn strict_prefix_cores_sum_only_first_differing_digit() {
         expected = add(expected, equal);
     }
 }
+
+#[path = "ordered_field_oracle.rs"]
+mod ordered_field_oracle;

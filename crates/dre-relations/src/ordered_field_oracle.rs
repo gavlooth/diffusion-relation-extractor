@@ -1,0 +1,145 @@
+//! Dense tiny-support reference for field-wise ordered contractions, not a runtime kernel.
+use super::{Toy, Tuple, CHAIN_FIELDS};
+
+type Matrix = Vec<Vec<f64>>;
+type Core = Vec<Matrix>;
+
+struct Fields(Vec<Core>);
+
+impl Fields {
+    fn constant(sizes: &[usize; CHAIN_FIELDS], value: f64) -> Self {
+        Self(sizes.iter().enumerate().map(|(f, &n)| {
+            vec![vec![vec![if f == 0 { value } else { 1.0 }]]; n]
+        }).collect())
+    }
+
+    fn value(&self, key: Tuple) -> f64 {
+        let mut row = vec![1.0];
+        for (core, digit) in self.0.iter().zip(key) {
+            let matrix = &core[digit];
+            let mut next = vec![0.0; matrix[0].len()];
+            for (&a, values) in row.iter().zip(matrix) {
+                for (b, &v) in next.iter_mut().zip(values) { *b += a * v; }
+            }
+            row = next;
+        }
+        row[0]
+    }
+
+    fn strict_prefix(&self) -> Self {
+        Self(self.0.iter().enumerate().map(|(f, core)| {
+            let first = f == 0;
+            let last = f + 1 == CHAIN_FIELDS;
+            core.iter().enumerate().map(|(digit, equal)| {
+                let (rows, cols) = (equal.len(), equal[0].len());
+                let mut out = vec![vec![0.0; if last { cols } else { 2 * cols }]; if first { rows } else { 2 * rows }];
+                for i in 0..rows {
+                    for j in 0..cols {
+                        if !last { out[i][j] = equal[i][j]; }
+                        let less = if last { j } else { cols + j };
+                        out[i][less] = core[..digit].iter().map(|m| m[i][j]).sum();
+                        if !first { out[rows + i][less] = core.iter().map(|m| m[i][j]).sum(); }
+                    }
+                }
+                out
+            }).collect()
+        }).collect())
+    }
+
+    fn product(&self, other: &Self) -> Self {
+        Self(self.0.iter().zip(&other.0).map(|(a, b)| a.iter().zip(b).map(|(a, b)| {
+            a.iter().flat_map(|ar| b.iter().map(move |br| {
+                ar.iter().flat_map(|x| br.iter().map(move |y| x * y)).collect()
+            })).collect()
+        }).collect()).collect())
+    }
+
+    fn sum(terms: &[(f64, &Self)]) -> Self {
+        Self((0..CHAIN_FIELDS).map(|f| {
+            let first = f == 0;
+            let last = f + 1 == CHAIN_FIELDS;
+            (0..terms[0].1.0[f].len()).map(|digit| {
+                let rows = if first { 1 } else { terms.iter().map(|(_, t)| t.0[f][digit].len()).sum() };
+                let cols = if last { 1 } else { terms.iter().map(|(_, t)| t.0[f][digit][0].len()).sum() };
+                let mut out = vec![vec![0.0; cols]; rows];
+                let (mut r, mut c) = (0, 0);
+                for &(weight, term) in terms {
+                    let core = &term.0[f][digit];
+                    for (i, row) in core.iter().enumerate() {
+                        for (j, &x) in row.iter().enumerate() {
+                            out[r + i][c + j] += if first { weight * x } else { x };
+                        }
+                    }
+                    if !first { r += core.len(); }
+                    if !last { c += core[0].len(); }
+                }
+                out
+            }).collect()
+        }).collect())
+    }
+}
+
+fn transfer(toy: &Toy, sizes: &[usize; CHAIN_FIELDS], slot: usize, from: usize, to: usize) -> Fields {
+    Fields(sizes.iter().enumerate().map(|(f, &n)| (0..n).map(|v| {
+        let first = f == 0;
+        let last = f + 1 == CHAIN_FIELDS;
+        (0..if first { 1 } else { toy.states }).map(|i| {
+            (0..if last { 1 } else { toy.states }).map(|j| {
+                let source = if first { from } else { i };
+                let dest = if last { to } else { j };
+                let step = if first && slot == 0 { if source == dest { 1.0 } else { 0.0 } }
+                    else { toy.transfer(slot, source, dest) };
+                if first && v == 0 { 0.0 } else { step * toy.leaf(slot, f, dest, v) }
+            }).collect()
+        }).collect()
+    }).collect()).collect())
+}
+
+fn legal_spans(sizes: &[usize; CHAIN_FIELDS]) -> Fields {
+    Fields(sizes.iter().enumerate().map(|(f, &n)| (0..n).map(|v| match f {
+        1 | 3 => vec![(0..n).map(|start| if start == v { 1.0 } else { 0.0 }).collect()],
+        2 | 4 => (0..n).map(|start| vec![if start < v { 1.0 } else { 0.0 }]).collect(),
+        _ => vec![vec![1.0]],
+    }).collect()).collect())
+}
+
+#[test]
+fn full_field_update_matches_explicit_ordered_mass() {
+    let toy = Toy::random(311, 2, 2, 2, 3, 2, false);
+    let sizes = [toy.relations(), toy.width(), toy.width(), toy.width(), toy.width()];
+    let legal = legal_spans(&sizes);
+    let mut none = toy.initial_law();
+    let mut messages: Vec<_> = (0..toy.states).map(|_| Fields::constant(&sizes, 0.0)).collect();
+    let empty = toy.tuples()[0];
+    for slot in 0..toy.slots {
+        let prefix: Vec<_> = messages.iter().zip(&none).map(|(old, &none)| {
+            Fields::sum(&[(1.0, &old.strict_prefix()), (1.0, &Fields::constant(&sizes, none))])
+        }).collect();
+        let empty_weight = |from, to| {
+            let step = if slot == 0 { if from == to { 1.0 } else { 0.0 } }
+                else { toy.transfer(slot, from, to) };
+            step * toy.leaf(slot, 0, to, 0)
+        };
+        messages = (0..toy.states).map(|to| {
+            let new: Vec<_> = (0..toy.states).map(|from| prefix[from]
+                .product(&transfer(&toy, &sizes, slot, from, to)).product(&legal)).collect();
+            let terms: Vec<_> = (0..toy.states).flat_map(|from| {
+                [(empty_weight(from, to), &messages[from]), (1.0, &new[from])]
+            }).collect();
+            Fields::sum(&terms)
+        }).collect();
+        none = (0..toy.states).map(|to| (0..toy.states).map(|from| none[from] * empty_weight(from, to)).sum()).collect();
+        let widths: Vec<_> = messages[0].0.iter().take(CHAIN_FIELDS - 1).map(|core| core[0][0].len()).collect();
+        eprintln!("slot {}: unreduced widths per outgoing state {widths:?}", slot + 1);
+        let mut truncated = toy.clone();
+        truncated.slots = slot + 1;
+        let condition = super::ChainEvidence::hidden(truncated.slots);
+        for key in toy.tuples().into_iter().skip(1).chain([empty]) {
+            let actual: f64 = if key == empty { none.iter().sum() } else { messages.iter().map(|m| m.value(key)).sum() };
+            let expected = super::ordered_mass(&truncated, &condition, |t| t, |s| {
+                s.iter().rev().copied().find(|t| t[0] != 0).unwrap_or(empty) == key
+            });
+            assert!((actual - expected).abs() < 1e-14, "slot {slot}, {key:?}: {actual} vs {expected}");
+        }
+    }
+}
