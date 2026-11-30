@@ -2,7 +2,7 @@
   "id": "H121-ordered-law-within-draw-collisions",
   "created": "2026-11-30T12:00:00Z",
   "status": "registered",
-  "revised": "2026-11-30, after independent falsification-critic passes on commits d26242f99cf21eb04d7718a403aa53ac73df418e, 194a92ec921a8e5a7c56671f72e0fee0508a6d93, and 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31. Applied findings on strict event/document grouping; ontology/span validation; scored-count reconciliation; successful control/checkpoint/config/source pins; unique terminal opening/slot joins; and source-row to manifest/canonical report/scored identity joins including source/language. The pinned H110 log also contains non-event progress and final-summary lines; the audit recognizes only those validated forms and rejects other non-JSON lines. Review of this parser adjustment is pending.",
+  "revised": "2026-11-30, after independent falsification-critic passes on commits d26242f99cf21eb04d7718a403aa53ac73df418e, 194a92ec921a8e5a7c56671f72e0fee0508a6d93, and 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31. Applied findings on strict event/document grouping; ontology/span validation; scored-count reconciliation; successful control/checkpoint/config/source pins; unique terminal opening/slot joins; source-row to manifest/canonical report/scored identity joins including source/language; and validated parsing of the pinned H110 progress and final-summary lines. The final complete-context review of commit fd1ddf5e7fb0a63087c27e3a829ff3e21e7cf5d1 returned APPROVE.",
   "pipeline": "dedicated",
   "summary": "Ordered fact circuit plan step 2: test for same-draw repeated non-EMPTY facts in complete, already-saved H110 parent trajectories. This is an offline prevalence diagnostic only; it neither evaluates an ordered-law treatment nor estimates quality or recall gain.",
   "requested_by": "Assignment: register and run the cheapest useful comparison for ordered fact circuit plan step 2.",
@@ -79,8 +79,8 @@
     }
   ],
   "review": {
-    "status": "pending",
-    "notes": "The prior code and registration passed an independent complete-context review (APPROVE, commit 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31). A runner attempt exposed pinned progress and summary lines in the historical log; the parser now accepts only these validated forms. Review of that parser adjustment is pending."
+    "status": "approved",
+    "notes": "Independent falsification critic: final complete-context review returned APPROVE on commit fd1ddf5e7fb0a63087c27e3a829ff3e21e7cf5d1, including the pinned H110 progress/final-summary parser."
   },
   "decision": null
 }
