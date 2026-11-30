@@ -544,3 +544,21 @@ fn ordered_prefix_scan_matches_enumeration_with_interior_empty_and_aliases() {
         assert!(expected > 0.0 && (mass - expected).abs() < 1e-14, "{mass} vs {expected}");
     }
 }
+
+#[test]
+fn ordered_prefix_conditional_mass_matches_enumeration_and_gradient() {
+    let toy = Toy::random(121, 3, 2, 2, 3, 2, false);
+    let hidden = ChainEvidence::hidden(3);
+    let a = [1, 0, 1, 0, 1];
+    let mass = |required, factor| ordered_prefix_mass(&toy, |t| t, |slot, tuple| {
+        if slot != 0 { return 1.0; }
+        if tuple == a { factor } else if required { 0.0 } else { 1.0 }
+    });
+    let expected = ordered_mass(&toy, &hidden, |t| t, |s| s[0] == a)
+        / ordered_mass(&toy, &hidden, |t| t, |_| true);
+    assert!((mass(true, 1.0) / mass(false, 1.0) - expected).abs() < 1e-14);
+    let epsilon = 1e-4;
+    let plus = mass(false, f64::exp(epsilon)).ln();
+    let minus = mass(false, f64::exp(-epsilon)).ln();
+    assert!(((plus - minus) / (2.0 * epsilon) - expected).abs() < 1e-8);
+}
