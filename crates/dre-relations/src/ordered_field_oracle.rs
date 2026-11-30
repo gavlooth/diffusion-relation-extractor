@@ -1,64 +1,98 @@
-//! Dense tiny-support reference for field-wise ordered contractions, not a runtime kernel.
+//! Sparse tiny-support reference for field-wise ordered contractions, not a runtime kernel.
 use super::{Toy, Tuple, CHAIN_FIELDS};
+use std::collections::{BTreeMap, HashMap};
 
-type Matrix = Vec<Vec<f64>>;
+// Rows contain only nonzero edges, sorted by (unique) destination. Keep the
+// column count explicitly: some destinations may be absent for this digit.
+type Row = Vec<(usize, f64)>;
+#[derive(Clone)]
+struct Matrix {
+    rows: Vec<Row>,
+    cols: usize,
+}
+
+impl Matrix {
+    fn scalar(value: f64) -> Self {
+        Self { rows: vec![if value == 0.0 { vec![] } else { vec![(0, value)] }], cols: 1 }
+    }
+}
+
 type Core = Vec<Matrix>;
-
 struct Fields(Vec<Core>);
 
 impl Fields {
     fn constant(sizes: &[usize; CHAIN_FIELDS], value: f64) -> Self {
         Self(sizes.iter().enumerate().map(|(f, &n)| {
-            vec![vec![vec![if f == 0 { value } else { 1.0 }]]; n]
+            vec![Matrix::scalar(if f == 0 { value } else { 1.0 }); n]
         }).collect())
     }
 
-    /// Discard links that lie on no nonzero path through the field arrays.
-    fn remove_unreachable(&self, sizes: &[usize; CHAIN_FIELDS]) -> Self {
-        let mut reachable = vec![vec![true]];
+    /// Keep the intersection of the forward- and backward-reachable links.
+    fn remove_unreachable(mut self, sizes: &[usize; CHAIN_FIELDS]) -> Self {
+        let mut kept = vec![vec![true]];
         for core in &self.0 {
-            let before = reachable.last().unwrap();
-            reachable.push((0..core[0][0].len()).map(|j| {
-                core.iter().any(|m| m.iter().enumerate().any(|(i, row)| before[i] && row[j] != 0.0))
-            }).collect());
+            let mut next = vec![false; core[0].cols];
+            for m in core {
+                for (row, &present) in m.rows.iter().zip(kept.last().unwrap()) {
+                    if present { for &(j, _) in row { next[j] = true; } }
+                }
+            }
+            kept.push(next);
         }
-        if !reachable[CHAIN_FIELDS][0] { return Self::constant(sizes, 0.0); }
-        let mut kept = vec![vec![0]; CHAIN_FIELDS + 1];
-        for f in (0..CHAIN_FIELDS).rev() {
-            kept[f] = reachable[f].iter().enumerate().filter_map(|(i, &present)| {
-                (present && self.0[f].iter().any(|m| kept[f + 1].iter().any(|&j| m[i][j] != 0.0)))
-                    .then_some(i)
+        if !kept[CHAIN_FIELDS][0] { return Self::constant(sizes, 0.0); }
+        for (f, core) in self.0.iter_mut().enumerate().rev() {
+            let (prev, next) = kept.split_at_mut(f + 1);
+            let mut cols = 0;
+            let remap: Vec<_> = next[0].iter().map(|&keep| {
+                let j = cols;
+                cols += usize::from(keep);
+                keep.then_some(j)
             }).collect();
+            for (i, keep) in prev[f].iter_mut().enumerate() {
+                *keep &= core.iter().any(|m| m.rows[i].iter().any(|&(j, _)| remap[j].is_some()));
+            }
+            for m in core {
+                let mut mask = prev[f].iter();
+                m.rows.retain(|_| *mask.next().unwrap());
+                for row in &mut m.rows {
+                    row.retain_mut(|(j, _)| {
+                        if let Some(new) = remap[*j] { *j = new; true } else { false }
+                    });
+                }
+                m.cols = cols;
+            }
         }
-        Self(self.0.iter().enumerate().map(|(f, core)| core.iter().map(|m| {
-            kept[f].iter().map(|&i| kept[f + 1].iter().map(|&j| m[i][j]).collect()).collect()
-        }).collect()).collect())
+        self
     }
 
-    /// Merge exactly equal continuation rows, starting at the last field.
+    /// Merge bit-identical continuations; digit and destination are part of the signature.
     fn merge_equal_continuations(&mut self) {
         for f in (1..CHAIN_FIELDS).rev() {
             let (before, after) = self.0.split_at_mut(f);
             let core = &mut after[0];
-            let mut groups = std::collections::HashMap::new();
-            let mut representatives = Vec::new();
-            let membership: Vec<_> = (0..core[0].len()).map(|i| {
-                let signature: Vec<_> = core.iter().flat_map(|m| m[i].iter().map(|p| p.to_bits())).collect();
-                *groups.entry(signature).or_insert_with(|| {
-                    representatives.push(i);
-                    representatives.len() - 1
-                })
+            let mut groups = HashMap::new();
+            let mut representative = Vec::new();
+            let membership: Vec<_> = (0..core[0].rows.len()).map(|i| {
+                let signature: Vec<_> = core.iter().enumerate().flat_map(|(digit, m)| {
+                    m.rows[i].iter().map(move |&(j, p)| (digit, j, p.to_bits()))
+                }).collect();
+                let n = groups.len();
+                let id = *groups.entry(signature).or_insert(n);
+                representative.push(id == n);
+                id
             }).collect();
-            if representatives.len() == membership.len() { continue; }
+            if groups.len() == membership.len() { continue; }
             for matrix in &mut before[f - 1] {
-                for row in matrix {
-                    let mut reduced = vec![0.0; representatives.len()];
-                    for (&group, &weight) in membership.iter().zip(row.iter()) { reduced[group] += weight; }
-                    *row = reduced;
+                matrix.cols = groups.len();
+                for row in &mut matrix.rows {
+                    let mut reduced = BTreeMap::new();
+                    for (j, p) in row.drain(..) { *reduced.entry(membership[j]).or_default() += p; }
+                    row.extend(reduced);
                 }
             }
-            for matrix in core {
-                *matrix = representatives.iter().map(|&i| matrix[i].clone()).collect();
+            for m in core {
+                let mut mask = representative.iter();
+                m.rows.retain(|_| *mask.next().unwrap());
             }
         }
     }
@@ -66,10 +100,10 @@ impl Fields {
     fn value(&self, key: Tuple) -> f64 {
         let mut row = vec![1.0];
         for (core, digit) in self.0.iter().zip(key) {
-            let matrix = &core[digit];
-            let mut next = vec![0.0; matrix[0].len()];
-            for (&a, values) in row.iter().zip(matrix) {
-                for (b, &v) in next.iter_mut().zip(values) { *b += a * v; }
+            let m = &core[digit];
+            let mut next = vec![0.0; m.cols];
+            for (&a, edges) in row.iter().zip(&m.rows) {
+                for &(j, v) in edges { next[j] += a * v; }
             }
             row = next;
         }
@@ -80,64 +114,63 @@ impl Fields {
         Self(self.0.iter().enumerate().map(|(f, core)| {
             let first = f == 0;
             let last = f + 1 == CHAIN_FIELDS;
-            let (rows, cols) = (core[0].len(), core[0][0].len());
-            let mut prefix = vec![vec![0.0; cols]; rows];
-            let mut total = prefix.clone();
-            if !first {
-                for matrix in core {
-                    for (sum, row) in total.iter_mut().zip(matrix) {
-                        for (p, &x) in sum.iter_mut().zip(row) { *p += x; }
+            let (rows, cols) = (core[0].rows.len(), core[0].cols);
+            let less = if last { 0 } else { cols };
+            let mut prefix = vec![BTreeMap::<usize, f64>::new(); rows];
+            let total: Vec<Row> = if first { vec![] } else {
+                (0..rows).map(|i| {
+                    let mut sum = BTreeMap::new();
+                    for m in core {
+                        for &(j, v) in &m.rows[i] { *sum.entry(less + j).or_default() += v; }
                     }
-                }
-            }
+                    sum.into_iter().collect()
+                }).collect()
+            };
             core.iter().map(|equal| {
-                let mut out = vec![vec![0.0; if last { cols } else { 2 * cols }]; if first { rows } else { 2 * rows }];
-                for i in 0..rows {
-                    for j in 0..cols {
-                        if !last { out[i][j] = equal[i][j]; }
-                        let less = if last { j } else { cols + j };
-                        out[i][less] = prefix[i][j];
-                        prefix[i][j] += equal[i][j];
-                        if !first { out[rows + i][less] = total[i][j]; }
-                    }
+                let mut out = Vec::with_capacity(rows + total.len());
+                for (eq, pre) in equal.rows.iter().zip(&mut prefix) {
+                    let mut row = Vec::with_capacity(if last { pre.len() } else { eq.len() + pre.len() });
+                    if !last { row.extend_from_slice(eq); }
+                    row.extend(pre.iter().map(|(&j, &v)| (less + j, v)));
+                    out.push(row);
+                    for &(j, v) in eq { *pre.entry(j).or_default() += v; }
                 }
-                out
+                out.extend_from_slice(&total);
+                Matrix { rows: out, cols: cols + less }
             }).collect()
         }).collect())
     }
 
     fn product(&self, other: &Self) -> Self {
-        // Enumerate only destination pairs reached by a shared digit from a
-        // reachable source pair. Do not allocate the Cartesian matrix first.
         let mut sources = vec![(0, 0)];
         let mut out = Vec::with_capacity(CHAIN_FIELDS);
         for (a, b) in self.0.iter().zip(&other.0) {
-            let mut destination_ids = std::collections::HashMap::new();
+            let mut destination_ids = HashMap::new();
             let mut destinations = Vec::new();
-            let edges: Vec<Vec<_>> = a.iter().zip(b).map(|(a, b)| {
-                let mut edges = Vec::new();
-                for (i, &(left, right)) in sources.iter().enumerate() {
-                    for (l, &x) in a[left].iter().enumerate().filter(|&(_, x)| *x != 0.0) {
-                        for (r, &y) in b[right].iter().enumerate().filter(|&(_, y)| *y != 0.0) {
+            let mut core: Core = a.iter().zip(b).map(|(a, b)| {
+                let rows = sources.iter().map(|&(left, right)| {
+                    let mut edges = Vec::new();
+                    for &(l, x) in &a.rows[left] {
+                        for &(r, y) in &b.rows[right] {
+                            let p = x * y;
+                            if p == 0.0 { continue; }
                             let j = *destination_ids.entry((l, r)).or_insert_with(|| {
                                 destinations.push((l, r));
                                 destinations.len() - 1
                             });
-                            edges.push((i, j, x * y));
+                            edges.push((j, p));
                         }
                     }
-                }
-                edges
+                    edges.sort_unstable_by_key(|&(j, _)| j);
+                    edges
+                }).collect();
+                Matrix { rows, cols: 0 }
             }).collect();
             if destinations.is_empty() {
-                let sizes = std::array::from_fn(|f| self.0[f].len());
-                return Self::constant(&sizes, 0.0);
+                return Self::constant(&std::array::from_fn(|f| self.0[f].len()), 0.0);
             }
-            out.push(edges.into_iter().map(|edges| {
-                let mut matrix = vec![vec![0.0; destinations.len()]; sources.len()];
-                for (i, j, p) in edges { matrix[i][j] = p; }
-                matrix
-            }).collect());
+            for m in &mut core { m.cols = destinations.len(); }
+            out.push(core);
             sources = destinations;
         }
         Self(out)
@@ -148,21 +181,24 @@ impl Fields {
             let first = f == 0;
             let last = f + 1 == CHAIN_FIELDS;
             (0..terms[0].1.0[f].len()).map(|digit| {
-                let rows = if first { 1 } else { terms.iter().map(|(_, t)| t.0[f][digit].len()).sum() };
-                let cols = if last { 1 } else { terms.iter().map(|(_, t)| t.0[f][digit][0].len()).sum() };
-                let mut out = vec![vec![0.0; cols]; rows];
-                let (mut r, mut c) = (0, 0);
+                let mut rows: Vec<Row> = vec![];
+                if first { rows.push(vec![]); }
+                let mut offset = 0;
                 for &(weight, term) in terms {
-                    let core = &term.0[f][digit];
-                    for (i, row) in core.iter().enumerate() {
-                        for (j, &x) in row.iter().enumerate() {
-                            out[r + i][c + j] += if first { weight * x } else { x };
+                    let m = &term.0[f][digit];
+                    for row in &m.rows {
+                        if first {
+                            rows[0].extend(row.iter().filter_map(|&(j, x)| {
+                                let p = weight * x;
+                                (p != 0.0).then_some((offset + j, p))
+                            }));
+                        } else {
+                            rows.push(row.iter().map(|&(j, x)| (offset + j, x)).collect());
                         }
                     }
-                    if !first { r += core.len(); }
-                    if !last { c += core[0].len(); }
+                    if !last { offset += m.cols; }
                 }
-                out
+                Matrix { rows, cols: if last { 1 } else { offset } }
             }).collect()
         }).collect())
     }
@@ -172,30 +208,59 @@ fn transfer(toy: &Toy, sizes: &[usize; CHAIN_FIELDS], slot: usize, from: usize, 
     Fields(sizes.iter().enumerate().map(|(f, &n)| (0..n).map(|v| {
         let first = f == 0;
         let last = f + 1 == CHAIN_FIELDS;
-        (0..if first { 1 } else { toy.states }).map(|i| {
-            (0..if last { 1 } else { toy.states }).map(|j| {
+        let cols = if last { 1 } else { toy.states };
+        let rows = (0..if first { 1 } else { toy.states }).map(|i| {
+            (0..cols).filter_map(|j| {
                 let source = if first { from } else { i };
                 let dest = if last { to } else { j };
                 let step = if first && slot == 0 { if source == dest { 1.0 } else { 0.0 } }
                     else { toy.transfer(slot, source, dest) };
-                if first && v == 0 { 0.0 } else { step * toy.leaf(slot, f, dest, v) }
+                let p = if first && v == 0 { 0.0 } else { step * toy.leaf(slot, f, dest, v) };
+                (p != 0.0).then_some((j, p))
             }).collect()
-        }).collect()
+        }).collect();
+        Matrix { rows, cols }
     }).collect()).collect())
 }
 
 fn legal_spans(sizes: &[usize; CHAIN_FIELDS]) -> Fields {
     Fields(sizes.iter().enumerate().map(|(f, &n)| (0..n).map(|v| match f {
-        1 | 3 => vec![(0..n).map(|start| if start == v { 1.0 } else { 0.0 }).collect()],
-        2 | 4 => (0..n).map(|start| vec![if start < v { 1.0 } else { 0.0 }]).collect(),
-        _ => vec![vec![1.0]],
+        1 | 3 => Matrix { rows: vec![vec![(v, 1.0)]], cols: n },
+        2 | 4 => Matrix { rows: (0..n).map(|start| if start < v { vec![(0, 1.0)] } else { vec![] }).collect(), cols: 1 },
+        _ => Matrix::scalar(1.0),
     }).collect()).collect())
+}
+
+#[test]
+fn sparse_prefix_matches_every_lexicographic_cut() {
+    // Each endpoint can decide the strict comparison, including the last
+    // digit. Illegal query keys still receive the prefix of legal prior keys.
+    let sizes = [3; CHAIN_FIELDS];
+    let legal = legal_spans(&sizes);
+    let prefix = legal.strict_prefix();
+    let mut expected = 0.0;
+    for code in 0..3usize.pow(CHAIN_FIELDS as u32) {
+        let key = std::array::from_fn(|f| code / 3usize.pow((CHAIN_FIELDS - 1 - f) as u32) % 3);
+        assert_eq!(prefix.value(key), expected, "{key:?}");
+        expected += f64::from(key[1] < key[2] && key[3] < key[4]);
+    }
+}
+
+#[test]
+fn merge_preserves_a_one_bit_continuation_difference() {
+    let mut fields = Fields::constant(&[1; CHAIN_FIELDS], 1.0);
+    let adjacent = f64::from_bits(1.0f64.to_bits() + 1);
+    fields.0[0][0] = Matrix { rows: vec![vec![(0, 2.0), (1, 3.0), (2, 1.0)]], cols: 3 };
+    fields.0[1][0].rows = vec![vec![(0, 1.0)], vec![(0, 1.0)], vec![(0, adjacent)]];
+    fields.merge_equal_continuations();
+    assert_eq!(fields.0[0][0].rows[0], [(0, 5.0), (1, 1.0)]);
+    assert_eq!(fields.0[1][0].rows, [vec![(0, 1.0)], vec![(0, adjacent)]]);
 }
 
 #[test]
 fn full_field_update_matches_explicit_ordered_mass() {
     compare_field_update(None);
-    compare_field_update(Some(1));
+    for held in 0..3 { compare_field_update(Some(held)); }
 }
 
 fn compare_field_update(held_empty: Option<usize>) {
@@ -229,10 +294,10 @@ fn compare_field_update(held_empty: Option<usize>) {
         }).collect();
         none = (0..toy.states).map(|to| (0..toy.states).map(|from| none[from] * empty_weight(from, to)).sum()).collect();
         let widths = |fields: &Fields| -> Vec<_> {
-            fields.0.iter().take(CHAIN_FIELDS - 1).map(|core| core[0][0].len()).collect()
+            fields.0.iter().take(CHAIN_FIELDS - 1).map(|core| core[0].cols).collect()
         };
         let before = widths(&messages[0]);
-        messages = messages.iter().map(|m| m.remove_unreachable(&sizes)).collect();
+        messages = messages.into_iter().map(|m| m.remove_unreachable(&sizes)).collect();
         let reachable = widths(&messages[0]);
         for m in &mut messages { m.merge_equal_continuations(); }
         eprintln!("slot {}: widths {before:?} -> {reachable:?} -> {:?}", slot + 1, widths(&messages[0]));
