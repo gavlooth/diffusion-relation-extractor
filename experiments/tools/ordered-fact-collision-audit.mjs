@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { keyed } from './h106/report.mjs';
+import { terminalSlotMatchesBlock } from './ordered-fact-collision-joins.mjs';
 
 const paths = {
   log: '/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/control/eval.err',
@@ -196,6 +197,14 @@ for (const document of identity.documents) {
   if (blocks.length === 0) fail(`No readout block for ${document}`);
   const openings = blocks.flatMap((block) => block.openings);
   const slots = blocks.flatMap((block) => block.slots);
+  const readoutCalls = new Set();
+  for (const block of blocks) {
+    const call = block.readout.call;
+    if (!Number.isSafeInteger(call) || call < 0 || readoutCalls.has(call)) {
+      fail(`Invalid or repeated readout call in ${document}`);
+    }
+    readoutCalls.add(call);
+  }
   for (const block of blocks) {
     for (const opening of block.openings) {
       if (!Number.isSafeInteger(opening.call) || opening.call < 0
@@ -224,7 +233,7 @@ for (const document of identity.documents) {
     for (const event of block.slots) {
       const opening = terminalByTrajectory.get(event.trajectory);
       if (!Number.isSafeInteger(event.trajectory) || !Number.isSafeInteger(event.slot) || event.slot < 0
-          || !opening || opening.call !== block.readout.call) {
+          || !opening || !terminalSlotMatchesBlock(block, opening, event)) {
         fail(`Terminal slot is not grouped with its terminal opening in ${document}`);
       }
     }
