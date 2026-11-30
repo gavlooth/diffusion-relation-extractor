@@ -1,0 +1,70 @@
+{
+  "id": "H121-ordered-law-within-draw-collisions",
+  "created": "2026-11-30T12:00:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "summary": "Step 2 of docs/ordered_fact_circuit_plan.md: determine whether existing complete control trajectories contain within-draw repeated facts, separating those from legitimate agreement between independent draws. This is an admission diagnostic only; it does not compare an ordered-law implementation or claim a recall benefit.",
+  "requested_by": "Assignment: register and run the cheapest useful comparison for ordered fact circuit plan step 2.",
+  "decision_rule": {
+    "command": "bun experiments/tools/ordered-fact-collision-audit.mjs ENTRY TEST REPORTS_DIR",
+    "note": "Dedicated offline evidence audit on dgx-christos. The command writes reports/result.json and prints its verdict JSON. SURVIVES means within-draw collisions occur in the pinned complete control trajectories, enough to continue to a registered exact-law test; KILLED means the registered collision signature is absent. Neither verdict means ordered inference improves recall or quality. No `decide.mjs` paired-quality comparison is valid because this is a one-arm, descriptive diagnostic and H110 treatment timed out before any paired reports existed."
+  },
+  "claim": "GUESS: H110's complete parent/control trajectories contain at least one repeated non-EMPTY fact within a single terminal joint draw. Such repeats are distinct from the same fact appearing in separate independent draws, which are legitimate cross-draw agreement and must not be removed or counted as a within-draw collision.",
+  "mechanism": "Count distinct positive terminal slot facts by document and trajectory from the saved terminal_slot records. Within-draw collision count is positive terminal slots minus distinct facts in that same document/trajectory. Cross-draw agreement is separately counted as facts present in multiple trajectories for the same document. The terminal slot stream is observational evidence about the current sampler, not a simulation of the proposed ordered law.",
+  "source": {
+    "entry": "H110-re-mask-only-for-committing-challengers",
+    "checkpoint": "h096 final-A; pinned in experiments/results/H110/look/control/provenance.json, source bundle manifest was not archived in the local H110 evidence",
+    "control_commit": "6c154bb96c725eb33a89d5461f4b87ea864091f4",
+    "treatment_commit": "3fcfe019356aa2913a89d5461f4b87ea864091f4",
+    "cohort_sha256": "401e999a3804fd44dd5c25856d7b940f1455b8b41a8476174cce979daf35aaca",
+    "control_log": "/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/control/eval.err",
+    "control_log_sha256": "98a402737c16e0dc8591486dcabe654257d9e81c12142e42edce9885de4f8660",
+    "control_report": "/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/control/report.json",
+    "control_report_sha256": "c8760cb8f8ee14970c7cd57ffe77f69a759d6a43c3bf628d9eebb2d8d13b5013",
+    "treatment_status": "Incomplete: timed out at 379.38 s before any per-document report; not a paired quality comparison."
+  },
+  "signature": [
+    { "metric": "within_draw_duplicate_slots", "direction": "up", "min_effect": 0 }
+  ],
+  "guardrails": [],
+  "no_effect": "No within-draw terminal fact collision in any complete pinned control trajectory: KILLED for this prevalence hypothesis. Cross-draw agreement is not a collision and cannot satisfy the signature.",
+  "predictions": [
+    "Within-draw duplicates and across-trajectory agreements are counted separately by document.",
+    "Terminal-slot count overshoot and missing gold candidates are reported separately from duplicate counts, using the pinned saved report's TP/FP/FN totals; deduplication is not treated as a recall gain.",
+    "The incomplete H110 treatment is reported as unavailable and contributes no paired effect estimate."
+  ],
+  "readings": {
+    "units": "Raw terminal slot facts keyed by (relation, subject byte-span pair, object byte-span pair); relation 0 is EMPTY and excluded. A fact repeated in another trajectory is cross-draw agreement, not a within-draw duplicate.",
+    "count_error": "Report total positive slots, distinct facts, duplicate-slot excess, and the saved report's FP/TP/FN separately. Never infer missing gold candidates by subtracting duplicates; FN is read independently from the existing report.",
+    "validity": "Abort on any pinned input hash mismatch, missing terminal slots, absent report document metrics, or nonzero process status. The report's exact cohort must match the pinned H110 cohort and five-document roster.",
+    "cost": "Read-only CPU parsing, no GPU, no checkpoint load, no build, no change to training or extraction."
+  },
+  "faithful_first": "This is an offline measurement of the saved current chain draws. It introduces no new law, threshold, model operation or deployment recommendation. A positive result motivates testing the order-restricted original chain law; it does not assert that removing duplicates adds distinct correct facts.",
+  "owner_approval": { "status": "not required", "reason": "Offline analysis of already saved evidence; no training, implementation, running-training change, or diffusion contract property change." },
+  "confounders": [
+    "The checkpoint and decoder are historical H110, not the current slot-born run; this establishes a mechanism symptom only on the pinned old sample.",
+    "One control checkpoint and five validation documents do not estimate prevalence on current trajectories or held-out quality.",
+    "H110 treatment timed out, so no paired treatment-control quality comparison exists.",
+    "Mention aliases and inferred coreference are not collapsed by this span-key diagnostic; no entity-level uniqueness claim follows.",
+    "The saved TP/FP/FN totals concern selected output scoring and are not a gold-candidate inventory for every possible circuit event."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 2,
+      "cost_basis": "Read and parse two already-saved files on CPU; no build, inference or GPU pause.",
+      "command": "bun experiments/tools/ordered-fact-collision-audit.mjs ENTRY TEST REPORTS_DIR",
+      "purpose": "Audit within-draw collisions separately from cross-draw agreement and independently report count overshoot and missing labelled outputs from the existing scored report.",
+      "checks": [
+        "Both source hashes match the registration.",
+        "Parse every terminal_slot event; ignore relation 0; group by source document and trajectory.",
+        "Report within-draw duplicate slots and cross-draw repeated facts separately.",
+        "Report slots, distinct facts, FP and FN separately; do not claim recall gain from deduplication.",
+        "The report contains the five pinned cohort documents and valid per-document counts."
+      ]
+    }
+  ],
+  "review": { "status": "pending", "notes": "Pending one independent falsification-critic pass after registration commit." },
+  "decision": null
+}
