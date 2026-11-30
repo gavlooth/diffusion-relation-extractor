@@ -194,6 +194,11 @@ fn legal_spans(sizes: &[usize; CHAIN_FIELDS]) -> Fields {
 
 #[test]
 fn full_field_update_matches_explicit_ordered_mass() {
+    compare_field_update(None);
+    compare_field_update(Some(1));
+}
+
+fn compare_field_update(held_empty: Option<usize>) {
     let toy = Toy::random(311, 3, 2, 2, 3, 2, false);
     let sizes = [toy.relations(), toy.width(), toy.width(), toy.width(), toy.width()];
     let legal = legal_spans(&sizes);
@@ -210,8 +215,13 @@ fn full_field_update_matches_explicit_ordered_mass() {
             step * toy.leaf(slot, 0, to, 0)
         };
         messages = (0..toy.states).map(|to| {
-            let new: Vec<_> = (0..toy.states).map(|from| prefix[from]
-                .product(&transfer(&toy, &sizes, slot, from, to)).product(&legal)).collect();
+            let new: Vec<_> = (0..toy.states).map(|from| {
+                if held_empty == Some(slot) {
+                    Fields::constant(&sizes, 0.0)
+                } else {
+                    prefix[from].product(&transfer(&toy, &sizes, slot, from, to)).product(&legal)
+                }
+            }).collect();
             let terms: Vec<_> = (0..toy.states).flat_map(|from| {
                 [(empty_weight(from, to), &messages[from]), (1.0, &new[from])]
             }).collect();
@@ -228,7 +238,10 @@ fn full_field_update_matches_explicit_ordered_mass() {
         eprintln!("slot {}: widths {before:?} -> {reachable:?} -> {:?}", slot + 1, widths(&messages[0]));
         let mut truncated = toy.clone();
         truncated.slots = slot + 1;
-        let condition = super::ChainEvidence::hidden(truncated.slots);
+        let mut condition = super::ChainEvidence::hidden(truncated.slots);
+        if let Some(held) = held_empty.filter(|&held| held <= slot) {
+            condition.fields[held][0] = super::FieldEvidence::Values(vec![0]);
+        }
         for key in toy.tuples().into_iter().skip(1).chain([empty]) {
             let actual: f64 = if key == empty { none.iter().sum() } else { messages.iter().map(|m| m.value(key)).sum() };
             let expected = super::ordered_mass(&truncated, &condition, |t| t, |s| {
