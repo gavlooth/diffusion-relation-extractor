@@ -80,15 +80,25 @@ impl Fields {
         Self(self.0.iter().enumerate().map(|(f, core)| {
             let first = f == 0;
             let last = f + 1 == CHAIN_FIELDS;
-            core.iter().enumerate().map(|(digit, equal)| {
-                let (rows, cols) = (equal.len(), equal[0].len());
+            let (rows, cols) = (core[0].len(), core[0][0].len());
+            let mut prefix = vec![vec![0.0; cols]; rows];
+            let mut total = prefix.clone();
+            if !first {
+                for matrix in core {
+                    for (sum, row) in total.iter_mut().zip(matrix) {
+                        for (p, &x) in sum.iter_mut().zip(row) { *p += x; }
+                    }
+                }
+            }
+            core.iter().map(|equal| {
                 let mut out = vec![vec![0.0; if last { cols } else { 2 * cols }]; if first { rows } else { 2 * rows }];
                 for i in 0..rows {
                     for j in 0..cols {
                         if !last { out[i][j] = equal[i][j]; }
                         let less = if last { j } else { cols + j };
-                        out[i][less] = core[..digit].iter().map(|m| m[i][j]).sum();
-                        if !first { out[rows + i][less] = core.iter().map(|m| m[i][j]).sum(); }
+                        out[i][less] = prefix[i][j];
+                        prefix[i][j] += equal[i][j];
+                        if !first { out[rows + i][less] = total[i][j]; }
                     }
                 }
                 out
