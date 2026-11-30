@@ -35,6 +35,34 @@ impl Fields {
         }).collect()).collect())
     }
 
+    /// Merge exactly equal continuation rows, starting at the last field.
+    fn merge_equal_continuations(&mut self) {
+        for f in (1..CHAIN_FIELDS).rev() {
+            let (before, after) = self.0.split_at_mut(f);
+            let core = &mut after[0];
+            let mut groups = std::collections::HashMap::new();
+            let mut representatives = Vec::new();
+            let membership: Vec<_> = (0..core[0].len()).map(|i| {
+                let signature: Vec<_> = core.iter().flat_map(|m| m[i].iter().map(|p| p.to_bits())).collect();
+                *groups.entry(signature).or_insert_with(|| {
+                    representatives.push(i);
+                    representatives.len() - 1
+                })
+            }).collect();
+            if representatives.len() == membership.len() { continue; }
+            for matrix in &mut before[f - 1] {
+                for row in matrix {
+                    let mut reduced = vec![0.0; representatives.len()];
+                    for (&group, &weight) in membership.iter().zip(row.iter()) { reduced[group] += weight; }
+                    *row = reduced;
+                }
+            }
+            for matrix in core {
+                *matrix = representatives.iter().map(|&i| matrix[i].clone()).collect();
+            }
+        }
+    }
+
     fn value(&self, key: Tuple) -> f64 {
         let mut row = vec![1.0];
         for (core, digit) in self.0.iter().zip(key) {
@@ -156,7 +184,9 @@ fn full_field_update_matches_explicit_ordered_mass() {
         };
         let before = widths(&messages[0]);
         messages = messages.iter().map(|m| m.remove_unreachable(&sizes)).collect();
-        eprintln!("slot {}: widths {before:?} -> {:?}", slot + 1, widths(&messages[0]));
+        let reachable = widths(&messages[0]);
+        for m in &mut messages { m.merge_equal_continuations(); }
+        eprintln!("slot {}: widths {before:?} -> {reachable:?} -> {:?}", slot + 1, widths(&messages[0]));
         let mut truncated = toy.clone();
         truncated.slots = slot + 1;
         let condition = super::ChainEvidence::hidden(truncated.slots);
