@@ -2,7 +2,7 @@
   "id": "H121-ordered-law-within-draw-collisions",
   "created": "2026-11-30T12:00:00Z",
   "status": "registered",
-  "revised": "2026-11-30, after independent falsification-critic passes on registration commits d26242f99cf21eb04d7718a403aa53ac73df418e and 194a92ec921a8e5a7c56671f72e0fee0508a6d93. Applied required corrections for strict event/document grouping; ontology and source-span validation; scored count reconciliation; successful run/checkpoint/config/source pins; and unique terminal opening/slot joins. The second pass required explicit binding of source rows to report manifest and canonical cohort identities, including source/language; this correction is applied, pending review.",
+  "revised": "2026-11-30, after independent falsification-critic passes on commits d26242f99cf21eb04d7718a403aa53ac73df418e and 194a92ec921a8e5a7c56671f72e0fee0508a6d93. Applied findings on strict event/document grouping; ontology/span validation; scored-count reconciliation; successful control/checkpoint/config/source pins; and unique terminal opening/slot joins. The second pass also found a source-row identity gap; commit 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31 binds source lines, manifest hashes, canonical cohort record hashes, source/language and scored rows before span checks. A complete-context review of that correction returned APPROVE.",
   "pipeline": "dedicated",
   "summary": "Ordered fact circuit plan step 2: test for same-draw repeated non-EMPTY facts in complete, already-saved H110 parent trajectories. This is an offline prevalence diagnostic only; it neither evaluates an ordered-law treatment nor estimates quality or recall gain.",
   "requested_by": "Assignment: register and run the cheapest useful comparison for ordered fact circuit plan step 2.",
@@ -79,8 +79,8 @@
     }
   ],
   "review": {
-    "status": "pending",
-    "notes": "The first complete-context review returned REVISE; its findings were applied. A second complete-context review returned REVISE on source-row identity binding; that correction is applied and awaits final review."
+    "status": "approved",
+    "notes": "Independent falsification critic: complete-context review returned APPROVE on commit 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31 after applying the second pass's source identity requirement."
   },
   "decision": null
 }
