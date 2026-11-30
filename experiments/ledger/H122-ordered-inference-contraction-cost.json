@@ -1,0 +1,54 @@
+{
+  "id": "H122-ordered-inference-contraction-cost",
+  "created": "2026-11-30T00:00:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "summary": "Synthetic unrestricted-byte-span ordered-inference cost study. Separate tiny exhaustive-oracle correctness from scalable exact field-wise contraction cost; no quality, training, or production claim.",
+  "requested_by": "Assignment: register and obtain one independent critic review for a new ordered-inference cost study on dgx-christos.",
+  "claim": "GUESS: exact ordered field-wise contraction can compute each tested synthetic unrestricted-byte-span update without exhaustive assignment enumeration at the matched circuit dimensions, and its transient/retained link widths and resource costs can be measured before any integration decision.",
+  "mechanism": "Use the current ordered law from docs/ordered_fact_circuit_plan.md unchanged: facts are strictly increasing by relation plus directed subject/object byte-span pairs; EMPTY repeats and preserves the prior key; every span is legal and unrestricted by a maximum-width cutoff. The synthetic source is a byte array with all half-open byte spans 0 <= start < end <= B; the synthetic relation support uses the current ontology cardinality 638. Match only the remotely observed static circuit dimensions denoiser.circuit_states=1024 and gate_groups=32 where their semantics apply; this is dimension matching, not a checkpoint/model comparison. Keep the chain transfer and ordered prefix contraction exact and nonnegative. First compare each intermediate update, normalizer, and event/marginal outputs with an independently written exhaustive assignment oracle only on tiny B/slot/support fixtures. Separately benchmark contraction only on the larger synthetic cases; never include oracle enumeration in contraction timings or claim an oracle result for workloads it did not enumerate. Sweep slot counts and byte length B by doubling from the largest tiny oracle-supported case while staying within the runtime budget. At every slot and each of five field cuts record required pre- and post-lossless-reduction retained widths and transient product/sum widths; list actual exact reductions and their proof, never label widths minimal rank. Measure process peak RSS and monotonic wall time per case. Preserve the first budget-stopped case and stop before an allocation would exceed the admitted memory budget. No learned narrowing, approximation, truncation, top-k, or softening of support.",
+  "decision_rule": {
+    "command": "Dedicated implementation command to be registered by the implementation owner before execution; this entry authorizes no build or run until critic approval and implementation availability.",
+    "note": "Report PASS/FAIL for tiny-oracle exactness and publish measured cost rows for every completed contraction case. The study does not estimate extraction quality or decide whether an ordered model is viable. Budget stop is a measured outcome, not permission to truncate, approximate, or continue past the safety cap."
+  },
+  "signature": [
+    { "metric": "tiny_exhaustive_oracle_exactness", "direction": "up", "min_effect": 0 },
+    { "metric": "ordered_contraction_completed_cases", "direction": "up", "min_effect": 0 }
+  ],
+  "guardrails": [],
+  "no_effect": "Any mismatch against the exhaustive oracle fails the implementation correctness gate. No contraction cases completed within the safety budget leaves feasibility unmeasured, not falsified.",
+  "readings": {
+    "unit": "One synthetic document, one ordered update at a declared slot count and byte length B. The source has B bytes and all legal half-open spans are in support; no document/token max-span filter is applied.",
+    "cost": "CPU/RAM and wall time of the exact contraction implementation on dgx-christos; report setup separately from timed contraction. Oracle time is reported separately on tiny fixtures only. No training, live-training change, checkpoint mutation, quality evaluation, or GPU pause is part of the study.",
+    "budget": "Honor the repository's 20-minute total experiment limit. At process start record host/cgroup memory limits and available memory. Set the per-process RSS ceiling to the smaller of 80% of the applicable hard memory limit and 80% of available memory; before each case, require predicted peak plus currently used RSS to remain below that ceiling. Stop before allocating a case that would cross the ceiling; retain the preceding completed rows and record the first refused case, estimate, and governing cap. If no reliable memory limit/available-memory reading or safe pre-allocation estimate exists, do not launch that case."
+  },
+  "confounders": [
+    "Synthetic byte length and slot counts do not represent a validation-cohort distribution; report them as a workload axis, not a prevalence estimate.",
+    "Matching circuit_states=1024 and gate_groups=32 from remote snapshot 9678 does not reproduce checkpoint-derived transfer values or establish checkpoint parity.",
+    "Dense versus sparse exact support and factor values affect widths and runtime; fixture generation and support density must be fixed and recorded before measurement.",
+    "Peak RSS includes runtime and allocator overhead; distinguish process peak RSS from measured tensor/core payload bytes.",
+    "Width observations are construction-required widths after only proven exact reductions, not minimum ranks or lower bounds."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "dedicated",
+      "cost_minutes": 20,
+      "cost_basis": "Single bounded CPU/RAM study on dgx-christos; no live-training interaction, no build/run before independent review and implementation availability.",
+      "command": "Unassigned: implementation must provide a dedicated deterministic command and immutable fixture/seed identity before this tier can run.",
+      "purpose": "Establish tiny exactness independently, then measure ordered contraction's scaling, peak RSS, wall time, transient widths, retained widths, and first safety-budget stop on unrestricted synthetic byte spans.",
+      "checks": [
+        "For tiny fixtures, compare each intermediate update and final normalizer/event/marginal values with a separately implemented exhaustive legal-assignment oracle at declared numeric tolerance.",
+        "Cover [A, EMPTY, A] impossible, [A, EMPTY, B] legal for A < B, all EMPTY, same entity with distinct mentions, and impossible evidence; EMPTY preserves the previous positive key.",
+        "For larger cases, time contraction separately from oracle; record B, slots, relation support, circuit states, gate groups, all five cut widths before/after exact reductions, transient products/sums, process peak RSS, wall seconds, and case completion.",
+        "Declare exact support density, synthetic potentials/transfer generation, dtype, thread count, and deterministic fixture identity before timing; no oracle enumeration at large sizes.",
+        "Apply readings.budget before each case. On exceedance, stop before allocation and report the first refused case and cap; never continue with narrowed support or approximate/truncated widths."
+      ]
+    }
+  ],
+  "review": {
+    "status": "rejected",
+    "notes": "One independent different-model falsification-critic review (2026-11-30) returned REVISE. Findings: freeze the executable command, implementation identity, fixtures/seeds, tolerances and sweep before approval; identify prior related experiments to establish novelty; pin the ordered-law revision, fields, key, EMPTY/evidence semantics and update equations; preserve every legal half-open byte span; define state/gate-group roles, contraction schedule and complexity; specify tiny oracle cases/supports/tolerances/zero-normalizer and stop larger cases after any mismatch; freeze nondegenerate potentials/support density, seeds and independent B/slot sweeps; define width units/live temporary accounting, repetitions/threads/software and per-case RSS; enforce a deadline/watchdog and conservative memory admission/termination policy. No build or run occurred. There is no approval to execute. This single pass found the present registration insufficient; repo policy permits no further review round absent a mechanism change."
+  },
+  "decision": null
+}
