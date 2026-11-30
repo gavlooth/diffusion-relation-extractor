@@ -165,7 +165,7 @@ fn legal_spans(sizes: &[usize; CHAIN_FIELDS]) -> Fields {
 
 #[test]
 fn full_field_update_matches_explicit_ordered_mass() {
-    let toy = Toy::random(311, 2, 2, 2, 3, 2, false);
+    let toy = Toy::random(311, 3, 2, 2, 3, 2, false);
     let sizes = [toy.relations(), toy.width(), toy.width(), toy.width(), toy.width()];
     let legal = legal_spans(&sizes);
     let mut none = toy.initial_law();
