@@ -140,7 +140,20 @@ const blocksByDocument = new Map();
 let pending = [];
 for (const [lineIndex, line] of bytes.log.toString('utf8').split('\n').entries()) {
   if (!line) continue;
-  if (!line.startsWith('{')) fail(`Unexpected non-JSON log line at ${lineIndex + 1}`);
+  if (!line.startsWith('{')) {
+    if (/^ProposedEntities \d+\/5 documents, \d+ s elapsed, about \d+ s remaining$/.test(line)) continue;
+    const summaryPrefix = 'proposed_entities: ';
+    if (line.startsWith(summaryPrefix)) {
+      let summary;
+      try { summary = JSON.parse(line.slice(summaryPrefix.length)); } catch { fail(`Malformed final report summary at line ${lineIndex + 1}`); }
+      if (!summary || Array.isArray(summary)
+          || !['f1', 'tp', 'fp', 'fn', 'precision', 'recall'].every((field) => summary[field])) {
+        fail(`Invalid final report summary at line ${lineIndex + 1}`);
+      }
+      continue;
+    }
+    fail(`Unexpected non-JSON log line at ${lineIndex + 1}`);
+  }
   let event;
   try { event = JSON.parse(line); } catch { fail(`Malformed JSON event at line ${lineIndex + 1}`); }
   if (event.kind === 'terminal_slot' || event.kind === 'extract_opening') {
