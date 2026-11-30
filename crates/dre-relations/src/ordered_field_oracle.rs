@@ -204,17 +204,23 @@ impl Fields {
     }
 }
 
-fn transfer(toy: &Toy, sizes: &[usize; CHAIN_FIELDS], slot: usize, from: usize, to: usize) -> Fields {
+#[derive(Clone, Copy)]
+enum Incoming<'a> { State(usize), Initial(&'a [f64]) }
+
+fn transfer(toy: &Toy, sizes: &[usize; CHAIN_FIELDS], slot: usize, input: Incoming<'_>, to: usize) -> Fields {
     Fields(sizes.iter().enumerate().map(|(f, &n)| (0..n).map(|v| {
         let first = f == 0;
         let last = f + 1 == CHAIN_FIELDS;
         let cols = if last { 1 } else { toy.states };
         let rows = (0..if first { 1 } else { toy.states }).map(|i| {
             (0..cols).filter_map(|j| {
-                let source = if first { from } else { i };
                 let dest = if last { to } else { j };
-                let step = if first && slot == 0 { if source == dest { 1.0 } else { 0.0 } }
-                    else { toy.transfer(slot, source, dest) };
+                let step = if first {
+                    match input {
+                        Incoming::State(source) => toy.transfer(slot, source, dest),
+                        Incoming::Initial(initial) => initial[dest],
+                    }
+                } else { toy.transfer(slot, i, dest) };
                 let p = if first && v == 0 { 0.0 } else { step * toy.leaf(slot, f, dest, v) };
                 (p != 0.0).then_some((j, p))
             }).collect()
@@ -280,11 +286,21 @@ fn compare_field_update(held_empty: Option<usize>) {
             step * toy.leaf(slot, 0, to, 0)
         };
         messages = (0..toy.states).map(|to| {
+            // Before the first slot, the only message is the initial state
+            // vector. Absorb it into the relation core rather than creating
+            // a separate whole train for every incoming state.
+            if slot == 0 {
+                return if held_empty == Some(slot) {
+                    Fields::constant(&sizes, 0.0)
+                } else {
+                    transfer(&toy, &sizes, slot, Incoming::Initial(&none), to).product(&legal)
+                };
+            }
             let new: Vec<_> = (0..toy.states).map(|from| {
                 if held_empty == Some(slot) {
                     Fields::constant(&sizes, 0.0)
                 } else {
-                    prefix[from].product(&transfer(&toy, &sizes, slot, from, to)).product(&legal)
+                    prefix[from].product(&transfer(&toy, &sizes, slot, Incoming::State(from), to)).product(&legal)
                 }
             }).collect();
             let terms: Vec<_> = (0..toy.states).flat_map(|from| {
