@@ -255,6 +255,35 @@ fn legal_span_sum_moves_shared_transition_after_start_prefix() {
     }
 }
 
+/// Sum one positive slot over all legal span pairs without materializing a
+/// span matrix. `initial` is the state distribution entering the first relation.
+fn one_slot_positive_mass_by_state(toy: &Toy, initial: &[f64]) -> Vec<f64> {
+    let mut row: Vec<_> = initial.iter().enumerate().map(|(state, &mass)| {
+        mass * (1..toy.relations()).map(|r| toy.leaf(0, 0, state, r)).sum::<f64>()
+    }).collect();
+    for start_field in [1, 3] {
+        let entering_start = toy.step(0, &row);
+        let mut prefix_after_start = vec![0.0; toy.states];
+        row.fill(0.0);
+        for point in 0..toy.width() {
+            let entering_end = toy.step(0, &prefix_after_start);
+            for state in 0..toy.states {
+                row[state] += entering_end[state] * toy.leaf(0, start_field + 1, state, point);
+                prefix_after_start[state] += entering_start[state] * toy.leaf(0, start_field, state, point);
+            }
+        }
+    }
+    row
+}
+
+#[test]
+fn factored_single_slot_matches_enumerated_legal_positive_mass() {
+    let toy = Toy::random(503, 1, 3, 1, 3, 4, false);
+    let factored: f64 = one_slot_positive_mass_by_state(&toy, &toy.initial_law()).iter().sum();
+    let expected = super::ordered_mass(&toy, &super::ChainEvidence::hidden(1), |t| t, |s| s[0][0] != 0);
+    assert!(expected > 0.0 && (factored - expected).abs() < 1e-14);
+}
+
 #[test]
 fn sparse_prefix_matches_every_lexicographic_cut() {
     // Each endpoint can decide the strict comparison, including the last
