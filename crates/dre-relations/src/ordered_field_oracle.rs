@@ -107,11 +107,40 @@ impl Fields {
     }
 
     fn product(&self, other: &Self) -> Self {
-        Self(self.0.iter().zip(&other.0).map(|(a, b)| a.iter().zip(b).map(|(a, b)| {
-            a.iter().flat_map(|ar| b.iter().map(move |br| {
-                ar.iter().flat_map(|x| br.iter().map(move |y| x * y)).collect()
-            })).collect()
-        }).collect()).collect())
+        // Enumerate only destination pairs reached by a shared digit from a
+        // reachable source pair. Do not allocate the Cartesian matrix first.
+        let mut sources = vec![(0, 0)];
+        let mut out = Vec::with_capacity(CHAIN_FIELDS);
+        for (a, b) in self.0.iter().zip(&other.0) {
+            let mut destination_ids = std::collections::HashMap::new();
+            let mut destinations = Vec::new();
+            let edges: Vec<Vec<_>> = a.iter().zip(b).map(|(a, b)| {
+                let mut edges = Vec::new();
+                for (i, &(left, right)) in sources.iter().enumerate() {
+                    for (l, &x) in a[left].iter().enumerate().filter(|&(_, x)| *x != 0.0) {
+                        for (r, &y) in b[right].iter().enumerate().filter(|&(_, y)| *y != 0.0) {
+                            let j = *destination_ids.entry((l, r)).or_insert_with(|| {
+                                destinations.push((l, r));
+                                destinations.len() - 1
+                            });
+                            edges.push((i, j, x * y));
+                        }
+                    }
+                }
+                edges
+            }).collect();
+            if destinations.is_empty() {
+                let sizes = std::array::from_fn(|f| self.0[f].len());
+                return Self::constant(&sizes, 0.0);
+            }
+            out.push(edges.into_iter().map(|edges| {
+                let mut matrix = vec![vec![0.0; destinations.len()]; sources.len()];
+                for (i, j, p) in edges { matrix[i][j] = p; }
+                matrix
+            }).collect());
+            sources = destinations;
+        }
+        Self(out)
     }
 
     fn sum(terms: &[(f64, &Self)]) -> Self {
