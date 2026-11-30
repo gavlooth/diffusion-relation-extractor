@@ -421,3 +421,126 @@ impl RawToy {
         vec![hidden,endpoint,supplied,negative,combined,negative_fixed_ends]
     }
 }
+
+/// Exhaustive ordered mass on the toy's endpoint grid. `key` can translate
+/// mention spans into supplied entity identities before comparing facts.
+fn ordered_mass(
+    toy: &Toy,
+    condition: &ChainEvidence,
+    key: impl Fn(Tuple) -> Tuple,
+    event: impl Fn(&[Tuple]) -> bool,
+) -> f64 {
+    toy.sequences().iter().filter(|sequence| {
+        if !Toy::contains(condition, sequence) || !event(sequence) {
+            return false;
+        }
+        let mut last = None;
+        for &tuple in sequence.iter().filter(|tuple| tuple[0] != 0) {
+            if tuple[1] >= tuple[2] || tuple[3] >= tuple[4] {
+                return false;
+            }
+            let next = key(tuple);
+            if last.is_some_and(|previous| previous >= next) {
+                return false;
+            }
+            last = Some(next);
+        }
+        true
+    }).map(|sequence| toy.probability(sequence) * toy.soft_weight(sequence, condition)).sum()
+}
+
+#[test]
+fn ordered_enumeration_respects_empty_aliases_and_evidence() {
+    let toy = Toy::random(971, 3, 2, 2, 3, 2, true);
+    let hidden = ChainEvidence::hidden(3);
+    let empty = [0, 2, 2, 2, 2];
+    let a = [1, 0, 1, 0, 1];
+    let b = [2, 0, 1, 0, 1];
+    let mass = |event: &[Tuple]| ordered_mass(&toy, &hidden, |x| x, |s| s == event);
+    assert_eq!(mass(&[a, empty, a]), 0.0);
+    assert_eq!(mass(&[b, empty, a]), 0.0);
+    let placements = [[a, empty, b], [empty, a, b], [a, b, empty]];
+    let expected: f64 = placements.iter().map(|s| toy.probability(s) * toy.soft_weight(s, &hidden)).sum();
+    let set_mass = ordered_mass(&toy, &hidden, |x| x, |s| placements.iter().any(|p| s == p));
+    assert!(expected > 0.0 && (set_mass - expected).abs() < 1e-14);
+    assert!(mass(&[empty; 3]) > 0.0);
+
+    let mut partial = hidden.clone();
+    partial.fields[1][0] = FieldEvidence::Values(vec![0]);
+    let z = ordered_mass(&toy, &partial, |x| x, |_| true);
+    let marginal = |slot: usize, relation| ordered_mass(&toy, &partial, |x| x, |s| s[slot][0] == relation) / z;
+    assert!((marginal(1usize, 0) - 1.0).abs() < 1e-14);
+    let expected_count: f64 = (0..3).map(|slot| 1.0 - marginal(slot, 0)).sum();
+    assert!(expected_count > 0.0 && expected_count < 2.0);
+    partial.fields[1][1] = FieldEvidence::Values(vec![0]);
+    assert_eq!(ordered_mass(&toy, &partial, |x| x, |_| true), 0.0);
+
+    let aliases = Toy::random(971, 2, 2, 2, 2, 3, false);
+    let hidden = ChainEvidence::hidden(2);
+    let alias = [1, 0, 2, 0, 1];
+    assert!(ordered_mass(&aliases, &hidden, |x| x, |s| s == [a, alias]) > 0.0);
+    assert_eq!(ordered_mass(&aliases, &hidden, |_| a, |s| s == [a, alias]), 0.0);
+}
+
+/// Explicit-key forward scan for toy supports. A tuple's evidence weight is
+/// supplied separately from the chain's transition and emission factors.
+fn ordered_prefix_mass(toy: &Toy, key: impl Fn(Tuple) -> Tuple, weight: impl Fn(usize, Tuple) -> f64) -> f64 {
+    let mut tuples = toy.tuples();
+    let empty = tuples.remove(0);
+    tuples.retain(|t| t[1] < t[2] && t[3] < t[4]);
+    tuples.sort_by_key(|&t| key(t));
+    let mut none = toy.initial_law();
+    let mut messages = vec![vec![0.0; toy.states]; tuples.len()];
+    for slot in 0..toy.slots {
+        let advance = |input: &[f64], tuple: Tuple| {
+            let mut out = if slot == 0 { input.to_vec() } else { toy.step(slot, input) };
+            let fields = if tuple == empty { 1 } else { CHAIN_FIELDS };
+            for (field, value) in tuple.into_iter().take(fields).enumerate() {
+                if field != 0 { out = toy.step(slot, &out); }
+                for (state, p) in out.iter_mut().enumerate() {
+                    *p *= toy.leaf(slot, field, state, value);
+                }
+            }
+            let factor = weight(slot, tuple);
+            for p in &mut out { *p *= factor; }
+            out
+        };
+        let mut prefix = none.clone();
+        none = advance(&none, empty);
+        let mut start = 0;
+        while start < tuples.len() {
+            let end = start + tuples[start..].partition_point(|&t| key(t) == key(tuples[start]));
+            let mut outgoing = vec![0.0; toy.states];
+            for index in start..end {
+                let before = &mut messages[index];
+                for (sum, &p) in outgoing.iter_mut().zip(before.iter()) { *sum += p; }
+                let emitted = advance(&prefix, tuples[index]);
+                let mut next = advance(before, empty);
+                for (p, q) in next.iter_mut().zip(emitted) { *p += q; }
+                *before = next;
+            }
+            for (sum, p) in prefix.iter_mut().zip(outgoing) { *sum += p; }
+            start = end;
+        }
+    }
+    none.into_iter().chain(messages.into_iter().flatten()).sum()
+}
+
+#[test]
+fn ordered_prefix_scan_matches_enumeration_with_interior_empty_and_aliases() {
+    let toy = Toy::random(109, 3, 2, 2, 2, 3, false);
+    let mut condition = ChainEvidence::hidden(3);
+    condition.fields[1][0] = FieldEvidence::Values(vec![0]);
+    let alias_key = |mut tuple: Tuple| {
+        if tuple[1] == 0 { tuple[2] = 1; }
+        tuple
+    };
+    let keys: [fn(Tuple) -> Tuple; 2] = [|tuple| tuple, alias_key];
+    for key in keys {
+        let mass = ordered_prefix_mass(&toy, key, |slot, tuple| {
+            if slot == 1 && tuple[0] != 0 { 0.0 } else { 1.0 }
+        });
+        let expected = ordered_mass(&toy, &condition, key, |_| true);
+        assert!(expected > 0.0 && (mass - expected).abs() < 1e-14, "{mass} vs {expected}");
+    }
+}
