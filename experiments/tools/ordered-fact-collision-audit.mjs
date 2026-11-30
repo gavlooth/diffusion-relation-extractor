@@ -177,12 +177,13 @@ if (blocksByDocument.size !== identity.documents.length
 }
 
 function spanKey(value, document) {
-  if (value === null || (Array.isArray(value) && value.length === 2 && value.every((point) => point === null))) return null;
+  if (value === null || (Array.isArray(value) && value.length === 2 && value.some((point) => point === null))) return null;
   const size = sourceRecords.get(document).text_bytes;
-  if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isSafeInteger)
-      || value[0] < 0 || value[0] >= value[1] || value[1] > size) {
-    fail(`Malformed byte span in a positive terminal relation in ${document}`);
+  if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isSafeInteger)) return undefined;
+  if (value[0] < 0 || value[1] < 0 || value[0] > size || value[1] > size) {
+    fail(`Byte span outside verified source text in ${document}`);
   }
+  if (value[0] >= value[1]) return undefined;
   return value;
 }
 
@@ -190,6 +191,7 @@ const perDraw = [];
 const crossDraw = [];
 let terminalSlots = 0;
 let incompletePositiveSlots = 0;
+let malformedPositiveSpanSlots = 0;
 let positiveTerminalSlots = 0;
 let distinctTerminalFacts = 0;
 for (const document of identity.documents) {
@@ -255,6 +257,10 @@ for (const document of identity.documents) {
     if (draw.relation === 0) continue;
     const subject = spanKey(draw.subject, document);
     const object = spanKey(draw.object, document);
+    if (subject === undefined || object === undefined) {
+      malformedPositiveSpanSlots++;
+      continue;
+    }
     if (subject === null || object === null) {
       incompletePositiveSlots++;
       continue;
@@ -309,6 +315,7 @@ const result = {
     terminal_slots: terminalSlots,
     complete_positive_fact_slots: positiveTerminalSlots,
     incomplete_positive_relation_slots: incompletePositiveSlots,
+    malformed_positive_span_slots: malformedPositiveSpanSlots,
     distinct_span_facts_summed_within_draws: distinctTerminalFacts,
     duplicate_slot_excess_within_draws: withinDrawDuplicates,
     per_draw: perDraw,
