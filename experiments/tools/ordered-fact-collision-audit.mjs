@@ -194,32 +194,40 @@ let distinctTerminalFacts = 0;
 for (const document of identity.documents) {
   const blocks = blocksByDocument.get(document);
   if (blocks.length === 0) fail(`No readout block for ${document}`);
-  const terminalBlocks = blocks.filter((block) => block.slots.length > 0);
-  if (terminalBlocks.length !== 1 || terminalBlocks[0] !== blocks.at(-1)) {
-    fail(`Expected exactly one terminal-slot block at the last readout for ${document}`);
-  }
   const openings = blocks.flatMap((block) => block.openings);
-  for (const opening of openings) {
-    if (!Number.isSafeInteger(opening.call) || opening.call < 0
-        || !identity.trajectories.includes(opening.trajectory)
-        || !Number.isSafeInteger(opening.slots) || opening.slots < 0
-        || !Number.isSafeInteger(opening.newborns) || opening.newborns < 0
-        || typeof opening.terminal !== 'boolean') {
-      fail(`Malformed opening identity or count in ${document}`);
+  const slots = blocks.flatMap((block) => block.slots);
+  for (const block of blocks) {
+    for (const opening of block.openings) {
+      if (!Number.isSafeInteger(opening.call) || opening.call < 0
+          || opening.call !== block.readout.call
+          || !identity.trajectories.includes(opening.trajectory)
+          || !Number.isSafeInteger(opening.slots) || opening.slots < 0
+          || !Number.isSafeInteger(opening.newborns) || opening.newborns < 0
+          || typeof opening.terminal !== 'boolean') {
+        fail(`Malformed opening identity or count in ${document}`);
+      }
     }
   }
-  const slots = terminalBlocks[0].slots;
   const keyedResult = keyed({ openings, slots });
   if (keyedResult.problems.length || keyedResult.count_mismatches.length) {
     fail(`Terminal-slot/opening join failed for ${document}: ${JSON.stringify(keyedResult)}`);
   }
   const terminalOpenings = openings.filter((opening) => opening.terminal === true);
   const terminalTrajectories = new Set(terminalOpenings.map((opening) => opening.trajectory));
+  const terminalByTrajectory = new Map(terminalOpenings.map((opening) => [opening.trajectory, opening]));
   if (terminalOpenings.length !== terminalTrajectories.size
       || terminalTrajectories.size !== keyedResult.stopped.size
-      || [...terminalTrajectories].sort((a, b) => a - b).join(',') !== identity.trajectories.join(',')
-      || terminalOpenings.some((opening) => opening.call !== terminalBlocks[0].readout.call)) {
+      || [...terminalTrajectories].sort((a, b) => a - b).join(',') !== identity.trajectories.join(',')) {
     fail(`Terminal trajectory roster or stop call is absent or ambiguous for ${document}`);
+  }
+  for (const block of blocks) {
+    for (const event of block.slots) {
+      const opening = terminalByTrajectory.get(event.trajectory);
+      if (!Number.isSafeInteger(event.trajectory) || !Number.isSafeInteger(event.slot) || event.slot < 0
+          || !opening || opening.call !== block.readout.call) {
+        fail(`Terminal slot is not grouped with its terminal opening in ${document}`);
+      }
+    }
   }
   const factsByTrajectory = new Map(identity.trajectories.map((trajectory) => [trajectory, []]));
   const seenSlots = new Set();
