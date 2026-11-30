@@ -562,3 +562,67 @@ fn ordered_prefix_conditional_mass_matches_enumeration_and_gradient() {
     let minus = mass(false, f64::exp(-epsilon)).ln();
     assert!(((plus - minus) / (2.0 * epsilon) - expected).abs() < 1e-8);
 }
+
+/// Sample one full assignment by successive conditional mass queries. Only
+/// the tiny explicit-key reference uses this deliberately expensive method.
+fn ordered_prefix_sample(
+    toy: &Toy,
+    uniforms: &[f64],
+    weight: impl Fn(usize, Tuple) -> f64,
+) -> Option<Vec<Tuple>> {
+    assert_eq!(uniforms.len(), toy.slots);
+    let tuples = toy.tuples();
+    let mut prefix = Vec::with_capacity(toy.slots);
+    let mass = |prefix: &[Tuple]| ordered_prefix_mass(toy, |t| t, |slot, tuple| {
+        if prefix.get(slot).is_some_and(|&required| required != tuple) {
+            0.0
+        } else {
+            weight(slot, tuple)
+        }
+    });
+    for &u in uniforms {
+        assert!((0.0..1.0).contains(&u));
+        let mut branch_weights = Vec::new();
+        for &tuple in &tuples {
+            prefix.push(tuple);
+            let p = mass(&prefix);
+            prefix.pop();
+            if p > 0.0 { branch_weights.push((tuple, p)); }
+        }
+        let &(last, _) = branch_weights.last()?;
+        let mut target = u * branch_weights.iter().map(|x| x.1).sum::<f64>();
+        let chosen = branch_weights.into_iter().find_map(|(tuple, p)| {
+            if target < p { Some(tuple) } else { target -= p; None }
+        }).unwrap_or(last);
+        prefix.push(chosen);
+    }
+    Some(prefix)
+}
+
+#[test]
+fn ordered_sampler_matches_enumerated_branch_boundaries() {
+    let toy = Toy::random(204, 3, 2, 2, 3, 2, false);
+    let empty = [0, 2, 2, 2, 2];
+    let a = [1, 0, 1, 0, 1];
+    let b = [2, 0, 1, 0, 1];
+    let ordered = [[empty, empty, empty], [empty, empty, a], [empty, empty, b],
+        [a, empty, empty], [a, empty, b], [b, empty, empty]];
+    let weight = |slot, tuple| if slot != 1 || tuple == empty { 1.0 } else { 0.0 };
+    let mut prefix = Vec::new();
+    for uniforms in [[0.0; 3], [0.44, 0.9, 0.75], [0.999; 3]] {
+        prefix.clear();
+        for u in uniforms {
+            let branch = |tuple| ordered.iter().filter(|s| {
+                s.starts_with(&prefix) && s[prefix.len()] == tuple
+            }).map(|s| toy.probability(s)).sum::<f64>();
+            let mut target = u * [empty, a, b].into_iter().map(branch).sum::<f64>();
+            let expected = [empty, a, b].into_iter().find(|&tuple| {
+                let p = branch(tuple);
+                if target < p { true } else { target -= p; false }
+            }).unwrap();
+            prefix.push(expected);
+        }
+        assert_eq!(ordered_prefix_sample(&toy, &uniforms, weight).as_ref(), Some(&prefix));
+    }
+    assert_eq!(ordered_prefix_sample(&toy, &[0.0; 3], |_, _| 0.0), None);
+}
