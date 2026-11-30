@@ -626,3 +626,31 @@ fn ordered_sampler_matches_enumerated_branch_boundaries() {
     }
     assert_eq!(ordered_prefix_sample(&toy, &[0.0; 3], |_, _| 0.0), None);
 }
+
+#[test]
+fn strict_prefix_cores_sum_only_first_differing_digit() {
+    // Non-commuting two-state cores; using scalar factors alone would miss
+    // reversal of the order of the field contractions.
+    let multiply = |left: [u64; 2], right: [[u64; 2]; 2]| {
+        std::array::from_fn(|j| left[0] * right[0][j] + left[1] * right[1][j])
+    };
+    let add = |a: [u64; 2], b: [u64; 2]| [a[0] + b[0], a[1] + b[1]];
+    let core = |f: usize, v: usize| [[(f + v + 1) as u64, 1], [v as u64, (f + 1) as u64]];
+    let digits = |n: usize| std::array::from_fn::<_, CHAIN_FIELDS, _>(|f| {
+        n / 3usize.pow((CHAIN_FIELDS - 1 - f) as u32) % 3
+    });
+    let mut expected = [0, 0];
+    for n in 0..3usize.pow(CHAIN_FIELDS as u32) {
+        let query = digits(n);
+        let (mut equal, mut less) = ([1, 0], [0, 0]);
+        for (f, x) in query.into_iter().enumerate() {
+            less = (0..3).fold([0, 0], |acc, v| {
+                let from = if v < x { add(equal, less) } else { less };
+                add(acc, multiply(from, core(f, v)))
+            });
+            equal = multiply(equal, core(f, x));
+        }
+        assert_eq!(less, expected, "query {query:?}");
+        expected = add(expected, equal);
+    }
+}
