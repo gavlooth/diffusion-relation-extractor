@@ -2,7 +2,7 @@
   "id": "H121-ordered-law-within-draw-collisions",
   "created": "2026-11-30T12:00:00Z",
   "status": "registered",
-  "revised": "2026-11-30, after independent falsification-critic passes on commits d26242f99cf21eb04d7718a403aa53ac73df418e, 194a92ec921a8e5a7c56671f72e0fee0508a6d93, 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31, fd1ddf5e7fb0a63087c27e3a829ff3e21e7cf5d1, and 11234510045cee31d8066d47acc84baf00f5937a. Applied findings on strict event/document grouping; ontology/span validation; scored-count reconciliation; successful control/checkpoint/config/source pins; unique terminal opening/slot joins; source-row to manifest/canonical report/scored identity joins including source/language; validated parsing of pinned H110 progress/final-summary lines; trajectory-specific stop calls; and exact same-block opening identity with repeated-call rejection and regression coverage. Runner evidence then showed in-bounds reversed predicted spans; these are counted separately and excluded from complete facts, while spans beyond source bounds still abort. Review of this span-classification change is pending.",
+  "revised": "2026-11-30, after independent falsification-critic passes on commits d26242f99cf21eb04d7718a403aa53ac73df418e, 194a92ec921a8e5a7c56671f72e0fee0508a6d93, 7ddb3cd7ba1956cbf2b43ff188e978f25640ae31, fd1ddf5e7fb0a63087c27e3a829ff3e21e7cf5d1, 11234510045cee31d8066d47acc84baf00f5937a, and 14917cdc01abb9f46e53062a37d94f80d9d100db. Applied findings on strict event/document grouping; ontology/span validation; scored-count reconciliation; successful control/checkpoint/config/source pins; unique terminal opening/slot joins; source-row to manifest/canonical report/scored identity joins; validated H110 progress/final-summary parsing; trajectory-specific stops; exact same-block opening identity and regression coverage. The latest critic found mixed out-of-bounds/malformed span pairs could bypass aborts, required per-document span-class counts and aggregate reconciliation, and corrected duplicate-excess wording. The current code/tests/ledger address those findings; final review is pending.",
   "pipeline": "dedicated",
   "summary": "Ordered fact circuit plan step 2: test for same-draw repeated non-EMPTY facts in complete, already-saved H110 parent trajectories. This is an offline prevalence diagnostic only; it neither evaluates an ordered-law treatment nor estimates quality or recall gain.",
   "requested_by": "Assignment: register and run the cheapest useful comparison for ordered fact circuit plan step 2.",
@@ -45,7 +45,7 @@
   ],
   "readings": {
     "unit": "A complete fact is (relation ID, subject byte-span pair, directed object byte-span pair). Relation IDs are validated against the pinned config ontology; index 0 is NO_RELATION. Four registered trajectories (0–3) are expected per document. Only a pair in the same document and trajectory is a within-draw duplicate.",
-    "validity": "Abort on any input hash/identity mismatch, including source row to manifest, canonical record, source/language and scored-report joins; failed or timed-out control; malformed event or summary; unexpected non-JSON log line; repeated readout call; slot/opening not in the same exact event block; unconsumed event block; missing/repeated/ambiguous terminal key; span outside verified source bytes; incomplete cohort/readout coverage; absent per-document counts; or count reconciliation failure. In-bounds malformed positive span predictions are counted separately and excluded from fact keys.",
+    "validity": "Abort on any input hash/identity mismatch, including source row to manifest, canonical record, source/language and scored-report joins; failed or timed-out control; malformed event or summary; unexpected non-JSON log line; repeated readout call; slot/opening not in the same exact event block; unconsumed event block; missing/repeated/ambiguous terminal key; or any numeric span endpoint outside verified source bounds, even in mixed malformed pairs. In-bounds malformed positive span predictions are counted separately and excluded from fact keys; their counts reconcile per document and in aggregate.",
     "cost": "Read-only CPU parse and scoring diagnostics; no model load, inference, GPU, build, training pause, or live training change."
   },
   "faithful_first": "This measures the saved unconstrained chain draws only. It makes no claim that duplicate removal adds distinct correct facts; a positive prevalence result justifies a separately registered exact ordered-law comparison.",
@@ -71,8 +71,8 @@
       "checks": [
         "Verify hashes for log, report, successful run record, checkpoint config, and exact source bytes.",
         "Bind each source row's exact line hash, canonical cohort identity, source/language, and scored report identity; reconcile every identity before span validation.",
-        "Require unique readout calls; group each terminal slot with its exact readout block and terminal-opening object; reject same-call cross-block slots (covered by a regression test).",
-        "Validate source-bounded spans; keep complete facts, missing spans, and malformed in-bounds span predictions distinct; count only complete positive facts.",
+        "Require unique readout calls; group each terminal slot with its exact readout block and terminal-opening object; reject same-call cross-block slots (covered by regression test).",
+        "Validate numeric span bounds before classifying missing or malformed spans; separately report per-document complete, incomplete, and malformed positive-slot counts and reconcile them globally.",
         "Reconcile per-document TP/FP/FN to the report aggregate; report gold-relative error separately from duplicate excess.",
         "SURVIVES iff at least one validated within-draw duplicate exists; never use cross-draw agreement to satisfy it."
       ]
@@ -80,7 +80,7 @@
   ],
   "review": {
     "status": "pending",
-    "notes": "The prior event-identity version passed independent review (APPROVE, commit 51c77f386cd388131f24d48114450e966182c61e). A runner attempt found an in-bounds reversed model span; the audit now counts such malformed predictions separately and excludes them from fact keys while still aborting on spans outside verified text. Review of this span-classification change is pending."
+    "notes": "Independent falsification critic returned REVISE on commit 14917cdc01abb9f46e53062a37d94f80d9d100db: bounds validation must precede partial/malformed classification; span-class counts must be per document and reconciled; duplicate-excess interpretation must say complete positive slots. These corrections and regression cases are in the current worktree, pending commit and final review."
   },
   "decision": null
 }

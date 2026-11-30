@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { keyed } from './h106/report.mjs';
-import { terminalSlotMatchesBlock } from './ordered-fact-collision-joins.mjs';
+import { spanKey, terminalSlotMatchesBlock } from './ordered-fact-collision-joins.mjs';
 
 const paths = {
   log: '/home/christos/dre-scratch/experiments/slot-born-opbench/h110/look/control/eval.err',
@@ -176,16 +176,6 @@ if (blocksByDocument.size !== identity.documents.length
   fail('Log readouts do not cover the exact pinned document roster');
 }
 
-function spanKey(value, document) {
-  if (value === null || (Array.isArray(value) && value.length === 2 && value.some((point) => point === null))) return null;
-  const size = sourceRecords.get(document).text_bytes;
-  if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isSafeInteger)) return undefined;
-  if (value[0] < 0 || value[1] < 0 || value[0] > size || value[1] > size) {
-    fail(`Byte span outside verified source text in ${document}`);
-  }
-  if (value[0] >= value[1]) return undefined;
-  return value;
-}
 
 const perDraw = [];
 const crossDraw = [];
@@ -194,6 +184,7 @@ let incompletePositiveSlots = 0;
 let malformedPositiveSpanSlots = 0;
 let positiveTerminalSlots = 0;
 let distinctTerminalFacts = 0;
+const positiveSlotClassesByDocument = {};
 for (const document of identity.documents) {
   const blocks = blocksByDocument.get(document);
   if (blocks.length === 0) fail(`No readout block for ${document}`);
@@ -242,6 +233,8 @@ for (const document of identity.documents) {
   }
   const factsByTrajectory = new Map(identity.trajectories.map((trajectory) => [trajectory, []]));
   const seenSlots = new Set();
+  let documentIncompletePositiveSlots = 0;
+  let documentMalformedPositiveSpanSlots = 0;
   for (const event of slots) {
     if (!Number.isSafeInteger(event.trajectory) || !Number.isSafeInteger(event.slot) || event.slot < 0
         || !terminalTrajectories.has(event.trajectory)) fail(`Terminal slot lacks a terminal trajectory key in ${document}`);
@@ -255,14 +248,17 @@ for (const document of identity.documents) {
       fail(`Relation ID outside the pinned ontology in ${document}`);
     }
     if (draw.relation === 0) continue;
-    const subject = spanKey(draw.subject, document);
-    const object = spanKey(draw.object, document);
+    const textBytes = sourceRecords.get(document).text_bytes;
+    const subject = spanKey(draw.subject, textBytes);
+    const object = spanKey(draw.object, textBytes);
     if (subject === undefined || object === undefined) {
       malformedPositiveSpanSlots++;
+      documentMalformedPositiveSpanSlots++;
       continue;
     }
     if (subject === null || object === null) {
       incompletePositiveSlots++;
+      documentIncompletePositiveSlots++;
       continue;
     }
     factsByTrajectory.get(event.trajectory).push(JSON.stringify([
@@ -282,7 +278,22 @@ for (const document of identity.documents) {
       appearances.get(fact).add(trajectory);
     }
   }
+  positiveSlotClassesByDocument[document] = {
+    complete_positive_fact_slots: [...factsByTrajectory.values()].reduce((sum, facts) => sum + facts.length, 0),
+    incomplete_positive_relation_slots: documentIncompletePositiveSlots,
+    malformed_positive_span_slots: documentMalformedPositiveSpanSlots,
+  };
   crossDraw.push({ document, facts_in_multiple_draws: [...appearances.values()].filter((ids) => ids.size > 1).length });
+}
+const positiveSlotClassTotals = Object.values(positiveSlotClassesByDocument).reduce((totals, row) => ({
+  complete: totals.complete + row.complete_positive_fact_slots,
+  incomplete: totals.incomplete + row.incomplete_positive_relation_slots,
+  malformed: totals.malformed + row.malformed_positive_span_slots,
+}), { complete: 0, incomplete: 0, malformed: 0 });
+if (positiveSlotClassTotals.complete !== positiveTerminalSlots
+    || positiveSlotClassTotals.incomplete !== incompletePositiveSlots
+    || positiveSlotClassTotals.malformed !== malformedPositiveSpanSlots) {
+  fail('Per-document positive-slot classes do not reconcile to their aggregate totals');
 }
 
 const withinDrawDuplicates = perDraw.reduce((sum, draw) => sum + draw.duplicate_slots, 0);
@@ -316,12 +327,13 @@ const result = {
     complete_positive_fact_slots: positiveTerminalSlots,
     incomplete_positive_relation_slots: incompletePositiveSlots,
     malformed_positive_span_slots: malformedPositiveSpanSlots,
+    positive_slot_classes_by_document: positiveSlotClassesByDocument,
     distinct_span_facts_summed_within_draws: distinctTerminalFacts,
     duplicate_slot_excess_within_draws: withinDrawDuplicates,
     per_draw: perDraw,
     cross_draw_agreement: crossDraw,
     scored_output_counts_by_document: scoredCounts,
-    interpretation: 'Duplicate-slot excess is terminal positive slots minus distinct complete span-keyed facts within each draw; it is not gold-relative count error. TP/FP/FN and signed count error describe separately scored selected outputs, not a terminal gold-candidate inventory. No recall gain is inferred.',
+    interpretation: 'Duplicate-slot excess is complete positive fact slots minus distinct complete span-keyed facts within each draw; incomplete and malformed positive slots are separate, and this is not gold-relative count error. TP/FP/FN and signed count error describe separately scored selected outputs, not a terminal gold-candidate inventory. No recall gain is inferred.',
     inputs: Object.fromEntries(Object.entries(pins).map(([key, value]) => [paths[key], { sha256: value }])),
     checkpoint: { bundle: identity.bundle, model_sha256: identity.model_sha256 },
   },
