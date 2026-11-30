@@ -13,6 +13,28 @@ impl Fields {
         }).collect())
     }
 
+    /// Discard links that lie on no nonzero path through the field arrays.
+    fn remove_unreachable(&self, sizes: &[usize; CHAIN_FIELDS]) -> Self {
+        let mut reachable = vec![vec![true]];
+        for core in &self.0 {
+            let before = reachable.last().unwrap();
+            reachable.push((0..core[0][0].len()).map(|j| {
+                core.iter().any(|m| m.iter().enumerate().any(|(i, row)| before[i] && row[j] != 0.0))
+            }).collect());
+        }
+        if !reachable[CHAIN_FIELDS][0] { return Self::constant(sizes, 0.0); }
+        let mut kept = vec![vec![0]; CHAIN_FIELDS + 1];
+        for f in (0..CHAIN_FIELDS).rev() {
+            kept[f] = reachable[f].iter().enumerate().filter_map(|(i, &present)| {
+                (present && self.0[f].iter().any(|m| kept[f + 1].iter().any(|&j| m[i][j] != 0.0)))
+                    .then_some(i)
+            }).collect();
+        }
+        Self(self.0.iter().enumerate().map(|(f, core)| core.iter().map(|m| {
+            kept[f].iter().map(|&i| kept[f + 1].iter().map(|&j| m[i][j]).collect()).collect()
+        }).collect()).collect())
+    }
+
     fn value(&self, key: Tuple) -> f64 {
         let mut row = vec![1.0];
         for (core, digit) in self.0.iter().zip(key) {
@@ -129,8 +151,12 @@ fn full_field_update_matches_explicit_ordered_mass() {
             Fields::sum(&terms)
         }).collect();
         none = (0..toy.states).map(|to| (0..toy.states).map(|from| none[from] * empty_weight(from, to)).sum()).collect();
-        let widths: Vec<_> = messages[0].0.iter().take(CHAIN_FIELDS - 1).map(|core| core[0][0].len()).collect();
-        eprintln!("slot {}: unreduced widths per outgoing state {widths:?}", slot + 1);
+        let widths = |fields: &Fields| -> Vec<_> {
+            fields.0.iter().take(CHAIN_FIELDS - 1).map(|core| core[0][0].len()).collect()
+        };
+        let before = widths(&messages[0]);
+        messages = messages.iter().map(|m| m.remove_unreachable(&sizes)).collect();
+        eprintln!("slot {}: widths {before:?} -> {:?}", slot + 1, widths(&messages[0]));
         let mut truncated = toy.clone();
         truncated.slots = slot + 1;
         let condition = super::ChainEvidence::hidden(truncated.slots);
