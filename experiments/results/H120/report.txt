@@ -1,0 +1,46 @@
+H120 validation windows at conversion step 9298: verdict KILLED
+before 8958,9006,9054,9102,9150,9198,9246,9294; after 9342,9390,9438,9486,9534,9582,9630,9678; at the conversion step, in neither window and not used: none
+first call and last call side by side; −log P per scored fact; re-matched and fixed-target levels are not comparable across the conversion, cost-matched is
+step  window  right f l  wrong f l  missed f l judged F1 f l fixed f l     re-matched f l cost-matched f l growth-free pair g l (documents): fixed, re-matched, cost-matched  complete draws distinct first-slot distance
+8958  before  0 13       0 5        95 82      0.000 0.230   8.45 12.32    8.45 8.53      8.45 8.53        (12) 8.40 8.91      8.40 8.53      8.40 8.53      17       2283  978      0.633 (9 documents)
+9006  before  2 14       0 2        93 81      0.041 0.252   7.05 11.06    7.05 9.77      7.05 9.77        (12) 9.20 10.43     9.20 9.77      9.20 9.77      21       2104  911      0.610 (9 documents)
+9054  before  2 16       1 3        93 79      0.041 0.281   7.68 14.03    7.68 10.35     7.68 10.35       (12) 9.13 10.36     9.13 10.35     9.13 10.35     20       1922  880      0.547 (9 documents)
+9102  before  1 14       0 3        94 81      0.021 0.250   8.13 16.60    8.13 9.64      8.13 9.64        (12) 9.29 10.08     9.29 9.64      9.29 9.64      18       2058  935      0.614 (9 documents)
+9150  before  3 18       1 4        92 77      0.061 0.308   7.48 15.40    7.48 10.46     7.48 10.46       (12) 9.86 10.84     9.86 10.46     9.86 10.46     22       1843  913      0.565 (9 documents)
+9198  before  1 16       0 2        94 79      0.021 0.283   7.43 15.61    7.43 9.92      7.43 9.92        (12) 9.53 10.34     9.53 9.92      9.53 9.92      24       2733  1178     0.549 (9 documents)
+9246  before  2 10       0 3        93 85      0.041 0.185   7.19 24.40    7.19 9.89      7.19 9.89        (12) 9.59 10.98     9.59 9.89      9.59 9.89      17       1987  958      0.518 (9 documents)
+9294  before  1 17       0 1        94 78      0.021 0.301   7.13 14.89    7.13 8.83      7.13 8.83        (12) 8.59 9.60      8.59 8.83      8.59 8.83      22       1935  938      0.558 (9 documents)
+9342  after   3 13       0 1        92 82      0.061 0.239   10.46 13.60   10.46 14.19    7.06 11.01       (12) 13.09 14.81    13.09 14.19    11.01 11.01    14       2275  740      0.572 (9 documents)
+9390  after   1 9        0 1        94 86      0.021 0.171   9.91 16.61    9.91 17.32     6.50 11.29       (12) 14.11 15.71    14.11 17.32    11.06 11.29    11       2323  781      0.549 (9 documents)
+9438  after   2 8        0 3        93 87      0.041 0.151   10.43 14.49   10.43 16.08    6.86 11.29       (12) 14.51 16.62    14.51 16.08    10.85 11.29    11       1911  639      0.580 (9 documents)
+9486  after   3 9        0 0        92 86      0.061 0.173   10.22 15.59   10.22 15.85    7.06 10.97       (12) 12.91 14.72    12.91 15.85    10.69 10.97    12       2400  771      0.572 (9 documents)
+9534  after   2 8        0 0        93 87      0.041 0.155   10.10 14.59   10.10 14.02    6.79 10.24       (12) 12.43 13.54    12.43 14.02    10.08 10.24    9        1985  655      0.548 (9 documents)
+9582  after   2 11       0 1        93 84      0.041 0.206   10.12 12.96   10.12 14.85    6.74 10.62       (12) 12.96 15.51    12.96 14.85    9.99 10.62     15       2327  662      0.541 (9 documents)
+9630  after   2 9        0 0        93 86      0.041 0.173   10.25 14.34   10.25 14.90    6.63 10.51       (12) 12.94 15.27    12.94 14.90    10.06 10.51    12       2362  694      0.513 (9 documents)
+9678  after   1 9        0 0        94 86      0.021 0.173   10.43 14.80   10.43 16.03    6.41 11.72       (12) 13.14 15.09    13.14 16.03    11.15 11.72    12       2523  869      0.510 (9 documents)
+after window minus before window, per document window means, 95% document interval:
+signature  labelled facts complete among terminal draws (up):   -8.125 [-14.875, -2.500] (before 20.125, after 12.000)
+signature  first-slot distance to the label mix (down):         -0.026 [-0.058, 0.004] (before 0.574, after 0.548)
+guardrail  last-call right facts (not down):                    -5.250 [-9.250, -2.000] (before 14.750, after 9.500)
+guardrail  last-call judged wrong facts (not up):               -2.125 [-5.750, 0.000] (before 2.875, after 0.750)
+first-call right 0.500 [-0.125, 1.375] (before 1.500, after 2.000); first-call judged wrong -0.250 [-0.750, 0.000] (before 0.250, after 0.000)
+last-call missed 5.250 [2.125, 9.250] (before 80.250, after 85.500); last-call emitted -84.625 [-119.625, -51.250] (before 309.250, after 224.625)
+terminal draws 155.125 [-40.250, 482.125] (before 2108.125, after 2263.250); distinct tuples -235.000 [-318.000, -148.625] (before 961.375, after 726.375)
+cost-matched −log P per fact: first call -0.807 [-1.586, -0.052] (before 7.566, after 6.759); last call -0.304 [-1.558, 0.853] (before 9.586, after 9.282)
+cost-matched −log P per fact, growth-free pair: growth-free call 0.228 [-0.705, 1.138] (before 8.477, after 8.705); last call -0.304 [-1.558, 0.853] (before 9.586, after 9.282)
+known point (1) at 9102: 18 labelled facts complete among terminal draws, the entry records 18
+known point (2) at 9102, document 16: P131 0.249 with label mix {"P131":2,"P161":13}; the entry records 0.249 with {"P131":2,"P161":13}
+before-window first-slot distance per validation: 0.633, 0.610, 0.547, 0.614, 0.565, 0.549, 0.518, 0.558
+re-measured call 1: repeat difference 0.000000000, tolerance used 0.000100000 (floor 0.0001), largest difference between a saved log and its re-measurement 0.000000125
+relation of the fact the cost matching puts on the first slot, per multi-fact document over the validations:
+   16: wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131 wikidata:P131
+    4: wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P155 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57 wikidata:P57
+   17: wikidata:P27 wikidata:P27 wikidata:P27 wikidata:P131 wikidata:P27 wikidata:P27 wikidata:P27 wikidata:P27 wikidata:P27 wikidata:P27 wikidata:P131 wikidata:P27 wikidata:P27 wikidata:P27 wikidata:P131 wikidata:P27
+   18: wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31 wikidata:P31
+   34: sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country
+    3: redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country redfm:country
+   26: wikidata:P131 sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country
+   29: sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country sredfm:country
+    6: wikidata:P206 wikidata:P206 wikidata:P206 wikidata:P206 wikidata:P206 wikidata:P206 wikidata:P276 wikidata:P276 wikidata:P206 wikidata:P206 wikidata:P206 wikidata:P276 wikidata:P276 wikidata:P206 wikidata:P276 wikidata:P206
+cost: seconds per update 95.2 before (352 updates), 93.1 after (380); peak memory 79660789248 and 79994242048 bytes
+evaluator identity is not recorded in the saved validation files; cohort, document ids and record hashes are checked instead

@@ -239,8 +239,9 @@ export function report(runArgument, conversionStep, outArgument) {
     const path = join(options.prepared_root, source, language, 'validation.jsonl');
     if (!recordFiles.has(path)) recordFiles.set(path, readFileSync(path, 'utf8').split('\n'));
     const needle = JSON.stringify(id);
-    const found = recordFiles.get(path).filter(line => line.includes(needle)).map(line => JSON.parse(line)).filter(row => row.id === id);
-    if (found.length !== 1) throw new Error(`${path} holds ${found.length} records with id ${id}`);
+    const uniqueLines = [...new Set(recordFiles.get(path).filter(line => line.includes(needle)))];
+    const found = uniqueLines.map(line => JSON.parse(line)).filter(row => row.id === id);
+    if (found.length !== 1) throw new Error(`${path} holds ${found.length} distinct records with id ${id}`);
     return found[0];
   };
   const snapshot = step => {
@@ -394,9 +395,20 @@ export function report(runArgument, conversionStep, outArgument) {
   if (before.includes(KNOWN_LAW_POINT.step) && lawAt.complete) {
     const candidates = lawAt.documents.filter(d => d.labelled_facts === KNOWN_LAW_POINT.labelled_facts);
     const d = candidates.length === 1 ? candidates[0] : null;
-    const relation = lawAt.shot?.config.ontology.labels.indexOf(KNOWN_LAW_POINT.relation) ?? -1;
+    const resolveLabel = (labels, wanted) => {
+      if (!labels) return -1;
+      const exact = labels.indexOf(wanted);
+      if (exact >= 0) return exact;
+      return labels.indexOf(`wikidata:${wanted}`);
+    };
+    const labels = lawAt.shot?.config.ontology.labels ?? null;
+    const relation = resolveLabel(labels, KNOWN_LAW_POINT.relation);
     const probability = d?.first_slot && relation >= 0 ? d.first_slot.law[relation] ?? null : null;
-    const mixCounts = d ? Object.fromEntries(Object.keys(KNOWN_LAW_POINT.mix).map(label => [label, d.label_mix_counts[label] ?? 0])) : null;
+    const mixCounts = d ? Object.fromEntries(Object.keys(KNOWN_LAW_POINT.mix).map(label => {
+      const idx = resolveLabel(labels, label);
+      const key = idx >= 0 ? labels[idx] : label;
+      return [label, d.label_mix_counts[key] ?? 0];
+    })) : null;
     knownLaw = { step: KNOWN_LAW_POINT.step, document: d?.index ?? null, relation: KNOWN_LAW_POINT.relation, probability,
       entry_probability: KNOWN_LAW_POINT.probability, label_mix_counts: mixCounts, entry_label_mix_counts: KNOWN_LAW_POINT.mix };
     const decimals = KNOWN_LAW_POINT.probability.split('.')[1].length;
