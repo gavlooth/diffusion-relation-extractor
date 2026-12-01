@@ -197,19 +197,21 @@ fn placement_by_cost_matching_converts_with_weights_and_optimizer_unchanged_cpu(
         // A converted bundle is not a source again.
         assert!(convert_objective(&target,&root.0.join("again"),&checksum(&target.join(MANIFEST_FILE)).unwrap()).is_err());
     }
-    // A killed H123 bundle is explicitly refused by load_bundle and convert_objective.
+    // Killed H123 and H124 reverse policies are explicitly refused by load_bundle and convert_objective.
     let root=Root::new();
-    let killed=native_bundle(&root.0.join("killed-h123"),5);
-    let mut mf=closed_bundle(&killed).unwrap();
-    let mut cfg=read_json(&killed.join(CONFIG_FILE)).unwrap();
-    cfg["reverse_policy"]=json!(KILLED_H123_REVERSE_POLICY);
-    write_json(&killed.join(CONFIG_FILE),&cfg).unwrap();
-    mf.ablation_switches.insert("reverse_policy".into(),KILLED_H123_REVERSE_POLICY.into());
-    update_files(&killed,&mut mf,&[CONFIG_FILE]).unwrap();
-    write_json(&killed.join(MANIFEST_FILE),&mf).unwrap();
-    let load_err=super::super::checkpoint_bundle::load_bundle(&killed,&Device::ndarray()).unwrap_err().to_string();
-    assert!(load_err.contains("killed H123"),"unexpected load error: {load_err}");
-    assert!(convert_objective(&killed,&root.0.join("killed-out"),&checksum(&killed.join(MANIFEST_FILE)).unwrap()).is_err());
+    for (tag,policy) in [("killed-h123",KILLED_H123_REVERSE_POLICY),("killed-h124",KILLED_H124_REVERSE_POLICY)] {
+        let killed=native_bundle(&root.0.join(tag),5);
+        let mut mf=closed_bundle(&killed).unwrap();
+        let mut cfg=read_json(&killed.join(CONFIG_FILE)).unwrap();
+        cfg["reverse_policy"]=json!(policy);
+        write_json(&killed.join(CONFIG_FILE),&cfg).unwrap();
+        mf.ablation_switches.insert("reverse_policy".into(),policy.into());
+        update_files(&killed,&mut mf,&[CONFIG_FILE]).unwrap();
+        write_json(&killed.join(MANIFEST_FILE),&mf).unwrap();
+        let load_err=super::super::checkpoint_bundle::load_bundle(&killed,&Device::ndarray()).unwrap_err().to_string();
+        assert!(load_err.contains("killed H123/H124"),"unexpected load error for {tag}: {load_err}");
+        assert!(convert_objective(&killed,&root.0.join(format!("{tag}-out")),&checksum(&killed.join(MANIFEST_FILE)).unwrap()).is_err());
+    }
 }
 
 #[derive(Module,Debug)]

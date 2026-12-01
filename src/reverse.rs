@@ -84,19 +84,14 @@ impl TrajectoryState {
             committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new()})
     }
 
-    /// Appends the plan's newborns, each with its reveal levels drawn by the forward order-statistic
-    /// law between the plan's next level and its birth level (H123): lifetimes τ_0 ≥ … ≥ τ_{B-1}
-    /// drawn i.i.d. in (next_level, birth_level] and sorted descending, then r_f = τ(1 - u_f).
+    /// Appends the plan's newborns, each with its reveal levels drawn by the forward law between
+    /// the plan's next level and its birth level (`slot_reveal_levels`).
     pub(crate) fn append_births(&mut self,plan:&SlotBirthPlan,rng:&mut impl Rng)->Result<(),String> {
         if plan.first_newborn_id!=self.slots {return Err("birth plan belongs to a different pre-opening state".into());}
         self.slots=self.slots.checked_add(plan.newborn_count).ok_or("birth ID overflow")?;
         self.birth_levels.resize(self.slots,plan.birth_level);
-        let mut lifetimes=(0..plan.newborn_count)
-            .map(|_|plan.birth_level-(plan.birth_level-plan.next_level)*rng.random::<f64>())
-            .collect::<Vec<_>>();
-        lifetimes.sort_unstable_by(|a,b|b.total_cmp(a));
-        for tau in lifetimes {
-            self.reveal_levels.push(std::array::from_fn(|_|tau*(1.0-rng.random::<f64>())));
+        for _ in 0..plan.newborn_count {
+            self.reveal_levels.push(slot_reveal_levels(plan.next_level,plan.birth_level,std::array::from_fn(|_|rng.random::<f64>())));
         }
         Ok(())
     }
@@ -249,11 +244,10 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
-    // Simplification X25 (H110 project design, restored in H124 after H123's temperature-0.1 Bayes
-    // LOO revision was killed): held predictions compete with selected candidates; prior commits
-    // may be re-masked below the held-row cutoff. The held predictions keep the first |held| places
-    // of held ∪ selected (held first at equal score, then field order); the ones outside are
-    // re-masked.
+    // Simplification X25 (H110 project design, not an owner-approved choice): held predictions
+    // compete with selected candidates; prior commits may be re-masked below the held-row cutoff.
+    // The held predictions keep the first |held| places of held ∪ selected (held first at equal
+    // score, then field order); the ones outside are re-masked.
     let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
         .chain(chosen.iter().map(|&i|(candidates[i].1,false,fields[i]))).collect::<Vec<_>>();
     ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));

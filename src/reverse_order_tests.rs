@@ -299,28 +299,38 @@ fn h110_evicts_supported_held_field_outranked_by_selected_candidate() {
 }
 
 #[test]
-fn newborn_lifetimes_follow_descending_order_statistics_across_slots() {
-    // Average reveal level across many independent draws decreases monotonically with newborn index,
-    // matching sorted order statistics τ_(0) ≥ τ_(1) ≥ … ≥ τ_(B-1) in (t', t] (H124).
+fn newborn_lifetimes_are_iid_within_batch_and_descending_across_calls() {
+    // Within one birth batch in (t', t], lifetimes are i.i.d. U(t', t] (unchanged REVERSE_POLICY, H125),
+    // so every slot in the batch shares the same expected reveal level 0.5 * 0.5 * (t' + t);
+    // across sequential calls (0.6, 1.0] then (0.2, 0.6], earlier-call lifetimes strictly dominate later calls.
     let trials=4000;
     let batch=4;
-    let mut sums=[0.0f64;4];
+    let mut first_sums=[0.0f64;4];
+    let mut second_sums=[0.0f64;4];
     let mut rng=StdRng::seed_from_u64(42);
     for _ in 0..trials {
         let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-        let births=SlotBirthPlan{first_newborn_id:0,newborn_count:batch,birth_level:1.0,next_level:0.2,
+        let b1=SlotBirthPlan{first_newborn_id:0,newborn_count:batch,birth_level:1.0,next_level:0.6,
             kind:OpeningKind::Open,terminal:false,cap_terminal:false};
-        state.append_births(&births,&mut rng).unwrap();
+        state.append_births(&b1,&mut rng).unwrap();
+        let b2=SlotBirthPlan{first_newborn_id:batch,newborn_count:batch,birth_level:0.6,next_level:0.2,
+            kind:OpeningKind::Open,terminal:false,cap_terminal:false};
+        state.append_births(&b2,&mut rng).unwrap();
         for slot in 0..batch {
-            let max_r=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(slot,f))).fold(0.0,f64::max);
-            assert!(max_r>0.0 && max_r<=1.0);
-            sums[slot]+=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(slot,f))).sum::<f64>()/CHAIN_FIELDS as f64;
+            let m1=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(slot,f))).sum::<f64>()/CHAIN_FIELDS as f64;
+            let m2=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(batch+slot,f))).sum::<f64>()/CHAIN_FIELDS as f64;
+            first_sums[slot]+=m1;
+            second_sums[slot]+=m2;
+            let max_r2=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(batch+slot,f))).fold(0.0,f64::max);
+            assert!(max_r2<=0.6,"second-call reveal level {max_r2} exceeded birth_level 0.6");
         }
     }
-    let means=sums.map(|s|s/trials as f64);
-    for (k,&mean) in means.iter().enumerate() {
-        let expected=0.5*(0.2+0.8*(batch-k) as f64/(batch+1) as f64);
-        assert!((mean-expected).abs()<0.01,"slot {k} mean reveal level {mean:.4} differs from order-statistic expectation {expected:.4}");
+    let first_means=first_sums.map(|s|s/trials as f64);
+    let second_means=second_sums.map(|s|s/trials as f64);
+    // E[r] = 0.5 * E[tau]: 0.5 * 0.8 = 0.4 for call 1; 0.5 * 0.4 = 0.2 for call 2.
+    for k in 0..batch {
+        assert!((first_means[k]-0.4).abs()<0.015,"call 1 slot {k} mean {:.4} != 0.4",first_means[k]);
+        assert!((second_means[k]-0.2).abs()<0.015,"call 2 slot {k} mean {:.4} != 0.2",second_means[k]);
+        assert!(first_means[k]>second_means[k]);
     }
-    assert!(means[0]>means[1] && means[1]>means[2] && means[2]>means[3]);
 }

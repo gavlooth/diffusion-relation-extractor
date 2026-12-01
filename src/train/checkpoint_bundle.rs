@@ -554,15 +554,16 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
             level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
         Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) => Some("v15 checkpoint: its count network lacks the H095 state inputs; \
             convert it with convert_bundle count-inputs"),
-        Some(crate::config::TRIPLET_MODEL) if manifest.ablation_switches.get("reverse_policy").map(String::as_str)
-            == Some(super::checkpoint_conversion::KILLED_H123_REVERSE_POLICY) =>
-            Some("killed H123 Bayes LOO reverse policy: H123 was killed in Tier 2 and is not a supported loadable or convertible bundle; convert the clean pre-H120/H120 checkpoint with convert_bundle objective instead"),
+        Some(crate::config::TRIPLET_MODEL) if matches!(
+            manifest.ablation_switches.get("reverse_policy").map(String::as_str),
+            Some(super::checkpoint_conversion::KILLED_H123_REVERSE_POLICY | super::checkpoint_conversion::KILLED_H124_REVERSE_POLICY)
+        ) =>
+            Some("killed H123/H124 reverse policy: H123 and H124 were killed in Tier 2 and are not supported loadable or convertible bundles; convert the clean pre-H120/H120 checkpoint with convert_bundle objective instead"),
         Some(crate::config::TRIPLET_MODEL) if matches!(
             manifest.ablation_switches.get("completion_policy").map(String::as_str),
             Some(super::checkpoint_conversion::MATCHED_PLACEMENT_POLICY | super::checkpoint_conversion::H120_PLACEMENT_POLICY)
-        ) || manifest.ablation_switches.get("reverse_policy").map(String::as_str)
-            == Some(super::checkpoint_conversion::HELD_COMPETITION_REVERSE_POLICY) =>
-            Some("superseded pre-H124 objective/reverse policy: convert with convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256"),
+        ) =>
+            Some("superseded pre-H125 objective policy: convert with convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256"),
         _ => None,
     };
     if let Some(conversion) = conversion { return Err(BundleError::Format(conversion.into())); }

@@ -223,7 +223,7 @@ mod count_inputs;
 mod count_baseline;
 mod objective;
 pub use objective::convert_objective;
-pub(crate) use objective::{H120_PLACEMENT_POLICY, HELD_COMPETITION_REVERSE_POLICY, KILLED_H123_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY, upgrade_objective};
+pub(crate) use objective::{H120_PLACEMENT_POLICY, HELD_COMPETITION_REVERSE_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY, upgrade_objective};
 pub use faithful::{FAITHFUL_CONVERSION_FILE,convert_to_faithful};
 pub use count_inputs::{COUNT_INPUTS_CONVERSION_FILE,COUNT_INPUTS_SOURCE_MODEL,convert_count_inputs};
 pub use count_baseline::{COUNT_BASELINE_CONVERSION_FILE,COUNT_BASELINE_SOURCE_MODEL,convert_count_baseline};
