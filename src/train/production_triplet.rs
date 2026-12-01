@@ -592,12 +592,12 @@ pub(super) fn own_trajectory(own_probability:f64,rng_seed:u64,key:u64)->bool {
     f64::from(indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE))<own_probability
 }
 
-/// The branch of one opening decision: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1),
-/// `open_tail` opens the cut.
-fn opening_branch(decision:&dre_relations::slot_born::OpeningDecision,n_hat:usize)->&'static str {
+/// The branch of one opening decision: `open_scale` opens n̂ + 1 at the count law's expected share
+/// of the level, `open_tail` opens the cut and halves the level.
+fn opening_branch(decision:&dre_relations::slot_born::OpeningDecision)->&'static str {
     use dre_relations::slot_born::OpeningKind;
     match decision.kind {
-        OpeningKind::Open if decision.expected_missing>n_hat as f64+1.0=>"open_scale",
+        OpeningKind::Open if decision.opened_expected_share=>"open_scale",
         OpeningKind::Open=>"open_tail",OpeningKind::Continue=>"continue",OpeningKind::NaturalStop=>"natural_stop",
     }
 }
@@ -612,10 +612,10 @@ pub(super) fn opening_trace_record(step:usize,row:usize,key:u64,call:usize,slots
     counterfactual_plan:&dre_relations::slot_born::SlotBirthPlan)->serde_json::Value {
     serde_json::json!({"kind":"opening_trace","step":step,"row":row,"key":key,"call":call,"slots":slots,"n_hat":law.n_hat,
         "empty_mass":law.empty_mass,"mu":decision.expected_missing,"tail_cut":decision.tail_cut,"expected_f1":decision.expected_f1,
-        "content_change":content_change,"branch":opening_branch(decision,law.n_hat),"newborns":plan.newborn_count,"level":level,
+        "content_change":content_change,"branch":opening_branch(decision),"newborns":plan.newborn_count,"level":level,
         "next_level":plan.next_level,"terminal":plan.terminal||plan.cap_terminal,"fact_target_slots":fact_target_slots,"gold_facts":gold_facts,
         "cf_n_hat":fact_target_slots,"cf_mu":counterfactual.expected_missing,"cf_tail_cut":counterfactual.tail_cut,
-        "cf_branch":opening_branch(counterfactual,fact_target_slots),"cf_newborns":counterfactual_plan.newborn_count,
+        "cf_branch":opening_branch(counterfactual),"cf_newborns":counterfactual_plan.newborn_count,
         "cf_next_level":counterfactual_plan.next_level,"cf_terminal":counterfactual_plan.terminal||counterfactual_plan.cap_terminal})
 }
 

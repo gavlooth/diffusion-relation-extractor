@@ -75,6 +75,10 @@ pub struct OpeningDecision {
     pub openings: usize,
     pub next_level: f64,
     pub kind: OpeningKind,
+    /// The call opened n̂ + 1 slots and moved the level to t(1 − openings/μ), the count law's
+    /// expected share. False for a call that opened the cut and halved the level, and for a call
+    /// that opened nothing.
+    pub opened_expected_share: bool,
 }
 
 fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
@@ -138,27 +142,30 @@ pub fn opening_decision(
             tail_cut += 1;
         }
     }
-    // Simplification R26 (design choice): when c* > 0 and μ > n_hat + 1, openings advance by
-    // t(1 - openings/μ); otherwise the continuing clock halves (or naturally stops). Heuristic, not exact reverse time.
+    // Simplification R26 (design choice; H126 sets where it applies): an opening call opens n̂ + 1
+    // slots and moves the level to t(1 − (n̂ + 1)/μ), the level at which the law's expected births
+    // equal the slots opened, only while that level is at or above t/2, the level a halving call
+    // leaves (μ ≥ 2(n̂ + 1)). Otherwise the call is the last opening: it opens the cut and halves
+    // the level. No opening call lowers the level by more than half (design §1 rejected the
+    // "doubling to the end" clock, whose last step opens slots at a level near 0).
+    // Heuristic, not exact reverse time.
     // Simplification R11 (design choice): the reverse opening count is a deterministic rounded heuristic (n_hat + 1 or the tail cut), not a draw from the exact missing-count law.
-    let (openings, next_level, kind) = if tail_cut > 0 {
-        let openings = if expected_missing > n_hat as f64 + 1.0 {
-            n_hat.saturating_add(1).min(remaining)
+    let halved = level / 2.0;
+    let (openings, next_level, kind, opened_expected_share) = if tail_cut > 0 {
+        // μ is at most the free slots, so n̂ + 1 slots fit whenever the share is taken.
+        let share_openings = n_hat + 1;
+        let share_level = level * (1.0 - share_openings as f64 / expected_missing);
+        if share_level >= halved {
+            (share_openings, share_level, OpeningKind::Open, true)
         } else {
-            tail_cut.min(remaining)
-        };
-        let next = if expected_missing > n_hat as f64 + 1.0 {
-            level * (1.0 - openings as f64 / expected_missing)
-        } else {
-            level / 2.0
-        };
-        (openings, next, OpeningKind::Open)
-    } else if lowest_hidden.is_none_or(|r| r >= level / 2.0) {
-        (0, 0.0, OpeningKind::NaturalStop)
+            (tail_cut.min(remaining), halved, OpeningKind::Open, false)
+        }
+    } else if lowest_hidden.is_none_or(|r| r >= halved) {
+        (0, 0.0, OpeningKind::NaturalStop, false)
     } else {
-        (0, level / 2.0, OpeningKind::Continue)
+        (0, halved, OpeningKind::Continue, false)
     };
-    Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind })
+    Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind, opened_expected_share })
 }
 /// Per-call slot growth and diffusion transition shared by training and extraction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -506,6 +513,38 @@ mod tests {
         assert!(capped.cap_terminal && !capped.terminal);
     }
 
+    /// H126: an opening call opens n̂ + 1 slots at t(1 − openings/μ) while that level is at or above
+    /// t/2 (μ ≥ 2·openings, equality included); below it opens the cut and halves the level, where
+    /// the earlier rule moved the level to t(1 − (n̂ + 1)/μ), near 0 just above μ = n̂ + 1.
+    #[test]
+    fn opening_call_keeps_at_least_half_the_level() {
+        let point = |missing: usize, remaining: usize| {
+            let mut log = vec![f64::NEG_INFINITY; remaining + 1];
+            log[missing] = 0.0;
+            MissingCountLaw::from_log_masses(&log, 0, remaining, None).unwrap()
+        };
+        let level = 0.4;
+        // n̂ = 3 of 4 slots on a canvas of 40: the expected share opens 4.
+        let decide = |missing: usize| opening_decision(&point(missing, 36), 3, 4, 40, level, [missing; 4], Some(1e-9)).unwrap();
+        for missing in [8, 9, 20, 36] {
+            let share = decide(missing);
+            assert!(share.opened_expected_share, "μ = {missing}");
+            assert_eq!((share.kind, share.openings, share.next_level), (OpeningKind::Open, 4, level * (1.0 - 4.0 / missing as f64)), "μ = {missing}");
+            assert!(share.next_level >= level / 2.0, "μ = {missing}");
+        }
+        assert_eq!(decide(8).next_level, level / 2.0, "the two branches meet at μ = 2(n̂ + 1)");
+        for missing in [1, 4, 5, 7] {
+            let cut = decide(missing);
+            assert_eq!((cut.kind, cut.opened_expected_share, cut.tail_cut, cut.openings, cut.next_level),
+                (OpeningKind::Open, false, missing, missing, level / 2.0), "μ = {missing}");
+        }
+        // Two free slots: μ cannot reach 2(n̂ + 1), so the cut opens.
+        let full = opening_decision(&point(2, 2), 3, 38, 40, level, [2; 4], Some(1e-9)).unwrap();
+        assert_eq!((full.opened_expected_share, full.openings, full.next_level), (false, 2, level / 2.0));
+        let stop = opening_decision(&point(0, 36), 3, 4, 40, level, [0; 4], None).unwrap();
+        assert_eq!((stop.kind, stop.opened_expected_share), (OpeningKind::NaturalStop, false));
+    }
+
     #[test]
     fn empty_canvas_can_open_and_partial_unknowns_remain_unlabeled() {
         let law = MissingCountLaw::from_log_masses(&[0.0f64.ln(), 1.0f64.ln(), f64::NEG_INFINITY], 0, 2, None).unwrap();
@@ -597,7 +636,8 @@ mod tests {
     /// - Ceasing: on the H110 look's canvas (`--max-slots 256`), for f in 0.3-1 openings cease
     ///   (c* = 0) by call 10 (the critic's numbering from 0, as extract_opening counts; its recursion
     ///   ceased at calls 5-10).
-    /// - Invariant: at f = 1, n + E[m] equals mu0 within 1e-9 on every call with E[m] > n-hat + 1.
+    /// - Invariant: at f = 1, n + E[m] equals mu0 within 1e-9 on every call reached by expected-share
+    ///   openings only (H126: those with E[m] at or above twice the openings).
     ///   The invariant is the law's (the clock's t' = t(1 - (n-hat + 1)/mu) keeps (k + n) t q / (1 - t q)
     ///   + n fixed); a canvas that cuts the posterior's tail moves E[m] by the cut mass, which is the
     ///   ceiling, not the clock. So it is checked on the smallest canvas, doubling from 256, on which
@@ -627,10 +667,11 @@ mod tests {
             let largest=(shape+remaining as f64+1.0)/(remaining as f64+2.0)*ratio;
             if largest>=1.0 {f64::INFINITY} else {log_mass-(-largest).ln_1p()}
         };
-        // One rollout: (call of the first c* = 0, slots then, worst |n + E[m] - mu0| while E[m] > n-hat + 1,
+        // One rollout: (call of the first c* = 0, slots then, worst |n + E[m] - mu0| on calls reached by expected-share openings only,
         // the same with the untruncated mean, the largest bound on ln of the posterior mass beyond the canvas).
         let rollout=|prior:&CountPrior,fill:f64,canvas:usize|{
             let (mut filled,mut slots,mut level,mut ceased,mut truncated,mut untruncated,mut beyond)=(0.0f64,0usize,1.0f64,None,0.0f64,0.0f64,f64::NEG_INFINITY);
+            let mut by_expected_share=true;
             for call in 0..40 {
                 let remaining=canvas-slots;
                 let n_hat=filled.round() as usize;
@@ -638,10 +679,11 @@ mod tests {
                 // A hidden field not yet due keeps the rollout going: this check reads only the cut.
                 let decision=opening_decision(&law,n_hat,slots,canvas,level,draws(&law),Some(f64::MIN_POSITIVE)).unwrap();
                 beyond=beyond.max(log_cut(prior,filled,level,remaining));
-                if decision.expected_missing>n_hat as f64+1.0 {
+                if by_expected_share {
                     truncated=truncated.max((filled+decision.expected_missing-prior.mean).abs());
                     untruncated=untruncated.max((filled+prior.missing_mean(filled,level).unwrap()-prior.mean).abs());
                 }
+                by_expected_share&=decision.opened_expected_share;
                 if decision.tail_cut==0 {ceased=Some(call);break;}
                 let plan=slot_birth_plan(slots,level,&decision).unwrap();
                 slots+=plan.newborn_count;filled+=fill*plan.newborn_count as f64;level=plan.next_level;

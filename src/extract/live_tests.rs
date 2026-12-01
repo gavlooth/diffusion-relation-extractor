@@ -111,7 +111,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let mut reopened=false;
     for _ in 0..32 {
         let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
-            openings:0,next_level:level/2.0,kind:OpeningKind::Continue};
+            openings:0,next_level:level/2.0,kind:OpeningKind::Continue,opened_expected_share:false};
         let birth=slot_birth_plan(2,level,&decision).unwrap();
         let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
         remasked|=report.remasked.contains(&relation);
@@ -178,7 +178,7 @@ fn detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu(){
     let mut rng=StdRng::seed_from_u64(703);
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
     let birth=slot_birth_plan(0,1.0,&dre_relations::slot_born::OpeningDecision{expected_missing:3.0,expected_f1:1.0,tail_cut:2,
-        openings:2,next_level:0.5,kind:OpeningKind::Open}).unwrap();
+        openings:2,next_level:0.5,kind:OpeningKind::Open,opened_expected_share:false}).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
     let lowest=host.lowest_hidden_level().unwrap();
     let settled=step(&two,&device,false,0,4);
