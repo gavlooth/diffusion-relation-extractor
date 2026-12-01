@@ -45,10 +45,10 @@ pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_f
 /// Nested whole-fact deletion at level t, then independent masking of a survivor's fields.
 pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
-/// slots with local revisable EMPTY, descending order-statistic newborn lifetimes, exact Bayes
-/// leave-one-out revision (r_f < -ln 2) and δ below threshold (H123).
-pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_bayes_loo_revision_v2";
-/// Source-ordered prefix diffusion (H123): gold facts are sorted canonically by minimum alias
+/// slots with local revisable EMPTY, descending order-statistic newborn lifetimes, held-row
+/// leave-one-out place competition (H110, restored in H124) and δ below threshold.
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_ordered_births_v2";
+/// Source-ordered prefix diffusion (H124): gold facts are sorted canonically by minimum alias
 /// source span coordinates and paired with descending order-statistic lifetimes τ_(0) ≥ … ≥ τ_(F-1),
 /// so forward survivors are always the source-ordered prefix and newborn/hidden slots take remaining
 /// facts in ascending source order (agreeing showing slots keep their fact). Earlier cost-matched
@@ -56,7 +56,7 @@ pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_dr
 pub const COMPLETION_POLICY:&str="slot_born_source_ordered_prefix_diffusion_v3";
 /// D9: first, growth-free and terminal readouts; the gold log probability at the slots source-ordered
 /// training placement gives the facts (held from the first frame, and placed again on each frame),
-/// with the cost-matched number of earlier reports beside it (H123).
+/// with the cost-matched number of earlier reports beside it (H124).
 pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_source_order_cost_matched_beside_v3";
 /// How a document's slots come to exist, written into bundle manifests.
 pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";

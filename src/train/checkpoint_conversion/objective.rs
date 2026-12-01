@@ -1,6 +1,6 @@
 //! A change of the objective/reverse identity (T09 weighting, H120 random-draw placement, then
-//! H123 source-ordered prefix diffusion + Bayes LOO revision + non-negative softplus soft_evidence)
-//! leaves parameter shapes and completed optimizer steps alone. On H123 migration, denoiser.soft_evidence
+//! H124 source-ordered prefix diffusion + ordered births + non-negative softplus soft_evidence)
+//! leaves parameter shapes and completed optimizer steps alone. On H124 migration, denoiser.soft_evidence
 //! is unconditionally reset to [0.0, 0.0] (effective softplus(0) = ln 2) with its Adam moments and
 //! step clock zeroed so inverted negative values cannot persist; every other weight and Adam moment
 //! stays byte-identical, completed circuit momentum stays, and unfinished pending Eq. (9) flows clear.
@@ -11,8 +11,10 @@ pub(super) use super::super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE
 
 /// The inverse-time weight on every target of a forward row (before T09).
 pub(crate) const WHOLE_ROW_POLICY: &str = "eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12";
-/// Held-vs-selected place-competition reverse policy (H110, before H123).
+/// Held-vs-selected place-competition reverse policy (H110, before H124).
 pub(crate) const HELD_COMPETITION_REVERSE_POLICY: &str = "slot_born_count_law_openings_local_empty_joint_draw_held_row_remask_delta_threshold_v1";
+/// Killed H123 temperature-0.1 Bayes LOO reverse policy (explicitly refused by `load_bundle()`).
+pub(crate) const KILLED_H123_REVERSE_POLICY: &str = "slot_born_count_law_openings_local_empty_joint_draw_bayes_loo_revision_v2";
 /// Facts placed on opened slots by cost matching under the model's detached marginals (before H120).
 pub(crate) const MATCHED_PLACEMENT_POLICY: &str = "slot_born_one_to_one_alias_matching_after_opening_v1";
 /// Facts placed on opened slots by random lifetime order (H120, killed; conversion source for H123).
