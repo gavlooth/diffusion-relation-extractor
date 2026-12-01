@@ -1,0 +1,144 @@
+{
+  "id": "H126-opening-call-keeps-at-least-half-the-level",
+  "created": "2026-12-01T22:15:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "summary": "The opening rule opens n-hat + 1 slots at t' = t(1 - openings/mu) only while that level is at or above t/2 (mu >= 2 openings); otherwise the call is the last opening (open the cut, t' = t/2). Before, the first form applied whenever mu > n-hat + 1, so for n-hat + 1 < mu < 2(n-hat + 1) one call moved the level below t/2, towards 0 just above mu = n-hat + 1.",
+  "requested_by": "Owner, 2026-12-01: 'diagnose', 'do it, i want full diagnosis', then 'colaborate with it and get the hiest roi fix and then implement it', 'work autonomusly afk', 'the goal is to deploy'. The rule was agreed with a second reviewer model in the owner's tmux pane bord:1 (its answer: A over B, put the branch on OpeningDecision, measure update time and peak memory, kill if band entries do not predict fewer births or hits and if the paired extraction does not beat the baseline).",
+  "decision_rule": {
+    "command": "bun experiments/tools/h126/read.mjs window RUN_DIR FIRST_STEP_AFTER_DEPLOYMENT OUT_JSON",
+    "note": "Dedicated pipeline on dgx-christos. tests[0]: scoped CPU unit tests, 0 failures. tests[1] (run stopped, runner.lock held): experiments/tools/h126/tier2_fixed_check.sh, scored by read.mjs tier2; SURVIVES when the paired-bootstrap 95% interval (2000 resamples of the 18 snapshot-document pairs, seed 20261121) of terminal_complete_labelled_facts_treatment_minus_control lies above 0, no treatment opening call lowers the level below half, and the interval of the last-call judged F1 difference does not lie wholly below 0. tests[2]: tier3_train_probe.sh, scored by read.mjs tier3; SURVIVES when the treatment arm finishes its three updates with exit 0, finite loss, gradient norm and count NLL, no new skipped batch and peak reserved GPU memory below the trainer's limit. Deployment (pin the H126 build in slot-born-run-1 and restart the driver) only if all three survive; otherwise the driver is restarted on the unchanged pin. No conversion and no policy identity change: opening-rule changes inside REVERSE_POLICY v1 (H097, H098, H113) kept the identity, and the pinned source commit names the build. After deployment the entry-level reading compares the four-document tables of the first 8 validations after the deployment with the last 8 before it (validations as units); it is confounded by training drift (confounders[2]) and decides only between keeping the deployment and reporting a regression to the owner. Cost (D10) is reported with each tier and weighed in the decision record; no self-set cost threshold."
+  },
+  "claim": "GUESS: on the current line, an opening call that moves the level below t/2 leaves the next call's level-conditioned count law saying nothing is missing, so openings cease while labelled facts have no slot. Keeping every opening call at or above t/2, by taking the expected-share step only when mu >= 2 openings and the last opening otherwise, lets more labelled facts reach a terminal slot (before selection) at fixed checkpoints, without lowering last-call judged F1.",
+  "mechanism": "Diagnosis of 9378 against 9402 (2026-12-01, .agents/SESSION_REPORT.md, pinned source 75c9f5c6): in crates/dre-relations/src/slot_born.rs::opening_decision, t' = t(1 - (n-hat + 1)/mu) equals t/2 at mu = 2(n-hat + 1), not at the branch condition mu = n-hat + 1. For n-hat + 1 < mu < 2(n-hat + 1) the expected-share step consumes more than half of the level. This is design section 1's rejected 'doubling to the end' clock (30% of facts born at the call that ends the document): the toy's reading law had mu near the facts still missing, the level-conditioned law (H112) does not. Measured: at 9402 all eight trajectories of documents 16 and 17 took such a step on the fifth call (none at 9378); the mean next level was 0.102 and 0.116 against 0.220 and 0.209; on the sixth call openings were 0 and 0 against 45 and 38 over four trajectories; replaying the sixth-call decision with only the level of 9378 in the count prior (9402's occupancy, learned correction and count uniforms kept) opens 33 and 33, while swapping 9378's learned correction onto 9402's baseline still opens 0 and 0. The level enters the next law twice: through the negative-binomial ratio t q of the baseline (crates/dre-relations/src/slot_born.rs CountPrior::posterior) and as a network input (count_features.rs count_scalars). A level near 0 also makes nearly every hidden field due at once (reveal level r >= t'), so the slots of that call get about one joint draw. Offline look before this entry (saved validations 9306..9534 under 75c9f5c6, experiments/tools/h126 look, ~5 s CPU): an opening call with next level below t/2 occurred on 8 to 16 of the 16 trajectories of documents 4, 16, 17, 18 in 18 of 20 validations. Document 16: 3 validations with no such call had 3.67 right facts, 44.1 slots per trajectory and 8.67 pooled candidates judged right at the last call; 14 validations with all four trajectories affected had 1.57, 33.4 and 4.64. Document 17: 1.25 right and 3.50 judged-right candidates (4 validations) against 0.33 and 1.27 (15). Document 18: 0.64 right (11) against 0.50 (6). Document 4: 0 right either way. That association is across checkpoints, not paired; tests[1] is the paired test.",
+  "change": {
+    "code": "crates/dre-relations/src/slot_born.rs: opening_decision takes the expected-share step (open min(n-hat + 1, free slots), t' = t(1 - openings/mu)) only when t' >= t/2 and otherwise opens the cut at t/2; OpeningDecision gains opened_expected_share (which of the two an opening call took). src/train/production_triplet.rs: the trace's branch label reads that field instead of repeating the comparison. Tests: slot_born::tests::opening_call_keeps_at_least_half_the_level (new), clock_consistency_under_the_level_conditioned_baseline (the invariant is checked on calls reached by expected-share steps), literals in src/extract/live_tests.rs and src/train/production_triplet_tests.rs. docs/slots_born_design.md section 1 step 3, the clocks note and the constants table state the rule. Training exposure and extraction keep calling the one function (D6).",
+    "deleted": [
+      "The branch condition mu > n-hat + 1 of opening_decision and its copy in production_triplet.rs::opening_branch.",
+      "The n_hat parameter of opening_branch."
+    ],
+    "migration": "None. No tensor, optimizer state, configuration key or policy identity changes; the stopped run's latest bundle resumes under the new binaries. The pinned source commit in binaries.sha256 identifies the rule.",
+    "baseline": "Pinned 75c9f5c6 (H125) on slot-born-run-1. tests[1] pairs the driver's saved validations of snapshots 9438, 9486 and 9534 (pinned library-tests) with the H126 library-tests on the same snapshots. tests[2] pairs three updates from one copy of the stopped run's latest bundle under both prod_train binaries. Candidates compared before choosing: (A, chosen) this rule: one comparison, no new constant (the half is the halving step's own factor), t' continuous in mu, restores the design's stated intent; cost: a few lines and more slots per document in the band. (B) keep n-hat + 1 openings in the band with t' = t/2: also removes the drop but opens more than the expected share of the halved level without the cut's coverage of the remaining tail, and needs a further opening call. (C) derive t' on every call from the level-conditioned posterior: changes every call of a schedule the count network was trained under, no evidence of gain beyond A, larger risk. (D) H109's working level: withdrawn 2026-11-26 after its critic pass (verified falsifier in its decision)."
+  },
+  "readings": {
+    "terminal_complete_labelled_facts": "As H125's reader defined it: the labelled entity triples for which some terminal slot of some trajectory holds the relation with a subject span and an object span that are mention spans of the two entities. It counts facts available before pooling and selection.",
+    "opening_calls_below_half_level": "Opening calls (kind Open, not at the call cap) whose executed next level is below half of the call's level, from the pressure traces.",
+    "D9": "First-call and last-call judged right, wrong and missed facts and judged F1 side by side in every table of tests[1] and of the deployment window; the first call opens one slot per trajectory at level 1 under either rule (mu about 25 >= 2), so first-call numbers are expected unchanged and are reported to show it.",
+    "D10": "tests[1]: calls, slot-calls, slots at the end and seconds per arm. tests[2]: update seconds and peak reserved GPU memory per arm on the same batches."
+  },
+  "signature": [
+    {
+      "metric": "terminal_complete_labelled_facts_4doc_after_minus_before",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "last_call_judged_f1_4doc_after_minus_before",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged: every unsupplied field stays revisable; the rule only decides how many slots open and the next level.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged: forward corruption and the training objective are untouched.",
+    "D5": "Kept: the level only decreases and the calls adapt per document. An opening call now lowers the level by at most half, so a field is not made due by a single call that also opened its slot at a level far above.",
+    "D6": "Kept: training exposure and extraction call the one opening_decision. Exposure trajectories change with it, so the count network and the content head train on the new schedule's states from the deployment on.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged: facts, EMPTY and scores come from the circuit; the count law is the normalised law it was.",
+    "D9": "Kept: first and last call side by side in every table.",
+    "D10": "Kept: calls, slot-calls, seconds, update time and peak memory reported per arm.",
+    "weakened": "None."
+  },
+  "confounders": [
+    "The model at every tested snapshot was trained on exposure states of the earlier rule (levels that fell to about 0.1 in one call). Under the new rule extraction visits states with more slots at higher levels after the fifth call than training showed it. tests[1] can therefore understate the effect after adaptation, or overstate it; the deployment window reads the adapted model.",
+    "The 18 pairs of tests[1] are 3 snapshots of one training run and 10 documents; documents 4, 16, 17, 18 occur three times. Pairs are not independent, and the interval covers document and snapshot choice only as far as these 18 pairs vary.",
+    "The deployment window has no continued baseline: training drift between the two windows is not separated from the rule. The four-document judged F1 fell from 0.16 at 9366 to 0.03-0.09 over 9450..9522 under the unchanged rule.",
+    "All ten documents are partly labelled (document 16 holds 46 of the labelled facts). Wrong facts are judged only on annotated entity pairs; outputs on unannotated spans or pairs are not counted, so more slots can add unjudged wrong outputs. Slots at the end and slot-calls are reported for that reason.",
+    "Documents 26 and 34 are left out of tests[1] for time only (341 s and 167 s per run); they are the two longest lists and could differ in cost and in spare slots.",
+    "A saved validation is used as the control arm. If a rerun under the pinned binary does not reproduce it exactly (two documents are rerun), part of any difference is rerun variation; the rerun's differences are reported beside the result.",
+    "The cut c* is computed from four count draws (R08) and can exceed n-hat + 1 by much when the law is wide; in the band the new rule opens c* instead of n-hat + 1. The largest single-call opening is visible in slots at the end and slot-calls."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "Incremental build of the two test executables in the shared target directory (dgx-christos, cores 0-4,10-14, training continues) and the scoped CPU suites that call the opening rule.",
+      "command": "cargo test -j 6 --release --offline --features cuda -p dre-relations -p diffusion-relation-extractor --lib -- slot_born:: triplet_head::tests extract::live_tests extract::tests source_training::triplet::tests --test-threads 1",
+      "purpose": "The rule's own cases (the two branches meet at mu = 2 openings; below it the cut opens at t/2; capacity; stop), the H112 clock invariant on calls reached by expected-share steps and its ceasing bound, and every CPU test of extraction and training exposure that runs the shared rule.",
+      "signature": [
+        {
+          "metric": "unit_test_failures",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "unit_test_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 17,
+      "cost_basis": "Run stopped. Control rerun of documents 4 and 17 at 9534 (about 1 min); treatment on documents 16, 4, 17, 18 at snapshots 9438, 9486, 9534 (about 2.5 min each when lists stay as long, more if they grow); treatment on documents 2, 3, 5, 6, 14, 29 at 9534 (about 3.5 min); scoring under 1 min. Binaries are built in tier 1.",
+      "command": "bash experiments/tools/h126/tier2_fixed_check.sh",
+      "purpose": "Paired on the same snapshot and document: does the new rule let more labelled facts reach a terminal slot, and what does it do to last-call right and wrong facts, judged F1, calls, slot-calls and seconds.",
+      "signature": [
+        {
+          "metric": "terminal_complete_labelled_facts_treatment_minus_control",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "last_call_judged_f1_treatment_minus_control",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "opening_calls_below_half_level_treatment",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "requires_survival": [
+        0,
+        1
+      ],
+      "cost_minutes": 17,
+      "cost_basis": "Run stopped. Three updates per arm from one copy of the run's latest bundle; H125's three-update probe took 490 s including start-up.",
+      "command": "bash experiments/tools/h126/tier3_train_probe.sh",
+      "purpose": "Training exposure under the new rule runs: finite loss, gradient and count NLL, no skipped batch, peak GPU memory below the trainer's limit; update seconds and peak memory beside the pinned binary's on the same batches (D10).",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "failed_or_missing_updates_or_skips_or_memory_limit",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": ""
+  },
+  "decision": null
+}
