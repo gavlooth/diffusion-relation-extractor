@@ -19,7 +19,7 @@ if systemctl --user is-active -q dre-joint-run@slot-born-run-1; then echo "the r
 exec 9<>"$X/runner.lock"
 flock -n 9 || { echo "runner.lock is held" >&2; exit 2; }
 
-rm -rf "$OUT"
+[ ! -e "$OUT" ] || { echo "$OUT exists; a test writes a new directory and removes no earlier result" >&2; exit 2; }
 mkdir -p "$OUT/kernel-environment/target" "$OUT/source"
 cp "$KERNEL_SRC/burn.toml" "$KERNEL_SRC/cubecl.toml" "$OUT/kernel-environment/"
 : > "$OUT/kernel-environment/Cargo.toml"

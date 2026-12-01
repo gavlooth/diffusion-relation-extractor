@@ -2,7 +2,8 @@
 # H126 on the training host: stop slot-born-run-1 after its current update, run tests[1] and tests[2], pin the H126
 # build only if both survive, and start the driver again in every case (on the new pin or on the unchanged one).
 # Before it: H126/bin holds the binaries of COMMIT with built.sha256, H126/src the commit's tracked files with
-# SOURCE_COMMIT, and work/h126-build/status the line of the passed unit tests.
+# SOURCE_COMMIT, and work/h126-build/status the line of the passed unit tests. Each run writes its test results to
+# a new directory H126/runs/UTC-TIME and removes nothing an earlier run wrote.
 # usage: run_and_pin.sh COMMIT
 set -uo pipefail
 COMMIT=$1; OLD=75c9f5c6; OLD_COMMIT=75c9f5c6491860904dd5b357a029e1f5b9f880c4
@@ -22,19 +23,28 @@ start_driver(){
   systemctl --user reset-failed "$UNIT" 2>/dev/null
   if systemctl --user start "$UNIT"; then log "driver started on $(tail -1 "$R/binaries.sha256")"; else log "DRIVER START FAILED"; fi
 }
+RUN=$H/runs/$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$H/runs" && mkdir "$RUN" || refuse "cannot create the new result directory $RUN"
 touch "$R/STOP" || refuse "cannot write STOP"
 trap start_driver EXIT
 log "STOP written; waiting for the driver to end its current update or document"
 while systemctl --user is-active -q "$UNIT"; do sleep 10; done
 log "driver stopped; run/latest next_step $(jq .next_step "$R/run/latest/resume.json")"
 
-bash "$T/tier2_fixed_check.sh" > "$H/tier2.log" 2>&1
-VERDICT=$(jq -r .verdict "$H/tier2/result.json" 2>/dev/null || echo MISSING)
+# One test's verdict: only from the result its script wrote into this run's new directory, after exiting 0.
+verdict_of(){ # tier script
+  local out="$RUN/tier$1" rc=0
+  OUT="$out" bash "$T/$2" > "$RUN/tier$1.log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then echo "MISSING (script exit $rc)"; return; fi
+  jq -er .verdict "$out/result.json" 2>/dev/null || echo "MISSING (no result)"
+}
+log "results of this run in $RUN"
+
+VERDICT=$(verdict_of 2 tier2_fixed_check.sh)
 log "tests[1] verdict $VERDICT"
 [ "$VERDICT" = SURVIVES ] || { log "not deployed: tests[1] $VERDICT"; exit 0; }
 
-bash "$T/tier3_train_probe.sh" > "$H/tier3.log" 2>&1
-VERDICT=$(jq -r .verdict "$H/tier3/result.json" 2>/dev/null || echo MISSING)
+VERDICT=$(verdict_of 3 tier3_train_probe.sh)
 log "tests[2] verdict $VERDICT"
 [ "$VERDICT" = SURVIVES ] || { log "not deployed: tests[2] $VERDICT"; exit 0; }
 
