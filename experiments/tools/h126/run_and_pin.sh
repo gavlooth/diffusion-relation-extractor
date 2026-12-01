@@ -2,8 +2,8 @@
 # H126 on the training host: stop slot-born-run-1 after its current update, run tests[1] and tests[2], pin the H126
 # build only if both survive, and start the driver again in every case (on the new pin or on the unchanged one).
 # Before it: H126/bin holds the binaries of COMMIT with built.sha256, H126/src the commit's tracked files with
-# SOURCE_COMMIT, and work/h126-build/status the line of the passed unit tests. Each run writes its test results to
-# a new directory H126/runs/UTC-TIME and removes nothing an earlier run wrote.
+# SOURCE_COMMIT, and work/h126-build the two unit-test logs of that build. Each run writes its test results to a
+# new directory H126/runs/UTC-TIME and removes nothing an earlier run wrote.
 # usage: run_and_pin.sh COMMIT
 set -uo pipefail
 COMMIT=$1; OLD=75c9f5c6; OLD_COMMIT=75c9f5c6491860904dd5b357a029e1f5b9f880c4
@@ -15,7 +15,13 @@ refuse(){ log "$1; nothing done"; exit 1; }
 [ "$(tail -1 "$H/bin/built.sha256")" = "source $COMMIT" ] || refuse "built.sha256 is not of $COMMIT"
 (cd "$H/bin" && sha256sum -c --quiet <(grep -v '^source' built.sha256)) || refuse "the H126 binaries differ from built.sha256"
 [ "$(cat "$H/src/SOURCE_COMMIT")" = "$COMMIT" ] || refuse "the staged source is not $COMMIT"
-grep -q "TIER1 DONE rc=0" "$X/work/h126-build/status" || refuse "tests[0] has not passed"
+# tests[0]: each unit-test log is written after this build and ends in a complete summary, every expected test
+# passed and none failed (24: slot_born:: and triplet_head::tests; 10: extract::live_tests and the opening trace).
+unit_tests_passed(){ # log expected-count
+  [ "$1" -nt "$H/bin/built.sha256" ] && grep -q "^test result: ok\. $2 passed; 0 failed" "$1"
+}
+unit_tests_passed "$X/work/h126-build/final-relations-tests.log" 24 && unit_tests_passed "$X/work/h126-build/final-root-tests.log" 10 \
+  || refuse "tests[0] has not passed on this build"
 [ "$(tail -1 "$R/binaries.sha256")" = "source $OLD_COMMIT" ] || refuse "the run's pin is not $OLD_COMMIT"
 
 start_driver(){
