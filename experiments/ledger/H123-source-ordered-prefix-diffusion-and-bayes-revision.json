@@ -2,7 +2,7 @@
   "id": "H123-source-ordered-prefix-diffusion-and-bayes-revision",
   "created": "2026-12-01T08:00:00Z",
   "revised": "2026-12-01, after one independent falsification-critic pass on 3659f296 (verdict revise, four required changes applied in this commit): (1) Tier 2 (tests[1]) now pairs unmodified source-9298 under the pre-H123 binary against converted source-9298 under the H123 binary on the exact same 4 quick-validation documents (16, 4, 17, 18) with identical decoding settings and gold-likelihood enabled, explicitly stating it bundles Bayes LOO revision + sorted newborn lifetimes + soft_evidence reset from [-2.66, -1.81] to softplus(0)=ln 2 (not unchanged weights), within 15 min total GPU. (2) decision_rule.note, entry.signature, and entry.guardrails now match 1-to-1; hidden_slot_relation_cosine is operationally defined from terminal_slot hidden[0]==true unit.above_1pct vectors; and the 8-validation window 9342..9678 explicitly uses no excluded adaptation window (under the owner's 2026-11-19 rule, a guardrail dip during adaptation triggers forward diagnosis rather than revert). (3) soft_evidence conversion is made consistent across change.code, change.migration, logging, and tests[2]: unconditionally reset denoiser.soft_evidence to [0.0, 0.0] (effective softplus(0)=ln 2 ≈ 0.6931, updating model.bpk, zeroing its Adam moment_1/moment_2/max_moment_2/time in optimizer.bpk, updating optimizer_inventory.json and manifest.json, and updating REVERSE_POLICY alongside COMPLETION_POLICY/REPORT_POLICY); log softplus(soft_evidence, 1.0) in production_triplet.rs. (4) Sort gold identities [subject_entity, object_entity, label] in lockstep with gold_triplets (with [subject_entity, object_entity] tie-breaker) so GoldLikelihoodRun::new keeps entity_triple aligned; include docs/references/soft_diffusion.md (dated D9 addition) and docs/slots_born_design.md updates; filter reverse:: in tests[0]. Also folded in optional notes: remove obsolete CallReport.place_cutoff and note partial-label own-row rank compression in confounders[0].",
-  "status": "approved",
+  "status": "killed",
   "pipeline": "dedicated",
   "summary": "Replace H120's killed random-lifetime slot permutation with source-ordered prefix diffusion (order-statistic prefix survival in canonical source span order), replace H110's held-vs-selected eviction competition with exact Bayes leave-one-out majority-disagreement revision (remask iff P(held | rest) < 1/2), and enforce D3 non-negative soft evidence via softplus(kappa). Deploy from clean pre-H120 checkpoint 9298.",
   "requested_by": "Owner, 2026-12-01: after root-cause diagnosis of H120's duplicate-collapse pathology ('as long as we have corrupt/uncorapt is fine, proceed with your plun, but first delete any reduntant checkpoints to clear space').",
@@ -109,5 +109,14 @@
     "status": "approved",
     "notes": "One independent falsification-critic pass on 3659f296 (2026-12-01): verdict REVISE with 4 required changes (same-checkpoint Tier 2 on source-9298, 1-to-1 decision_rule/signature/guardrails & operational hidden_slot_relation_cosine definition, consistent soft_evidence softplus conversion/logging, lockstep GoldTriplet/entity_triple sorting & docs updates). All 4 required changes and optional cleanups applied in this commit. No further review rounds unless the mechanism changes."
   },
-  "decision": null
+  "decision": {
+    "verdict": "KILLED",
+    "date": "2026-12-01",
+    "tier": 2,
+    "summary": "Tier 1 CPU unit tests PASSED (72/72: 61 diffusion-relation-extractor + 11 dre-relations, commit 027671e6). Tier 2 paired 4-document GPU check on source-9298 (docs 16, 4, 17, 18, gold-likelihood on, experiments/results/H123/tier-2.json) KILLED H123 on its pre-registered zero-tolerance guardrails: evicted_fields dropped -773 (1098 -> 325, -70.4%, signature PASS), distinct_terminal_tuples rose +23 (203 -> 226), hidden_slot_relation_cosine fell -0.115 (0.659 -> 0.544), but last_call_right_facts dropped -1 (8 -> 7; doc 16 4 -> 3) and terminal_complete_labelled_facts dropped -1 (12 -> 11; doc 16 5 -> 3, doc 17 5 -> 6). An 8-document diagnostic extension on source-9298 (docs 16, 4, 17, 18, 2, 34, 5, 3; doc 26 hit 300 s timeout) confirmed temperature-0.1 Bayes LOO revision cut evicted fields -80.0% (2523 -> 511) and raised distinct terminal tuples +70 (379 -> 449), while also cutting returned_changed -73.8% (741 -> 194, 5x drop on doc 16: 57 -> 11), with right 9 -> 8, wrong 2 -> 4, complete 14 -> 13. Tier 3 and deployment were not run. Follow-up H124 drops the killed temperature-0.1 Bayes LOO revision and isolates source-ordered prefix diffusion + non-negative softplus soft evidence.",
+    "artifacts": [
+      "experiments/results/H123/tier-2.json",
+      "experiments/results/H123/conversion-9298.json"
+    ]
+  }
 }
