@@ -82,10 +82,9 @@ pub(crate) struct DocumentGoldLikelihood {
 const PLACEMENT_SEED:u64=0;
 pub(crate) struct GoldLikelihoodRun {
     gold:Vec<GoldTriplet>,
-    /// The document's facts by descending keyed lifetime (`creation_order`) and its placement key.
+    /// Source-ordered facts paired with descending order-statistic lifetimes (`creation_order`) and placement key.
     order:Vec<(usize,f64)>,
     key:u64,
-    identities:Vec<[usize;3]>,
     fixed:Option<Vec<Option<(usize,usize)>>>,
     result:DocumentGoldLikelihood,
     /// Circuit queries this run made (H099 part B cost profile).
@@ -193,12 +192,11 @@ impl GoldLikelihoodRun {
     /// The document in physical `row` of `context` (one document per row).
     pub(crate) fn new(config:&RelationExtractorConfig,example:&ProductionExample,context:&SourcePointerContext,row:usize)->Result<Self,String>{
         let doc=Document{example:0,row,document:0,first_token:0};
-        let identities=gold_identities(example,config)?;
         let gold=gold_triplets(example,config,context,&doc)?;
         let result=DocumentGoldLikelihood{labelled_facts:gold.len(),exhaustive:example.trusted_facts.is_some(),..Default::default()};
         let key=source_key(example,0,0,PLACEMENT_SEED);
         let order=creation_order(gold.len(),PLACEMENT_SEED,key);
-        Ok(Self{gold,order,key,identities,fixed:None,result,queries:GoldQueries::default()})
+        Ok(Self{gold,order,key,fixed:None,result,queries:GoldQueries::default()})
     }
     /// Measure the document of physical `row` on `step` (a call over any number of rows). Every
     /// fact's queries are slot queries of one condition: one sweep of it per circuit, then all of
@@ -290,7 +288,7 @@ impl GoldLikelihoodRun {
         }
         let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
         let soft_rows=soft.filter(|_|fixed.iter().any(Option::is_some)).map(|mask|mask.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())).transpose()?;
-        for (index,(fact,(plan,fixed_slot,rematched_slot,cost_slot,reveal))) in self.gold.iter().zip(plans).enumerate(){
+        for (fact,(plan,fixed_slot,rematched_slot,cost_slot,reveal)) in self.gold.iter().zip(plans){
             let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
                 let mask=soft?;let owner=slot_owners[slot];
                 if !mask.present[owner] || state.revealed_indices()[owner][0].is_some(){return None;}
@@ -315,7 +313,7 @@ impl GoldLikelihoodRun {
                 let owner=slot_owners[slot];
                 reveal_curve(&marginal[owner*labels..(owner+1)*labels],&reveal_laws[range],fact.label)
             }).transpose()?;
-            row_call.targets.push(GoldTarget{entity_triple:self.identities[index],fixed,rematched,cost_matched,decoding_fixed,
+            row_call.targets.push(GoldTarget{entity_triple:fact.entity_triple,fixed,rematched,cost_matched,decoding_fixed,
                 fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
                 input_soft_relation_argmax,relation_reveal});
         }

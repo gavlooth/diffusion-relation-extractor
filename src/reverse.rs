@@ -84,14 +84,19 @@ impl TrajectoryState {
             committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new()})
     }
 
-    /// Appends the plan's newborns, each with its reveal levels drawn by the forward law between
-    /// the plan's next level and its birth level (`slot_reveal_levels`).
+    /// Appends the plan's newborns, each with its reveal levels drawn by the forward order-statistic
+    /// law between the plan's next level and its birth level (H123): lifetimes τ_0 ≥ … ≥ τ_{B-1}
+    /// drawn i.i.d. in (next_level, birth_level] and sorted descending, then r_f = τ(1 - u_f).
     pub(crate) fn append_births(&mut self,plan:&SlotBirthPlan,rng:&mut impl Rng)->Result<(),String> {
         if plan.first_newborn_id!=self.slots {return Err("birth plan belongs to a different pre-opening state".into());}
         self.slots=self.slots.checked_add(plan.newborn_count).ok_or("birth ID overflow")?;
         self.birth_levels.resize(self.slots,plan.birth_level);
-        for _ in 0..plan.newborn_count {
-            self.reveal_levels.push(slot_reveal_levels(plan.next_level,plan.birth_level,std::array::from_fn(|_|rng.random::<f64>())));
+        let mut lifetimes=(0..plan.newborn_count)
+            .map(|_|plan.birth_level-(plan.birth_level-plan.next_level)*rng.random::<f64>())
+            .collect::<Vec<_>>();
+        lifetimes.sort_unstable_by(|a,b|b.total_cmp(a));
+        for tau in lifetimes {
+            self.reveal_levels.push(std::array::from_fn(|_|tau*(1.0-rng.random::<f64>())));
         }
         Ok(())
     }
@@ -159,8 +164,8 @@ pub(crate) struct CallReport {
     pub kept_fields:usize,pub kept_commit_sum:f64,pub kept_now_sum:f64,
     pub remasked_commit_sum:f64,pub remasked_now_sum:f64,pub candidate_sum:f64,
     /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
-    /// hidden ∅ fields; the score of the last place.
-    pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,pub place_cutoff:Option<f64>,
+    /// hidden ∅ fields.
+    pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,
     /// Logging only: the held predictions at the call's start with this call's held-row scores
     /// r_f, and the candidates the dependence check selected (fallback included) with c_i.
     pub held:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
@@ -244,18 +249,14 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
-    // Simplification X25 (H110 project design, not an owner-approved choice): held predictions
-    // compete with selected candidates; prior commits may be re-masked below the held-row cutoff.
-    // The held predictions keep the first |held| places of held ∪ selected (held first at equal
-    // score, then field order); the ones outside are re-masked.
-    let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
-        .chain(chosen.iter().map(|&i|(candidates[i].1,false,fields[i]))).collect::<Vec<_>>();
-    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    report.place_cutoff=revealed.len().checked_sub(1).map(|i|ranked[i].0);
-    for (i,(score,already,field)) in ranked.into_iter().enumerate() {
-        if !already {continue;}
+    // Exact Bayes leave-one-out revision (H123, D2/D8): re-mask a held predicted field iff the
+    // learned circuit's own leave-one-out posterior places less than half its mass on the held
+    // value (r_f = log P(held | rest) < -ln 2). Unrelated committing slots never evict supported
+    // held fields; supplied fields never appear in `revealed`.
+    let bayes_cutoff=-std::f64::consts::LN_2;
+    for (&field,&score) in revealed.iter().zip(&remask) {
         let old_score=state.committed_scores[&field];
-        if i<revealed.len() {
+        if score>=bayes_cutoff {
             report.kept_fields+=1;report.kept_commit_sum+=old_score;report.kept_now_sum+=score;
         } else {
             let value=state.revealed.remove(&field).expect("predicted field");
@@ -265,7 +266,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
             state.remasked_values.insert(field,value);report.remasked.push(field);
         }
     }
-    // Every selected candidate commits, also one ranked below the last place.
+    // Every selected candidate commits.
     for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]),candidates[i].1)?;}
     Ok(report)
 }

@@ -148,15 +148,21 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     close_named("closed input is pure E_MASK",&values(&closed.hidden),&values(&base.hidden),1e-6);
     assert!(closed.soft_mask_strength.is_some()&&closed.heads.virtual_evidence.is_some(),"λ stays the evidence strength");
     let factors=read.heads.virtual_evidence.clone().unwrap();
-    assert!(values(&factors.relation).iter().chain(&values(&factors.relation_empty)).all(|&v|v==0.0),"κ starts at 0");
+    let lambda0=values(read.soft_mask_strength.as_ref().unwrap());
+    let ln2=2.0f32.ln();
+    close_named("κ starts at softplus(0) = ln 2",&values(&factors.relation),&[ln2*lambda0[0]*0.6f32.ln(),ln2*lambda0[0]*0.3f32.ln(),ln2*lambda0[0]*0.1f32.ln(),
+        ln2*lambda0[5]*0.5f32.ln(),ln2*lambda0[5]*0.1f32.ln(),ln2*lambda0[5]*0.4f32.ln()],1e-5);
     set(&mut fixture.head.soft_evidence,float(vec![0.5,-0.25],[2],device));
+    let sp=|x:f32| (1.0f32+x.exp()).ln();
+    let (kr,ke)=(sp(0.5),sp(-0.25));
+    assert!(kr>0.0 && ke>0.0,"softplus keeps κ strictly positive even for negative raw parameters");
     let read=fixture.run(&soft);let lambda=values(read.soft_mask_strength.as_ref().unwrap());
     let factors=read.heads.virtual_evidence.unwrap();
     let relation=values(&factors.relation);
-    close_named("relation factor",&relation,&[0.5*lambda[0]*0.6f32.ln(),0.5*lambda[0]*0.3f32.ln(),0.5*lambda[0]*0.1f32.ln(),
-        0.5*lambda[5]*0.5f32.ln(),0.5*lambda[5]*0.1f32.ln(),0.5*lambda[5]*0.4f32.ln()],1e-5);
-    close_named("EMPTY factor",&values(&factors.relation_empty),&[0.5*lambda[0]*0.1f32.ln(),0.5*lambda[5]*0.4f32.ln()],1e-5);
-    close_named("⊥ factor",&values(&factors.endpoint_missing)[..4],&[1,2,3,4].map(|f|-0.25*lambda[f]*0.1f32.ln()),1e-5);
+    close_named("relation factor",&relation,&[kr*lambda[0]*0.6f32.ln(),kr*lambda[0]*0.3f32.ln(),kr*lambda[0]*0.1f32.ln(),
+        kr*lambda[5]*0.5f32.ln(),kr*lambda[5]*0.1f32.ln(),kr*lambda[5]*0.4f32.ln()],1e-5);
+    close_named("EMPTY factor",&values(&factors.relation_empty),&[kr*lambda[0]*0.1f32.ln(),kr*lambda[5]*0.4f32.ln()],1e-5);
+    close_named("⊥ factor",&values(&factors.endpoint_missing)[..4],&[1,2,3,4].map(|f|ke*lambda[f]*0.1f32.ln()),1e-5);
     let endpoint=values(&factors.endpoints[0]);
     let [_,_,width,bytes]=factors.endpoints[0].dims();
     let canonical=values(&mask.canonical[0]);
@@ -165,7 +171,7 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
         for point in fixture.reference.legal_pairs(slot) {
             let index=fixture.reference.canonical_index(slot,*point).unwrap();
             let mass=canonical[slot*support+index];
-            let expected=if mass==0.0 {0.0} else {-0.25*lambda[slot*5+1]*mass.ln()};
+            let expected=if mass==0.0 {0.0} else {ke*lambda[slot*5+1]*mass.ln()};
             let actual=endpoint[(slot*width+point.token)*bytes+point.byte_offset];
             close_named("canonical byte factor",&[actual],&[expected],1e-5);
         }

@@ -113,7 +113,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
         if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}
         if let Some(target)=&cost_matched {row_call.cost_matched_assigned+=1;row_call.cost_matched_log_p_sum+=target.log_p;}
         let empty=fixed_slot.map(|slot|f64::from(empties[slot_owners[slot]]));
-        row_call.targets.push(GoldTarget{entity_triple:run.identities[index],fixed,rematched,cost_matched,decoding_fixed,
+        row_call.targets.push(GoldTarget{entity_triple:fact.entity_triple,fixed,rematched,cost_matched,decoding_fixed,
             fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
             input_soft_relation_argmax,relation_reveal:reveal.map(|(slot,alias)|reveal_curve(&unit,&evidence,document,slot_owners[slot],slot,fact,alias)).transpose()?});
     }
@@ -140,14 +140,15 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
     let domains=RelationDomains::all(&plan,3,no_relation,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let gold=vec![GoldTriplet{label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
-        GoldTriplet{label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
+        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
     let cache=head.prepare(features.clone(),features,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let key=7;
     let order=creation_order(gold.len(),PLACEMENT_SEED,key);
     let (first,second)=(order[0].0,order[1].0);
-    let mut run=GoldLikelihoodRun{gold:gold.clone(),order,key,identities:vec![[0,1,0],[1,0,1]],fixed:None,
+    assert_eq!((first,second),(0,1),"H123 source-ordered placement preserves ascending fact order");
+    let mut run=GoldLikelihoodRun{gold:gold.clone(),order,key,fixed:None,
         result:DocumentGoldLikelihood::default(),queries:GoldQueries::default()};
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
     let shown=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,

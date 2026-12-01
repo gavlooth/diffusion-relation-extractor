@@ -40,6 +40,7 @@ struct RawAlternative {
 
 #[derive(Clone, Debug)]
 struct GoldTriplet {
+    entity_triple: [usize; 3],
     label: usize,
     alternatives: Vec<RawAlternative>,
 }
@@ -47,6 +48,16 @@ impl GoldTriplet {
     fn assignment(value:&RawAlternative)->FieldAssignment {
         FieldAssignment { relation:value.tokens[0], endpoints:std::array::from_fn(|i|
             PointerEndpoint{token:value.tokens[i+1],byte_offset:value.bytes[i]}) }
+    }
+    /// Canonical source span sort key (H123): minimum legal alias coordinates
+    /// `(subj_start_tok, subj_start_byte, subj_end_tok, subj_end_byte, obj_start_tok, obj_start_byte,
+    /// obj_end_tok, obj_end_byte, label, subject_entity, object_entity)`.
+    fn source_order_key(&self) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) {
+        self.alternatives.iter().map(|a| (
+            a.tokens[1], a.bytes[0], a.tokens[2], a.bytes[1],
+            a.tokens[3], a.bytes[2], a.tokens[4], a.bytes[3],
+            self.label, self.entity_triple[0], self.entity_triple[1],
+        )).min().expect("gold triplet has at least one legal alternative")
     }
 }
 
@@ -97,8 +108,11 @@ fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
             return Err(format!("gold triplet ({},{},{}) has no exact source representation in {}; refusing to drop a positive",
                 subject_entity, object_entity, label, example.record.id));
         }
-        gold.push(GoldTriplet { label, alternatives: alternatives.into_iter().collect() });
+        gold.push(GoldTriplet { entity_triple: [subject_entity, object_entity, label], label, alternatives: alternatives.into_iter().collect() });
     }
+    // H123: sort gold facts deterministically in canonical source span order so slot i owns
+    // the i-th fact in source order (breaking symmetry without model-cost lock-in).
+    gold.sort_unstable_by_key(GoldTriplet::source_order_key);
     Ok(gold)
 }
 
@@ -194,13 +208,15 @@ struct Survivor {
     levels:[f64;CHAIN_FIELDS],
 }
 
-/// Every fact with its keyed forward lifetime τ (the fact exists at level t while t ≤ τ), highest
-/// lifetime first, ties by index: the order in which reversing from t=1 creates the facts, so the
-/// order in which a row's slots hold them.
+/// Order-statistic lifetimes paired with source-ordered facts (H123): draw `facts` i.i.d. keyed
+/// uniforms, sort them descending τ_(0) ≥ τ_(1) ≥ … ≥ τ_(F-1), and assign τ_(i) to source-ordered
+/// fact `i`. Surviving facts at level t are always the source-ordered prefix of size K_t ~ Bin(F, 1 - t),
+/// preserving the exact H108/H112 negative-binomial missing-count posterior while anchoring each
+/// slot index to source order.
 fn creation_order(facts:usize,seed:u64,key:u64)->Vec<(usize,f64)>{
-    let mut order=(0..facts).map(|fact|(fact,f64::from(indexed_uniform(seed,key,0,fact,0,LIFETIME_PURPOSE)))).collect::<Vec<_>>();
-    order.sort_unstable_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    order
+    let mut lifetimes=(0..facts).map(|fact|f64::from(indexed_uniform(seed,key,0,fact,0,LIFETIME_PURPOSE))).collect::<Vec<_>>();
+    lifetimes.sort_unstable_by(|a,b|b.total_cmp(a));
+    lifetimes.into_iter().enumerate().collect()
 }
 
 /// The keyed choice among `aliases` aliases of a fact.
@@ -1083,11 +1099,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         }
     }
     metric[M::Microbatches as usize]=1.0;
-    use dre_relations::triplet_head::soft_mask_scalars;
+    use dre_relations::triplet_head::{soft_evidence_strength,soft_mask_scalars};
     let scalar=|p|soft_mask_scalars(p).map(|v|host(v.inner())[0]);
     let [rs,ra,rb]=scalar(&model.denoiser.soft_mask_relation);
     let [es,ea,eb]=scalar(&model.denoiser.soft_mask_endpoint);
-    let k=host(model.denoiser.soft_evidence.val().inner());
+    let k=host(soft_evidence_strength(model.denoiser.soft_evidence.val()).inner());
     for (m,v) in [(M::SoftMaskScaleRelation,rs),(M::SoftMaskSteepnessRelation,ra),(M::SoftMaskCentreRelation,rb),
         (M::SoftMaskScaleEndpoint,es),(M::SoftMaskSteepnessEndpoint,ea),(M::SoftMaskCentreEndpoint,eb),
         (M::SoftEvidenceRelation,k[0]),(M::SoftEvidenceEndpoint,k[1])]{metric[m as usize]=v;}

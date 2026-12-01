@@ -554,9 +554,12 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
             level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
         Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) => Some("v15 checkpoint: its count network lacks the H095 state inputs; \
             convert it with convert_bundle count-inputs"),
-        Some(crate::config::TRIPLET_MODEL) if manifest.ablation_switches.get("completion_policy").map(String::as_str)
-            ==Some(super::checkpoint_conversion::MATCHED_PLACEMENT_POLICY) =>
-            Some("objective that placed facts by cost matching: convert with convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256"),
+        Some(crate::config::TRIPLET_MODEL) if matches!(
+            manifest.ablation_switches.get("completion_policy").map(String::as_str),
+            Some(super::checkpoint_conversion::MATCHED_PLACEMENT_POLICY | super::checkpoint_conversion::H120_PLACEMENT_POLICY)
+        ) || manifest.ablation_switches.get("reverse_policy").map(String::as_str)
+            == Some(super::checkpoint_conversion::HELD_COMPETITION_REVERSE_POLICY) =>
+            Some("superseded pre-H123 objective/reverse policy: convert with convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256"),
         _ => None,
     };
     if let Some(conversion) = conversion { return Err(BundleError::Format(conversion.into())); }

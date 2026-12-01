@@ -45,17 +45,19 @@ pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_f
 /// Nested whole-fact deletion at level t, then independent masking of a survivor's fields.
 pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
-/// slots with local revisable EMPTY, held-row leave-one-out re-masking and δ below threshold.
-pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_held_row_remask_delta_threshold_v1";
-/// Gold facts placed on slots by the forward draw after the opening decision (H120): newborn and
-/// hidden slots take the uncovered facts in descending lifetime order, and an own-trajectory slot
-/// whose shown values agree with a fact keeps it. A bundle saved under placement by cost matching
-/// converts with `convert_bundle objective`.
-pub const COMPLETION_POLICY:&str="slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2";
-/// D9: first, growth-free and terminal readouts; the gold log probability at the slots training's
-/// placement gives the facts (held from the first frame, and placed again on each frame), with the
-/// cost-matched number of earlier reports beside it (H120).
-pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2";
+/// slots with local revisable EMPTY, descending order-statistic newborn lifetimes, exact Bayes
+/// leave-one-out revision (r_f < -ln 2) and δ below threshold (H123).
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_bayes_loo_revision_v2";
+/// Source-ordered prefix diffusion (H123): gold facts are sorted canonically by minimum alias
+/// source span coordinates and paired with descending order-statistic lifetimes τ_(0) ≥ … ≥ τ_(F-1),
+/// so forward survivors are always the source-ordered prefix and newborn/hidden slots take remaining
+/// facts in ascending source order (agreeing showing slots keep their fact). Earlier cost-matched
+/// and random-lifetime bundles convert with `convert_bundle objective`.
+pub const COMPLETION_POLICY:&str="slot_born_source_ordered_prefix_diffusion_v3";
+/// D9: first, growth-free and terminal readouts; the gold log probability at the slots source-ordered
+/// training placement gives the facts (held from the first frame, and placed again on each frame),
+/// with the cost-matched number of earlier reports beside it (H123).
+pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_source_order_cost_matched_beside_v3";
 /// How a document's slots come to exist, written into bundle manifests.
 pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";

@@ -37,10 +37,11 @@ The first integrated CPU run passed 20 of 23 selected relation tests. After corr
 
 A clean document is a text and a trusted set of F facts. The noise level t lies in [0,1] (S2: continuous t, uniform in training).
 
-**Forward.**
-- Each fact i draws τ_i ~ U(0,1) and exists at level t if and only if t ≤ τ_i. A fact therefore survives with probability 1 − t (S2's masking probability t, applied to the whole slot), and deletion is nested in t.
-- A surviving fact's fields are masked independently with probability t/τ_i.
-- The state s_t holds the surviving slots. The missing count is m_t = F − |s_t|.
+**Forward (H123 source-ordered prefix diffusion).**
+- Sort the document's $F$ clean facts canonically by minimum alias source span coordinates `(subj_start, subj_end, obj_start, obj_end, label, subject_entity, object_entity)`.
+- Draw $F$ i.i.d. uniforms $u_0, \dots, u_{F-1} \sim U(0,1)$, sort them descending $\tau_{(0)} \ge \dots \ge \tau_{(F-1)}$, and assign lifetime $\tau_{(i)}$ to source-ordered fact $i$. Fact $i$ exists at level $t$ iff $t \le \tau_{(i)}$, so the surviving set is always the exact source-ordered prefix of size $K_t \sim \text{Bin}(F, 1-t)$ (keeping the H108/H112 negative-binomial missing-count posterior exact).
+- A surviving fact's fields are masked independently with probability $t/\tau_{(i)}$.
+- The state $s_t$ holds the surviving slots. The missing count is $m_t = F - |s_t|$.
 
 **The missing-count law q_θ(m | s_t)** (review item 7):
 - It is a normalised categorical over m = 0, …, M − |s_t|, where M is the memory ceiling, so it can never ask for slots that do not fit.
@@ -58,10 +59,10 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
    - Not due otherwise: open nothing; set t′ = t/2.
    - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate. At capacity the law holds m = 0 only, so c\* = 0 and the rule above decides; the exit is labelled capacity.
    - There is no other stop: the H097 futility rule and its patience constant, and the U < 1/2 rule, are deleted (H113). What that gives up: an escape while openings continue, and an uncertainty veto.
-4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t. Each newborn slot draws one lifetime τ ~ U(t′, t] and each of its fields a reveal level r = τ(1 − u) ∈ (0, τ] (design §1's forward law, one lifetime per slot as training's forward corruption draws it); the levels are stored with the state and never redrawn.
+4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t. For a batch of $B$ newborns in $(t', t]$, draw $B$ i.i.d. lifetimes in $(t', t]$, sort them descending $\tau_0 \ge \dots \ge \tau_{B-1}$ (matching the conditional order-statistic law, H123), and for each newborn draw reveal levels $r_f = \tau(1 - u_f) \in (0, \tau]$; the levels are stored with the state and never redrawn.
 5. **Second pass and circuit** over all slots: the exact chain joint. EMPTY is an ordinary relation value with null endpoints. One joint draw is made:
-   - the call's marks are the due fields: a hidden field is due when its stored reveal level is at or above t′ (H113). A due field stays due until it commits, so a field the dependence check defers, or a held prediction re-masked by the place competition (which keeps its level), competes again at the next call without a new draw. For one field's first mark this is the old law, (t − t′)/t for a field of an older slot and the newborn rate above; the stored level adds memory;
-   - every mark is a candidate; S2 Algorithm 3's dependence deferral decides first, on the condition the draw used; learned re-masking may act while t′ > 0 (D2, D5), and a held prediction is re-masked only for a selected candidate that outranks it for the held places (H110; `src/reverse.rs`).
+   - the call's marks are the due fields: a hidden field is due when its stored reveal level is at or above t′ (H113). A due field stays due until it commits, so a field the dependence check defers, or a held prediction re-masked by revision (which keeps its level), competes again at the next call without a new draw;
+   - every mark is a candidate; S2 Algorithm 3's dependence deferral decides first, on the condition the draw used; exact Bayes leave-one-out revision acts while $t' > 0$ (D2, D5, H123): a held predicted field is re-masked iff its leave-one-out log-probability $r_f = \log P_\theta(v_{\text{held}} \mid x_{-f}) < -\ln 2$ (replacing H110's held-vs-selected place competition; `src/reverse.rs`).
 6. **Closing** (item 3). A slot closes when its relation field is revealed as EMPTY. It keeps its ID and stays in the chain, so a later re-mask can reopen it (D2). No slot is closed while its relation field is hidden, and no slot is closed in the call that created it.
 
 **Why the openings are rounded, not drawn.**

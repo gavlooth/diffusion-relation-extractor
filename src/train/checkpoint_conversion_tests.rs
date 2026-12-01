@@ -84,31 +84,61 @@ pub(crate) fn native_bundle(dir:&Path,step:usize)->PathBuf {
 
 /// The D9 report policy a bundle carried while cost matching was training's placement.
 const EARLIER_REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
-/// Rewrite a fresh bundle's objective identity as an earlier one: placement by cost matching and
-/// its report, under the joint weighting `weighting`.
+const H120_REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2";
+/// Rewrite a fresh bundle's objective/reverse identity as an earlier one: placement by cost
+/// matching, held-competition reverse rule, and cost-matched report under `weighting`.
 fn earlier_objective(config:&mut Value, manifest:&mut BundleManifest, weighting:&str) {
     config["train"]["joint_weighting_policy"]=json!(weighting);
+    config["reverse_policy"]=json!(HELD_COMPETITION_REVERSE_POLICY);
     config["completion_policy"]=json!(MATCHED_PLACEMENT_POLICY);
     config["report_policy"]=json!(EARLIER_REPORT_POLICY);
     manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(weighting).to_string());
+    manifest.ablation_switches.insert("reverse_policy".into(),HELD_COMPETITION_REVERSE_POLICY.into());
     manifest.ablation_switches.insert("completion_policy".into(),MATCHED_PLACEMENT_POLICY.into());
     manifest.ablation_switches.insert("report_policy".into(),EARLIER_REPORT_POLICY.into());
 }
 
-/// H120 (and T09 before it): a v18 bundle saved under placement by cost matching, with either
-/// joint weighting such a bundle carried, is refused by `load_bundle` with the conversion named.
-/// Converted, it loads and resumes under the current identities: weights, Adam state, optimizer
-/// inventory and resume file byte-identical, completed circuit momentum kept, only the unfinished
-/// circuit accumulation cleared. The source is unchanged and a wrong pin writes nothing.
+/// H123 (from pre-H120 cost matching and H120 random-lifetime bundles): a v18 bundle under either
+/// superseded policy is refused by `load_bundle` with the conversion named. Converted, it loads
+/// and resumes under the current identities: denoiser.soft_evidence is reset to [0, 0] with its
+/// Adam moments and clock zeroed, every other model tensor, Adam moment/clock, and resume file is
+/// byte-identical, completed circuit momentum is kept, and only the unfinished circuit accumulation
+/// is cleared. The source is unchanged and a wrong pin writes nothing.
 #[test]
 fn placement_by_cost_matching_converts_with_weights_and_optimizer_unchanged_cpu() {
-    for weighting in [objective::WHOLE_ROW_POLICY,crate::config::JOINT_WEIGHTING_POLICY] {
+    let cases = [
+        (objective::WHOLE_ROW_POLICY, MATCHED_PLACEMENT_POLICY, EARLIER_REPORT_POLICY),
+        (crate::config::JOINT_WEIGHTING_POLICY, MATCHED_PLACEMENT_POLICY, EARLIER_REPORT_POLICY),
+        (crate::config::JOINT_WEIGHTING_POLICY, H120_PLACEMENT_POLICY, H120_REPORT_POLICY),
+    ];
+    for (weighting, completion, report_policy) in cases {
         let root=Root::new();
         let source=native_bundle(&root.0,2);
         let mut manifest=closed_bundle(&source).unwrap();
         let mut config=read_json(&source.join(CONFIG_FILE)).unwrap();
-        earlier_objective(&mut config,&mut manifest,weighting);
+        config["train"]["joint_weighting_policy"]=json!(weighting);
+        config["reverse_policy"]=json!(HELD_COMPETITION_REVERSE_POLICY);
+        config["completion_policy"]=json!(completion);
+        config["report_policy"]=json!(report_policy);
+        manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(weighting).to_string());
+        manifest.ablation_switches.insert("reverse_policy".into(),HELD_COMPETITION_REVERSE_POLICY.into());
+        manifest.ablation_switches.insert("completion_policy".into(),completion.into());
+        manifest.ablation_switches.insert("report_policy".into(),report_policy.into());
         write_json(&source.join(CONFIG_FILE),&config).unwrap();
+        // Set negative soft_evidence in source model.bpk to verify conversion resets it to [0.0, 0.0].
+        let weights_path=source.join(WEIGHTS_FILE);
+        let w_reader=Reader::from_file_exact(&weights_path).unwrap();
+        let (w_meta,w_scalars)=(w_reader.metadata().clone(),w_reader.scalars().clone());
+        let mut w_data=w_reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+        let mut soft_id=None;
+        for t in &mut w_data {
+            if t.name=="denoiser.soft_evidence" {
+                soft_id=t.param_id;
+                *t=bridge::from_data(TensorData::new(vec![-2.6f32,-1.8f32],t.shape.to_vec()),t.name.clone(),t.param_id);
+            }
+        }
+        let soft_id=soft_id.expect("soft_evidence param_id");
+        write_pack(&weights_path,w_data,w_meta,w_scalars).unwrap();
         let file=source.join(CIRCUIT_MOMENTUM_FILE);
         let reader=Reader::from_file_exact(&file).unwrap();
         let (meta,scalars)=(reader.metadata().clone(),reader.scalars().clone());
@@ -117,35 +147,53 @@ fn placement_by_cost_matching_converts_with_weights_and_optimizer_unchanged_cpu(
             *t=bridge::from_data(TensorData::new(vec![1f32;t.shape.iter().product()],t.shape.to_vec()),t.name.clone(),t.param_id);
         }
         write_pack(&file,data,meta,scalars).unwrap();
-        update_files(&source,&mut manifest,&[CONFIG_FILE,CIRCUIT_MOMENTUM_FILE]).unwrap();
+        update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,CIRCUIT_MOMENTUM_FILE]).unwrap();
         write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
         let refused=super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).err()
-            .expect("a bundle saved under placement by cost matching does not load").to_string();
+            .expect("a bundle saved under superseded policy does not load").to_string();
         assert!(refused.contains("convert_bundle objective"),"{refused}");
         let pin=checksum(&source.join(MANIFEST_FILE)).unwrap();
         let target=root.0.join("new-policy");
         assert!(convert_objective(&source,&target,&"0".repeat(64)).is_err());
         assert!(!target.exists());
         let report=convert_objective(&source,&target,&pin).unwrap();
-        assert_eq!(report["source"],json!({"joint_weighting_policy":weighting,"completion_policy":MATCHED_PLACEMENT_POLICY,
-            "report_policy":EARLIER_REPORT_POLICY}));
+        assert_eq!(report["source"],json!({"joint_weighting_policy":weighting,"reverse_policy":HELD_COMPETITION_REVERSE_POLICY,
+            "completion_policy":completion,"report_policy":report_policy}));
         assert_eq!(report["target"],json!({"joint_weighting_policy":crate::config::JOINT_WEIGHTING_POLICY,
-            "completion_policy":crate::config::COMPLETION_POLICY,"report_policy":crate::config::REPORT_POLICY}));
+            "reverse_policy":crate::config::REVERSE_POLICY,"completion_policy":crate::config::COMPLETION_POLICY,
+            "report_policy":crate::config::REPORT_POLICY}));
         assert_eq!(closed_bundle(&source).unwrap(),manifest);
         let after=table(&target.join(CIRCUIT_MOMENTUM_FILE));
         for (name,t) in table(&file) {
             if name.starts_with("pending.") { assert!(floats(&after[&name]).iter().all(|&x| x==0.0)); }
             else { same_tensor(&t,&after[&name]); }
         }
-        for name in [WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE] {
-            assert_eq!(checksum(&source.join(name)).unwrap(),checksum(&target.join(name)).unwrap(),"{name} is copied unchanged");
+        let after_weights=table(&target.join(WEIGHTS_FILE));
+        for (name,t) in table(&weights_path) {
+            if name=="denoiser.soft_evidence" {
+                assert_eq!(floats(&after_weights[&name]),vec![0.0f64,0.0f64],"soft_evidence reset to [0, 0]");
+                assert_eq!(after_weights[&name].param_id,Some(soft_id));
+            } else {
+                same_tensor(&t,&after_weights[&name]);
+            }
         }
+        let after_opt=Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap();
+        if let Some(&clock)=after_opt.scalars().get(&format!("{soft_id}.momentum.time")) {
+            assert_eq!(usize::try_from(clock).unwrap(),0,"soft_evidence Adam clock zeroed");
+        }
+        for (name,t) in table(&source.join(OPTIMIZER_FILE)) {
+            let after_t=&table(&target.join(OPTIMIZER_FILE))[&name];
+            if t.param_id==Some(soft_id) { assert!(floats(after_t).iter().all(|&x| x==0.0),"soft_evidence moment zeroed"); }
+            else { same_tensor(&t,after_t); }
+        }
+        assert_eq!(checksum(&source.join(RESUME_FILE)).unwrap(),checksum(&target.join(RESUME_FILE)).unwrap(),"resume is copied unchanged");
         let converted=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
         assert!(converted.validated_resume.is_some(),"training resumes from the converted bundle");
-        assert_eq!((converted.config.completion_policy.as_str(),converted.config.report_policy.as_str()),
-            (crate::config::COMPLETION_POLICY,crate::config::REPORT_POLICY));
+        assert_eq!((converted.config.reverse_policy.as_str(),converted.config.completion_policy.as_str(),converted.config.report_policy.as_str()),
+            (crate::config::REVERSE_POLICY,crate::config::COMPLETION_POLICY,crate::config::REPORT_POLICY));
         let switches=closed_bundle(&target).unwrap().ablation_switches;
-        assert_eq!((switches["completion_policy"].as_str(),switches["report_policy"].as_str()),(crate::config::COMPLETION_POLICY,crate::config::REPORT_POLICY));
+        assert_eq!((switches["reverse_policy"].as_str(),switches["completion_policy"].as_str(),switches["report_policy"].as_str()),
+            (crate::config::REVERSE_POLICY,crate::config::COMPLETION_POLICY,crate::config::REPORT_POLICY));
         // A converted bundle is not a source again.
         assert!(convert_objective(&target,&root.0.join("again"),&checksum(&target.join(MANIFEST_FILE)).unwrap()).is_err());
     }
@@ -937,6 +985,7 @@ fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
     let (mut before,after)=(read_json(&source.join(CONFIG_FILE)).unwrap(),read_json(&target.join(CONFIG_FILE)).unwrap());
     before["model"]=json!(crate::config::TRIPLET_MODEL);
     before["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
+    before["reverse_policy"]=json!(crate::config::REVERSE_POLICY);
     before["completion_policy"]=json!(crate::config::COMPLETION_POLICY);
     before["report_policy"]=json!(crate::config::REPORT_POLICY);
     assert_eq!(before,after,"the config changes only its identity");
@@ -944,6 +993,7 @@ fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
     let mut switches=original.ablation_switches.clone();
     switches.insert("model".into(),crate::config::TRIPLET_MODEL.into());
     switches.insert("joint_weighting_policy".into(),json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
+    switches.insert("reverse_policy".into(),crate::config::REVERSE_POLICY.into());
     switches.insert("completion_policy".into(),crate::config::COMPLETION_POLICY.into());
     switches.insert("report_policy".into(),crate::config::REPORT_POLICY.into());
     switches.insert("count_baseline_conversion".into(),converted.ablation_switches["count_baseline_conversion"].clone());

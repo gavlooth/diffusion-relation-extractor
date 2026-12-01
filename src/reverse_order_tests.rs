@@ -1,34 +1,18 @@
-//! H110 fixtures for the order of the dependence check and re-masking in `reverse_call`
-//! (experiments/ledger/H110-re-mask-only-for-committing-challengers.json, tests[0]).
-//!
-//! Each fixture asserts the outcome of this commit's order. `DRE_REVERSE_ARM=parent` asserts the
-//! outcome of the previous order instead: experiments/tools/h110/fixtures.sh copies this file onto
-//! the implementation parent and runs it there, so both arms meet identical starting states, draws
-//! and RNG streams. Every fixture prints one `H110_FIXTURE` JSON line; fixtures.sh compares the
-//! two arms' lines (draws, scores, decisions, parity where the parent evicts nothing).
+//! H123 tests for Bayes leave-one-out revision (`r_f < -ln 2`) and descending order-statistic
+//! newborn lifetimes in `reverse_call` and `TrajectoryState::append_births`.
 use super::*;
 use dre_relations::slot_born::OpeningKind;
 use rand::{SeedableRng,rngs::StdRng};
 
 const TAU:f64=0.05;
 
-#[derive(Debug,Clone,Copy,PartialEq)]
-enum Arm {Parent,Treatment}
-fn arm()->Arm {
-    match std::env::var("DRE_REVERSE_ARM").as_deref() {Ok("parent")=>Arm::Parent,_=>Arm::Treatment}
-}
-
 fn at(slot:usize,field:usize)->FieldRef {FieldRef{slot,field}}
 
-/// A call on existing slots only; next = 0 is a trajectory's last call. Every hidden field of a
-/// `fixture` state has reveal level one, so it is due at any next level.
 fn plan(slots:usize,next:f64)->SlotBirthPlan {
     SlotBirthPlan{first_newborn_id:slots,newborn_count:0,birth_level:1.0,next_level:next,
         kind:if next==0.0 {OpeningKind::NaturalStop}else{OpeningKind::Continue},terminal:next==0.0,cap_terminal:false}
 }
 
-/// `slots` slots whose fields are all supplied (value 1) except the held predictions, revealed
-/// with their values, and the hidden fields.
 fn fixture(slots:usize,held:&[(FieldRef,usize)],hidden:&[FieldRef])->TrajectoryState {
     let open=held.iter().map(|&(field,_)|field).chain(hidden.iter().copied()).collect::<BTreeSet<_>>();
     let supplied=(0..slots).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|at(slot,field)))
@@ -39,41 +23,14 @@ fn fixture(slots:usize,held:&[(FieldRef,usize)],hidden:&[FieldRef])->TrajectoryS
     state
 }
 
-/// A joint over the values of a few fields: Eq. (12)'s δ from exact marginals.
-struct Joint {vars:Vec<FieldRef>,table:Vec<(Vec<usize>,f64)>}
-impl Joint {
-    fn mass(&self,fixed:&[(usize,usize)])->f64 {
-        self.table.iter().filter(|(row,_)|fixed.iter().all(|&(i,v)|row[i]==v)).map(|(_,p)|p).sum()
-    }
-    fn delta(&self,candidates:&[FieldRef],value:impl Fn(FieldRef)->usize)->Vec<f64> {
-        let all=candidates.iter().map(|&field|(self.vars.iter().position(|&v|v==field).expect("candidate outside the joint"),value(field)))
-            .collect::<Vec<_>>();
-        let joint=self.mass(&all).ln();
-        (0..all.len()).map(|k|{
-            let rest=all.iter().enumerate().filter(|&(j,_)|j!=k).map(|(_,&x)|x).collect::<Vec<_>>();
-            (joint-self.mass(&rest).ln()-self.mass(&[all[k]]).ln()).abs()
-        }).collect()
-    }
-}
-
-enum Delta {
-    /// δ per field, whatever the condition.
-    Scripted(BTreeMap<FieldRef,f64>),
-    /// Eq. (12) on an exact joint that ignores the condition.
-    Exact(Joint),
-    /// δ of `field` is `held` while `watch` is in the condition and 0 otherwise; every other δ is 0.
-    Sensitive{field:FieldRef,watch:FieldRef,held:f64},
-}
-
-/// A scripted call law that records the condition every query sees.
 struct Law {
-    facts:Vec<[usize;CHAIN_FIELDS]>,confidence:BTreeMap<FieldRef,f64>,held:BTreeMap<FieldRef,f64>,delta:Delta,
-    seen:Vec<(&'static str,Condition)>,scored:Vec<FieldRef>,asked:Vec<Vec<FieldRef>>,
+    facts:Vec<[usize;CHAIN_FIELDS]>,confidence:BTreeMap<FieldRef,f64>,held:BTreeMap<FieldRef,f64>,
+    delta:BTreeMap<FieldRef,f64>,seen:Vec<(&'static str,Condition)>,scored:Vec<FieldRef>,
 }
 impl Law {
-    fn new(slots:usize,confidence:&[(FieldRef,f64)],held:&[(FieldRef,f64)],delta:Delta)->Self {
-        Self{facts:vec![[1;CHAIN_FIELDS];slots],confidence:confidence.iter().copied().collect(),held:held.iter().copied().collect(),
-            delta,seen:Vec::new(),scored:Vec::new(),asked:Vec::new()}
+    fn new(slots:usize,confidence:&[(FieldRef,f64)],held:&[(FieldRef,f64)],delta:&[(FieldRef,f64)])->Self {
+        Self{facts:vec![[1;CHAIN_FIELDS];slots],confidence:confidence.iter().copied().collect(),
+            held:held.iter().copied().collect(),delta:delta.iter().copied().collect(),seen:Vec::new(),scored:Vec::new()}
     }
 }
 impl CallLaw for Law {
@@ -90,198 +47,91 @@ impl CallLaw for Law {
         self.scored=revealed.to_vec();
         Ok((hidden.iter().map(|f|self.confidence[f]).collect(),revealed.iter().map(|f|self.held[f]).collect()))
     }
-    fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+    fn dependence(&mut self,condition:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         self.seen.push(("dependence",condition.clone()));
-        self.asked.push(candidates.to_vec());
-        Ok(match &self.delta {
-            Delta::Scripted(delta)=>candidates.iter().map(|f|delta.get(f).copied().unwrap_or(0.0)).collect(),
-            Delta::Exact(joint)=>joint.delta(candidates,|f|draw.facts[f.slot][f.field]),
-            Delta::Sensitive{field,watch,held}=>candidates.iter()
-                .map(|f|if f==field && condition.values.contains_key(watch) {*held}else{0.0}).collect(),
-        })
+        Ok(candidates.iter().map(|f|self.delta.get(f).copied().unwrap_or(0.0)).collect())
     }
-}
-
-/// One call: its report, the state after it, and its JSON line.
-fn call(name:&str,state:&mut TrajectoryState,law:&mut Law,births:&SlotBirthPlan)->CallReport {
-    let start=state.condition();
-    let report=reverse_call(state,law,births,TAU).unwrap();
-    let fields=|list:&[FieldRef]|list.iter().map(|f|[f.slot,f.field]).collect::<Vec<_>>();
-    let mut committed=report.committed.iter().map(|&(f,v)|(f,v)).collect::<Vec<_>>();committed.sort();
-    let mut remasked=report.remasked.clone();remasked.sort();
-    let decisions=serde_json::json!({
-        "committed":committed.iter().map(|(f,v)|serde_json::json!([f.slot,f.field,format!("{v:?}")])).collect::<Vec<_>>(),
-        "evicted":fields(remasked.as_slice()),"candidates":report.candidates,"deferred":report.deferred,"dependence_sum":report.dependence_sum,
-        "kept":report.kept_fields,"returned_changed":report.returned_changed,"returned_same":report.returned_same,
-        "state":format!("{state:?}")});
-    println!("H110_FIXTURE {}",serde_json::json!({"fixture":name,"arm":format!("{:?}",arm()),"start":format!("{start:?}"),
-        "draw":format!("{:?}",law.facts),"held_scores":fields(law.scored.as_slice()),"asked":law.asked.iter().map(|a|fields(a.as_slice())).collect::<Vec<_>>(),
-        "seen":law.seen.iter().map(|(query,condition)|serde_json::json!([query,condition==&start])).collect::<Vec<_>>(),
-        "place_cutoff":report.place_cutoff,"decisions":decisions}));
-    // Supplied fields never compete: the held-row scores are asked for the held predictions only.
-    assert!(law.scored.iter().all(|f|state.supplied.get(f).is_none()));
-    assert!(report.remasked.iter().chain(report.committed.iter().map(|(f,_)|f)).all(|f|!state.supplied.contains_key(f)));
-    report
 }
 
 fn sorted(mut fields:Vec<FieldRef>)->Vec<FieldRef> {fields.sort();fields}
 fn committed(report:&CallReport)->Vec<FieldRef> {sorted(report.committed.iter().map(|&(f,_)|f).collect())}
 fn evicted(report:&CallReport)->Vec<FieldRef> {sorted(report.remasked.clone())}
-fn none()->Vec<FieldRef> {Vec::new()}
-/// In this arm, every query of a call sees the call's starting condition (treatment), or the
-/// dependence check sees the condition after the evictions (parent).
-fn assert_conditions(law:&Law,start:&Condition,after:&Condition) {
-    for (query,condition) in &law.seen {
-        let expected=if *query=="dependence" && arm()==Arm::Parent {after} else {start};
-        assert_eq!(condition,expected,"{query} condition");
-    }
-}
 
-/// Exact-law witness (critic): held A; marks B, C, D; B and D copies of one fair bit, C
-/// independent; c_B = c_D > r_A > c_C, so δ_B = δ_D = log 2 and δ_C = 0.
 #[test]
-fn three_mark_exact_law_witness_keeps_a_held_field_outranked_only_by_deferred_marks() {
-    let (a,b,c,d)=(at(0,0),at(1,0),at(2,0),at(3,0));
-    let mut state=fixture(4,&[(a,1)],&[b,c,d]);
-    let start=state.condition();
-    let joint=Joint{vars:vec![b,c,d],table:(1..=2).flat_map(|x|(1..=2).map(move |y|(vec![x,y,x],0.25))).collect()};
-    let mut law=Law::new(4,&[(b,-0.5),(c,-2.0),(d,-0.5)],&[(a,-1.0)],Delta::Exact(joint));
-    let report=call("witness",&mut state,&mut law,&plan(4,0.5));
-    let delta=match &law.delta {Delta::Exact(joint)=>joint.delta(&[b,c,d],|_|1),_=>unreachable!()};
-    assert!((delta[0]-2f64.ln()).abs()<1e-12 && delta[1].abs()<1e-12 && (delta[2]-2f64.ln()).abs()<1e-12);
-    assert_eq!(law.scored,[a]);
-    assert_eq!((committed(&report),report.deferred),(vec![c],2));
-    let mut after=start.clone();
-    if arm()==Arm::Parent {after.values.remove(&a);}
-    assert_conditions(&law,&start,&after);
-    match arm() {
-        Arm::Parent=>assert_eq!(evicted(&report),[a]),
-        Arm::Treatment=>{assert!(evicted(&report).is_empty());assert_eq!(state.value(a),Some(FieldValue::Value(1)));},
-    }
-}
-
-/// Two held below two contenders. Both commit (δ 0): both arms evict both. Both deferred with tied
-/// δ (copies of one fair bit, δ = log 2): the fallback commits the higher confidence; the
-/// treatment evicts only the lower held field, the parent both.
-#[test]
-fn two_held_below_two_contenders_committing_or_deferred_with_tied_delta() {
+fn bayes_loo_keeps_supported_held_fields_even_when_new_candidates_score_higher() {
     let (a1,a2,b,c)=(at(0,0),at(1,0),at(2,0),at(3,0));
-    let scores=([(b,-0.2),(c,-0.3)],[(a1,-1.0),(a2,-1.5)]);
     let mut state=fixture(4,&[(a1,1),(a2,1)],&[b,c]);
-    let mut law=Law::new(4,&scores.0,&scores.1,Delta::Scripted(BTreeMap::new()));
-    let report=call("two_held_committing",&mut state,&mut law,&plan(4,0.5));
-    assert_eq!((evicted(&report),committed(&report)),(vec![a1,a2],vec![b,c]));
-    // A later redraw returns a different value for an evicted field (and the same for the other).
-    let mut law=Law::new(4,&[(a1,-0.1),(a2,-0.1)],&[(b,-0.05),(c,-0.05)],Delta::Scripted(BTreeMap::new()));
-    law.facts[0][RELATION]=2;
-    let report=call("redraw_after_eviction",&mut state,&mut law,&plan(4,0.25));
-    assert_eq!((evicted(&report),committed(&report)),(none(),vec![a1,a2]));
-    assert_eq!((report.returned_changed,report.returned_same),(1,1));
-    assert_eq!(state.value(a1),Some(FieldValue::Value(2)));
-
-    let mut state=fixture(4,&[(a1,1),(a2,1)],&[b,c]);
-    let joint=Joint{vars:vec![b,c],table:(1..=2).map(|x|(vec![x,x],0.5)).collect()};
-    let mut law=Law::new(4,&scores.0,&scores.1,Delta::Exact(joint));
-    let report=call("two_held_tied_delta",&mut state,&mut law,&plan(4,0.5));
-    assert_eq!((committed(&report),report.deferred),(vec![b],1));
-    match arm() {
-        Arm::Parent=>assert_eq!(evicted(&report),[a1,a2]),
-        Arm::Treatment=>assert_eq!(evicted(&report),[a2]),
-    }
-}
-
-/// Held first at equal score; a selected candidate below the last place still commits; no marks;
-/// the last call commits every mark and re-masks nothing, in both arms.
-#[test]
-fn held_first_ties_commits_below_cutoff_no_marks_and_terminal_parity() {
-    let (a,b,c,d)=(at(0,0),at(1,0),at(2,0),at(3,0));
-    let mut state=fixture(2,&[(a,1)],&[b]);
-    let mut law=Law::new(2,&[(b,-0.5)],&[(a,-0.5)],Delta::Scripted(BTreeMap::new()));
-    let report=call("held_first_tie",&mut state,&mut law,&plan(2,0.5));
-    assert_eq!((evicted(&report),committed(&report)),(none(),vec![b]));
-
-    let mut state=fixture(2,&[(a,1)],&[b]);
-    let mut law=Law::new(2,&[(b,-3.0)],&[(a,-0.1)],Delta::Scripted(BTreeMap::new()));
-    let report=call("commit_below_cutoff",&mut state,&mut law,&plan(2,0.5));
-    assert_eq!((evicted(&report),committed(&report),report.place_cutoff),(none(),vec![b],Some(-0.1)));
-
-    let mut state=fixture(1,&[(a,1)],&[]);
-    let mut law=Law::new(1,&[],&[(a,-1.0)],Delta::Scripted(BTreeMap::new()));
-    let report=call("no_marks",&mut state,&mut law,&plan(1,0.5));
-    assert_eq!((evicted(&report),committed(&report),report.candidates),(none(),none(),0));
-    assert_eq!(law.scored,[a]);
-    assert!(law.asked.is_empty());
-
-    let mut state=fixture(4,&[(a,1)],&[b,c,d]);
-    let mut law=Law::new(4,&[(b,-0.5),(c,-2.0),(d,-0.5)],&[(a,-1.0)],Delta::Scripted(BTreeMap::new()));
-    let report=call("terminal",&mut state,&mut law,&plan(4,0.0));
-    assert_eq!((evicted(&report),committed(&report)),(none(),vec![b,c,d]));
-    assert!(law.asked.is_empty() && law.scored.is_empty());
-}
-
-/// δ of B depends on whether A is held. The treatment asks δ with A held (B deferred, A kept);
-/// the parent asks it after evicting A (B commits). The selected sets differ, as allowed.
-#[test]
-fn condition_sensitive_law_may_select_differently_from_the_parent() {
-    let (a,b,c)=(at(0,0),at(1,0),at(2,0));
-    let mut state=fixture(3,&[(a,1)],&[b,c]);
     let start=state.condition();
-    let mut law=Law::new(3,&[(b,-0.5),(c,-2.0)],&[(a,-1.0)],Delta::Sensitive{field:b,watch:a,held:0.9});
-    let report=call("condition_sensitive",&mut state,&mut law,&plan(3,0.5));
-    let mut after=start.clone();
-    if arm()==Arm::Parent {after.values.remove(&a);}
-    assert_conditions(&law,&start,&after);
-    match arm() {
-        Arm::Parent=>assert_eq!((evicted(&report),committed(&report)),(vec![a],vec![b,c])),
-        Arm::Treatment=>assert_eq!((evicted(&report),committed(&report)),(none(),vec![c])),
-    }
+    // Both held fields have P(held | rest) >= 0.5 (scores -0.4 and -ln(2)), while new candidates
+    // score much higher (-0.001). Neither held field is cannibalized.
+    let mut law=Law::new(4,&[(b,-0.001),(c,-0.001)],&[(a1,-0.4),(a2,-std::f64::consts::LN_2)],&[]);
+    let report=reverse_call(&mut state,&mut law,&plan(4,0.5),TAU).unwrap();
+    assert!(evicted(&report).is_empty(),"supported held fields must not be evicted by unrelated commits");
+    assert_eq!(committed(&report),vec![b,c]);
+    assert_eq!(report.kept_fields,2);
+    assert!(law.seen.iter().all(|(_,cond)|cond==&start),"every query sees the call's starting condition");
 }
 
-/// Randomized fixtures against the top-places oracle: selected S by δ < τ, else the lowest δ
-/// (then the higher confidence, then field order); the treatment re-masks exactly
-/// H ∖ Top_|H|(H ∪ S), the parent H ∖ Top_|H|(H ∪ marks); both commit all of S. Scores come from
-/// a small set so ties occur. In the treatment a nonterminal call never lowers the revealed count.
 #[test]
-fn randomized_calls_match_the_top_places_oracle() {
-    let levels=[-0.5,-1.0,-1.5,-2.0];
-    let deltas=[0.0,0.03,0.5,0.9];
-    let mut parent_evicted=0;
-    for seed in 0..64u64 {
-        let mut rng=StdRng::seed_from_u64(1000+seed);
-        let slots=1+rng.random_range(0..8usize);
-        let fields=(0..slots).map(|slot|at(slot,RELATION)).collect::<Vec<_>>();
-        let (mut held,mut marks)=(Vec::new(),Vec::new());
-        for &field in &fields {
-            match rng.random_range(0..3usize) {
-                0=>held.push((field,levels[rng.random_range(0..4usize)])),
-                1=>marks.push((field,levels[rng.random_range(0..4usize)],deltas[rng.random_range(0..4usize)])),
-                _=>{}
-            }
+fn bayes_loo_remasks_only_contradicted_held_fields_and_supports_revision_and_no_marks() {
+    let (a1,a2,b)=(at(0,0),at(1,0),at(2,0));
+    let mut state=fixture(3,&[(a1,1),(a2,1)],&[b]);
+    // a1 is supported (-0.2 >= -ln 2); a2 is contradicted (-1.2 < -ln 2).
+    let mut law=Law::new(3,&[(b,-0.5)],&[(a1,-0.2),(a2,-1.2)],&[]);
+    let report=reverse_call(&mut state,&mut law,&plan(3,0.5),TAU).unwrap();
+    assert_eq!(evicted(&report),vec![a2]);
+    assert_eq!(committed(&report),vec![b]);
+    assert_eq!(report.kept_fields,1);
+    assert_eq!(state.value(a1),Some(FieldValue::Value(1)));
+    assert_eq!(state.value(a2),None);
+
+    // Next call: a2 returns with a new value; a1 is contradicted with no other marks and still revises.
+    let mut law=Law::new(3,&[(a2,-0.1)],&[(a1,-0.9),(b,-0.05)],&[]);
+    law.facts[1][RELATION]=2;
+    let report=reverse_call(&mut state,&mut law,&plan(3,0.25),TAU).unwrap();
+    assert_eq!(evicted(&report),vec![a1]);
+    assert_eq!(committed(&report),vec![a2]);
+    assert_eq!((report.returned_changed,report.returned_same),(1,0));
+    assert_eq!(state.value(a2),Some(FieldValue::Value(2)));
+
+    // Even with zero due marks, a contradicted held field is re-masked, while supplied fields never are.
+    let mut state=fixture(1,&[(a1,1)],&[]);
+    let mut law=Law::new(1,&[],&[(a1,-1.0)],&[]);
+    let report=reverse_call(&mut state,&mut law,&plan(1,0.5),TAU).unwrap();
+    assert_eq!((evicted(&report),committed(&report)),(vec![a1],Vec::new()));
+    assert!(law.scored.iter().all(|f|!state.supplied.contains_key(f)));
+
+    // Terminal call commits every mark and re-masks nothing.
+    let mut state=fixture(2,&[(a1,1)],&[at(1,0)]);
+    let mut law=Law::new(2,&[(at(1,0),-0.5)],&[(a1,-5.0)],&[]);
+    let report=reverse_call(&mut state,&mut law,&plan(2,0.0),TAU).unwrap();
+    assert_eq!((evicted(&report),committed(&report)),(Vec::new(),vec![at(1,0)]));
+}
+
+#[test]
+fn newborn_lifetimes_follow_descending_order_statistics_across_slots() {
+    // Average reveal level across many independent draws decreases monotonically with newborn index,
+    // matching sorted order statistics τ_(0) ≥ τ_(1) ≥ … ≥ τ_(B-1) in (t', t].
+    let trials=4000;
+    let batch=4;
+    let mut sums=[0.0f64;4];
+    let mut rng=StdRng::seed_from_u64(42);
+    for _ in 0..trials {
+        let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
+        let births=SlotBirthPlan{first_newborn_id:0,newborn_count:batch,birth_level:1.0,next_level:0.2,
+            kind:OpeningKind::Open,terminal:false,cap_terminal:false};
+        state.append_births(&births,&mut rng).unwrap();
+        for slot in 0..batch {
+            let max_r=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(slot,f))).fold(0.0,f64::max);
+            assert!(max_r>0.0 && max_r<=1.0);
+            sums[slot]+=(0..CHAIN_FIELDS).map(|f|state.reveal_level(at(slot,f))).sum::<f64>()/CHAIN_FIELDS as f64;
         }
-        let mut state=fixture(slots,&held.iter().map(|&(f,_)|(f,1usize)).collect::<Vec<_>>(),&marks.iter().map(|&(f,_,_)|f).collect::<Vec<_>>());
-        let before=state.revealed.len();
-        let mut law=Law::new(slots,&marks.iter().map(|&(f,c,_)|(f,c)).collect::<Vec<_>>(),&held,
-            Delta::Scripted(marks.iter().map(|&(f,_,d)|(f,d)).collect()));
-        let report=call(&format!("random_{seed}"),&mut state,&mut law,&plan(slots,0.5));
-        // The oracle.
-        let delta=|f:FieldRef|if marks.len()>1 {marks.iter().find(|m|m.0==f).unwrap().2}else{0.0};
-        let mut selected=marks.iter().filter(|m|delta(m.0)<TAU).map(|&(f,c,_)|(f,c)).collect::<Vec<_>>();
-        if selected.is_empty() {
-            selected.extend(marks.iter().min_by(|x,y|delta(x.0).total_cmp(&delta(y.0)).then(y.1.total_cmp(&x.1)).then(x.0.cmp(&y.0)))
-                .map(|&(f,c,_)|(f,c)));
-        }
-        let survivors=|others:&[(FieldRef,f64)]|{
-            let mut ranked=held.iter().map(|&(f,s)|(s,true,f)).chain(others.iter().map(|&(f,s)|(s,false,f))).collect::<Vec<_>>();
-            ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-            sorted(ranked.iter().skip(held.len()).filter(|r|r.1).map(|r|r.2).collect())
-        };
-        let all_marks=marks.iter().map(|&(f,c,_)|(f,c)).collect::<Vec<_>>();
-        let parent=survivors(&all_marks);
-        parent_evicted+=parent.len();
-        let expected=match arm() {Arm::Parent=>parent,Arm::Treatment=>survivors(&selected)};
-        assert_eq!(evicted(&report),expected,"seed {seed}");
-        assert_eq!(committed(&report),sorted(selected.iter().map(|&(f,_)|f).collect()),"seed {seed}");
-        if arm()==Arm::Treatment {assert!(state.revealed.len()>=before,"seed {seed}");}
     }
-    assert!(parent_evicted>0,"the randomized fixtures exercise evictions");
+    let means=sums.map(|s|s/trials as f64);
+    // Analytic E[r_k] = 0.5 * E[τ_(k)] for B=4 i.i.d. U(0.2, 1.0]: E[τ_(k)] = 0.2 + 0.8 * (4 - k) / 5.
+    for (k,&mean) in means.iter().enumerate() {
+        let expected=0.5*(0.2+0.8*(batch-k) as f64/(batch+1) as f64);
+        assert!((mean-expected).abs()<0.01,"slot {k} mean reveal level {mean:.4} differs from order-statistic expectation {expected:.4}");
+    }
+    assert!(means[0]>means[1] && means[1]>means[2] && means[2]>means[3]);
 }

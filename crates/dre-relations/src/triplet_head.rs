@@ -191,8 +191,9 @@ pub struct TripletDenoiser {
     /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
-    /// Soft-evidence strength κ per family (relation, endpoint), owner requirement (2026-11-02):
-    /// the factor m_f^{κλ_f} after normalisation, signed, starting at 0 (decision 3).
+    /// Soft-evidence raw strength parameter per family (relation, endpoint), owner requirement
+    /// (2026-11-02): effective strength κ = softplus(raw, 1.0) ≥ 0 (D3, H123), giving the factor
+    /// m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ).
     pub soft_evidence:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
@@ -533,7 +534,7 @@ impl TripletDenoiser {
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,query,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
-            (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),self.soft_evidence.val(),no_relation)),
+            (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)),
             _=>None,
         };
         Ok(NetworkOutputs {heads,hidden,revealed,soft_mask_strength:lambda})
@@ -570,6 +571,11 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Ten
             *column(field+1)*endpoint_kappa.clone())),
         endpoint_missing:neutral_log(mask.inactive.clone())*endpoint_strength,
     }
+}
+
+/// Effective non-negative soft-evidence strength κ = softplus(raw, 1.0) ≥ 0 per family (D3, H123).
+pub fn soft_evidence_strength(raw:Tensor<1>)->Tensor<1> {
+    softplus(raw,1.0)
 }
 
 /// (ω_s, ω_a, ω_b) of S1 Eq.(3) from the raw parameters: ω_s = σ(scale) ∈ [0,1],
