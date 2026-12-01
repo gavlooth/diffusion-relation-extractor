@@ -1,0 +1,113 @@
+{
+  "id": "H124-source-ordered-prefix-diffusion-and-nonnegative-soft-evidence",
+  "created": "2026-12-01T09:15:00Z",
+  "revised": "2026-12-01, after one independent falsification-critic pass on 39d82aab (verdict REVISE, all four required changes applied in this commit): (1) Reinstated Tier 2 (fixed_checkpoint on source-9298, docs 16, 4, 17, 18, gold-likelihood on, <=15 min) verifying restored H110 + sorted births + softplus(0) restore returned_changed above killed H123 (85) without regressing unmodified source-9298 (right >= 8, complete >= 12, wrong <= 2); moved 3-update train_probe to Tier 3 (requires_survival [0, 1], <=20 min) with falsifiable step-9299 target-shift signature vs saved H120 (first_update_unit_remainder_nll_relative_diff_vs_h120_minus_state_diff > 0) and zero-tolerance guardrail covering all 3 finite updates, 0 skips, verified conversion/policies, and positive soft_evidence_strength. (2) Reconciled decision_rule.note, readings, signature, guardrails, and tests 1-to-1: qualifying-documents rule for hidden_slot_relation_cosine (with NOT_MEASURED if 0 qualifying docs remain) vs all 12 docs for count/tuple sums; explicit statement that 9342..9678 read.mjs report still outputs KILLED on any guardrail CI violation (2026-11-19 forward diagnosis governs operational non-revert only); explicit dedicated-pipeline execution note for Tiers 1/2/3. (3) Added extract::tests and eval::diffusion::tests to tests[0].command plus a discriminating H110-vs-H123 unit test in src/reverse_order_tests.rs; restricted conversion sources to pre-H120/H120 while adding explicit load_bundle() refusal for killed H123 reverse_policy; generalized Adam moment reset wording (moment_1, moment_2, and max_moment_2 if present, plus {id}.momentum.time); reworded contract.D2 to 'Restores H110...' and updated docs/references/soft_diffusion.md keeping H123 provenance. (4) Added softplus unboundedness / ln-2 reset confounder (monitoring SoftEvidenceRelation and SoftEvidenceEndpoint per step) and partial-label rank-compression span-broadening confounder.",
+  "status": "approved",
+  "pipeline": "dedicated",
+  "summary": "Isolate source-ordered prefix diffusion (canonical source-span ordering with descending order-statistic lifetimes in forward corruption and reverse births) plus D3 non-negative softplus(kappa) soft evidence, restoring proven H110 held-union-selected revision after H123's temperature-0.1 Bayes LOO revision was killed in Tier 2. Deploy from clean pre-H120 checkpoint source-9298.",
+  "requested_by": "Owner, 2026-12-01: after root-cause diagnosis of H120's duplicate-collapse pathology ('as long as we have corrupt/uncorapt is fine, proceed with your plun, but first delete any reduntant checkpoints to clear space'); refined to H124 after H123 Tier 2 killed temperature-0.1 Bayes LOO revision.",
+  "decision_rule": {
+    "command": "bun experiments/tools/h124/read.mjs report RUN_DIR 9298 OUT",
+    "note": "Dedicated-pipeline execution: tests[0] runs via cargo test on dgx-christos; dedicated GPU tests[1] and tests[2] run via experiments/tools/h124/* on dgx-christos under the host lock/stopped run and are scored by experiments/tools/h124/read.mjs. Tiered admission before deployment: tests[0] (Tier 1 offline CPU unit tests) must PASS (unit_test_failures == 0); tests[1] (Tier 2 fixed_checkpoint 4-doc GPU check on source-9298, docs 16, 4, 17, 18 with gold-likelihood on) must show returned_changed_4doc_h124_minus_h123 > 0 (above killed H123's 85 in experiments/results/H123/tier-2.json) with none of the unmodified source-9298 guardrails failing (last_call_right_facts_4doc_h124_minus_9298 >= 0, terminal_complete_labelled_facts_4doc_h124_minus_9298 >= 0, last_call_judged_wrong_facts_4doc_h124_minus_9298 <= 0); tests[2] (Tier 3 train_probe, 3 updates 9299..9301 on a converted copy of source-9298) must show first_update_unit_remainder_nll_relative_diff_vs_h120_minus_state_diff > 0 (step-9299 relative unit_remainder_nll shift vs saved H120 exceeds max(1e-4, max_relative_state_diff) with exact V1/V4 discrete batch/target-count parity) and failed_or_missing_updates_or_skips_or_conversion_mismatch == 0 (all 3 updates finite, 0 new skips, verified conversion manifest/policies, positive softplus soft_evidence_strength). Validation-window verdict after deployment compares the 8 full validations after 9298 (9342..9678, no excluded adaptation window) against the killed H120 window (9342..9678, archived under RUN_DIR/h120-killed-9298-10314/validation) for all three signature metrics and against the pre-H120 window (8958..9294, 8 validations) for all four guardrails using the driver's paired document bootstrap (2000 resamples, seed 20261121) over all 12 validation documents for count/tuple sums and over qualifying documents for hidden_slot_relation_cosine (excluding documents with < 2 qualifying hidden slots across all trajectories, reporting excluded count, and outputting NOT_MEASURED if 0 qualifying documents remain): read.mjs report outputs SURVIVES when all three signature 95% intervals lie wholly on their predicted side (labelled_facts_complete_among_terminal_draws_after_minus_h120 > 0, distinct_terminal_tuples_after_minus_h120 > 0, hidden_slot_relation_cosine_after_minus_h120 < 0) and none of the four pre-H120 guardrail 95% intervals lies wholly on the wrong side (last_call_right_facts >= 0, last_call_judged_wrong_facts <= 0, labelled_facts_complete_among_terminal_draws >= 0, distinct_terminal_tuples >= 0); KILLED otherwise. Under the owner's 2026-11-19 rule, a guardrail dip during 9342..9678 still yields KILLED in read.mjs report; forward diagnosis with full first/last D9 tables and D10 cost governs operational non-revert only and never overrides a KILLED verdict."
+  },
+  "claim": "GUESS: ordering clean facts canonically by source span with descending order-statistic prefix deletion breaks H120's slot symmetry without cost-matching lock-in, and softplus(kappa) restores D3 non-negative soft evidence, while restoring H110 held-union-selected revision avoids H123's 74% loss of revision self-corrections at temperature 0.1. Together these prevent H120's duplicate collapse (hidden-slot relation cosine 0.91-0.95, dupRate 0.49) and raise distinct terminal tuples and labelled-fact coverage over H120 without regressing against pre-H120.",
+  "mechanism": "Root-cause diagnosis of H120 (2026-12-01, .agents/SESSION_REPORT.md) showed H120's uniform random lifetime permutation erased source_query_position specialization within 44 updates (hidden-slot unit-temp relation cosine 0.577 -> 0.913 -> 0.951, top-1 agreement 25.3% -> 63.9% -> 76.4%, duplicate rate 0.25 -> 0.49, right facts 14.75 -> 9.50), while unconstrained soft_evidence kappa drifted negative ([-2.66, -1.81] at 9298, [-3.64, -1.05] at 10254), violating D3. H123 bundled temperature-0.1 Bayes LOO revision (P_{0.1}(held | rest) < 1/2) with source-ordered prefix diffusion and softplus kappa, and was KILLED in Tier 2 (experiments/results/H123/tier-2.json): while cutting evictions 70-80%, temperature-0.1 Bayes LOO also cut returned_changed by 73.8% (5x on doc 16: 57 -> 11), tripping H123's source-9298 guardrails (right 8 -> 7, complete 12 -> 11; 8-doc diagnostic right 9 -> 8, wrong 2 -> 4, complete 14 -> 13). H124 drops the killed temperature-0.1 Bayes LOO revision (restoring H110 held-union-selected revision untouched) and isolates the two mechanisms targeting the root cause and D3: (1) Source-ordered prefix diffusion sorts gold facts (with aligned entity_triple identities) by minimum alias source coordinates (subj_start_tok, subj_start_byte, subj_end_tok, subj_end_byte, obj_start_tok, obj_start_byte, obj_end_tok, obj_end_byte, label, subject_entity, object_entity) and pairs descending order-statistic lifetimes tau_(0) >= ... >= tau_(F-1) drawn from F i.i.d. U(0,1) variables with source-ordered facts 0..F-1, so surviving slots at level t are always the exact source-ordered prefix of size K_t ~ Bin(F, 1-t) (keeping H108/H112 negative-binomial missing-count posterior exact while giving each slot i a deterministic, disjoint, source-anchored target without model-cost lock-in). Reverse extraction sorts each birth batch's newborn lifetimes descending in (t', t] to match the conditional order-statistic law. (2) Parameterizing soft evidence as kappa = softplus(raw, 1.0) >= 0 restores D3 non-negative soft evidence.",
+  "change": {
+    "code": "1) src/reverse.rs, src/reverse_order_tests.rs, src/extract/steps.rs: drop H123's killed temperature-0.1 Bayes LOO revision and restore H110's held-union-selected revision competition and CallReport.place_cutoff / StepStatistics.place_cutoff_sum, adding a discriminating unit test in src/reverse_order_tests.rs (held score -0.2 > -ln 2 evicted when outranked by a higher-confidence selected candidate), while retaining TrajectoryState::append_births descending order-statistic newborn lifetimes in (next_level, birth_level] and its unit test. 2) src/train/production_triplet.rs & production_triplet_tests.rs: keep canonical source-order sorting of GoldTriplet (with locked entity_triple: [usize; 3]), descending order-statistic lifetimes paired with source-ordered facts 0..F-1 in creation_order, source-ordered own-trajectory placement (agreeing showing slots keep their fact; remaining facts fill hidden/newborn slots in slot order), and logging of effective softplus(soft_evidence, 1.0) in SoftEvidenceRelation / SoftEvidenceEndpoint. 3) src/train/production_gold_likelihood.rs & tests: read aligned entity_triple directly from sorted GoldTriplet; D9 report follows source-ordered placement with cost_matched_gold_log_p beside it. 4) crates/dre-relations/src/triplet_head.rs & tests: keep softplus(kappa, 1.0) >= 0 in soft_evidence_factors (D3). 5) src/config.rs, src/train/checkpoint_bundle.rs, src/train/checkpoint_conversion/objective.rs, src/train/checkpoint_conversion_tests.rs: set REVERSE_POLICY to slot_born_count_law_openings_local_empty_joint_draw_ordered_births_v2, COMPLETION_POLICY to slot_born_source_ordered_prefix_diffusion_v3, and REPORT_POLICY to slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_source_order_cost_matched_beside_v3; load_bundle() explicitly refuses pre-H120, H120, and killed H123 reverse/completion policies; convert_bundle objective accepts pre-H120 (cost-matched) and H120 bundles as conversion sources, unconditionally resets denoiser.soft_evidence to [0.0, 0.0] (effective softplus(0)=ln 2) and zeroes all momentum tensors matching denoiser.soft_evidence's param_id (moment_1, moment_2, and max_moment_2 if present) and {id}.momentum.time in optimizer.bpk / optimizer_inventory.json, clears pending circuit flows, updates config/manifest policies and checksums, keeps all other weights/moments/resume byte-identical, and verifies via verified_training_resume. 6) docs/references/soft_diffusion.md (preserving H123 provenance and adding H124 update) and docs/slots_born_design.md (restoring H110 revision bullet alongside H124 source-ordered prefix diffusion and descending newborn lifetimes).",
+    "deleted": [
+      "H123's killed temperature-0.1 Bayes LOO revision rule (remask[f] < -ln 2) in src/reverse.rs (restoring H110 held-union-selected revision).",
+      "H120's killed random lifetime permutation of fact identities.",
+      "Signed unconstrained soft_evidence kappa allowing negative anti-evidence.",
+      "Pre-H120, H120, and killed H123 REVERSE_POLICY, COMPLETION_POLICY, and REPORT_POLICY as loadable current policies (pre-H120 and H120 are conversion sources; killed H123 is explicitly refused by load_bundle())."
+    ],
+    "migration": "convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256 migrates stopped pre-H120 checkpoint source-9298 (or an H120 bundle; killed H123 bundles are refused) into a fresh bundle directory with REVERSE_POLICY=slot_born_count_law_openings_local_empty_joint_draw_ordered_births_v2, COMPLETION_POLICY=slot_born_source_ordered_prefix_diffusion_v3, and REPORT_POLICY=slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_source_order_cost_matched_beside_v3, unconditionally resetting denoiser.soft_evidence to [0.0, 0.0] (effective softplus(0)=ln 2 ≈ 0.6931) and zeroing all momentum tensors matching denoiser.soft_evidence's param_id (moment_1, moment_2, and max_moment_2 if present) and {id}.momentum.time in optimizer.bpk / optimizer_inventory.json, clearing pending circuit flows, and keeping every other weight, Adam moment, resume cursor, RNG, schedule and completed circuit momentum unchanged.",
+    "baseline": "Pre-H120 slot-born-run-1 window 8958..9294 (source fcf9f53e, cost matching + H110 revision + signed kappa) and killed H120 window 9342..9678 (source 75ec227e, archived under RUN_DIR/h120-killed-9298-10314/validation). Tier 2 pairs unmodified source-9298 (pre-H120 binary fcf9f53e) against H124-converted source-9298 (H124 binary) and compares returned_changed against killed H123 Tier 2 (experiments/results/H123/tier-2.json)."
+  },
+  "readings": {
+    "hidden_slot_relation_cosine": "Operational definition: from terminal_slot records of each validation document, within each trajectory collect all slots with hidden[0] == true and nonempty unit.above_1pct; compute the mean pairwise cosine similarity of their unit.above_1pct relation probability vectors across all unordered pairs (i < j) in that trajectory, average over trajectories that have >= 2 qualifying slots to get one per-document value, and average across documents that have at least one qualifying trajectory (documents with < 2 qualifying hidden slots across all trajectories are excluded and their count reported; if 0 qualifying documents remain, report NOT_MEASURED). Bootstrapped across the qualifying documents (2000 resamples, seed 20261121).",
+    "D9": "First-call and last-call judged right, wrong, missed, judged F1, fixed-target, re-matched (source-ordered), and cost-matched gold log-probability reported side by side with growth-free pairs; fixed/rematched levels are not comparable across the conversion, cost-matched is."
+  },
+  "signature": [
+    { "metric": "labelled_facts_complete_among_terminal_draws_after_minus_h120", "direction": "up", "min_effect": 0 },
+    { "metric": "distinct_terminal_tuples_after_minus_h120", "direction": "up", "min_effect": 0 },
+    { "metric": "hidden_slot_relation_cosine_after_minus_h120", "direction": "down", "min_effect": 0 }
+  ],
+  "guardrails": [
+    { "metric": "last_call_right_facts_after_minus_pre_h120", "direction": "not_down", "tolerance": 0 },
+    { "metric": "last_call_judged_wrong_facts_after_minus_pre_h120", "direction": "not_up", "tolerance": 0 },
+    { "metric": "labelled_facts_complete_among_terminal_draws_after_minus_pre_h120", "direction": "not_down", "tolerance": 0 },
+    { "metric": "distinct_terminal_tuples_after_minus_pre_h120", "direction": "not_down", "tolerance": 0 }
+  ],
+  "contract": {
+    "D1": "Unchanged: immutable source text; canonical order uses exact source span coordinates.",
+    "D2": "Restores H110 held-union-selected leave-one-out revision on the learned circuit posterior (replacing H123's killed temperature-0.1 Bayes LOO rule); every unsupplied field stays revisable.",
+    "D3": "Restored: softplus(kappa, 1.0) >= 0 guarantees soft evidence strength is zero at lambda=0 and non-negative as lambda grows, preventing negative anti-evidence.",
+    "D4": "Kept: forward corruption deletes whole facts in nested order (order-statistic prefix deletion with exact Bin(F, 1-t) survivor count) and masks surviving fields at rate t/tau; clean targets pair directly with the forward process.",
+    "D5": "Kept: extraction runs adaptive reverse calls through the exact normalized chain circuit with matching descending order-statistic newborn lifetimes and H110 revision.",
+    "D6": "Kept: training exposure and extraction share the exact same state interface, sorted newborn lifetimes, H110 revision rule, opening rule, and softplus soft evidence.",
+    "D7": "Unchanged: GraphMixer and ChainCircuit remain intact.",
+    "D8": "Unchanged: all facts, EMPTY decisions, and revision leave-one-out scores come from the exact normalized circuit.",
+    "D9": "Kept: every validation table reports first-call and last-call F1, counts, fixed-target, re-matched (source-ordered), and cost-matched gold log-probability side by side with growth-free pairs.",
+    "D10": "Kept: seconds per update, validation wall time, and peak memory reported.",
+    "weakened": "None."
+  },
+  "confounders": [
+    "Partial-label documents (47.5% of training facts, 92.1% of documents) omit unlabelled true facts (L < F_true), so late document facts are rank-compressed onto low slot indices 0..L-1, broadening the span distribution taught to lower slots relative to exhaustive documents; on own-trajectory partial rows with Q > L hidden slots, slots >= L receive positive supervision only if they already keep a matching fact (so higher slot indices learn source position primarily from the ~8% exhaustive documents), while left-to-right monotonicity holds on every document.",
+    "Checkpoint source-9298 trained for ~9,200 updates under cost matching, so adapting slot positions to canonical source order may temporarily dip F1 during early updates; the 8-validation window 9342..9678 uses no excluded adaptation window (read.mjs report still outputs KILLED if any guardrail CI lies wholly on the wrong side; under the owner's 2026-11-19 rule, forward diagnosis governs operational non-revert only).",
+    "softplus(kappa, 1.0) is unbounded above (docs/references/soft_diffusion.md:214 warns training on mostly-correct shown states can push kappa upward toward exclusion) and resets raw [0, 0] to effective ln 2 ≈ 0.6931 rather than 0 (docs/soft_masked_diffusion_design.md §B2 item 3); SoftEvidenceRelation and SoftEvidenceEndpoint are logged and monitored per update. Because soft-mask scale omega_s remains near S1's 1e-6 init (~1e-4 relation, ~2e-5 endpoint at 9298), step-0 logits shift by ~1e-5 and softplus(kappa) acts strongly only as omega_s opens during training.",
+    "All 12 validation documents are partly labelled (95 labelled facts; doc 16 holds 46), so document-bootstrap intervals are wide."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "Remote CPU unit tests in shared target directory on dgx-christos.",
+      "command": "cargo test -j 6 --release --offline --features cuda -p dre-relations -p diffusion-relation-extractor --lib -- triplet_head::tests reverse:: extract::tests eval::diffusion::tests production_loop::source_training::triplet::tests gold_likelihood::tests train::checkpoint_conversion::tests train::checkpoint_bundle config::validation_tests --test-threads 1",
+      "purpose": "Verify source-ordered prefix corruption, aligned GoldTriplet entity_triple ordering, sorted newborn lifetimes, restored H110 revision (including H110-vs-H123 discriminating test), extract/steps reporting, non-negative softplus soft evidence, D9 report placement, explicit H123 load refusal, and pre-H120/H120 objective conversion.",
+      "signature": [
+        { "metric": "unit_test_failures", "direction": "down", "min_effect": 0 }
+      ],
+      "guardrails": [
+        { "metric": "unit_test_failures", "direction": "not_up", "tolerance": 0 }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 15,
+      "cost_basis": "Same-checkpoint paired 4-doc extraction on source-9298 (docs 16, 4, 17, 18 with gold-likelihood on): incremental build ~2 min + control ~2 min + treatment ~2 min + scoring <1 min, well under 20-minute cap.",
+      "command": "bash experiments/tools/h124/tier2_fixed_check.sh",
+      "purpose": "Verify restored H110 revision + descending newborn lifetimes + softplus(0) reset on source-9298 restore returned_changed above killed H123 (85) without regressing unmodified source-9298 control quality (D9/D10 reported).",
+      "signature": [
+        { "metric": "returned_changed_4doc_h124_minus_h123", "direction": "up", "min_effect": 0 }
+      ],
+      "guardrails": [
+        { "metric": "last_call_right_facts_4doc_h124_minus_9298", "direction": "not_down", "tolerance": 0 },
+        { "metric": "terminal_complete_labelled_facts_4doc_h124_minus_9298", "direction": "not_down", "tolerance": 0 },
+        { "metric": "last_call_judged_wrong_facts_4doc_h124_minus_9298", "direction": "not_up", "tolerance": 0 }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "requires_survival": [0, 1],
+      "cost_minutes": 18,
+      "cost_basis": "3 training updates (steps 9299..9301) on a converted copy of source-9298 (~6-10 min GPU including conversion and scoring, <=20 min cap).",
+      "command": "bash experiments/tools/h124/tier3_train_probe.sh",
+      "purpose": "Verify converted source-9298 trains cleanly for 3 updates under H124 with finite loss/gradients, 0 skips, verified conversion/policies, positive logged softplus(soft_evidence), and a measurable step-9299 target-assignment shift in unit_remainder_nll vs saved H120 exceeding state-parity drift (V1/V4 parity).",
+      "signature": [
+        { "metric": "first_update_unit_remainder_nll_relative_diff_vs_h120_minus_state_diff", "direction": "up", "min_effect": 0 }
+      ],
+      "guardrails": [
+        { "metric": "failed_or_missing_updates_or_skips_or_conversion_mismatch", "direction": "not_up", "tolerance": 0 }
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "One independent falsification-critic pass on 39d82aab (2026-12-01): verdict REVISE with 4 required changes (reinstate Tier 2 fixed_checkpoint on source-9298 + make Tier 3 train_probe falsifiable; reconcile qualifying-docs cosine, 9342..9678 KILLED semantics, and dedicated-pipeline execution; add extract::tests/eval::diffusion::tests/H110-vs-H123 unit test, explicit H123 load refusal, and exact Adam moment wording; add softplus unboundedness and partial-label rank-compression confounders). All 4 required changes applied in this commit. No further review rounds unless the mechanism changes."
+  },
+  "decision": null
+}
