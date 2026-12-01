@@ -1,0 +1,199 @@
+{
+  "entry": "H125-source-ordered-prefix-training-and-nonnegative-soft-evidence",
+  "tier": 3,
+  "verdict": "SURVIVES",
+  "meta": {
+    "source_bundle": "/home/christos/dre-scratch/experiments/slot-born-run-1/deploy-75ec227ede19e255f100a2fc9c0e2d5b2c2e37ef/source-9298",
+    "source_manifest_sha256": "88f3e725a7e87ca0df8553669d837cd9d5eee0466ac1abf9d1257baed92fe879",
+    "converted_manifest_sha256": "a03a11ed7d9743bc4399c384ec8be9526dab4ee68b60a5b630e008aa56467a1e",
+    "prod_train_sha256": "61112fbe48fc041e3b26245b29b3d89ca863ce33a607925810e89942efc046e8",
+    "convert_bundle_sha256": "fac7f1ccc826006a8cea2f67de9ad0b2b7d02b10625af12370e08efa535055b9",
+    "source_skipped_batches": 0,
+    "trainer_exit": 0,
+    "wall_seconds": 490
+  },
+  "policies_match": true,
+  "conversion_source_manifest_match": true,
+  "finite_updates_completed": 3,
+  "new_skipped_batches": 0,
+  "failed_or_missing_updates_or_skips_or_conversion_mismatch": 0,
+  "step_9299_parity": {
+    "invariants_all_equal": true,
+    "invariants": [
+      {
+        "field": "documents",
+        "h120": 93,
+        "h125": 93,
+        "equal": true
+      },
+      {
+        "field": "labelled_facts",
+        "h120": 208,
+        "h125": 208,
+        "equal": true
+      },
+      {
+        "field": "own_documents",
+        "h120": 44,
+        "h125": 44,
+        "equal": true
+      },
+      {
+        "field": "noise_time",
+        "h120": 36.05326986312866,
+        "h125": 36.05326986312866,
+        "equal": true
+      }
+    ],
+    "diagnostics": [
+      {
+        "field": "pre_birth_slots",
+        "h120": 613,
+        "h125": 613,
+        "equal": true
+      },
+      {
+        "field": "openings",
+        "h120": 211,
+        "h125": 209,
+        "equal": false
+      },
+      {
+        "field": "assigned_facts",
+        "h120": 177,
+        "h125": 177,
+        "equal": true
+      },
+      {
+        "field": "empty_targets",
+        "h120": 0,
+        "h125": 0,
+        "equal": true
+      },
+      {
+        "field": "repeat_excluded_slots",
+        "h120": 562,
+        "h125": 560,
+        "equal": false
+      },
+      {
+        "field": "target_variables",
+        "h120": 1361,
+        "h125": 1362,
+        "equal": false
+      }
+    ],
+    "count_nll_relative_diff": 0,
+    "forward_hidden_nll_relative_diff": 0.12553860519731028,
+    "unit_remainder_nll_relative_diff": 0.005403251105678608,
+    "content_nll_h120": 1583.768424987793,
+    "content_nll_h125": 1616.9637031555176,
+    "content_nll_relative_diff_vs_h120": 0.020529389808159427,
+    "fp32_tolerance": 0.0001,
+    "first_update_content_nll_relative_diff_vs_h120_minus_fp32_tol": 0.020429389808159427
+  },
+  "updates": [
+    {
+      "step": 9299,
+      "present": true,
+      "finite": true,
+      "loss": 22.6906898021698,
+      "h120_loss": 22.066911458969116,
+      "gradient_norm": 72.60223462577615,
+      "h120_gradient_norm": 77.0179628499904,
+      "seconds": 177.163915014,
+      "memory": {
+        "available_bytes": 120152129536,
+        "process_peak_rss_bytes": 1325162496,
+        "process_rss_bytes": 930435072,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 2101723136,
+        "peak_committed_bytes": 52728526336,
+        "peak_reserved_bytes": 52728526336,
+        "reserved_bytes": 2101723136
+      },
+      "soft_evidence_strength": {
+        "endpoint": 0.6931471824645996,
+        "relation": 0.6931471824645996
+      },
+      "content_nll": 1616.9637031555176,
+      "h120_content_nll": 1583.768424987793,
+      "unit_remainder_nll": 1413.3731994628906,
+      "h120_unit_remainder_nll": 1405.7363891601562,
+      "count_nll": 0,
+      "h120_count_nll": 0,
+      "forward_hidden_nll": 203.59050369262695,
+      "h120_forward_hidden_nll": 178.03203582763672
+    },
+    {
+      "step": 9300,
+      "present": true,
+      "finite": true,
+      "loss": 411.5277862548828,
+      "h120_loss": 429.32569885253906,
+      "gradient_norm": 1174.1959482982386,
+      "h120_gradient_norm": 1347.5561676605544,
+      "seconds": 85.022191592,
+      "memory": {
+        "available_bytes": 119334526976,
+        "process_peak_rss_bytes": 1400553472,
+        "process_rss_bytes": 972480512,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 3148201984,
+        "peak_committed_bytes": 61862639104,
+        "peak_reserved_bytes": 61862639104,
+        "reserved_bytes": 3148201984
+      },
+      "soft_evidence_strength": {
+        "endpoint": 0.6881886720657349,
+        "relation": 0.6882004141807556
+      },
+      "content_nll": 7697.685119628906,
+      "h120_content_nll": 7866.814392089844,
+      "unit_remainder_nll": 6528.248046875,
+      "h120_unit_remainder_nll": 6692.75,
+      "count_nll": 82.03718948364258,
+      "h120_count_nll": 82.3070068359375,
+      "forward_hidden_nll": 1169.4370727539062,
+      "h120_forward_hidden_nll": 1174.0643920898438
+    },
+    {
+      "step": 9301,
+      "present": true,
+      "finite": true,
+      "loss": 39.70627278089523,
+      "h120_loss": 42.65883010625839,
+      "gradient_norm": 171.2138248744096,
+      "h120_gradient_norm": 186.79691094207098,
+      "seconds": 132.049377616,
+      "memory": {
+        "available_bytes": 120279326720,
+        "process_peak_rss_bytes": 1400553472,
+        "process_rss_bytes": 1023729664,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 2101723136,
+        "peak_committed_bytes": 47153568256,
+        "peak_reserved_bytes": 47153568256,
+        "reserved_bytes": 2101723136
+      },
+      "soft_evidence_strength": {
+        "endpoint": 0.6843565106391907,
+        "relation": 0.6844367384910583
+      },
+      "content_nll": 2501.630346298218,
+      "h120_content_nll": 2623.0543065071106,
+      "unit_remainder_nll": 2159.784568786621,
+      "h120_unit_remainder_nll": 2249.4096298217773,
+      "count_nll": 0,
+      "h120_count_nll": 0,
+      "forward_hidden_nll": 341.8457775115967,
+      "h120_forward_hidden_nll": 373.64467668533325
+    }
+  ]
+}
