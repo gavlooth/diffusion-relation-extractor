@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# H126 tier 2 (tests[1]): same-snapshot paired extraction, the pinned binary against the H126 binary.
+# H126 tier 2 (tests[1]): same-snapshot paired extraction, the pinned binary against the H126 binary, on the
+# snapshot-document cells where the saved validation has an opening call below half the level (elsewhere the two
+# rules are the same code).
 # Control: the driver's saved validations of the same snapshots (RUN_DIR/validation/STEP, written by the pinned
-#   library-tests). RERUN_DOCS of RERUN_STEP run again under the pinned binary, to measure how exactly a rerun
-#   reproduces a saved validation.
+#   library-tests). RERUN_CELLS run again under the pinned binary; they must reproduce the saved validation.
 # Treatment: the same snapshots under H126's library-tests with the driver's environment and limits, one document
 #   per process, one process at a time.
 # The run must be stopped: the script refuses a running driver and takes runner.lock without waiting.
@@ -11,12 +12,9 @@ set -euo pipefail
 X=/home/christos/dre-scratch/experiments
 RUN_DIR=${RUN_DIR:-$X/slot-born-run-1}
 H126_ROOT=${H126_ROOT:-$X/H126}
-STEPS=${STEPS:-"9438 9486 9534"}
-QUICK_DOCS=${QUICK_DOCS:-"16 4 17 18"}
-SMALL_STEP=${SMALL_STEP:-9534}
-SMALL_DOCS=${SMALL_DOCS:-"2 3 5 6 14 29"}
-RERUN_STEP=${RERUN_STEP:-9534}
-RERUN_DOCS=${RERUN_DOCS:-"4 17"}
+# step:document
+CELLS=${CELLS:-"9390:16 9390:17 9390:29 9390:6 9438:18 9438:4 9486:16 9486:17 9486:29 9486:6 9486:2 9486:5 9486:14 9486:3 9534:29 9534:6"}
+RERUN_CELLS=${RERUN_CELLS:-"9486:17 9534:6"}
 CONTROL_BIN=$RUN_DIR/bin/library-tests
 TREATMENT_BIN=$H126_ROOT/bin/library-tests
 OPTIONS=$RUN_DIR/options.json
@@ -65,27 +63,21 @@ run_doc() {
 }
 
 START_EPOCH=$(date +%s)
-for doc in $RERUN_DOCS; do run_doc control-rerun "$CONTROL_BIN" "$RERUN_STEP" "$doc"; done
-for step in $STEPS; do
-  for doc in $QUICK_DOCS; do run_doc treatment "$TREATMENT_BIN" "$step" "$doc"; done
-done
-for doc in $SMALL_DOCS; do run_doc treatment "$TREATMENT_BIN" "$SMALL_STEP" "$doc"; done
+for cell in $RERUN_CELLS; do run_doc control-rerun "$CONTROL_BIN" "${cell%%:*}" "${cell##*:}"; done
+for cell in $CELLS; do run_doc treatment "$TREATMENT_BIN" "${cell%%:*}" "${cell##*:}"; done
 END_EPOCH=$(date +%s)
 
 jq -n \
   --arg run_dir "$RUN_DIR" \
-  --arg steps "$STEPS" --arg quick_docs "$QUICK_DOCS" \
-  --arg small_step "$SMALL_STEP" --arg small_docs "$SMALL_DOCS" \
-  --arg rerun_step "$RERUN_STEP" --arg rerun_docs "$RERUN_DOCS" \
+  --arg cells "$CELLS" --arg rerun_cells "$RERUN_CELLS" \
   --arg control_bin_sha256 "$(sha256sum "$CONTROL_BIN" | cut -d' ' -f1)" \
   --arg treatment_bin_sha256 "$(sha256sum "$TREATMENT_BIN" | cut -d' ' -f1)" \
   --arg control_source "$(tail -1 "$RUN_DIR/binaries.sha256")" \
   --arg treatment_source "$(tail -1 "$H126_ROOT/bin/built.sha256")" \
   --arg options_path "$OPTIONS" \
   --argjson wall_seconds "$((END_EPOCH - START_EPOCH))" \
-  'def ints: split(" ") | map(tonumber);
-   {run_dir:$run_dir,steps:($steps|ints),quick_docs:($quick_docs|ints),small_step:($small_step|tonumber),
-    small_docs:($small_docs|ints),rerun_step:($rerun_step|tonumber),rerun_docs:($rerun_docs|ints),
+  'def cells: split(" ") | map(split(":") | {step:(.[0]|tonumber), index:(.[1]|tonumber)});
+   {run_dir:$run_dir,cells:($cells|cells),rerun_cells:($rerun_cells|cells),
     control_bin_sha256:$control_bin_sha256,treatment_bin_sha256:$treatment_bin_sha256,
     control_source:$control_source,treatment_source:$treatment_source,
     options_path:$options_path,wall_seconds:$wall_seconds}' > "$OUT/meta.json"

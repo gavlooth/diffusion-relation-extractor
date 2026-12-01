@@ -25,7 +25,7 @@ for(const step of fs.readdirSync(root).map(Number).filter(s=>s>=9306).sort((a,b)
     }
   }
 }
-fs.writeFileSync(new URL('./rows.json',import.meta.url),JSON.stringify(rows));
+fs.writeFileSync('/tmp/h126-look-rows.json',JSON.stringify(rows));
 const by=new Map();for(const r of rows){const k=r.index;(by.get(k)??by.set(k,[]).get(k)).push(r);}
 const avg=(a,k)=>a.length?(a.reduce((s,r)=>s+r[k],0)/a.length).toFixed(2):'-';
 console.log('doc gold | n(no band) tp slots right pooled | n(all four band) tp slots right pooled | n(mixed) tp slots');

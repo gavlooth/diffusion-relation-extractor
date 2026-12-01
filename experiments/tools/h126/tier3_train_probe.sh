@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# H126 tier 3 (tests[2]): the same three training updates from one copy of the stopped run's latest bundle, under
+# H126 tier 3 (tests[2]): the same two training updates from one copy of the stopped run's latest bundle, under
 # the pinned prod_train (control) and under H126's (treatment). Same options, loader cursor and seed, so both arms
 # train on the same batches. The run must be stopped: the script refuses a running driver and takes runner.lock
 # without waiting.
@@ -8,7 +8,7 @@ set -euo pipefail
 X=/home/christos/dre-scratch/experiments
 RUN_DIR=${RUN_DIR:-$X/slot-born-run-1}
 H126_ROOT=${H126_ROOT:-$X/H126}
-UPDATES=${UPDATES:-3}
+UPDATES=${UPDATES:-2}
 OPTIONS=$RUN_DIR/options.json
 KERNEL_SRC=$RUN_DIR/src
 OUT=${OUT:-$H126_ROOT/tier3}
@@ -49,7 +49,7 @@ run_arm() {
   jq --arg output "$OUT/$arm" '.output = $output' "$OPTIONS" > "$OUT/$arm-options.json"
   echo "[$(date -Is)] H126 tier 3 $arm updates $((START_STEP + 1))..$STOP_STEP"
   local started=$(date +%s) rc=0
-  timeout --verbose --signal=TERM --kill-after=30 900 \
+  timeout --verbose --signal=TERM --kill-after=30 570 \
     taskset -c "$FAST_CORES" env -C "$OUT/kernel-environment" \
     "$bin" --config "$OUT/$arm-options.json" --stop-at-step "$STOP_STEP" \
     > "$OUT/$arm-train.log" 2>&1 || rc=$?

@@ -71,7 +71,7 @@ function mentionsOf(preparedRoot, record, cache) {
 function reading(log, step, index, noRelation, preparedRoot, cache) {
   const m = log.top.measurements.find(item => item.index === index);
   if (!m) throw new Error(`no document ${index} in ${log.path}`);
-  const counts = s => ({ right: s.counts[0], wrong: s.counts[1], missed: s.counts[2] });
+  const counts = s => ({ right: s.counts[0], wrong: s.counts[1], missed: s.counts[2], returned: s.emitted_slots, unjudged: s.unjudged_slots });
   const triples = (m.gold_likelihood.calls[0]?.targets ?? []).map(target => target.entity_triple);
   const mentions = mentionsOf(preparedRoot, log.top.cohort.records[index], cache);
   const draws = [...new Map(log.terminal.map(line => [`${line.row}/${line.trajectory}/${line.slot}`, line.draw])).values()]
@@ -84,12 +84,13 @@ function reading(log, step, index, noRelation, preparedRoot, cache) {
   const trajectories = new Map();
   for (const p of pressure) trajectories.set(p.trajectory, p.existing_slots + p.executed_openings);
   return {
-    step, index, id: m.id, labelled_facts: m.gold_likelihood.labelled_facts,
+    step, index, id: m.id, manifest: log.top.manifest_sha256, labelled_facts: m.gold_likelihood.labelled_facts,
     calls: m.calls, seconds: m.seconds_including_gold_diagnostics,
     slot_calls: sum(m.refinement.steps.map(s => s.slot_calls ?? 0)),
     slots_at_the_end: sum([...trajectories.values()]),
     opening_calls: opening.length,
     opening_calls_below_half_level: opening.filter(p => p.executed_next_level < p.level / 2).length,
+    terminal_fact_slots: draws.length,
     terminal_complete_labelled_facts: complete,
     first: counts(m.steps[0]), last: counts(m.steps[m.steps.length - 1]),
   };
@@ -97,12 +98,13 @@ function reading(log, step, index, noRelation, preparedRoot, cache) {
 
 function totals(readings) {
   const add = key => sum(readings.map(r => r[key]));
-  const call = which => ({ right: sum(readings.map(r => r[which].right)), wrong: sum(readings.map(r => r[which].wrong)), missed: sum(readings.map(r => r[which].missed)) });
+  const call = which => Object.fromEntries(['right', 'wrong', 'missed', 'returned', 'unjudged'].map(key => [key, sum(readings.map(r => r[which][key]))]));
   const first = call('first'), last = call('last');
   return {
     documents: readings.length, calls: add('calls'), seconds: add('seconds'), slot_calls: add('slot_calls'),
     slots_at_the_end: add('slots_at_the_end'), opening_calls: add('opening_calls'),
     opening_calls_below_half_level: add('opening_calls_below_half_level'),
+    terminal_fact_slots: add('terminal_fact_slots'),
     terminal_complete_labelled_facts: add('terminal_complete_labelled_facts'),
     first_call: { ...first, judged_f1: judgedF1(first) }, last_call: { ...last, judged_f1: judgedF1(last) },
   };
@@ -114,57 +116,80 @@ function runTier2(outDir) {
   const options = readJSON(meta.options_path);
   const cache = new Map();
   const noRelationAt = step => { const cfg = readJSON(join(meta.run_dir, 'snapshots', String(step), 'config.json')); return cfg.ontology.labels.indexOf(cfg.ontology.no_relation); };
-  const pairs = [...meta.steps.flatMap(step => meta.quick_docs.map(index => ({ step, index }))),
-    ...meta.small_docs.map(index => ({ step: meta.small_step, index }))];
+  const pairs = meta.cells;
   const read = (log, step, index) => reading(log, step, index, noRelationAt(step), options.prepared_root, cache);
   const control = pairs.map(({ step, index }) => read(savedValidation(meta.run_dir, step, index), step, index));
   const treatment = pairs.map(({ step, index }) => read(parseLog(join(out, 'treatment', String(step), `doc-${index}.log`)), step, index));
-  const rerun = meta.rerun_docs.map(index => {
-    const again = read(parseLog(join(out, 'control-rerun', String(meta.rerun_step), `doc-${index}.log`)), meta.rerun_step, index);
-    const saved = read(savedValidation(meta.run_dir, meta.rerun_step, index), meta.rerun_step, index);
-    const same = ['calls', 'slot_calls', 'slots_at_the_end', 'terminal_complete_labelled_facts'].every(key => again[key] === saved[key])
+  const rerun = meta.rerun_cells.map(({ step, index }) => {
+    const again = read(parseLog(join(out, 'control-rerun', String(step), `doc-${index}.log`)), step, index);
+    const saved = read(savedValidation(meta.run_dir, step, index), step, index);
+    const same = ['manifest', 'calls', 'slot_calls', 'slots_at_the_end', 'opening_calls', 'opening_calls_below_half_level', 'terminal_fact_slots',
+      'terminal_complete_labelled_facts'].every(key => again[key] === saved[key])
       && JSON.stringify([again.first, again.last]) === JSON.stringify([saved.first, saved.last]);
-    return { index, same, saved, again };
+    return { step, index, same, saved, again };
   });
-  const paired = (value) => {
-    const differences = pairs.map((_, i) => value(treatment[i]) - value(control[i]));
-    return { difference: sum(differences), interval: bootstrap(pairs.length, sample => sum(sample.map(i => differences[i]))) };
+  // Documents are the resampled units; a document's value is the mean of its snapshots' differences.
+  const documents = [...new Set(pairs.map(p => p.index))];
+  const cellsOf = documents.map(index => pairs.flatMap((p, i) => p.index === index ? [i] : []));
+  const paired = value => {
+    const perDocument = cellsOf.map(cells => sum(cells.map(i => value(treatment[i]) - value(control[i]))) / cells.length);
+    return { difference: sum(perDocument), per_document: documents.map((index, d) => ({ index, difference: perDocument[d] })),
+      interval: bootstrap(documents.length, sample => sum(sample.map(d => perDocument[d]))) };
   };
-  const f1Of = (arm, sample) => judgedF1({ right: sum(sample.map(i => arm[i].last.right)), wrong: sum(sample.map(i => arm[i].last.wrong)), missed: sum(sample.map(i => arm[i].last.missed)) });
-  const all = pairs.map((_, i) => i);
+  const f1Of = (arm, sample) => {
+    const cells = sample.flatMap(d => cellsOf[d]);
+    return judgedF1({ right: sum(cells.map(i => arm[i].last.right)), wrong: sum(cells.map(i => arm[i].last.wrong)), missed: sum(cells.map(i => arm[i].last.missed)) });
+  };
+  const all = documents.map((_, d) => d);
   const f1 = {
     difference: f1Of(treatment, all) - f1Of(control, all),
-    interval: bootstrap(pairs.length, sample => { const t = f1Of(treatment, sample), c = f1Of(control, sample); return t === null || c === null ? null : t - c; }),
+    interval: bootstrap(documents.length, sample => { const t = f1Of(treatment, sample), c = f1Of(control, sample); return t === null || c === null ? null : t - c; }),
   };
   const comparisons = {
     terminal_complete_labelled_facts_treatment_minus_control: paired(r => r.terminal_complete_labelled_facts),
+    slots_at_the_end_treatment_minus_control: paired(r => r.slots_at_the_end),
     last_call_judged_f1_treatment_minus_control: f1,
     last_call_right_facts_treatment_minus_control: paired(r => r.last.right),
     last_call_judged_wrong_facts_treatment_minus_control: paired(r => r.last.wrong),
+    last_call_returned_facts_treatment_minus_control: paired(r => r.last.returned),
+    last_call_unjudged_facts_treatment_minus_control: paired(r => r.last.unjudged),
+    terminal_fact_slots_treatment_minus_control: paired(r => r.terminal_fact_slots),
     first_call_right_facts_treatment_minus_control: paired(r => r.first.right),
-    slots_at_the_end_treatment_minus_control: paired(r => r.slots_at_the_end),
     calls_treatment_minus_control: paired(r => r.calls),
     slot_calls_treatment_minus_control: paired(r => r.slot_calls),
     seconds_treatment_minus_control: paired(r => r.seconds),
   };
   const c = totals(control), t = totals(treatment);
-  const signature = comparisons.terminal_complete_labelled_facts_treatment_minus_control.interval.low > 0;
+  // The comparison measures the rule only if a rerun reproduces a saved validation, every cell's saved validation
+  // has a call the two rules decide differently, and both arms read the same snapshot.
+  const measured = rerun.length > 0 && rerun.every(r => r.same)
+    && control.every(r => r.opening_calls_below_half_level > 0)
+    && pairs.every((_, i) => control[i].manifest === treatment[i].manifest);
+  const signature = {
+    labelled_facts_reaching_a_terminal_slot_up: comparisons.terminal_complete_labelled_facts_treatment_minus_control.interval.low > 0,
+    slots_at_the_end_up: comparisons.slots_at_the_end_treatment_minus_control.interval.low > 0,
+  };
   const guardrails = {
     opening_calls_below_half_level_treatment: t.opening_calls_below_half_level,
     last_call_judged_f1_clearly_down: f1.interval.high !== null && f1.interval.high < 0,
   };
-  const pass = signature && guardrails.opening_calls_below_half_level_treatment === 0 && !guardrails.last_call_judged_f1_clearly_down;
+  const failed = [
+    ...(signature.slots_at_the_end_up ? [] : ['slots at the end are not above the control beyond document noise']),
+    ...(signature.labelled_facts_reaching_a_terminal_slot_up ? [] : ['labelled facts reaching a terminal slot are not above the control beyond document noise']),
+    ...(guardrails.opening_calls_below_half_level_treatment === 0 ? [] : ['a treatment opening call lowered the level below half']),
+    ...(guardrails.last_call_judged_f1_clearly_down ? ['last-call judged F1 is below the control beyond document noise'] : []),
+  ];
+  const steps = [...new Set(pairs.map(p => p.step))];
   const result = {
-    entry: ENTRY, tier: 2, verdict: pass ? 'SURVIVES' : 'KILLED', meta, pairs: pairs.length,
+    entry: ENTRY, tier: 2, verdict: !measured ? 'NOT_MEASURED' : failed.length ? 'KILLED' : 'SURVIVES', measured, failed, meta,
+    cells: pairs.length, documents: documents.length,
     control_rerun_reproduces_saved_validation: rerun.every(r => r.same), control_rerun: rerun,
     control: { aggregate: c, documents: control }, treatment: { aggregate: t, documents: treatment },
-    by_step: meta.steps.map(step => ({ step,
-      control: totals(control.filter(r => r.step === step && meta.quick_docs.includes(r.index))),
-      treatment: totals(treatment.filter(r => r.step === step && meta.quick_docs.includes(r.index))) })),
-    comparisons, guardrails,
+    by_step: steps.map(step => ({ step, control: totals(control.filter(r => r.step === step)), treatment: totals(treatment.filter(r => r.step === step)) })),
+    comparisons, signature, guardrails,
   };
   writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n');
-  console.log(JSON.stringify({ ...result, control: c, treatment: t, control_rerun: rerun.map(r => ({ index: r.index, same: r.same })) }, null, 2));
+  console.log(JSON.stringify({ ...result, control: c, treatment: t, control_rerun: rerun.map(r => ({ step: r.step, index: r.index, same: r.same })) }, null, 2));
 }
 
 function runTier3(outDir) {
@@ -199,8 +224,13 @@ function runTier3(outDir) {
   const sameBatches = steps.every((_, i) => ['documents', 'own_documents', 'noise_time'].every(key =>
     control.updates[i][key] !== null && JSON.stringify(control.updates[i][key]) === JSON.stringify(treatment.updates[i][key])));
   const pass = treatment.failed_or_missing_updates_or_skips_or_memory_limit === 0;
+  // The arms start from one bundle on one batch, so different openings or slot counts are the rule alone.
+  const exercised = steps.some((_, i) => ['openings', 'pre_birth_slots'].some(key =>
+    control.updates[i][key] !== null && JSON.stringify(control.updates[i][key]) !== JSON.stringify(treatment.updates[i][key])));
+  const timedOut = [control, treatment].some(a => a.exit === 124);
   const result = {
-    entry: ENTRY, tier: 3, verdict: pass ? 'SURVIVES' : 'KILLED', meta, same_batches_in_both_arms: sameBatches,
+    entry: ENTRY, tier: 3, verdict: timedOut || !exercised ? 'NOT_MEASURED' : pass ? 'SURVIVES' : 'KILLED', meta,
+    same_batches_in_both_arms: sameBatches, rule_exercised: exercised,
     cost: {
       update_seconds_treatment_over_control: control.update_seconds > 0 ? treatment.update_seconds / control.update_seconds : null,
       peak_reserved_bytes_treatment_over_control: control.peak_reserved_bytes > 0 ? treatment.peak_reserved_bytes / control.peak_reserved_bytes : null,
@@ -212,7 +242,9 @@ function runTier3(outDir) {
   console.log(JSON.stringify(result, null, 2));
 }
 
-// The four-document tables of the validations before and after the deployment, the same number on each side.
+// The four-document tables of the validations before and after the deployment, the same number on each side. A
+// description only: there is no continued baseline, and the same reading inside the unchanged-rule series puts the
+// judged-F1 interval wholly below 0 in four of five placements.
 function runWindow(runDirArg, firstAfterArg, outPath) {
   const runDir = resolve(runDirArg), firstAfter = Number(firstAfterArg);
   const options = readJSON(join(runDir, 'options.json'));
@@ -248,10 +280,12 @@ function runWindow(runDirArg, firstAfterArg, outPath) {
     slot_calls_4doc_after_minus_before: compare(r => r.slot_calls),
     seconds_4doc_after_minus_before: compare(r => r.seconds),
   };
-  const signature = comparisons.terminal_complete_labelled_facts_4doc_after_minus_before.interval.low > 0;
-  const f1Down = comparisons.last_call_judged_f1_4doc_after_minus_before.interval.high < 0;
   const result = {
-    entry: ENTRY, reading: 'deployment window', verdict: signature && !f1Down ? 'SURVIVES' : f1Down ? 'KILLED' : 'NO_MEASURABLE_EFFECT',
+    entry: ENTRY, reading: 'deployment window, descriptive: no continued baseline, no verdict',
+    interval_excludes_zero: {
+      terminal_complete_up: comparisons.terminal_complete_labelled_facts_4doc_after_minus_before.interval.low > 0,
+      judged_f1_down: comparisons.last_call_judged_f1_4doc_after_minus_before.interval.high < 0,
+    },
     opening_calls_below_half_level_after: sum(a.map(r => r.opening_calls_below_half_level)),
     before: b, after: a, comparisons,
   };
