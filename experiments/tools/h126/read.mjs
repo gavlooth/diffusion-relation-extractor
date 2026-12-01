@@ -220,17 +220,24 @@ function runTier3(outDir) {
       update_seconds: sum(updates.map(u => u.seconds ?? 0)), peak_reserved_bytes: peak, failed_or_missing_updates_or_skips_or_memory_limit: issues };
   };
   const control = arm('control'), treatment = arm('treatment');
-  // Both arms must have trained on the same batches for the cost comparison to be paired.
+  // The comparison is paired only if both arms trained on the same batches.
   const sameBatches = steps.every((_, i) => ['documents', 'own_documents', 'noise_time'].every(key =>
     control.updates[i][key] !== null && JSON.stringify(control.updates[i][key]) === JSON.stringify(treatment.updates[i][key])));
-  const pass = treatment.failed_or_missing_updates_or_skips_or_memory_limit === 0;
   // The arms start from one bundle on one batch, so different openings or slot counts are the rule alone.
   const exercised = steps.some((_, i) => ['openings', 'pre_birth_slots'].some(key =>
-    control.updates[i][key] !== null && JSON.stringify(control.updates[i][key]) !== JSON.stringify(treatment.updates[i][key])));
+    control.updates[i][key] !== null && treatment.updates[i][key] !== null
+    && JSON.stringify(control.updates[i][key]) !== JSON.stringify(treatment.updates[i][key])));
   const timedOut = [control, treatment].some(a => a.exit === 124);
+  const controlComplete = control.failed_or_missing_updates_or_skips_or_memory_limit === 0;
+  const treatmentComplete = treatment.failed_or_missing_updates_or_skips_or_memory_limit === 0;
+  // No verdict without a complete control. With one, a treatment that fails is killed; a treatment that
+  // completes survives only if it trained on the control's batches and the rule changed its openings.
+  const verdict = timedOut || !controlComplete ? 'NOT_MEASURED'
+    : !treatmentComplete ? 'KILLED'
+    : !sameBatches || !exercised ? 'NOT_MEASURED' : 'SURVIVES';
   const result = {
-    entry: ENTRY, tier: 3, verdict: timedOut || !exercised ? 'NOT_MEASURED' : pass ? 'SURVIVES' : 'KILLED', meta,
-    same_batches_in_both_arms: sameBatches, rule_exercised: exercised,
+    entry: ENTRY, tier: 3, verdict, meta,
+    control_complete: controlComplete, same_batches_in_both_arms: sameBatches, rule_exercised: exercised,
     cost: {
       update_seconds_treatment_over_control: control.update_seconds > 0 ? treatment.update_seconds / control.update_seconds : null,
       peak_reserved_bytes_treatment_over_control: control.peak_reserved_bytes > 0 ? treatment.peak_reserved_bytes / control.peak_reserved_bytes : null,
