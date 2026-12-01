@@ -2,7 +2,7 @@
   "id": "H124-source-ordered-prefix-diffusion-and-nonnegative-soft-evidence",
   "created": "2026-12-01T09:15:00Z",
   "revised": "2026-12-01, after one independent falsification-critic pass on 39d82aab (verdict REVISE, all four required changes applied in this commit): (1) Reinstated Tier 2 (fixed_checkpoint on source-9298, docs 16, 4, 17, 18, gold-likelihood on, <=15 min) verifying restored H110 + sorted births + softplus(0) restore returned_changed above killed H123 (85) without regressing unmodified source-9298 (right >= 8, complete >= 12, wrong <= 2); moved 3-update train_probe to Tier 3 (requires_survival [0, 1], <=20 min) with falsifiable step-9299 target-shift signature vs saved H120 (first_update_unit_remainder_nll_relative_diff_vs_h120_minus_state_diff > 0) and zero-tolerance guardrail covering all 3 finite updates, 0 skips, verified conversion/policies, and positive soft_evidence_strength. (2) Reconciled decision_rule.note, readings, signature, guardrails, and tests 1-to-1: qualifying-documents rule for hidden_slot_relation_cosine (with NOT_MEASURED if 0 qualifying docs remain) vs all 12 docs for count/tuple sums; explicit statement that 9342..9678 read.mjs report still outputs KILLED on any guardrail CI violation (2026-11-19 forward diagnosis governs operational non-revert only); explicit dedicated-pipeline execution note for Tiers 1/2/3. (3) Added extract::tests and eval::diffusion::tests to tests[0].command plus a discriminating H110-vs-H123 unit test in src/reverse_order_tests.rs; restricted conversion sources to pre-H120/H120 while adding explicit load_bundle() refusal for killed H123 reverse_policy; generalized Adam moment reset wording (moment_1, moment_2, and max_moment_2 if present, plus {id}.momentum.time); reworded contract.D2 to 'Restores H110...' and updated docs/references/soft_diffusion.md keeping H123 provenance. (4) Added softplus unboundedness / ln-2 reset confounder (monitoring SoftEvidenceRelation and SoftEvidenceEndpoint per step) and partial-label rank-compression span-broadening confounder.",
-  "status": "approved",
+  "status": "killed",
   "pipeline": "dedicated",
   "summary": "Isolate source-ordered prefix diffusion (canonical source-span ordering with descending order-statistic lifetimes in forward corruption and reverse births) plus D3 non-negative softplus(kappa) soft evidence, restoring proven H110 held-union-selected revision after H123's temperature-0.1 Bayes LOO revision was killed in Tier 2. Deploy from clean pre-H120 checkpoint source-9298.",
   "requested_by": "Owner, 2026-12-01: after root-cause diagnosis of H120's duplicate-collapse pathology ('as long as we have corrupt/uncorapt is fine, proceed with your plun, but first delete any reduntant checkpoints to clear space'); refined to H124 after H123 Tier 2 killed temperature-0.1 Bayes LOO revision.",
@@ -109,5 +109,14 @@
     "status": "approved",
     "notes": "One independent falsification-critic pass on 39d82aab (2026-12-01): verdict REVISE with 4 required changes (reinstate Tier 2 fixed_checkpoint on source-9298 + make Tier 3 train_probe falsifiable; reconcile qualifying-docs cosine, 9342..9678 KILLED semantics, and dedicated-pipeline execution; add extract::tests/eval::diffusion::tests/H110-vs-H123 unit test, explicit H123 load refusal, and exact Adam moment wording; add softplus unboundedness and partial-label rank-compression confounders). All 4 required changes applied in this commit. No further review rounds unless the mechanism changes."
   },
-  "decision": null
+  "decision": {
+    "verdict": "KILLED",
+    "date": "2026-12-01",
+    "tier": 2,
+    "summary": "Tier 1 CPU unit tests PASSED (84/84 diffusion-relation-extractor + 11/11 dre-relations, commit 42530812). Tier 2 paired 4-doc GPU check on source-9298 (docs 16, 4, 17, 18, gold-likelihood on, experiments/results/H124/tier-2.json) restored returned_changed (+240 vs H123: 85 -> 325 vs control 309, signature PASS), matched last_call_right_facts (8 -> 8, diff 0) and terminal_complete_labelled_facts (12 -> 12, diff 0), and lowered hidden_slot_relation_cosine (0.659 -> 0.564), but tripped its zero-tolerance wrong-fact guardrail (+4: 2 -> 6, all on doc 16, caused by sorting newborn lifetimes in append_births shifting doc 16's single-seed trajectory on a pre-H120 checkpoint). Tier 3 and deployment were not run. Follow-up H125 leaves reverse.rs / append_births untouched (unchanged REVERSE_POLICY) and isolates source-ordered prefix diffusion in training + D3 non-negative softplus soft evidence.",
+    "artifacts": [
+      "experiments/results/H124/tier-2.json",
+      "experiments/results/H124/conversion-9298.json"
+    ]
+  }
 }
