@@ -1,0 +1,35 @@
+{
+ "control": {
+  "slots": 1567,
+  "empty": 173,
+  "hidden_relation": 0,
+  "unmapped_span": 653,
+  "labelled_fact": 69,
+  "labelled_fact_repeat": 185,
+  "labelled_pair_other_relation": 36,
+  "unlabelled_pair": 163,
+  "unlabelled_pair_repeat": 288
+ },
+ "treatment": {
+  "slots": 2952,
+  "empty": 451,
+  "hidden_relation": 0,
+  "unmapped_span": 1216,
+  "labelled_fact": 90,
+  "labelled_fact_repeat": 334,
+  "labelled_pair_other_relation": 92,
+  "unlabelled_pair": 239,
+  "unlabelled_pair_repeat": 530
+ },
+ "extra": {
+  "slots": 1385,
+  "empty": 278,
+  "hidden_relation": 0,
+  "unmapped_span": 563,
+  "labelled_fact": 21,
+  "labelled_fact_repeat": 149,
+  "labelled_pair_other_relation": 56,
+  "unlabelled_pair": 76,
+  "unlabelled_pair_repeat": 242
+ }
+}

@@ -1,0 +1,2013 @@
+{
+  "entry": "H126-opening-call-keeps-at-least-half-the-level",
+  "tier": 2,
+  "verdict": "KILLED",
+  "measured": true,
+  "failed": [
+    "labelled facts reaching a terminal slot are not above the control beyond document noise"
+  ],
+  "meta": {
+    "run_dir": "/home/christos/dre-scratch/experiments/slot-born-run-1",
+    "cells": [
+      {
+        "step": 9390,
+        "index": 16
+      },
+      {
+        "step": 9390,
+        "index": 17
+      },
+      {
+        "step": 9390,
+        "index": 29
+      },
+      {
+        "step": 9390,
+        "index": 6
+      },
+      {
+        "step": 9438,
+        "index": 18
+      },
+      {
+        "step": 9438,
+        "index": 4
+      },
+      {
+        "step": 9486,
+        "index": 16
+      },
+      {
+        "step": 9486,
+        "index": 17
+      },
+      {
+        "step": 9486,
+        "index": 29
+      },
+      {
+        "step": 9486,
+        "index": 6
+      },
+      {
+        "step": 9486,
+        "index": 2
+      },
+      {
+        "step": 9486,
+        "index": 5
+      },
+      {
+        "step": 9486,
+        "index": 14
+      },
+      {
+        "step": 9486,
+        "index": 3
+      },
+      {
+        "step": 9534,
+        "index": 29
+      },
+      {
+        "step": 9534,
+        "index": 6
+      }
+    ],
+    "rerun_cells": [
+      {
+        "step": 9486,
+        "index": 17
+      },
+      {
+        "step": 9534,
+        "index": 6
+      }
+    ],
+    "control_bin_sha256": "c0807b259333e40ae9f8fb88f096430a19cae9d1817ffe40b2bc59e8bf077c70",
+    "treatment_bin_sha256": "83624b74971790bdf5b8af21c16a389cd9f93889dc84da6c88ed0a3e46101d80",
+    "control_source": "source 75c9f5c6491860904dd5b357a029e1f5b9f880c4",
+    "treatment_source": "source fb74291aa6b49afc46a18eccb6b188eaa922f914",
+    "options_path": "/home/christos/dre-scratch/experiments/slot-born-run-1/options.json",
+    "wall_seconds": 1074
+  },
+  "cells": 16,
+  "documents": 10,
+  "control_rerun_reproduces_saved_validation": true,
+  "control_rerun": [
+    {
+      "step": 9486,
+      "index": 17,
+      "same": true,
+      "saved": {
+        "step": 9486,
+        "index": 17,
+        "id": "Association of Australian Artistes",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 12,
+        "calls": 15,
+        "seconds": 33.702675342,
+        "slot_calls": 2313,
+        "slots_at_the_end": 139,
+        "opening_calls": 27,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 92,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 1,
+          "missed": 12,
+          "returned": 6,
+          "unjudged": 5
+        }
+      },
+      "again": {
+        "step": 9486,
+        "index": 17,
+        "id": "Association of Australian Artistes",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 12,
+        "calls": 15,
+        "seconds": 33.840347628,
+        "slot_calls": 2313,
+        "slots_at_the_end": 139,
+        "opening_calls": 27,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 92,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 1,
+          "missed": 12,
+          "returned": 6,
+          "unjudged": 5
+        }
+      }
+    },
+    {
+      "step": 9534,
+      "index": 6,
+      "same": true,
+      "saved": {
+        "step": 9534,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "ba5bc65fee3b659b6115e813b9ccc8e1838bd203c9d2916e43ca3ae5436a5bfa",
+        "labelled_facts": 3,
+        "calls": 17,
+        "seconds": 26.84853419,
+        "slot_calls": 1095,
+        "slots_at_the_end": 67,
+        "opening_calls": 18,
+        "opening_calls_below_half_level": 3,
+        "terminal_fact_slots": 67,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 6,
+          "unjudged": 5
+        }
+      },
+      "again": {
+        "step": 9534,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "ba5bc65fee3b659b6115e813b9ccc8e1838bd203c9d2916e43ca3ae5436a5bfa",
+        "labelled_facts": 3,
+        "calls": 17,
+        "seconds": 24.069151845,
+        "slot_calls": 1095,
+        "slots_at_the_end": 67,
+        "opening_calls": 18,
+        "opening_calls_below_half_level": 3,
+        "terminal_fact_slots": 67,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 6,
+          "unjudged": 5
+        }
+      }
+    }
+  ],
+  "control": {
+    "aggregate": {
+      "documents": 16,
+      "calls": 216,
+      "seconds": 406.89010030800006,
+      "slot_calls": 27205,
+      "slots_at_the_end": 1567,
+      "opening_calls": 356,
+      "opening_calls_below_half_level": 63,
+      "terminal_fact_slots": 1394,
+      "terminal_complete_labelled_facts": 23,
+      "first_call": {
+        "right": 3,
+        "wrong": 0,
+        "missed": 151,
+        "returned": 7,
+        "unjudged": 4,
+        "judged_f1": 0.03821656050955414
+      },
+      "last_call": {
+        "right": 18,
+        "wrong": 1,
+        "missed": 136,
+        "returned": 129,
+        "unjudged": 110,
+        "judged_f1": 0.20809248554913296
+      }
+    },
+    "documents": [
+      {
+        "step": 9390,
+        "index": 16,
+        "id": "Nicky Ladanowski",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 46,
+        "calls": 14,
+        "seconds": 36.97447298,
+        "slot_calls": 2693,
+        "slots_at_the_end": 169,
+        "opening_calls": 29,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 139,
+        "terminal_complete_labelled_facts": 4,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 46,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 4,
+          "wrong": 0,
+          "missed": 42,
+          "returned": 14,
+          "unjudged": 10
+        }
+      },
+      {
+        "step": 9390,
+        "index": 17,
+        "id": "Association of Australian Artistes",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 12,
+        "calls": 14,
+        "seconds": 38.652327661,
+        "slot_calls": 3319,
+        "slots_at_the_end": 191,
+        "opening_calls": 31,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 128,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 10,
+          "unjudged": 10
+        }
+      },
+      {
+        "step": 9390,
+        "index": 29,
+        "id": "8345689",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 5,
+        "calls": 23,
+        "seconds": 64.881508581,
+        "slot_calls": 5567,
+        "slots_at_the_end": 209,
+        "opening_calls": 33,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 209,
+        "terminal_complete_labelled_facts": 3,
+        "first": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 1,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 3,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 12,
+          "unjudged": 9
+        }
+      },
+      {
+        "step": 9390,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 3,
+        "calls": 12,
+        "seconds": 18.294454457,
+        "slot_calls": 1093,
+        "slots_at_the_end": 71,
+        "opening_calls": 23,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 71,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 8,
+          "unjudged": 7
+        }
+      },
+      {
+        "step": 9438,
+        "index": 18,
+        "id": "987366",
+        "manifest": "9de25ef9df16c9495963ebb9b05b1a0584f4311010336f2b8f19ad327222fc1b",
+        "labelled_facts": 6,
+        "calls": 16,
+        "seconds": 27.229068594,
+        "slot_calls": 1633,
+        "slots_at_the_end": 97,
+        "opening_calls": 28,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 97,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 6,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 5,
+          "returned": 15,
+          "unjudged": 14
+        }
+      },
+      {
+        "step": 9438,
+        "index": 4,
+        "id": "689985-0",
+        "manifest": "9de25ef9df16c9495963ebb9b05b1a0584f4311010336f2b8f19ad327222fc1b",
+        "labelled_facts": 2,
+        "calls": 10,
+        "seconds": 10.579967921,
+        "slot_calls": 520,
+        "slots_at_the_end": 44,
+        "opening_calls": 20,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 44,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 6,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9486,
+        "index": 16,
+        "id": "Nicky Ladanowski",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 46,
+        "calls": 13,
+        "seconds": 30.884680529,
+        "slot_calls": 2100,
+        "slots_at_the_end": 134,
+        "opening_calls": 25,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 101,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 46,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 2,
+          "wrong": 0,
+          "missed": 44,
+          "returned": 8,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9486,
+        "index": 17,
+        "id": "Association of Australian Artistes",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 12,
+        "calls": 15,
+        "seconds": 33.702675342,
+        "slot_calls": 2313,
+        "slots_at_the_end": 139,
+        "opening_calls": 27,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 92,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 1,
+          "missed": 12,
+          "returned": 6,
+          "unjudged": 5
+        }
+      },
+      {
+        "step": 9486,
+        "index": 29,
+        "id": "8345689",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 5,
+        "calls": 18,
+        "seconds": 34.73606129,
+        "slot_calls": 2517,
+        "slots_at_the_end": 139,
+        "opening_calls": 24,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 139,
+        "terminal_complete_labelled_facts": 3,
+        "first": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 2,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 3,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 10,
+          "unjudged": 7
+        }
+      },
+      {
+        "step": 9486,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 3,
+        "calls": 11,
+        "seconds": 17.168123423,
+        "slot_calls": 741,
+        "slots_at_the_end": 63,
+        "opening_calls": 19,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 63,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 1,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 7,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9486,
+        "index": 2,
+        "id": "1169482-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 1,
+        "calls": 10,
+        "seconds": 10.044976148,
+        "slot_calls": 448,
+        "slots_at_the_end": 34,
+        "opening_calls": 16,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 34,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 1,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 5,
+          "unjudged": 5
+        }
+      },
+      {
+        "step": 9486,
+        "index": 5,
+        "id": "1767632-1",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 1,
+        "calls": 9,
+        "seconds": 8.736620801,
+        "slot_calls": 365,
+        "slots_at_the_end": 31,
+        "opening_calls": 15,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 31,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 6,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9486,
+        "index": 14,
+        "id": "282573-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 1,
+        "calls": 9,
+        "seconds": 7.83849664,
+        "slot_calls": 200,
+        "slots_at_the_end": 16,
+        "opening_calls": 12,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 16,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 2,
+          "unjudged": 2
+        }
+      },
+      {
+        "step": 9486,
+        "index": 3,
+        "id": "1169039-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 3,
+        "calls": 8,
+        "seconds": 7.770362096,
+        "slot_calls": 214,
+        "slots_at_the_end": 28,
+        "opening_calls": 12,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 28,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 1,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 4,
+          "unjudged": 4
+        }
+      },
+      {
+        "step": 9534,
+        "index": 29,
+        "id": "8345689",
+        "manifest": "ba5bc65fee3b659b6115e813b9ccc8e1838bd203c9d2916e43ca3ae5436a5bfa",
+        "labelled_facts": 5,
+        "calls": 17,
+        "seconds": 32.547769655,
+        "slot_calls": 2387,
+        "slots_at_the_end": 135,
+        "opening_calls": 24,
+        "opening_calls_below_half_level": 4,
+        "terminal_fact_slots": 135,
+        "terminal_complete_labelled_facts": 3,
+        "first": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 1,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 2,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 10,
+          "unjudged": 8
+        }
+      },
+      {
+        "step": 9534,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "ba5bc65fee3b659b6115e813b9ccc8e1838bd203c9d2916e43ca3ae5436a5bfa",
+        "labelled_facts": 3,
+        "calls": 17,
+        "seconds": 26.84853419,
+        "slot_calls": 1095,
+        "slots_at_the_end": 67,
+        "opening_calls": 18,
+        "opening_calls_below_half_level": 3,
+        "terminal_fact_slots": 67,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 6,
+          "unjudged": 5
+        }
+      }
+    ]
+  },
+  "treatment": {
+    "aggregate": {
+      "documents": 16,
+      "calls": 259,
+      "seconds": 791.596979315,
+      "slot_calls": 59900,
+      "slots_at_the_end": 2952,
+      "opening_calls": 470,
+      "opening_calls_below_half_level": 0,
+      "terminal_fact_slots": 2501,
+      "terminal_complete_labelled_facts": 26,
+      "first_call": {
+        "right": 3,
+        "wrong": 0,
+        "missed": 151,
+        "returned": 7,
+        "unjudged": 4,
+        "judged_f1": 0.03821656050955414
+      },
+      "last_call": {
+        "right": 23,
+        "wrong": 3,
+        "missed": 131,
+        "returned": 223,
+        "unjudged": 196,
+        "judged_f1": 0.25555555555555554
+      }
+    },
+    "documents": [
+      {
+        "step": 9390,
+        "index": 16,
+        "id": "Nicky Ladanowski",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 46,
+        "calls": 19,
+        "seconds": 88.129405402,
+        "slot_calls": 6262,
+        "slots_at_the_end": 312,
+        "opening_calls": 36,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 223,
+        "terminal_complete_labelled_facts": 4,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 46,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 4,
+          "wrong": 2,
+          "missed": 42,
+          "returned": 24,
+          "unjudged": 17
+        }
+      },
+      {
+        "step": 9390,
+        "index": 17,
+        "id": "Association of Australian Artistes",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 12,
+        "calls": 16,
+        "seconds": 73.88528065,
+        "slot_calls": 5665,
+        "slots_at_the_end": 317,
+        "opening_calls": 36,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 190,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 2,
+          "wrong": 0,
+          "missed": 10,
+          "returned": 13,
+          "unjudged": 11
+        }
+      },
+      {
+        "step": 9390,
+        "index": 29,
+        "id": "8345689",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 5,
+        "calls": 19,
+        "seconds": 102.076435178,
+        "slot_calls": 8920,
+        "slots_at_the_end": 384,
+        "opening_calls": 40,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 384,
+        "terminal_complete_labelled_facts": 4,
+        "first": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 1,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 4,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 20,
+          "unjudged": 16
+        }
+      },
+      {
+        "step": 9390,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "474fd4367108d035652d9d9b47675aec4206651a6c40fde6888be4a60c53d89d",
+        "labelled_facts": 3,
+        "calls": 18,
+        "seconds": 48.610735002,
+        "slot_calls": 3057,
+        "slots_at_the_end": 149,
+        "opening_calls": 30,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 149,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 12,
+          "unjudged": 11
+        }
+      },
+      {
+        "step": 9438,
+        "index": 18,
+        "id": "987366",
+        "manifest": "9de25ef9df16c9495963ebb9b05b1a0584f4311010336f2b8f19ad327222fc1b",
+        "labelled_facts": 6,
+        "calls": 14,
+        "seconds": 36.915530298,
+        "slot_calls": 2868,
+        "slots_at_the_end": 178,
+        "opening_calls": 32,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 178,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 6,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 5,
+          "returned": 25,
+          "unjudged": 24
+        }
+      },
+      {
+        "step": 9438,
+        "index": 4,
+        "id": "689985-0",
+        "manifest": "9de25ef9df16c9495963ebb9b05b1a0584f4311010336f2b8f19ad327222fc1b",
+        "labelled_facts": 2,
+        "calls": 12,
+        "seconds": 19.443036611,
+        "slot_calls": 1267,
+        "slots_at_the_end": 81,
+        "opening_calls": 24,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 81,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 11,
+          "unjudged": 11
+        }
+      },
+      {
+        "step": 9486,
+        "index": 16,
+        "id": "Nicky Ladanowski",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 46,
+        "calls": 20,
+        "seconds": 67.081178217,
+        "slot_calls": 5311,
+        "slots_at_the_end": 253,
+        "opening_calls": 31,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 140,
+        "terminal_complete_labelled_facts": 3,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 46,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 45,
+          "returned": 7,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9486,
+        "index": 17,
+        "id": "Association of Australian Artistes",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 12,
+        "calls": 18,
+        "seconds": 64.153812626,
+        "slot_calls": 5259,
+        "slots_at_the_end": 257,
+        "opening_calls": 32,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 135,
+        "terminal_complete_labelled_facts": 2,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 12,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 2,
+          "wrong": 1,
+          "missed": 10,
+          "returned": 9,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9486,
+        "index": 29,
+        "id": "8345689",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 5,
+        "calls": 18,
+        "seconds": 75.209165664,
+        "slot_calls": 7136,
+        "slots_at_the_end": 314,
+        "opening_calls": 39,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 314,
+        "terminal_complete_labelled_facts": 4,
+        "first": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 2,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 3,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 24,
+          "unjudged": 21
+        }
+      },
+      {
+        "step": 9486,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 3,
+        "calls": 18,
+        "seconds": 34.473863077,
+        "slot_calls": 2458,
+        "slots_at_the_end": 128,
+        "opening_calls": 29,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 128,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 1,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 13,
+          "unjudged": 12
+        }
+      },
+      {
+        "step": 9486,
+        "index": 2,
+        "id": "1169482-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 1,
+        "calls": 11,
+        "seconds": 15.951406606,
+        "slot_calls": 933,
+        "slots_at_the_end": 65,
+        "opening_calls": 22,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 65,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 1,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 10,
+          "unjudged": 10
+        }
+      },
+      {
+        "step": 9486,
+        "index": 5,
+        "id": "1767632-1",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 1,
+        "calls": 14,
+        "seconds": 18.1854825,
+        "slot_calls": 1037,
+        "slots_at_the_end": 55,
+        "opening_calls": 20,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 55,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 10,
+          "unjudged": 10
+        }
+      },
+      {
+        "step": 9486,
+        "index": 14,
+        "id": "282573-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 1,
+        "calls": 12,
+        "seconds": 13.509894599,
+        "slot_calls": 471,
+        "slots_at_the_end": 29,
+        "opening_calls": 15,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 29,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 1,
+          "returned": 5,
+          "unjudged": 5
+        }
+      },
+      {
+        "step": 9486,
+        "index": 3,
+        "id": "1169039-0",
+        "manifest": "fd31a50da5a3ee0a92881b355057bedebf2a26ff1b55341527ffb2903bd14222",
+        "labelled_facts": 3,
+        "calls": 14,
+        "seconds": 16.931828206,
+        "slot_calls": 650,
+        "slots_at_the_end": 42,
+        "opening_calls": 20,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 42,
+        "terminal_complete_labelled_facts": 0,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 1,
+          "unjudged": 1
+        },
+        "last": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 6,
+          "unjudged": 6
+        }
+      },
+      {
+        "step": 9534,
+        "index": 29,
+        "id": "8345689",
+        "manifest": "ba5bc65fee3b659b6115e813b9ccc8e1838bd203c9d2916e43ca3ae5436a5bfa",
+        "labelled_facts": 5,
+        "calls": 19,
+        "seconds": 84.222593577,
+        "slot_calls": 6755,
+        "slots_at_the_end": 291,
+        "opening_calls": 37,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 291,
+        "terminal_complete_labelled_facts": 3,
+        "first": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 1,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 3,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 24,
+          "unjudged": 21
+        }
+      },
+      {
+        "step": 9534,
+        "index": 6,
+        "id": "194717-0",
+        "manifest": "ba5bc65fee3b659b6115e813b9ccc8e1838bd203c9d2916e43ca3ae5436a5bfa",
+        "labelled_facts": 3,
+        "calls": 17,
+        "seconds": 32.817331102,
+        "slot_calls": 1851,
+        "slots_at_the_end": 97,
+        "opening_calls": 27,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 97,
+        "terminal_complete_labelled_facts": 1,
+        "first": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 3,
+          "returned": 0,
+          "unjudged": 0
+        },
+        "last": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 2,
+          "returned": 10,
+          "unjudged": 9
+        }
+      }
+    ]
+  },
+  "by_step": [
+    {
+      "step": 9390,
+      "control": {
+        "documents": 4,
+        "calls": 63,
+        "seconds": 158.802763679,
+        "slot_calls": 12672,
+        "slots_at_the_end": 640,
+        "opening_calls": 116,
+        "opening_calls_below_half_level": 16,
+        "terminal_fact_slots": 547,
+        "terminal_complete_labelled_facts": 10,
+        "first_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 65,
+          "returned": 1,
+          "unjudged": 0,
+          "judged_f1": 0.029850746268656716
+        },
+        "last_call": {
+          "right": 8,
+          "wrong": 0,
+          "missed": 58,
+          "returned": 44,
+          "unjudged": 36,
+          "judged_f1": 0.21621621621621623
+        }
+      },
+      "treatment": {
+        "documents": 4,
+        "calls": 72,
+        "seconds": 312.701856232,
+        "slot_calls": 23904,
+        "slots_at_the_end": 1162,
+        "opening_calls": 142,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 946,
+        "terminal_complete_labelled_facts": 11,
+        "first_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 65,
+          "returned": 1,
+          "unjudged": 0,
+          "judged_f1": 0.029850746268656716
+        },
+        "last_call": {
+          "right": 11,
+          "wrong": 2,
+          "missed": 55,
+          "returned": 69,
+          "unjudged": 55,
+          "judged_f1": 0.27848101265822783
+        }
+      }
+    },
+    {
+      "step": 9438,
+      "control": {
+        "documents": 2,
+        "calls": 26,
+        "seconds": 37.809036515,
+        "slot_calls": 2153,
+        "slots_at_the_end": 141,
+        "opening_calls": 48,
+        "opening_calls_below_half_level": 8,
+        "terminal_fact_slots": 141,
+        "terminal_complete_labelled_facts": 1,
+        "first_call": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 8,
+          "returned": 0,
+          "unjudged": 0,
+          "judged_f1": 0
+        },
+        "last_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 7,
+          "returned": 21,
+          "unjudged": 20,
+          "judged_f1": 0.2222222222222222
+        }
+      },
+      "treatment": {
+        "documents": 2,
+        "calls": 26,
+        "seconds": 56.358566909000004,
+        "slot_calls": 4135,
+        "slots_at_the_end": 259,
+        "opening_calls": 56,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 259,
+        "terminal_complete_labelled_facts": 1,
+        "first_call": {
+          "right": 0,
+          "wrong": 0,
+          "missed": 8,
+          "returned": 0,
+          "unjudged": 0,
+          "judged_f1": 0
+        },
+        "last_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 7,
+          "returned": 36,
+          "unjudged": 35,
+          "judged_f1": 0.2222222222222222
+        }
+      }
+    },
+    {
+      "step": 9486,
+      "control": {
+        "documents": 8,
+        "calls": 93,
+        "seconds": 150.881996269,
+        "slot_calls": 8898,
+        "slots_at_the_end": 584,
+        "opening_calls": 150,
+        "opening_calls_below_half_level": 32,
+        "terminal_fact_slots": 504,
+        "terminal_complete_labelled_facts": 8,
+        "first_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 71,
+          "returned": 5,
+          "unjudged": 4,
+          "judged_f1": 0.0273972602739726
+        },
+        "last_call": {
+          "right": 6,
+          "wrong": 1,
+          "missed": 66,
+          "returned": 48,
+          "unjudged": 41,
+          "judged_f1": 0.1518987341772152
+        }
+      },
+      "treatment": {
+        "documents": 8,
+        "calls": 125,
+        "seconds": 305.496631495,
+        "slot_calls": 23255,
+        "slots_at_the_end": 1143,
+        "opening_calls": 208,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 908,
+        "terminal_complete_labelled_facts": 10,
+        "first_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 71,
+          "returned": 5,
+          "unjudged": 4,
+          "judged_f1": 0.0273972602739726
+        },
+        "last_call": {
+          "right": 7,
+          "wrong": 1,
+          "missed": 65,
+          "returned": 84,
+          "unjudged": 76,
+          "judged_f1": 0.175
+        }
+      }
+    },
+    {
+      "step": 9534,
+      "control": {
+        "documents": 2,
+        "calls": 34,
+        "seconds": 59.396303845000006,
+        "slot_calls": 3482,
+        "slots_at_the_end": 202,
+        "opening_calls": 42,
+        "opening_calls_below_half_level": 7,
+        "terminal_fact_slots": 202,
+        "terminal_complete_labelled_facts": 4,
+        "first_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 7,
+          "returned": 1,
+          "unjudged": 0,
+          "judged_f1": 0.2222222222222222
+        },
+        "last_call": {
+          "right": 3,
+          "wrong": 0,
+          "missed": 5,
+          "returned": 16,
+          "unjudged": 13,
+          "judged_f1": 0.5454545454545454
+        }
+      },
+      "treatment": {
+        "documents": 2,
+        "calls": 36,
+        "seconds": 117.039924679,
+        "slot_calls": 8606,
+        "slots_at_the_end": 388,
+        "opening_calls": 64,
+        "opening_calls_below_half_level": 0,
+        "terminal_fact_slots": 388,
+        "terminal_complete_labelled_facts": 4,
+        "first_call": {
+          "right": 1,
+          "wrong": 0,
+          "missed": 7,
+          "returned": 1,
+          "unjudged": 0,
+          "judged_f1": 0.2222222222222222
+        },
+        "last_call": {
+          "right": 4,
+          "wrong": 0,
+          "missed": 4,
+          "returned": 34,
+          "unjudged": 30,
+          "judged_f1": 0.6666666666666666
+        }
+      }
+    }
+  ],
+  "comparisons": {
+    "terminal_complete_labelled_facts_treatment_minus_control": {
+      "difference": 1.1666666666666665,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 0.5
+        },
+        {
+          "index": 17,
+          "difference": 0
+        },
+        {
+          "index": 29,
+          "difference": 0.6666666666666666
+        },
+        {
+          "index": 6,
+          "difference": 0
+        },
+        {
+          "index": 18,
+          "difference": 0
+        },
+        {
+          "index": 4,
+          "difference": 0
+        },
+        {
+          "index": 2,
+          "difference": 0
+        },
+        {
+          "index": 5,
+          "difference": 0
+        },
+        {
+          "index": 14,
+          "difference": 0
+        },
+        {
+          "index": 3,
+          "difference": 0
+        }
+      ],
+      "interval": {
+        "low": 0,
+        "high": 2.6666666666666665,
+        "samples": 2000
+      }
+    },
+    "slots_at_the_end_treatment_minus_control": {
+      "difference": 679.3333333333333,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 131
+        },
+        {
+          "index": 17,
+          "difference": 122
+        },
+        {
+          "index": 29,
+          "difference": 168.66666666666666
+        },
+        {
+          "index": 6,
+          "difference": 57.666666666666664
+        },
+        {
+          "index": 18,
+          "difference": 81
+        },
+        {
+          "index": 4,
+          "difference": 37
+        },
+        {
+          "index": 2,
+          "difference": 31
+        },
+        {
+          "index": 5,
+          "difference": 24
+        },
+        {
+          "index": 14,
+          "difference": 13
+        },
+        {
+          "index": 3,
+          "difference": 14
+        }
+      ],
+      "interval": {
+        "low": 363.66666666666663,
+        "high": 1007.6666666666665,
+        "samples": 2000
+      }
+    },
+    "last_call_judged_f1_treatment_minus_control": {
+      "difference": 0.04746307000642258,
+      "interval": {
+        "low": -0.018493958149130546,
+        "high": 0.19618239660657477,
+        "samples": 2000
+      }
+    },
+    "last_call_right_facts_treatment_minus_control": {
+      "difference": 2.1666666666666665,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": -0.5
+        },
+        {
+          "index": 17,
+          "difference": 2
+        },
+        {
+          "index": 29,
+          "difference": 0.6666666666666666
+        },
+        {
+          "index": 6,
+          "difference": 0
+        },
+        {
+          "index": 18,
+          "difference": 0
+        },
+        {
+          "index": 4,
+          "difference": 0
+        },
+        {
+          "index": 2,
+          "difference": 0
+        },
+        {
+          "index": 5,
+          "difference": 0
+        },
+        {
+          "index": 14,
+          "difference": 0
+        },
+        {
+          "index": 3,
+          "difference": 0
+        }
+      ],
+      "interval": {
+        "low": -1,
+        "high": 6.666666666666667,
+        "samples": 2000
+      }
+    },
+    "last_call_judged_wrong_facts_treatment_minus_control": {
+      "difference": 1,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 1
+        },
+        {
+          "index": 17,
+          "difference": 0
+        },
+        {
+          "index": 29,
+          "difference": 0
+        },
+        {
+          "index": 6,
+          "difference": 0
+        },
+        {
+          "index": 18,
+          "difference": 0
+        },
+        {
+          "index": 4,
+          "difference": 0
+        },
+        {
+          "index": 2,
+          "difference": 0
+        },
+        {
+          "index": 5,
+          "difference": 0
+        },
+        {
+          "index": 14,
+          "difference": 0
+        },
+        {
+          "index": 3,
+          "difference": 0
+        }
+      ],
+      "interval": {
+        "low": 0,
+        "high": 3,
+        "samples": 2000
+      }
+    },
+    "last_call_returned_facts_treatment_minus_control": {
+      "difference": 53.16666666666667,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 4.5
+        },
+        {
+          "index": 17,
+          "difference": 3
+        },
+        {
+          "index": 29,
+          "difference": 12
+        },
+        {
+          "index": 6,
+          "difference": 4.666666666666667
+        },
+        {
+          "index": 18,
+          "difference": 10
+        },
+        {
+          "index": 4,
+          "difference": 5
+        },
+        {
+          "index": 2,
+          "difference": 5
+        },
+        {
+          "index": 5,
+          "difference": 4
+        },
+        {
+          "index": 14,
+          "difference": 3
+        },
+        {
+          "index": 3,
+          "difference": 2
+        }
+      ],
+      "interval": {
+        "low": 36.66666666666667,
+        "high": 73.66666666666667,
+        "samples": 2000
+      }
+    },
+    "last_call_unjudged_facts_treatment_minus_control": {
+      "difference": 49.5,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 3.5
+        },
+        {
+          "index": 17,
+          "difference": 1
+        },
+        {
+          "index": 29,
+          "difference": 11.333333333333334
+        },
+        {
+          "index": 6,
+          "difference": 4.666666666666667
+        },
+        {
+          "index": 18,
+          "difference": 10
+        },
+        {
+          "index": 4,
+          "difference": 5
+        },
+        {
+          "index": 2,
+          "difference": 5
+        },
+        {
+          "index": 5,
+          "difference": 4
+        },
+        {
+          "index": 14,
+          "difference": 3
+        },
+        {
+          "index": 3,
+          "difference": 2
+        }
+      ],
+      "interval": {
+        "low": 32.333333333333336,
+        "high": 70.33333333333334,
+        "samples": 2000
+      }
+    },
+    "terminal_fact_slots_treatment_minus_control": {
+      "difference": 540.3333333333333,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 61.5
+        },
+        {
+          "index": 17,
+          "difference": 52.5
+        },
+        {
+          "index": 29,
+          "difference": 168.66666666666666
+        },
+        {
+          "index": 6,
+          "difference": 57.666666666666664
+        },
+        {
+          "index": 18,
+          "difference": 81
+        },
+        {
+          "index": 4,
+          "difference": 37
+        },
+        {
+          "index": 2,
+          "difference": 31
+        },
+        {
+          "index": 5,
+          "difference": 24
+        },
+        {
+          "index": 14,
+          "difference": 13
+        },
+        {
+          "index": 3,
+          "difference": 14
+        }
+      ],
+      "interval": {
+        "low": 306.16666666666663,
+        "high": 840.4999999999999,
+        "samples": 2000
+      }
+    },
+    "first_call_right_facts_treatment_minus_control": {
+      "difference": 0,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 0
+        },
+        {
+          "index": 17,
+          "difference": 0
+        },
+        {
+          "index": 29,
+          "difference": 0
+        },
+        {
+          "index": 6,
+          "difference": 0
+        },
+        {
+          "index": 18,
+          "difference": 0
+        },
+        {
+          "index": 4,
+          "difference": 0
+        },
+        {
+          "index": 2,
+          "difference": 0
+        },
+        {
+          "index": 5,
+          "difference": 0
+        },
+        {
+          "index": 14,
+          "difference": 0
+        },
+        {
+          "index": 3,
+          "difference": 0
+        }
+      ],
+      "interval": {
+        "low": 0,
+        "high": 0,
+        "samples": 2000
+      }
+    },
+    "calls_treatment_minus_control": {
+      "difference": 27.166666666666664,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 6
+        },
+        {
+          "index": 17,
+          "difference": 2.5
+        },
+        {
+          "index": 29,
+          "difference": -0.6666666666666666
+        },
+        {
+          "index": 6,
+          "difference": 4.333333333333333
+        },
+        {
+          "index": 18,
+          "difference": -2
+        },
+        {
+          "index": 4,
+          "difference": 2
+        },
+        {
+          "index": 2,
+          "difference": 1
+        },
+        {
+          "index": 5,
+          "difference": 5
+        },
+        {
+          "index": 14,
+          "difference": 3
+        },
+        {
+          "index": 3,
+          "difference": 6
+        }
+      ],
+      "interval": {
+        "low": 10.666666666666666,
+        "high": 42,
+        "samples": 2000
+      }
+    },
+    "slot_calls_treatment_minus_control": {
+      "difference": 15474.333333333332,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 3390
+        },
+        {
+          "index": 17,
+          "difference": 2646
+        },
+        {
+          "index": 29,
+          "difference": 4113.333333333333
+        },
+        {
+          "index": 6,
+          "difference": 1479
+        },
+        {
+          "index": 18,
+          "difference": 1235
+        },
+        {
+          "index": 4,
+          "difference": 747
+        },
+        {
+          "index": 2,
+          "difference": 485
+        },
+        {
+          "index": 5,
+          "difference": 672
+        },
+        {
+          "index": 14,
+          "difference": 271
+        },
+        {
+          "index": 3,
+          "difference": 436
+        }
+      ],
+      "interval": {
+        "low": 7920,
+        "high": 23425.666666666664,
+        "samples": 2000
+      }
+    },
+    "seconds_treatment_minus_control": {
+      "difference": 186.2333374795,
+      "per_document": [
+        {
+          "index": 16,
+          "difference": 43.675715055
+        },
+        {
+          "index": 17,
+          "difference": 32.842045136500005
+        },
+        {
+          "index": 29,
+          "difference": 43.11428496433333
+        },
+        {
+          "index": 6,
+          "difference": 17.863605703666664
+        },
+        {
+          "index": 18,
+          "difference": 9.686461704
+        },
+        {
+          "index": 4,
+          "difference": 8.86306869
+        },
+        {
+          "index": 2,
+          "difference": 5.906430458000001
+        },
+        {
+          "index": 5,
+          "difference": 9.448861698999998
+        },
+        {
+          "index": 14,
+          "difference": 5.671397959000001
+        },
+        {
+          "index": 3,
+          "difference": 9.16146611
+        }
+      ],
+      "interval": {
+        "low": 100.1709506943333,
+        "high": 277.89499071399996,
+        "samples": 2000
+      }
+    }
+  },
+  "signature": {
+    "labelled_facts_reaching_a_terminal_slot_up": false,
+    "slots_at_the_end_up": true
+  },
+  "guardrails": {
+    "opening_calls_below_half_level_treatment": 0,
+    "last_call_judged_f1_clearly_down": false
+  }
+}
