@@ -402,10 +402,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let changed_law=crate::slot_born::MissingCountLaw::from_log_masses(&changed_log,0,2,None).unwrap();
     let base_decision=crate::slot_born::opening_decision(&base_law,0,0,2,1.0,[0;4],None).unwrap();
     let changed_decision=crate::slot_born::opening_decision(&changed_law,0,0,2,1.0,[0;4],None).unwrap();
-    // Two free slots cannot hold twice the expected share, so the base law opens its cut (H126).
-    assert_eq!((base_decision.kind,base_decision.opened_expected_share,base_decision.openings),
-        (crate::slot_born::OpeningKind::Open,false,base_decision.tail_cut));
-    assert!(base_decision.openings>0);
+    assert_eq!(base_decision.openings,1);
     assert_eq!(changed_decision.kind,crate::slot_born::OpeningKind::NaturalStop);
     assert_eq!(changed_decision.openings,0);
     assert!(changed_log.iter().zip(&prior_log).any(|(actual,prior)|(actual-prior).abs()>1e-3));

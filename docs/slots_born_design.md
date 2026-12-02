@@ -53,8 +53,8 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 1. **First pass** (S1, detached in training). It gives the soft mask, the content marginals and q_θ. The content change U, the expected number of field values a second joint draw would change, Σ_f (1 − Σ_v p_f(v)²), is reported as a reading only; since H113 no rule reads it.
 2. **Opening cut** (item 1). c\* is the number of j ≥ 1 with q(m ≥ j) > F\*/2, where F\* is the expected F1 of the list that maximises expected F1. F\*/2 is the F1-optimal threshold for calibrated probabilities (Lipton, Elkan and Narayanaswamy, ECML-PKDD 2014). Opening is due if c\* ≥ 1.
 3. **Openings and the next level** (item 5):
-   - Due, and μ ≥ 2(n̂ + 1): open n̂ + 1 slots and set t′ = t·(1 − (n̂ + 1)/μ). This is the level at which the law's expected births βμ, with β = (t − t′)/t the exact share under nested deletion, equal the number opened. The condition is t′ ≥ t/2: the step is taken only while it leaves at least the level a halving call leaves (H126). The law's support ends at the free slots, so the step needs at least 2(n̂ + 1) of them.
-   - Due otherwise (the last opening): open c\* slots and set t′ = t/2.
+   - Due, and μ > n̂ + 1: open n̂ + 1 slots and set t′ = t·(1 − (n̂ + 1)/μ). This is the level at which the law's expected births βμ, with β = (t − t′)/t the exact share under nested deletion, equal the number opened.
+   - Due, and μ ≤ n̂ + 1 (the last opening): open c\* slots and set t′ = t/2.
    - Not due, and every hidden field's stored reveal level (step 5) is at or above t/2, or no field is hidden: **stop** (H113). The halved level would make every hidden field due, which is the forward process's own end, so the level goes to 0, every remaining field takes its value in this call's joint draw (as S2 Algorithm 3 completes a block at its last step; the timing is this design's), and the list is read out.
    - Not due otherwise: open nothing; set t′ = t/2.
    - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate. At capacity the law holds m = 0 only, so c\* = 0 and the rule above decides; the exit is labelled capacity.
@@ -89,7 +89,6 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 - With the prior-only law the kept clock loses 2.2 facts, against 8.2 for the uniform clock.
 - No fact is born at the ending call, and coverage is 1.000 with duplicates.
 - Its two factors, doubling and halving, are chosen, not derived. They were compared only with each other and with the uniform clock.
-- H126 moved the change from doubling to the last opening from μ ≤ n̂ + 1 to μ < 2(n̂ + 1). The toy's reading law has μ near the facts still missing, so its doubling steps ended well above n̂ + 1. The level-conditioned law (H112) does not: on validation documents 16 and 17 at update 9402, all eight trajectories took a doubling step with n̂ + 1 < μ < 2(n̂ + 1), the level fell from about 0.5 to about 0.1 in one call, and the next call's law put 0.91 and 0.83 on zero missing (means over four trajectories). That is the "doubling to the end" clock of the table above. With the new condition no opening call lowers the level by more than half, and t′ is continuous in μ at the change. What it does to the facts found is H126's measurement, in its ledger entry.
 
 **The closing side.**
 - Kept: (i), the formula from the missing-count law.
@@ -198,7 +197,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | 32 positions per block, 40 blocks (`BLOCK_POSITIONS`, plan.rs:43) | REMOVE. Nothing replaces them. |
 | 12 diffusion calls (`TRIPLET_STEPS`, triplet_head.rs:23); 8 calls per block (`block_steps`, config.rs:162) | PART OF THE DIFFUSION. The calls adapt per document (§1 step 3): 1 call for F = 0, 2 for F = 1, 9 for F = 202 in the toy. The cost ceiling C remains, and sets no rate. |
 | top 3 values in the soft mask (`SOFT_MASK_TOP_K`, triplet_head.rs:26) | PART OF THE DIFFUSION: the full distribution. **Contract defect:** the live path uses it. Training's first pass: production_triplet.rs:504 → `TripletStep::soft_mask` (triplet_head.rs:463) → `top_mass` (triplet_head.rs:358–363). Extraction: field_state.rs:408 and 412. Read at triplet_head.rs:228. soft_diffusion.md:41 requires the full legal support. |
-| how many slots to open per call | LEARNED through q_θ(m \| s) (§1); the opening rule (n̂ + 1 while μ ≥ 2(n̂ + 1), then the cut) is a decision from that law. |
+| how many slots to open per call | LEARNED through q_θ(m \| s) (§1); the opening rule (n̂ + 1 while μ > n̂ + 1, then the cut) is a decision from that law. |
 | soft-evidence strength κ (triplet_head.rs:75, 116) | LEARNED already: one value per field type (relation, endpoint). |
 | 1,024 chain states (triplet_head.rs:36) | KEEP FIXED: S2 A.1. |
 | width 512 (triplet_head.rs:31, graph and span prior 512) | KEEP FIXED: the 8064 architecture, whose weights are kept. |
@@ -218,7 +217,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | `mean_facts` (triplet_head.rs:43) | REMOVE with the stop. |
 | new: cost ceiling C; memory ceiling M | Chosen by measured gain against cost (C) and from device memory (M); reported when hit. M bounds the count law's support. |
 | new: F\*/2 opening cut | Derived for listing: the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. Used for opening, it assumes the count law knows as much about a newborn as the circuit will; where the circuit knows more, opening lower would pay. Left open. |
-| new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). The change from one to the other is derived from them: doubling applies while its level is at or above the halved one (H126). |
+| new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). |
 | one half in "U < 1/2"; FUTILITY_PATIENCE = 2 (H097) | REMOVED with their rules (H113): the stop is the forward schedule's (§1 step 3). The 0.05 dependence threshold stays an unchanged placeholder, not a paper-derived value. |
 
 ## 7. Native input partition and operational admission (2026-11-24)

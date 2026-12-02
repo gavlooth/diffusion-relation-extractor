@@ -1137,10 +1137,10 @@ fn opening_trace_prints_every_field_cpu(){
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,filled:0.25,max_slots:8,
         measures:Default::default(),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
-    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open,opened_expected_share:true};
+    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,
         kind:OpeningKind::Open,terminal:false,cap_terminal:false};
-    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open,opened_expected_share:true};
+    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open};
     let counterfactual_plan=SlotBirthPlan{newborn_count:3,next_level:0.88,..plan};
     let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16,&counterfactual,&counterfactual_plan);
     for key in ["kind","step","row","key","call","slots","n_hat","empty_mass","mu","tail_cut","expected_f1","content_change",
@@ -1152,7 +1152,7 @@ fn opening_trace_prints_every_field_cpu(){
     assert_eq!((record["n_hat"].as_u64(),record["newborns"].as_u64(),record["fact_target_slots"].as_u64()),(Some(0),Some(1),Some(2)));
     assert_eq!((record["cf_n_hat"].as_u64(),record["cf_newborns"].as_u64(),record["cf_next_level"].as_f64()),(Some(2),Some(3),Some(0.88)));
     assert_eq!(record["empty_mass"].as_f64(),Some(2.75));
-    let tail=OpeningDecision{expected_missing:1.0,opened_expected_share:false,..decision};
+    let tail=OpeningDecision{expected_missing:1.0,kind:OpeningKind::Open,..decision};
     assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1,&tail,&plan)["branch"].as_str(),Some("open_tail"));
 }
 
