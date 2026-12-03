@@ -53,3 +53,12 @@ Set by the owner on 2026-11-26.
 - The model stays a diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output (see "Diffusion contract" and "Faithful first").
 - When a cheap test fails an idea, record it in the ledger and the session report so it is not retried.
 - Assume the owner is away: these tasks take long. Never wait for him on anything a commit can undo. When a task is finished, go to the next one; when nothing else is open, resume training (owner, 2026-11-27: "if you dont have anything resume training, we should be close"). That is his go for training on the current line; it still does not cover weakening a listed property or deleting what a commit cannot restore. The owner's go is not needed to train a fix while training is not healthy.
+
+# Cost before build
+
+Set by the owner on 2026-12-04, after three heavy head designs were built before their cost was known.
+
+- Before any mechanism is built, measure whether it can run: a timing with random tensors of the real shapes, at the largest sizes the model allows and on the hardest batches seen, forward and with gradient, giving seconds and peak memory beside the current build's seconds per training update and per extraction. This comes before the quality tests of the entry, and the entry lists it as its first test.
+- The worst case decides. One batch or one document that fits is not evidence that training fits.
+- Every design brief names the code facts it relies on (which tensors are per slot, per document, per role; which are dense; where a normaliser is taken), and the implementer confirms each from the code with file and line before the entry is registered. A design whose stated code fact is wrong goes back to its author before any work.
+- An arithmetic cost estimate from a reviewer that says a design is many times the current cost is treated as true until a timing shows otherwise.
