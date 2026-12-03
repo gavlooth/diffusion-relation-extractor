@@ -9,8 +9,11 @@
 //!   under placement by cost matching (with the whole-row or the forward-hidden-only weighting)
 //!   under the current objective, where the forward draw places facts, without mixing two
 //!   objectives in a pending circuit update. Weights, Adam state and resume file are copied unchanged.
+//! - `convert_bundle schedule SOURCE NEW_DIR MANIFEST_SHA256 SHIFT`: restart the learning-rate
+//!   schedule from the rate it had SHIFT steps earlier, with the same shape (schedule start and end
+//!   both move by SHIFT); everything else is copied unchanged.
 use std::path::Path;
-use diffusion_relation_extractor::train::checkpoint_conversion::{convert_count_inputs,convert_objective,convert_to_faithful};
+use diffusion_relation_extractor::train::checkpoint_conversion::{convert_count_inputs,convert_objective,convert_schedule,convert_to_faithful};
 use serde_json::json;
 
 fn main()->Result<(),Box<dyn std::error::Error>>{
@@ -24,7 +27,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
             (source,target,convert_count_inputs(Path::new(source),Path::new(target),manifest_sha256,seed.parse()?)?),
         ["objective",source,target,manifest_sha256]=>
             (source,target,convert_objective(Path::new(source),Path::new(target),manifest_sha256)?),
-        _=>return Err("usage: convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED | count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED | objective SOURCE NEW_DIR MANIFEST_SHA256".into()),
+        ["schedule",source,target,manifest_sha256,shift]=>
+            (source,target,convert_schedule(Path::new(source),Path::new(target),manifest_sha256,shift.parse()?)?),
+        _=>return Err("usage: convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED | count-inputs SOURCE NEW_DIR MANIFEST_SHA256 SEED | objective SOURCE NEW_DIR MANIFEST_SHA256 | schedule SOURCE NEW_DIR MANIFEST_SHA256 SHIFT".into()),
     };
     // The output loads as training and extraction load it (CPU backend, no GPU). Every conversion
     // refuses to finish when its source changed (`unchanged`); callers compare the bytes they keep.
