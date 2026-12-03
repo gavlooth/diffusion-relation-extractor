@@ -27,6 +27,8 @@ mod document_product_tests;
 pub mod factor_constraints;
 pub mod field_state;
 pub mod graph;
+#[cfg(test)]
+mod gelu_gradient_tests;
 mod graph_attention;
 pub mod learned_output;
 pub mod plan;
