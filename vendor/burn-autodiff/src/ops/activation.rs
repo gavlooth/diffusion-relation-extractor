@@ -103,7 +103,7 @@ impl<B: Backend, C: CheckpointStrategy> ActivationOps<Autodiff<B, C>> for Autodi
                 grads: &mut Gradients,
                 checkpointer: &mut Checkpointer,
             ) {
-                let input = checkpointer.retrieve_node_output(ops.state);
+                let input: FloatTensor<B> = checkpointer.retrieve_node_output(ops.state);
 
                 // Local patch: the exact derivative Φ(x) + x·φ(x) of the erf GELU that `B::gelu`
                 // computes, in place of the inner backends' default `gelu_backward`, which
