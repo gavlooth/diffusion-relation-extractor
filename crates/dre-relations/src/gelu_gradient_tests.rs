@@ -37,17 +37,22 @@ fn slope_errors(device: &Device) -> (f64, f64) {
     })
 }
 
-fn check(name: &str, device: &Device) {
-    let (absolute, relative) = slope_errors(device);
-    println!("GELU slope on {name}: largest absolute error {absolute:.3e}, largest relative error {relative:.3e}");
-    assert!(absolute <= TOLERANCE, "{name}: GELU slope is off by {absolute:.3e} (tolerance {TOLERANCE:.3e})");
+/// Measures every device first, so one failure still reports the others.
+fn check(devices: &[(&str, Device)]) {
+    let errors: Vec<f64> = devices.iter().map(|(name, device)| {
+        let (absolute, relative) = slope_errors(device);
+        println!("GELU slope on {name}: largest absolute error {absolute:.3e}, largest relative error {relative:.3e}");
+        absolute
+    }).collect();
+    for ((name, _), absolute) in devices.iter().zip(errors) {
+        assert!(absolute <= TOLERANCE, "{name}: GELU slope is off by {absolute:.3e} (tolerance {TOLERANCE:.3e})");
+    }
 }
 
 #[test]
 #[allow(deprecated)]
 fn gelu_gradient_is_the_exact_derivative_cpu() {
-    check("ndarray", &Device::ndarray().autodiff());
-    check("cube cpu", &Device::cpu().autodiff());
+    check(&[("ndarray", Device::ndarray().autodiff()), ("cube cpu", Device::cpu().autodiff())]);
 }
 
 #[cfg(feature = "cuda")]
@@ -55,5 +60,5 @@ fn gelu_gradient_is_the_exact_derivative_cpu() {
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gelu_gradient_is_the_exact_derivative_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    check("cuda", &dre_core::gpu_device().autodiff());
+    check(&[("cuda", dre_core::gpu_device().autodiff())]);
 }
