@@ -381,8 +381,12 @@ impl ChainCircuit {
             self.endpoint_projection[field - 1].forward(values.clone()).mask_fill(missing.clone(), f32::NEG_INFINITY)
                 .select(0, document_rows.clone())
         });
-        let gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
-            .reshape([count, slots, groups, groups]).exp();
+        // Eq. (11) gates are invariant to a constant added to a source group's row (it cancels in the
+        // normaliser n): exponentiate each row after moving its largest entry to zero, so no learned
+        // value leaves f32's exponential range. The shift carries no gradient (its derivative is zero).
+        let log_gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
+            .reshape([count, slots, groups, groups]);
+        let gates = (log_gates.clone() - log_gates.max_dim(3).detach()).exp();
         let first = int(documents.iter().map(|document| i32::try_from(document.row * queries + document.slots.first().copied().unwrap_or(0))
             .expect("slot index fits i32")).collect(), [count], &device);
         let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups]).select(0, first);
