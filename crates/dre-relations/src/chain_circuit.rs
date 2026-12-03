@@ -189,13 +189,15 @@ pub struct FieldMarginals {
     pub log_evidence: Tensor<1>,
 }
 
-/// Canonical endpoint laws in physical slot order. The positive token/byte alias
-/// probabilities are retained for the denoiser's expected embedding; inactive has no alias.
+/// Canonical endpoint laws in physical slot order, as log masses: −∞ only on values outside the
+/// law's support, so a legal value keeps its mass however far below f32's range it lies. The
+/// positive token/byte alias laws are retained for the denoiser's expected embedding; inactive
+/// has no alias.
 #[derive(Debug, Clone)]
 pub struct CanonicalFieldMarginals {
-    pub relation: Tensor<3>,
-    pub endpoints: [Tensor<3>; 4],
-    pub aliases: [Tensor<4>; 4],
+    pub log_relation: Tensor<3>,
+    pub log_endpoints: [Tensor<3>; 4],
+    pub log_aliases: [Tensor<4>; 4],
 }
 
 /// Held log ψ rows of revealed predicted fields (plan §A4.5), same shapes as the

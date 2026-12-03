@@ -165,7 +165,7 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     close_named("⊥ factor",&values(&factors.endpoint_missing)[..4],&[1,2,3,4].map(|f|ke*lambda[f]*0.1f32.ln()),1e-5);
     let endpoint=values(&factors.endpoints[0]);
     let [_,_,width,bytes]=factors.endpoints[0].dims();
-    let canonical=values(&mask.canonical[0]);
+    let canonical=values(&fixture.canonical(&marginals,&base.heads.byte_conditionals).log_endpoints[0].clone().exp());
     let support=fixture.reference.maximum_support();
     for slot in 0..2 {
         for point in fixture.reference.legal_pairs(slot) {
@@ -291,7 +291,7 @@ fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
     let fixture=fixture(device);let gamma=0.5f32;let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(device),
         &fixture.cache,&fixture.context,&fixture.relations,&fixture.domains,&fixture.hidden,&fixture.reference,gamma).unwrap();
     let call=&step.call;let states=call.log_initial.dims()[0];let groups=GROUPS;let block=states/groups;let width=fixture.context.none+1;let classes=fixture.context.byte_classes;
-    let aliases=values(&call.canonical_field_marginals(&[ChainEvidence::hidden(2)],&fixture.reference).unwrap().aliases[0]);
+    let aliases=values(&call.canonical_field_marginals(&[ChainEvidence::hidden(2)],&fixture.reference).unwrap().log_aliases[0].clone().exp());
     let outside=values(&fixture.context.byte_outside.clone().float());
     let outside=&outside;
     let pairs=(0..fixture.context.none).flat_map(|t|(0..classes).filter(move |&b|outside[t*classes+b]<0.5).map(move |b|(t,b))).collect::<Vec<_>>();
@@ -332,6 +332,64 @@ fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
 }
 #[test]
 fn tempered_bytes_follow_the_tempered_joint_cube_cpu() {tempered_bytes_follow_the_tempered_joint(&Device::cpu());}
+
+/// Soft evidence reads the circuit's log masses. A legal value whose probability lies below f32's
+/// range (e^-300) keeps that log mass: it ends below a value of probability about 1e-3 instead of
+/// taking the neutral factor of an impossible value, and EMPTY on a confident positive slot stays
+/// penalised. Every legal value keeps a finite, negative factor.
+fn underflowed_legal_values_stay_below_unlikely_ones(device:&Device) {
+    use crate::chain_circuit::ChainEvidence;
+    let fixture=fixture(device);
+    let mut heads=fixture.run(&fixture.hidden).heads;
+    let (far,unlikely)=(-300.0f32,1e-3f32.ln());
+    // Slot 0: relation 0 sure, relation 1 at about 1e-3, EMPTY far below. Slot 1: relation 1 far below.
+    heads.relation_log_potential=float(vec![0.0,unlikely,far, 0.0,far,0.0],[1,2,LABELS],device);
+    // Subject start: slot 1's second token far below its first.
+    let width=fixture.context.none+1;
+    heads.endpoint_log_potential[0]=float(vec![0.0,unlikely,unlikely, 0.0,far,unlikely],[1,2,width],device);
+    let call=fixture.head.chain_circuit.call(&fixture.context,&heads,1.0);
+    let marginals=call.canonical_field_marginals(&[ChainEvidence::hidden(2)],&fixture.reference).unwrap();
+    let mask=SoftMask::from_canonical(&marginals,&fixture.reference,&fixture.context);
+    let factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::ones([1,2,5],device),Tensor::ones([2],device),NO_RELATION);
+    let (relation,empty,missing)=(values(&factors.relation),values(&factors.relation_empty),values(&factors.endpoint_missing));
+    let unlikely_factor=relation[1];
+    assert!(unlikely_factor>1e-5f32.ln()&&unlikely_factor<1e-1f32.ln(),"slot 0's relation 1 is unlikely, not impossible: {unlikely_factor}");
+    assert!(relation[LABELS+1]< -250.0,"an underflowed legal relation keeps its log mass: {} (relation 1 at about 1e-3: {unlikely_factor})",relation[LABELS+1]);
+    assert!(empty[0]< -250.0,"EMPTY on a confident positive slot stays penalised: {}",empty[0]);
+    assert!(missing[..4].iter().all(|&m|m< -250.0),"each ⊥ carries EMPTY's log mass: {missing:?}");
+    let endpoint=values(&factors.endpoints[0]);let bytes=factors.endpoints[0].dims()[3];
+    let legal=fixture.reference.legal_pairs(1).iter().map(|point|endpoint[(width+point.token)*bytes+point.byte_offset]).collect::<Vec<_>>();
+    assert!(legal.iter().all(|f|f.is_finite()&&*f<0.0),"every legal endpoint value is penalised by its own mass: {legal:?}");
+    assert!(legal.iter().any(|&f|f< -250.0),"slot 1's far token keeps its log mass: {legal:?}");
+    for factor in [&factors.relation,&factors.endpoint_missing] {assert!(values(factor).iter().all(|f|f.is_finite()),"finite factors");}
+    assert!(values(&factors.relation_empty).iter().all(|f|f.is_finite())&&endpoint.iter().all(|f|f.is_finite()),"finite factors");
+}
+#[test]
+fn underflowed_legal_values_stay_below_unlikely_ones_cube_cpu() {underflowed_legal_values_stay_below_unlikely_ones(&Device::cpu());}
+
+/// Eq. (11)'s gates are invariant to a constant added to one source group's row (it cancels in the
+/// normaliser n): rows moved by ±100, beyond f32's exponential range, give the same law.
+fn shifted_gate_rows_keep_the_law(device:&Device) {
+    use crate::chain_circuit::ChainEvidence;
+    let fixture=fixture(device);
+    let heads=fixture.run(&fixture.hidden).heads;
+    let base=[0.4f32,-0.7,1.1,0.2, -0.3,0.9,0.0,-1.2];
+    let law=|shift:[f32;4]|{
+        let mut heads=heads.clone();
+        // `[slot, source group, target group]`: both entries of a source group's row move together.
+        heads.transition_log_gates=float((0..8).map(|i|base[i]+shift[i/GROUPS]).collect(),[1,2,GROUPS,GROUPS],device);
+        let marginals=fixture.head.chain_circuit.call(&fixture.context,&heads,1.0).marginals(&[ChainEvidence::hidden(2)]);
+        std::iter::once(marginals.relation).chain(marginals.endpoints).flat_map(|law|values(&law)).collect::<Vec<_>>()
+    };
+    let reference=law([0.0;4]);
+    for shift in [[100.0;4],[-100.0;4],[100.0,-100.0,-100.0,100.0]] {
+        let shifted=law(shift);
+        assert!(shifted.iter().all(|p|p.is_finite()),"rows moved by {shift:?}: {shifted:?}");
+        close_named("the law under shifted gate rows",&shifted,&reference,1e-5);
+    }
+}
+#[test]
+fn shifted_gate_rows_keep_the_law_cube_cpu() {shifted_gate_rows_keep_the_law(&Device::cpu());}
 #[test]
 fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let device=Device::cpu();
@@ -421,14 +479,15 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
 fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
     let device=Device::ndarray();
     let t=|columns:usize|float((1..=4*columns).map(|x|x as f32).collect(),[2,2,columns],&device);
-    let mask=SoftMask {relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),byte:t(8).reshape([2,2,4,2]),
-        canonical:std::array::from_fn(|_|t(3)),
+    let mask=SoftMask {relation:t(3),evidence_relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),evidence_inactive:t(4),
+        byte:t(8).reshape([2,2,4,2]),evidence_canonical:std::array::from_fn(|_|t(3)),
         entropy:t(5),present:Arc::new(vec![true,true,true,false]),input_closed:true};
     let remapped=mask.remap(&[vec![Some(1),None,Some(0)],vec![None,Some(0),None]]);
     assert_eq!(&*remapped.present,&[true,false,true,false,true,false]);assert!(remapped.input_closed);
-    for (old,new) in [(mask.relation,remapped.relation),(mask.inactive,remapped.inactive),(mask.entropy,remapped.entropy),
+    for (old,new) in [(mask.relation,remapped.relation),(mask.evidence_relation,remapped.evidence_relation),(mask.inactive,remapped.inactive),
+        (mask.evidence_inactive,remapped.evidence_inactive),(mask.entropy,remapped.entropy),
         (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8]))].into_iter()
-        .chain(mask.token.into_iter().zip(remapped.token)).chain(mask.canonical.into_iter().zip(remapped.canonical)){
+        .chain(mask.token.into_iter().zip(remapped.token)).chain(mask.evidence_canonical.into_iter().zip(remapped.evidence_canonical)){
         let width=old.dims()[2];let old=values(&old);let new=values(&new);
         for (owner,source) in [Some(1),None,Some(0),None,Some(2),None].into_iter().enumerate(){
             let actual=&new[owner*width..(owner+1)*width];
@@ -438,8 +497,9 @@ fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
 }
 
 impl Fixture {
-    /// Independent synthetic token-to-canonical collapse for testing the input mixture.
-    fn soft_mask(&self,marginals:&FieldMarginals,bytes:&ByteConditionals)->SoftMask {
+    /// Independent synthetic token-to-canonical collapse for testing the input mixture, as the
+    /// circuit's log laws.
+    fn canonical(&self,marginals:&FieldMarginals,bytes:&ByteConditionals)->crate::chain_circuit::CanonicalFieldMarginals {
         let [batch,queries,_]=marginals.relation.dims();let width=self.context.none+1;let classes=self.context.byte_classes;
         let maximum=self.reference.maximum_support();let device=self.context.values.device();
         let query=values(&bytes.queries);let source=values(&bytes.source);let outside=values(&self.context.byte_outside.clone().float());
@@ -458,10 +518,13 @@ impl Fixture {
                 }
                 canonical[owner*maximum+self.reference.inactive_index(owner)]+=masses[owner*(width+1)+width];
             }
-            aliases.push(float(pointer,[batch,queries,width,classes],&device));endpoints.push(float(canonical,[batch,queries,maximum],&device));
+            aliases.push(float(pointer,[batch,queries,width,classes],&device).log());endpoints.push(float(canonical,[batch,queries,maximum],&device).log());
         }
-        SoftMask::from_canonical(&crate::chain_circuit::CanonicalFieldMarginals {relation:marginals.relation.clone(),
-            endpoints:endpoints.try_into().unwrap(),aliases:aliases.try_into().unwrap()},&self.reference,&self.context)
+        crate::chain_circuit::CanonicalFieldMarginals {log_relation:marginals.relation.clone().log(),
+            log_endpoints:endpoints.try_into().unwrap(),log_aliases:aliases.try_into().unwrap()}
+    }
+    fn soft_mask(&self,marginals:&FieldMarginals,bytes:&ByteConditionals)->SoftMask {
+        SoftMask::from_canonical(&self.canonical(marginals,bytes),&self.reference,&self.context)
     }
 }
 

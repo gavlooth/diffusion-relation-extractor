@@ -235,14 +235,14 @@ fn raw_byte_canonical_conditioned_marginals_match_independent_enumeration() {
         for condition in RawToy::conditions() {
             let law=toy.law(&condition);
             let actual=call.canonical_field_marginals(&[condition.clone()],&reference).unwrap();
-            let relation=host(actual.relation);
-            let aliases=actual.aliases.map(host);
+            let relation=host(actual.log_relation.exp());
+            let aliases=actual.log_aliases.map(|log|host(log.exp()));
             close(relation.iter().sum(),1.0);
             for value in 0..2 {
                 close(relation[value],law.iter().filter(|(tuple,_)|tuple[0]==value).map(|(_,p)|p).sum());
             }
-            for (field,marginal) in actual.endpoints.into_iter().enumerate() {
-                let marginal=host(marginal);assert_eq!(marginal.len(),5);
+            for (field,marginal) in actual.log_endpoints.into_iter().enumerate() {
+                let marginal=host(marginal.exp());assert_eq!(marginal.len(),5);
                 close(marginal.iter().sum(),1.0);
                 for value in 0..5 {
                     let expected=law.iter().filter(|(tuple,_)|tuple[field+1]==value).map(|(_,p)|p).sum();

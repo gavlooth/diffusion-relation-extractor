@@ -177,9 +177,10 @@ impl FieldReference {
     pub fn document_boundaries(&self,document:usize)->&[usize] { &self.documents[document].boundaries }
     pub fn logical_slot(&self,owner:usize)->Option<usize> { self.owners.get(owner)?.map(|slot|slot.logical_id) }
     pub fn endpoint_legal_mask(&self)->Tensor<3,Bool> { self.legal.clone() }
-    /// Collapse exact alias masses to raw boundaries within each document. Only
-    /// real owners are selected; padding receives neither alias nor inactive mass.
-    pub(crate) fn canonical_mass(&self,aliases:Tensor<4>,inactive:Tensor<3>)->Result<Tensor<3>,String>{
+    /// Collapse exact alias log masses to raw boundaries within each document, summing each
+    /// boundary's aliases in log space. Only real owners are selected; padding and values outside a
+    /// document's support are −∞.
+    pub(crate) fn canonical_log_mass(&self,aliases:Tensor<4>,inactive:Tensor<3>)->Result<Tensor<3>,String>{
         if aliases.dims()!=[self.batch,self.queries,self.width,self.classes]
             || inactive.dims()!=[self.batch,self.queries,1] {
             return Err("canonical reference differs from the endpoint law".into());
@@ -187,12 +188,16 @@ impl FieldReference {
         let device=aliases.device();let owners=self.batch*self.queries;
         let aliases=aliases.reshape([owners,self.width*self.classes]);
         let inactive=inactive.reshape([owners,1]);
-        let mut output=Tensor::<2>::zeros([owners,self.maximum],&device);
+        let mut output=Tensor::<2>::full([owners,self.maximum],f32::NEG_INFINITY,&device);
         for doc in self.documents.iter(){
             let count=doc.owners.dims()[0];if count==0{continue;}
             let values=aliases.clone().select(0,doc.owners.clone()).select(1,doc.addresses.clone());
-            let rows=Tensor::<2>::zeros([count,self.maximum],&device)
-                .select_assign(1,doc.canonical.clone(),values,IndexingUpdateOp::Add)
+            // Each boundary on its largest alias, so no alias flushes against another boundary's.
+            let top=crate::chain_kernels::finite_shift(Tensor::<2>::full([count,self.maximum],f32::NEG_INFINITY,&device)
+                .select_assign(1,doc.canonical.clone(),values.clone(),IndexingUpdateOp::Max));
+            let shares=(values-top.clone().select(1,doc.canonical.clone())).exp();
+            let rows=(crate::chain_kernels::safe_log(Tensor::<2>::zeros([count,self.maximum],&device)
+                .select_assign(1,doc.canonical.clone(),shares,IndexingUpdateOp::Add))+top)
                 .slice_assign([0..count,doc.aliases.len()-1..doc.aliases.len()],inactive.clone().select(0,doc.owners.clone()));
             output=output.select_assign(0,doc.owners.clone(),rows,IndexingUpdateOp::Assign);
         }
@@ -615,7 +620,7 @@ impl TripletStep {
         let documents=self.call.documents();
         if documents.iter().all(|document|document.slots.is_empty()) {return Ok(vec![0.0;documents.len()]);}
         let laws=self.own_canonical_marginals(state,state.reference())?;
-        content_changes(state,documents,laws.relation,laws.endpoints)
+        content_changes(state,documents,laws.log_relation.exp(),laws.log_endpoints.map(Tensor::exp))
     }
 }
 
