@@ -193,6 +193,31 @@ unique saved ndarray storage, not A5/device peak memory. The corrected full
 161 tests, with 0 failures and 1 ignored profiling test (150.90 seconds in the
 main suite). No GPU validation or A5 performance measurement was run.
 
+## Exact GELU backward
+
+Burn 0.22.1 computes GELU's forward exactly, `x · (1 + erf(x/√2)) / 2`
+(`burn-backend` `src/backend/ops/activation.rs:69-76`), but the default
+`gelu_backward` of the same trait (lines 98-126) differentiates the tanh
+approximation, with rounded constants. Fusion, the cube backends and ndarray keep
+that default; only Flex overrides it. Its slope differs from the true slope by up
+to 8.7e-4 (at x ≈ −2.02, evaluated in f64 from the formula).
+
+`src/ops/activation.rs` now computes the GELU adjoint inside the autodiff backward
+as `grad · (Φ(x) + x·φ(x))`, with `Φ(x) = (1 + erf(x/√2)) / 2` and
+`φ(x) = e^{−x²/2} / √(2π)`, from the saved input and the inner backend's own
+`erf`, `exp` and arithmetic. One implementation then serves every inner backend
+(CUDA and the other cube runtimes through Fusion, ndarray, Flex); the inner
+backends' `gelu_backward` is no longer called. Forward values, the saved state
+(the input only) and checkpointing are unchanged, so a trained checkpoint computes
+the same forward; only gradients change.
+
+The regression is `dre-relations` `gelu_gradient_tests`: the gradient of
+`sum(gelu(x))` on x = −6, −5.99, …, 6 against the exact slope computed in f64,
+on ndarray and the cube CPU device, and on CUDA with `DRE_TEST_GPU=1`.
+No build or test of this patch has been run yet: the first build in a fresh
+target directory on the training host was stopped after 25 minutes, still
+compiling dependencies.
+
 ## Borrowed cleanup metadata and status-backed useful queue
 
 The fbfa/029161ce runtime already contains the linear shared-ancestor and

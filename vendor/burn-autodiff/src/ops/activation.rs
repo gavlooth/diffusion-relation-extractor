@@ -1,3 +1,4 @@
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_2_SQRT_PI, SQRT_2};
 use core::marker::PhantomData;
 
 use crate::{
@@ -104,8 +105,19 @@ impl<B: Backend, C: CheckpointStrategy> ActivationOps<Autodiff<B, C>> for Autodi
             ) {
                 let input = checkpointer.retrieve_node_output(ops.state);
 
+                // Local patch: the exact derivative Φ(x) + x·φ(x) of the erf GELU that `B::gelu`
+                // computes, in place of the inner backends' default `gelu_backward`, which
+                // differentiates the tanh approximation instead.
                 unary::<B, _>(ops.parents, ops.node, grads, |grad| {
-                    B::gelu_backward(input, grad)
+                    let erf = B::float_erf(B::float_div_scalar(input.clone(), SQRT_2.into()));
+                    let cdf = B::float_mul_scalar(B::float_add_scalar(erf, 1f64.into()), 0.5f64.into());
+                    let square = B::float_mul(input.clone(), input.clone());
+                    let density = B::float_mul_scalar(
+                        B::float_exp(B::float_mul_scalar(square, (-0.5f64).into())),
+                        (FRAC_2_SQRT_PI * FRAC_1_SQRT_2 * 0.5).into(),
+                    );
+                    let slope = B::float_add(cdf, B::float_mul(input, density));
+                    B::float_mul(slope, grad)
                 });
             }
         }
