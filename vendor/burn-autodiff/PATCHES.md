@@ -213,10 +213,18 @@ the same forward; only gradients change.
 
 The regression is `dre-relations` `gelu_gradient_tests`: the gradient of
 `sum(gelu(x))` on x = −6, −5.99, …, 6 against the exact slope computed in f64,
-on ndarray and the cube CPU device, and on CUDA with `DRE_TEST_GPU=1`.
-No build or test of this patch has been run yet: the first build in a fresh
-target directory on the training host was stopped after 25 minutes, still
-compiling dependencies.
+on ndarray and the cube CPU device, and on CUDA with `DRE_TEST_GPU=1`. It allows
+11 f32 units (1.3e-6), one per rounded operation of the backward. Measured on the
+training host on 3 December 2026, largest absolute slope error (largest relative
+error where the slope is at least √ε of f32):
+
+| Device | Before | After |
+| --- | ---: | ---: |
+| ndarray | 8.682e-4 (3.8e-1) | 1.090e-7 (3.4e-5) |
+| cube CPU | 8.682e-4 (3.8e-1) | 2.117e-7 (1.3e-4) |
+| CUDA | 8.682e-4 (3.8e-1) | 2.230e-7 (9.5e-5) |
+
+Before the patch the test failed on all three devices; after it, it passes on all three.
 
 ## Borrowed cleanup metadata and status-backed useful queue
 
