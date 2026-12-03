@@ -661,14 +661,14 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
 fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[usize;CHAIN_FIELDS]>],
     owners:&[Vec<usize>],rows:&[RowCall<'_>],at:&[usize],reference:&FieldReference)->Result<(),String>{
     let marginals=step.call.canonical_field_marginals(evidence,reference)?;
-    let read=|tensor:Tensor<3>|->Result<(Vec<f32>,usize),String>{
-        let width=tensor.dims()[2];
-        Ok((tensor.into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
+    let read=|log:Tensor<3>|->Result<(Vec<f32>,usize),String>{
+        let width=log.dims()[2];
+        Ok((log.exp().into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
     };
-    let (relation,labels)=read(marginals.relation)?;
-    let (unit,_)=read(step.call.untempered().canonical_field_marginals(evidence,reference)?.relation)?;
+    let (relation,labels)=read(marginals.log_relation)?;
+    let (unit,_)=read(step.call.untempered().canonical_field_marginals(evidence,reference)?.log_relation)?;
     let mut endpoints=Vec::with_capacity(4);
-    for tensor in marginals.endpoints {endpoints.push(read(tensor)?);}
+    for tensor in marginals.log_endpoints {endpoints.push(read(tensor)?);}
     let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
     for ((row,values),&d) in rows.iter().zip(values).zip(at).filter(|((row,_),_)|row.births.next_level==0.0) {
         let document=&step.call.documents()[d];

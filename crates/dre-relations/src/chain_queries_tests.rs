@@ -18,8 +18,8 @@ fn one_row(base:&ChainCall,held:&ChainCall,condition:&[ChainEvidence],field:usiz
             held.byte_log_probabilities[f].clone().slice(slice.clone()));
     }
     let mut evidence=condition.to_vec();evidence[d].fields[s][field]=FieldEvidence::Hidden;
-    let (_,relation,aliases)=call.posterior_aliases(&evidence,condition);
-    (relation.slice(slice.clone()),aliases.map(|mass|mass.slice(slice.clone())))
+    let (_,relation,aliases)=call.log_posteriors(&evidence,condition);
+    (relation.slice(slice.clone()).exp(),aliases.map(|mass|mass.slice(slice.clone()).exp()))
 }
 
 fn values<const D:usize>(tensor:Tensor<D>)->Vec<f32> {tensor.into_data().try_to_vec_as::<f32>().unwrap()}
@@ -85,7 +85,7 @@ fn equal_one_row_at_a_time(call:&ChainCall,condition:&[ChainEvidence],rows:&[(us
         assert_eq!(fields,expected_fields,"one law per held field");
         for (field,relation,aliases) in laws {
             let one=base.held_field(&held,field);
-            let (relation,aliases)=(values(relation),aliases.map(values));
+            let (relation,aliases)=(values(relation.exp()),aliases.map(|law|values(law.exp())));
             for d in 0..call.counts.len() {for s in 0..queries {
                 let at_row=|width:usize,values:&[f32]|values[(d*queries+s)*width..(d*queries+s+1)*width].to_vec();
                 if !rows.contains(&(d,s,field)) {
@@ -157,7 +157,7 @@ fn many_rows(counts:&[usize],queries:usize,states:usize,width:usize,field:usize,
     let relation=[usize::MAX,per_row*256,per_row*4].map(|elements|{
         let laws=call.condition_pass(&condition).left_out_laws(&at,&held,elements).unwrap_or_else(|error|panic!("{rows} rows: {error}"));
         let (_,relation,_)=laws.into_iter().next().expect("the held field's laws");
-        let relation=values(relation);
+        let relation=values(relation.exp());
         assert!(relation.iter().all(|v|v.is_finite()),"{rows} rows, {elements} elements per pass: nonfinite held law");
         relation
     });
@@ -477,11 +477,11 @@ fn far_below_leaf(depth:f64) {
     for slot in 0..3 {
         for relation in 0..2 {
             let expected=enumerated(&toy,&condition,&|s|s[slot][0]==relation)-log_z;
-            check(format!("slot {slot} relation {relation}"),law.relation[slot*2+relation].ln(),expected,relative(log_z));
+            check(format!("slot {slot} relation {relation}"),law.log_relation[slot*2+relation],expected,relative(log_z));
         }
         for field in 1..CHAIN_FIELDS {for value in 0..width {
             let expected=enumerated(&toy,&condition,&|s|s[slot][0]!=0&&s[slot][field]==value)-log_z;
-            check(format!("slot {slot} field {field} value {value}"),law.aliases[field-1][slot*width+value].ln(),expected,relative(log_z));
+            check(format!("slot {slot} field {field} value {value}"),law.log_aliases[field-1][slot*width+value],expected,relative(log_z));
         }}
     }
     // Held laws near the call's (0.9 of each potential plus 1, after the temperature), on every
@@ -608,11 +608,11 @@ fn far_apart_terms(device:&Device,depth:f64)->Vec<String> {
     for slot in 0..2 {
         for relation in 0..relations {
             let expected=(enumerated(&toy,&condition,&|s|s[slot][0]==relation)-log_z).exp();
-            check(format!("slot {slot} relation {relation} law"),law.relation[slot*relations+relation],expected,1e-4);
+            check(format!("slot {slot} relation {relation} law"),law.log_relation[slot*relations+relation].exp(),expected,1e-4);
         }
         for field in 1..CHAIN_FIELDS {for value in 0..width {
             let expected=(enumerated(&toy,&condition,&|s|s[slot][0]!=0&&s[slot][field]==value)-log_z).exp();
-            check(format!("slot {slot} field {field} value {value} law"),law.aliases[field-1][slot*width+value],expected,1e-4);
+            check(format!("slot {slot} field {field} value {value} law"),law.log_aliases[field-1][slot*width+value].exp(),expected,1e-4);
         }}
     }
     // ∂log Z against central differences of the enumerated f64 log Z.
@@ -642,7 +642,7 @@ fn far_apart_terms(device:&Device,depth:f64)->Vec<String> {
 }
 
 /// A pass's posterior and β messages come from its kept forward sweep and one differentiating
-/// backward sweep: bitwise the separate sweeps they replaced (`posterior_aliases` of the condition
+/// backward sweep: bitwise the separate sweeps they replaced (`log_posteriors` of the condition
 /// under itself, a plain backward sweep), on plain and program slots, at the call's temperature
 /// and at 1, whichever of the two is asked first.
 #[test]
@@ -655,7 +655,7 @@ fn pass_posterior_and_messages_equal_their_own_sweeps_cpu(){
         let own=backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,None).empty_beta;
         if !posterior_first {let _=pass.right();}
         let (relation,aliases)=pass.swept_posterior().clone();
-        let (_,expected,expected_aliases)=call.without_autodiff().posterior_aliases(&condition,&condition);
+        let (_,expected,expected_aliases)=call.without_autodiff().log_posteriors(&condition,&condition);
         assert_eq!(values(relation),values(expected),"{}",what("relation law"));
         for (f,(law,expected)) in aliases.into_iter().zip(expected_aliases).enumerate() {
             assert_eq!(values(law),values(expected),"{}",what(&format!("alias law {f}")));
@@ -669,18 +669,18 @@ fn pass_posterior_and_messages_equal_their_own_sweeps_cpu(){
     }}}
 }
 
-/// A posterior sweep forms no gate derivatives (`Differentiate::gates` off): its leaf, EMPTY and
-/// entry derivatives and its β messages are bitwise those of the sweep that forms them, on plain
-/// and program slots with alias sets.
+/// A posterior sweep forms no gate derivatives (`Differentiate::posterior`) and keeps its leaf,
+/// EMPTY and entry derivatives as log masses: their exponentials are those of the sweep that forms
+/// the gate derivatives, and its β messages are bitwise that sweep's, on plain and program slots
+/// with alias sets.
 #[test]
-fn posterior_sweep_without_gate_derivatives_equals_the_full_sweep_cpu(){
+fn posterior_sweep_keeps_the_full_sweep_derivatives_as_logs_cpu(){
     use crate::chain_kernels::Differentiate;
     for bytes in [1,3] {
         let (call,condition)=program_case(bytes);
         let pass=call.condition_pass(&condition);
-        let classes=std::array::from_fn(|f|pass.call.potentials[f].dims()[2]);
-        let sweep=|gates:bool|backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,Some(Differentiate{gates,flows:false,classes}));
-        let (full,posterior)=(sweep(true),sweep(false));
+        let sweep=|posterior:bool|backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,Some(Differentiate{posterior,flows:false}));
+        let (full,posterior)=(sweep(false),sweep(true));
         let what=|part:String|format!("{part}, {bytes} bytes");
         for ((b,s),(eb,es)) in posterior.empty_beta.iter().zip(&full.empty_beta) {
             assert_eq!(values(b.clone()),values(eb.clone()),"{}",what("β".into()));
@@ -688,15 +688,21 @@ fn posterior_sweep_without_gate_derivatives_equals_the_full_sweep_cpu(){
         }
         let (mut full,mut posterior)=(full.derivatives.unwrap(),posterior.derivatives.unwrap());
         assert!(full.gates.is_some()&&full.initial_gates.is_some()&&posterior.gates.is_none()&&posterior.initial_gates.is_none());
-        assert_eq!(values(posterior.empty),values(full.empty),"{}",what("EMPTY".into()));
+        let same_mass=|log:Vec<f32>,linear:Vec<f32>,part:String|{
+            assert_eq!(log.len(),linear.len(),"{}",what(part.clone()));
+            for (l,p) in log.iter().zip(&linear) {
+                assert!((l.exp()-p).abs()<=1e-6+1e-5*p.abs(),"{}: e^{l} vs {p}",what(part.clone()));
+            }
+        };
+        same_mass(values(posterior.empty),values(full.empty),"EMPTY".into());
         let mut entries=0;
         for f in 0..CHAIN_FIELDS {
-            assert_eq!(values(posterior.leaves[f].clone()),values(full.leaves[f].clone()),"{}",what(format!("leaf {f}")));
+            same_mass(values(posterior.leaves[f].clone()),values(full.leaves[f].clone()),format!("leaf {f}"));
             let mut same=|a:Option<Tensor<2>>,b:Option<Tensor<2>>,part:&str|{
                 assert_eq!(a.is_some(),b.is_some(),"{}",what(format!("{part} {f}")));
-                if let (Some(a),Some(b))=(a,b) {entries+=1;assert_eq!(values(a),values(b),"{}",what(format!("{part} {f}")));}
+                if let (Some(a),Some(b))=(a,b) {entries+=1;same_mass(values(a),values(b),format!("{part} {f}"));}
             };
-            same(posterior.values[f].take().map(|v|v.score.unsqueeze()),full.values[f].take().map(|v|v.score.unsqueeze()),"value score");
+            same(posterior.values[f].take().map(|v|v.derivative),full.values[f].take().map(|v|v.derivative),"value");
             same(posterior.complements[f].take().map(|c|c.derivative),full.complements[f].take().map(|c|c.derivative),"complement");
             same(posterior.endpoint_values[f].take().map(|c|c.derivative),full.endpoint_values[f].take().map(|c|c.derivative),"endpoint value");
             same(posterior.endpoint_complements[f].take().map(|c|c.derivative),full.endpoint_complements[f].take().map(|c|c.derivative),"alias set");
@@ -787,16 +793,16 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     out.push(("gradient of initial gates".into(),grad(&call.initial_gates,&grads)));
     out.push(("gradient of soft EMPTY".into(),grad(&soft.end,&grads)));
     let plain=call.without_autodiff();
-    let (z,relation,aliases)=plain.posterior_aliases(target,target);
+    let (z,relation,aliases)=plain.log_posteriors(target,target);
     out.push(("own posterior log Z".into(),values(z)));
-    out.push(("own relation posterior".into(),values(relation)));
-    for (f,law) in aliases.into_iter().enumerate() {out.push((format!("own alias posterior {f}"),values(law)));}
+    out.push(("own relation posterior".into(),values(relation.exp())));
+    for (f,law) in aliases.into_iter().enumerate() {out.push((format!("own alias posterior {f}"),values(law.exp())));}
     let mut held=held_rows(&plain);
     let at=condition.iter().map(|evidence|vec![std::array::from_fn(|f|f==RELATION);evidence.fields.len()]).collect::<Vec<_>>();
     let laws=plain.condition_pass(condition).left_out_laws(&at,&held,usize::MAX).unwrap();
     for (field,relation,aliases) in laws {
-        out.push((format!("held relation law {field}"),values(relation)));
-        for (f,law) in aliases.into_iter().enumerate() {out.push((format!("held alias law {field}/{f}"),values(law)));}
+        out.push((format!("held relation law {field}"),values(relation.exp())));
+        for (f,law) in aliases.into_iter().enumerate() {out.push((format!("held alias law {field}/{f}"),values(law.exp())));}
     }
     let pass=plain.condition_pass(condition);
     let draws=(0..seeds).map(|seed|plain.sample(&pass,&ChainUniforms::from_seed(seed,plain.documents()))).collect::<Vec<_>>();
@@ -906,8 +912,7 @@ fn single_operation_timings_gpu(){
         bench("forward_sweep",d,q,d*s2,&mut ||{let _=forward(&inputs,&intrinsic,&transfer,true);});
         let kept=forward(&inputs,&intrinsic,&transfer,true);
         bench("backward_sweep",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,None);});
-        let classes=std::array::from_fn(|f|call.potentials[f].dims()[2]);
-        bench("backward_sweep_differentiating",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{gates:true,flows:false,classes}));});
+        bench("backward_sweep_differentiating",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{posterior:false,flows:false}));});
         // c. one posterior as own_posterior keeps it, read as field marginals.
         bench("posterior",d,q,d*s2,&mut ||{let posterior=call.evidence_posterior(&condition);let _=call.field_marginals(&posterior);});
         // d. replacement partitions (all Q slots), scores and dependence.
@@ -972,9 +977,8 @@ fn fusion_setting_cells_gpu(){
         read(vec![pass.log_evidence].into_iter().chain(pass.relation_entry.into_iter().map(|m|flat(m.0))).collect())});
     let kept=forward(&inputs,&intrinsic,&transfer,true);
     run("backward_sweep",&mut ||read(backward(&inputs,&intrinsic,&transfer,&kept,None).empty_beta.into_iter().map(|m|flat(m.0)).collect()));
-    let classes=std::array::from_fn(|f|call.potentials[f].dims()[2]);
     run("backward_sweep_differentiating",&mut ||{
-        let derivatives=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{gates:true,flows:false,classes})).derivatives.unwrap();
+        let derivatives=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{posterior:false,flows:false})).derivatives.unwrap();
         read(derivatives.leaves.into_iter().map(flat3).collect())});
     run("posterior",&mut ||{let posterior=call.evidence_posterior(&condition);let marginals=call.field_marginals(&posterior);
         read(std::iter::once(marginals.relation).chain(marginals.endpoints).map(flat3).collect())});

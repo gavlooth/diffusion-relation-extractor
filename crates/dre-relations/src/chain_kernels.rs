@@ -8,7 +8,7 @@
 //! span more than that across states). Only the transfer's matrix product is linear.
 use burn::prelude::*;
 
-use crate::chain_log_product::{log_product, log_product_derivative};
+use crate::chain_log_product::{log_product, log_product_derivative, log_product_masses};
 
 /// Smallest positive normal f32; masses at or below zero read as −∞ in log space.
 const TINY: f32 = f32::MIN_POSITIVE;
@@ -44,6 +44,12 @@ pub(crate) fn log_total(x: Tensor<2>) -> Tensor<1> {
 pub(crate) fn log_masses((x, scale): (Tensor<2>, Tensor<1>)) -> Tensor<2> {
     let [rows, _] = x.dims();
     x + scale.reshape([rows, 1])
+}
+
+/// e^a + e^b elementwise, in log space.
+pub(crate) fn log_add<const D: usize>(a: Tensor<D>, b: Tensor<D>) -> Tensor<D> {
+    let top = finite_shift(a.clone().max_pair(b.clone()));
+    safe_log((a - top.clone()).exp() + (b - top.clone()).exp()) + top
 }
 
 /// The shared transition W with per-document Eq. (11) block gates.
@@ -313,13 +319,27 @@ pub(crate) fn complement_derivatives(bank: &crate::chain_circuit::FieldBank, ent
     (event.reshape([documents * width, classes]).select(0, flat), table)
 }
 
+/// The log masses of complement entries with log leaf posteriors `[E,S]`: per entry `[E,V]`, each
+/// value's posterior mass in log space.
+pub(crate) fn complement_log_masses(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])], posterior: Tensor<2>)
+    -> Tensor<2> {
+    let [documents, _, classes] = bank.potential.dims();
+    let states = bank.table.dims()[2];
+    let device = bank.potential.device();
+    let (events, flat) = complement_events(bank, entries);
+    let width = events.dims()[1];
+    let incoming = Tensor::<2>::full([documents * width, states], f32::NEG_INFINITY, &device)
+        .select_assign(0, flat.clone(), posterior, burn::tensor::IndexingUpdateOp::Assign).reshape([documents, width, states]);
+    log_product_masses(events, bank.table.clone(), incoming).reshape([documents * width, classes]).select(0, flat)
+}
+
 /// An endpoint alias-set entry: (document, slot, aliases, whether they are excluded).
 pub(crate) type AliasEntry<'a> = (usize, usize, &'a [crate::pointer::PointerEndpoint], bool);
 
 /// Exact endpoint rows of `entries`, factored into token events `[E,V]` and conditional byte
-/// laws `[E,V,C]`. The finite byte log probabilities define legal aliases; an entry's points
-/// select aliases, or exclude them when its flag is set.
-pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry]) -> (Tensor<2>, Tensor<3>) {
+/// laws `[E,V,C]`, also as log masses. The finite byte log probabilities define legal aliases; an
+/// entry's points select aliases, or exclude them when its flag is set.
+pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry]) -> (Tensor<2>, Tensor<3>, Tensor<3>) {
     let [documents, slots, classes] = bank.potential.dims();
     let bytes = bank.byte_log_probabilities.as_ref().expect("endpoint byte law");
     let byte_classes = bytes.dims()[3];
@@ -340,21 +360,24 @@ pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &
     let log_bytes = log_bytes.mask_fill(crate::plan::boolean(selected, [count, classes, byte_classes], &device).bool_not(),
         f32::NEG_INFINITY);
     let shift = finite_shift(log_bytes.clone().max_dim(2));
-    let weights = (log_bytes - shift.clone()).exp();
+    let weights = (log_bytes.clone() - shift.clone()).exp();
     let total = weights.clone().sum_dim(2);
     let conditional = weights / total.clone().clamp_min(TINY);
-    let log_sum = (safe_log(total) + shift).reshape([count, classes]);
+    let log_total = safe_log(total) + shift;
+    let log_conditional = (log_bytes.clone() - finite_shift(log_total.clone()))
+        .mask_fill(log_bytes.equal_elem(f32::NEG_INFINITY), f32::NEG_INFINITY);
+    let log_sum = log_total.reshape([count, classes]);
     let rows = |t: &Tensor<3>| t.clone().reshape([documents * slots, classes]).select(0, at.clone());
     let mut event = rows(&bank.potential);
     if let Some(sum) = &bank.byte_sum { event = event - rows(sum); }
     if let Some(soft) = &bank.soft { event = event + rows(soft); }
-    (event + log_sum, conditional)
+    (event + log_sum, conditional, log_conditional)
 }
 
 /// One entry of `endpoint_events`: token event `[1,1,V]`, conditional byte law `[1,V,C]`.
 pub(crate) fn endpoint_event(bank: &crate::chain_circuit::FieldBank, document: usize, slot: usize,
     points: &[crate::pointer::PointerEndpoint], except: bool) -> (Tensor<3>, Tensor<3>) {
-    let (event, conditional) = endpoint_events(bank, &[(document, slot, points, except)]);
+    let (event, conditional, _) = endpoint_events(bank, &[(document, slot, points, except)]);
     let classes = event.dims()[1];
     (event.reshape([1, 1, classes]), conditional)
 }
@@ -365,7 +388,7 @@ pub(crate) fn endpoint_leaves(bank: &crate::chain_circuit::FieldBank, entries: &
     let [documents, slots, _] = bank.potential.dims();
     let states = bank.table.dims()[2];
     let device = bank.potential.device();
-    let (events, _) = endpoint_events(bank, entries);
+    let (events, _, _) = endpoint_events(bank, entries);
     let owners: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
     let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
     let depth = events.dims()[1];
@@ -380,7 +403,7 @@ pub(crate) fn endpoint_leaves(bank: &crate::chain_circuit::FieldBank, entries: &
 pub(crate) fn endpoint_derivatives(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry], derivative: Tensor<2>)
     -> (Tensor<2>, Tensor<3>, Tensor<3>) {
     let [documents, _, classes] = bank.potential.dims();
-    let (events, conditional) = endpoint_events(bank, entries);
+    let (events, conditional, _) = endpoint_events(bank, entries);
     let owners: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
     let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
     let (incoming, _) = per_document(derivative, &owners, documents, 0.0);
@@ -389,6 +412,21 @@ pub(crate) fn endpoint_derivatives(bank: &crate::chain_circuit::FieldBank, entri
     let token = token.reshape([documents * depth, classes]).select(0, flat);
     let masses = token.clone().reshape([entries.len(), classes, 1]) * conditional;
     (token, masses, table)
+}
+
+/// The log masses of alias-set entries with log leaf posteriors `[E,S]`: per entry its tokens `[E,V]`
+/// and its aliases `[E,V,C]` (token mass plus the log conditional byte law), in log space.
+pub(crate) fn endpoint_log_masses(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry], posterior: Tensor<2>)
+    -> (Tensor<2>, Tensor<3>) {
+    let [documents, _, classes] = bank.potential.dims();
+    let (events, _, conditional) = endpoint_events(bank, entries);
+    let owners: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
+    let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
+    let (incoming, _) = per_document(posterior, &owners, documents, f32::NEG_INFINITY);
+    let depth = events.dims()[1];
+    let token = log_product_masses(events, bank.table.clone(), incoming).reshape([documents * depth, classes]).select(0, flat);
+    let masses = token.clone().reshape([entries.len(), classes, 1]) + conditional;
+    (token, masses)
 }
 
 /// Batched singleton endpoint leaves `[E,S]`, without materializing each row's
@@ -543,6 +581,13 @@ pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, links: &Links) -> (Tensor<
     let x = Tensor::<2>::zeros([links.outputs, states], &device)
         .select_assign(0, links.to.clone(), (y - peak.clone().select(0, links.to.clone())).exp(), burn::tensor::IndexingUpdateOp::Add);
     renormalise(safe_log(x) + peak, top)
+}
+
+/// The log rows `[E,W]` summed into `outputs` rows, row e into `to[e]`, in log space `[outputs,W]`.
+pub(crate) fn log_scatter(rows: Tensor<2>, to: &[usize], outputs: usize) -> Tensor<2> {
+    let device = rows.device();
+    let links: Vec<(usize, usize, f32)> = to.iter().enumerate().map(|(row, &output)| (row, output, 1.0)).collect();
+    log_masses(combine(rows, Tensor::zeros([to.len()], &device), &Links::new(&links, outputs, &device)))
 }
 
 /// The messages one segment of a program saw on its way forward: its rows before the
@@ -724,13 +769,13 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
 }
 
 /// Derivatives of log Z (per document) in every input of the recursion, from one
-/// backward sweep. Each is a posterior expectation: a leaf's is α ∘ e^leaf ∘ β / Z.
+/// backward sweep. Each is a posterior expectation: a leaf's is α ∘ e^leaf ∘ β / Z. A posterior
+/// query (`Differentiate::posterior`) holds them as log masses: the leaves, the entries' rows and EMPTY.
 pub(crate) struct Derivatives {
     /// `[D,Q,S]` per field: the leaves of plain positions and of plain program entries.
     pub leaves: [Tensor<3>; 5],
-    /// Program entries of one value, per field: their summed derivatives in the value's
-    /// score, its log π row and the slot's normaliser.
-    pub values: [Option<ValueDerivatives>; 5],
+    /// Program entries of one value, per field: their leaf derivatives.
+    pub values: [Option<ValueRows>; 5],
     /// Complement entries, per field: their leaf derivatives, for the chain rule through
     /// `complement_derivatives`.
     pub complements: [Option<ComplementDerivatives>; 5],
@@ -752,9 +797,9 @@ pub(crate) struct DocumentFlows {
     pub transition: Tensor<3>,
 }
 
-/// Value entries' derivatives of one field, flat: score `[D·Q·V]`, log π rows `[D·V,S]`,
-/// normaliser rows `[D·Q,S]` (an entry's leaf is score + log π row − normaliser).
-pub(crate) struct ValueDerivatives { pub score: Tensor<1>, pub table: Tensor<2>, pub normaliser: Tensor<2> }
+/// Value entries of one field: each one's (document, slot, value) and its leaf derivative, rows of
+/// `derivative` `[E,S]` (an entry's leaf is score + log π row − normaliser).
+pub(crate) struct ValueRows { pub entries: Vec<(usize, usize, usize)>, pub derivative: Tensor<2> }
 
 /// Complement entries of one field: each one's (document, slot, excluded values) and its
 /// leaf derivative, rows of `derivative` `[E,S]`.
@@ -766,11 +811,11 @@ pub(crate) struct EndpointDerivatives {
 }
 pub(crate) struct EndpointComplementDerivatives {pub entries:Vec<(usize,usize,Vec<crate::pointer::PointerEndpoint>,bool)>,pub derivative:Tensor<2>}
 
-/// What a differentiating sweep needs beyond the inputs: whether to form the derivatives in the
-/// transition and initial gates (a posterior query reads only the leaf and EMPTY derivatives),
-/// whether to form the flows, and the value axis of each field.
+/// What a differentiating sweep needs beyond the inputs: whether it is a posterior query, which
+/// forms only the leaf and EMPTY posteriors, as log masses so a value keeps its mass however far
+/// below f32's range it lies, and no gate derivatives; and whether to form the flows.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Differentiate { pub gates: bool, pub flows: bool, pub classes: [usize; 5] }
+pub(crate) struct Differentiate { pub posterior: bool, pub flows: bool }
 
 /// The backward sweep's products: the adjoint entering each slot's EMPTY branch, and the
 /// derivatives when asked.
@@ -786,8 +831,8 @@ struct Sweep<'a> {
     documents: usize,
     gates: bool,
     flows: bool,
-    classes: [usize; 5],
-    slots: usize,
+    /// A posterior query: every derivative is kept as its log (`Differentiate::posterior`).
+    log: bool,
     /// Current slot: its gate derivative from the products `[D,G,G]` and ∂/∂n `[D,S]` (formed
     /// only with `gates`).
     direct: Option<Tensor<3>>,
@@ -797,7 +842,7 @@ struct Sweep<'a> {
     /// Per slot (pushed last to first).
     slot_leaves: [Vec<Tensor<2>>; 5],
     slot_gates: Vec<Tensor<3>>,
-    values: [Option<ValueDerivatives>; 5],
+    values: [Option<ValueRows>; 5],
     complements: [Option<ComplementDerivatives>; 5],
     endpoint_values: [Option<EndpointDerivatives>; 5],
     endpoint_complements: [Option<EndpointComplementDerivatives>; 5],
@@ -815,13 +860,18 @@ impl Sweep<'_> {
     }
 
     /// The derivative of a leaf from the message after it and the adjoint there, formed in
-    /// log space before one exponential.
+    /// log space before one exponential; a posterior query keeps the log.
     fn posterior(&self, after: &(Tensor<2>, Tensor<1>), b: &Tensor<2>, s: &Tensor<1>, owners: Option<&Tensor<1, Int>>) -> Tensor<2> {
-        (after.0.clone() + b.clone() + self.weight(after.1.clone(), s.clone(), owners)).exp()
+        let log = after.0.clone() + b.clone() + self.weight(after.1.clone(), s.clone(), owners);
+        if self.log { log } else { log.exp() }
     }
 
     fn add_leaf(&mut self, field: usize, value: Tensor<2>) {
-        self.leaves[field] = Some(match self.leaves[field].take() { Some(sum) => sum + value, None => value });
+        self.leaves[field] = Some(match self.leaves[field].take() {
+            Some(sum) if self.log => log_add(sum, value),
+            Some(sum) => sum + value,
+            None => value,
+        });
     }
 
     /// Whether a transfer's adjoint records anything beyond the message (`transfer`); otherwise
@@ -888,7 +938,8 @@ impl Sweep<'_> {
             self.slot_gates.push(gate);
         }
         for field in 0..5 {
-            let leaf = self.leaves[field].take().unwrap_or_else(|| Tensor::zeros([documents, states], device));
+            let none = if self.log { f32::NEG_INFINITY } else { 0.0 };
+            let leaf = self.leaves[field].take().unwrap_or_else(|| Tensor::full([documents, states], none, device));
             self.slot_leaves[field].push(leaf);
         }
     }
@@ -960,9 +1011,8 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
 }
 
 impl Sweep<'_> {
-    /// Entry derivatives `[E,S]` of one field: plain entries into the slot's leaf
-    /// derivative, value entries into the field's score, log π and normaliser sums,
-    /// complement entries kept with their value lists.
+    /// Entry derivatives `[E,S]` of one field: plain entries into the slot's leaf derivative (in log
+    /// space for a posterior query), value and complement entries kept with their values.
     fn entries(&mut self, slot: usize, field: usize, specs: &[(usize, Leaf)], masks: &[Vec<usize>], endpoint_masks:&[Vec<crate::pointer::PointerEndpoint>], derivative: Tensor<2>, device: &Device) {
         let (mut plain, mut plain_rows, mut values, mut value_rows) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut complements, mut complement_rows) = (Vec::new(), Vec::new());
@@ -972,7 +1022,7 @@ impl Sweep<'_> {
             debug_assert_eq!(at, slot);
             match leaf {
                 Leaf::Plain(d) => { plain.push(d); plain_rows.push(row); }
-                Leaf::Value(d, v) => { values.push((d, v)); value_rows.push(row); }
+                Leaf::Value(d, v) => { values.push((d, slot, v)); value_rows.push(row); }
                 Leaf::Except(d, m) => { complements.push((d, slot, masks[m].clone())); complement_rows.push(row); }
                 Leaf::EndpointValue(d, v) => { endpoints.push((d, slot, v)); endpoint_rows.push(row); }
                 Leaf::EndpointSet(d,m)|Leaf::EndpointExcept(d,m)=> {endpoint_sets.push((d,slot,endpoint_masks[m].clone(),matches!(leaf,Leaf::EndpointExcept(..))));endpoint_set_rows.push(row);}
@@ -981,8 +1031,10 @@ impl Sweep<'_> {
         let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], device);
         let states = derivative.dims()[1];
         if !plain.is_empty() {
-            let leaf = Tensor::<2>::zeros([self.documents, states], device).select_assign(0, index(&plain),
-                derivative.clone().select(0, index(&plain_rows)), burn::tensor::IndexingUpdateOp::Add);
+            let rows = derivative.clone().select(0, index(&plain_rows));
+            let leaf = if self.log { log_scatter(rows, &plain, self.documents) } else {
+                Tensor::<2>::zeros([self.documents, states], device).select_assign(0, index(&plain), rows, burn::tensor::IndexingUpdateOp::Add)
+            };
             self.add_leaf(field, leaf);
         }
         if !complements.is_empty() {
@@ -1012,22 +1064,16 @@ impl Sweep<'_> {
                 None=>EndpointComplementDerivatives {entries:endpoint_sets,derivative:mass},
             });
         }
-        if values.is_empty() { return; }
-        let (documents, slots, classes, count) = (self.documents, self.slots, self.classes[field], values.len());
-        let derivative = derivative.select(0, index(&value_rows));
-        let sums = self.values[field].take().unwrap_or_else(|| ValueDerivatives {
-            score: Tensor::zeros([documents * slots * classes], device), table: Tensor::zeros([documents * classes, states], device),
-            normaliser: Tensor::zeros([documents * slots, states], device),
-        });
-        let add = burn::tensor::IndexingUpdateOp::Add;
-        let score_at: Vec<usize> = values.iter().map(|&(d, v)| (d * slots + slot) * classes + v).collect();
-        let table_at: Vec<usize> = values.iter().map(|&(d, v)| d * classes + v).collect();
-        let normaliser_at: Vec<usize> = values.iter().map(|&(d, _)| d * slots + slot).collect();
-        self.values[field] = Some(ValueDerivatives {
-            score: sums.score.select_assign(0, index(&score_at), derivative.clone().sum_dim(1).reshape([count]), add),
-            table: sums.table.select_assign(0, index(&table_at), derivative.clone(), add),
-            normaliser: sums.normaliser.select_assign(0, index(&normaliser_at), derivative.neg(), add),
-        });
+        if !values.is_empty() {
+            let rows = derivative.select(0, index(&value_rows));
+            self.values[field] = Some(match self.values[field].take() {
+                Some(ValueRows { mut entries, derivative }) => {
+                    entries.extend(values);
+                    ValueRows { entries, derivative: Tensor::cat(vec![derivative, rows], 0) }
+                }
+                None => ValueRows { entries: values, derivative: rows },
+            });
+        }
     }
 }
 
@@ -1043,15 +1089,15 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let device = inputs.gates.device();
     if slots==0 {return Backward {empty_beta:Vec::new(),derivatives:differentiate.map(|d|Derivatives {
         leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),values:Default::default(),complements:Default::default(),
-        endpoint_values:Default::default(),endpoint_complements:Default::default(),gates:d.gates.then(||Tensor::zeros(inputs.gates.dims(),&device)),
-        initial_gates:d.gates.then(||Tensor::zeros([documents,states],&device)),empty:Tensor::zeros([documents,0,states],&device),
+        endpoint_values:Default::default(),endpoint_complements:Default::default(),gates:(!d.posterior).then(||Tensor::zeros(inputs.gates.dims(),&device)),
+        initial_gates:(!d.posterior).then(||Tensor::zeros([documents,states],&device)),empty:Tensor::zeros([documents,0,states],&device),
         flows:d.flows.then(||DocumentFlows {initial:Tensor::zeros([documents,states],&device),transition:Tensor::zeros([documents,states,states],&device)})
     })};}
     let gated = slot_transfers(inputs, transfer);
     let own = Layout::own(documents);
     let mut empty_beta=Vec::new();
-    let mut sweep = differentiate.map(|Differentiate { gates, flows, classes }| Sweep {
-        transfer, log_z: forward.log_evidence.clone(), documents, gates, flows, classes, slots, direct: None, normaliser: None,
+    let mut sweep = differentiate.map(|Differentiate { posterior, flows }| Sweep {
+        transfer, log_z: forward.log_evidence.clone(), documents, gates: !posterior, flows, log: posterior, direct: None, normaliser: None,
         leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),endpoint_values:Default::default(),endpoint_complements:Default::default(),
         empty:Vec::new(), transition: None,
     });

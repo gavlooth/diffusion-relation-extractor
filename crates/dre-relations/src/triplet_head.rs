@@ -546,10 +546,12 @@ impl TripletDenoiser {
     }
 }
 
-/// log m with zero mass mapped to 0: a value outside the guess's support gets the neutral factor.
-fn neutral_log<const D:usize>(p:Tensor<D>)->Tensor<D> {
-    let zero=p.clone().lower_equal_elem(0.0);
-    p.clamp_min(f32::MIN_POSITIVE).log().mask_fill(zero,0.0)
+/// The soft evidence's log m of a log law: log m where m > 0, however small, and the neutral 0
+/// where m is exactly zero, a value outside the law's support (illegal, or excluded by the evidence
+/// the law was formed under). An illegal value's own potential is −∞, so its factor is never read.
+fn evidence_log<const D:usize>(log:Tensor<D>)->Tensor<D> {
+    let impossible=log.clone().equal_elem(f32::NEG_INFINITY);
+    log.mask_fill(impossible,0.0)
 }
 
 // Simplification R15 (design choice): the owner requires soft evidence, and this implementation applies it after Eq.(10) leaf normalization; hidden-field guesses can therefore reweight the joint partition instead of only changing that field's locally normalized leaf.
@@ -557,19 +559,20 @@ fn neutral_log<const D:usize>(p:Tensor<D>)->Tensor<D> {
 /// m_f(v)^{κ_fam λ_f} of the FULL marginal on every hidden field with a soft mask, κ per family.
 /// λ is zero on revealed and supplied fields, so the factor vanishes there. EMPTY's factor is the
 /// relation's EMPTY mass and every endpoint's ⊥ factor the same mass (⊥ is EMPTY's endpoint).
+/// log m is the circuit's log mass (`SoftMask::evidence_relation`), never a clamped probability.
 pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Tensor<3>,kappa:Tensor<1>,no_relation:usize)->FieldLogFactors {
     let [batch,queries,_]=mask.relation.dims();
     let column=|field:usize|lambda.clone().slice([0..batch,0..queries,field..field+1]);
     let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
-    let empty=neutral_log(mask.relation.clone().slice([0..batch,0..queries,no_relation..no_relation+1]));
+    let empty=mask.evidence_relation.clone().slice([0..batch,0..queries,no_relation..no_relation+1]);
     let relation_strength=column(0)*relation_kappa;
     let endpoint_strength=lambda.clone().slice([0..batch,0..queries,1..5])*endpoint_kappa.clone();
     FieldLogFactors {
-        relation:neutral_log(mask.relation.clone())*relation_strength.clone(),
-        relation_empty:(empty.clone()*relation_strength).reshape([batch,queries]),
-        endpoints:std::array::from_fn(|field|reference.alias_factors(neutral_log(mask.canonical[field].clone())
+        relation:mask.evidence_relation.clone()*relation_strength.clone(),
+        relation_empty:(empty*relation_strength).reshape([batch,queries]),
+        endpoints:std::array::from_fn(|field|reference.alias_factors(mask.evidence_canonical[field].clone()
             *column(field+1)*endpoint_kappa.clone())),
-        endpoint_missing:neutral_log(mask.inactive.clone())*endpoint_strength,
+        endpoint_missing:mask.evidence_inactive.clone()*endpoint_strength,
     }
 }
 
@@ -592,17 +595,23 @@ pub fn soft_mask_strength(parameters:&[Param<Tensor<1>>;3],entropy:Tensor<3>)->T
 
 /// Full legal canonical distributions from the circuit. Alias probabilities
 /// also determine the token and byte moments of the expected input embedding;
-/// entropy and virtual evidence both read the canonical (alias-summed) law.
+/// entropy and virtual evidence both read the canonical (alias-summed) law, the
+/// evidence as the circuit's log masses (`evidence_log`).
 #[derive(Debug,Clone)]
 pub struct SoftMask {
     /// μ `[B,Q,R]`, EMPTY at its inventory index.
     pub relation:Tensor<3>,
-    /// `[B,Q,canonical]`: raw boundaries, positive NONE, inactive.
-    pub canonical:[Tensor<3>;4],
+    /// The soft evidence's log μ `[B,Q,R]` (`evidence_log`).
+    pub evidence_relation:Tensor<3>,
+    /// The soft evidence's log μ `[B,Q,canonical]` per endpoint field: raw boundaries, positive
+    /// NONE, inactive (`evidence_log`).
+    pub evidence_canonical:[Tensor<3>;4],
     /// μ `[B,Q,T+1]` per endpoint field (⊥ excluded).
     pub token:[Tensor<3>;4],
     /// μ of ⊥ `[B,Q,4]`.
     pub inactive:Tensor<3>,
+    /// The soft evidence's log μ of ⊥ `[B,Q,4]` (`evidence_log`).
+    pub evidence_inactive:Tensor<3>,
     /// Σ_t μ(t) P(c | t) `[B,Q,4,C]`.
     pub byte:Tensor<4>,
     /// Entropy of each field's full marginal `[B,Q,5]`.
@@ -613,29 +622,33 @@ pub struct SoftMask {
     pub input_closed:bool,
 }
 
-fn entropy(p:Tensor<3>)->Tensor<3> {(p.clone()*p.clamp_min(1e-30).log()).sum_dim(2).neg()}
+/// −Σ μ log μ `[B,Q,1]` of a log law; values outside its support add nothing.
+fn entropy(log:Tensor<3>)->Tensor<3> {(log.clone().exp()*evidence_log(log)).sum_dim(2).neg()}
 
 impl SoftMask {
-    /// The soft mask of a call's marginals, with its byte conditionals for the bytes inside μ's
+    /// The soft mask of a call's log marginals, with its byte conditionals for the bytes inside μ's
     /// tokens. Every real owner carries one.
     pub fn from_canonical(marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference,context:&SourcePointerContext)->Self {
-        let relation=marginals.relation.clone().inner();let [batch,queries,_]=relation.dims();
-        let width=context.none+1;let classes=context.byte_classes;let device=relation.device();
+        let log_relation=marginals.log_relation.clone().inner();let [batch,queries,_]=log_relation.dims();
+        let width=context.none+1;let classes=context.byte_classes;let device=log_relation.device();
         let indices=int((0..batch*queries).map(|owner|reference.inactive_index(owner) as i32).collect(),[batch,queries,1],&device);
         let mut token=Vec::with_capacity(4);let mut byte=Vec::with_capacity(4);let mut inactive=Vec::with_capacity(4);
-        let mut entropies=vec![entropy(relation.clone())];
+        let mut entropies=vec![entropy(log_relation.clone())];
         for field in 0..4 {
-            let aliases=marginals.aliases[field].clone().inner();
+            let aliases=marginals.log_aliases[field].clone().inner().exp();
             token.push(aliases.clone().sum_dim(3).reshape([batch,queries,width]));
             let bytes=if context.none==0 {Tensor::zeros([batch,queries,1,classes],&device)}else{
                 aliases.slice([0..batch,0..queries,0..context.none,0..classes]).sum_dim(2)
             };
             byte.push(bytes);
-            let canonical=marginals.endpoints[field].clone().inner();
+            let canonical=marginals.log_endpoints[field].clone().inner();
             inactive.push(canonical.clone().gather(2,indices.clone()));entropies.push(entropy(canonical));
         }
-        Self {relation,canonical:marginals.endpoints.each_ref().map(|p|p.clone().inner()),
-            token:token.try_into().expect("four endpoints"),inactive:Tensor::cat(inactive,2),byte:Tensor::cat(byte,2),
+        let log_inactive=Tensor::cat(inactive,2);
+        Self {relation:log_relation.clone().exp(),evidence_relation:evidence_log(log_relation),
+            evidence_canonical:marginals.log_endpoints.each_ref().map(|log|evidence_log(log.clone().inner())),
+            token:token.try_into().expect("four endpoints"),inactive:log_inactive.clone().exp(),evidence_inactive:evidence_log(log_inactive),
+            byte:Tensor::cat(byte,2),
             entropy:Tensor::cat(entropies,2),present:Arc::new(context.slot_documents.iter().flat_map(|row|row.iter().map(Option::is_some)).collect()),input_closed:false}
     }
 
@@ -655,7 +668,9 @@ impl SoftMask {
             }
         };
         let classes=self.byte.dims()[3];
-        Self {relation:gather(self.relation.clone()),canonical:self.canonical.clone().map(gather),token:self.token.clone().map(gather),inactive:gather(self.inactive.clone()),
+        Self {relation:gather(self.relation.clone()),evidence_relation:gather(self.evidence_relation.clone()),
+            evidence_canonical:self.evidence_canonical.clone().map(gather),token:self.token.clone().map(gather),inactive:gather(self.inactive.clone()),
+            evidence_inactive:gather(self.evidence_inactive.clone()),
             byte:gather(self.byte.clone().reshape([batch,old_queries,4*classes])).reshape([batch,queries,4,classes]),
             entropy:gather(self.entropy.clone()),
             present:Arc::new(old_for_new.iter().enumerate().flat_map(|(row,map)|map.iter().map(move |old|
@@ -669,8 +684,10 @@ impl SoftMask {
         let device=self.relation.device();
         let flags=Tensor::<1>::from_floats(keep.iter().map(|&kept|if kept {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device);
         let f3=flags.clone().reshape([batch,queries,1]);
-        Self {relation:self.relation.clone()*f3.clone(),canonical:self.canonical.clone().map(|p|p*f3.clone()),token:self.token.clone().map(|token|token*f3.clone()),
-            inactive:self.inactive.clone()*f3.clone(),byte:self.byte.clone()*flags.clone().reshape([batch,queries,1,1]),
+        Self {relation:self.relation.clone()*f3.clone(),evidence_relation:self.evidence_relation.clone()*f3.clone(),
+            evidence_canonical:self.evidence_canonical.clone().map(|p|p*f3.clone()),token:self.token.clone().map(|token|token*f3.clone()),
+            inactive:self.inactive.clone()*f3.clone(),evidence_inactive:self.evidence_inactive.clone()*f3.clone(),
+            byte:self.byte.clone()*flags.clone().reshape([batch,queries,1,1]),
             entropy:self.entropy.clone()*f3,
             present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
     }
@@ -688,9 +705,11 @@ impl SoftMask {
         let endpoint_flags=Tensor::cat((1..5).map(flags).collect(),2);
         let byte_flags=endpoint_flags.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]);
         Self {relation:mix(self.relation.clone(),other.relation.clone(),flags(0).expand([batch,queries,labels])),
-            canonical:std::array::from_fn(|f|mix(self.canonical[f].clone(),other.canonical[f].clone(),flags(f+1))),
+            evidence_relation:mix(self.evidence_relation.clone(),other.evidence_relation.clone(),flags(0).expand([batch,queries,labels])),
+            evidence_canonical:std::array::from_fn(|f|mix(self.evidence_canonical[f].clone(),other.evidence_canonical[f].clone(),flags(f+1))),
             token:std::array::from_fn(|field|mix(self.token[field].clone(),other.token[field].clone(),flags(field+1).expand([batch,queries,width]))),
-            inactive:mix(self.inactive.clone(),other.inactive.clone(),endpoint_flags),
+            inactive:mix(self.inactive.clone(),other.inactive.clone(),endpoint_flags.clone()),
+            evidence_inactive:mix(self.evidence_inactive.clone(),other.evidence_inactive.clone(),endpoint_flags),
             byte:self.byte.clone()*(byte_flags.clone().neg()+1.0)+other.byte.clone()*byte_flags,
             entropy:mix(self.entropy.clone(),other.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
             present:self.present.clone(),input_closed:self.input_closed}
@@ -705,8 +724,10 @@ impl SoftMask {
         let f3=flags.clone().reshape([batch,queries,1]);
         let mix=|old:&Tensor<3>,new:&Tensor<3>|old.clone()*(f3.clone().neg()+1.0)+new.clone()*f3.clone();
         let f4=flags.reshape([batch,queries,1,1]);
-        Self {relation:mix(&self.relation,&other.relation),canonical:std::array::from_fn(|f|mix(&self.canonical[f],&other.canonical[f])),
+        Self {relation:mix(&self.relation,&other.relation),evidence_relation:mix(&self.evidence_relation,&other.evidence_relation),
+            evidence_canonical:std::array::from_fn(|f|mix(&self.evidence_canonical[f],&other.evidence_canonical[f])),
             token:std::array::from_fn(|f|mix(&self.token[f],&other.token[f])),inactive:mix(&self.inactive,&other.inactive),
+            evidence_inactive:mix(&self.evidence_inactive,&other.evidence_inactive),
             byte:self.byte.clone()*(f4.clone().neg()+1.0)+other.byte.clone()*f4,entropy:mix(&self.entropy,&other.entropy),
             present:Arc::new(self.present.iter().zip(other.present.iter()).zip(take).map(|((&old,&new),&take)|if take {new} else {old}).collect()),
             input_closed:self.input_closed}
@@ -716,8 +737,10 @@ impl SoftMask {
         fn lift<const D:usize>(value:Tensor<D>,autodiff:bool)->Tensor<D> {
             if autodiff {value.inner().autodiff().detach()} else {value.inner()}
         }
-        Self {relation:lift(self.relation.clone(),autodiff),canonical:self.canonical.clone().map(|p|lift(p,autodiff)),token:self.token.clone().map(|token|lift(token,autodiff)),
-            inactive:lift(self.inactive.clone(),autodiff),byte:lift(self.byte.clone(),autodiff),entropy:lift(self.entropy.clone(),autodiff),
+        Self {relation:lift(self.relation.clone(),autodiff),evidence_relation:lift(self.evidence_relation.clone(),autodiff),
+            evidence_canonical:self.evidence_canonical.clone().map(|p|lift(p,autodiff)),token:self.token.clone().map(|token|lift(token,autodiff)),
+            inactive:lift(self.inactive.clone(),autodiff),evidence_inactive:lift(self.evidence_inactive.clone(),autodiff),
+            byte:lift(self.byte.clone(),autodiff),entropy:lift(self.entropy.clone(),autodiff),
             present:self.present.clone(),input_closed:self.input_closed}
     }
     /// The soft-evidence sign test's input path (decision 3): same mask, input mixture closed.

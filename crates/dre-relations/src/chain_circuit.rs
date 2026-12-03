@@ -189,13 +189,15 @@ pub struct FieldMarginals {
     pub log_evidence: Tensor<1>,
 }
 
-/// Canonical endpoint laws in physical slot order. The positive token/byte alias
-/// probabilities are retained for the denoiser's expected embedding; inactive has no alias.
+/// Canonical endpoint laws in physical slot order, as log masses: −∞ only on values outside the
+/// law's support, so a legal value keeps its mass however far below f32's range it lies. The
+/// positive token/byte alias laws are retained for the denoiser's expected embedding; inactive
+/// has no alias.
 #[derive(Debug, Clone)]
 pub struct CanonicalFieldMarginals {
-    pub relation: Tensor<3>,
-    pub endpoints: [Tensor<3>; 4],
-    pub aliases: [Tensor<4>; 4],
+    pub log_relation: Tensor<3>,
+    pub log_endpoints: [Tensor<3>; 4],
+    pub log_aliases: [Tensor<4>; 4],
 }
 
 /// Held log ψ rows of revealed predicted fields (plan §A4.5), same shapes as the
@@ -381,8 +383,12 @@ impl ChainCircuit {
             self.endpoint_projection[field - 1].forward(values.clone()).mask_fill(missing.clone(), f32::NEG_INFINITY)
                 .select(0, document_rows.clone())
         });
-        let gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
-            .reshape([count, slots, groups, groups]).exp();
+        // Eq. (11) gates are invariant to a constant added to a source group's row (it cancels in the
+        // normaliser n): exponentiate each row after moving its largest entry to zero, so no learned
+        // value leaves f32's exponential range. The shift carries no gradient (its derivative is zero).
+        let log_gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
+            .reshape([count, slots, groups, groups]);
+        let gates = (log_gates.clone() - log_gates.max_dim(3).detach()).exp();
         let first = int(documents.iter().map(|document| i32::try_from(document.row * queries + document.slots.first().copied().unwrap_or(0))
             .expect("slot index fits i32")).collect(), [count], &device);
         let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups]).select(0, first);

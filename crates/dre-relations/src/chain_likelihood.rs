@@ -14,8 +14,9 @@ use burn::prelude::*;
 
 use crate::chain_circuit::*;
 use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, Forward,
-    Intrinsic, Transfer, backward, complement_derivatives, endpoint_derivatives, finite_shift, forward};
-use crate::chain_log_product::log_product_derivative;
+    Intrinsic, Transfer, ValueRows, backward, complement_derivatives, complement_log_masses, endpoint_derivatives, endpoint_log_masses,
+    finite_shift, forward, log_add, log_scatter, log_total, safe_log};
+use crate::chain_log_product::{log_product_derivative, log_product_masses};
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
@@ -83,17 +84,14 @@ impl EventFlowLeaves {
     }
 }
 
-/// ∂ log Z per document in each tensor of the call (and the per-document flows). A posterior query
-/// forms no gate derivatives.
+/// ∂ log Z per document in each tensor of the call (and the per-document flows).
 struct InputDerivatives {
     potentials: [Tensor<3>; CHAIN_FIELDS],
     tables: [Tensor<3>; CHAIN_FIELDS],
-    gates: Option<Tensor<4>>,
-    initial_gates: Option<Tensor<2>>,
+    gates: Tensor<4>,
+    initial_gates: Tensor<2>,
     bytes: [Tensor<4>; 4],
     byte_sums: [Tensor<3>; 4],
-    aliases: Option<[Tensor<4>; 4]>,
-    relation: Option<Tensor<3>>,
     virtual_evidence: Option<([Tensor<3>; CHAIN_FIELDS], Tensor<3>)>,
     flows: Option<Tensor<2>>,
 }
@@ -104,8 +102,32 @@ struct FieldDerivatives {
     soft: Option<Tensor<3>>,
     bytes: Option<Tensor<4>>,
     byte_sum: Option<Tensor<3>>,
-    aliases: Option<Tensor<4>>,
-    posterior: Option<Tensor<3>>,
+}
+
+/// Moves each plain slot's alias-set leaf derivative (`plain_aliases`, the leaf `inputs_with` builds)
+/// out of the token-level leaves `[D,Q,S]` into the field's alias-set entries, as a slot program's;
+/// returns the slots moved `[D,Q,1]`.
+fn plain_alias_rows(evidence: &[ChainEvidence], inputs: &ChainInputs, leaves: &Tensor<3>, field: usize,
+    rows: &mut Option<EndpointComplementDerivatives>) -> Option<Tensor<3, Bool>> {
+    let [documents, slots, states] = leaves.dims();
+    let device = leaves.device();
+    let plain: Vec<bool> = inputs.programs.iter().map(Option::is_none).collect();
+    let entries = if field == RELATION { Vec::new() } else { plain_aliases(evidence, &plain, field) };
+    if entries.is_empty() { return None; }
+    let flat: Vec<usize> = entries.iter().map(|&(d, slot, _, _)| d * slots + slot).collect();
+    let moved = leaves.clone().reshape([documents * slots, states])
+        .select(0, crate::plan::int(flat.iter().map(|&at| at as i32).collect(), [flat.len()], &device));
+    let owned = entries.iter().map(|&(d, slot, points, except)| (d, slot, points.to_vec(), except)).collect::<Vec<_>>();
+    *rows = Some(match rows.take() {
+        Some(EndpointComplementDerivatives { mut entries, derivative }) => {
+            entries.extend(owned);
+            EndpointComplementDerivatives { entries, derivative: Tensor::cat(vec![derivative, moved], 0) }
+        }
+        None => EndpointComplementDerivatives { entries: owned, derivative: moved },
+    });
+    let mut replaced = vec![false; documents * slots];
+    for &at in &flat { replaced[at] = true; }
+    Some(crate::plan::boolean(replaced, [documents, slots, 1], &device))
 }
 
 impl ChainCall {
@@ -113,7 +135,7 @@ impl ChainCall {
     /// derivatives in every tensor of the call. On the plain device. With `boundary` each
     /// document is a stretch of a longer chain between the given messages (`Boundary`).
     fn derivatives(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], masked: bool, flows: bool,
-        posteriors: bool, boundary: Option<Boundary>) -> (Tensor<1>, InputDerivatives) {
+        boundary: Option<Boundary>) -> (Tensor<1>, InputDerivatives) {
         let (documents, slots, states) = self.dims();
         let device = self.gates.device();
         if slots == 0 {
@@ -123,12 +145,10 @@ impl ChainCall {
             let zero = |tensor: &Tensor<3>| Tensor::zeros(tensor.dims(), &device);
             return (Tensor::zeros([documents], &device), InputDerivatives {
                 potentials: self.potentials.each_ref().map(zero), tables: self.tables.each_ref().map(zero),
-                gates: (!posteriors).then(|| Tensor::zeros(self.gates.dims(), &device)),
-                initial_gates: (!posteriors).then(|| Tensor::zeros(self.initial_gates.dims(), &device)),
+                gates: Tensor::zeros(self.gates.dims(), &device),
+                initial_gates: Tensor::zeros(self.initial_gates.dims(), &device),
                 bytes: self.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device)),
                 byte_sums: std::array::from_fn(|field| zero(&self.potentials[field + 1])),
-                aliases: posteriors.then(|| self.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device))),
-                relation: posteriors.then(|| zero(&self.potentials[RELATION])),
                 virtual_evidence: self.virtual_evidence.as_ref().map(|v| (v.values.each_ref().map(zero),
                     Tensor::zeros(v.end.dims(), &device))),
                 flows: flows.then(|| Tensor::zeros([documents, packed_flows(states)], &device)),
@@ -140,49 +160,27 @@ impl ChainCall {
         let mut inputs = self.inputs_with(evidence, condition, &banks, None);
         inputs.boundary = boundary;
         let pass = forward(&inputs, &intrinsic, &transfer, true);
-        let (derivatives, _) = self.swept_derivatives(evidence, condition, &banks, &inputs, &intrinsic, &transfer, &pass,
-            masked, flows, posteriors);
+        let derivatives = self.swept_derivatives(evidence, condition, &banks, &inputs, &intrinsic, &transfer, &pass, masked, flows);
         (pass.log_evidence, derivatives)
     }
 
     /// `derivatives` from `pass`, the kept forward sweep of `inputs` (this call's inputs of
-    /// `evidence` under `condition`, built from `banks`), and the β messages entering each slot's
-    /// EMPTY branch that its backward sweep forms on the way (`Backward::empty_beta`).
+    /// `evidence` under `condition`, built from `banks`).
     #[allow(clippy::too_many_arguments)]
     fn swept_derivatives(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
-        inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, pass: &Forward, masked: bool, flows: bool, posteriors: bool)
-        -> (InputDerivatives, Vec<(Tensor<2>, Tensor<1>)>) {
+        inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, pass: &Forward, masked: bool, flows: bool) -> InputDerivatives {
         let (documents, slots, states) = self.dims();
         let device = self.gates.device();
-        let classes = std::array::from_fn(|field| self.potentials[field].dims()[2]);
-        let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { gates: !posteriors, flows, classes }));
+        let classes: [usize; CHAIN_FIELDS] = std::array::from_fn(|field| self.potentials[field].dims()[2]);
+        let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { posterior: false, flows }));
         let derivatives = swept.derivatives.expect("a sweep that differentiates");
         let padded = self.padded();
         let mut values = derivatives.values;
         let mut complements = derivatives.complements;
         let mut endpoint_rows = derivatives.endpoint_complements;
         let mut endpoint_values = derivatives.endpoint_values;
-        // A plain slot's alias-set leaf is `endpoint_leaves` (`inputs_with`): its leaf derivative is an
-        // alias-set entry's, as in a slot program, and is kept out of the token-level leaf's.
-        let plain: Vec<bool> = inputs.programs.iter().map(Option::is_none).collect();
-        let aliases: [Option<Tensor<3, Bool>>; CHAIN_FIELDS] = std::array::from_fn(|field| {
-            let entries = if field == RELATION { Vec::new() } else { plain_aliases(evidence, &plain, field) };
-            if entries.is_empty() { return None; }
-            let flat: Vec<usize> = entries.iter().map(|&(d, slot, _, _)| d * slots + slot).collect();
-            let rows = derivatives.leaves[field].clone().reshape([documents * slots, states])
-                .select(0, crate::plan::int(flat.iter().map(|&at| at as i32).collect(), [flat.len()], &device));
-            let owned = entries.iter().map(|&(d, slot, points, except)| (d, slot, points.to_vec(), except)).collect::<Vec<_>>();
-            endpoint_rows[field] = Some(match endpoint_rows[field].take() {
-                Some(EndpointComplementDerivatives { mut entries, derivative }) => {
-                    entries.extend(owned);
-                    EndpointComplementDerivatives { entries, derivative: Tensor::cat(vec![derivative, rows], 0) }
-                }
-                None => EndpointComplementDerivatives { entries: owned, derivative: rows },
-            });
-            let mut replaced = vec![false; documents * slots];
-            for &at in &flat { replaced[at] = true; }
-            Some(crate::plan::boolean(replaced, [documents, slots, 1], &device))
-        });
+        let aliases: [Option<Tensor<3, Bool>>; CHAIN_FIELDS] = std::array::from_fn(|field|
+            plain_alias_rows(evidence, inputs, &derivatives.leaves[field], field, &mut endpoint_rows[field]));
         let field = |field: usize| {
             let bank = &banks[field];
             let classes = classes[field];
@@ -190,11 +188,6 @@ impl ChainCall {
             let token_level = match &aliases[field] { Some(alias) => unit.clone().bool_or(alias.clone()), None => unit.clone() };
             let leaf = derivatives.leaves[field].clone().mask_fill(token_level.expand([documents, slots, states]), 0.0);
             let (event_score, event_table) = log_product_derivative(event.clone(), bank.table.clone(), leaf.clone());
-            let hidden_score = posteriors.then(|| {
-                let hidden = derivatives.leaves[field].clone()
-                    .mask_fill(unit.bool_not().expand([documents, slots, states]), 0.0);
-                log_product_derivative(event, bank.table.clone(), hidden).0
-            });
             let mut score = event_score;
             let mut table = event_table;
             let mut normaliser = leaf.neg();
@@ -211,10 +204,19 @@ impl ChainCall {
                 mass
             });
             // Program entries of one value: leaf = score + log π row − normaliser.
-            if let Some(value) = values[field].take() {
-                score = score + value.score.reshape([documents, slots, classes]);
-                table = table + value.table.reshape([documents, classes, states]);
-                normaliser = normaliser + value.normaliser.reshape([documents, slots, states]);
+            if let Some(ValueRows { entries, derivative }) = values[field].take() {
+                let count = entries.len();
+                let index = |at: Vec<i32>| crate::plan::int(at, [count], &device);
+                let add = burn::tensor::IndexingUpdateOp::Add;
+                let score_at = index(entries.iter().map(|&(d, slot, v)| ((d * slots + slot) * classes + v) as i32).collect());
+                let table_at = index(entries.iter().map(|&(d, _, v)| (d * classes + v) as i32).collect());
+                let normaliser_at = index(entries.iter().map(|&(d, slot, _)| (d * slots + slot) as i32).collect());
+                score = score + Tensor::<1>::zeros([documents * slots * classes], &device)
+                    .select_assign(0, score_at, derivative.clone().sum_dim(1).reshape([count]), add).reshape([documents, slots, classes]);
+                table = table + Tensor::<2>::zeros([documents * classes, states], &device)
+                    .select_assign(0, table_at, derivative.clone(), add).reshape([documents, classes, states]);
+                normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
+                    .select_assign(0, normaliser_at, derivative.neg(), add).reshape([documents, slots, states]);
             }
             // Complement entries: leaf = log Σ over their values of ψ π − normaliser. Slot by slot
             // (the entries arrive grouped by slot): padded rows of every slot at once would hold
@@ -240,17 +242,6 @@ impl ChainCall {
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, at, complement.derivative.neg(), add).reshape([documents, slots, states]);
             }
-            let token_posterior = hidden_score.map(|hidden| score.clone() + hidden);
-            // Token-only leaves integrate every legal byte. Exact rows below instead
-            // distribute their token posterior over their own restricted byte support.
-            let mut aliases = if posteriors && field != RELATION {
-                let bytes = bank.byte_log_probabilities.as_ref().expect("endpoint byte law").clone()
-                    / f64::from(bank.byte_temperature);
-                let shift = finite_shift(bytes.clone().max_dim(3));
-                let weights = (bytes - shift).exp();
-                let total = weights.clone().sum_dim(3).clamp_min(f32::MIN_POSITIVE);
-                Some(token_posterior.as_ref().expect("token posterior").clone().unsqueeze_dim::<4>(3) * (weights / total))
-            } else { None };
             let mut byte_derivative = (field != RELATION).then(||
                 Tensor::<4>::zeros(self.byte_log_probabilities[field - 1].dims(), &device));
             let mut sum_derivative = (field != RELATION).then(|| Tensor::<3>::zeros(bank.potential.dims(), &device));
@@ -275,7 +266,6 @@ impl ChainCall {
                     .select_assign(0, slot_at, endpoint.derivative.neg(), add).reshape([documents, slots, states]);
                 let mass = Tensor::<1>::zeros([documents * slots * classes * byte_classes], &device)
                     .select_assign(0, byte_at, mass, add).reshape([documents, slots, classes, byte_classes]);
-                if let Some(aliases) = aliases.as_mut() { *aliases = aliases.clone() + mass.clone(); }
                 byte_derivative = Some(mass / f64::from(self.temperature));
                 sum_derivative = Some(token.neg());
             }
@@ -299,7 +289,6 @@ impl ChainCall {
                 let mass = Tensor::<2>::zeros([documents * slots, classes * byte_classes], &device)
                     .select_assign(0, at, masses.reshape([count, classes * byte_classes]), add)
                     .reshape([documents, slots, classes, byte_classes]);
-                if let Some(aliases) = aliases.as_mut() { *aliases = aliases.clone() + mass.clone(); }
                 byte_derivative = Some(byte_derivative.take().expect("endpoint byte derivative") + mass / f64::from(self.temperature));
             }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
@@ -326,8 +315,7 @@ impl ChainCall {
                 if let Some(sum) = sum_derivative.as_mut() { *sum = sum.clone().mask_fill(fixed.clone(), 0.0); }
             }
             let soft = self.virtual_evidence.as_ref().map(|_| score.mask_fill(fixed, 0.0));
-            FieldDerivatives { potential, table: table + prior_table, soft, bytes: byte_derivative,
-                byte_sum: sum_derivative, aliases, posterior: token_posterior }
+            FieldDerivatives { potential, table: table + prior_table, soft, bytes: byte_derivative, byte_sum: sum_derivative }
         };
         let fields: [FieldDerivatives; CHAIN_FIELDS] = std::array::from_fn(field);
         let virtual_evidence = self.virtual_evidence.as_ref().map(|_| {
@@ -338,16 +326,89 @@ impl ChainCall {
             }).collect(),2);
             (std::array::from_fn(|field| fields[field].soft.clone().expect("soft evidence")),end)
         });
-        (InputDerivatives {
+        InputDerivatives {
             potentials: std::array::from_fn(|field| fields[field].potential.clone()),
             tables: std::array::from_fn(|field| fields[field].table.clone()),
             bytes: std::array::from_fn(|field| fields[field + 1].bytes.clone().expect("byte derivative")),
             byte_sums: std::array::from_fn(|field| fields[field + 1].byte_sum.clone().expect("byte sum derivative")),
-            aliases: posteriors.then(|| std::array::from_fn(|field| fields[field + 1].aliases.clone().expect("alias posterior"))),
-            relation: fields[RELATION].posterior.clone(),
-            gates: derivatives.gates, initial_gates: derivatives.initial_gates,
+            gates: derivatives.gates.expect("gate derivatives"), initial_gates: derivatives.initial_gates.expect("initial gate derivatives"),
             virtual_evidence, flows: derivatives.flows.map(pack),
-        }, swept.empty_beta)
+        }
+    }
+
+    /// The log posterior masses of each field's values under `evidence` (`pass`, the kept forward
+    /// sweep of `inputs`, built from `banks`): the relation law `[Dd,Qm,R]` with EMPTY at the
+    /// no-relation class, the alias laws `[Dd,Qm,N+1,C]`, and the β messages entering each slot's
+    /// EMPTY branch. Every sum runs in log space, so a legal value keeps its log mass however far
+    /// below f32's range it lies; a value outside the law's support is −∞. Endpoint masses include
+    /// positive tuples only; inactive endpoints belong to the relation's EMPTY mass.
+    fn swept_log_posteriors(&self, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS], inputs: &ChainInputs,
+        intrinsic: &Intrinsic, transfer: &Transfer, pass: &Forward) -> (Tensor<3>, [Tensor<4>; 4], Vec<(Tensor<2>, Tensor<1>)>) {
+        let (documents, slots, states) = self.dims();
+        let rows = documents * slots;
+        let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { posterior: true, flows: false }));
+        let mut derivatives = swept.derivatives.expect("a sweep that differentiates");
+        let padded = self.padded();
+        let mut law = |field: usize| -> (Tensor<3>, Option<Tensor<4>>) {
+            let bank = &banks[field];
+            let classes = bank.potential.dims()[2];
+            let (event, _) = self.leaf_event(bank, evidence, field, &padded);
+            let mut sets = derivatives.endpoint_complements[field].take();
+            let leaf = derivatives.leaves[field].clone();
+            let leaf = match plain_alias_rows(evidence, inputs, &leaf, field, &mut sets) {
+                Some(moved) => leaf.mask_fill(moved.expand([documents, slots, states]), f32::NEG_INFINITY),
+                None => leaf,
+            };
+            let mut token = log_product_masses(event, bank.table.clone(), leaf);
+            if field == RELATION {
+                let empty = log_total(derivatives.empty.clone().reshape([rows, states])).reshape([documents, slots, 1]);
+                token = token.slice_assign([0..documents, 0..slots, self.no_relation..self.no_relation + 1], empty);
+            }
+            if let Some(ValueRows { entries, derivative }) = derivatives.values[field].take() {
+                let at = entries.iter().map(|&(d, slot, v)| (d * slots + slot) * classes + v).collect::<Vec<_>>();
+                let masses = log_total(derivative).reshape([entries.len(), 1]);
+                token = log_add(token, log_scatter(masses, &at, rows * classes).reshape([documents, slots, classes]));
+            }
+            if let Some(complement) = derivatives.complements[field].take() {
+                // Slot by slot, as their derivatives (`swept_derivatives`).
+                let (mut parts, mut start) = (Vec::new(), 0);
+                while start < complement.entries.len() {
+                    let slot = complement.entries[start].1;
+                    let end = start + complement.entries[start..].iter().take_while(|entry| entry.1 == slot).count();
+                    let entries: Vec<(usize, usize, &[usize])> = complement.entries[start..end].iter()
+                        .map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect();
+                    parts.push(complement_log_masses(bank, &entries, complement.derivative.clone().slice([start..end])));
+                    start = end;
+                }
+                let at = complement.entries.iter().map(|(d, slot, _)| d * slots + slot).collect::<Vec<_>>();
+                token = log_add(token, log_scatter(Tensor::cat(parts, 0), &at, rows).reshape([documents, slots, classes]));
+            }
+            if field == RELATION { return (token, None); }
+            // A token's mass spreads over its legal bytes by the conditional byte law of this call.
+            let bytes = bank.byte_log_probabilities.as_ref().expect("endpoint byte law").clone() / f64::from(bank.byte_temperature);
+            let byte_classes = bytes.dims()[3];
+            let shift = finite_shift(bytes.clone().max_dim(3));
+            let total = safe_log((bytes.clone() - shift.clone()).exp().sum_dim(3)) + shift;
+            let share = (bytes.clone() - finite_shift(total)).mask_fill(bytes.equal_elem(f32::NEG_INFINITY), f32::NEG_INFINITY);
+            let mut aliases = token.clone().unsqueeze_dim::<4>(3) + share;
+            if let Some(endpoint) = derivatives.endpoint_values[field].take() {
+                let at = endpoint.entries.iter()
+                    .map(|&(d, q, p)| ((d * slots + q) * classes + p.token) * byte_classes + p.byte_offset).collect::<Vec<_>>();
+                let masses = log_total(endpoint.derivative).reshape([at.len(), 1]);
+                aliases = log_add(aliases, log_scatter(masses, &at, rows * classes * byte_classes).reshape([documents, slots, classes, byte_classes]));
+            }
+            if let Some(sets) = sets {
+                let entries: Vec<AliasEntry> = sets.entries.iter().map(|(d, q, points, except)| (*d, *q, points.as_slice(), *except)).collect();
+                let (_, masses) = endpoint_log_masses(bank, &entries, sets.derivative);
+                let at = entries.iter().map(|&(d, q, _, _)| d * slots + q).collect::<Vec<_>>();
+                aliases = log_add(aliases, log_scatter(masses.reshape([at.len(), classes * byte_classes]), &at, rows)
+                    .reshape([documents, slots, classes, byte_classes]));
+            }
+            (token, Some(aliases))
+        };
+        let relation = law(RELATION).0;
+        let aliases = std::array::from_fn(|field| law(field + 1).1.expect("an endpoint's alias law"));
+        (relation, aliases, swept.empty_beta)
     }
 
     /// ∂/∂a and ∂/∂log π of the split relation normalisers (`ChainCall::relation_normalisers`;
@@ -366,29 +427,40 @@ impl ChainCall {
         (tempered_score + (unit_positive_score + all_score) * temperature, tempered_table + unit_positive_table + all_table)
     }
 
-    /// Posterior masses on the exact token/byte alias support. Endpoint masses include
-    /// positive tuples only; inactive endpoints belong to the relation's EMPTY mass.
-    pub(crate) fn posterior_aliases(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence])
+    /// The log posterior masses of `evidence` under `condition` per document: log Z, the relation
+    /// law and the exact token/byte alias laws (`swept_log_posteriors`).
+    pub(crate) fn log_posteriors(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence])
         -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
-        self.posterior_aliases_between(evidence, condition, None)
+        self.log_posteriors_between(evidence, condition, None)
     }
 
-    /// `posterior_aliases` of documents that are stretches of a longer chain between `boundary`.
-    pub(crate) fn posterior_aliases_between(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], boundary: Option<Boundary>)
+    /// `log_posteriors` of documents that are stretches of a longer chain between `boundary`.
+    pub(crate) fn log_posteriors_between(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], boundary: Option<Boundary>)
         -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
         let call = self.conditioned_bytes(condition);
-        let (log_z, d) = call.derivatives(evidence, condition, false, false, true, boundary);
-        (log_z, d.relation.expect("relation posterior"), d.aliases.expect("alias posteriors"))
+        let (documents, slots, _) = call.dims();
+        let device = call.gates.device();
+        if slots == 0 {
+            return (Tensor::zeros([documents], &device), Tensor::zeros(call.potentials[RELATION].dims(), &device),
+                call.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device)));
+        }
+        let intrinsic = call.intrinsic();
+        let transfer = call.transfer(&intrinsic);
+        let banks = call.banks(condition);
+        let mut inputs = call.inputs_with(evidence, condition, &banks, None);
+        inputs.boundary = boundary;
+        let pass = forward(&inputs, &intrinsic, &transfer, true);
+        let (relation, aliases, _) = call.swept_log_posteriors(evidence, &banks, &inputs, &intrinsic, &transfer, &pass);
+        (pass.log_evidence, relation, aliases)
     }
 
-    /// `posterior_aliases` of `condition` under itself from a pass's kept forward sweep `pass` of
+    /// `log_posteriors` of `condition` under itself from a pass's kept forward sweep `pass` of
     /// `inputs` (this conditioned call's inputs of `condition` under itself, built from `banks`):
-    /// the relation and alias laws and the β messages entering each slot's EMPTY branch that the
-    /// backward sweep forms on the way. The call has slots.
-    pub(crate) fn swept_posterior_aliases(&self, condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS], inputs: &ChainInputs,
+    /// the relation and alias log laws and the β messages entering each slot's EMPTY branch that
+    /// the backward sweep forms on the way. The call has slots.
+    pub(crate) fn swept_log_posterior_laws(&self, condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS], inputs: &ChainInputs,
         transfer: &Transfer, pass: &Forward) -> (Tensor<3>, [Tensor<4>; 4], Vec<(Tensor<2>, Tensor<1>)>) {
-        let (d, empty_beta) = self.swept_derivatives(condition, condition, banks, inputs, &self.intrinsic(), transfer, pass, false, false, true);
-        (d.relation.expect("relation posterior"), d.aliases.expect("alias posteriors"), empty_beta)
+        self.swept_log_posteriors(condition, banks, inputs, &self.intrinsic(), transfer, pass)
     }
 
     /// Σ_t sign_t ℓ_t per document through the likelihood operation; with `flows` the
@@ -476,7 +548,7 @@ impl ChainCall {
         let device = self.gates.device();
         let states = self.dims().2;
         let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [1, weights.len()], &device);
-        let (_, derivatives) = self.conditioned_bytes(condition).derivatives(evidence, condition, false, true, false, None);
+        let (_, derivatives) = self.conditioned_bytes(condition).derivatives(evidence, condition, false, true, None);
         unpack(weights.matmul(derivatives.flows.expect("flows")).reshape([packed_flows(states)]), states)
     }
 
@@ -630,7 +702,7 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         (tensor.reshape([documents, rest]), shape)
     }
     for (t, term) in likelihood.terms.iter().enumerate() {
-        let (log_z, d) = call.derivatives(&term.evidence, &term.condition, likelihood.masked, likelihood.flows, false, None);
+        let (log_z, d) = call.derivatives(&term.evidence, &term.condition, likelihood.masked, likelihood.flows, None);
         value = Some(match value.take() { Some(sum) => sum + log_z.clone() * term.sign, None => log_z * term.sign });
         let mut put = |index: usize, (tensor, shape): (Tensor<2>, Vec<usize>)| add(index, tensor, shape, false, term.sign);
         for field in 0..CHAIN_FIELDS {
@@ -641,8 +713,8 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
             put(BYTES + field, flat(d.bytes[field].clone(), documents));
             if likelihood.byte_sums { put(BYTE_SUMS + field, flat(d.byte_sums[field].clone(), documents)); }
         }
-        put(10, flat(d.gates.expect("gate derivatives of a likelihood term"), documents));
-        put(11, flat(d.initial_gates.expect("initial gate derivatives of a likelihood term"), documents));
+        put(10, flat(d.gates, documents));
+        put(11, flat(d.initial_gates, documents));
         if let Some((values, end)) = d.virtual_evidence {
             for (field, values) in values.into_iter().enumerate() { put(VIRTUAL + field, flat(values, documents)); }
             put(VIRTUAL + CHAIN_FIELDS, flat(end, documents));

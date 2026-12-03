@@ -315,6 +315,15 @@ pub(crate) fn log_product_derivative(a:Tensor<3>,b:Tensor<3>,d:Tensor<3>)->(Tens
     let (a,b)=<burn::backend::Dispatch as LogProductOps>::log_product_adjoints(a.into_dispatch(),b.into_dispatch(),d.into_dispatch());
     (Tensor::from_dispatch(a),Tensor::from_dispatch(b))
 }
+/// The log of `log_product_derivative`'s ∂/∂a for log weights: log Σ_z e^{log_d[d,q,z]} e^{a[d,q,v] +
+/// b[d,v,z] − log_product(a,b)[d,q,z]} `[D,Q,V]`. Each value's share is summed over z in log space, so
+/// a value keeps its log mass however far below f32's range it lies; −∞ only where it has none.
+pub(crate) fn log_product_masses(a:Tensor<3>,b:Tensor<3>,log_d:Tensor<3>)->Tensor<3> {
+    let total=log_product(a.clone(),b.clone());
+    // A state without support carries no mass: its weight stays −∞, never −∞ − (−∞).
+    let weight=(log_d-finite_shift(total.clone())).mask_fill(total.equal_elem(f32::NEG_INFINITY),f32::NEG_INFINITY);
+    a+log_product(weight,b.swap_dims(1,2))
+}
 #[cfg(test)]
 #[path="chain_log_product_tests.rs"]
 mod tests;

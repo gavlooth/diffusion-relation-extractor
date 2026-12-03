@@ -31,10 +31,10 @@ pub struct ConditionPass {
 }
 
 /// The posterior of one evidence list under itself (`ChainCall::evidence_posterior`): its log
-/// evidence per document and the relation and alias laws in head layout.
+/// evidence per document and the relation and alias laws in head layout, as log masses.
 #[derive(Clone,Debug)]
 pub struct EvidencePosterior {
-    evidence:Vec<ChainEvidence>,log_evidence:Tensor<1>,relation:Tensor<3>,aliases:[Tensor<4>;4],
+    evidence:Vec<ChainEvidence>,log_evidence:Tensor<1>,log_relation:Tensor<3>,log_aliases:[Tensor<4>;4],
 }
 impl EvidencePosterior {
     pub fn evidence(&self)->&[ChainEvidence] {&self.evidence}
@@ -50,9 +50,10 @@ pub struct SlotQuery {pub slot:usize,pub evidence:[FieldEvidence;CHAIN_FIELDS],p
 #[derive(Clone,Debug)]
 pub struct SlotAnswers {pub log_condition:Vec<f64>,pub log_evidence:Vec<f64>,pub relation:Vec<Vec<f64>>}
 
+/// A posterior's log masses on the host.
 struct HostPosterior {
-    relation: Vec<f64>,
-    aliases: [Vec<f64>;4],
+    log_relation: Vec<f64>,
+    log_aliases: [Vec<f64>;4],
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
@@ -76,14 +77,14 @@ impl ConditionPass {
         self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta)
     }
 
-    /// The condition's relation and alias laws in chain layout (`ChainCall::posterior_aliases` of
+    /// The condition's relation and alias log laws in chain layout (`ChainCall::log_posteriors` of
     /// the condition under itself) from this pass's forward sweep and one differentiating backward
     /// sweep, whose β messages become `right`. The pass's evidence is its condition and it has slots.
     fn swept_posterior(&self)->&(Tensor<3>,[Tensor<4>;4]) {
         self.swept.get_or_init(||{
             assert!(self.own,"a posterior of a pass whose evidence is its condition");
             let banks=self.banks.as_ref().expect("a pass with slots");
-            let (relation,aliases,right)=self.call.swept_posterior_aliases(&self.condition,banks,&self.inputs,&self.transfer,&self.forward);
+            let (relation,aliases,right)=self.call.swept_log_posterior_laws(&self.condition,banks,&self.inputs,&self.transfer,&self.forward);
             let _=self.right.set(right);
             (relation,aliases)
         })
@@ -93,12 +94,12 @@ impl ConditionPass {
     pub fn canonical_marginals(&self,reference:&FieldReference)->Result<CanonicalFieldMarginals,String>{
         let call=&self.call;
         call.check_canonical(&self.condition,reference)?;
-        let (log_evidence,relation,aliases)=if call.dims().1==0 {call.raw_marginals(&self.condition,&self.condition)} else {
+        let (log_evidence,log_relation,log_aliases)=if call.dims().1==0 {call.raw_marginals(&self.condition,&self.condition)} else {
             let (relation,aliases)=self.swept_posterior().clone();
             let (relation,aliases)=call.in_rows(relation,aliases);
             (self.forward.log_evidence.clone(),relation,aliases)
         };
-        call.canonical_marginals(&EvidencePosterior{evidence:self.condition.clone(),log_evidence,relation,aliases},reference)
+        call.canonical_marginals(&EvidencePosterior{evidence:self.condition.clone(),log_evidence,log_relation,log_aliases},reference)
     }
 
     /// The inputs of `call` under `evidence` and this pass's condition, where `call` and
@@ -173,7 +174,7 @@ impl ConditionPass {
     fn posterior(&self)->&HostPosterior {
         self.posterior.get_or_init(||{
             let (relation,aliases)=self.swept_posterior().clone();
-            HostPosterior {relation:host(relation),aliases:aliases.map(host)}
+            HostPosterior {log_relation:host(relation),log_aliases:aliases.map(host)}
         })
     }
 
@@ -186,8 +187,8 @@ impl ConditionPass {
         laws.into_iter().map(|(field,relation,aliases)|Ok((field,self.call.project_canonical(relation,aliases,reference)?))).collect()
     }
 
-    /// Per field with requested rows, the held-row relation and alias laws of the condition in
-    /// head layout, zero at rows not requested.
+    /// Per field with requested rows, the held-row relation and alias log laws of the condition in
+    /// head layout, −∞ at rows not requested.
     ///
     /// A held row's law is its document's law with that one slot's field replaced by the held law
     /// and hidden. Every other slot is the condition's, so the messages entering the slot (after its
@@ -206,8 +207,9 @@ impl ConditionPass {
         // (field, document, slot, head-layout row) of every requested row, field by field.
         let rows=fields.iter().flat_map(|&field|base.documents.iter().enumerate().flat_map(move |(d,doc)|doc.slots.iter().enumerate()
             .filter(move |&(s,_)|at[d][s][field]).map(move |(s,&q)|(field,d,s,doc.row*queries+q)))).collect::<Vec<_>>();
-        let mut laws=fields.iter().map(|&field|(field,Tensor::<2>::zeros([base.rows*queries,r],&device),
-            base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();Tensor::<2>::zeros([base.rows*queries,t*c],&device)})))
+        let none=|columns:usize|Tensor::<2>::full([base.rows*queries,columns],f32::NEG_INFINITY,&device);
+        let mut laws=fields.iter().map(|&field|(field,none(r),
+            base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();none(t*c)})))
             .collect::<Vec<_>>();
         if !rows.is_empty() {
             // Slot-major `[Q·D,S]`: row s·D + d is document d's message at slot s.
@@ -251,17 +253,18 @@ impl ConditionPass {
                 let at=int(pairs.iter().map(|&(d,s)|(s*documents+d) as i32).collect(),[count],&device);
                 let boundary=Boundary{start:(start.0.clone().select(0,at.clone()),start.1.clone().select(0,at.clone())),
                     end:(end.0.clone().select(0,at.clone()),end.1.clone().select(0,at))};
-                let (z,p,a)=call.posterior_aliases_between(&evidence,&conditions,Some(boundary));
+                let (z,p,a)=call.log_posteriors_between(&evidence,&conditions,Some(boundary));
                 if host(z).iter().any(|mass|!mass.is_finite()){return Err("held evidence has zero mass".into());}
+                // Each requested row is one field of one slot: its laws are written once.
                 for (field,relation,aliases) in &mut laws {
                     let mine=group.iter().enumerate().filter(|(_,row)|row.0==*field).collect::<Vec<_>>();
                     if mine.is_empty() {continue;}
                     let source=int(mine.iter().map(|(row,_)|*row as i32).collect(),[mine.len()],&device);
                     let target=int(mine.iter().map(|(_,row)|row.3 as i32).collect(),[mine.len()],&device);
-                    *relation=relation.clone().select_assign(0,target.clone(),p.clone().reshape([count,r]).select(0,source.clone()),IndexingUpdateOp::Add);
+                    *relation=relation.clone().select_assign(0,target.clone(),p.clone().reshape([count,r]).select(0,source.clone()),IndexingUpdateOp::Assign);
                     for (out,mass) in aliases.iter_mut().zip(&a) {
                         let [_,_,t,c]=mass.dims();
-                        *out=out.clone().select_assign(0,target.clone(),mass.clone().reshape([count,t*c]).select(0,source.clone()),IndexingUpdateOp::Add);
+                        *out=out.clone().select_assign(0,target.clone(),mass.clone().reshape([count,t*c]).select(0,source.clone()),IndexingUpdateOp::Assign);
                     }
                 }
             }
@@ -398,7 +401,7 @@ impl ChainCall {
             let at=int(padded.iter().map(|query|(query.slot*documents+document) as i32).collect(),[n],&device);
             let boundary=Boundary{start:(entries.0.clone().select(0,at.clone()),entries.1.clone().select(0,at.clone())),
                 end:(after.0.clone().select(0,at.clone()),after.1.clone().select(0,at))};
-            let (_,relation,_)=call.posterior_aliases_between(&evidence,&conditions,Some(boundary));
+            let (_,relation,_)=call.log_posteriors_between(&evidence,&conditions,Some(boundary));
             parts.push(relation.reshape([n*labels]).slice([0..chunk.len()*labels]));
         }
         let values=host(Tensor::cat(parts,0));
@@ -411,24 +414,24 @@ impl ChainCall {
             }
             offset+=3*m;
         }
-        SlotAnswers{log_condition,log_evidence:result,relation:values[offset..].chunks(labels).map(<[f64]>::to_vec).collect()}
+        SlotAnswers{log_condition,log_evidence:result,relation:values[offset..].chunks(labels).map(|law|law.iter().map(|v|v.exp()).collect()).collect()}
     }
 
-    /// Physical-layout positive alias laws and the EMPTY/positive relation law.
+    /// Physical-layout positive alias log laws and the EMPTY/positive relation log law.
     fn raw_marginals(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence])
         ->(Tensor<1>,Tensor<3>,[Tensor<4>;4]){
         let (d,q,_)=self.dims();
         if q==0 {
             let device=self.gates.device();
-            return (Tensor::zeros([d],&device),Tensor::zeros([self.rows,self.queries,self.potentials[0].dims()[2]],&device),
-                self.byte_log_probabilities.each_ref().map(|v|{let [_,_,t,c]=v.dims();Tensor::zeros([self.rows,self.queries,t,c],&device)}));
+            return (Tensor::zeros([d],&device),Tensor::full([self.rows,self.queries,self.potentials[0].dims()[2]],f32::NEG_INFINITY,&device),
+                self.byte_log_probabilities.each_ref().map(|v|{let [_,_,t,c]=v.dims();Tensor::full([self.rows,self.queries,t,c],f32::NEG_INFINITY,&device)}));
         }
-        let (log_z,relation,aliases)=self.posterior_aliases(evidence,condition);
+        let (log_z,relation,aliases)=self.log_posteriors(evidence,condition);
         let (relation,aliases)=self.in_rows(relation,aliases);
         (log_z,relation,aliases)
     }
 
-    /// Chain-layout relation and alias laws `[Dd,Qm,·]` in head layout `[rows,queries,·]`.
+    /// Chain-layout relation and alias log laws `[Dd,Qm,·]` in head layout `[rows,queries,·]`.
     fn in_rows(&self,relation:Tensor<3>,aliases:[Tensor<4>;4])->(Tensor<3>,[Tensor<4>;4]){
         let (d,q,_)=self.dims();
         (self.to_rows(relation),aliases.map(|p|{let [_,_,t,c]=p.dims();
@@ -442,27 +445,28 @@ impl ChainCall {
     /// The posterior of one evidence list under itself, on the plain device: one forward and
     /// backward sweep that both `field_marginals` and `canonical_marginals` read.
     pub fn evidence_posterior(&self,evidence:&[ChainEvidence])->EvidencePosterior {
-        let (log_evidence,relation,aliases)=self.without_autodiff().raw_marginals(evidence,evidence);
-        EvidencePosterior {evidence:evidence.to_vec(),log_evidence,relation,aliases}
+        let (log_evidence,log_relation,log_aliases)=self.without_autodiff().raw_marginals(evidence,evidence);
+        EvidencePosterior {evidence:evidence.to_vec(),log_evidence,log_relation,log_aliases}
     }
 
     pub fn field_marginals(&self,posterior:&EvidencePosterior)->FieldMarginals {
-        let EvidencePosterior {log_evidence,relation,aliases,..}=posterior.clone();
+        let EvidencePosterior {log_evidence,log_relation,log_aliases,..}=posterior.clone();
+        let relation=log_relation.exp();
         if self.queries==0 {
             let device=relation.device();
-            return FieldMarginals {relation,endpoints:aliases.map(|p|Tensor::zeros([self.rows,0,p.dims()[2]+1],&device)),
+            return FieldMarginals {relation,endpoints:log_aliases.map(|p|Tensor::zeros([self.rows,0,p.dims()[2]+1],&device)),
                 empty:Tensor::zeros([self.rows,0],&device),log_evidence};
         }
         let empty=relation.clone().slice([0..self.rows,0..self.queries,self.no_relation..self.no_relation+1]);
-        let endpoints=aliases.map(|p| {let [r,q,t,_]=p.dims();
-            Tensor::cat(vec![p.sum_dim(3).reshape([r,q,t]),empty.clone()],2)});
+        let endpoints=log_aliases.map(|p| {let [r,q,t,_]=p.dims();
+            Tensor::cat(vec![p.exp().sum_dim(3).reshape([r,q,t]),empty.clone()],2)});
         FieldMarginals {relation,endpoints,empty:empty.reshape([self.rows,self.queries]),log_evidence}
     }
 
-    /// The four complete endpoint laws (raw boundaries, positive NONE, inactive).
+    /// The four complete endpoint log laws (raw boundaries, positive NONE, inactive).
     pub fn canonical_endpoint_marginals(&self,evidence:&[ChainEvidence],reference:&FieldReference)
         ->Result<[Tensor<3>;4],String>{
-        Ok(self.canonical_field_marginals(evidence,reference)?.endpoints)
+        Ok(self.canonical_field_marginals(evidence,reference)?.log_endpoints)
     }
 
     pub fn canonical_field_marginals(&self,evidence:&[ChainEvidence],reference:&FieldReference)
@@ -476,7 +480,7 @@ impl ChainCall {
         ->Result<CanonicalFieldMarginals,String>{
         self.check_canonical(&posterior.evidence,reference)?;
         if host(posterior.log_evidence.clone()).iter().any(|mass|!mass.is_finite()){return Err("no normalized posterior for impossible evidence".into());}
-        self.project_canonical(posterior.relation.clone(),posterior.aliases.clone(),reference)
+        self.project_canonical(posterior.log_relation.clone(),posterior.log_aliases.clone(),reference)
     }
 
     fn check_canonical(&self,evidence:&[ChainEvidence],reference:&FieldReference)->Result<(),String>{
@@ -491,17 +495,18 @@ impl ChainCall {
         Ok(())
     }
 
-    fn project_canonical(&self,relation:Tensor<3>,aliases:[Tensor<4>;4],reference:&FieldReference)
+    /// Canonical log laws of relation and alias log laws: each boundary's aliases summed in log space.
+    fn project_canonical(&self,log_relation:Tensor<3>,log_aliases:[Tensor<4>;4],reference:&FieldReference)
         ->Result<CanonicalFieldMarginals,String>{
-        let inactive=if self.queries==0 {Tensor::zeros([self.rows,0,1],&relation.device())}else{
-            relation.clone().slice([0..self.rows,0..self.queries,self.no_relation..self.no_relation+1])
+        let inactive=if self.queries==0 {Tensor::full([self.rows,0,1],f32::NEG_INFINITY,&log_relation.device())}else{
+            log_relation.clone().slice([0..self.rows,0..self.queries,self.no_relation..self.no_relation+1])
         };
-        let [a,b,c,d]=aliases.each_ref().map(|p|reference.canonical_mass(p.clone(),inactive.clone()));
-        Ok(CanonicalFieldMarginals {relation,aliases,endpoints:[a?,b?,c?,d?]})
+        let [a,b,c,d]=log_aliases.each_ref().map(|p|reference.canonical_log_mass(p.clone(),inactive.clone()));
+        Ok(CanonicalFieldMarginals {log_relation,log_aliases,log_endpoints:[a?,b?,c?,d?]})
     }
 
-    /// `[Dd,Qm,X]` per chain document back to the head's `[rows,queries,X]`; slots of
-    /// no document stay zero.
+    /// `[Dd,Qm,X]` log masses per chain document back to the head's `[rows,queries,X]`; slots of
+    /// no document stay −∞.
     fn to_rows(&self, values: Tensor<3>) -> Tensor<3> {
         let (documents, slots, _) = self.dims();
         let classes = values.dims()[2];
@@ -515,8 +520,8 @@ impl ChainCall {
         }
         let count = source.len();
         let picked = values.reshape([documents * slots, classes]).select(0, int(source, [count], &device));
-        Tensor::<2>::zeros([self.rows * self.queries, classes], &device)
-            .select_assign(0, int(target, [count], &device), picked, IndexingUpdateOp::Add)
+        Tensor::<2>::full([self.rows * self.queries, classes], f32::NEG_INFINITY, &device)
+            .select_assign(0, int(target, [count], &device), picked, IndexingUpdateOp::Assign)
             .reshape([self.rows, self.queries, classes])
     }
 
@@ -543,11 +548,13 @@ impl ChainCall {
         match event {
             FieldEvidence::Values(v)=>{
                 let index=if f==RELATION {v[0]}else{self.no_relation};
-                posterior.relation[row*self.potentials[0].dims()[2]+index].ln()
+                posterior.log_relation[row*self.potentials[0].dims()[2]+index]
             }
             FieldEvidence::EndpointValues(points)=>{
                 let [_,_,t,c]=self.byte_log_probabilities[f-1].dims();
-                points.iter().map(|p|posterior.aliases[f-1][(row*t+p.token)*c+p.byte_offset]).sum::<f64>().ln()
+                let logs=points.iter().map(|p|posterior.log_aliases[f-1][(row*t+p.token)*c+p.byte_offset]).collect::<Vec<_>>();
+                let top=logs.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+                if top==f64::NEG_INFINITY {top} else {top+logs.iter().map(|l|(l-top).exp()).sum::<f64>().ln()}
             }
             FieldEvidence::Hidden=>unreachable!("a proposal has a value"),
         }
