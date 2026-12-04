@@ -1,29 +1,11 @@
-//! Complete-triplet source identities, exact probabilities and matching.
+//! Source spans, gold-to-slot cost matching and the indexed uniform draw.
 use serde::{Deserialize,Serialize};
 
-pub const CONTINUOUS_FIELDS:usize=9;
-pub const PROBABILITY_ROUNDOFF_TOLERANCE:f64=1e-5;
-/// Correct bounded floating-point roundoff only; larger violations are model errors.
-pub fn probability_with_roundoff(value:f64)->Result<(f64,bool),String>{
-    if !value.is_finite()||value < -PROBABILITY_ROUNDOFF_TOLERANCE||value > 1.0+PROBABILITY_ROUNDOFF_TOLERANCE {
-        return Err(format!("event probability outside [0,1] beyond roundoff tolerance: {value}"));
-    }
-    let bounded=value.clamp(0.0,1.0);Ok((bounded,bounded!=value))
-}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Hash,Serialize,Deserialize)]
 pub struct RawSpan{pub start:usize,pub end:usize}
 impl RawSpan{
     pub fn new(source:&str,start:usize,end:usize)->Result<Self,String>{let span=Self{start,end};span.check(source)?;Ok(span)}
     pub fn check(self,source:&str)->Result<(),String>{if self.start>=self.end||source.get(self.start..self.end).is_none(){Err(format!("invalid nonempty UTF-8 source span [{},{})",self.start,self.end))}else{Ok(())}}
-}
-#[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Hash,Serialize,Deserialize)]
-pub enum TripletValue{Empty,Fact{subject:RawSpan,relation:usize,object:RawSpan}}
-#[derive(Debug,Clone,Copy,PartialEq,Serialize,Deserialize)]
-pub struct TripletCandidate{
-    pub value:TripletValue,pub tokens:[usize;4],pub byte_offsets:[usize;4],
-    /// Exact raw circuit probability for final exported records, never an MLP
-    /// score. Recurrent/scorer logP features stay on the GPU, not in this field.
-    pub probability:Option<f64>,
 }
 
 #[derive(Debug,Clone,Default,PartialEq,Eq)]

@@ -1,12 +1,5 @@
 use super::*;
 #[test]
-fn roundoff_clamps_are_bounded_and_countable_without_renormalizing(){
-    assert_eq!(probability_with_roundoff(0.4).unwrap(),(0.4,false));
-    assert_eq!(probability_with_roundoff(1.0+PROBABILITY_ROUNDOFF_TOLERANCE/2.0).unwrap(),(1.0,true));
-    assert_eq!(probability_with_roundoff(-PROBABILITY_ROUNDOFF_TOLERANCE/2.0).unwrap(),(0.0,true));
-    for value in [1.0+2.0*PROBABILITY_ROUNDOFF_TOLERANCE,-2.0*PROBABILITY_ROUNDOFF_TOLERANCE,f64::NAN,f64::INFINITY]{assert!(probability_with_roundoff(value).is_err());}
-}
-#[test]
 fn raw_span_checks_exact_nonempty_utf8(){let source="é Bob 東京";assert_eq!(RawSpan::new(source,0,2).unwrap(),RawSpan{start:0,end:2});for (a,b) in [(1,2),(0,0),(2,100)]{assert!(RawSpan::new(source,a,b).is_err());}}
 #[test]
 fn complete_event_hungarian_keeps_inventory_and_reports_overflow(){
