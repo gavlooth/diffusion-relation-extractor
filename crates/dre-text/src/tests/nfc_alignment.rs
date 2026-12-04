@@ -3,7 +3,6 @@
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use super::{Rng, span};
-use crate::annotation::{AnnotationOverlay, Ontology, SlotFields};
 use crate::normalization_offsets::{MappedSpan, NormalizedText, normalize_nfc};
 use crate::source::SourceText;
 
@@ -75,19 +74,9 @@ fn check_text(raw: &str, rng: &mut Rng) {
         assert_eq!(to_norm.widened, back.span != raw_span);
         assert!(positions.iter().any(|p| p.0 == back.span.start()) && positions.iter().any(|p| p.0 == back.span.end()));
 
-        // Output slices the original bytes from the retained raw endpoints, never from mapped ones.
+        // Slicing with the retained raw endpoints gives the original bytes, never mapped ones.
         if !raw_span.is_empty() {
-            let mut overlay =
-                AnnotationOverlay::new(source.clone(), Ontology::new(vec!["R".to_owned()], None).unwrap());
-            let e = overlay.add_entity("e1", &[raw_span]).unwrap();
-            let r = overlay.ontology().find("R").unwrap();
-            overlay
-                .add_slot(SlotFields { subject: Some(e), predicate: Some(r), object: Some(e), evidence: Some(vec![]) })
-                .unwrap();
-            let output = overlay.to_output("random", raw.as_bytes()).unwrap();
-            assert!(output.source_text_unchanged);
-            assert_eq!(output.entities[0].span, raw_span);
-            assert_eq!(source.slice(output.entities[0].span).unwrap(), &raw[raw_span.start()..raw_span.end()]);
+            assert_eq!(source.slice(raw_span).unwrap(), &raw[raw_span.start()..raw_span.end()]);
         }
     }
 }

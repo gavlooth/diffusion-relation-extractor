@@ -1,7 +1,6 @@
-//! Acceptance tests M1 (`source_overlay`, `nfc_alignment`) and M2 (`tokenizer_contract`), PLAN §7.
+//! Acceptance tests M1 (`nfc_alignment`) and M2 (`tokenizer_contract`), PLAN §7.
 
 mod nfc_alignment;
-mod source_overlay;
 mod tokenizer_contract;
 
 use crate::source::ByteSpan;

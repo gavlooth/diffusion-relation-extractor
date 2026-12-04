@@ -3,7 +3,7 @@ use std::fmt;
 use burn::prelude::*;
 use dre_encoder::{Backbone15Config,EncoderConfig,FactorizedEmbeddingConfig};
 use dre_relations::triplet_head::TripletDenoiserConfig;
-use dre_text::{Ontology,OverlayError};
+use dre_text::{Ontology,OntologyError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
 /// H070: local EMPTY, learned slot births, trusted pre-opening missing-count supervision.
@@ -97,7 +97,7 @@ impl OntologyConfig {
         }
         Ok(())
     }
-    pub fn ontology(&self)->Result<Ontology,OverlayError>{Ontology::new(self.labels.clone(),Some(&self.no_relation))}
+    pub fn ontology(&self)->Result<Ontology,OntologyError>{Ontology::new(self.labels.clone(),Some(&self.no_relation))}
     pub fn no_relation_index(&self)->Option<usize>{self.labels.iter().position(|s|*s==self.no_relation)}
 }
 #[derive(Config,Debug)]
@@ -225,7 +225,7 @@ impl RelationExtractorConfig {
             .with_output_schemas(schemas).with_default_output_schema(default_schema)
     }
     pub fn no_relation_label(&self)->usize {self.ontology.no_relation_index().expect("validated NO_RELATION")}
-    pub fn ontology(&self)->Result<Ontology,OverlayError>{self.ontology.ontology()}
+    pub fn ontology(&self)->Result<Ontology,OntologyError>{self.ontology.ontology()}
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|e|e.to_string())?;
         Self::from_bundle_value(value)
