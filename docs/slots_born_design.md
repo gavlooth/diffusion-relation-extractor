@@ -270,21 +270,11 @@ retried or zeroed: training skips that count term and counts the document under
 `missing_beyond_capacity`; evaluation keeps the state as a row without RPS and counts it under
 `missing_beyond_capacity_states`. These counts are reported for H070 admission; they do not end a run.
 
-Immutable-source command: `convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED`.
-Native v14-to-v15 keeps retained weight bytes/IDs, Adam moments/local clocks, retained circuit
-momentum, optimizer step, schedule, cursor and RNG. Initial-gate output `G+1` becomes `G` by dropping
-the last weight **column** and identical moment columns. Stop parameters/buffers disappear; only
-the six new count-network parameters initialize (output zero). Loader/supervision schema and new
-operational options migrate explicitly; unrelated option changes fail. Historical supported v13
-state-copying stays a separate source route and is never applied to native 8064. Output is a new
-directory; source mutation is forbidden. Preparation is not CPU/model admission.
-
 Mechanism identities: config and manifest carry the `slot_born_*` state, forward, reverse,
 completion and report policies; manifests also record `source_query_formula` and the run's
 actual `max_slots` and `max_calls` (from the conversion options or the training state), not a
 fixed slot rule or call count. A bundle converted before these identities (2026-11-24) carries
-the retired strings and the removed `guidance.block_steps` key, and native load refuses it:
-convert again from the immutable 8064 source into a new directory. The completion policy names
+the retired strings and the removed `guidance.block_steps` key, and native load refuses it. The completion policy names
 how gold facts are placed on slots: `slot_born_forward_draw_placement_agreeing_slots_keep_their_fact_v2`
 since H120, and the report policy changed with it because the D9 report places gold facts by the
 same rule. A v18 bundle saved under `slot_born_one_to_one_alias_matching_after_opening_v1` is
@@ -298,10 +288,7 @@ Native v15 bundle validation requires exactly the two intrinsic coordinates `ini
 also require checksummed circuit momentum with the current twelve registers: `initial` and
 `transition` under `positive`, `negative`, `pending.positive`, `pending.negative`, `pending.reach`,
 plus `steps` and `pending.counts`. Names, shapes, f32 type, unique parameter IDs, finite nonnegative
-flows and integer counters are checked against that ABI. The converter separately requires the
-strict v14 source: four intrinsic coordinates without Adam state, its pinned optimizer receipt,
-and all fifteen retired stop/continue momentum channels in addition to the twelve retained registers.
-Native load never accepts either layout interchangeably.
+flows and integer counters are checked against that ABI.
 
 Count residual under the level-conditioned baseline (H112, merged 2026-11-27; identity 2026-11-27): a
 count network fitted under the level-blind baseline p_H062(C = n̂ + m) is not valid with the
@@ -316,10 +303,9 @@ conversion-only reader, puts the count network back at its initial values under 
 projections, output layer and gates, so the residual is exactly zero; parameter IDs kept), zeroes
 the count network's Adam moments and local clocks, writes config and manifest under the current
 identity with their new hashes, adds `count_baseline_conversion.json`, and checks every other tensor,
-moment, clock and member byte-identical to the source's. The v15 count-input conversion and both
-faithful conversions (v13, v14) write the current identity directly: they install the current
-count network at its initial values with fresh IDs and no Adam state (v13: zero moments and clock),
-which is the same reset, so their output is valid under the level-conditioned baseline.
+moment, clock and member byte-identical to the source's. The v15 count-input conversion writes the
+current identity directly: it installs the current count network at its initial values with fresh
+IDs and no Adam state, which is the same reset, so its output is valid under the level-conditioned baseline.
 The zero pooled projections stay: starting them at the default initializer instead was tested (H114,
 killed 2026-11-27) and made the held-out call-0 count NLL worse (+0.024 [+0.001, +0.045] nats in a
 paired replay of the run's first 60 updates), because the open document path memorised the fit documents.
