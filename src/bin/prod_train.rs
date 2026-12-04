@@ -137,7 +137,7 @@ fn training_failure_exit(error:&str)->u8 {
     } else {1}
 }
 
-const USAGE: &str = "usage: prod_train --config OPTIONS.json [--stop-at-step STEP] | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json | --settings-report BUNDLE --config OPTIONS.json";
+const USAGE: &str = "usage: prod_train --config OPTIONS.json [--stop-at-step STEP] | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json | --settings-report BUNDLE --config OPTIONS.json | --scan-hardest OUT_DIR --config OPTIONS.json";
 
 #[derive(Debug, PartialEq, Eq)]
 enum TrainingCommand {
@@ -145,6 +145,7 @@ enum TrainingCommand {
     PrepareData,
     ProfileMicrobatch(usize),
     Settings(std::path::PathBuf),
+    ScanHardest(std::path::PathBuf),
 }
 
 fn parse_command_line(args: &[std::ffi::OsString]) -> Result<(&Path, TrainingCommand), &'static str> {
@@ -158,6 +159,8 @@ fn parse_command_line(args: &[std::ffi::OsString]) -> Result<(&Path, TrainingCom
         [flag, path] if flag == "--prepare-data" => Ok((Path::new(path), TrainingCommand::PrepareData)),
         [flag,bundle,config,path] if flag=="--settings-report"&&config=="--config"=>
             Ok((Path::new(path),TrainingCommand::Settings(bundle.into()))),
+        [flag,out,config,path] if flag=="--scan-hardest"&&config=="--config"=>
+            Ok((Path::new(path),TrainingCommand::ScanHardest(out.into()))),
         [flag, documents, config, path] if flag == "--profile-microbatch" && config == "--config" => {
             match documents.to_str().and_then(|value| value.parse::<usize>().ok()) {
                 Some(documents @ (1 | 2 | 4 | 8 | 16)) => Ok((Path::new(path), TrainingCommand::ProfileMicrobatch(documents))),
@@ -194,6 +197,12 @@ fn main() -> ExitCode {
                 if is_fatal_cuda_error(&error) {preserve_cuda_failure(&options.output,&error,std::process::id());}
                 ExitCode::from(training_failure_exit(&error))
             }
+        };
+    }
+    if let TrainingCommand::ScanHardest(out) = &command {
+        return match diffusion_relation_extractor::train::production_hardest::scan_hardest(&options, out) {
+            Ok(report) => { println!("{report}"); ExitCode::SUCCESS }
+            Err(error) => { eprintln!("hardest-batch scan failed: {error}"); ExitCode::FAILURE }
         };
     }
     if command == TrainingCommand::PrepareData {

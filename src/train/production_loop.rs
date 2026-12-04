@@ -588,6 +588,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut loader=if state.loader.is_null(){Loader::new(loader_config.clone(),&config.ontology)?}else{
         Loader::restore(loader_config.clone(),&config.ontology,serde_json::from_value(state.loader.clone()).map_err(|e|e.to_string())?)?};
     let recovery=super::production_recovery::AllocationRecovery::install(options.output.join(super::production_recovery::JOURNAL_FILE),loader.allocation_recovery().clone());
+    // A replay trains every update on one batch file's documents instead of the loader's draw.
+    let replay=std::env::var_os(super::production_hardest::REPLAY_BATCH).map(|path|{let path=PathBuf::from(path);
+        super::production_hardest::replay_batch(&path,&loader_config,&config.ontology).map(|examples|(path,examples))}).transpose()?;
     let validation_set=fixed_validation(&loader_config,&config.ontology,options.validation_per_shard)?;
     let (mut heldout,checked):(Vec<_>,Vec<_>)=validation_set.examples.into_iter().partition(|example|example.record.split=="validation");
     heldout.sort_by_key(|example|example.tokenized.len()/32);
@@ -620,7 +623,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
         "max_calls":max_calls,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
-        "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
+        "phase_sync":options.profile_phase_sync,"replay_batch":replay.as_ref().map(|(path,_)|path),
+        "readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     let fail_at_step=std::env::var(FAIL_FIRST_BATCH_AT_STEP).ok().map(|value|value.parse::<usize>()
         .map_err(|error|format!("{FAIL_FIRST_BATCH_AT_STEP}={value}: {error}"))).transpose()?;
@@ -637,7 +641,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         check_phase_log(&phase_log)?;
         let before=loader.snapshot();let mut examples=Vec::new();
         {let _phase=profile::phase("loader",||device.clone());
-            for _ in 0..options.accumulation{let batch=loader.next_batch()?;if batch.is_empty(){break;}examples.extend(batch);}}
+            match &replay {
+                Some((_,batch))=>examples.extend(batch.iter().cloned()),
+                None=>for _ in 0..options.accumulation{let batch=loader.next_batch()?;if batch.is_empty(){break;}examples.extend(batch);},
+            }}
         if examples.is_empty(){break;}
         if let Some(input)=&mut checked_negatives {
             for example in &mut examples {input.attach(example,&config)?;}

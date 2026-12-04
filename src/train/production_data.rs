@@ -1017,6 +1017,95 @@ pub struct ValidationSet {
     pub skipped: BTreeMap<String, u64>,
 }
 
+/// Where one training document's line starts in its shard, and its record id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentPlace {
+    pub path: PathBuf,
+    pub byte_offset: u64,
+    pub id: String,
+}
+
+/// One training document and the sizes that drive an update's time and memory.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentSize {
+    #[serde(flatten)]
+    pub place: DocumentPlace,
+    pub tokens: usize,
+    /// Distinct labelled (subject, object, label) triples.
+    pub facts: usize,
+    pub candidate_pairs: usize,
+}
+
+/// Documents of one shard the loader never draws, by reason.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanSkips {
+    pub over_encoder_max_tokens: u64,
+    pub held_out_trusted_scoring_text: u64,
+    pub no_annotated_candidates: u64,
+}
+
+/// The loader's training shards (the inventory `Loader::new` draws from).
+pub fn training_shards(config: &LoaderConfig) -> Result<Vec<Shard>> {
+    check_config(config)?;
+    Ok(cached_inventory(config)?.0)
+}
+
+/// Every document of one training shard the loader can draw, in shard order: the loader's own pool,
+/// tokenizer, length limit and filters (allocation-recovery exclusions aside, which a scan must not
+/// apply). Returns the documents the filters drop, by reason.
+pub fn scan_shard(config: &LoaderConfig, ontology: &OntologyConfig, path: &Path, mut visit: impl FnMut(DocumentSize)) -> Result<ScanSkips> {
+    let pool = TokenizerPool::new(config, ontology, TrustedFactSplit::Training)?;
+    let mut reader = BufReader::with_capacity(1 << 20, File::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
+    let mut skips = ScanSkips::default();
+    let mut replies = VecDeque::new();
+    let mut take = |(byte_offset, reply): (u64, mpsc::Receiver<Result<Option<ProductionExample>>>), skips: &mut ScanSkips| -> Result<()> {
+        let Some(example) = reply.recv().map_err(|_| "tokenizer worker stopped before its result")?? else {
+            skips.over_encoder_max_tokens += 1;
+            return Ok(());
+        };
+        if example.record.split != "train" { return Err(format!("{}: record {} is not a training record", path.display(), example.record.id)); }
+        if pool.trusted.as_deref().is_some_and(|inventory| inventory.excludes_training(&example.record)) {
+            skips.held_out_trusted_scoring_text += 1;
+        } else if example.candidate_pairs.is_empty() && example.trusted_facts.is_none() {
+            skips.no_annotated_candidates += 1;
+        } else {
+            let facts = example.gold.chunk_by(|a, b| (a.subject, a.object, a.label) == (b.subject, b.object, b.label)).count();
+            visit(DocumentSize { place: DocumentPlace { path: path.to_owned(), byte_offset, id: example.record.id },
+                tokens: example.tokenized.len(), facts, candidate_pairs: example.candidate_pairs.len() });
+        }
+        Ok(())
+    };
+    let mut byte_offset = 0;
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).map_err(|e| format!("{}: {e}", path.display()))?;
+        if read == 0 { break; }
+        replies.push_back((byte_offset, pool.submit(line)?));
+        byte_offset += read as u64;
+        if replies.len() >= config.workers * 4 { take(replies.pop_front().expect("nonempty window"), &mut skips)?; }
+    }
+    for reply in replies { take(reply, &mut skips)?; }
+    Ok(skips)
+}
+
+/// The listed documents, in list order, read from their shards and prepared by the loader's own pool.
+pub fn read_documents(config: &LoaderConfig, ontology: &OntologyConfig, places: &[DocumentPlace]) -> Result<Vec<ProductionExample>> {
+    let pool = TokenizerPool::new(config, ontology, TrustedFactSplit::Training)?;
+    let replies = places.iter().map(|place| {
+        let mut reader = BufReader::new(File::open(&place.path).map_err(|e| format!("{}: {e}", place.path.display()))?);
+        reader.seek(SeekFrom::Start(place.byte_offset)).map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 { return Err(format!("{}: no line at byte {}", place.path.display(), place.byte_offset)); }
+        pool.submit(line)
+    }).collect::<Result<Vec<_>>>()?;
+    places.iter().zip(replies).map(|(place, reply)| {
+        let example = reply.recv().map_err(|_| "tokenizer worker stopped before its result")??
+            .ok_or_else(|| format!("{} is over the encoder's token limit", place.id))?;
+        if example.record.id != place.id { return Err(format!("{} byte {}: record {} is not {}", place.path.display(), place.byte_offset, example.record.id, place.id)); }
+        Ok(example)
+    }).collect()
+}
+
 /// Exact ordered record identity used by native training resume. Callers choose
 /// the cohort/order explicitly; checked rows may identify a run without being evaluated.
 pub fn validation_identity<'a>(examples:impl IntoIterator<Item=&'a ProductionExample>)->Result<String> {
