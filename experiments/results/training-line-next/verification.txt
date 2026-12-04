@@ -1,0 +1,38 @@
+training-line-next 48bc27b5
+1ad9e1694c7799d47fc2487c338a51ea1d12fad4b138406a4cb5661a57b49c6b  prod_train
+0b012edd02ce88b97c5f98bb8e37cde47c55e11c85310443fbd9b5d970d96615  eval_modes
+6282098fa72d982ed305149180f84c04f4fd04667a4086ad68610aee54ad1fb4  convert_bundle
+2e90cdd42a701504519381d6d0c03535d9acb639f4d9a1d10e063a8b62ab0b64  library-tests
+c901743c0316a31820f39f8db69952d19ac272964727a47328c52c050df0c35b  relations-tests
+survivors: 1 ok, 0 failed
+main: 25 ok, 1 failed
+test train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu ... FAILED
+itests: 38 ok, 1 failed
+test production_data::current_token_budget_resumes_exactly_and_reaches_every_source ... FAILED
+rel: 15 ok, 0 failed
+text: 6 ok, 0 failed
+lngram: 2 ok, 8 failed
+test exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu ... FAILED
+test exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_arithmetic_cpu ... FAILED
+test lngram_adamw_step_changes_only_indexed_rows ... FAILED
+test lngram_address_space_round_trip ... FAILED
+test lngram_matches_f64_oracle_local_expectation_surrogate ... FAILED
+test lngram_matches_f64_oracle_one_bit_surrogate ... FAILED
+test lngram_packed_rows_equal_separate_documents ... FAILED
+test lngram_toy_task_discretizer_gradient ... FAILED
+enc: 0 ok, 1 failed
+test tests::growth::a5_growth_configs_load_a4_strictly_and_round_trip_mixed_dimensions ... FAILED
+fusion: 135 ok, 7 failed
+test search::optimization::tests::contiguous_independent_blocks_fuse_both ... FAILED
+test search::optimization::tests::dependent_block_created_instead_of_stopping ... FAILED
+test search::optimization::tests::interleaved_blocks_single_builder_preserves_other_ops ... FAILED
+test search::optimization::tests::interleaved_blocks_with_merged_pattern_fuses_full ... FAILED
+test search::optimization::tests::interleaved_independent_blocks_fuse_both ... FAILED
+test search::optimization::tests::pattern_straddles_incomplete_merged_blocks ... FAILED
+test search::optimization::tests::unfusable_head_tail_is_fused_as_a_hole ... FAILED
+test result: FAILED. 19 passed; 5 failed; 0 ignored; 0 measured; 15 filtered out; finished in 41.82s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 19.63s
+{"run":1,"batch":"facts","mode":"plain","exit":0,"wall_seconds":332,"device_peak_mib":72019,"batch_hash":"91a00a59b321","update":{"step":10459,"seconds":250.106881928,"documents":11,"split":2,"peak_committed_gb":75.321364992,"peak_reserved_gb":75.321364992}}
+{"run":2,"batch":"10459","mode":"plain","exit":0,"wall_seconds":219,"device_peak_mib":56294,"batch_hash":"3e5e8c23be2e","update":{"step":10459,"seconds":136.78456846,"documents":50,"split":3,"peak_committed_gb":58.802139648,"peak_reserved_gb":58.802139648}}
+{"step":10459,"loss":3948.9153442382812,"seconds":250.106881928,"logical_documents":11,"missing_beyond_capacity":4.0,"capacity_exits":0.0,"peak_committed_bytes":75321364992}
+{"step":10459,"loss":39.938096046447754,"seconds":136.78456846,"logical_documents":50,"missing_beyond_capacity":0.0,"capacity_exits":0.0,"peak_committed_bytes":58802139648}
