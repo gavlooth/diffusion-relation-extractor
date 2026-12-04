@@ -362,6 +362,15 @@ at least as early as before; pending readers/producers keep their old boundary.
 No floating-point operation, kernel/reduction order, RNG or optimizer state is
 changed.
 
+**Removed on 2026-12-04.** The direct idle release freed buffers that later reads
+still needed. Commit `5a30a23b` disabled it only outside tests (`cfg!(not(test))`),
+so test builds still ran it. `MultiStream::drop_if_idle` is now deleted: every
+last-use owner drop still submits its small description to the device actor, which
+registers the same queued Drop operation upstream Burn registers. The idle-release
+tests became `idle_owner_drop_is_registered_as_a_queued_drop` and
+`queued_owner_drop_releases_error_and_shared_source_metadata`. The measurements
+below describe the removed path.
+
 The device queue still defaults to32 tasks. The optional
 `gpu-drop-bench-large-channel` root feature selects4096 for measurement only.
 Both variants keep the original524288-spin/4096-yield producer budgets.

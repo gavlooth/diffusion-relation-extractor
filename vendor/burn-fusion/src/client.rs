@@ -87,7 +87,7 @@ where
             .ok();
     }
     /// Drop a last-use tensor without constructing generic fusion IR on the
-    /// submitting thread. Pending streams retain the original registration path.
+    /// submitting thread: the device thread registers the ordinary queued Drop.
     pub(crate) fn drop_tensor(&self, stream: StreamId, ir: TensorIr) {
         #[cfg(feature = "test-util")]
         if crate::inspect::legacy_drop_reference_enabled() {
