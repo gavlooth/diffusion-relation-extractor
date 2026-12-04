@@ -10,7 +10,7 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use burn::tensor::Gradients;
 use dre_core::{BatchLayout, DocumentLayout};
-use dre_lngram::{HostRouteCodes, Lngram, LngramConfig, SurrogateGradient};
+use dre_lngram::{Lngram, LngramConfig, SurrogateGradient};
 use oracle::{Batch, Evaluation, Group, Model, Surrogate};
 
 // ---------------------------------------------------------------- helpers
@@ -615,81 +615,6 @@ fn lngram_toy_task_discretizer_gradient() {
     assert!(norms.iter().all(|n| n.is_finite()));
     assert!(norms[1..].iter().all(|&n| n > 0.0), "the discretizer gets a nonzero gradient once the tables learn");
     assert!(losses[losses.len() - 1] < losses[0], "toy loss decreases");
-}
-
-/// Route entropy, symbol and key utilization, hit diversity and code entropy: exact values on a hand-made code set,
-/// then emitted per script group for codes at spec sizes.
-#[test]
-fn lngram_code_statistics() {
-    // B=1, T=4, R=2, K=4, one order (n=2). Route 0 spells 0 1 2 3, route 1 is stuck on 1.
-    let codes = HostRouteCodes {
-        batch: 1,
-        tokens: 4,
-        routes: 2,
-        alphabet: 4,
-        orders: vec![2],
-        valid: vec![true; 4],
-        symbols: vec![0, 1, 1, 1, 2, 1, 3, 1],
-        addresses: vec![vec![-1, -1, 4, 16 + 5, 9, 16 + 5, 14, 16 + 5]],
-    };
-    let all = codes.statistics(|_| true);
-    assert_eq!(all.positions, 4);
-    assert!((all.route_entropy_mean - 1.0).abs() < 1e-12 && all.route_entropy_min == 0.0);
-    assert!((all.symbol_utilization - 5.0 / 8.0).abs() < 1e-12);
-    assert_eq!(all.distinct_codes, 4);
-    assert!((all.code_entropy - 2.0).abs() < 1e-12);
-    let order = &all.orders[0];
-    assert_eq!((order.lookups, order.distinct_rows, order.table_rows), (6, 4, 32));
-    assert!((order.key_utilization - 4.0 / 32.0).abs() < 1e-12);
-    // Hits: rows 4, 9, 14 once, row 21 three times.
-    let expected_hit_entropy = -(3.0 * (1.0f64 / 6.0) * (1.0f64 / 6.0).log2() + 0.5 * 0.5f64.log2());
-    assert!((order.hit_entropy - expected_hit_entropy).abs() < 1e-12);
-    let groups = codes.statistics_by_group(&[0, 0, 1, 1]);
-    assert_eq!(groups[&0].positions, 2);
-    assert_eq!(groups[&1].orders[0].lookups, 4);
-
-    // Emitted codes: two "scripts" with different input statistics, spec sizes.
-    let device = Device::ndarray();
-    let config = LngramConfig::new();
-    let lngram = config.init(&device);
-    let mut rng = Rng(3);
-    let tokens = 64;
-    let layout = DocumentLayout::packed(vec![vec![30, 34], vec![50]], tokens);
-    let d = config.d_model;
-    let mut u = rng.normals(2 * tokens * d, 0.0, 1.0);
-    // Script 1 (second row): inputs drawn around one shared direction, so codes should concentrate.
-    let shared = rng.normals(d, 0.0, 1.0);
-    for p in tokens..2 * tokens {
-        for c in 0..d {
-            u[p * d + c] = shared[c] + 0.3 * u[p * d + c];
-        }
-    }
-    let batch_layout = BatchLayout::new(layout.clone(), &device);
-    let host_codes = lngram
-        .route_codes(tensor(&u, [2, tokens, d], &device), &batch_layout)
-        .to_host(&layout, config.alphabet(), &config.orders);
-    let scripts: Vec<u32> = (0..2 * tokens).map(|p| (p / tokens) as u32).collect();
-    for (script, stats) in host_codes.statistics_by_group(&scripts) {
-        println!(
-            "script {script}: positions={} route_entropy mean={:.3} min={:.3} bits, symbol_utilization={:.3}, \
-             distinct_codes={} code_entropy={:.3} bits",
-            stats.positions,
-            stats.route_entropy_mean,
-            stats.route_entropy_min,
-            stats.symbol_utilization,
-            stats.distinct_codes,
-            stats.code_entropy
-        );
-        for order in &stats.orders {
-            println!(
-                "  order {}: lookups={} distinct_rows={} / {} key_utilization={:.3e} hit_entropy={:.3} bits",
-                order.order, order.lookups, order.distinct_rows, order.table_rows, order.key_utilization, order.hit_entropy
-            );
-        }
-        assert!(stats.route_entropy_mean <= 4.0 + 1e-12 && stats.code_entropy <= (stats.positions as f64).log2() + 1e-9);
-    }
-    let by_script = host_codes.statistics_by_group(&scripts);
-    assert!(by_script[&1].route_entropy_mean < by_script[&0].route_entropy_mean, "concentrated script has lower entropy");
 }
 
 fn cpu_padding_lngram(device:&Device,surrogate:SurrogateGradient,orders:Vec<usize>)->Lngram {

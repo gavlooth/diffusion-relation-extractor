@@ -8,7 +8,6 @@
 //! Equations, the counterfactual surrogate gradient of the discretizer and every adaptation of the paper are
 //! documented in `docs/references/lngram.md`.
 
-mod statistics;
 mod routing;
 #[cfg(test)]
 mod routing_tests;
@@ -17,9 +16,7 @@ use burn::module::{Initializer, Param};
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{sigmoid, silu};
-use dre_core::{BatchLayout, DocumentLayout};
-
-pub use statistics::{CodeStatistics, HostRouteCodes, OrderUtilization};
+use dre_core::BatchLayout;
 
 /// How the discretizer receives gradients through the hard addressing path (paper §2.5, App. A).
 /// Simplification E20 (paper-backed training approximation): the default one-bit rule substitutes a
@@ -206,25 +203,6 @@ pub struct RouteCodes {
     /// Per order (same order as [`Lngram::orders`]): global table row `g^{(n)}_{t,r}`, or `-1` where the position
     /// has no full n-gram inside its document (prefix positions and padding), `[B, T, R]`.
     pub addresses: Vec<Tensor<3, Int>>,
-}
-
-impl RouteCodes {
-    /// Copies the codes to the host for statistics.
-    pub fn to_host(&self, layout: &DocumentLayout, alphabet: usize, orders: &[usize]) -> HostRouteCodes {
-        let [batch, tokens, routes] = self.symbols.dims();
-        let (starts, ends) = layout.limits_host();
-        let read = |tensor: &Tensor<3, Int>| tensor.to_data().iter::<i64>().collect::<Vec<_>>();
-        HostRouteCodes {
-            batch,
-            tokens,
-            routes,
-            alphabet,
-            orders: orders.to_vec(),
-            valid: starts.iter().zip(&ends).map(|(start, end)| end >= start).collect(),
-            symbols: read(&self.symbols),
-            addresses: self.addresses.iter().map(read).collect(),
-        }
-    }
 }
 
 impl Lngram {
