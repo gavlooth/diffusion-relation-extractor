@@ -2213,3 +2213,39 @@ fn owner_drop_without_an_existing_stream_uses_normal_registration() {
     server.drain_stream(stream);
     assert!(!server.handles.has_handle(&input));
 }
+
+/// The ids of the Drop operations the fusion server registers.
+struct DropRegistrations(std::sync::Mutex<Vec<TensorId>>);
+
+impl crate::observer::FusionObserver for DropRegistrations {
+    fn registered(&self, operation: &burn_ir::OperationIr) {
+        if let burn_ir::OperationIr::Drop(tensor) = operation {
+            self.0.lock().unwrap().push(tensor.id);
+        }
+    }
+    fn block_starts(&self, _block: crate::observer::BlockOperations<'_>) {}
+    fn block_ran(&self) {}
+}
+
+/// An owner drop on a stream with nothing pending is registered as an ordinary queued Drop,
+/// like any other drop; no direct release bypasses the queue. Ids no other test uses keep the
+/// process-wide observer's record to this test.
+#[test]
+fn idle_owner_drop_is_registered_as_a_queued_drop() {
+    let drops = std::sync::Arc::new(DropRegistrations(std::sync::Mutex::new(Vec::new())));
+    let _watching = crate::observer::FusionObservation::new(drops.clone());
+    let mut server = FusionServer::<TestRuntime>::init(TestDevice::default().to_id());
+    let stream = StreamId::current();
+    let (input, output) = (TensorId::new(7_340_033), TensorId::new(7_340_034));
+    server.handles.register_handle(input, TestHandle);
+    server.register(
+        stream, exp_op(input, output),
+        UnfusedOp::new(ReadOp { input, out: output }, stream),
+    );
+    server.drain_stream(stream);
+    server.drop_tensor(stream, tensor_ir(input, TensorStatus::ReadWrite));
+    assert!(drops.0.lock().unwrap().contains(&input), "the idle drop is a registered Drop operation");
+    server.drain_stream(stream);
+    assert!(!server.handles.has_handle(&input));
+    assert!(server.handles.has_handle(&output));
+}
