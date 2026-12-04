@@ -8,8 +8,6 @@ use burn::prelude::*;
 pub const STAGE_COUNT: usize = 15;
 /// Number of blocks after the explicit A4-to-A5 growth.
 pub const A5_BLOCK_COUNT: usize = 20;
-/// Zero-based A5 positions of the five inserted blocks.
-pub const A5_NEW_BLOCKS: [usize; 5] = [10, 11, 17, 18, 19];
 /// Zero-based destination of each original A4 block.
 pub const A4_TO_A5_BLOCKS: [usize; STAGE_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16];
 /// Number of Lngram stages (spec §0 `L_N`).

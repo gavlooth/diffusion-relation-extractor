@@ -20,7 +20,6 @@ mod backbone;
 mod embedding;
 mod encoder;
 mod parameters;
-mod growth;
 mod schedule;
 mod swiglu;
 
@@ -30,9 +29,8 @@ pub use backbone::{
 };
 pub use embedding::{FactorizedEmbedding, FactorizedEmbeddingConfig};
 pub use encoder::{Encoder, EncoderConfig, EncoderConfigError, EncoderOutput};
-pub use growth::{EncoderGrowth, NewEncoderParameter, ParameterRemap, a4_to_a5_parameter_path};
 pub use parameters::{ParameterCounts, ParameterShape, StageParameterCount, module_count, parameter_shapes};
-pub use schedule::{A4_TO_A5_BLOCKS, A5_BLOCK_COUNT, A5_NEW_BLOCKS, OperatorKind, STAGE_COUNT, Schedule, ScheduleError, a5_schedule, spec_schedule};
+pub use schedule::{A4_TO_A5_BLOCKS, A5_BLOCK_COUNT, OperatorKind, STAGE_COUNT, Schedule, ScheduleError, a5_schedule, spec_schedule};
 pub use swiglu::{SwiGluStage, SwiGluStageConfig};
 
 #[cfg(test)]
