@@ -545,8 +545,6 @@ fn load_native_weights<M: Module>(model: &mut M, path: &Path) -> Result<(), Bund
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let conversion = match manifest.ablation_switches.get("model").map(String::as_str) {
-        Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL) => Some("v17 checkpoint: its count residual was fitted under the \
-            level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
         Some(crate::config::TRIPLET_MODEL) if matches!(
             manifest.ablation_switches.get("reverse_policy").map(String::as_str),
             Some(super::checkpoint_conversion::KILLED_H123_REVERSE_POLICY | super::checkpoint_conversion::KILLED_H124_REVERSE_POLICY)
@@ -561,22 +559,6 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     };
     if let Some(conversion) = conversion { return Err(BundleError::Format(conversion.into())); }
     let config = bundle_config_value(dir)?;
-    read_native(dir, device, manifest, config)
-}
-
-/// The conversion-only reader of a v17 bundle, for `count_fit reset` (the one conversion from v17):
-/// every check of `load_bundle`, with the model identity of manifest and config read as the current
-/// one the conversion writes. The returned manifest carries that identity.
-pub(crate) fn load_count_baseline_source(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
-    let mut manifest = verified_bundle_manifest(dir)?;
-    let mut config = bundle_config_value(dir)?;
-    let source = Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL);
-    if manifest.ablation_switches.get("model").map(String::as_str) != source || config["model"].as_str() != source {
-        return Err(BundleError::Format("count_fit reset reads only the v17 form".into()));
-    }
-    manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
-    config["model"] = crate::config::TRIPLET_MODEL.into();
-    super::checkpoint_conversion::upgrade_objective(&mut config,&mut manifest)?;
     read_native(dir, device, manifest, config)
 }
 

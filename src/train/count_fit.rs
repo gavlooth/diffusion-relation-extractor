@@ -565,47 +565,8 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             append(&mut log, &done)?;
             Ok(done)
         }
-        Some("reset") => {
-            // H112: the one conversion from v17 (`convert_count_baseline`): the count network at its
-            // initial values under the seed, its Adam state zeroed, every other tensor byte-identical
-            // to the source's, config and manifest under the current identity.
-            let source = path("--bundle")?;
-            let target = path("--out")?;
-            let seed = flag(args, "--seed")?.parse::<u64>().map_err(|e| format!("--seed: {e}"))?;
-            let conversion = super::checkpoint_conversion::convert_count_baseline(&source, &target, seed).map_err(|e| e.to_string())?;
-            reset_check(&source, &target, conversion)
-        }
-        _ => Err("usage: count_fit select|read|fit|reset ...".into()),
+        _ => Err("usage: count_fit select|read|fit ...".into()),
     }
-}
-
-/// H112: checks the converted bundle `target` of `source` as `load_bundle` reads it: on a batch of
-/// inputs with a flat baseline its law is exactly flat on each row's support, so the count residual
-/// is zero. Returns the conversion's report with the copy's model, config and manifest sha256 for the
-/// look's pins.
-fn reset_check(source: &Path, target: &Path, conversion: Value) -> Result<Value, String> {
-    use super::checkpoint_bundle::{CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, checksum};
-    let device = burn::prelude::Device::ndarray();
-    let bundle = super::checkpoint_bundle::load_bundle(target, &device).map_err(|e| e.to_string())?;
-    let width = 2 * bundle.config.denoiser.hidden;
-    let rows = 8usize;
-    let inputs = (0..rows).map(|row| CountLawInput { row: 0, document: 0, n_hat: 3 * row, empty_mass: 0.5 * row as f64,
-        filled: 2.7 * row as f64, max_slots: 256, slots: 3 * row, slot_empty: Vec::new(), measures: Default::default(), change: Default::default(),
-        scalars: (0..dre_relations::count_features::COUNT_SCALARS).map(|i| ((i * 7 + row * 13) % 11) as f32 / 5.0 - 1.0).collect(),
-        prior_log_masses: vec![0.0; 1 + 5 * row],
-        pooled: Tensor::from_data(TensorData::new((0..width).map(|i| ((i * 31 + row * 17) % 23) as f32 / 7.0 - 1.5).collect::<Vec<_>>(), [1, width]), &device) })
-        .collect::<Vec<_>>();
-    let support = inputs.iter().map(|input| input.prior_log_masses.len()).max().unwrap_or(0);
-    let law = bundle.model.denoiser.count_log_probabilities(&inputs, &device).into_data().convert::<f32>().to_vec::<f32>().map_err(|e| format!("{e:?}"))?;
-    for (row, input) in inputs.iter().enumerate() {
-        let values = &law[row * support..row * support + input.prior_log_masses.len()];
-        if values.iter().any(|value| value.to_bits() != values[0].to_bits()) { return Err(format!("the reset law is not flat on row {row}: the residual is not zero")); }
-    }
-    Ok(json!({"kind": "reset_complete", "copy": target, "conversion": conversion, "law_rows_flat": rows,
-        "model_sha256": checksum(&target.join(WEIGHTS_FILE)).map_err(|e| e.to_string())?,
-        "config_sha256": checksum(&target.join(CONFIG_FILE)).map_err(|e| e.to_string())?,
-        "manifest_sha256": checksum(&target.join(MANIFEST_FILE)).map_err(|e| e.to_string())?,
-        "source_model_sha256": checksum(&source.join(WEIGHTS_FILE)).map_err(|e| e.to_string())?}))
 }
 
 #[cfg(test)]

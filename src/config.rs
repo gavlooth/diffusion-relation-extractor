@@ -9,8 +9,7 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// H070: local EMPTY, learned slot births, trusted pre-opening missing-count supervision.
 /// H096: the count network scores every missing count from one state vector (pooled projections,
 /// ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m.
-/// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q); a v17
-/// residual was fitted under the level-blind p_H062(C = n̂ + m), and v17 bundles convert with `count_fit reset`.
+/// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q).
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v18";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";

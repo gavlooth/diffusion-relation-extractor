@@ -28,21 +28,6 @@ const MATCHED_REPORT_POLICY: &str = "slot_born_first_settled_terminal_readouts_f
 const H120_REPORT_POLICY: &str = "slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_training_placement_cost_matched_beside_v2";
 const SOFT_EVIDENCE_PARAMETER: &str = "denoiser.soft_evidence";
 
-/// Rewrite stored objective/reverse identities as the current ones, in config and manifest, for the
-/// v17 conversion (`count_baseline` and its reader): its sources record placement by cost matching,
-/// the held-competition reverse rule, the cost-matched report and the whole-row weighting.
-pub(crate) fn upgrade_objective(config: &mut Value, manifest: &mut BundleManifest) -> Result<String, BundleError> {
-    let upgraded = upgrade(
-        config,
-        manifest,
-        &[WHOLE_ROW_POLICY],
-        "the whole-row joint weighting policy",
-        &[MATCHED_PLACEMENT_POLICY],
-        &[MATCHED_REPORT_POLICY],
-    )?;
-    Ok(upgraded.0)
-}
-
 /// The rewrite for a source under one of the accepted source policy sets.
 fn upgrade(
     config: &mut Value,

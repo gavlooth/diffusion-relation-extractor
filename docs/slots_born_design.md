@@ -296,14 +296,8 @@ level-conditioned baseline NegBin(k + n, t·q): its residual corrects a law the 
 uses. Such bundles (final-A and every earlier one) carry the model identity
 `multilingual_semantic_relation_soft_masked_slots_born_s1024_v17`; the current identity is `..._v18`.
 `load_bundle` (`src/train/checkpoint_bundle.rs`), which extraction, evaluation, the count fit and
-training resume all read through, refuses v17 and names the one conversion from it:
-`count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED`
-(`src/train/checkpoint_conversion/count_baseline.rs`). It reads the source through a
-conversion-only reader, puts the count network back at its initial values under the seed (zero pooled
-projections, output layer and gates, so the residual is exactly zero; parameter IDs kept), zeroes
-the count network's Adam moments and local clocks, writes config and manifest under the current
-identity with their new hashes, adds `count_baseline_conversion.json`, and checks every other tensor,
-moment, clock and member byte-identical to the source's.
+training resume all read through, refuses v17. The current count network starts with zero pooled
+projections, output layer and gates, so its residual is exactly zero.
 The zero pooled projections stay: starting them at the default initializer instead was tested (H114,
 killed 2026-11-27) and made the held-out call-0 count NLL worse (+0.024 [+0.001, +0.045] nats in a
 paired replay of the run's first 60 updates), because the open document path memorised the fit documents.
