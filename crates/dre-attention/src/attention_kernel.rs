@@ -380,13 +380,21 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
     }
 }
 
+/// A zero output the kernels write by flat `[..,64]` row index. A 64-wide row is a power of two
+/// bytes in every float type, so CUDA's pitched allocation adds no row padding; asserted here.
+pub(super) fn dense_zeros(reference: &CubeTensor, shape: Shape) -> CubeTensor {
+    let tensor = CubeBackend::float_zeros(shape, &reference.device, reference.dtype.into());
+    assert!(tensor.is_contiguous(), "attention writes its [..,64] outputs as dense buffers");
+    tensor
+}
+
 fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor) -> (CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
     assert_eq!(width, 64);
     let groups = batch * heads * tokens.div_ceil(32);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
     let int_dtype = starts.dtype;
-    let output = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
+    let output = dense_zeros(&q, q.shape());
     let normalization = CubeBackend::float_zeros(Shape::new([batch, heads, tokens, 2]), &device, burn::tensor::DType::F32.into());
     let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32);
     forward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)]);
@@ -406,8 +414,8 @@ pub(super) fn backward_correction_cube(o: &CubeTensor, grad: &CubeTensor) -> Cub
 
 fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor, o: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>(); assert_eq!(width, 64);
-    let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
-    let dq = CubeBackend::float_zeros(q.shape(), &device, dtype.into()); let dk = CubeBackend::float_zeros(k.shape(), &device, dtype.into()); let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
+    let client = q.client.clone(); let dtype = q.dtype;
+    let dq = dense_zeros(&q, q.shape()); let dk = dense_zeros(&q, k.shape()); let dv = dense_zeros(&q, v.shape());
     let delta = backward_correction_cube(&o, &grad);
     let groups = batch * heads * tokens.div_ceil(32);
     let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32); let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(starts.dtype)];

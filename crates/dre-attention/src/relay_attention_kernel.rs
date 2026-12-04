@@ -215,7 +215,7 @@ fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTenso
     assert_eq!(width, 64);
     let groups = batch * heads * tokens.div_ceil(32);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype; let int_dtype = ids.dtype;
-    let output = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
+    let output = super::attention_kernel::dense_zeros(&q, q.shape());
     let normalization = CubeBackend::float_zeros(Shape::new([batch, heads, tokens, 2]), &device, burn::tensor::DType::F32.into());
     relay_forward_kernel::launch(
         &client, super::attention_kernel::attention_cube_count(&client, groups), CubeDim::new_1d(32),
@@ -236,9 +236,9 @@ fn relay_backward_cube(
     let [documents, _, _, _] = rk.shape().dims::<4>();
     assert_eq!(width, 64);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype; let int_dtype = ids.dtype;
-    let dq = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
-    let dk = CubeBackend::float_zeros(k.shape(), &device, dtype.into());
-    let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
+    let dq = super::attention_kernel::dense_zeros(&q, q.shape());
+    let dk = super::attention_kernel::dense_zeros(&q, k.shape());
+    let dv = super::attention_kernel::dense_zeros(&q, v.shape());
     let drk = CubeBackend::float_zeros(rk.shape(), &device, dtype.into());
     let drv = CubeBackend::float_zeros(rv.shape(), &device, dtype.into());
     let delta = super::attention_kernel::backward_correction_cube(&o, &grad);

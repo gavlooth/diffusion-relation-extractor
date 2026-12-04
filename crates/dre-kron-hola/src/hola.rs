@@ -6,6 +6,10 @@
 //! positions are cached. The recurrence's numerical tile is not a HOLA span.
 //! Mutable state initialized from folded literals or compile-time dimensions is
 //! explicitly promoted to runtime scalars for CubeCL's dynamic control flow.
+//! Every buffer, including the ones the kernels allocate, is indexed through its
+//! strides: CUDA pads a fresh row whose width is not a power of two (`stats` and
+//! `auxiliary` always, `expiry` for an odd head count), and a consumer reads them
+//! through their tensor metadata.
 use std::ops::Range;
 use burn::prelude::*;
 use burn::tensor::{DType, Tensor, TensorData};
@@ -125,7 +129,6 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
     let start = documents[row + documents.stride(1)] as usize;
     let end = documents[row + 2 * documents.stride(1)] as usize;
     let base = documents[row + 3 * documents.stride(1)] as usize;
-    let time = scores.shape(1);
     let mut cache = Shared::<[f32]>::new_slice(capacity);
     let mut next = Shared::<[f32]>::new_slice(capacity);
     let mut positions = Shared::<[f32]>::new_slice(capacity + span);
@@ -144,7 +147,8 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
                 let t = first + i - capacity;
                 if t < last {
                     p = t as f32;
-                    expiry[(b * time + t) * heads + h] = last as f32;
+                    let at = b * expiry.stride(0) + t * expiry.stride(1) + h * expiry.stride(2);
+                    expiry[at] = last as f32;
                 }
             }
             positions[i] = p;
@@ -188,9 +192,11 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
             let p = next[lane];
             cache[lane] = p;
             let snapshot = base + (first - start) / span;
-            schedule[(snapshot * heads + h) * capacity + lane] = p;
+            let at = ((snapshot * heads + h) * capacity + lane) * schedule.stride(0);
+            schedule[at] = p;
             if p >= 0.0f32 {
-                expiry[(b * time + p as usize) * heads + h] = usize::min(last + span, end) as f32;
+                let at = b * expiry.stride(0) + p as usize * expiry.stride(1) + h * expiry.stride(2);
+                expiry[at] = usize::min(last + span, end) as f32;
             }
         }
         sync_cube();
@@ -206,7 +212,7 @@ fn source(schedule: &View<f32>, map: &View<f32>, b: usize, t: usize, h: usize,
     let snapshot = metadata(map, b, t, 2);
     let mut p: f32 = f32::new(-1.0f32);
     if slot < capacity {
-        if snapshot >= 0.0f32 { p = schedule[(snapshot as usize * heads + h) * capacity + slot]; }
+        if snapshot >= 0.0f32 { p = schedule[((snapshot as usize * heads + h) * capacity + slot) * schedule.stride(0)]; }
     } else {
         let s = first + slot - capacity;
         if s <= t && s < end { p = s as f32; }
@@ -279,7 +285,12 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     i = lane;
     while i < capacity + span { probabilities[i] *= inverse; i += V; }
     sync_cube();
-    if lane == 0 { stats[token * 2] = maximum; stats[token * 2 + 1] = inverse; }
+    if lane == 0 {
+        let row = b * stats.stride(0) + t * stats.stride(1) + h * stats.stride(2);
+        stats[row] = maximum;
+        let next = row + stats.stride(3);
+        stats[next] = inverse;
+    }
     let mut result = 0.0f32;
     if valid {
         i = 0usize;
@@ -289,7 +300,8 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
         }
     }
     // Normalize weights before multiplying original V, including very large V.
-    output[token * V + lane] = result;
+    let at = b * output.stride(0) + t * output.stride(1) + h * output.stride(2) + lane * output.stride(3);
+    output[at] = result;
 }
 
 #[cube(launch)]
@@ -310,7 +322,7 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
     let mut derivatives = Shared::<[f32]>::new_slice(capacity + span);
     let mut positions = Shared::<[f32]>::new_slice(capacity + span);
     let mut delta = 0.0f32;
-    if valid { delta = upstream[ix(upstream, b, t, h, lane)] * output[token * V + lane]; }
+    if valid { delta = upstream[ix(upstream, b, t, h, lane)] * output[ix(output, b, t, h, lane)]; }
     reduction[lane] = delta;
     sync_cube();
     let mut stride: usize = (V / 2).runtime();
@@ -319,13 +331,15 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
         sync_cube(); stride /= 2;
     }
     delta = reduction[0];
-    let maximum = stats[token * 2];
-    let inverse = stats[token * 2 + 1];
+    let maximum = stats[ix(stats, b, t, h, 0)];
+    let inverse = stats[ix(stats, b, t, h, 1)];
     if lane == 0 {
-        auxiliary[token * 2] = delta;
+        let row = b * auxiliary.stride(0) + t * auxiliary.stride(1) + h * auxiliary.stride(2);
+        auxiliary[row] = delta;
         let mut ds = 0.0f32;
         if valid { ds = -delta * f32::exp(sink[h * sink.stride(0)] - maximum) * inverse; }
-        auxiliary[token * 2 + 1] = ds;
+        let next = row + auxiliary.stride(3);
+        auxiliary[next] = ds;
     }
     let mut i = lane;
     while i < capacity + span {
@@ -353,7 +367,8 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
                 i += 1;
             }
         }
-        dq[token * K + lane] = result;
+        let at = b * dq.stride(0) + t * dq.stride(1) + h * dq.stride(2) + lane * dq.stride(3);
+        dq[at] = result;
     }
 }
 
@@ -376,17 +391,16 @@ fn key_value_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &
     let mut value_gradient = 0.0f32;
     let mut pair = Shared::<[f32]>::new_slice(2usize);
     if active(map, b, s) {
-        let end = expiry[token] as usize;
+        let end = expiry[b * expiry.stride(0) + s * expiry.stride(1) + h * expiry.stride(2)] as usize;
         let mut t = s;
         while t < end {
-            let query_token = (b * time + t) * heads + h;
             if lane == 0 {
-                let probability = f32::exp(logit(q, k, b, t, s, h) - stats[query_token * 2]) * stats[query_token * 2 + 1];
+                let probability = f32::exp(logit(q, k, b, t, s, h) - stats[ix(stats, b, t, h, 0)]) * stats[ix(stats, b, t, h, 1)];
                 let mut dot = 0.0f32;
                 let mut j = 0usize;
                 while j < V { dot += upstream[ix(upstream, b, t, h, j)] * v[ix(v, b, s, h, j)]; j += 1; }
                 pair[0] = probability;
-                pair[1] = probability * (dot - auxiliary[query_token * 2]) * SCALE;
+                pair[1] = probability * (dot - auxiliary[ix(auxiliary, b, t, h, 0)]) * SCALE;
             }
             sync_cube();
             if lane < K { key_gradient += pair[1] * q[ix(q, b, t, h, lane)]; }
@@ -395,8 +409,12 @@ fn key_value_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &
             t += 1;
         }
     }
-    if lane < K { dk[token * K + lane] = key_gradient; }
-    dv[token * V + lane] = value_gradient;
+    if lane < K {
+        let at = b * dk.stride(0) + s * dk.stride(1) + h * dk.stride(2) + lane * dk.stride(3);
+        dk[at] = key_gradient;
+    }
+    let at = b * dv.stride(0) + s * dv.stride(1) + h * dv.stride(2) + lane * dv.stride(3);
+    dv[at] = value_gradient;
 }
 
 #[cube(launch)]
@@ -407,8 +425,9 @@ fn sink_backward_kernel(auxiliary: &View<f32>, sink_gradient: &mut View<f32>) {
     if h >= heads { terminate!(); }
     let mut result = 0.0f32;
     let mut row = lane;
-    let rows = auxiliary.shape(0) * auxiliary.shape(1);
-    while row < rows { result += auxiliary[(row * heads + h) * 2 + 1]; row += V; }
+    let time = auxiliary.shape(1);
+    let rows = auxiliary.shape(0) * time;
+    while row < rows { result += auxiliary[ix(auxiliary, row / time, row % time, h, 1)]; row += V; }
     let mut reduction = Shared::<[f32]>::new_slice(V);
     reduction[lane] = result;
     sync_cube();
@@ -417,7 +436,10 @@ fn sink_backward_kernel(auxiliary: &View<f32>, sink_gradient: &mut View<f32>) {
         if lane < stride { reduction[lane] += reduction[lane + stride]; }
         sync_cube(); stride /= 2;
     }
-    if lane == 0 { sink_gradient[h] = reduction[0]; }
+    if lane == 0 {
+        let at = h * sink_gradient.stride(0);
+        sink_gradient[at] = reduction[0];
+    }
 }
 
 fn checked_elements(dims: &[usize]) -> usize {
