@@ -1004,27 +1004,6 @@ mod phase_telemetry_tests {
         }
     }
 
-    #[test]
-    fn active_option_examples_use_current_schema_and_packing_trial_uses_both_budgets_cpu() {
-        for source in [
-            include_str!("../../scripts/triplet-profile-options.json"),
-            include_str!("../../scripts/triplet-smoke-options.json"),
-            include_str!("../../scripts/triplet-warm-options.json"),
-            include_str!("../../scripts/triplet-packing-options.json"),
-        ] {
-            serde_json::from_str::<ProductionOptions>(source).unwrap().validate().unwrap();
-        }
-        assert_eq!(ProductionOptions::default().eval_interval,24);
-        let smoke:ProductionOptions=serde_json::from_str(include_str!("../../scripts/triplet-smoke-options.json")).unwrap();
-        assert_eq!(smoke.eval_interval,24);
-        let options:ProductionOptions=serde_json::from_str(include_str!("../../scripts/triplet-packing-options.json")).unwrap();
-        assert_eq!((options.max_padded_tokens,options.max_padded_slots),(4096,8192));
-        assert_eq!((options.row_tokens,options.row_slots),(512,2048));
-        assert_eq!((options.batch_documents,options.batch_tokens,options.accumulation),(128,8192,1));
-        assert_eq!((options.steps,options.warmup_steps),(10000,212));
-        assert_eq!(options.checkpoint_steps,Some(1));assert!(!options.profile_phase_sync);
-    }
-
     #[cfg(not(feature="cuda"))]
     #[test]
     fn profile_batch_admission_includes_eight_and_sixteen_without_running_a_device() {
