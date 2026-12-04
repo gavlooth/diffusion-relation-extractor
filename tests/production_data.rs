@@ -454,7 +454,7 @@ fn allocation_recovery_skips_only_training_and_does_not_consume_document_budgets
 #[test]
 fn allocation_recovery_restores_pending_accounting_and_preserves_full_batch_coverage() {
     use diffusion_relation_extractor::train::production_recovery::{RecoveryJournal, BatchRecovery, document_identity, constrain_plans};
-    use diffusion_relation_extractor::train::production_packing::{MicrobatchLimits, plan_microbatches};
+    use diffusion_relation_extractor::train::production_packing::{MicrobatchLimits, plan_query_microbatches};
     let root = FixtureRoot::new();
     let mut config = root.config();
     config.documents_per_batch = 3;
@@ -487,9 +487,9 @@ fn allocation_recovery_restores_pending_accounting_and_preserves_full_batch_cove
     let limits = MicrobatchLimits {row_tokens:512,row_slots:2048,max_padded_tokens:8192,max_padded_slots:8192,length_bucket:32,max_document_tokens:8192};
     let lengths: Vec<_> = first.iter().map(|example| example.tokenized.len()).collect();
     let candidates: Vec<_> = first.iter().map(|example| example.candidate_pairs.len()).collect();
-    let plans = plan_microbatches(&lengths, &candidates, &limits).unwrap();
+    let plans = plan_query_microbatches(&lengths, &candidates, &limits).unwrap();
     let split = constrain_plans(plans, &first, &limits, Some(&BatchRecovery {step:7,max_documents:1,reason:"fixture".into()}),
-        |index|first[index].candidate_pairs.len(),plan_microbatches).unwrap();
+        |index|first[index].candidate_pairs.len(),plan_query_microbatches).unwrap();
     assert_eq!(split.len(), first.len());
     let mut emitted: Vec<_> = split.iter().flat_map(|plan| plan.placement.iter().flatten().copied()).collect();
     emitted.sort_unstable();
