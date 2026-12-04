@@ -303,9 +303,7 @@ conversion-only reader, puts the count network back at its initial values under 
 projections, output layer and gates, so the residual is exactly zero; parameter IDs kept), zeroes
 the count network's Adam moments and local clocks, writes config and manifest under the current
 identity with their new hashes, adds `count_baseline_conversion.json`, and checks every other tensor,
-moment, clock and member byte-identical to the source's. The v15 count-input conversion writes the
-current identity directly: it installs the current count network at its initial values with fresh
-IDs and no Adam state, which is the same reset, so its output is valid under the level-conditioned baseline.
+moment, clock and member byte-identical to the source's.
 The zero pooled projections stay: starting them at the default initializer instead was tested (H114,
 killed 2026-11-27) and made the held-out call-0 count NLL worse (+0.024 [+0.001, +0.045] nats in a
 paired replay of the run's first 60 updates), because the open document path memorised the fit documents.

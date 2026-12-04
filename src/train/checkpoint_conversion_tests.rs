@@ -372,98 +372,6 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
     assert!(error.contains("circuit momentum register inventory"),"{error}");
 }
 
-/// A v15 bundle (H095's source form) made from a native fixture whose count network has Adam state:
-/// the projections and gates go, count_first is a [2h + 2, 512] v15 tensor without Adam state, the
-/// other count layers keep their moments, identities say v15.
-fn v15_bundle(root:&Path)->PathBuf {
-    let (tokenizer,config)=fixture_config();
-    let device=Device::ndarray().autodiff();let mut model=config.init(&device).unwrap();
-    let mut optimizer=production_optimizer(&config.train.optimizer);
-    for _ in 0..2 {
-        let loss=model.denoiser.step_bias.val().square().sum()+model.denoiser.count_second.weight.val().sin().sum();
-        let gradients=GradientsParams::from_grads(loss.backward(),&model);
-        model=optimizer.step(0.001,model,gradients);
-    }
-    super::super::production_checkpoint::save_production_bundle(&root.join("v15"),"latest",&model,&config,&tokenizer,&optimizer,
-        &CircuitMomentum::zeros(config.denoiser.circuit_states,&device),&serde_json::from_value(native_resume(2)).unwrap()).unwrap();
-    let dir=root.join("v15").join("latest");
-    let current=table(&dir.join(WEIGHTS_FILE));
-    let dropped=current.iter().filter(|(name,_)|name.starts_with("denoiser.count_document")||name.starts_with("denoiser.count_slot")
-        ||name.as_str()=="denoiser.count_gates"||name.as_str()=="denoiser.count_first.weight").map(|(_,tensor)|tensor.param_id.unwrap()).collect::<BTreeSet<_>>();
-    let first_id=current["denoiser.count_first.weight"].param_id.unwrap();
-    let weights=Reader::from_file_exact(dir.join(WEIGHTS_FILE)).unwrap();
-    let (metadata,scalars)=(weights.metadata().clone(),weights.scalars().clone());
-    let mut tensors=weights.into_tensors().unwrap().into_iter().filter(|tensor|!dropped.contains(&tensor.param_id.unwrap_or(0))).map(owned_tensor).collect::<Vec<_>>();
-    tensors.push(tensor("denoiser.count_first.weight",first_id,vec![2*config.denoiser.hidden+2,512],-0.01));
-    write_pack(&dir.join(WEIGHTS_FILE),tensors,metadata,scalars).unwrap();
-    let moments=Reader::from_file_exact(dir.join(OPTIMIZER_FILE)).unwrap();
-    let (mut paths,mut clocks)=(moments.metadata().clone(),moments.scalars().clone());
-    let moments=moments.into_tensors().unwrap().into_iter().filter(|moment|!dropped.contains(&moment.param_id.unwrap_or(0))).map(owned_tensor).collect::<Vec<_>>();
-    paths.retain(|key,_|!key.parse::<u64>().is_ok_and(|id|dropped.contains(&id)));
-    clocks.retain(|key,_|!key.split_once('.').is_some_and(|(id,_)|id.parse::<u64>().is_ok_and(|id|dropped.contains(&id))));
-    let second_id=current["denoiser.count_second.weight"].param_id;
-    assert!(moments.iter().any(|moment|moment.param_id==second_id),"the fixture's count_second has Adam state");
-    write_pack(&dir.join(OPTIMIZER_FILE),moments,paths,clocks).unwrap();
-    super::super::production_checkpoint::write_optimizer_inventory(&dir).unwrap();
-    let mut config_value=read_json(&dir.join(CONFIG_FILE)).unwrap();
-    config_value["model"]=json!(COUNT_INPUTS_SOURCE_MODEL);
-    let mut manifest:BundleManifest=serde_json::from_value(read_json(&dir.join(MANIFEST_FILE)).unwrap()).unwrap();
-    manifest.ablation_switches.insert("model".into(),COUNT_INPUTS_SOURCE_MODEL.into());
-    earlier_objective(&mut config_value,&mut manifest,objective::WHOLE_ROW_POLICY);
-    write_json(&dir.join(CONFIG_FILE),&config_value).unwrap();
-    update_files(&dir,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE]).unwrap();
-    write_json(&dir.join(MANIFEST_FILE),&manifest).unwrap();
-    dir
-}
-
-/// H095: a v15 bundle is refused by `load_bundle` with the conversion named; converted, it loads
-/// strictly, keeps every tensor, ID and moment outside the count network, replaces the v15 count
-/// tensors (and their Adam state) by the current count network at its initial values with fresh IDs
-/// and no Adam state, so the converted law is the prior, and training resumes from it.
-#[test]
-fn v15_bundle_converts_to_the_count_inputs_form_and_resumes() {
-    let root=Root::new();
-    let source=v15_bundle(&root.0);
-    let device=Device::ndarray().autodiff();
-    let refused=super::super::checkpoint_bundle::load_bundle(&source,&device).err().expect("a v15 bundle does not load").to_string();
-    assert!(refused.contains("convert_bundle count-inputs"),"{refused}");
-    let pin=checksum(&source.join(MANIFEST_FILE)).unwrap();
-    assert!(convert_count_inputs(&source,&root.0.join("wrong-pin"),&"0".repeat(64),5).is_err());
-    let target=root.0.join("converted");
-    let report=convert_count_inputs(&source,&target,&pin,5).unwrap();
-    assert_eq!(report["model"],json!(crate::config::TRIPLET_MODEL));
-    let bundle=super::super::checkpoint_bundle::load_bundle(&target,&device).unwrap();
-    let (old,new)=(table(&source.join(WEIGHTS_FILE)),table(&target.join(WEIGHTS_FILE)));
-    let count=|name:&String|name.starts_with("denoiser.count_");
-    assert_eq!(new.keys().filter(|name|count(name)).count(),11);
-    let old_ids=old.values().filter_map(|tensor|tensor.param_id).collect::<BTreeSet<_>>();
-    for (name,tensor) in &new {
-        if count(name) {assert!(!old_ids.contains(&tensor.param_id.unwrap()),"{name}: a fresh ID");}
-        else {same_tensor(&old[name],tensor);}
-    }
-    assert!(old.keys().filter(|name|!count(name)).all(|name|new.contains_key(name)));
-    let gone=old.iter().filter(|(name,_)|count(name)).map(|(_,tensor)|tensor.param_id).collect::<BTreeSet<_>>();
-    let fresh=new.iter().filter(|(name,_)|count(name)).map(|(_,tensor)|tensor.param_id).collect::<BTreeSet<_>>();
-    let (old_moments,new_moments)=(Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap().into_tensors().unwrap(),
-        Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap().into_tensors().unwrap());
-    let kept=old_moments.iter().filter(|moment|!gone.contains(&moment.param_id)).collect::<Vec<_>>();
-    assert!(kept.len()<old_moments.len(),"the v15 count layers' Adam state goes");
-    assert_eq!(kept.len(),new_moments.len());
-    for (before,after) in kept.iter().zip(&new_moments) {same_tensor(before,after);}
-    assert!(!new_moments.iter().any(|moment|fresh.contains(&moment.param_id)),"the new count network has no Adam state");
-    assert_count_network_reset(&target);
-    for file in [RESUME_FILE,CIRCUIT_MOMENTUM_FILE] {
-        assert_eq!(std::fs::read(source.join(file)).unwrap(),std::fs::read(target.join(file)).unwrap(),"{file} is copied unchanged");
-    }
-    assert_law_is_prior(&bundle,&device);
-    // Training resumes: the optimizer state loads and steps the converted model.
-    let mut optimizer=production_optimizer(&bundle.config.train.optimizer).load(target.join(OPTIMIZER_FILE)).unwrap();
-    let model=bundle.model;
-    let loss=model.denoiser.step_bias.val().square().sum()+model.denoiser.count_first.weight.val().sin().sum()+model.denoiser.count_gates.val().sum();
-    let stepped=optimizer.step(0.001,model.clone(),GradientsParams::from_grads(loss.backward(),&model));
-    assert!(stepped.denoiser.count_first.weight.val().into_data().iter::<f32>().all(f32::is_finite));
-}
-
 /// A bundle under the current identity has its count network at the reset values: the pooled
 /// projections, output layer and gates zero (the residual is zero), and the count network's Adam
 /// state absent or zero with a zero local clock.
@@ -618,9 +526,9 @@ fn v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu() {
     assert!(stepped.denoiser.count_output.weight.val().into_data().iter::<f32>().all(f32::is_finite));
 }
 
-/// The v15 and v17 conversions read only the whole-row weighting their sources were saved under: a
-/// source recording the current weighting is refused and nothing is written, as before H120. Only
-/// the v18 objective conversion reads either weighting (H120 change.migration).
+/// The v17 conversion reads only the whole-row weighting its sources were saved under: a source
+/// recording the current weighting is refused and nothing is written, as before H120. Only the v18
+/// objective conversion reads either weighting (H120 change.migration).
 #[test]
 fn count_conversions_refuse_a_source_under_the_current_weighting_cpu() {
     let root=Root::new();
@@ -632,13 +540,6 @@ fn count_conversions_refuse_a_source_under_the_current_weighting_cpu() {
         update_files(dir,&mut manifest,&[CONFIG_FILE]).unwrap();
         write_json(&dir.join(MANIFEST_FILE),&manifest).unwrap();
     };
-    let v15=v15_bundle(&root.0);
-    current(&v15);
-    let target=root.0.join("v15-converted");
-    let refused=convert_count_inputs(&v15,&target,&checksum(&v15.join(MANIFEST_FILE)).unwrap(),5).err()
-        .expect("a v15 source under the current weighting is refused").to_string();
-    assert!(refused.contains("whole-row joint weighting"),"{refused}");
-    assert!(!target.exists());
     let v17=v17_bundle(&root.0);
     current(&v17);
     let target=root.0.join("v17-converted");

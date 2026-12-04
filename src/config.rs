@@ -7,10 +7,8 @@ use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
 /// H070: local EMPTY, learned slot births, trusted pre-opening missing-count supervision.
-/// Earlier chain bundles are explicit immutable conversion inputs, never native resume layouts.
 /// H096: the count network scores every missing count from one state vector (pooled projections,
-/// ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m; v15 bundles
-/// convert with `convert_bundle count-inputs` (H095's v16 shape was never written outside tests).
+/// ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m.
 /// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q); a v17
 /// residual was fitted under the level-blind p_H062(C = n̂ + m), and v17 bundles convert with `count_fit reset`.
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v18";

@@ -547,8 +547,6 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let conversion = match manifest.ablation_switches.get("model").map(String::as_str) {
         Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL) => Some("v17 checkpoint: its count residual was fitted under the \
             level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
-        Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) => Some("v15 checkpoint: its count network lacks the H095 state inputs; \
-            convert it with convert_bundle count-inputs"),
         Some(crate::config::TRIPLET_MODEL) if matches!(
             manifest.ablation_switches.get("reverse_policy").map(String::as_str),
             Some(super::checkpoint_conversion::KILLED_H123_REVERSE_POLICY | super::checkpoint_conversion::KILLED_H124_REVERSE_POLICY)

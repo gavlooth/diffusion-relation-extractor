@@ -180,14 +180,12 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     Ok(report)
 }
 
-mod count_inputs;
 mod count_baseline;
 mod objective;
 pub use objective::convert_objective;
 mod schedule;
 pub use schedule::{SCHEDULE_CONVERSION_FILE,convert_schedule};
 pub(crate) use objective::{H120_PLACEMENT_POLICY, HELD_COMPETITION_REVERSE_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY, upgrade_objective};
-pub use count_inputs::{COUNT_INPUTS_CONVERSION_FILE,COUNT_INPUTS_SOURCE_MODEL,convert_count_inputs};
 pub use count_baseline::{COUNT_BASELINE_CONVERSION_FILE,COUNT_BASELINE_SOURCE_MODEL,convert_count_baseline};
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]

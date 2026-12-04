@@ -29,9 +29,8 @@ const H120_REPORT_POLICY: &str = "slot_born_first_settled_terminal_readouts_gold
 const SOFT_EVIDENCE_PARAMETER: &str = "denoiser.soft_evidence";
 
 /// Rewrite stored objective/reverse identities as the current ones, in config and manifest, for the
-/// v15 and v17 conversions (`count_inputs`, `count_baseline` and its reader): their sources record
-/// placement by cost matching, the held-competition reverse rule, the cost-matched report and the
-/// whole-row weighting.
+/// v17 conversion (`count_baseline` and its reader): its sources record placement by cost matching,
+/// the held-competition reverse rule, the cost-matched report and the whole-row weighting.
 pub(crate) fn upgrade_objective(config: &mut Value, manifest: &mut BundleManifest) -> Result<String, BundleError> {
     let upgraded = upgrade(
         config,
