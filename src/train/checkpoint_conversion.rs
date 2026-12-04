@@ -62,14 +62,6 @@ fn parameter_map(tensors: &[Tensor]) -> Result<BTreeMap<u64, &Tensor>, BundleErr
     Ok(ids)
 }
 
-fn tensor_inventory(tensors:&[Tensor]) -> Result<Vec<Value>,BundleError> {
-    tensors.iter().map(|tensor| {
-        let bytes=tensor.to_bytes().map_err(weights_error)?;
-        Ok(json!({"name":tensor.name,"parameter_id":tensor.param_id,"dtype":format!("{:?}",tensor.dtype),
-            "shape":tensor.shape,"payload_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes))}))
-    }).collect()
-}
-
 /// Average native weights without attaching any source checkpoint's stale Adam state.
 /// The newest cursor/schedule is retained explicitly as a warm initialization policy.
 pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, BundleError> {
@@ -184,7 +176,7 @@ mod objective;
 pub use objective::convert_objective;
 mod schedule;
 pub use schedule::{SCHEDULE_CONVERSION_FILE,convert_schedule};
-pub(crate) use objective::{H120_PLACEMENT_POLICY, HELD_COMPETITION_REVERSE_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY};
+pub(crate) use objective::{H120_PLACEMENT_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY};
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]
 pub(crate) mod tests;

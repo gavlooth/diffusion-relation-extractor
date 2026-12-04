@@ -1,4 +1,5 @@
 use super::*;
+use super::objective::HELD_COMPETITION_REVERSE_POLICY;
 use burn::module::{Module, ParamId};
 use burn::nn::{Linear, LinearConfig};
 use burn::optim::GradientsParams;
