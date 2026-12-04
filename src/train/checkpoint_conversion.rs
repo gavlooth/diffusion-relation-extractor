@@ -1,6 +1,6 @@
 //! Offline, immutable-source checkpoint conversion and fresh-optimizer weight averaging.
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
-use burn::{store::{ModuleSnapshot, bridge, burn_pack::{Reader, Scalar, Tensor, Writer}}, tensor::{DType, TensorData}};
+use burn::{store::{bridge, burn_pack::{Reader, Scalar, Tensor, Writer}}, tensor::{DType, TensorData}};
 use serde_json::{Value, json};
 use crate::config::RelationExtractorConfig;
 use super::checkpoint_bundle::{BundleError, BundleManifest, FileChecksum, CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, ablation_switches, checksum};
