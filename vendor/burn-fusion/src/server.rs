@@ -57,12 +57,9 @@ where
         self.streams
             .register(stream, repr, operation, &mut self.handles)
     }
-    /// An idle stream has no producer or consumer whose fusion boundary a drop
-    /// could affect. Free it immediately; otherwise register exactly the old IR.
+    /// An owner drop is the ordinary queued Drop: it frees the handle only when
+    /// the queue executes it, after every operation registered before it.
     pub(crate) fn drop_tensor(&mut self, stream: StreamId, ir: TensorIr) {
-        if self.streams.drop_if_idle(stream, &ir, &mut self.handles) {
-            return;
-        }
         let operation = UnfusedOp::new(crate::tensor::DropOp { id: ir.id }, stream);
         self.register(stream, OperationIr::Drop(ir), operation);
     }

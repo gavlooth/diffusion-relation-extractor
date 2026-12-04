@@ -1,6 +1,8 @@
 //! Batched exact addresses and counterfactual probability adjoints.
 //! All table operands of the surrogate are private graph-free views. Only the
 //! probability operand participates in its VJP; the hard lookup owns table VJPs.
+//! The surrogate's value is exactly zero: it only carries the counterfactual
+//! VJP, so no forward kernel computes the counterfactual sum.
 use burn::backend::{Backend, AutodiffBackend, Dispatch, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -82,49 +84,6 @@ fn address_kernel(symbols: &View<i32>, orders: &View<i32>, out: &mut View<i32>, 
     let destination = n*out.stride(0)+b*out.stride(1)+t*out.stride(2)+r*out.stride(3);
     out[destination] = address;
 }
-// One output lane owns a complete counterfactual sum; no expanded [slot,bit,row]
-// bank or table gradient bank is materialized.
-#[cube(launch)]
-fn surrogate_kernel(p: &View<f32>, table: &View<f32>, symbols: &View<i32>, local: &View<i32>, start: &View<i32>, end: &View<i32>, out: &mut View<f32>, order: usize, #[comptime] expectation: bool) {
-    let index = ABSOLUTE_POS as usize; let time = p.shape(1); let routes = p.shape(2); let width = p.shape(3); let dim = table.shape(1);
-    if index >= p.shape(0)*time*routes*dim { terminate!(); }
-    let c = index%dim; let r = index/dim%routes; let t = index/(dim*routes)%time; let b = index/(dim*routes*time);
-    let first = start[b*start.stride(0)+t*start.stride(1)]; let last = end[b*end.stride(0)+t*end.stride(1)];
-    let mut total = 0.0f32;
-    if t as i32-first >= order as i32-1i32 && t as i32 <= last {
-        let alphabet = 1usize << width; let rows = power(alphabet,order); let address = local[ix3(local,b,t,r)] as usize;
-        let current = table[(r*rows+address)*table.stride(0)+c*table.stride(1)];
-        let mut slot = 0usize;
-        while slot < order {
-            let source = t-(order-1usize-slot); let stride = power(alphabet,slot);
-            let symbol = symbols[ix3(symbols,b,source,r)] as usize;
-            let mut term = 0.0f32;
-            if comptime!(expectation) {
-                let mut code = 0usize;
-                while code < alphabet {
-                    let mut probability = 1.0f32; let mut bit = 0usize;
-                    while bit < width {
-                        let prob = p[ix4(p,b,source,r,bit)]; let beta = ((code>>bit)&1usize) as f32;
-                        probability *= (1.0f32-prob)+beta*(2.0f32*prob-1.0f32); bit += 1;
-                    }
-                    let candidate = address-symbol*stride+code*stride;
-                    term += probability*table[(r*rows+candidate)*table.stride(0)+c*table.stride(1)]; code += 1;
-                }
-            } else {
-                let mut bit = 0usize;
-                while bit < width {
-                    let sign = 2i32*((symbol>>bit)&1usize) as i32-1i32;
-                    let flipped = (address as i32-sign*((1usize<<bit)*stride) as i32) as usize;
-                    let difference = (current-table[(r*rows+flipped)*table.stride(0)+c*table.stride(1)])*sign as f32;
-                    term += p[ix4(p,b,source,r,bit)]*difference; bit += 1;
-                }
-            }
-            total += term; slot += 1;
-        }
-    }
-    let destination = b*out.stride(0)+t*out.stride(1)+r*out.stride(2)+c*out.stride(3);
-    out[destination] = total;
-}
 // Gather the adjoint by original probability owner. This avoids atomics and
 // sums every lag/order contribution exactly, including repeated source routes.
 #[cube(launch)]
@@ -183,12 +142,9 @@ impl RoutingOps for CubeBackend {
             address_kernel::launch(&client,cubes(&client,out.shape().num_elements()),CubeDim::new_1d(256),symbols.into_tensor_arg(),orders.into_tensor_arg(),out.clone().into_tensor_arg(),alphabet);
         } out
     }
-    fn ngram_surrogate(p: CubeTensor, table: CubeTensor, symbols: CubeTensor, local: CubeTensor, start: CubeTensor, end: CubeTensor, order: usize, expectation: bool) -> CubeTensor {
-        let s=p.shape(); let out=Self::float_empty(Shape::new([s[0],s[1],s[2],table.shape()[1]]),&p.device,DType::F32.into());
-        if out.shape().num_elements()>0 {
-            let client=p.client.clone();
-            surrogate_kernel::launch(&client,cubes(&client,out.shape().num_elements()),CubeDim::new_1d(256),p.into_tensor_arg(),table.into_tensor_arg(),symbols.into_tensor_arg(),local.into_tensor_arg(),start.into_tensor_arg(),end.into_tensor_arg(),out.clone().into_tensor_arg(),order,expectation);
-        } out
+    fn ngram_surrogate(p: CubeTensor, table: CubeTensor, _symbols: CubeTensor, _local: CubeTensor, _start: CubeTensor, _end: CubeTensor, _order: usize, _expectation: bool) -> CubeTensor {
+        let s=p.shape();
+        Self::float_zeros(Shape::new([s[0],s[1],s[2],table.shape()[1]]),&p.device,DType::F32.into())
     }
     fn ngram_surrogate_vjp(g: CubeTensor, p: CubeTensor, table: CubeTensor, symbols: CubeTensor, local: CubeTensor, start: CubeTensor, end: CubeTensor, order: usize, expectation: bool) -> CubeTensor {
         let out=Self::float_empty(p.shape(),&p.device,DType::F32.into());

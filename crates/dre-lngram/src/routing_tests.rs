@@ -17,7 +17,8 @@ fn lngram_config_address_space_is_checked_before_allocation() {
 }
 
 // This oracle is scalar arithmetic over small explicit CUDA operands, not a CPU
-// model backend. The probability VJP is independently checked by differences.
+// model backend. The surrogate's value is zero; its probability VJP is checked
+// against differences of this oracle.
 fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[i32], order: usize, expectation: bool) -> Vec<f64> {
     let (batch,time,routes,width,dim)=(3,8,2,2,3);
     let alphabet=1usize<<width; let rows=alphabet.pow(order as u32);
@@ -52,7 +53,7 @@ fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[
 }
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn lngram_batched_addresses_counterfactual_values_and_adjoints_cuda() {
+fn lngram_batched_addresses_zero_surrogate_and_counterfactual_adjoints_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![1,2,4],vec![5],vec![]],8),&device);
@@ -83,9 +84,8 @@ fn lngram_batched_addresses_counterfactual_values_and_adjoints_cuda() {
         let p=Tensor::from_data(TensorData::new(probabilities.iter().map(|&v|v as f32).collect::<Vec<_>>(),[3,8,2,2]),&device).require_grad();
         let address=local.clone().slice_dim(0,index..index+1).reshape([3,8,2]);
         let output=routing::surrogate(table_tensor.clone().set_require_grad(false),address,&symbols_tensor,&p,&layout,order,expectation);
-        let expected=reference(&symbols,&probabilities,&table,&starts,&ends,order,expectation);
         let values=output.to_data().try_to_vec_as::<f32>().unwrap();
-        for (a,e) in values.iter().zip(&expected) { assert!((*a as f64-e).abs()<3e-5,"value {a} != {e}"); }
+        assert!(values.iter().all(|&value|value==0.0),"the surrogate only carries a gradient");
         let grads=(output*Tensor::from_data(TensorData::new(upstream.clone(),[3,8,2,3]),&device)).sum().backward();
         assert!(table_tensor.grad(&grads).is_none(),"private counterfactual tables must not receive adjoints");
         let actual=p.grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
@@ -98,4 +98,46 @@ fn lngram_batched_addresses_counterfactual_values_and_adjoints_cuda() {
         }
     }}
     device.sync().unwrap();
+}
+
+/// FNV-1a over the bits of every value, in order.
+fn fingerprint<'a>(values: impl IntoIterator<Item = &'a f32>) -> u64 {
+    values.into_iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, value| {
+        value.to_bits().to_le_bytes().iter().fold(hash, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    })
+}
+
+/// The model's Lngram (64 routes of 4 bits, 8-wide rows, orders 2 and 3, one-bit surrogate) on
+/// 4 rows of 512 tokens with packed documents. The surrogate only carries the discretizer's
+/// gradient: a tracked forward equals the untracked one, and the discretizer receives a nonzero
+/// gradient. Prints bit fingerprints of the output and of every gradient, to compare builds;
+/// the table gradients come from an atomic scatter-add and vary from run to run.
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn lngram_training_forward_equals_inference_and_reaches_the_discretizer_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    device.seed(29);
+    let module = LngramConfig::new().with_table_initializer(Initializer::Normal { mean: 0.0, std: 0.5 }).init(&device);
+    let lengths = vec![vec![300, 120, 50, 35], vec![128, 384], vec![197, 270, 10, 31], vec![64, 66, 260, 121]];
+    let layout = BatchLayout::new(DocumentLayout::packed(lengths, 512), &device);
+    let data = (0..4 * 512 * 640).map(|i| ((i * 37 + 11) as f32 * 0.0013).sin()).collect::<Vec<_>>();
+    let input = Tensor::<3>::from_data(TensorData::new(data, [4, 512, 640]), &device).require_grad();
+    let upstream = Tensor::<3>::from_data(TensorData::new((0..4 * 512 * 640).map(|i| ((i * 13 + 5) as f32 * 0.0007).cos())
+        .collect::<Vec<_>>(), [4, 512, 640]), &device);
+    let output = module.forward(input.clone(), &layout);
+    let inference = module.valid().forward(input.clone().inner(), &layout.without_autodiff()).into_data().try_to_vec::<f32>().unwrap();
+    let grads = (output.clone() * upstream).sum().backward();
+    let output = output.into_data().try_to_vec::<f32>().unwrap();
+    let largest = output.iter().zip(&inference).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    eprintln!("{{\"kind\":\"lngram_training_vs_inference\",\"max_abs_difference\":{largest:e}}}");
+    assert!(largest <= 1e-6, "the surrogate changed the forward value by {largest:e}");
+    let read = |x: Tensor<2>| x.into_data().try_to_vec::<f32>().unwrap();
+    let discretizer = read(module.discretizer.weight.val().grad(&grads).unwrap());
+    assert!(discretizer.iter().all(|g| g.is_finite()) && discretizer.iter().any(|&g| g != 0.0), "the discretizer learns through the surrogate");
+    let mut gradients = vec![("input", input.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap()), ("discretizer", discretizer),
+        ("key", read(module.key.weight.val().grad(&grads).unwrap())), ("value", read(module.value.weight.val().grad(&grads).unwrap()))];
+    gradients.extend(module.tables.iter().map(|table| ("table", read(table.weight.val().grad(&grads).unwrap()))));
+    eprintln!("{{\"kind\":\"lngram_fingerprint\",\"output\":\"{:016x}\",{}}}", fingerprint(&output),
+        gradients.iter().enumerate().map(|(i, (name, values))| format!("\"{name}{i}\":\"{:016x}\"", fingerprint(values))).collect::<Vec<_>>().join(","));
 }

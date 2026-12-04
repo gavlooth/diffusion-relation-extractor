@@ -698,8 +698,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                             "nonfinite_failures":usize::from(error.contains("non-finite")||error.contains("nonfinite")),"error":error}))?;
                         // Resource-target overflow fails H070 admission, never a retried/skipped batch.
                         if super::production_recovery::is_fatal_cuda_error(&error)
-                            ||error.contains("pre-birth missing-count target overflow")
-                            ||error.contains("forward surviving slots overflow") {return Err(error);}
+                            ||error.contains("pre-birth missing-count target overflow") {return Err(error);}
                         objective_failure=Some(error);recovery.leave();break;
                     },
                 }

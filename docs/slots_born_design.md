@@ -264,11 +264,14 @@ ceiling, not the physical `max_padded_slots` batch budget, gold count or materia
 Absent is an error; explicit zero is distinct from absence and natural zero births. `max_calls` is
 also supplied explicitly as an operational safety cap, never a diffusion rate or default schedule.
 An explicitly chosen 320 is permitted for a run; it is not a built-in H070 default. Actual memory-byte protection stays.
-A forward state with more surviving trusted facts than `max_slots` cannot be materialized and stops
-training as an input error. A pre-birth count target beyond the remaining slots is never clipped,
-retried or zeroed: training skips that count term and counts the document under
-`missing_beyond_capacity`; evaluation keeps the state as a row without RPS and counts it under
-`missing_beyond_capacity_states`. These counts are reported for H070 admission; they do not end a run.
+A forward state with more surviving facts than `max_slots` keeps the first `max_slots` survivors in
+lifetime order; the other survivors are missing facts beyond the remaining slots, as on a full
+own-trajectory row (until 2026-12-04 such a state stopped training as an input error). A pre-birth
+count target beyond the remaining slots is never clipped, retried or zeroed: training skips that
+count term and counts the document under `missing_beyond_capacity`, as it does for every forward
+state that overflowed, trusted or partly labelled; evaluation keeps the state as a row without RPS
+and counts it under `missing_beyond_capacity_states`. These counts are reported for H070
+admission; they do not end a run.
 
 Immutable-source command: `convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED`.
 Native v14-to-v15 keeps retained weight bytes/IDs, Adam moments/local clocks, retained circuit

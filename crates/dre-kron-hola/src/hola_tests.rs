@@ -284,3 +284,72 @@ fn hola_gpu_empty_rows_and_implicit_empty_cache() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     empty_document_case(dre_core::gpu_device().autodiff());
 }
+
+/// Largest absolute error of `actual` against `expected` and the number of entries outside
+/// the f32-against-f32 tolerance (different summation orders only).
+fn deviation(actual: &[f32], expected: &[f32]) -> (f64, usize) {
+    assert_eq!(actual.len(), expected.len());
+    actual.iter().zip(expected).fold((0.0f64, 0usize), |(largest, bad), (&a, &e)| {
+        let error = (f64::from(a) - f64::from(e)).abs();
+        let wrong = !a.is_finite() || error > 3e-6 + 2e-4 * f64::from(e).abs();
+        (largest.max(if a.is_finite() { error } else { f64::INFINITY }), bad + usize::from(wrong))
+    })
+}
+
+/// Every buffer one HOLA read returns, read through its tensor metadata, and every VJP.
+fn read_buffers(device: &Device, ranges: &[Vec<Range<usize>>], [b, t, h]: [usize; 3], capacity: usize, span: usize)
+    -> Vec<(&'static str, Vec<f32>)> {
+    let q = signal(b * t * h * 32, 3);
+    let k = signal(q.len(), 7);
+    let v = signal(b * t * h * 64, 11);
+    let scores = (0..b * t * h).map(|i| ((i * 7 + i / h) % 13) as f32 * 0.25).collect::<Vec<_>>();
+    let sink = (0..h).map(|i| 0.2 - 0.3 * i as f32).collect::<Vec<_>>();
+    let upstream = signal(v.len(), 17);
+    let plan = HolaPlan::new(ranges, t, span, capacity, device);
+    let tensor = |data: &[f32], c: usize| Tensor::<4>::from_data(TensorData::new(data.to_vec(), [b, t, h, c]), device);
+    let (output, schedule, expiry, stats) = <Dispatch as HolaOps>::hola_read(tensor(&q, 32).into_dispatch(),
+        tensor(&k, 32).into_dispatch(), tensor(&v, 64).into_dispatch(), tensor(&scores, 1).into_dispatch(),
+        plan.map.clone().into_dispatch(), plan.documents.clone().into_dispatch(),
+        Tensor::<1>::from_data(TensorData::new(sink.clone(), [h]), device).into_dispatch(), capacity, span, plan.snapshots);
+    // Only written entries: snapshots that exist, and expiry inside documents.
+    let mut schedule = values(Tensor::<1>::from_dispatch(schedule));
+    schedule.truncate(plan.snapshots * h * capacity);
+    let expiry = values(Tensor::<3>::from_dispatch(expiry));
+    let expiry = (0..b * t * h).filter(|i| ranges[i / (t * h)].iter().any(|doc| doc.contains(&(i / h % t))))
+        .map(|i| expiry[i]).collect();
+    let autodiff = device.clone().autodiff();
+    let parameter = |data: &[f32], c: usize| Tensor::<4>::from_data(TensorData::new(data.to_vec(), [b, t, h, c]), &autodiff).require_grad();
+    let (gq, gk, gv) = (parameter(&q, 32), parameter(&k, 32), parameter(&v, 64));
+    let gsink = Tensor::<1>::from_data(TensorData::new(sink, [h]), &autodiff).require_grad();
+    let plan = HolaPlan::new(ranges, t, span, capacity, &autodiff);
+    let read_output = read(gq.clone(), gk.clone(), gv.clone(), Tensor::from_data(TensorData::new(scores, [b, t, h, 1]), &autodiff), &plan, gsink.clone());
+    let grads = (read_output * Tensor::<4>::from_data(TensorData::new(upstream, [b, t, h, 64]), &autodiff)).sum().backward();
+    vec![("output", values(Tensor::<4>::from_dispatch(output))), ("schedule", schedule), ("expiry", expiry),
+        ("stats", values(Tensor::<4>::from_dispatch(stats))),
+        ("dq", values(gq.grad(&grads).unwrap())), ("dk", values(gk.grad(&grads).unwrap())),
+        ("dv", values(gv.grad(&grads).unwrap())), ("dsink", values(gsink.grad(&grads).unwrap()))]
+}
+
+/// CUDA pads the rows of a fresh buffer whose last dimension is not a power of two: `stats` and
+/// `auxiliary` (`[B,T,H,2]`) always, `expiry` (`[B,T,H]`) for an odd head count. Every buffer and
+/// VJP must agree with the NdArray implementation, on 3 heads and on the model's shape: 4 rows of
+/// 512 tokens with 4 packed documents each, 4 heads, logical span 256 and capacity 64.
+#[test]
+#[ignore = "requires DRE_TEST_GPU=1 on a configured GPU"]
+fn hola_gpu_every_buffer_and_vjp_matches_cpu_on_padded_and_model_shapes() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let odd = vec![vec![0..19, 19..87], vec![2..75, 80..89]];
+    let model = vec![vec![0..300, 300..420, 420..470, 470..505], vec![0..128, 128..512],
+        vec![3..200, 200..470, 470..480, 480..511], vec![0..64, 64..130, 130..390, 390..511]];
+    let mut failures = Vec::new();
+    for (name, ranges, dims, capacity, span) in [("odd", odd, [2, 91, 3], 7, 35), ("model", model, [4, 512, 4], 64, 256)] {
+        let gpu = read_buffers(&dre_core::gpu_device(), &ranges, dims, capacity, span);
+        let cpu = read_buffers(&Device::ndarray(), &ranges, dims, capacity, span);
+        for ((buffer, actual), (_, expected)) in gpu.iter().zip(&cpu) {
+            let (largest, wrong) = deviation(actual, expected);
+            eprintln!("{}", format_args!("{{\"kind\":\"hola_gpu_vs_cpu\",\"shape\":\"{name}\",\"buffer\":\"{buffer}\",\"entries\":{},\"max_abs_error\":{largest:e},\"wrong\":{wrong}}}", actual.len()));
+            if wrong > 0 { failures.push(format!("{name} {buffer}: {wrong} of {} wrong, max error {largest:e}", actual.len())); }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

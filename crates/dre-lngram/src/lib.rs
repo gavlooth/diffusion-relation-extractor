@@ -261,11 +261,11 @@ impl Lngram {
                 Some(probabilities) => {
                     // Disabling retention also detaches this private copy. Plain detach preserves a
                     // parameter leaf's gradient and would compute unused counterfactual table adjoints.
+                    // Exactly zero in the forward; its gradient w.r.t. the logits is the surrogate.
                     let surrogate = routing::surrogate(table.set_require_grad(false), local,
                         &symbols, probabilities, layout, order,
                         self.surrogate == SurrogateGradient::LocalExpectation);
-                    // Forward value unchanged; the gradient of `surrogate` w.r.t. the logits is the surrogate.
-                    memory + (surrogate.clone() - surrogate.detach()).mul_scalar(self.surrogate_scale)
+                    memory + surrogate.mul_scalar(self.surrogate_scale)
                 }
                 None => memory,
             };

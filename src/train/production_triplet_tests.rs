@@ -752,6 +752,57 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
     assert_eq!(report["objective_partition"]["inverse_time_extra_nll"],json!(f64::from(extra)));
 }
 
+/// A forward row whose surviving facts outnumber `max_slots`: two facts survive the sampled
+/// level and one slot is allowed. The row keeps the first survivor in lifetime order; the other
+/// is a missing fact beyond the remaining slots, so the document has no count term and is
+/// counted under `missing_beyond_capacity`, whether its labels are trusted or partial, and the
+/// batch trains instead of failing.
+#[test]
+fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
+    use DenoisingMetric as M;
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    let one=gold_identities(&partial,&config).unwrap();
+    let mut trusted=partial.clone();
+    trusted.record.id="trusted-forward-two".into();trusted.trusted_facts=Some(vec![one[0],[2,one[0][1],one[0][2]]]);
+    let mut labelled=partial.clone();
+    labelled.record.id="partial-forward-two".into();
+    let mut second=labelled.record.relations.iter().find(|fact|fact.subject==one[0][0]&&fact.object==one[0][1]).unwrap().clone();
+    second.subject=2;labelled.record.relations.push(second);
+    let examples=vec![trusted,labelled];
+    assert!(examples.iter().all(|example|gold_identities(example,&config).unwrap().len()==2));
+    let both_survive=|seed:u64,index:usize|{
+        let key=source_key(&examples[index],0,index,seed);
+        let level=f64::from(indexed_uniform(seed,key,0,0,0,TIME_PURPOSE))+0.5/16_777_216.0;
+        creation_order(2,seed,key).iter().all(|&(_,lifetime)|lifetime>=level)
+    };
+    let seed=(0..100_000u64).find(|&seed|(0..examples.len()).all(|index|both_survive(seed,index))).unwrap();
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let labels=config.ontology.labels.len();
+    let limits=crate::train::production_loop::ProductionOptions::default().packing_limits(&config);
+    let max_slots=1;
+    let mut metrics=vec![0.0f32;JOINT_METRIC_WIDTH];
+    for plan in triplet_plans(&examples,&limits,max_slots).unwrap() {
+        let rows=plan.placement.len();
+        let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
+        let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        assert!(host(objective.total.clone().inner())[0].is_finite());
+        assert!(objective.gradients.is_some(),"an attached objective has gradients");
+        for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
+    }
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(2.0,0.0));
+    assert_eq!((metrics[M::LabelledFacts as usize],metrics[M::PreBirthSlots as usize],metrics[M::AssignedFacts as usize]),(4.0,2.0,2.0),
+        "each row holds its first survivor in its one slot");
+    assert_eq!((metrics[M::CountOverflows as usize],metrics[M::CountTargets as usize]),(2.0,0.0),
+        "both documents are counted beyond capacity, none scored");
+    assert_eq!(denoising_values_report(&metrics)["missing_beyond_capacity"].as_f64(),Some(2.0));
+}
+
 /// The batched objective equals the sum of each document's objective alone (a microbatch of one):
 /// the objective without the linker term, every summed metric, the gradients of head and circuit
 /// parameters, and the circuit flows, at f32 tolerance. Five documents through both branches, trusted and partial, two of

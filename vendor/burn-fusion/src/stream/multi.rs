@@ -293,41 +293,6 @@ impl<R: FusionRuntime> MultiStream<R> {
         #[cfg(feature = "test-util")]
         crate::inspect::emit_handle_snapshot(id, handles.handle_ids().copied());
     }
-    /// Direct last-use release is safe only when no operation is pending. In
-    /// particular, do not turn an owner-thread Drop into a deferred foreign Drop:
-    /// that would change fusion boundaries and could retain memory longer.
-    pub(crate) fn drop_if_idle(
-        &mut self,
-        id: StreamId,
-        ir: &burn_ir::TensorIr,
-        handles: &mut HandleContainer<R::FusionHandle>,
-    ) -> bool {
-        // A/B probe: the direct idle release is disabled; every drop takes the
-        // ordinary queued path, exactly as upstream Burn does.
-        if cfg!(not(test)) {
-            return false;
-        }
-        let Some(stream) = self.streams.get_mut(&id) else {
-            // Preserve normal registration/stream creation for a tensor that
-            // has never participated in this stream's operation queue.
-            return false;
-        };
-        if !stream.queue.global.is_empty() {
-            return false;
-        }
-        self.shared_sources.remove(&ir.id);
-        stream.queue.variables.remove(&ir.id);
-        handles.remove_handle(ir.id);
-        R::free_handle(handles, ir, crate::OperationRan::Yes);
-        stream.cursor += 1;
-        stream.queue.flush_deferred(handles);
-        #[cfg(feature = "memory-checks")]
-        self.memory_checks.check(&self.streams, handles);
-        #[cfg(feature = "test-util")]
-        crate::inspect::emit_handle_snapshot(id, handles.handle_ids().copied());
-        true
-    }
-
 
     /// How a cross-thread read of `ir` on `id`'s stream must be served — see
     /// [`ReadPlan`].

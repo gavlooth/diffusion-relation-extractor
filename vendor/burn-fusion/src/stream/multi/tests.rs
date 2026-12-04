@@ -2165,24 +2165,6 @@ fn a_stall_consumes_the_block_it_was_going_to_run() {
 }
 
 #[test]
-fn idle_owner_drop_frees_now_and_preserves_execution_cursor() {
-    let mut setup = TestSetup::new();
-    let (input, output) = (TensorId::new(0), TensorId::new(1));
-    setup.handles.register_handle(input, TestHandle);
-    setup.register_exp(input, output);
-    setup.streams.drain(&mut setup.handles, setup.id);
-    let before = setup.streams.streams[&setup.id].cursor;
-    assert!(setup.streams.drop_if_idle(
-        setup.id, &tensor_ir(input, TensorStatus::ReadWrite), &mut setup.handles,
-    ));
-    assert!(!setup.handles.has_handle(&input));
-    assert!(setup.handles.has_handle(&output));
-    assert_eq!(setup.num_pending(), 0);
-    assert_eq!(setup.streams.streams[&setup.id].cursor, before + 1);
-    assert!(!setup.streams.streams[&setup.id].queue.variables.contains_key(&input));
-}
-
-#[test]
 fn pending_owner_drop_keeps_input_until_its_reader_executes() {
     let mut server = FusionServer::<TestRuntime>::init(TestDevice::default().to_id());
     let stream = StreamId::current();
@@ -2201,7 +2183,7 @@ fn pending_owner_drop_keeps_input_until_its_reader_executes() {
 }
 
 #[test]
-fn idle_owner_drop_releases_error_and_shared_source_metadata() {
+fn queued_owner_drop_releases_error_and_shared_source_metadata() {
     let mut setup = TestSetup::new();
     let (input, output) = (TensorId::new(0), TensorId::new(1));
     setup.handles.register_handle(input, TestHandle);
@@ -2209,26 +2191,61 @@ fn idle_owner_drop_releases_error_and_shared_source_metadata() {
     setup.streams.drain(&mut setup.handles, setup.id);
     setup.handles.set_error(input, TensorError::new(ExecutionError::generic("fixture error")));
     setup.streams.shared_sources.insert(input);
-    assert!(setup.streams.drop_if_idle(
-        setup.id, &tensor_ir(input, TensorStatus::ReadWrite), &mut setup.handles,
-    ));
-    assert!(setup.handles.error(&input).is_none());
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    setup.streams.register(
+        setup.id, burn_ir::OperationIr::Drop(tensor_ir(input, TensorStatus::ReadWrite)),
+        UnfusedOp::new(DropOp { id: input, ran: ran.clone() }, setup.id), &mut setup.handles,
+    );
     assert!(!setup.streams.shared_sources.contains(&input));
+    setup.streams.drain(&mut setup.handles, setup.id);
+    assert!(ran.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(setup.handles.error(&input).is_none());
     assert_eq!(setup.handles.num_handles(), 1);
 }
 
 #[test]
 fn owner_drop_without_an_existing_stream_uses_normal_registration() {
-    let mut setup = TestSetup::new();
     let input = TensorId::new(0);
-    setup.handles.register_handle(input, TestHandle);
-    assert!(!setup.streams.drop_if_idle(
-        setup.id, &tensor_ir(input, TensorStatus::ReadWrite), &mut setup.handles,
-    ));
-    assert!(setup.handles.has_handle(&input));
+    let stream = StreamId::current();
     let mut server = FusionServer::<TestRuntime>::init(TestDevice::default().to_id());
     server.handles.register_handle(input, TestHandle);
-    server.drop_tensor(setup.id, tensor_ir(input, TensorStatus::ReadWrite));
-    server.drain_stream(setup.id);
+    server.drop_tensor(stream, tensor_ir(input, TensorStatus::ReadWrite));
+    server.drain_stream(stream);
     assert!(!server.handles.has_handle(&input));
+}
+
+/// The ids of the Drop operations the fusion server registers.
+struct DropRegistrations(std::sync::Mutex<Vec<TensorId>>);
+
+impl crate::observer::FusionObserver for DropRegistrations {
+    fn registered(&self, operation: &burn_ir::OperationIr) {
+        if let burn_ir::OperationIr::Drop(tensor) = operation {
+            self.0.lock().unwrap().push(tensor.id);
+        }
+    }
+    fn block_starts(&self, _block: crate::observer::BlockOperations<'_>) {}
+    fn block_ran(&self) {}
+}
+
+/// An owner drop on a stream with nothing pending is registered as an ordinary queued Drop,
+/// like any other drop; no direct release bypasses the queue. Ids no other test uses keep the
+/// process-wide observer's record to this test.
+#[test]
+fn idle_owner_drop_is_registered_as_a_queued_drop() {
+    let drops = std::sync::Arc::new(DropRegistrations(std::sync::Mutex::new(Vec::new())));
+    let _watching = crate::observer::FusionObservation::new(drops.clone());
+    let mut server = FusionServer::<TestRuntime>::init(TestDevice::default().to_id());
+    let stream = StreamId::current();
+    let (input, output) = (TensorId::new(7_340_033), TensorId::new(7_340_034));
+    server.handles.register_handle(input, TestHandle);
+    server.register(
+        stream, exp_op(input, output),
+        UnfusedOp::new(ReadOp { input, out: output }, stream),
+    );
+    server.drain_stream(stream);
+    server.drop_tensor(stream, tensor_ir(input, TensorStatus::ReadWrite));
+    assert!(drops.0.lock().unwrap().contains(&input), "the idle drop is a registered Drop operation");
+    server.drain_stream(stream);
+    assert!(!server.handles.has_handle(&input));
+    assert!(server.handles.has_handle(&output));
 }

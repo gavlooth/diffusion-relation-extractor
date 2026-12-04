@@ -347,3 +347,65 @@ fn kron_reference_packing_offset_invalid_resets_and_directional_order() {
     let skipped = reference::scan(&[tokens[0].clone(), tokens[2].clone()], &[true; 2], &[true, false]);
     assert_eq!(frozen.hidden[2], skipped.hidden[1]);
 }
+
+/// The scan's hidden values, surprises and six VJPs on `device` for packed documents of
+/// `lengths` per row (`[B,T,H]`, tile `tile`).
+fn scan_buffers(device: &Device, lengths: &[Vec<usize>], [batch, time, heads]: [usize; 3], tile: usize) -> Vec<Vec<f32>> {
+    let cells = batch * time * heads;
+    let inputs: [Tensor<4>; 6] = std::array::from_fn(|group| {
+        let data = (0..cells * WIDTHS[group]).map(|index| {
+            let signal = ((index * 13 + group * 29 + 1) as f32 * 0.037).sin();
+            match group { 3 => 0.86 + signal * 0.06, 4 => 0.51 + signal * 0.11, 5 => 0.64 + signal * 0.12, _ => signal * 0.15 }
+        }).collect::<Vec<_>>();
+        Tensor::<4>::from_data(TensorData::new(data, [batch, time, heads, WIDTHS[group]]), device).require_grad()
+    });
+    let (mut valid, mut reset) = (vec![0.0f32; batch * time], vec![0.0f32; batch * time]);
+    for (b, row) in lengths.iter().enumerate() {
+        let mut first = 0;
+        for &length in row {
+            reset[b * time + first] = 1.0;
+            valid[b * time + first..b * time + first + length].fill(1.0);
+            first += length;
+        }
+    }
+    let mask = |data: Vec<f32>| Tensor::<2>::from_data(TensorData::new(data, [batch, time]), device);
+    let output = scan(inputs[0].clone(), inputs[1].clone(), inputs[2].clone(), inputs[3].clone(),
+        inputs[4].clone(), inputs[5].clone(), mask(valid), mask(reset), tile);
+    let adjoint = |width: usize, salt: usize| Tensor::<4>::from_data(TensorData::new((0..cells * width)
+        .map(|i| ((i * 7 + salt) as f32 * 0.021).cos()).collect::<Vec<_>>(), [batch, time, heads, width]), device);
+    let grads = ((output.hidden.clone() * adjoint(64, 3)).sum() + (output.surprise.clone() * adjoint(1, 5)).sum()).backward();
+    let mut buffers = vec![output.hidden.into_data().to_vec::<f32>().unwrap(), output.surprise.into_data().to_vec::<f32>().unwrap()];
+    buffers.extend(inputs.iter().map(|input| input.grad(&grads).unwrap().into_data().to_vec::<f32>().unwrap()));
+    buffers
+}
+
+/// Every buffer the scan writes by flat index has a power-of-two row width (32, 64 or 1), so
+/// CUDA's pitched allocation never pads it. Hidden values, surprises and all six VJPs must agree
+/// with the NdArray implementation on 3 heads with odd lengths and on the model's shape: 4 rows
+/// of 512 tokens with 4 packed documents each, 4 heads, tile 16.
+#[test]
+#[ignore = "GPU numerical gate; requires DRE_TEST_GPU=1"]
+fn kron_scan_gpu_matches_cpu_on_odd_and_model_shapes() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let names = ["hidden", "surprise", "dq", "dk", "dv", "dalpha", "derase", "dwrite"];
+    let mut failures = Vec::new();
+    for (shape, lengths, dims, tile) in [
+        ("odd", vec![vec![5, 17, 9], vec![37], vec![1, 30]], [3, 37, 3], 7),
+        ("model", vec![vec![300, 120, 50, 35], vec![128, 384], vec![197, 270, 10, 31], vec![64, 66, 260, 121]], [4, 512, 4], 16),
+    ] {
+        let gpu = scan_buffers(&dre_core::gpu_device().autodiff(), &lengths, dims, tile);
+        let cpu = scan_buffers(&Device::ndarray().autodiff(), &lengths, dims, tile);
+        for ((name, actual), expected) in names.iter().zip(&gpu).zip(&cpu) {
+            let rms = (expected.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / expected.len() as f64).sqrt();
+            let (mut largest, mut wrong) = (0.0f64, 0usize);
+            for (&a, &e) in actual.iter().zip(expected) {
+                let error = (f64::from(a) - f64::from(e)).abs();
+                largest = largest.max(if a.is_finite() { error } else { f64::INFINITY });
+                wrong += usize::from(!a.is_finite() || error > (2e-7f64).max(rms * 2e-5) + 4e-4 * f64::from(e).abs());
+            }
+            eprintln!("{}", format_args!("{{\"kind\":\"kron_gpu_vs_cpu\",\"shape\":\"{shape}\",\"buffer\":\"{name}\",\"entries\":{},\"max_abs_error\":{largest:e},\"wrong\":{wrong}}}", actual.len()));
+            if wrong > 0 { failures.push(format!("{shape} {name}: {wrong} of {} wrong, max error {largest:e}", actual.len())); }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

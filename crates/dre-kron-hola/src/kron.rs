@@ -5,7 +5,9 @@
 //! learned per-head biases. The shared mixer projections apply those biases;
 //! this recurrence consumes the gates directly and returns their VJPs.
 //! Input views retain their strides; newly allocated gradient outputs use dense
-//! `[B,T,H,C]` indexing without borrowing mutable tensors through `ix`.
+//! `[B,T,H,C]` indexing without borrowing mutable tensors through `ix`. Their
+//! widths (32, 64, 1) are powers of two, so a pitched CUDA allocation has no row
+//! padding; `empty` asserts it.
 use burn::backend::{TensorMetadata, ops::FloatTensorOps};
 use burn::{prelude::Shape, tensor::DType};
 use burn_cubecl::{CubeBackend, tensor::CubeTensor};
@@ -357,6 +359,7 @@ fn empty(reference: &CubeTensor, dims: impl Into<Shape>) -> CubeTensor {
     checked_elements(shape.as_slice());
     let tensor = CubeBackend::float_empty(shape, &reference.device, DType::F32.into());
     assert_u32_tensor(&tensor);
+    assert!(tensor.is_contiguous(), "Kron indexes its outputs as dense buffers");
     tensor
 }
 

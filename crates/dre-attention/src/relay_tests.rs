@@ -444,3 +444,104 @@ fn hybrid_source_attention_forced_split_matches_forward_and_backward_oracle() {
         }
     }
 }
+
+/// Source attention (`relay` adds the document's 16 relay keys) on `device`: the output, the
+/// q/k/v (and relay) VJPs, and with the CubeCL kernel the FP32 normalizer read through its tensor
+/// metadata as log-sum-exp per `[B,H,T]` query. Source inputs are `[B,T,H,64]` buffers viewed as
+/// `[B,H,T,64]`, as the layers pass them.
+fn source_attention_buffers(device: &Device, lengths: &[Vec<usize>], [batch, tokens, heads]: [usize; 3],
+    data: &[Vec<f32>; 6], relay: bool, kernel: bool) -> Vec<Vec<f32>> {
+    let layout = BatchLayout::new(DocumentLayout::packed(lengths.to_vec(), tokens), device);
+    let documents = layout.host.document_capacity();
+    let source = |data: &[f32]| Tensor::<4>::from_data(TensorData::new(data.to_vec(), [batch, tokens, heads, 64]), device)
+        .require_grad();
+    let relays = |data: &[f32]| Tensor::<4>::from_data(TensorData::new(data.to_vec(), [documents, heads, 16, 64]), device)
+        .require_grad();
+    let (q, k, v, rk, rv) = (source(&data[0]), source(&data[1]), source(&data[2]), relays(&data[3]), relays(&data[4]));
+    let view = |x: &Tensor<4>| x.clone().swap_dims(1, 2);
+    let (output, normalization) = match (relay, kernel) {
+        (false, true) => { let (o, n) = crate::attention_kernel::run_attention(view(&q), view(&k), view(&v), &layout); (o, Some(n)) }
+        (true, true) => {
+            let (o, n) = crate::relay_attention_kernel::run_relay_windowed_attention(view(&q), view(&k), view(&v), rk.clone(), rv.clone(), &layout);
+            (o, Some(n))
+        }
+        (false, false) => (crate::oracle::oracle_windowed_attention(view(&q), view(&k), view(&v), &layout), None),
+        (true, false) => (burn_source_oracle(view(&q), view(&k), view(&v), rk.clone(), rv.clone(), &layout), None),
+    };
+    let upstream = Tensor::<4>::from_data(TensorData::new(data[5].clone(), [batch, heads, tokens, 64]), device);
+    let grads = (output.clone() * upstream).sum().backward();
+    let read = |x: Tensor<4>| x.into_data().try_to_vec::<f32>().unwrap();
+    let mut buffers = vec![read(output), read(q.grad(&grads).unwrap()), read(k.grad(&grads).unwrap()), read(v.grad(&grads).unwrap())];
+    if relay { buffers.extend([read(rk.grad(&grads).unwrap()), read(rv.grad(&grads).unwrap())]); }
+    if let Some(normalization) = normalization {
+        buffers.push(read(normalization).chunks(2).map(|pair| pair[0] + pair[1].ln()).collect());
+    }
+    buffers
+}
+
+/// CUDA pads fresh rows whose width is not a power of two (the `[B,H,T,2]` normalizer); the
+/// kernels write their `[..,64]` outputs and VJPs by flat index. Both source kernels must agree
+/// with the Burn oracle on NdArray, and their normalizer with an f64 log-sum-exp, on 3 heads with
+/// odd lengths and on the model's shape: 4 rows of 512 tokens with 4 packed documents, 10 heads.
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn source_attention_kernels_match_cpu_oracle_on_odd_and_model_shapes() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let mut failures = Vec::new();
+    for (shape, lengths, [batch, tokens, heads]) in [
+        ("odd", vec![vec![5, 17, 9], vec![37]], [2, 37, 3]),
+        ("model", vec![vec![300, 120, 50, 35], vec![128, 384], vec![197, 270, 10, 31], vec![64, 66, 260, 121]], [4, 512, 10]),
+    ] {
+        let documents = lengths.iter().map(Vec::len).sum::<usize>();
+        let cells = batch * tokens * heads * 64;
+        let data: [Vec<f32>; 6] = std::array::from_fn(|group| {
+            let n = if group == 3 || group == 4 { documents * heads * 16 * 64 } else { cells };
+            (0..n).map(|i| ((i * 31 + group * 7 + 1) as f32 * 0.0021).sin()).collect()
+        });
+        // Document of every position, -1 on padding.
+        let mut document = vec![-1isize; batch * tokens];
+        let mut next = 0isize;
+        for (row, row_lengths) in lengths.iter().enumerate() {
+            let mut first = 0;
+            for &length in row_lengths {
+                document[row * tokens + first..row * tokens + first + length].fill(next);
+                next += 1; first += length;
+            }
+        }
+        for relay in [false, true] {
+            let kernel = source_attention_buffers(&gpu_device().autodiff(), &lengths, [batch, tokens, heads], &data, relay, true);
+            let oracle = source_attention_buffers(&Device::ndarray().autodiff(), &lengths, [batch, tokens, heads], &data, relay, false);
+            // The f64 log-sum-exp of every query's eligible scores; padding keeps the kernel's (0, 1).
+            let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(&a, &b)| f64::from(a) * f64::from(b)).sum::<f64>() / 8.0;
+            let mut lse = vec![0.0f32; batch * heads * tokens];
+            for b in 0..batch { for h in 0..heads { for t in 0..tokens {
+                let d = document[b * tokens + t];
+                if d < 0 { continue; }
+                let query = &data[0][((b * tokens + t) * heads + h) * 64..][..64];
+                let mut scores = (t.saturating_sub(crate::LOCAL_ATTENTION_RADIUS)..(t + crate::LOCAL_ATTENTION_RADIUS + 1).min(tokens))
+                    .filter(|&key| document[b * tokens + key] == d)
+                    .map(|key| dot(query, &data[1][((b * tokens + key) * heads + h) * 64..][..64])).collect::<Vec<_>>();
+                if relay {
+                    scores.extend((0..16).map(|slot| dot(query, &data[3][((d as usize * heads + h) * 16 + slot) * 64..][..64])));
+                }
+                let maximum = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                lse[(b * heads + h) * tokens + t] = (maximum + scores.iter().map(|s| (s - maximum).exp()).sum::<f64>().ln()) as f32;
+            }}}
+            let mut names = vec!["output", "dq", "dk", "dv"];
+            if relay { names.extend(["drelay_k", "drelay_v"]); }
+            let expected = oracle.iter().chain(std::iter::once(&lse));
+            for ((name, actual), expected) in names.into_iter().chain(["log_sum_exp"]).zip(&kernel).zip(expected) {
+                let (mut largest, mut wrong) = (0.0f64, 0usize);
+                for (&a, &e) in actual.iter().zip(expected) {
+                    let error = (f64::from(a) - f64::from(e)).abs();
+                    largest = largest.max(if a.is_finite() { error } else { f64::INFINITY });
+                    wrong += usize::from(!a.is_finite() || error > 1e-4 + 1e-4 * f64::from(e).abs());
+                }
+                let kind = if relay { "relay" } else { "local" };
+                eprintln!("{}", format_args!("{{\"kind\":\"attention_gpu_vs_cpu\",\"kernel\":\"{kind}\",\"shape\":\"{shape}\",\"buffer\":\"{name}\",\"entries\":{},\"max_abs_error\":{largest:e},\"wrong\":{wrong}}}", actual.len()));
+                if actual.len() != expected.len() || wrong > 0 { failures.push(format!("{kind} {shape} {name}: {wrong} of {} wrong, max error {largest:e}", actual.len())); }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

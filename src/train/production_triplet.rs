@@ -452,7 +452,7 @@ fn count_state(input:&dre_relations::triplet_head::CountLawInput,example:usize,d
     covered:usize,revealed_covered:usize)->Result<CountState,String>{
     let width=input.pooled.dims()[1];
     let missing=doc.gold.len().checked_sub(covered).ok_or("more distinct covered identities than references")?;
-    let beyond_capacity=doc.complete&&missing>=input.prior_log_masses.len();
+    let beyond_capacity=(doc.complete&&missing>=input.prior_log_masses.len())||doc.overflow;
     Ok(CountState{example,key:doc.key,own:doc.own,call,level,slots:input.slots,n_hat:input.n_hat,empty_mass:input.empty_mass,
         max_slots:input.max_slots,pooled:host(input.pooled.clone().reshape([width]).inner()),prior_log_masses:input.prior_log_masses.clone(),
         gold:doc.gold.len(),covered,revealed_covered,target:(doc.complete&&!beyond_capacity).then_some(missing),beyond_capacity,
@@ -583,8 +583,10 @@ fn forward_hidden_extra_weight(own:bool,level:f64)->f64{
 struct BatchDocument { index:usize, packed:usize, range:std::ops::Range<usize> }
 
 /// One document's draws for this occurrence. `order`: its facts by descending forward lifetime
-/// (`creation_order`); a forward row's `survivors` are the first of them.
-struct Occurrence { key:u64, sampled_level:f64, soft:bool, own:bool, gold:Vec<GoldTriplet>, complete:bool, order:Vec<(usize,f64)>, survivors:Vec<Survivor> }
+/// (`creation_order`); a forward row's `survivors` are the first of them, at most `max_slots`.
+/// `overflow`: more facts survived than `max_slots`; the rest are missing beyond the remaining slots.
+struct Occurrence { key:u64, sampled_level:f64, soft:bool, own:bool, gold:Vec<GoldTriplet>, complete:bool, order:Vec<(usize,f64)>,
+    survivors:Vec<Survivor>, overflow:bool }
 
 /// One occurrence's own/forward choice: the registered draw against this update's own-trajectory
 /// probability (0 during a warm-up). At probability 0.5 it is exactly the draw `< 0.5` of the mix.
@@ -704,9 +706,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let own=own_trajectory(own_probability,rng_seed,key);
             let gold=gold_triplets(example,config,&source,&documents[row])?;
             let order=creation_order(gold.len(),rng_seed,key);
-            let survivors=if own{Vec::new()}else{forward_slots(&gold,&order,sampled_level,rng_seed,key)};
-            if survivors.len()>max_slots{return Err(format!("forward surviving slots overflow for {}: {} > {max_slots}",example.record.id,survivors.len()));}
-            docs.push(Occurrence{key,sampled_level,soft,own,gold,complete:example.trusted_facts.is_some(),order,survivors});
+            let mut survivors=if own{Vec::new()}else{forward_slots(&gold,&order,sampled_level,rng_seed,key)};
+            // A row holds at most `max_slots` facts. The first survivors in lifetime order take the
+            // slots; the others are missing facts beyond the remaining slots, as on a full own row:
+            // no count term, counted under `missing_beyond_capacity` whether trusted or partial.
+            let overflow=survivors.len()>max_slots;
+            survivors.truncate(max_slots);
+            docs.push(Occurrence{key,sampled_level,soft,own,gold,complete:example.trusted_facts.is_some(),order,survivors,overflow});
         }
         let exposure=docs.iter().map(|doc|doc.own&&max_calls>1).collect::<Vec<_>>();
         let plain=exposure.contains(&true).then(||source.without_autodiff());
@@ -881,7 +887,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
             let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
                 .map_err(|e|format!("{}: {e}",examples[batch[row].index].record.id))? {
-                CountTarget::Unknown=>(None,Tensor::zeros([1],device),false),
+                CountTarget::Unknown=>(None,Tensor::zeros([1],device),doc.overflow),
                 CountTarget::BeyondCapacity=>(None,Tensor::zeros([1],device),true),
                 CountTarget::Scored{missing,nll}=>(Some(missing),nll,false),
             };
