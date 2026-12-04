@@ -75,21 +75,6 @@ impl LocalGlobalRelayAttention {
         self
     }
 
-    /// Explicit A4→A5 growth: a former terminal stage gains independently trainable relay Q/O.
-    /// Values come from an earlier task-connected hybrid; new parameter IDs carry no donor Adam state.
-    pub fn copy_relay_update_from(&mut self, donor: &Self) {
-        use burn::module::{ModuleMapper, Param};
-        struct FreshParameters;
-        impl ModuleMapper for FreshParameters {
-            fn map_float<const D: usize>(&mut self, parameter: Param<Tensor<D>>) -> Param<Tensor<D>> {
-                Param::from_tensor(parameter.val().detach())
-            }
-        }
-        assert!(self.relay_query.is_none() && self.relay_output.is_none(), "only a former terminal stage gains relay updates");
-        self.relay_query = Some(donor.relay_query.as_ref().expect("donor updates relays").clone().map(&mut FreshParameters));
-        self.relay_output = Some(donor.relay_output.as_ref().expect("donor updates relays").clone().map(&mut FreshParameters));
-    }
-
     /// Inputs are source readouts `[B,T,d]` and document-indexed relay readouts `[D,16,d]`.
     /// The optional relay update is absent at the terminal hybrid stage; source math is unchanged.
     /// The host document ordering indexes relay rows. All outputs use the same pre-stage inputs.

@@ -3,16 +3,13 @@ use std::fmt;
 use burn::prelude::*;
 use dre_encoder::{Backbone15Config,EncoderConfig,FactorizedEmbeddingConfig};
 use dre_relations::triplet_head::TripletDenoiserConfig;
-use dre_text::{Ontology,OverlayError};
+use dre_text::{Ontology,OntologyError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
 /// H070: local EMPTY, learned slot births, trusted pre-opening missing-count supervision.
-/// Earlier chain bundles are explicit immutable conversion inputs, never native resume layouts.
 /// H096: the count network scores every missing count from one state vector (pooled projections,
-/// ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m; v15 bundles
-/// convert with `convert_bundle count-inputs` (H095's v16 shape was never written outside tests).
-/// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q); a v17
-/// residual was fitted under the level-blind p_H062(C = n̂ + m), and v17 bundles convert with `count_fit reset`.
+/// ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m.
+/// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q).
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v18";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
@@ -100,7 +97,7 @@ impl OntologyConfig {
         }
         Ok(())
     }
-    pub fn ontology(&self)->Result<Ontology,OverlayError>{Ontology::new(self.labels.clone(),Some(&self.no_relation))}
+    pub fn ontology(&self)->Result<Ontology,OntologyError>{Ontology::new(self.labels.clone(),Some(&self.no_relation))}
     pub fn no_relation_index(&self)->Option<usize>{self.labels.iter().position(|s|*s==self.no_relation)}
 }
 #[derive(Config,Debug)]
@@ -228,7 +225,7 @@ impl RelationExtractorConfig {
             .with_output_schemas(schemas).with_default_output_schema(default_schema)
     }
     pub fn no_relation_label(&self)->usize {self.ontology.no_relation_index().expect("validated NO_RELATION")}
-    pub fn ontology(&self)->Result<Ontology,OverlayError>{self.ontology.ontology()}
+    pub fn ontology(&self)->Result<Ontology,OntologyError>{self.ontology.ontology()}
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|e|e.to_string())?;
         Self::from_bundle_value(value)

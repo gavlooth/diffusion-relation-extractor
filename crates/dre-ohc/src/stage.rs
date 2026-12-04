@@ -145,22 +145,6 @@ pub struct OhcRead {
 }
 
 impl OhcStage {
-    /// Initializes a newly inserted wrapper as an FP32 identity without disabling learning.
-    ///
-    /// Only the residual-write scale and mixer channels are zeroed. Read/write gates and
-    /// stream normalization keep their normal initialization, and `mix_scale` stays nonzero.
-    /// The operator must still run: its output supplies the first write-scale gradient.
-    pub fn identity_init(mut self) -> Self {
-        self.write_scale = self.write_scale.map(|value| Tensor::zeros(value.dims(), &value.device())).set_require_grad(true);
-        self.mix_bias = self.mix_bias.map(|value| Tensor::zeros(value.dims(), &value.device())).set_require_grad(true);
-        self.gate_projection.weight = self.gate_projection.weight.map(|weight| {
-            let [rows, columns] = weight.dims();
-            let zeros = Tensor::zeros([rows, ROTATION_LOGITS], &weight.device());
-            weight.slice_assign([0..rows, 2 * STREAMS..columns], zeros).detach()
-        }).set_require_grad(true);
-        self
-    }
-
     /// Gates from the streams and the operator input `u_t = Σ_s a_ts RMSNorm(X_ts)`.
     pub fn read(&self, streams: Tensor<4>) -> OhcRead {
         let [batch, tokens, stream_count, width] = streams.dims();

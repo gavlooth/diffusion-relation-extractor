@@ -46,7 +46,6 @@ pub struct SourcePointerContext {
     pub outside: Tensor<3, Bool>,
     pub(crate) query_missing: Tensor<3,Bool>,
     source_missing: Tensor<3,Bool>,
-    pub prior: Tensor<3>,
     pub byte_outside: Tensor<3, Bool>,
     pub offset_features: Tensor<2>,
     pub token_offsets: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<SourceToken>>>>>,
@@ -132,7 +131,7 @@ impl SourcePointerContext {
         }
         let source_missing=boolean(token_offsets.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,t,1],&device);
         let (h_final,values)=Self::source_values(h_final,none_embedding,source_missing.clone());
-        let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
+        let (outside, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
         let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
         let document_ranges = std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
             (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect());
@@ -143,7 +142,6 @@ impl SourcePointerContext {
             outside,
             query_missing,
             source_missing,
-            prior,
             byte_outside: boolean(byte_outside, [b, t + 1, byte_classes], &device),
             offset_features: float(features, [byte_classes, h], &device),
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
@@ -168,7 +166,6 @@ impl SourcePointerContext {
         let autodiff=h_final.device().is_autodiff();
         let mut context=self.without_autodiff();
         if autodiff{
-            context.prior=context.prior.autodiff().detach();
             context.offset_features=context.offset_features.autodiff().detach();
         }
         (context.h_final,context.values)=Self::source_values(h_final,none_embedding,context.source_missing.clone());
@@ -184,9 +181,9 @@ impl SourcePointerContext {
             return Err("a slot set must keep the context's documents".into());
         }
         let mut context=self.clone();
-        let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&self.h_final.device());
+        let (outside,slot_documents,query_missing)=Self::slot_tensors(plan,&self.h_final.device());
         context.products=Self::products(&slot_documents,&self.document_ranges,self.none,&self.values);
-        (context.outside,context.prior,context.slot_documents,context.query_missing)=(outside,prior,slot_documents,query_missing);
+        (context.outside,context.slot_documents,context.query_missing)=(outside,slot_documents,query_missing);
         Ok(context)
     }
 
@@ -200,33 +197,30 @@ impl SourcePointerContext {
     }
 
     fn product_layout(&self, range: std::ops::Range<usize>) -> std::sync::Arc<crate::document_product::DocumentProducts> {
-        if range.start == 0 && range.end == self.prior.dims()[1] { return self.products.clone(); }
+        if range.start == 0 && range.end == self.outside.dims()[1] { return self.products.clone(); }
         let documents = std::sync::Arc::new(self.slot_documents.iter()
             .map(|row| std::sync::Arc::new(row[range.clone()].to_vec())).collect());
         Self::products(&documents, &self.document_ranges, self.none, &self.values)
     }
 
-    fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>, Tensor<3>,
+    fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>,
         std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,Tensor<3,Bool>) {
         let (b, m, t) = (plan.batch(), plan.slots_per_row(), plan.tokens());
         let mut outside = vec![true; b * m * (t + 1)];
-        let mut prior = vec![0.0; b * m * (t + 1)];
         let mut documents = vec![vec![None; m]; b];
         for row in 0..b {
             for slot in 0..m {
                 let base = (row * m + slot) * (t + 1);
-                let count = if let Some(entry) = plan.slot(row, slot) {
+                if let Some(entry) = plan.slot(row, slot) {
                     documents[row][slot] = Some(entry.document);
                     let (first, last) = plan.document_range(row, entry.document);
                     outside[base + first..=base + last].fill(false);
-                    last - first + 2
-                } else { 1 };
+                }
                 outside[base + t] = false;
-                for token in 0..=t { if !outside[base + token] { prior[base + token] = 1.0 / count as f32; } }
             }
         }
         let query_missing=boolean(documents.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,m,1],device);
-        (boolean(outside, [b, m, t + 1], device), float(prior, [b, m, t + 1], device),
+        (boolean(outside, [b, m, t + 1], device),
             std::sync::Arc::new(documents.into_iter().map(std::sync::Arc::new).collect()),query_missing)
     }
 
@@ -243,9 +237,9 @@ impl SourcePointerContext {
                 return Err("reused source pointer context must preserve every document range".into());
             }
         }
-        let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &self.values.device());
+        let (outside, slot_documents, query_missing) = Self::slot_tensors(plan, &self.values.device());
         let products = Self::products(&slot_documents, &self.document_ranges, self.none, &self.values);
-        Ok(Self {h_final: self.h_final.clone(), values: self.values.clone(), outside, prior,
+        Ok(Self {h_final: self.h_final.clone(), values: self.values.clone(), outside,
             query_missing,
             source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
@@ -259,7 +253,6 @@ impl SourcePointerContext {
         context.values = self.values.clone().inner();
         context.outside = self.outside.clone().inner();
         context.query_missing=self.query_missing.clone().inner();
-        context.prior = self.prior.clone().inner();
         context.byte_outside = self.byte_outside.clone().inner();
         context.offset_features = self.offset_features.clone().inner();
         context
@@ -343,9 +336,9 @@ impl PointerHead {
     pub(crate) fn features(&self, hidden: Tensor<3>, context: &SourcePointerContext,
         range: std::ops::Range<usize>) -> PointerFeatures {
         let [b, m, h] = hidden.dims();
-        debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.prior.dims()[1]);
+        debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.outside.dims()[1]);
         debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
-        debug_assert_eq!(context.outside.dims(),[b,context.prior.dims()[1],context.none+1]);
+        debug_assert_eq!([context.outside.dims()[0],context.outside.dims()[2]],[b,context.none+1]);
         let profile = dre_core::profile::exp004("pointer_heads", &hidden)
             .map(|profile| profile.dimensions(context.none, m, 0));
         let token_profile = dre_core::profile::exp004("pointer_token_heads", &hidden)

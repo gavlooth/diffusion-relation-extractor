@@ -334,7 +334,6 @@ pub(crate) fn validate_optimizer_inventory(
 }
 
 /// Native v15 has only ρ and W intrinsic coordinates; EMPTY is an ordinary leaf value.
-/// Stopped v14 layouts are accepted only by the explicit immutable-source converter.
 pub(crate) const INTRINSIC_PARAMETERS:[&str;2]=["denoiser.chain_circuit.initial","denoiser.chain_circuit.transition"];
 pub(crate) fn is_intrinsic_parameter(name:&str)->bool {INTRINSIC_PARAMETERS.contains(&name)}
 
@@ -498,11 +497,7 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
             let states=model.iter().find(|tensor|tensor.name==INTRINSIC_PARAMETERS[0]).expect("validated native initial").shape[0];
             validate_native_circuit_momentum(&momentum,states)?;
         },
-        // Historical forms are read only as conversion sources (v9; the stored soft-mask head that
-        // `convert_bundle faithful` reads): the Adam pack must be consistent with its weights.
-        Some("multilingual_semantic_relation_soft_diffusion_z16_v9"|super::checkpoint_conversion::STORED_MODEL) =>
-            validate_optimizer_inventory(&model,&moments,&paths,&scalars)?,
-        _ => return Err(BundleError::Format("unsupported optimizer ABI; historical forms are admitted only as explicit conversion sources".into())),
+        _ => return Err(BundleError::Format("training resumes only from the current model identity".into())),
     }
     Ok(resume)
 }
@@ -550,10 +545,6 @@ fn load_native_weights<M: Module>(model: &mut M, path: &Path) -> Result<(), Bund
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let conversion = match manifest.ablation_switches.get("model").map(String::as_str) {
-        Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL) => Some("v17 checkpoint: its count residual was fitted under the \
-            level-blind count baseline, which the decoder no longer uses; convert it with count_fit reset --bundle SOURCE --out NEW_DIR --seed SEED"),
-        Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) => Some("v15 checkpoint: its count network lacks the H095 state inputs; \
-            convert it with convert_bundle count-inputs"),
         Some(crate::config::TRIPLET_MODEL) if matches!(
             manifest.ablation_switches.get("reverse_policy").map(String::as_str),
             Some(super::checkpoint_conversion::KILLED_H123_REVERSE_POLICY | super::checkpoint_conversion::KILLED_H124_REVERSE_POLICY)
@@ -571,22 +562,6 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     read_native(dir, device, manifest, config)
 }
 
-/// The conversion-only reader of a v17 bundle, for `count_fit reset` (the one conversion from v17):
-/// every check of `load_bundle`, with the model identity of manifest and config read as the current
-/// one the conversion writes. The returned manifest carries that identity.
-pub(crate) fn load_count_baseline_source(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
-    let mut manifest = verified_bundle_manifest(dir)?;
-    let mut config = bundle_config_value(dir)?;
-    let source = Some(super::checkpoint_conversion::COUNT_BASELINE_SOURCE_MODEL);
-    if manifest.ablation_switches.get("model").map(String::as_str) != source || config["model"].as_str() != source {
-        return Err(BundleError::Format("count_fit reset reads only the v17 form".into()));
-    }
-    manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
-    config["model"] = crate::config::TRIPLET_MODEL.into();
-    super::checkpoint_conversion::upgrade_objective(&mut config,&mut manifest)?;
-    read_native(dir, device, manifest, config)
-}
-
 fn bundle_config_value(dir: &Path) -> Result<serde_json::Value, BundleError> {
     let path = dir.join(CONFIG_FILE);
     let text = std::fs::read_to_string(&path).map_err(io(&path))?;
@@ -597,7 +572,7 @@ fn read_native(dir: &Path, device: &Device, manifest: BundleManifest, config: se
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if model_identity!=Some(crate::config::TRIPLET_MODEL) || policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires the current soft-masked diffusion identity; v13 and v14 bundles convert with convert_bundle faithful".into()));
+        return Err(BundleError::Format("native checkpoint requires the current soft-masked diffusion identity".into()));
     }
     let config=RelationExtractorConfig::from_bundle_value(config)
         .map_err(|error| BundleError::Json(dir.join(CONFIG_FILE),error))?;

@@ -1,4 +1,5 @@
 use super::*;
+use dre_core::DocumentLayout;
 
 #[test]
 fn lngram_config_address_space_is_checked_before_allocation() {

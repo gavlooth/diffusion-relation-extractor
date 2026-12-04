@@ -1,51 +1,14 @@
 //! Offline, immutable-source checkpoint conversion and fresh-optimizer weight averaging.
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
-use burn::{module::ParamId, store::{ModuleSnapshot, bridge, burn_pack::{Reader, Scalar, Tensor, Writer}}, tensor::{DType, TensorData}};
+use burn::{store::{bridge, burn_pack::{Reader, Scalar, Tensor, Writer}}, tensor::{DType, TensorData}};
 use serde_json::{Value, json};
 use crate::config::RelationExtractorConfig;
 use super::checkpoint_bundle::{BundleError, BundleManifest, FileChecksum, CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, ablation_switches, checksum};
 use super::dataset_label_conversion::{TemporaryBundle, closed_bundle, invalid, io, read_json, write_json};
-use super::production_checkpoint::{OPTIMIZER_FILE, publish_new_bundle, read_resume};
+use super::production_checkpoint::{OPTIMIZER_FILE, publish_new_bundle};
 use super::production_loop::production_optimizer;
 
 pub const AVERAGE_FILE: &str = "weight_average.json";
-/// Model id of the stored form `convert_to_faithful` reads: the soft-masked head with 16
-/// document roots, the count node and the count network (soft-mask-b, model v13).
-pub(crate) const STORED_MODEL: &str = "multilingual_semantic_relation_soft_masked_diffusion_z16_v13";
-/// The stored form's count network member; it goes with the count node.
-pub(crate) const STORED_COUNT_NETWORK_FILE: &str = "count_network.json";
-/// State width of a gate group of the stored grid (64 states, 32×32 grid).
-pub(crate) const STORED_GATE_GROUP_WIDTH: usize = 2;
-/// Stored families without a place in the chain head (plan §A5, §B4): the document roots, the
-/// per-state initial gate (no exact map onto group gates), the evidence-span head with its span,
-/// tuple and pair inputs (decision 11), and the duplicate detector (adjacency lives in the chain).
-pub(crate) const DROPPED_FAMILIES: [&str;10] = ["denoiser.root_input.","denoiser.root_output.","denoiser.root_prior.",
-    "denoiser.joint_circuit.gates.0.","denoiser.evidence_","denoiser.span_input.","denoiser.tuple_input.",
-    "denoiser.tuple_hidden.","denoiser.pair_context_input.","duplicate_fact_detector."];
-/// The stored gate grid is the transition grid of the gate head: same width, and after the state
-/// split each group of the new grid holds the copies of one old group (plan §B4), so it is kept
-/// with its parameter ID and Adam state.
-pub(crate) const MOVED_PARAMETERS: [(&str,&str);2] = [
-    ("denoiser.joint_circuit.gates.1.weight","denoiser.gate_head.transition.weight"),
-    ("denoiser.joint_circuit.gates.1.bias","denoiser.gate_head.transition.bias")];
-/// How a stored circuit tensor becomes its chain tensor by state copying (plan §B4).
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub(crate) enum Split {Initial,Transition,Projection}
-pub(crate) const SPLIT_PARAMETERS: [(&str,&str,Split);7] = [
-    ("denoiser.joint_circuit.initial_log_weights","denoiser.chain_circuit.initial",Split::Initial),
-    ("denoiser.joint_circuit.transition_log_weights","denoiser.chain_circuit.transition",Split::Transition),
-    ("denoiser.joint_circuit.relation_projection.weight","denoiser.chain_circuit.relation_projection.weight",Split::Projection),
-    ("denoiser.joint_circuit.endpoints.0.weight","denoiser.chain_circuit.endpoint_projection.0.weight",Split::Projection),
-    ("denoiser.joint_circuit.endpoints.1.weight","denoiser.chain_circuit.endpoint_projection.1.weight",Split::Projection),
-    ("denoiser.joint_circuit.endpoints.2.weight","denoiser.chain_circuit.endpoint_projection.2.weight",Split::Projection),
-    ("denoiser.joint_circuit.endpoints.3.weight","denoiser.chain_circuit.endpoint_projection.3.weight",Split::Projection)];
-/// Historical parameters reset by the v13-to-chain migration, under fresh IDs and Adam state.
-/// New model-only parameters (including the H070 residual) are discovered from its inventory.
-pub(crate) const FRESH_PARAMETERS: [&str;5] = ["denoiser.gate_head.initial.weight",
-    "denoiser.gate_head.initial.bias","denoiser.soft_evidence","denoiser.soft_mask_relation.0","denoiser.soft_mask_endpoint.0"];
-/// Config sections whose keys follow the current defaults: keys the current model lacks go, keys
-/// the stored form lacks come at their defaults.
-const CONFIG_SECTIONS: [&str;4] = ["train","train.optimizer","guidance","denoiser"];
 const AVERAGE_FORMAT: &str = "dre-weight-average-1";
 fn weights_error(e: impl ToString) -> BundleError { BundleError::Weights(e.to_string()) }
 fn new_output(source: &Path, target: &Path) -> Result<TemporaryBundle, BundleError> {
@@ -97,14 +60,6 @@ fn parameter_map(tensors: &[Tensor]) -> Result<BTreeMap<u64, &Tensor>, BundleErr
     }
     if !tensors.iter().any(|t| t.name.starts_with("encoder.") && t.param_id.is_some()) { return Err(invalid("model lacks encoder parameters")); }
     Ok(ids)
-}
-
-fn tensor_inventory(tensors:&[Tensor]) -> Result<Vec<Value>,BundleError> {
-    tensors.iter().map(|tensor| {
-        let bytes=tensor.to_bytes().map_err(weights_error)?;
-        Ok(json!({"name":tensor.name,"parameter_id":tensor.param_id,"dtype":format!("{:?}",tensor.dtype),
-            "shape":tensor.shape,"payload_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes))}))
-    }).collect()
 }
 
 /// Average native weights without attaching any source checkpoint's stale Adam state.
@@ -217,18 +172,11 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     Ok(report)
 }
 
-mod state_copy;
-mod faithful;
-mod count_inputs;
-mod count_baseline;
 mod objective;
 pub use objective::convert_objective;
 mod schedule;
 pub use schedule::{SCHEDULE_CONVERSION_FILE,convert_schedule};
-pub(crate) use objective::{H120_PLACEMENT_POLICY, HELD_COMPETITION_REVERSE_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY, upgrade_objective};
-pub use faithful::{FAITHFUL_CONVERSION_FILE,convert_to_faithful};
-pub use count_inputs::{COUNT_INPUTS_CONVERSION_FILE,COUNT_INPUTS_SOURCE_MODEL,convert_count_inputs};
-pub use count_baseline::{COUNT_BASELINE_CONVERSION_FILE,COUNT_BASELINE_SOURCE_MODEL,convert_count_baseline};
+pub(crate) use objective::{H120_PLACEMENT_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY};
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]
 pub(crate) mod tests;

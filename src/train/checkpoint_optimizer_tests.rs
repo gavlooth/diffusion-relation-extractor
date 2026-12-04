@@ -73,7 +73,7 @@ fn optimizer_training_resume_requires_checked_members_and_matching_cursor() {
     for name in [CONFIG_FILE,TOKENIZER_CONFIG_FILE] { std::fs::write(root.join(name),b"{}").unwrap(); }
     let mut manifest = BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:11,
         relation_prior:"uniform".into(),ablation_switches:BTreeMap::from([
-            ("model".into(),"multilingual_semantic_relation_soft_diffusion_z16_v9".into())]),files:Vec::new()};
+            ("model".into(),"retired_model_fixture".into())]),files:Vec::new()};
     for name in [CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE,OPTIMIZER_FILE,RESUME_FILE] {
         manifest.files.push(FileChecksum{file:name.into(),sha256:checksum(&root.join(name)).unwrap()});
     }
@@ -82,18 +82,14 @@ fn optimizer_training_resume_requires_checked_members_and_matching_cursor() {
         verified_bundle_manifest(&root).unwrap()
     };
     let verified = publish(&manifest);
-    // Per-parameter time3 intentionally differs from global next-step11; parameter9 is absent.
-    assert_eq!(verified_training_resume(&root,&verified).unwrap().next_step,11);
+    let error = verified_training_resume(&root,&verified).unwrap_err().to_string();
+    assert!(error.contains("current model identity"),"{error}");
     for missing in [OPTIMIZER_FILE,RESUME_FILE] {
         let mut incomplete = manifest.clone(); incomplete.files.retain(|entry|entry.file != missing);
         assert!(verified_training_resume(&root,&publish(&incomplete)).unwrap_err().to_string().contains("missing checksum"));
     }
     manifest.optimizer_steps = 12;
     assert!(verified_training_resume(&root,&publish(&manifest)).unwrap_err().to_string().contains("resume cursor"));
-    manifest.optimizer_steps = 11;
-    write_pack(&root.join(OPTIMIZER_FILE),vec![],BTreeMap::new(),scalars());
-    manifest.files.iter_mut().find(|entry|entry.file == OPTIMIZER_FILE).unwrap().sha256 = checksum(&root.join(OPTIMIZER_FILE)).unwrap();
-    assert!(verified_training_resume(&root,&publish(&manifest)).unwrap_err().to_string().contains("incomplete state"));
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -60,29 +60,14 @@ fn within_physical_limits(rows: usize, tokens: usize, slots: usize, limits: &Mic
     rows <= limits.max_padded_tokens / tokens && (slots == 0 || rows <= limits.max_padded_slots / slots)
 }
 
-/// First-fit decreasing in the dominant normalized token/slot resource, then first-fit physical rows.
-///
-/// Rows from different power-of-two token or slot shape buckets never share a physical microbatch.
-/// Consequently, a small-M row cannot acquire an orders-of-magnitude larger padded slot axis because
-/// an unrelated dense document happened to occur in the same logical batch. Row-target exceptions
-/// retain their own rows but can share physical batches. Physical-budget exceptions are isolated
-/// single documents; no candidate or label is dropped.
-pub fn plan_microbatches(
-    lengths: &[usize],
-    candidates: &[usize],
-    limits: &MicrobatchLimits,
-) -> Result<Vec<PlannedMicrobatch>, String> {
-    plan_with_axes(lengths,candidates,limits,false)
-}
-
-/// Source-query execution pads axes, then regroups whole rows within BOTH B*T and B*Q budgets.
-/// Document count is not an independent normal-path limit: short documents can share rows and
-/// physical batches until either padded budget is exhausted. Allocation replay may split further.
+/// First-fit decreasing in the dominant normalized token/slot resource, then first-fit rows into
+/// physical batches of one power-of-two token and slot shape class; source-query execution pads both
+/// axes, then regroups whole rows within BOTH B*T and B*Q budgets. Document count is not an
+/// independent normal-path limit: short documents can share rows and physical batches until either
+/// padded budget is exhausted. Row-target exceptions retain their own rows; physical-budget
+/// exceptions are isolated single documents; no candidate or label is dropped. Allocation replay
+/// may split further.
 pub fn plan_query_microbatches(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits)->Result<Vec<PlannedMicrobatch>,String> {
-    plan_with_axes(lengths,candidates,limits,true)
-}
-
-fn plan_with_axes(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits,query_axes:bool)->Result<Vec<PlannedMicrobatch>,String> {
     if lengths.len() != candidates.len() {
         return Err(format!("{} token lengths but {} candidate counts", lengths.len(), candidates.len()));
     }
@@ -98,10 +83,9 @@ fn plan_with_axes(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits,
     }
     let token_capacity = limits.row_tokens.min(limits.max_document_tokens).min(limits.max_padded_tokens);
     let slot_capacity = limits.row_slots.min(limits.max_padded_slots);
-    let padded=|tokens|if query_axes {padded_length(tokens,256,limits.max_document_tokens.div_ceil(256)*256)}
-        else {padded_length(tokens,limits.length_bucket,limits.max_document_tokens)};
-    let padded_slots=|slots|if query_axes {dre_relations::query_axis_bucket(slots)} else {slots};
-    let fits=|rows,tokens,slots|within_physical_limits(if query_axes {shape_bucket(rows)} else {rows},tokens,slots,limits);
+    let padded=|tokens|padded_length(tokens,256,limits.max_document_tokens.div_ceil(256)*256);
+    let padded_slots=dre_relations::query_axis_bucket;
+    let fits=|rows,tokens,slots|within_physical_limits(shape_bucket(rows),tokens,slots,limits);
     let mut order: Vec<_> = (0..lengths.len()).collect();
     // u128 cross-products give exact normalized comparisons for 32/64-bit usize, without floats.
     let dominant = |index: usize| {
@@ -143,41 +127,18 @@ fn plan_with_axes(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits,
             .then(b.tokens.cmp(&a.tokens))
             .then(a.documents[0].cmp(&b.documents[0]))
     });
-    if !query_axes {
-        // Keep phase-1 placement and ownership unchanged; the competing candidates below are phase 2 only.
-        let mut physical:Vec<PlannedMicrobatch>=Vec::new();
-        for row in rows {
-            let tokens=padded(row.tokens);let slots=padded_slots(row.slots);
-            let key=(shape_bucket(tokens),shape_bucket(slots));
-            if fits(1,tokens,slots) {
-                if let Some(batch)=physical.iter_mut().find(|batch| {
-                    (shape_bucket(batch.tokens),shape_bucket(batch.slots_per_row))==key
-                        &&fits(batch.placement.len()+1,batch.tokens.max(tokens),batch.slots_per_row.max(slots))
-                }) {
-                    batch.tokens=batch.tokens.max(tokens);batch.slots_per_row=batch.slots_per_row.max(slots);
-                    batch.oversized_document|=row.oversized;batch.placement.push(row.documents);
-                    continue;
-                }
-            }
-            physical.push(PlannedMicrobatch {placement:vec![row.documents],tokens,slots_per_row:slots,
-                oversized_document:row.oversized});
-        }
-        return Ok(physical);
-    }
     let mut physical:Vec<PhysicalGroup>=Vec::new();
     let mut descending:Vec<PhysicalGroup>=Vec::new();
     for (index,row) in rows.iter().enumerate() {
         let tokens=padded(row.tokens);let slots=padded_slots(row.slots);
-        if query_axes {
-            // Keep a second, most-constrained-first placement: local padding savings can otherwise
-            // strand a dense row when B rounds up at the next power-of-two boundary.
-            if let Some(batch)=descending.iter_mut().find(|batch|fits(
-                batch.rows.len()+1,batch.tokens.max(tokens),batch.slots_per_row.max(slots))) {
-                batch.tokens=batch.tokens.max(tokens);batch.slots_per_row=batch.slots_per_row.max(slots);
-                batch.oversized_document|=row.oversized;batch.rows.push(index);
-            } else {
-                descending.push(PhysicalGroup {rows:vec![index],tokens,slots_per_row:slots,oversized_document:row.oversized});
-            }
+        // Keep a second, most-constrained-first placement: local padding savings can otherwise
+        // strand a dense row when B rounds up at the next power-of-two boundary.
+        if let Some(batch)=descending.iter_mut().find(|batch|fits(
+            batch.rows.len()+1,batch.tokens.max(tokens),batch.slots_per_row.max(slots))) {
+            batch.tokens=batch.tokens.max(tokens);batch.slots_per_row=batch.slots_per_row.max(slots);
+            batch.oversized_document|=row.oversized;batch.rows.push(index);
+        } else {
+            descending.push(PhysicalGroup {rows:vec![index],tokens,slots_per_row:slots,oversized_document:row.oversized});
         }
         let key=(shape_bucket(tokens),shape_bucket(slots));
         if fits(1,tokens,slots) {
@@ -193,13 +154,11 @@ fn plan_with_axes(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits,
         }
         physical.push(PhysicalGroup {rows:vec![index],tokens,slots_per_row:slots,oversized_document:row.oversized});
     }
-    if query_axes {
-        regroup_query_rows(&mut physical,limits);
-        if query_group_cost(&descending)<query_group_cost(&physical) {physical=descending;}
-    }
+    regroup_query_rows(&mut physical,limits);
+    if query_group_cost(&descending)<query_group_cost(&physical) {physical=descending;}
     Ok(physical.into_iter().map(|group| {
         let mut placement=group.rows.into_iter().map(|index|std::mem::take(&mut rows[index].documents)).collect::<Vec<_>>();
-        if query_axes {placement.resize_with(shape_bucket(placement.len()),Vec::new);}
+        placement.resize_with(shape_bucket(placement.len()),Vec::new);
         PlannedMicrobatch {placement,tokens:group.tokens,slots_per_row:group.slots_per_row,oversized_document:group.oversized_document}
     }).collect())
 }

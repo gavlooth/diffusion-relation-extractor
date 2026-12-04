@@ -7,6 +7,5 @@ mod pressure;
 mod slot_diagnostics;
 mod loss_stages;
 pub mod boundaries;
-pub mod comparison;
 pub mod production_validation;
 pub mod final_test;
