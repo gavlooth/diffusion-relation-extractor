@@ -78,25 +78,25 @@ official configuration (`q_surrogate_temp`, `q_surrogate_scale`).
 
 ### How the surrogate is built in Burn
 
-No custom backward op is needed. For each order, the forward adds a term whose value is exactly zero and whose
-derivative w.r.t. the logits is the surrogate:
+For each order the forward adds `λ Z`, where `Z` is a custom op (`routing.rs`) whose value is exactly zero
+and whose VJP w.r.t. the bit probabilities is the gradient of `⟨g, X⟩`:
 
 ```text
 active_rows = select(full_ngram, gather(E, g), 0)
-memory = active_rows + λ (X − detach(X))
+memory = active_rows + λ Z,   Z = 0,   ∂⟨g, Z⟩/∂p = ∂⟨g, X⟩/∂p
 one-bit:            X = Σ_slot Σ_j p_{slot,j} · detach(E_j^(1) − E_j^(0))
 local expectation:  X = Σ_slot Σ_c P(c | z_slot) · detach(E_c)
 ```
 
-Every gathered row used inside `X` is also selected to zero at incomplete n-grams before subtraction or
-probability multiplication. Selecting only the final result would leave `0·NaN` in surrogate gradients.
+`X` itself is never computed. It entered the forward only as `X − detach(X)`, exactly `0`; until 2026-12-04 a
+forward kernel computed `X` for that subtraction alone. The op now returns zeros, and its backward kernel computes
+`∂⟨g, X⟩/∂p` from the probabilities, the detached table and the addresses. Incomplete n-grams contribute nothing.
 
 `∂⟨g, X⟩/∂z_j` is `τ p_j(1-p_j)⟨g, E_j^(1)−E_j^(0)⟩` resp. `τ Σ_c P(c|z)(β_j(c)−p_j)⟨g,E_c⟩`, identical to the
-formulas above; `X − detach(X)` is exactly `0` in the forward, and the detached rows give the tables no extra
-gradient. The one-bit term reuses the current row, so it needs one extra gather per (slot, bit): `E^(1)−E^(0) =
-sign·(E_current − E_flipped)`, `sign = +1` if the bit is set. The terms are built only when the logits are tracked
-by autodiff (training); inference does no extra work. Cost per order and slot, retained for backward:
-`[B,T,R,m,d_m]` (one-bit) or `[B,T,R,K,d_m]` (local expectation) floats.
+formulas above, and the detached rows give the tables no extra gradient. The one-bit term reuses the current
+row, so it needs one extra gather per (slot, bit): `E^(1)−E^(0) = sign·(E_current − E_flipped)`, `sign = +1` if
+the bit is set. The term is built only when the logits are tracked by autodiff (training); inference does no
+extra work.
 
 The tables are gathered per route (`[R, K^n, d_m]`, gather along axis 1) instead of `embedding`/`select`: Burn's
 `select_assign` backward runs one GPU thread per row column (8 threads walking all `B·T·R` indices), the gather

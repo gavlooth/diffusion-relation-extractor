@@ -17,7 +17,8 @@ fn lngram_config_address_space_is_checked_before_allocation() {
 }
 
 // This oracle is scalar arithmetic over small explicit CUDA operands, not a CPU
-// model backend. The probability VJP is independently checked by differences.
+// model backend. The surrogate's value is zero; its probability VJP is checked
+// against differences of this oracle.
 fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[i32], order: usize, expectation: bool) -> Vec<f64> {
     let (batch,time,routes,width,dim)=(3,8,2,2,3);
     let alphabet=1usize<<width; let rows=alphabet.pow(order as u32);
@@ -52,7 +53,7 @@ fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[
 }
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn lngram_batched_addresses_counterfactual_values_and_adjoints_cuda() {
+fn lngram_batched_addresses_zero_surrogate_and_counterfactual_adjoints_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![1,2,4],vec![5],vec![]],8),&device);
@@ -83,9 +84,8 @@ fn lngram_batched_addresses_counterfactual_values_and_adjoints_cuda() {
         let p=Tensor::from_data(TensorData::new(probabilities.iter().map(|&v|v as f32).collect::<Vec<_>>(),[3,8,2,2]),&device).require_grad();
         let address=local.clone().slice_dim(0,index..index+1).reshape([3,8,2]);
         let output=routing::surrogate(table_tensor.clone().set_require_grad(false),address,&symbols_tensor,&p,&layout,order,expectation);
-        let expected=reference(&symbols,&probabilities,&table,&starts,&ends,order,expectation);
         let values=output.to_data().try_to_vec_as::<f32>().unwrap();
-        for (a,e) in values.iter().zip(&expected) { assert!((*a as f64-e).abs()<3e-5,"value {a} != {e}"); }
+        assert!(values.iter().all(|&value|value==0.0),"the surrogate only carries a gradient");
         let grads=(output*Tensor::from_data(TensorData::new(upstream.clone(),[3,8,2,3]),&device)).sum().backward();
         assert!(table_tensor.grad(&grads).is_none(),"private counterfactual tables must not receive adjoints");
         let actual=p.grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
