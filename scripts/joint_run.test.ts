@@ -44,6 +44,7 @@ while (step < target) {
   rmSync(temporary, { recursive: true, force: true }); mkdirSync(temporary);
   writeFileSync(join(temporary, 'resume.json'), JSON.stringify({ next_step: step, skipped_batches: skipped }));
   writeFileSync(join(temporary, 'model.bpk'), 'x'.repeat(1000));
+  writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ step }));
   rmSync(join(output, 'latest.old'), { recursive: true, force: true });
   renameSync(join(output, 'latest'), join(output, 'latest.old')); renameSync(temporary, join(output, 'latest'));
   rmSync(join(output, 'latest.old'), { recursive: true, force: true });
@@ -58,6 +59,7 @@ while (step < target) {
 // The native54 test: one document from DRE_NATIVE54_DOCUMENTS; per step and document a sleep, an
 // exit code, no measurement or no test from RUN_DIR/tests.json.
 const TESTS = `#!/usr/bin/env bun
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 const bundle = process.env.DRE_INTEGRATION_BUNDLE;
@@ -80,8 +82,13 @@ const measurement = { index: own.missing ? index + 1000 : index, id: 'doc-' + in
       cost_matched_assigned: 2, cost_matched_log_p_sum: -4 }] } };
 // A log the library test binary wrote before H120: no cost-matched fields.
 if (own.before_cost_matched) for (const call of measurement.gold_likelihood.calls) { delete call.cost_matched_assigned; delete call.cost_matched_log_p_sum; }
-console.log('NATIVE54_DOCUMENT_COST ' + JSON.stringify({ measurements: [measurement] }));
-console.log('test result: ok. 1 passed; 0 failed');
+const manifest = createHash('sha256').update(readFileSync(join(bundle, 'manifest.json'))).digest('hex');
+const receipt = 'NATIVE54_DOCUMENT_COST ' + JSON.stringify({
+  manifest_sha256: own.stale_snapshot ? 'stale' : manifest, measurements: [measurement],
+});
+console.log(receipt);
+if (own.duplicate_receipt) console.log(receipt);
+if (!own.standalone) console.log('test result: ok. 1 passed; 0 failed');
 `;
 
 function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown> = {}) {
@@ -96,6 +103,7 @@ function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown
   writeFileSync(join(dir, 'binaries.sha256'), pins + '\n');
   writeFileSync(join(dir, 'options.json'), JSON.stringify({ output: join(dir, 'run') }));
   writeFileSync(join(dir, 'run', 'latest', 'resume.json'), JSON.stringify({ next_step: 100 }));
+  writeFileSync(join(dir, 'run', 'latest', 'manifest.json'), JSON.stringify({ step: 100 }));
   writeFileSync(join(dir, 'trainer.json'), JSON.stringify({ update_ms: 200, ...trainer }));
   writeFileSync(join(dir, 'tests.json'), JSON.stringify(tests));
   writeFileSync(join(dir, 'run.json'), JSON.stringify({
@@ -112,8 +120,24 @@ const driver = (dir: string, ...args: string[]) => Bun.spawnSync(['bun', DRIVER,
 const events = (dir: string) => readFileSync(join(dir, 'driver.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 const write = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value));
+function mockSnapshot(dir: string, step: string) {
+  const path = join(dir, 'snapshots', step);
+  mkdirSync(path, { recursive: true });
+  write(join(path, 'manifest.json'), { step });
+}
 
 describe('joint_run driver', () => {
+  test('a standalone evaluator must report exactly one document from the requested snapshot', () => {
+    const dir = makeRun({}, { 100: {
+      1: { standalone: true }, 2: { stale_snapshot: true }, 3: { duplicate_receipt: true },
+    } });
+    mockSnapshot(dir, '100');
+    expect(driver(dir, 'validate', '100', '--indices', '1,2,3').exitCode).toBe(0);
+    const summary = json(join(dir, 'validation', '100', 'summary.json'));
+    expect(summary.measured).toEqual([1]);
+    expect(summary.failed.map((attempt: {index: number}) => attempt.index)).toEqual([2, 3]);
+  });
+
   test('a warm start before the first validation step goes straight to that step', () => {
     const dir = makeRun({ stop_after: 106 });
     const run = join(dir, 'run.json');
@@ -222,7 +246,7 @@ describe('joint_run driver', () => {
 
   test('a step\'s documents run in one lock hold, each with its own timer; a timeout is retried with twice the time; failures are recorded and the summary is incomplete', async () => {
     const dir = makeRun({}, { 102: { 1: { sleep: 3 }, 2: { code: 101 }, 3: { missing: true }, 4: { zero_tests: true } } });
-    for (const step of ['100', '102']) mkdirSync(join(dir, 'snapshots', step), { recursive: true });
+    for (const step of ['100', '102']) mockSnapshot(dir, step);
     expect(driver(dir, 'validate', '100', '--indices', '1').exitCode).toBe(0);
     // A second slot log with the same measurement counts once.
     const dir100 = join(dir, 'validation', '100');
@@ -238,8 +262,8 @@ describe('joint_run driver', () => {
     // Slot of document 1: 1 s setup + 8·⌈5·256/32⌉ calls · 0.001 s per call = 1.32 s, rounded up.
     expect(attempts.filter(a => a.index === 1).map(a => [a.outcome, a.limit_seconds])).toEqual([['timed_out', 2], ['measured', 4]]);
     expect(attempts.filter(a => a.index === 2).map(a => a.reason)).toEqual(['exit 101', 'exit 101']);
-    expect(attempts.filter(a => a.index === 3).map(a => a.reason)).toEqual(['no measurement of the document', 'no measurement of the document']);
-    expect(attempts.filter(a => a.index === 4).map(a => a.reason)).toEqual(['the test did not run and pass exactly once', 'the test did not run and pass exactly once']);
+    for (const index of [3, 4]) expect(attempts.filter(a => a.index === index).map(a => a.reason))
+      .toEqual(Array(2).fill('expected one measurement of the document from the current snapshot'));
     // One hold for the four documents, one for their retries.
     expect(events(dir).filter(e => e.kind === 'validation_hold_queued' && e.step === 102).map(e => e.documents)).toEqual([[1, 2, 3, 4], [1, 2, 3, 4]]);
     const report = json(join(dir, 'validation', '102', 'summary.json'));
@@ -253,7 +277,7 @@ describe('joint_run driver', () => {
 
   test('a step validated by a binary without the cost-matched fields is summarised with that named, no number in their place', () => {
     const dir = makeRun({}, { 100: { 2: { before_cost_matched: true } } });
-    mkdirSync(join(dir, 'snapshots', '100'), { recursive: true });
+    mockSnapshot(dir, '100');
     expect(driver(dir, 'validate', '100', '--indices', '1,2').exitCode).toBe(0);
     const report = json(join(dir, 'validation', '100', 'summary.json'));
     expect(report.complete).toBe(true);
@@ -275,7 +299,7 @@ describe('joint_run driver', () => {
     const dir = makeRun({});
     const settings = json(join(dir, 'run.json'));
     write(join(dir, 'run.json'), { ...settings, validation: { ...settings.validation, hold_seconds: 70 } });
-    mkdirSync(join(dir, 'snapshots', '100'), { recursive: true });
+    mockSnapshot(dir, '100');
     expect(driver(dir, 'validate', '100', '--indices', '1,2,3').exitCode).toBe(0);
     expect(events(dir).filter(e => e.kind === 'validation_hold_queued').map(e => [e.documents, e.limits_seconds, e.hold_limit_seconds]))
       .toEqual([[[1, 2], [30, 30], 180], [[3], [30], 90]]);

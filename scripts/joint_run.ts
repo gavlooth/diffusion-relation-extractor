@@ -430,9 +430,21 @@ type Attempt = { index: number; slot: number; limit_seconds: number; code: numbe
 
 const slotLogs = (dir: string) => readdirSync(dir).filter(name => /^slot-\d+\.log$/.test(name))
   .sort((a, b) => Number(a.slice(5, -4)) - Number(b.slice(5, -4)));
+const NATIVE54_RECEIPT = 'NATIVE54_DOCUMENT_COST ';
 function logMeasurements(path: string): Measurement[] {
-  const line = readFileSync(path, 'utf8').split('\n').find(row => row.startsWith('NATIVE54_DOCUMENT_COST '));
-  return line ? JSON.parse(line.slice('NATIVE54_DOCUMENT_COST '.length)).measurements : [];
+  const line = readFileSync(path, 'utf8').split('\n').find(row => row.startsWith(NATIVE54_RECEIPT));
+  return line ? JSON.parse(line.slice(NATIVE54_RECEIPT.length)).measurements : [];
+}
+function measuredDocument(text: string, index: number, manifest: string) {
+  const receipts = text.split('\n').filter(line => line.startsWith(NATIVE54_RECEIPT));
+  if (receipts.length !== 1) return false;
+  try {
+    const receipt = JSON.parse(receipts[0].slice(NATIVE54_RECEIPT.length));
+    return receipt.manifest_sha256 === manifest && Array.isArray(receipt.measurements)
+      && receipt.measurements.length === 1 && receipt.measurements[0]?.index === index;
+  } catch {
+    return false;
+  }
 }
 // Each document's first measurement at `step`, in slot order.
 function slotMeasurements(step: number): Measurement[] {
@@ -467,6 +479,7 @@ async function validate(step: number, indices: number[]) {
   await checkBinaries();
   const bundle = snapshotDir(step);
   if (!existsSync(bundle)) throw new Error(`no snapshot for step ${step}`);
+  const manifest = await sha256(join(bundle, 'manifest.json'));
   const dir = validationDir(step);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'requested.json'), JSON.stringify(indices));
@@ -525,12 +538,11 @@ async function validate(step: number, indices: number[]) {
       const code = Number(readFileSync(codePath, 'utf8').trim());
       const text = readFileSync(logPath, 'utf8').slice(from);
       const timedOut = /^timeout: sending signal/m.test(text);
-      const measuredHere = logMeasurements(logPath).some(m => m.index === index);
-      const passed = /^test result: ok\. 1 passed/m.test(text);
+      const measuredHere = measuredDocument(text, index, manifest);
       const attempt: Attempt = timedOut ? { index, slot, limit_seconds: limit, code, outcome: 'timed_out' }
-        : code === 0 && measuredHere && passed ? { index, slot, limit_seconds: limit, code, outcome: 'measured' }
+        : code === 0 && measuredHere ? { index, slot, limit_seconds: limit, code, outcome: 'measured' }
         : { index, slot, limit_seconds: limit, code, outcome: 'failed',
-          reason: code !== 0 ? `exit ${code}` : !passed ? 'the test did not run and pass exactly once' : 'no measurement of the document' };
+          reason: code !== 0 ? `exit ${code}` : 'expected one measurement of the document from the current snapshot' };
       if (attempt.outcome !== 'measured') renameSync(logPath, join(dir, `failed-${slot}.log`));
       appendFileSync(join(dir, 'attempts.jsonl'), JSON.stringify(attempt) + '\n');
       log({ kind: 'validation_slot_done', step, ...attempt, seconds: (statSync(codePath).mtimeMs - statSync(started).mtimeMs) / 1000 });
