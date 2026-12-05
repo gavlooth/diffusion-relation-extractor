@@ -111,6 +111,7 @@ pub struct SpanPriorOutput {
     pub spans: Vec<SpanInterval>,
     pub logits: Tensor<1>,
     pub cache: SpanPriorCache,
+    pub max_width: usize,
 }
 
 // Simplification R02 (operational limit): interval features enumerate at most `max_width` tokens; this truncates the auxiliary prior's candidate intervals only, not the circuit's legal endpoint draws or tuple spans.
@@ -169,7 +170,7 @@ impl SpanPrior {
             return SpanPriorOutput { spans, logits: Tensor::zeros([0], &device), cache: SpanPriorCache {
                 source: Tensor::zeros([rows, tokens, hidden], &device),
                 prefix: Tensor::zeros([rows * (tokens + 1), hidden], &device), document_ranges: document_ranges(&layout.host),
-            }};
+            }, max_width: self.max_width };
         }
         let source = self.source_features(h_final, layout);
         let cache = SpanPriorCache::from_source(source, layout);
@@ -177,7 +178,7 @@ impl SpanPrior {
         for tile in spans.chunks(self.span_chunk) {
             logits.push(self.output.forward(self.scored_features(&cache, tile)).reshape([tile.len()]));
         }
-        SpanPriorOutput { spans, logits: Tensor::cat(logits, 0), cache }
+        SpanPriorOutput { spans, logits: Tensor::cat(logits, 0), cache, max_width: self.max_width }
     }
     /// Arbitrary valid tuple spans use the SAME imported source/width/scorer
     /// encoder. A span wider than training W remains legal; only its feature
@@ -234,7 +235,22 @@ fn span_features(source: Tensor<2>, prefix: Tensor<2>, tokens: usize, spans: &[S
     Tensor::cat(vec![source.clone().select(0, start), source.select(0, end), interior], 1)
 }
 impl SpanPriorOutput {
-    // Simplification R03 (design choice): all intervals are reduced to separate start/end token log-mean-exp priors before reaching slots, discarding interval identity and start–end pairing.
+    /// Banded interval scores `[B, T, max_width]` preserving exact `(start, end)` pairing
+    /// (entry `[b, s, w]` is the SpanPrior logit for inclusive span `[s, s + w]`, `0.0` outside
+    /// scored intervals; replaces R03 unary-only reduction).
+    pub fn banded_scores(&self, layout: &BatchLayout) -> Tensor<3> {
+        let (rows, tokens, width) = (layout.host.batch(), layout.host.tokens(), self.max_width);
+        let device = self.logits.device();
+        if self.spans.is_empty() || width == 0 {
+            return Tensor::zeros([rows, tokens, width], &device);
+        }
+        let indices = int(self.spans.iter().map(|span| {
+            ((span.row * tokens + span.token_start) * width + (span.token_end - span.token_start - 1)) as i32
+        }).collect(), [self.spans.len()], &device);
+        Tensor::<1>::zeros([rows * tokens * width], &device)
+            .select_assign(0, indices, self.logits.clone(), burn::tensor::IndexingUpdateOp::Assign)
+            .reshape([rows, tokens, width])
+    }
     /// Exact original stable endpoint log-mean-exp over EVERY scored interval.
     /// NONE and padding remain zero, with no threshold or top-k operation.
     pub fn token_priors(&self, layout: &BatchLayout) -> [Tensor<2>; 2] {

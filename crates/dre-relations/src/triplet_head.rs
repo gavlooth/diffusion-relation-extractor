@@ -148,6 +148,7 @@ impl TripletDenoiserConfig {
             slot_contrast:LinearConfig::new(2*h,h).init(device),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             soft_evidence:Initializer::Zeros.init([2],device),
+            span_pair_strength:Initializer::Zeros.init([2],device),
             step_bias:Initializer::Normal {mean:0.0,std:0.02}.init([h],device),
             query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
@@ -209,6 +210,9 @@ pub struct TripletDenoiser {
     /// (2026-11-02): effective strength κ = 9·σ(raw − offset) ∈ (0, 9) (D2/D3), giving the factor
     /// m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ).
     pub soft_evidence:Param<Tensor<1>>,
+    /// Learned start-conditioned end-bias strength per role (subject_end, object_end) applied to
+    /// SpanPrior's banded `[B, T, max_width]` interval scores (replaces R03 unary-only priors).
+    pub span_pair_strength:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,
@@ -240,6 +244,8 @@ pub struct TripletSourceCache {
     /// The span prior's per-token endpoint log potentials `[B,T+1]` per endpoint field
     /// (encoder audit: the mention head's interval scores as an Eq.(10) channel on the endpoints).
     pub token_priors:Option<[Tensor<2>;4]>,
+    /// Banded width-W interval scores `[B, T, W]` preserving exact `(start, end)` pairing.
+    pub span_band:Option<Tensor<3>>,
 }
 
 /// One network and circuit call at a masked state.
@@ -301,6 +307,7 @@ impl TripletDenoiser {
             relay_slots_per_document,
             relay_docs_per_row,
             token_priors:None,
+            span_band:None,
         }
     }
 
@@ -308,7 +315,7 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     fn heads(&self,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,reference:&FieldReference,query:Tensor<3>,
-        start_embeddings:[Tensor<3>;2],start_revealed:[Tensor<3>;2],no_relation:usize)->(Tensor<3>,HeadOutputs){
+        start_embeddings:[Tensor<3>;2],start_revealed:[Tensor<3>;2],start_token_revealed:[Tensor<3>;2],no_relation:usize)->(Tensor<3>,HeadOutputs){
         let [batch,queries,h]=query.dims();let device=context.values.device();
         if queries==0 {
             let hidden=Tensor::zeros([batch,0,h],&device);
@@ -353,10 +360,37 @@ impl TripletDenoiser {
             self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
         }).collect(),1).mask_fill(invalid.clone(),0.0);
         let hidden=self.head_norm.forward(self.graph_final.forward(attended,slots)).mask_fill(invalid,0.0);
-        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed);
+        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed.clone());
         if let Some(priors)=&cache.token_priors {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
                 .mask_fill(context.outside.clone(),f32::NEG_INFINITY);}
+        }
+        if let Some(band)=&cache.span_band {
+            let tokens=context.none;
+            let max_width=band.dims()[2].min(tokens);
+            if max_width>0 {
+                let strengths=self.span_pair_strength.val();
+                for role in 0..2 {
+                    let start_field=role*2;
+                    let end_field=role*2+1;
+                    let predicted=burn::tensor::activation::softmax(pointer.token[start_field].clone(),2)
+                        .mask_fill(context.query_missing.clone(),0.0);
+                    let start_dist=(start_token_revealed[role].clone()*start_revealed[role].clone()
+                        +predicted*(start_revealed[role].clone().neg()+1.0))
+                        .slice([0..batch,0..queries,0..tokens]);
+                    let mut end_bias=start_dist.clone()*band.clone().slice([0..batch,0..tokens,0..1]).reshape([batch,1,tokens]);
+                    for w in 1..max_width {
+                        let contrib=start_dist.clone().slice([0..batch,0..queries,0..tokens-w])
+                            *band.clone().slice([0..batch,0..tokens-w,w..w+1]).reshape([batch,1,tokens-w]);
+                        end_bias=end_bias+Tensor::cat(vec![Tensor::zeros([batch,queries,w],&device),contrib],2);
+                    }
+                    let scaled=end_bias*strengths.clone().slice([role..role+1]).reshape([1,1,1]);
+                    let full=Tensor::cat(vec![scaled,Tensor::zeros([batch,queries,1],&device)],2);
+                    pointer.token[end_field]=(pointer.token[end_field].clone()+full)
+                        .mask_fill(context.outside.clone(),f32::NEG_INFINITY)
+                        .mask_fill(context.query_missing.clone(),0.0);
+                }
+            }
         }
         // EMPTY is an ordinary per-slot relation value, not an absorbing chain terminator.
         let relation_log_potential=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed)
@@ -624,6 +658,7 @@ impl TripletDenoiser {
         let [s0,s1,o0,o1]:[Tensor<3>;4]=endpoints.try_into().expect("four endpoint embeddings");
         let start_embeddings=[s0.clone(),o0.clone()];
         let start_revealed=[column(&revealed,1),column(&revealed,3)];
+        let start_token_revealed=[token_value[0].clone(),token_value[2].clone()];
         let input_lambda=input.cloned().unwrap_or_else(||Tensor::zeros([batch,queries,5],&device));
         let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda],2);
         let field_query=project(&self.field_query_out,
@@ -665,7 +700,7 @@ impl TripletDenoiser {
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,
-            start_embeddings,start_revealed,no_relation);
+            start_embeddings,start_revealed,start_token_revealed,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
             (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)),
             _=>None,

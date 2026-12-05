@@ -693,10 +693,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let reference=FieldReference::new(&plan,&context)?;
             Ok::<_,String>(TrainingSlots{slots:plan.tensors(device),plan,context,domains,reference})
         };
-        let token_priors=model.source_token_priors(&model.prepare_source_prior(final_bank.clone(),&layout),&layout);
+        let source_prior=model.prepare_source_prior(final_bank.clone(),&layout);
+        let token_priors=model.source_token_priors(&source_prior,&layout);
+        let span_band=model.source_span_band(&source_prior,&layout);
         let relays=if config.train.freeze_encoder{encoded.relays_final.detach()}else{encoded.relays_final};
         let mut cache=model.denoiser.prepare(early,final_bank,Some(relays),&layout);
         cache.token_priors=Some(token_priors);
+        cache.span_band=Some(span_band);
         let mut docs=Vec::with_capacity(rows);
         for (row,document) in batch.iter().enumerate(){
             let example=&examples[document.index];
@@ -748,6 +751,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
                 relay_slots_per_document:cache.relay_slots_per_document,relay_docs_per_row:cache.relay_docs_per_row,
                 token_priors:cache.token_priors.clone().map(|p|p.map(|t|t.inner())),
+                span_band:cache.span_band.clone().map(|t|t.inner()),
             };
             let plain_relations=relations.clone().inner();
             let mut exposed=exposure;

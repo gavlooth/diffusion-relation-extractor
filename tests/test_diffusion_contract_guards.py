@@ -136,6 +136,16 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertIn("pub const COUNT_POOLED_WIDTH:usize=256;", head)
         self.assertNotIn("COUNT_BASIS", head)
 
+    def test_banded_span_prior_and_learned_relation_definition_pooling(self):
+        prior = (ROOT / "crates/dre-relations/src/span_prior.rs").read_text()
+        head = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        model = (ROOT / "src/model.rs").read_text()
+        self.assertIn("pub fn banded_scores(", prior)
+        self.assertIn("pub span_pair_strength:Param<Tensor<1>>", head)
+        self.assertIn("pub relation_definition_pool:Linear", model)
+        self.assertIn("pub relation_definition_norm:RmsNorm", model)
+        self.assertNotIn("pooled/rms*0.02", model)
+
 
 if __name__ == "__main__":
     unittest.main()

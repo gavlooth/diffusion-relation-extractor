@@ -1,6 +1,6 @@
 //! The current 640-wide source encoder and one 512-wide whole-triplet denoiser.
 use burn::module::{Param,ParamId};
-use burn::nn::{Linear,LinearConfig};
+use burn::nn::{Linear,LinearConfig,RmsNorm,RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use dre_core::BatchLayout;
@@ -16,6 +16,9 @@ pub struct RelationExtractor {
     pub encoder:Encoder,
     /// Shared residual map from the added encoder channels into the unchanged head banks.
     pub encoder_bank_projection:Linear,
+    /// Learned token attention pooling + affine RmsNorm for relation definitions (replaces flat mean + *0.02).
+    pub relation_definition_pool:Linear,
+    pub relation_definition_norm:RmsNorm,
     pub relation_definition_projection:Linear,
     pub denoiser:TripletDenoiser,
     pub mention_head:SpanPrior,
@@ -43,6 +46,8 @@ impl RelationExtractorConfig {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
             encoder_bank_projection:LinearConfig::new(self.encoder.embedding.d_model-self.denoiser.hidden,self.denoiser.hidden)
                 .with_bias(false).init(device),
+            relation_definition_pool:LinearConfig::new(self.denoiser.hidden,1).init(device),
+            relation_definition_norm:RmsNormConfig::new(self.denoiser.hidden).init(device),
             relation_definition_projection:Linear {
                 weight:Param::from_tensor(Tensor::eye(self.denoiser.hidden,device)),bias:None,
             },
@@ -57,7 +62,8 @@ impl RelationExtractor {
         let encoder=self.encoder.num_params();let denoiser=self.denoiser.num_params();
         let same_entity_linker=self.same_entity_linker.num_params();
         let span_prior=self.mention_head.num_params();
-        let relation_definition_projection=self.relation_definition_projection.num_params();
+        let relation_definition_projection=self.relation_definition_projection.num_params()
+            +self.relation_definition_pool.num_params()+self.relation_definition_norm.num_params();
         let encoder_bank_projection=self.encoder_bank_projection.num_params();
         ParameterInventory {encoder,encoder_bank_projection,relation_definition_projection,denoiser,span_prior,
             chain_circuit:self.denoiser.chain_circuit.num_params(),same_entity_linker,
@@ -124,16 +130,22 @@ impl RelationExtractor {
         let counts=Tensor::<2>::from_data(TensorData::new(sequences.iter().map(|s|s.len() as f32).collect::<Vec<_>>(),[inventory,1]),device);
         Ok(PreparedRelationInventory {input,layout,owners,counts})
     }
-    /// The definitions through the encoder, mean-pooled per definition, RMS-normalised and projected.
+    /// The definitions through the encoder, learned attention-pooled per definition, RmsNormed and projected.
     pub fn encode_prepared_relations(&self,inventory:&PreparedRelationInventory)->Tensor<2> {
         let encoded=self.encode(&inventory.input,&inventory.layout);
         let [rows,tokens,hidden]=encoded.h_final.dims();
         let count=inventory.counts.dims()[0];
-        let sums=Tensor::<2>::zeros([count,hidden],&inventory.input.device()).select_assign(0,inventory.owners.clone(),
-            (encoded.h_final*inventory.layout.valid.clone()).reshape([rows*tokens,hidden]),IndexingUpdateOp::Add);
-        let pooled=sums/inventory.counts.clone();
-        let rms=pooled.clone().square().mean_dim(1).clamp_min(1e-12).sqrt();
-        self.relation_definition_projection.forward(pooled/rms*0.02)
+        let device=&inventory.input.device();
+        let flat_h=encoded.h_final.reshape([rows*tokens,hidden]);
+        let invalid=inventory.layout.valid.clone().reshape([rows*tokens]).lower_elem(0.5);
+        let scores=self.relation_definition_pool.forward(flat_h.clone()).reshape([rows*tokens]).clamp(-20.0,20.0);
+        let weights=scores.exp().mask_fill(invalid,0.0);
+        let weight_sums=Tensor::<1>::zeros([count],device)
+            .select_assign(0,inventory.owners.clone(),weights.clone(),IndexingUpdateOp::Add).clamp_min(1e-12);
+        let norm_weights=(weights/weight_sums.select(0,inventory.owners.clone())).reshape([rows*tokens,1]);
+        let pooled=Tensor::<2>::zeros([count,hidden],device)
+            .select_assign(0,inventory.owners.clone(),flat_h*norm_weights,IndexingUpdateOp::Add);
+        self.relation_definition_projection.forward(self.relation_definition_norm.forward(pooled))
     }
     /// Single-call consumers use the same prepared-inventory implementation.
     pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
@@ -148,5 +160,9 @@ impl RelationExtractor {
     pub fn source_token_priors(&self,output:&SpanPriorOutput,layout:&BatchLayout)->[Tensor<2>;4] {
         let priors=output.token_priors(layout);let strengths=self.mention_head.endpoint_prior_strengths();
         std::array::from_fn(|field|priors[field%2].clone()*strengths[field].clone().reshape([1,1]))
+    }
+    /// Banded width-W interval scores `[B, T, max_width]` preserving exact `(start, end)` pairing.
+    pub fn source_span_band(&self,output:&SpanPriorOutput,layout:&BatchLayout)->Tensor<3> {
+        output.banded_scores(layout)
     }
 }

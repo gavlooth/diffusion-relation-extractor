@@ -394,6 +394,7 @@ impl Extractor {
         let relays=Tensor::cat(rows.iter().map(|(frame,_)|frame.relays_final.clone()).collect(),0);
         let mut cache=self.model.denoiser.prepare(h_early,h_final,Some(relays),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
+        cache.span_band=Some(self.model.source_span_band(&prior,&layout));
         Ok(BatchSource{layout:layout.host,context,cache})
     }
     /// Only creation-rank IDs that exist at this call (row r: its first `slots[r]`); no fixed
