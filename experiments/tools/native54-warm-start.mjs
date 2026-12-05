@@ -14,7 +14,35 @@ const sum = values => values.reduce((total, value) => total + value, 0);
 const requireThat = (condition, message) => { if (!condition) throw new Error(message); };
 const ratio = (numerator, denominator) => denominator ? numerator / denominator : 0;
 
+async function admitDeployment() {
+  const replay = await read(specification.replay_receipt);
+  const conversion = await read(replay.conversion_receipt);
+  const [trainer, source, target] = await Promise.all([
+    readFile(replay.trainer), readFile(join(replay.source, 'manifest.json')),
+    readFile(join(replay.target, 'manifest.json'))
+  ]);
+  requireThat(replay.source_commit === specification.source_commit &&
+    replay.trainer_sha256 === hash(trainer) && replay.source_manifest_sha256 === hash(source) &&
+    replay.target_manifest_sha256 === hash(target), 'Deployment artifact identity differs');
+  requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256 &&
+    conversion.optimizer_step === replay.source_step && conversion.old_tensors_identical === 701 &&
+    conversion.grassmann_tensors_identical === 20 && conversion.new_tensors.length === 6 &&
+    conversion.zero_output_weight_and_bias, 'Checkpoint extension was not verified');
+  requireThat(replay.rows.length === specification.hardest_batches.length, 'A hardest batch is missing');
+  for (const [index, row] of replay.rows.entries()) {
+    const expected = specification.hardest_batches[index];
+    requireThat(hash(await readFile(row.batch)) === expected.batch_sha256 &&
+      row.batch_hash === expected.batch_hash && row.expected_documents === expected.documents &&
+      row.executed_documents === expected.documents && row.step === replay.source_step + 1 &&
+      row.seconds > 0 && row.peak_committed_bytes > 0 && row.peak_committed_bytes <= specification.gpu_limit_bytes &&
+      Number.isFinite(row.loss) && row.ooms === 0 && row.dropped_documents === 0 && row.new_recoveries === 0,
+    `Incomplete admission for ${row.label}`);
+  }
+  return {verdict:'SURVIVES',scope:'checkpoint extension and optimizer replay admission',...replay};
+}
+
 async function admit() {
+  if (specification.replay_receipt) return admitDeployment();
   const path = specification.replay_report;
   const bytes = await readFile(path);
   requireThat(hash(bytes) === specification.replay_report_sha256, 'The hardest-batch report changed');
@@ -79,10 +107,14 @@ async function loadArm({run, step, manifest_sha256: expectedManifest}, geometryR
         return [key,{sum:Number.isFinite(logp)?-logp:null,count:call[`${key}_assigned`]}];
       }))
     });
+    const revisionSteps = measurement.refinement.steps;
+    const remask = Object.fromEntries(['remasked','remasked_positive','kept_fields','returned_same','returned_changed']
+      .map(key=>[key,sum(revisionSteps.map(call=>call[key]))]));
+    requireThat(Object.values(remask).every(Number.isSafeInteger), `Missing revision counts for ${measurement.index}`);
     const first = scoring(measurement.gold_likelihood.calls[0], measurement.steps[0]);
     const last = scoring(measurement.gold_likelihood.calls.at(-1), measurement.steps.at(-1));
     documents.set(measurement.index, {record_sha256:measurement.record_sha256, draws, duplicateDraws,
-      first,last,geometry,geometry_seconds:measurement.grassmann_diagnostic_seconds ?? null,
+      first,last,remask,trajectories:revisionSteps[0].trajectories,geometry,geometry_seconds:measurement.grassmann_diagnostic_seconds ?? null,
       cuda_peak_bytes:measurement.memory_before_grassmann_diagnostics?.cuda_allocator?.peak_committed_bytes ?? null});
   }
   requireThat(documents.size === specification.roster.length && specification.roster.every(index => documents.has(index)), 'Validation logs do not cover the roster');
@@ -102,16 +134,24 @@ function measure(arm, side, draw) {
     entity_duplicates:sum(rows.map(row=>row.entity_duplicates??0))};
   if (side === 'first') return scored;
   const draws = sum(entries.map(item=>item.draws)), duplicates = sum(entries.map(item=>item.duplicateDraws));
-  return {...scored,draws,duplicates,duplicate_share:ratio(duplicates,draws)};
+  const remasked = sum(entries.map(item=>item.remask.remasked)), kept = sum(entries.map(item=>item.remask.kept_fields));
+  return {...scored,draws,duplicates,duplicate_share:ratio(duplicates,draws),remasked,kept,remask_share:ratio(remasked,remasked+kept)};
 }
 
 async function score() {
-  const [control, candidate] = await Promise.all([loadArm(specification.control,false),loadArm(specification.candidate,true)]);
+  const candidateSpec = {...specification.candidate};
+  if (specification.replay_receipt) {
+    const replay = await read(specification.replay_receipt);
+    candidateSpec.step = replay.source_step + specification.updates;
+  }
+  const [control, candidate] = await Promise.all([loadArm(specification.control,false),loadArm(candidateSpec,true)]);
   const roster = specification.roster;
   requireThat(roster.every(index => control.documents.get(index).record_sha256 === candidate.documents.get(index).record_sha256),
     'The cohort record digests do not match');
+  requireThat(roster.every(index => control.documents.get(index).trajectories === candidate.documents.get(index).trajectories),
+    'The trajectory counts do not match');
   const metrics={recall:row=>row.recall, f1:row=>row.f1, duplicate_share:row=>row.duplicate_share,
-    fixed_nll:row=>row.nll.fixed.per_fact};
+    fixed_nll:row=>row.nll.fixed.per_fact, rematched_nll:row=>row.nll.rematched.per_fact, remask_share:row=>row.remask_share};
   const delta = draw => {
     const left=measure(control,'last',draw), right=measure(candidate,'last',draw);
     return Object.fromEntries(Object.entries(metrics).map(([field,get])=>{
@@ -129,9 +169,12 @@ async function score() {
   const summarize=arm=>({step:arm.step,manifest:arm.manifest,seconds:arm.seconds,calls:arm.calls,
     first:measure(arm,'first',roster),last:measure(arm,'last',roster),within_refinement:arm.within_refinement,
     documents:roster.map(index=>({index,...arm.documents.get(index)}))});
+  const historical = specification.historical ? summarize(await loadArm(specification.historical,false)) : null;
+  if (historical) requireThat(historical.documents.every(row=>control.documents.get(row.index).record_sha256===row.record_sha256),
+    'The historical cohort record digests do not match');
   return {verdict:'NOT_MEASURED',scope:'paired document comparison across training checkpoints',
-    reason:'The 26 updates also change shared weights. A same-checkpoint layer ablation and matched continuation are separate tests.',
-    control:summarize(control),candidate:summarize(candidate),paired_terminal_delta:paired};
+    reason:'The optimizer updates also change shared weights. A same-checkpoint intervention and matched continuation are separate tests.',
+    control:summarize(control),candidate:summarize(candidate),historical,paired_terminal_delta:paired};
 }
 
 requireThat(testIndex === '0' || testIndex === '1', 'Expected test index 0 or 1');

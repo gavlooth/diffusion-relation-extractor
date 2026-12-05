@@ -1,0 +1,46 @@
+{
+  "id": "H142-h139-v20-deployment",
+  "created": "2026-12-05T22:08:00Z",
+  "status": "approved",
+  "pipeline": "dedicated",
+  "base": "v20 GrassmannFlow at 29968f98",
+  "claim": "In the first 26 updates the learned field revision head should begin reopening fields and reduce the first-to-last loss of fixed-target gold probability while retaining judged recall on the matched roster.",
+  "mechanism": "Owner-directed deployment of ec74b32f combining GrassmannFlow and H139. Replace X25's proposal cutoff with a positive wrong-field logit, keep supplied fields and soft leave-one-out revision, supervise predicted reveals using the existing canonical target and preserve circuit-only output. Append six H139 tensors with exact zero output weights and bias while preserving the original tensor bytes, IDs and saved optimizer state.",
+  "confounders": [
+    "At conversion the zero-logit gate retains held fields that X25 might have evicted. Weight preservation does not imply behavior parity.",
+    "Archived v20 cost used the same batch files but an earlier checkpoint and zero-initialized GrassmannFlow. Learned Grassmann weights and different remasking can change own-trajectory workloads.",
+    "The +26 row follows a warm-start update window and compares earlier checkpoints. Its paired interval covers document variation. It cannot establish the isolated policy effect or H139's original matched-volume error-discrimination hypothesis.",
+    "The pre-build H139 CPU projection cost in a53de71a excluded circuit queries, their readbacks and retained messages. Admission measures full forward, backward and optimizer work on both scanned workloads."
+  ],
+  "signature": [{"metric":"refinement_fixed_slot_gold_nll_increase","direction":"down","min_effect":0}],
+  "guardrails": [{"metric":"terminal_judged_recall","direction":"not_down","tolerance":0}],
+  "decision_rule": {
+    "command": "bun /home/christos/dre-scratch/experiments/slot-born-v21/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST",
+    "note": "The cost decision verifies the pinned replay receipts, complete document inventories, successful optimizer updates and immutable-source conversion. The paired learning readout describes the first operational window. Its isolated policy-effect verdict remains NOT_MEASURED. Include the number and share of reopened fields and quality at the first and last calls alongside cost and terminal geometry."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "Independent review found no combined-source diffusion-contract blocker. It required explicit registration for the stack, exact source and dependency pins, old-state preservation, verification of early auxiliary gradients, both complete replays, slowdown localization and narrow interpretation of the +26 result. These requirements govern the owner-directed deployment. The original H139 frozen-state discrimination entry remains unscored."
+  },
+  "decision": null,
+  "native54": {
+    "source_commit": "ec74b32ff8b13efb603c4a8126c803c3044041dd",
+    "source_lock_sha256": "4dafa9e410d7516fb7c0de9dc7fc18609d3fbba9e7123e1534171b0656c1322f",
+    "replay_receipt": "/home/christos/dre-scratch/experiments/slot-born-v21/replay-results.json",
+    "updates": 26,
+    "roster": [16, 4, 17, 18, 2, 34, 5, 3, 26, 29, 14, 6],
+    "bootstrap_seed": 20261121,
+    "historical": {"run": "/home/christos/dre-scratch/experiments/slot-born-v19", "step": 10546, "manifest_sha256": "bc0998c9059b88ff87f74349095fdc48c325d7c54245ce8bf89ae4a4b9421331"},
+    "control": {"run": "/home/christos/dre-scratch/experiments/slot-born-v20", "step": 10572, "manifest_sha256": "d25332884e48f6dd49dea1740c516fb00706f7ef1c90091c58bdb7a35087fede"},
+    "candidate": {"run": "/home/christos/dre-scratch/experiments/slot-born-v21"},
+    "gpu_limit_bytes": 80000000000,
+    "hardest_batches": [
+      {"documents":11,"batch_sha256":"b82fbaec915ef21d50c05d83430c37a78aedf707322a4fc91c95ccc8edc091c7","batch_hash":"91a00a59b3211ab536c24b72016bc5eccbe84d583e9b304565c4bd97367386a9"},
+      {"documents":2,"batch_sha256":"1ebf0a4ef7320b8ffcb71aeb134849ea098915018cbb8645c09b8ff24bc95831","batch_hash":"8cf07047d7345ae255a77c03decd9b40778ebe8f5ebd3c73994f564fed6e0fa7"}
+    ]
+  },
+  "tests": [
+    {"tier":1,"kind":"offline","cost_minutes":0,"command":"bun /home/christos/dre-scratch/experiments/slot-born-v21/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST","purpose":"Independently verify the receipts for the two real hardest-batch GPU updates and strict source-preserving warm start. The GPU measurements run during one separately guarded pause."},
+    {"tier":1,"kind":"offline","requires_survival":[0],"cost_minutes":0,"command":"bun /home/christos/dre-scratch/experiments/slot-born-v21/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST","purpose":"Score native54 at the first ordinary 26-update boundary with the fixed roster, both X25 anchors, geometric readings and per-document intervals."}
+  ]
+}
