@@ -21,7 +21,8 @@ pub(super) enum DenoisingMetric {
     ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts,
     CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
     DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, RepeatExcludedSlots,
-    ForwardHiddenFields, ForwardHiddenNll, ForwardHiddenExtraNll, UnitRemainderNll, Count,
+    ForwardHiddenFields, ForwardHiddenNll, ForwardHiddenExtraNll, UnitRemainderNll,
+    RemaskLoss, RemaskTargets, WrongRevealedFields, Count,
 }
 /// Additive sums. Count likelihood has its own trusted-record denominator; surplus slots
 /// on partial records are not negative examples. `objective` is a document mean.
@@ -39,6 +40,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
     "missing_beyond_capacity", "repeat_excluded_slots",
     "forward_hidden_fields", "forward_hidden_nll", "forward_hidden_extra_nll", "unit_remainder_nll",
+    "remask_loss", "remask_targets", "wrong_revealed_fields",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -156,7 +158,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "training_passes": "Document-keyed mixture of whole-slot forward corruption and detached own-trajectory exposure. The pre-birth step selects openings from its own count law and supplies full-support detached feedback on the S1 coin. The attached content step runs only over materialized slots.",
         "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll", "supervised_positive_fields", "noise_time"],
-        "auxiliary_semantics": "The span prior trains through content likelihood only; the same-entity linker trains on its own parameters.",
+        "auxiliary_semantics": "The span prior trains through content likelihood only. The same-entity linker trains on its own parameters. Revision BCE supervises known revealed unsupplied fields from the attached pre-opening state and trains only the remasking layers.",
         "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})
 }
 

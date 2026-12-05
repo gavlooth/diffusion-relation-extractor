@@ -12,7 +12,8 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q).
 /// v19: replace averaged R19 field projections with a 5H+10 -> 2H -> 2H -> H field-query MLP.
 /// v20: add a single Multi-Subspace Grassmann Flow layer after graph_final to measure contribution.
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v20";
+/// v21: H139 adds supervised per-field revision to the slot denoiser (stacked on v20 GrassmannFlow).
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v21";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.
@@ -44,8 +45,8 @@ pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_f
 /// Nested whole-fact deletion at level t, then independent masking of a survivor's fields.
 pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
-/// slots with local revisable EMPTY, held-row leave-one-out re-masking and δ below threshold.
-pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_held_row_remask_delta_threshold_v1";
+/// slots with local revisable EMPTY, learned per-field remasking and δ below threshold.
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_learned_field_remask_delta_threshold_v2";
 /// Source-ordered prefix diffusion (H125): gold facts are sorted canonically by minimum alias
 /// source span coordinates and paired with descending order-statistic lifetimes τ_(0) ≥ … ≥ τ_(F-1),
 /// so forward survivors are always the source-ordered prefix and newborn/hidden slots take remaining

@@ -212,13 +212,8 @@ pub struct HeldRows {
     pub byte_sums: Option<[Tensor<3>; 4]>,
 }
 
-/// `confidence` is the proposed canonical field's log probability (including
-/// local EMPTY/inactive); `remask` scores a reveal under its held-row leave-one-out.
-#[derive(Debug, Clone)]
-pub struct CallScores {
-    pub confidence: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>,
-    pub remask: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>,
-}
+/// Event log probabilities in chain document, slot and field order.
+pub type FieldLogProbabilities = Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>;
 
 /// Eq. (9) expected counts in the initial law and the shared transition.
 #[derive(Debug, Clone)]

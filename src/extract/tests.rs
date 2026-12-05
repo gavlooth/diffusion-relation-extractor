@@ -640,7 +640,7 @@ impl CallLaw for RandomMarks<'_,'_> {
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {self.0.draw(condition)}
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {self.0.value(draw,field)}
     fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
-        Ok((hidden.iter().map(|_|self.0.rng.random::<f64>()).collect(),vec![f64::INFINITY;revealed.len()]))
+        Ok((hidden.iter().map(|_|self.0.rng.random::<f64>()).collect(),vec![0.0;revealed.len()]))
     }
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {Ok(vec![0.0;candidates.len()])}
 }

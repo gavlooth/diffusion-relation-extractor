@@ -427,14 +427,7 @@ impl ChainCall {
         (tempered_score + (unit_positive_score + all_score) * temperature, tempered_table + unit_positive_table + all_table)
     }
 
-    /// The log posterior masses of `evidence` under `condition` per document: log Z, the relation
-    /// law and the exact token/byte alias laws (`swept_log_posteriors`).
-    pub(crate) fn log_posteriors(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence])
-        -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
-        self.log_posteriors_between(evidence, condition, None)
-    }
-
-    /// `log_posteriors` of documents that are stretches of a longer chain between `boundary`.
+    /// The posterior of documents that are stretches of a longer chain between `boundary`.
     pub(crate) fn log_posteriors_between(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], boundary: Option<Boundary>)
         -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
         let call = self.conditioned_bytes(condition);

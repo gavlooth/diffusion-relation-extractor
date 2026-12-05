@@ -18,7 +18,7 @@ fn one_row(base:&ChainCall,held:&ChainCall,condition:&[ChainEvidence],field:usiz
             held.byte_log_probabilities[f].clone().slice(slice.clone()));
     }
     let mut evidence=condition.to_vec();evidence[d].fields[s][field]=FieldEvidence::Hidden;
-    let (_,relation,aliases)=call.log_posteriors(&evidence,condition);
+    let (_,relation,aliases)=call.log_posteriors_between(&evidence,condition,None);
     (relation.slice(slice.clone()).exp(),aliases.map(|mass|mass.slice(slice.clone()).exp()))
 }
 
@@ -359,7 +359,7 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
     let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
     let mut held=held_rows(&pass.call);
     for (d,s,f) in [(0,0,RELATION),(0,0,1),(1,1,3),(1,1,RELATION),(2,2,2),(2,0,4)] {held.held[d][s][f]=true;}
-    let scores=call.scores(&pass,&sample,&held);
+    let scores=call.held_log_probabilities(&pass,&held).unwrap();
     for field in 0..CHAIN_FIELDS {
         if !held.held.iter().flatten().any(|flags|flags[field]) {continue;}
         let held_call=pass.call.held_field(&held,field);
@@ -369,7 +369,7 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
         for (d,count) in call.counts.iter().enumerate() {for s in 0..*count {
             if !held.held[d][s][field] {continue;}
             let expected=whole_chain(&pass,&joint,s)[d]-whole_chain(&pass,&other,s)[d];
-            near(&[scores.remask[d][s][field].unwrap() as f32],&[expected],&format!("re-mask ({d},{s}) field {field}"));
+            near(&[scores[d][s][field].unwrap() as f32],&[expected],&format!("re-mask ({d},{s}) field {field}"));
         }}
     }
     let candidates=vec![vec![FieldRef{slot:0,field:2},FieldRef{slot:2,field:RELATION},FieldRef{slot:1,field:1}],
@@ -491,8 +491,7 @@ fn far_below_leaf(depth:f64) {
     let mut held=HeldRows{relation:shift(&pass.call.potentials[RELATION]),endpoints:std::array::from_fn(|f|shift(&pass.call.potentials[f+1])),
         byte_queries:std::array::from_fn(|_|Tensor::zeros([1,3,1],&device())),held:vec![vec![[false;CHAIN_FIELDS];3]],byte_sums:None};
     for &(slot,field) in &held_at {held.held[0][slot][field]=true;}
-    let sample=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));
-    let scores=call.scores(&pass,&sample,&held);
+    let scores=call.held_log_probabilities(&pass,&held).unwrap();
     for field in [RELATION,2,3] {
         let held_call=pass.call.held_field(&held,field);
         let mut rest=condition.clone();
@@ -506,7 +505,7 @@ fn far_below_leaf(depth:f64) {
             let (joint,other)=(enumerated(&replaced,&condition,&|_|true),enumerated(&replaced,&hidden,&|_|true));
             check(format!("joint partition of ({slot},{field})"),masses[0][slot],joint,relative(joint));
             check(format!("other partition of ({slot},{field})"),masses[1][slot],other,relative(other));
-            check(format!("re-mask score of ({slot},{field})"),scores.remask[0][slot][field].unwrap(),joint-other,relative(joint.abs().max(other.abs())));
+            check(format!("re-mask score of ({slot},{field})"),scores[0][slot][field].unwrap(),joint-other,relative(joint.abs().max(other.abs())));
         }
     }
     assert!(failures.is_empty(),"{}",failures.join("\n"));
@@ -655,7 +654,7 @@ fn pass_posterior_and_messages_equal_their_own_sweeps_cpu(){
         let own=backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,None).empty_beta;
         if !posterior_first {let _=pass.right();}
         let (relation,aliases)=pass.swept_posterior().clone();
-        let (_,expected,expected_aliases)=call.without_autodiff().log_posteriors(&condition,&condition);
+        let (_,expected,expected_aliases)=call.without_autodiff().log_posteriors_between(&condition,&condition,None);
         assert_eq!(values(relation),values(expected),"{}",what("relation law"));
         for (f,(law,expected)) in aliases.into_iter().zip(expected_aliases).enumerate() {
             assert_eq!(values(law),values(expected),"{}",what(&format!("alias law {f}")));
@@ -793,7 +792,7 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     out.push(("gradient of initial gates".into(),grad(&call.initial_gates,&grads)));
     out.push(("gradient of soft EMPTY".into(),grad(&soft.end,&grads)));
     let plain=call.without_autodiff();
-    let (z,relation,aliases)=plain.log_posteriors(target,target);
+    let (z,relation,aliases)=plain.log_posteriors_between(target,target,None);
     out.push(("own posterior log Z".into(),values(z)));
     out.push(("own relation posterior".into(),values(relation.exp())));
     for (f,law) in aliases.into_iter().enumerate() {out.push((format!("own alias posterior {f}"),values(law.exp())));}
@@ -807,10 +806,11 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     let pass=plain.condition_pass(condition);
     let draws=(0..seeds).map(|seed|plain.sample(&pass,&ChainUniforms::from_seed(seed,plain.documents()))).collect::<Vec<_>>();
     for (d,evidence) in condition.iter().enumerate() {for s in 0..evidence.fields.len() {held.held[d][s][RELATION]=true;}}
-    let scores=plain.scores(&pass,&draws[0],&held);
+    let proposals=plain.proposal_log_probabilities(&pass,&draws[0]);
+    let holds=plain.held_log_probabilities(&pass,&held).unwrap();
     let flat=|rows:&Vec<Vec<[Option<f64>;CHAIN_FIELDS]>>|rows.iter().flatten().flatten().map(|v|v.map_or(-1e9,|v|v as f32)).collect::<Vec<_>>();
-    out.push(("confidence".into(),flat(&scores.confidence)));
-    out.push(("re-mask".into(),flat(&scores.remask)));
+    out.push(("confidence".into(),flat(&proposals)));
+    out.push(("re-mask".into(),flat(&holds)));
     let candidates=vec![vec![FieldRef{slot:2,field:2},FieldRef{slot:1,field:RELATION}],
         vec![FieldRef{slot:1,field:RELATION},FieldRef{slot:0,field:4}],vec![FieldRef{slot:0,field:3},FieldRef{slot:2,field:RELATION}]];
     out.push(("dependence".into(),plain.dependence(&pass,&draws[0],&candidates).into_iter().flatten().map(|v|v as f32).collect()));
@@ -925,7 +925,7 @@ fn single_operation_timings_gpu(){
         let shift=|tensor:&Tensor<3>|tensor.clone()*0.7+0.2;
         let held=HeldRows{relation:shift(&call.potentials[RELATION]),endpoints:std::array::from_fn(|f|shift(&call.potentials[f+1])),
             byte_queries:std::array::from_fn(|_|Tensor::zeros([d,q,1],&device)),held:held_flags,byte_sums:None};
-        bench("scores",d,q,per_pass*d*s2,&mut ||{let _=call.scores(&pass,&sample,&held);});
+        bench("scores",d,q,per_pass*d*s2,&mut ||{let _=call.proposal_log_probabilities(&pass,&sample);let _=call.held_log_probabilities(&pass,&held).unwrap();});
         let candidates=vec![(0..q).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field})).collect::<Vec<_>>();d];
         bench("dependence",d,q,per_pass*d*s2,&mut ||{let _=call.dependence(&pass,&sample,&candidates);});
         // e. the held-row laws of the relation field, a quarter of each document's slots held.
@@ -989,8 +989,9 @@ fn fusion_setting_cells_gpu(){
     let shift=|tensor:&Tensor<3>|tensor.clone()*0.7+0.2;
     let held=HeldRows{relation:shift(&call.potentials[RELATION]),endpoints:std::array::from_fn(|f|shift(&call.potentials[f+1])),
         byte_queries:std::array::from_fn(|_|Tensor::zeros([d,q,1],&device)),held:held_flags,byte_sums:None};
-    run("scores",&mut ||{let scores=call.scores(&pass,&sample,&held);
-        scores.confidence.iter().chain(&scores.remask).flatten().flatten().flatten().copied().collect()});
+    run("scores",&mut ||{let proposals=call.proposal_log_probabilities(&pass,&sample);
+        let holds=call.held_log_probabilities(&pass,&held).unwrap();
+        proposals.iter().chain(&holds).flatten().flatten().flatten().copied().collect()});
     let candidates=vec![(0..q).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field})).collect::<Vec<_>>();d];
     run("dependence",&mut ||call.dependence(&pass,&sample,&candidates).into_iter().flatten().collect());
 }
