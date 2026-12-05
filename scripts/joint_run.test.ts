@@ -114,6 +114,18 @@ const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 const write = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value));
 
 describe('joint_run driver', () => {
+  test('a warm start before the first validation step goes straight to that step', () => {
+    const dir = makeRun({ stop_after: 106 });
+    const run = join(dir, 'run.json');
+    write(run, { ...json(run), first_step: 104 });
+    expect(driver(dir, 'run').exitCode).toBe(0);
+    const pieces = events(dir).filter(e => e.kind === 'piece_queued').map(e => [e.start, e.target]);
+    expect(pieces).toEqual([[100, 104], [104, 106]]);
+    expect(existsSync(join(dir, 'snapshots', '100'))).toBe(false);
+    expect(existsSync(join(dir, 'snapshots', '102'))).toBe(false);
+    expect(json(join(dir, 'validation', '104', 'summary.json')).complete).toBe(true);
+  });
+
   test('an in-progress update exceeding the launch-note time limit stops the run', () => {
     const dir = makeRun({ update_ms: 2200, log_update_phase: true, stop_after: 102 });
     const run = join(dir, 'run.json');

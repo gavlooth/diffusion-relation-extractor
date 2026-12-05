@@ -69,7 +69,7 @@ type Settings = {
   binaries: string;             // sha256sum file pinning prod_train and library-tests
   prod_train: string; library_tests: string;
   options: string;              // prod_train options; output = the trainer's run directory
-  first_step: number;           // step of the start bundle; the grid's origin
+  first_step: number;           // first step on the validation grid
   updates_per_piece: number;    // the grid's spacing
   retry_pause_seconds: number;  // pause before a failed piece is retried
   environment_pause_seconds: number[]; // pauses before the retries of a piece failing with an environment exit, in turn
@@ -222,10 +222,12 @@ function skipsByKind(skips: Skip[]) {
 const snapshotDir = (step: number) => join(runDir, 'snapshots', String(step));
 const validationDir = (step: number) => join(runDir, 'validation', String(step));
 const pieceIndex = (step: number) => (step - settings.first_step) / settings.updates_per_piece;
-const onGrid = (step: number) => Number.isInteger(pieceIndex(step));
+const onGrid = (step: number) => step >= settings.first_step && Number.isInteger(pieceIndex(step));
 const fullPiece = (step: number) => onGrid(step) && pieceIndex(step) > 0 && pieceIndex(step) % settings.validation.full_every === 0;
 // The first grid step after `step`.
-const nextGridStep = (step: number) => settings.first_step + settings.updates_per_piece * (Math.floor(pieceIndex(step)) + 1);
+const nextGridStep = (step: number) => step < settings.first_step
+  ? settings.first_step
+  : settings.first_step + settings.updates_per_piece * (Math.floor(pieceIndex(step)) + 1);
 
 // One child under the lock: `flock -F` execs `sh`, which marks the lock grant in `started` and execs
 // the child, so the child's own process holds the lock and `child.kill` reaches it. The driver's
