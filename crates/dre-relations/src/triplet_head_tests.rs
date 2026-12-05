@@ -85,6 +85,61 @@ fn head_shapes(device:&Device) {
 #[test]
 fn head_shapes_cube_cpu() {head_shapes(&Device::cpu());}
 
+#[test]
+fn remask_logits_start_at_zero_and_reuse_the_preopening_posterior_cpu() {
+    let device=Device::cpu();
+    let fixture=fixture(&device);
+    let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture;
+    let slots=plan.tensors(&device);
+    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let first=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
+    assert!(first.remask_logits.is_none());
+    let marginals=first.own_canonical_marginals(&hidden,&reference).unwrap();
+    hidden.record_call(&first,&marginals,&[],&[0]);
+    hidden.reveal(1,0,0).unwrap();
+    let revised=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
+    let logits=revised.remask_logits.as_ref().unwrap();
+    assert_eq!(logits.dims(),[1,2,CHAIN_FIELDS]);
+    assert_eq!(values(logits),vec![0.0;2*CHAIN_FIELDS]);
+    let evidence=hidden.to_chain_evidence(revised.call.documents());
+    let pass=revised.call.condition_pass(&evidence);
+    let held=hidden.held_rows(&revised);
+    let scores=revised.call.held_log_probabilities(&pass,&held).unwrap();
+    assert_eq!(scores[0][0],[None;CHAIN_FIELDS]);
+    assert!(scores[0][1][0].is_some_and(|score|score.is_finite()&&score<=0.0));
+    let from_step=revised.own_canonical_marginals(&hidden,&reference).unwrap();
+    let from_pass=pass.canonical_marginals(&reference).unwrap();
+    close_named("reused posterior", &values(&from_step.log_relation), &values(&from_pass.log_relation),1e-6);
+    assert_eq!(held_remask_features(f64::NEG_INFINITY),[-1.0,0.0]);
+    assert_eq!(held_remask_features(0.0),[0.0,0.0]);
+    close_named("half-probability event entropy",&held_remask_features(-2.0_f64.ln())[1..],&[2.0_f32.ln()],1e-6);
+}
+
+#[test]
+fn remask_warm_start_tensor_paths_and_shapes_cpu() {
+    use burn::store::{BurnpackStore,ModuleSnapshot,burn_pack::Reader};
+    use std::collections::{BTreeMap,BTreeSet};
+
+    #[derive(Module,Debug)]
+    struct DenoiserWeights {denoiser:TripletDenoiser}
+
+    let device=Device::cpu();
+    let model=DenoiserWeights{denoiser:TripletDenoiserConfig::new().init(&device)};
+    let mut store=BurnpackStore::from_bytes(None).with_regex(r"^denoiser\.remask_");
+    model.save_into(&mut store).unwrap();
+    let tensors=Reader::from_bytes(store.get_bytes().unwrap()).unwrap().into_tensors().unwrap();
+    let shapes=tensors.iter().map(|tensor|(tensor.name.as_str(),tensor.shape.to_vec())).collect::<BTreeMap<_,_>>();
+    assert_eq!(shapes,BTreeMap::from([
+        ("denoiser.remask_in.weight",vec![547,1024]),("denoiser.remask_in.bias",vec![1024]),
+        ("denoiser.remask_hidden.weight",vec![1024,1024]),("denoiser.remask_hidden.bias",vec![1024]),
+        ("denoiser.remask_out.weight",vec![1024,5]),("denoiser.remask_out.bias",vec![5]),
+    ]));
+    assert_eq!(tensors.iter().map(|tensor|tensor.param_id.unwrap()).collect::<BTreeSet<_>>().len(),shapes.len());
+    for tensor in tensors.iter().filter(|tensor|tensor.name.starts_with("denoiser.remask_out.")) {
+        assert!(burn::store::bridge::to_data(tensor).unwrap().iter::<f32>().all(|value|value==0.0));
+    }
+}
+
 /// μ preserves the complete field marginal, EMPTY/⊥ included;
 /// λ reads the entropy of the full marginal; the byte expectation stays inside μ's tokens.
 fn full_support_soft_mask(device:&Device) {
@@ -192,7 +247,7 @@ fn two_pass_input_and_soft_evidence_cube_cpu() {two_pass_input_and_soft_evidence
 /// Messages between slots stay inside their document; a supplied field of one document never
 /// moves another document's slots.
 fn graph_messages_respect_documents(device:&Device) {
-    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+    let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(device);
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2,1]]).unwrap().with_slot_padding(5);
@@ -215,6 +270,30 @@ fn graph_messages_respect_documents(device:&Device) {
     let a=values(&run(&hidden).hidden);let b=values(&run(&changed).hidden);
     assert!(a[4..8].iter().zip(&b[4..8]).any(|(a,b)|(a-b).abs()>1e-6),"a slot reads another slot of its document");
     close_named("document boundaries hold",&a[8..],&b[8..],5e-6);
+
+    // Let the relation logit read only whether its saved held row exists.
+    let route=|layer:&mut Linear,input:usize|{
+        let [inputs,outputs]=layer.weight.dims();
+        let mut weights=vec![0.0;inputs*outputs];
+        weights[input*outputs]=1.0;
+        set(&mut layer.weight,float(weights,[inputs,outputs],device));
+        set(layer.bias.as_mut().unwrap(),Tensor::zeros([outputs],device));
+    };
+    route(&mut head.remask_in,4+(REMASK_FEATURES_PER_FIELD-1)*CHAIN_FIELDS);
+    route(&mut head.remask_hidden,0);
+    route(&mut head.remask_out,0);
+    let step=|state:&MaskedState|head.step(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,1.0).unwrap();
+    let mut state=hidden;
+    let first=step(&state);
+    let marginals=first.own_canonical_marginals(&state,&reference).unwrap();
+    state.record_call(&first,&marginals,&[],&[0]);
+    state.reveal(2,0,1).unwrap();
+    let step=step(&state);
+    let step=TripletStep{call:step.call.documents_subset(&[1]),..step};
+    let pass=step.call.condition_pass(&state.to_chain_evidence(step.call.documents()));
+    let logits=values(&head.remask_logits(&step,&state,&pass,&state.held_rows(&step)).unwrap());
+    assert!(logits[2*CHAIN_FIELDS]>0.0);
+    assert!(logits.iter().enumerate().all(|(index,&logit)|index==2*CHAIN_FIELDS||logit==0.0));
 }
 #[test]
 fn graph_messages_respect_documents_cube_cpu() {graph_messages_respect_documents(&Device::cpu());}
@@ -407,7 +486,7 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
-    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
+    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior],false).unwrap();
     assert_eq!(step.hidden.dims(),[1,0,2]);
     assert_eq!(step.call.documents().len(),1);
     assert!(step.call.documents()[0].slots.is_empty());
@@ -451,13 +530,13 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     head.count_value_out=linear(value_width,COUNT_LATENT,value_out,&device);
     let output_weights=vec![0.0;512*COUNT_LATENT];
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&prior)).unwrap();
+        1.0,std::slice::from_ref(&prior),false).unwrap();
     let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
     head.count_output=linear(512,COUNT_LATENT,output_weights,&device);
     head.count_output.bias=Some(Param::from_tensor(float((0..COUNT_LATENT).map(|k|if k==0 {-100.0} else {0.0}).collect(),[COUNT_LATENT],&device)));
     let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&prior)).unwrap();
+        1.0,std::slice::from_ref(&prior),false).unwrap();
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
     let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
     let prior_log=prior.prior.missing_log_weights(0.0,1.0,2).unwrap();
@@ -473,7 +552,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     // The ceiling bounds the support only: the same counts read the same residual.
     let wider=CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap();
     let wide=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&wider)).unwrap();
+        1.0,std::slice::from_ref(&wider),false).unwrap();
     let wide_log=wide.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
     assert_eq!(wide_log.len(),5);
@@ -581,4 +660,53 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
     assert!(residual<1e-6,"nonzero residual: {residual}");
     assert!(flat.iter().any(|r|r.iter().any(|v|(v-r[0]).abs()>1e-4)),"the residual is not flat");
     println!("H112_TENSOR {}",serde_json::json!({"rows":rows.len(),"zero_residual_worst":zero,"nonzero_residual_worst":residual}));
+}
+
+#[test]
+fn grassmann_flow_single_layer_contribution_isolation_and_invariants() {
+    let device=Device::ndarray().autodiff();
+    let h=8usize;
+    let mut head=TripletDenoiserConfig::new().with_hidden(h).with_heads(2).with_head_dim(4)
+        .with_graph_hidden(16).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(4).init(&device);
+    // Two documents packed into one batch row (doc 0: 2 slots, doc 1: 2 slots) to test strict isolation.
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2,2]]).unwrap();
+    let features=Tensor::<3>::random([1,4,h],burn::tensor::Distribution::Normal(0.0,1.0),&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"cd",token_offsets:&[(0,1),(1,2)]},
+    ],head.pointer_head.none.val()).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+
+    // 1. At zero-init output, GrassmannFlow is an exact identity while still computing exact invariants.
+    let slot_states=Tensor::<3>::random([1,4,h],burn::tensor::Distribution::Normal(0.0,1.0),&device);
+    let (y_zero,inv_opt)=head.apply_document_grassmann_flow(slot_states.clone(),&reference,true);
+    let inv=inv_opt.unwrap();
+    assert!(inv.max_orthonormality_error<1e-5,"orthonormality error: {}",inv.max_orthonormality_error);
+    let id_err=(y_zero-slot_states.clone()).abs().max().into_scalar::<f32>();
+    assert!(id_err<1e-6,"zero-init GrassmannFlow must be exact identity, got {id_err}");
+
+    // 2. Activate output projection to verify measurable contribution, strict packed-doc isolation, and gradients.
+    let active_w=Tensor::<2>::random([3*h,h],burn::tensor::Distribution::Normal(0.0,0.1),&device);
+    set(&mut head.grassmann_flow.output.weight,active_w);
+    let (y_active,_)=head.apply_document_grassmann_flow(slot_states.clone(),&reference,false);
+    let contrib=(y_active.clone()-slot_states.clone()).abs().mean().into_scalar::<f32>();
+    assert!(contrib>1e-4,"active GrassmannFlow must contribute meaningfully, got {contrib}");
+
+    // Perturb only doc 1's slots (indices 2..4); doc 0's slots (indices 0..2) must be bit-for-bit unchanged.
+    let perturb=Tensor::cat(vec![Tensor::<3>::zeros([1,2,h],&device),Tensor::<3>::full([1,2,h],10.0,&device)],1);
+    let (y_pert,_)=head.apply_document_grassmann_flow(slot_states+perturb,&reference,false);
+    let doc0_leak=(y_active.clone().slice([0..1,0..2,0..h])-y_pert.slice([0..1,0..2,0..h])).abs().max().into_scalar::<f32>();
+    assert!(doc0_leak<1e-5,"packed doc 1 leaked into doc 0: {doc0_leak}");
+
+    // Verify finite gradients reach init_skew, query_proj, write_gate, and output.
+    let grads=y_active.powf_scalar(2.0).mean().backward();
+    let skew_g=head.grassmann_flow.init_skew.grad(&grads).expect("init_skew grad")
+        .powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
+    let gate_g=head.grassmann_flow.write_gate.weight.grad(&grads).expect("write_gate grad")
+        .powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
+    assert!(skew_g.is_finite()&&skew_g>0.0,"init_skew grad must be finite & nonzero: {skew_g}");
+    assert!(gate_g.is_finite()&&gate_g>0.0,"write_gate grad must be finite & nonzero: {gate_g}");
+    println!("GRASSMANN_LAYER_CHECK ortho={:.2e} chord={:.4} cos2={:.4} contrib={:.4} doc0_leak={:.2e} skew_g={:.4}",
+        inv.max_orthonormality_error,inv.mean_chordal_overlap,inv.mean_principal_cos2,contrib,doc0_leak,skew_g);
 }

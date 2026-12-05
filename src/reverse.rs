@@ -18,7 +18,7 @@ pub(crate) trait CallLaw {
     /// The value of `field` in the last draw `draw`: its coordinate unless the law completes
     /// coordinates to values (endpoint tokens to canonical boundaries by the byte inside the token).
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue;
-    /// Proposal log probabilities and held-row leave-one-out scores, including local EMPTY.
+    /// Proposal log probabilities and learned revision logits for held predictions, including EMPTY.
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
         ->Result<(Vec<f64>,Vec<f64>),String>;
     /// δ_i of Eq. (12) for each candidate, given `condition` (the call's starting condition, the one
@@ -49,8 +49,6 @@ pub(crate) struct TrajectoryState {
     pub slots:usize,
     supplied:BTreeMap<FieldRef,FieldValue>,
     revealed:BTreeMap<FieldRef,FieldValue>,
-    /// The score each revealed field had when it was committed (c_i), for the re-masking report.
-    pub committed_scores:BTreeMap<FieldRef,f64>,
     /// The value each field had when it was last re-masked.
     pub remasked_values:BTreeMap<FieldRef,FieldValue>,
 }
@@ -81,7 +79,7 @@ impl TrajectoryState {
             std::array::from_fn(|field|if supplied.contains_key(&FieldRef{slot,field}) {f64::NAN} else {levels[field]})
         }).collect();
         Ok(Self{slots,birth_levels:vec![1.0;slots],reveal_levels,supplied,revealed:BTreeMap::new(),
-            committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new()})
+            remasked_values:BTreeMap::new()})
     }
 
     /// Appends the plan's newborns, each with its reveal levels drawn by the forward law between
@@ -116,14 +114,14 @@ impl TrajectoryState {
         self.supplied.get(&field).or_else(||self.revealed.get(&field)).copied()
     }
 
-    pub(crate) fn reveal(&mut self,field:FieldRef,value:FieldValue,score:f64)->Result<(),String> {
+    pub(crate) fn reveal(&mut self,field:FieldRef,value:FieldValue)->Result<(),String> {
         if field.slot>=self.slots || field.field>=CHAIN_FIELDS {return Err("prediction outside materialized fields".into());}
         if self.value(field).is_some() {return Err("prediction cannot replace a supplied or revealed field".into());}
         if (0..CHAIN_FIELDS).filter_map(|i|self.value(FieldRef{field:i,..field}))
             .any(|other|(other==FieldValue::Empty)!=(value==FieldValue::Empty)) {
             return Err("predicted field contradicts another field of the same slot".into());
         }
-        self.revealed.insert(field,value);self.committed_scores.insert(field,score);Ok(())
+        self.revealed.insert(field,value);Ok(())
     }
 
     pub(crate) fn condition(&self)->Condition {
@@ -154,25 +152,20 @@ pub(crate) struct CallReport {
     pub returned_changed:usize,pub returned_same:usize,
     /// δ over 𝒞: sum and maximum; δ of the committed fields: sum.
     pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
-    /// Re-masking competition: kept fields (count, Σ score at commit, Σ r_f now) and the same
-    /// for the re-masked fields; candidates' Σ c_i.
-    pub kept_fields:usize,pub kept_commit_sum:f64,pub kept_now_sum:f64,
-    pub remasked_commit_sum:f64,pub remasked_now_sum:f64,pub candidate_sum:f64,
+    pub kept_fields:usize,pub kept_remask_logit_sum:f64,pub remasked_logit_sum:f64,pub candidate_sum:f64,
     /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
-    /// hidden ∅ fields; the score of the last place.
-    pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,pub place_cutoff:Option<f64>,
-    /// Logging only: the held predictions at the call's start with this call's held-row scores
-    /// r_f, and the candidates the dependence check selected (fallback included) with c_i.
-    pub held:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
+    /// hidden ∅ fields.
+    pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,
+    /// Logging only: held-prediction revision logits and selected proposal log probabilities.
+    pub held_remask_logits:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
 }
 
 /// Draw once from the second-pass joint. The marks are the due fields: a hidden field is due when
 /// its stored reveal level is at or above the call's next level (H113; at the last call every
 /// hidden field), and it stays due until it commits, so a deferred or re-masked field competes
-/// again at the next call without a new draw. The dependence check (S2 Eq. (12)) reads the
-/// condition the draw used; then the held predictions compete with the selected candidates for
-/// their places by held-row confidence, so a held field is re-masked only for a candidate that
-/// commits. Every selected candidate commits; supplied values never compete.
+/// again at the next call without a new reveal level. The dependence check (S2 Eq. (12)) reads
+/// the draw's condition. H139 revises held predictions from that same state, independently of
+/// proposal selection. Every selected candidate commits and supplied observations stay fixed.
 pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
     threshold:f64)->Result<CallReport,String> {
     if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
@@ -209,19 +202,19 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     // Simplification X26 (mixed basis): S2 completes the block at `k=M`; this design's own
     // slot-born terminal timing commits marked fields from one joint draw without ordinary ranking.
     if last {
-        for field in marked {commit(state,&mut report,field,law.value(&draw,field),0.0)?;}
+        for field in marked {commit(state,&mut report,field,law.value(&draw,field))?;}
         return Ok(report);
     }
-    let (confidence,remask)=law.scores(&condition,&draw,&marked,&revealed)?;
-    if confidence.len()!=marked.len() || remask.len()!=revealed.len() || confidence.iter().chain(&remask).any(|s|s.is_nan()) {
-        return Err("invalid proposal or held-row scores".into());
+    let (confidence,remask_logits)=law.scores(&condition,&draw,&marked,&revealed)?;
+    if confidence.len()!=marked.len() || remask_logits.len()!=revealed.len()
+        || confidence.iter().any(|score|score.is_nan()) || remask_logits.iter().any(|logit|!logit.is_finite()) {
+        return Err("invalid proposal log probabilities or revision logits".into());
     }
     for (&field,&score) in marked.iter().zip(&confidence) {
         let best=if law.value(&draw,field)==FieldValue::Empty {&mut report.best_empty}
             else {report.positive_hidden+=1;&mut report.best_positive};
         *best=Some(best.map_or(score,|v|v.max(score)));
     }
-    report.held=revealed.iter().copied().zip(remask.iter().copied()).collect();
     // Every mark is a candidate, by confidence then field order.
     let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
     candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -244,34 +237,26 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     report.deferred=fields.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
-    // Simplification X25 (H110 project design, not an owner-approved choice): held predictions
-    // compete with selected candidates; prior commits may be re-masked below the held-row cutoff.
-    // The held predictions keep the first |held| places of held ∪ selected (held first at equal
-    // score, then field order); the ones outside are re-masked.
-    let mut ranked=revealed.iter().zip(remask).map(|(&field,score)|(score,true,field))
-        .chain(chosen.iter().map(|&i|(candidates[i].1,false,fields[i]))).collect::<Vec<_>>();
-    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    report.place_cutoff=revealed.len().checked_sub(1).map(|i|ranked[i].0);
-    for (i,(score,already,field)) in ranked.into_iter().enumerate() {
-        if !already {continue;}
-        let old_score=state.committed_scores[&field];
-        if i<revealed.len() {
-            report.kept_fields+=1;report.kept_commit_sum+=old_score;report.kept_now_sum+=score;
-        } else {
+    for (field,logit) in revealed.into_iter().zip(remask_logits) {
+        report.held_remask_logits.push((field,logit));
+        // The equal-cost binary decision reopens only when P(wrong) exceeds P(correct).
+        if logit>0.0 {
             let value=state.revealed.remove(&field).expect("predicted field");
-            state.committed_scores.remove(&field);
-            report.remasked_commit_sum+=old_score;report.remasked_now_sum+=score;
+            report.remasked_logit_sum+=logit;
             report.remasked_positive+=usize::from(value!=FieldValue::Empty);
-            state.remasked_values.insert(field,value);report.remasked.push(field);
+            state.remasked_values.insert(field,value);
+            report.remasked.push(field);
+        } else {
+            report.kept_fields+=1;
+            report.kept_remask_logit_sum+=logit;
         }
     }
-    // Every selected candidate commits, also one ranked below the last place.
-    for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]),candidates[i].1)?;}
+    for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]))?;}
     Ok(report)
 }
 
-fn commit(state:&mut TrajectoryState,report:&mut CallReport,field:FieldRef,value:FieldValue,score:f64)->Result<(),String> {
-    state.reveal(field,value,score)?;
+fn commit(state:&mut TrajectoryState,report:&mut CallReport,field:FieldRef,value:FieldValue)->Result<(),String> {
+    state.reveal(field,value)?;
     if let Some(old)=state.remasked_values.remove(&field) {
         if old==value {report.returned_same+=1;} else {report.returned_changed+=1;}
     }

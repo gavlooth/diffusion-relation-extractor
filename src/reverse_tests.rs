@@ -54,17 +54,17 @@ fn zero_birth_stop_completes_an_actual_joint_draw() {
 fn supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_slots() {
     let mut rng=StdRng::seed_from_u64(21);
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
-    assert!(state.reveal(at(0,2),FieldValue::Value(1),0.0).is_err());
+    assert!(state.reveal(at(0,2),FieldValue::Value(1)).is_err());
     assert!(state.reveal_level(at(0,0)).is_nan(),"a supplied field carries no level");
     state.append_births(&plan(1,2,1.0,0.5),&mut rng).unwrap();
-    state.reveal(at(1,0),FieldValue::Empty,-1.0).unwrap();
+    state.reveal(at(1,0),FieldValue::Empty).unwrap();
     let closed=state.hidden_fields().collect::<Vec<_>>();
     assert!(closed.iter().all(|f|f.slot!=1)&&closed.iter().all(|f|f.slot!=0),"closed slots hold no hidden field");
     let level=state.reveal_level(at(1,0));
     let step=plan(3,1,0.5,1e-15);
     state.append_births(&step,&mut rng).unwrap();
     let mut law=Law::new(vec![[0;5],[0;5],[2;5],[0;5]]);
-    law.held=-3.0;
+    law.held=3.0;
     let report=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
     assert_eq!(report.remasked,[at(1,0)]);
     assert_eq!(law.scored,[at(1,0)]);
@@ -77,6 +77,7 @@ fn supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_s
     assert!(state.append_births(&step,&mut rng).is_err()); // no recycled IDs
     let next=plan(4,0,1e-15,5e-16);
     law.draw.facts[1]=[3;5];law.draw.count=2;
+    law.held=0.0;
     let middle=reverse_call(&mut state,&mut law,&next,0.05).unwrap();
     assert!(law.marked.contains(&at(1,0)),"the evicted field is due again without a new draw");
     assert_eq!(middle.returned_changed,1,"it returns with another value");
@@ -93,7 +94,7 @@ fn local_observation_conflicts_fail_for_both_supplied_and_predicted_fields() {
     for (a,b) in [(at(0,0),at(0,1)),(at(0,1),at(0,0)),(at(0,1),at(0,2))] {
         assert!(TrajectoryState::new(BTreeMap::from([(a,FieldValue::Empty),(b,FieldValue::Value(1))]),&mut rng).is_err());
         let mut state=TrajectoryState::new(BTreeMap::from([(a,FieldValue::Value(1))]),&mut rng).unwrap();
-        assert!(state.reveal(b,FieldValue::Empty,-1.0).is_err());
+        assert!(state.reveal(b,FieldValue::Empty).is_err());
         assert_eq!(state.value(b),None);
     }
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
@@ -158,7 +159,7 @@ fn stored_levels_give_the_forward_law_on_mixed_grids() {
     assert!(state.value(at(0,0)).is_some(),"a level equal to the next level is due");
 }
 
-/// H113 tests[0], check 2: with two correlated candidates above the cutoff, the fallback commits
+/// H113 tests[0], check 2: with two correlated candidates above the dependence threshold, the fallback commits
 /// one and the other stays due: it is a candidate again at the next call without a new draw.
 #[test]
 fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
@@ -166,10 +167,9 @@ fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
     let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
     state.append_births(&plan(0,1,1.0,0.5),&mut rng).unwrap();
     state.reveal_levels[0]=[0.9;CHAIN_FIELDS];
-    for f in 2..CHAIN_FIELDS {state.reveal(at(0,f),FieldValue::Value(1),0.0).unwrap();}
+    for f in 2..CHAIN_FIELDS {state.reveal(at(0,f),FieldValue::Value(1)).unwrap();}
     let step=plan(1,0,0.5,0.25);
     let mut law=Law::new(vec![[1;5]]);
-    law.held=1.0;
     law.delta.insert(at(0,0),0.9);law.delta.insert(at(0,1),0.8);
     let report=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
     assert_eq!((report.candidates,report.deferred,report.committed.clone()),(2,1,vec![(at(0,1),FieldValue::Value(1))]),"one fallback commits");

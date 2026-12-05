@@ -13,13 +13,14 @@ path = "tests/integration/main.rs"
 
 [features]
 default = []
-cuda = ["burn/cuda", "dre-core/cuda"]
+cuda = ["burn/cuda", "dre-core/cuda", "dre-grassmann-flow/cuda"]
 cpu-oracle = ["burn/ndarray"]
 
 [dependencies]
 burn.workspace = true
 dre-core.workspace = true
 dre-attention.workspace = true
+dre-grassmann-flow.workspace = true
 dre-encoder.workspace = true
 rand = "=0.9.5"
 cubecl = { version = "=0.11.1", features = ["stdlib"] }

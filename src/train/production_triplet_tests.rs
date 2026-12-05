@@ -10,6 +10,54 @@ fn example() -> (ProductionExample, RelationExtractorConfig) {
     super::super::exp004_tests::example()
 }
 
+#[test]
+fn remask_targets_accept_canonical_aliases_and_skip_unknown_or_supplied_fields_cpu(){
+    use dre_relations::field_state::FieldConstraint;
+    let device=Device::cpu();
+    let layout=DocumentLayout::one_document_per_row(&[4],4);
+    let plan=SlotPlan::queries(&layout,&[vec![3]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,4,2],&device),&[
+        SourcePointerDocument{row:0,document:0,first_token:0,text:"abcd",token_offsets:&[(0,1),(1,2),(2,3),(3,4)]}
+    ],Tensor::zeros([2],&device)).unwrap();
+    let domains=RelationDomains::all(&plan,3,0,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let first=RawAlternative{tokens:[1,0,0,3,3],bytes:[0,1,0,1]};
+    let second=RawAlternative{tokens:[1,1,1,3,3],bytes:[0,1,0,1]};
+    let gold=GoldTriplet{entity_triple:[0,1,1],label:1,alternatives:vec![first,second.clone()]};
+    let assignment=GoldTriplet::assignment(&second);
+    let constraints=[Some(FieldConstraint{values:assignment.clone(),known:[false,false,true,false,false]}),None,None];
+    let mut state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap()
+        .with_supplied(&constraints,&reference,&domains).unwrap();
+    let canonical=state.canonical_assignment(0,&assignment).unwrap();
+    state.reveal(0,0,1).unwrap();
+    state.reveal(0,1,canonical[1]).unwrap();
+    assert_eq!(remask_targets(&state,0,Some(&gold),false).unwrap(),[Some(false),Some(false),None,None,None]);
+    // The impossible other reveal must not turn a correct boundary into a revision target.
+    state.reveal(0,3,reference.canonical_index(0,PointerEndpoint{token:2,byte_offset:0}).unwrap()).unwrap();
+    assert_eq!(remask_targets(&state,0,Some(&gold),false).unwrap(),[Some(false),Some(false),None,Some(true),None]);
+    state.reveal(1,0,1).unwrap();
+    state.reveal(2,0,0).unwrap();
+    assert_eq!(remask_targets(&state,1,None,false).unwrap(),[None;CHAIN_FIELDS]);
+    assert_eq!(remask_targets(&state,1,None,true).unwrap(),[Some(true),None,None,None,None]);
+    assert_eq!(remask_targets(&state,2,None,true).unwrap(),[Some(false),None,None,None,None]);
+}
+
+#[test]
+fn remask_loss_has_opposing_gradients_only_on_labelled_reveals_cpu(){
+    let device=Device::cpu().autodiff();
+    let targets=[[Some(true),Some(false),None,None,None],[None;CHAIN_FIELDS],
+        [None;CHAIN_FIELDS],[None;CHAIN_FIELDS]];
+    let logits=Tensor::<3>::zeros([2,2,CHAIN_FIELDS],&device).require_grad();
+    let loss=remask_loss(logits.clone(),&targets);
+    let values=host(loss.clone().inner());
+    assert!((values[0]-2.0_f32.ln()).abs()<1e-6);
+    assert_eq!(values[1],0.0);
+    let gradients=loss.sum().backward();
+    let gradient=host(logits.grad(&gradients).unwrap());
+    assert_eq!(&gradient[..2],&[-0.25,0.25]);
+    assert!(gradient[2..].iter().all(|&value|value==0.0));
+}
+
 
 /// H089 tier 1: own-state coverage is the forward branch's. A slot covers a fact when its revealed
 /// fields are consistent with one of the fact's aliases; one slot covers at most one fact; a
@@ -453,7 +501,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
-    let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
+    let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior],false).unwrap();
     let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,lowest_hidden:None}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
     // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with

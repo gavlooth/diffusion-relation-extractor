@@ -14,7 +14,7 @@ use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainUniforms,Docu
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
-use dre_relations::triplet_head::{CountPriorInput,TripletStep};
+use dre_relations::triplet_head::{CountPriorInput,TripletDenoiser,TripletStep};
 use dre_relations::slot_born::{MissingCountLaw,SlotBirthPlan,opening_decision,slot_birth_plan};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
@@ -275,7 +275,8 @@ enum Dependence<'a> {Record(Option<Vec<FieldRef>>),Answer(Option<(&'a [FieldRef]
 /// One row's law in a batched reverse call: its share of the call's joint draw, scores and δ.
 pub(super) struct RowLaw<'a> {
     draw:&'a DocumentSample,values:&'a [[usize;CHAIN_FIELDS]],no_relation:usize,
-    scores:Option<(&'a dre_relations::chain_circuit::CallScores,usize)>,dependence:Dependence<'a>,
+    owners:&'a [usize],proposal_scores:Option<&'a [[Option<f64>;CHAIN_FIELDS]]>,
+    remask_logits:Option<&'a [f32]>,dependence:Dependence<'a>,
     /// Read only by the test-only random-marks law.
     #[cfg_attr(not(test),allow(dead_code))]
     pub(super) rng:&'a mut StdRng,
@@ -287,11 +288,16 @@ impl CallLaw for RowLaw<'_> {
         FieldValue::Value(self.values[field.slot][field.field])
     }
     fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
-        let (scores,document)=self.scores.ok_or("a terminal call has no scores")?;
-        let read=|table:&[Vec<[Option<f64>;CHAIN_FIELDS]>],field:FieldRef|table.get(document).and_then(|document|document.get(field.slot))
-            .and_then(|fields|fields[field.field]).ok_or_else(||format!("no call score at slot {} field {}",field.slot,field.field));
-        Ok((hidden.iter().map(|&field|read(&scores.confidence,field)).collect::<Result<_,_>>()?,
-            revealed.iter().map(|&field|read(&scores.remask,field)).collect::<Result<_,_>>()?))
+        let proposals=hidden.iter().map(|field|{
+            self.proposal_scores.and_then(|scores|scores[field.slot][field.field])
+                .ok_or_else(||format!("no proposal score at slot {} field {}",field.slot,field.field))
+        }).collect::<Result<_,_>>()?;
+        let revisions=revealed.iter().map(|field|{
+            let index=self.owners[field.slot]*CHAIN_FIELDS+field.field;
+            self.remask_logits.and_then(|logits|logits.get(index)).copied().map(f64::from)
+                .ok_or_else(||format!("no revision logit at slot {} field {}",field.slot,field.field))
+        }).collect::<Result<_,_>>()?;
+        Ok((proposals,revisions))
     }
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         match &mut self.dependence {
@@ -560,7 +566,7 @@ thread_local! {
 /// its state, then answered; the second run is the one kept. The call runs on the rows' documents
 /// alone (`ChainCall::documents_subset`): unlisted documents of the call are neither computed nor
 /// read, and stay unchanged. Outcomes in row order.
-pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
+pub(crate) fn refinement_calls(denoiser:&TripletDenoiser,step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     rows:&mut [RowCall<'_>],threshold:f64)->Result<Vec<(CallReport,Vec<[usize;CHAIN_FIELDS]>)>,String>{
     let all=step.call.documents();
     for row in rows.iter() {
@@ -577,7 +583,7 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     let documents=step.call.documents();
     let queries=step.hidden.dims()[1];
     let owners=documents.iter().map(|document|document.slots.iter().map(|&slot|document.row*queries+slot).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let held=state.held_rows(step);
+    let mut held=state.held_rows(step);
     let mentions=|document:&dre_relations::chain_circuit::ChainDocument|reference.document_index(document.row,document.source_document)
         .and_then(|index|state.supplied_endpoint_mentions(index));
     let conditions=rows.iter().map(|row|row.host.condition()).collect::<Vec<_>>();
@@ -597,15 +603,31 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
     }
     let scores=rows.iter().any(|row|row.births.next_level!=0.0).then(||{
         let _phase=dre_core::profile::component("extract_call_scores",||step.hidden.device());
-        step.call.scores(&pass,&sample,&held)
+        step.call.proposal_log_probabilities(&pass,&sample)
     });
-    let scores_of=|document:usize|scores.as_ref().map(|scores|(scores,document));
+    let scores_of=|document:usize|scores.as_ref().map(|scores|scores[document].as_slice());
+    let record=rows.iter().zip(&at).filter(|(row,_)|row.host.slots>0&&row.births.next_level!=0.0).map(|(_,&d)|d).collect::<Vec<_>>();
+    for (document,flags) in held.held.iter_mut().enumerate() {
+        if !record.contains(&document) {flags.fill([false;CHAIN_FIELDS]);}
+    }
+    // Both the revision head and the next soft state read the circuit at temperature one.
+    // Read the marginals first so the held-value queries reuse their backward messages.
+    let untempered=(!record.is_empty()&&step.call.temperature()!=1.0).then(||soft_mask_pass(step,&evidence));
+    let feedback_pass=untempered.as_ref().unwrap_or(&pass);
+    let marginals=(!record.is_empty()).then(||feedback_pass.canonical_marginals(reference)).transpose()?;
+    let has_reveals=record.iter().flat_map(|&document|&owners[document])
+        .any(|&owner|state.revealed_indices()[owner].iter().any(Option::is_some));
+    let revision_logits=if has_reveals {
+        let logits=denoiser.remask_logits(step,state,feedback_pass,&held)?.inner();
+        Some(logits.into_data().try_to_vec_as::<f32>().map_err(|error|format!("cannot read field revision logits: {error}"))?)
+    }else{None};
     // First run, on copies: which candidates each row asks δ for.
     let mut requests=Vec::with_capacity(rows.len());
     for ((row,values),&d) in rows.iter().zip(&values).zip(&at) {
         let (mut host,mut rng)=(row.host.clone(),row.rng.clone());
         let mut law=RowLaw{draw:&sample.documents[d],values,no_relation:step.no_relation,
-            scores:scores_of(d),dependence:Dependence::Record(None),rng:&mut rng};
+            owners:&owners[d],proposal_scores:scores_of(d),remask_logits:revision_logits.as_deref(),
+            dependence:Dependence::Record(None),rng:&mut rng};
         run_reverse(&mut host,&mut law,row.births,threshold)?;
         requests.push(match law.dependence {Dependence::Record(request)=>request,Dependence::Answer(_)=>None});
     }
@@ -623,21 +645,19 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         let answer=request.as_ref().map(|fields|(fields.as_slice(),dependence[d].as_slice()));
         let report={
             let mut law=RowLaw{draw:&sample.documents[d],values:&values,no_relation:step.no_relation,
-                scores:scores_of(d),dependence:Dependence::Answer(answer),rng:&mut *row.rng};
+                owners:&owners[d],proposal_scores:scores_of(d),remask_logits:revision_logits.as_deref(),
+                dependence:Dependence::Answer(answer),rng:&mut *row.rng};
             run_reverse(row.host,&mut law,row.births,threshold)?
         };
         outcomes.push((report,values,d));
     }
-    let record=rows.iter().zip(&at).filter(|(row,_)|row.host.slots>0&&!row.births.terminal&&!row.births.cap_terminal).map(|(_,&d)|d).collect::<Vec<_>>();
-    if !record.is_empty() {
+    if let Some(marginals)=marginals {
         let _phase=dre_core::profile::component("extract_soft_mask",||step.hidden.device());
-        let untempered=soft_mask_pass(step,&evidence);
-        let marginals=untempered.canonical_marginals(reference)?;
         let mut remasked=vec![Vec::new();documents.len()];
         for (report,_,document) in &outcomes {if record.contains(document) {remasked[*document]=report.remasked.clone();}}
         #[cfg(test)]
         tests::CALL_SHAPE.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(&evidence,&remasked);});
-        let left_out=remasked_marginals(&untempered,&remasked,&held,&owners,reference)?;
+        let left_out=remasked_marginals(feedback_pass,&remasked,&held,&owners,reference)?;
         state.record_call(step,&marginals,&left_out,&record.iter().map(|&document|documents[document].row).collect::<Vec<_>>());
     }
     outcomes.into_iter().map(|(report,values,document)|{
@@ -909,7 +929,7 @@ impl Extractor {
             for run in runs.iter() {for row in &run.runs {priors[row.row].context.level=row.level;priors[row.row].context.call=call;}}
             let prepass={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,
-                    relations,&frame.domains,&state,&frame.reference,1.0,&priors)?};
+                    relations,&frame.domains,&state,&frame.reference,1.0,&priors,false)?};
             let content=prepass.content_changes(&state)?;
             let laws=prepass.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
             let logs=count_logs(laws)?;
@@ -1001,7 +1021,7 @@ impl Extractor {
             }
             if documents.len()!=rows {return Err("the content call holds one document per row".into());}
             let outcomes={let _phase=phase("extract_refinement");
-                refinement_calls(&step,&mut state,&frame.reference,&mut calls,threshold)?};
+                refinement_calls(&self.model.denoiser,&step,&mut state,&frame.reference,&mut calls,threshold)?};
             drop(calls);
             let mut outcomes=outcomes.into_iter();
             for run in runs.iter_mut().filter(|run|!run.done) {
@@ -1010,13 +1030,12 @@ impl Extractor {
                     let Some(birth)=births[row.row].as_ref() else {continue;};
                     let (report,draw)=outcomes.next().expect("one outcome per row call");
                     if dre_core::profile::component_profile_enabled() && birth.next_level!=0.0 {
-                        // Logging only (H110): a nonterminal call's held predictions with their held-row
-                        // scores, the selected candidates with their confidences and the evicted fields, so
-                        // the evictions a ranking against the selected candidates alone keeps can be counted.
+                        // Revision logits and actions, with the circuit's independently selected proposals.
                         let scored=|&(field,score):&(FieldRef,f64)|serde_json::json!([field.slot,field.field,score]);
                         eprintln!("{}",serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
-                            "held":report.held.iter().map(scored).collect::<Vec<_>>(),"selected":report.selected.iter().map(scored).collect::<Vec<_>>(),
-                            "evicted":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
+                            "held_remask_logits":report.held_remask_logits.iter().map(scored).collect::<Vec<_>>(),
+                            "selected":report.selected.iter().map(scored).collect::<Vec<_>>(),
+                            "remasked":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
                             "candidates":report.candidates,"deferred":report.deferred,"hidden":report.hidden,"due":report.due,
                             "returned_changed":report.returned_changed,"returned_same":report.returned_same}));
                     }

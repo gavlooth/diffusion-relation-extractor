@@ -2,15 +2,17 @@
 //! masked state gives, for every slot, the Eq.(10) potentials of its five fields, the Eq.(11)
 //! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
 //! evidence of hidden fields. The chain circuit
-//! (`chain_circuit`) reads these outputs; the network never sees a circuit quantity other than the
-//! soft mask of its input.
+//! (`chain_circuit`) reads these outputs. The revision head reads that call's circuit scores
+//! to decide which predicted fields become soft again.
 use std::sync::Arc;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
+use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
+use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,HeldRows};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -97,6 +99,16 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: no mass after the softmax.
 const COUNT_PADDING_LOG_MASS:f32=-1e30;
+const REMASK_FEATURES_PER_FIELD:usize=7;
+
+fn held_remask_features(log_p:f64)->[f32;2] {
+    // Keep arbitrarily small probabilities finite while retaining their ordering on the log scale.
+    if log_p==f64::NEG_INFINITY {return [-1.0,0.0];}
+    if log_p==0.0 {return [0.0,0.0];}
+    let p=log_p.exp();
+    let q=-log_p.exp_m1();
+    [(log_p/(1.0-log_p)) as f32,(-p*log_p-q*q.ln()) as f32]
+}
 
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
@@ -160,6 +172,23 @@ impl TripletDenoiserConfig {
             relay_readout:LinearConfig::new(4*relay_width,h).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device),
             graph_final:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
+            grassmann_flow:{
+                let gf_heads=if h>=64 && h%4==0 {4} else if h>=4 && h%2==0 {2} else {1};
+                let head_dim=h/gf_heads;
+                let gf_rank=if head_dim>=16 && head_dim%8==0 {8}
+                    else if head_dim>=8 && head_dim%4==0 {4}
+                    else if head_dim>=4 && head_dim%2==0 {2}
+                    else {head_dim};
+                let gf_subspaces=head_dim/gf_rank;
+                GrassmannFlowConfig::new()
+                    .with_hidden(h)
+                    .with_heads(gf_heads)
+                    .with_subspaces(gf_subspaces)
+                    .with_rank(gf_rank)
+                    .with_zero_init_output(true)
+                    .with_precision(self.precision)
+                    .init(device)
+            },
             head_norm:RmsNormConfig::new(h).init(device),
             relation_head:{
                 let mut layer=field();
@@ -184,6 +213,12 @@ impl TripletDenoiserConfig {
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
+            // H139, extra adaptation: two layers of twice the slot width let each decision
+            // combine context and the circuit evidence from all five annotation fields.
+            remask_in:LinearConfig::new(h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD,2*h).init(device),
+            remask_hidden:LinearConfig::new(2*h,2*h).init(device),
+            // Zero logits keep every held field at warm start and give the output layer a BCE gradient.
+            remask_out:LinearConfig::new(2*h,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
@@ -227,6 +262,9 @@ pub struct TripletDenoiser {
     /// Second cross-slot mixer after SparseGlobalAttention2 so slots see each other's h_final + relay
     /// reads before emitting field potentials and circuit gates (reduces duplicate slot collisions).
     pub graph_final:GraphMixer,
+    /// Single Multi-Subspace Grassmann Flow layer over each document's active slots (zero-init
+    /// residual output projection so contribution can be measured cleanly from v19 parity).
+    pub grassmann_flow:GrassmannFlow,
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
@@ -237,6 +275,7 @@ pub struct TripletDenoiser {
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
+    pub remask_in:Linear,pub remask_hidden:Linear,pub remask_out:Linear,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -270,6 +309,8 @@ pub struct TripletStep {
     /// The posterior of the step's own state that the count law read (`step_with_count_inputs`),
     /// kept for the soft mask built from the same state (`own_canonical_marginals`).
     pub own_posterior:Option<crate::chain_circuit::EvidencePosterior>,
+    /// Attached pre-opening revision logits, in physical slot order, for auxiliary supervision.
+    pub remask_logits:Option<Tensor<3>>,
     pub doc_relays:Option<Tensor<3>>,
     pub doc_offsets:Vec<usize>,
     pub context:SourcePointerContext,
@@ -378,7 +419,9 @@ impl TripletDenoiser {
             };
             self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
         }).collect(),1).mask_fill(invalid.clone(),0.0);
-        let hidden=self.head_norm.forward(self.graph_final.forward(attended,slots)).mask_fill(invalid,0.0);
+        let after_graph=self.graph_final.forward(attended,slots).mask_fill(invalid.clone(),0.0);
+        let after_grassmann=self.apply_document_grassmann_flow(after_graph,reference,false).0;
+        let hidden=self.head_norm.forward(after_grassmann).mask_fill(invalid,0.0);
         let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed.clone());
         if let Some(priors)=&cache.token_priors {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
@@ -426,6 +469,68 @@ impl TripletDenoiser {
         };
         (hidden,heads)
     }
+
+    /// Runs the single Multi-Subspace Grassmann Flow layer strictly per document (zero cross-document
+    /// leakage in packed batch rows) via one batched `forward_bidirectional` call.
+    fn apply_document_grassmann_flow(
+        &self,
+        x:Tensor<3>,
+        reference:&FieldReference,
+        record_invariants:bool,
+    )->(Tensor<3>,Option<GrassmannInvariants>) {
+        let [batch,queries,h]=x.dims();
+        let total=batch*queries;
+        if total==0 {
+            return (x,record_invariants.then(GrassmannInvariants::default));
+        }
+        let mut doc_groups:std::collections::BTreeMap<(usize,usize),Vec<usize>>=std::collections::BTreeMap::new();
+        for row in 0..batch {
+            for q in 0..queries {
+                let flat=row*queries+q;
+                if let Some(slot)=reference.owner_slot(flat) {
+                    doc_groups.entry((row,slot.document)).or_default().push(flat);
+                }
+            }
+        }
+        if doc_groups.is_empty() {
+            return (x,record_invariants.then(GrassmannInvariants::default));
+        }
+        let num_docs=doc_groups.len();
+        let max_slots=doc_groups.values().map(Vec::len).max().unwrap_or(0);
+        let device=x.device();
+        let mut gather_idx=vec![0i64;num_docs*max_slots];
+        let mut valid_mask=vec![false;num_docs*max_slots];
+        let mut inv_idx=vec![(num_docs*max_slots) as i64;total]; // trailing zero row for inactive slots
+        for (doc_i,slots) in doc_groups.values().enumerate() {
+            for (pos,&flat) in slots.iter().enumerate() {
+                let packed=doc_i*max_slots+pos;
+                gather_idx[packed]=flat as i64;
+                valid_mask[packed]=true;
+                inv_idx[flat]=packed as i64;
+            }
+        }
+        let flat_x=x.clone().reshape([total,h]);
+        let gather=Tensor::<1,Int>::from_data(burn::tensor::TensorData::new(gather_idx,[num_docs*max_slots]),&device);
+        let mask=crate::plan::boolean(valid_mask,[num_docs,max_slots],&device);
+        let doc_slots=flat_x.select(0,gather).reshape([num_docs,max_slots,h]);
+        let (flowed,inv)=if record_invariants {
+            let (f,i)=self.grassmann_flow.forward_bidirectional_with_invariants(doc_slots.clone(),Some(mask));
+            (f,Some(i))
+        } else {
+            (self.grassmann_flow.forward_bidirectional(doc_slots.clone(),Some(mask)),None)
+        };
+        let delta=(flowed-doc_slots).reshape([num_docs*max_slots,h]);
+        let delta_padded=Tensor::cat(vec![delta,Tensor::zeros([1,h],&device)],0);
+        let inv_scatter=Tensor::<1,Int>::from_data(burn::tensor::TensorData::new(inv_idx,[total]),&device);
+        let scattered=delta_padded.select(0,inv_scatter).reshape([batch,queries,h]);
+        (x+scattered,inv)
+    }
+
+    /// Measures geometric invariants (`max_orthonormality_error`, `mean_chordal_overlap`,
+    /// `mean_principal_cos2`) of the single GrassmannFlow layer on a slot state tensor.
+    pub fn grassmann_invariants(&self,slot_states:Tensor<3>,reference:&FieldReference)->GrassmannInvariants {
+        self.apply_document_grassmann_flow(slot_states,reference,true).1.unwrap_or_default()
+    }
 }
 
 /// The network's outputs at one masked state, before the circuit call.
@@ -469,7 +574,7 @@ impl TripletDenoiser {
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
         let call=self.chain_circuit.call(context,&outputs.heads,temperature);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
-            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,
+            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,remask_logits:None,
             doc_relays:cache.projected_relays.clone(),doc_offsets:cache.doc_offsets.clone(),
             context:context.clone(),no_relation:state.no_relation})
     }
@@ -477,14 +582,63 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     pub fn step_with_count_inputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<TripletStep,String>{
+        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],train_remasking:bool)->Result<TripletStep,String>{
         let mut step=self.step(plan,slots,cache,context,relations,domains,state,reference,temperature)?;
         let chain_docs=step.call.documents();
-        step.own_posterior={let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
-            (!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)))};
+        if !chain_docs.is_empty() {
+            let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
+            let pass=step.call.condition_pass(&state.to_chain_evidence(chain_docs));
+            step.own_posterior=Some(pass.evidence_posterior());
+            if train_remasking&&state.revealed_indices().iter().flatten().any(Option::is_some) {
+                step.remask_logits=Some(self.remask_logits(&step,state,&pass,&state.held_rows(&step))?);
+            }
+        }
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
             Some(self.missing_count_laws(plan,context,&step,state,priors,None)?)};
         Ok(step)
+    }
+
+    /// H139 auxiliary error prediction. Read the temperature-one circuit and the existing slot
+    /// state, with gradients only to the revision layers.
+    pub fn remask_logits(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows)
+        ->Result<Tensor<3>,String>{
+        let [batch,queries,_]=step.hidden.dims();
+        let device=step.hidden.device();
+        let _component=dre_core::profile::component("field_remask_logits",||device.clone());
+        let dims=[batch,queries,CHAIN_FIELDS];
+        let supplied=crate::plan::float(state.supplied_indices().iter().flatten()
+            .map(|value|u8::from(value.is_some()) as f32).collect(),dims,&device);
+        let revealed=step.revealed.clone().detach();
+        let strength=step.soft_mask_strength.as_ref().map_or_else(||Tensor::zeros(dims,&device),
+            |strength|strength.clone().detach());
+        let entropy=state.soft_mask().map_or_else(||Tensor::zeros(dims,&device),|mask|{
+            let entropy=mask.entropy.clone().inner();
+            let entropy=if device.is_autodiff(){entropy.autodiff().detach()}else{entropy};
+            entropy*(revealed.clone().neg()+1.0)
+        });
+        let scores=step.call.held_log_probabilities(pass,held)?;
+        let mut log_probability=vec![0.0;batch*queries*CHAIN_FIELDS];
+        let mut event_entropy=log_probability.clone();
+        let mut has_held_law=log_probability.clone();
+        for (document,scores) in step.call.documents().iter().zip(scores) {
+            for (&slot,scores) in document.slots.iter().zip(scores) {
+                let offset=(document.row*queries+slot)*CHAIN_FIELDS;
+                for (field,score) in scores.into_iter().enumerate() {
+                    if let Some(log_p)=score {
+                        let [log_p,entropy]=held_remask_features(log_p);
+                        log_probability[offset+field]=log_p;
+                        event_entropy[offset+field]=entropy;
+                        has_held_law[offset+field]=1.0;
+                    }
+                }
+            }
+        }
+        let floats=|values|crate::plan::float(values,dims,&device);
+        let features=Tensor::cat(vec![step.hidden.clone().detach(),revealed,supplied,strength,entropy,
+            floats(log_probability),floats(event_entropy),floats(has_held_law)],2);
+        let hidden=gelu(project(&self.remask_in,features,self.mixed));
+        let hidden=gelu(project(&self.remask_hidden,hidden,self.mixed));
+        Ok(project(&self.remask_out,hidden,self.mixed))
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
