@@ -694,7 +694,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             Ok::<_,String>(TrainingSlots{slots:plan.tensors(device),plan,context,domains,reference})
         };
         let token_priors=model.source_token_priors(&model.prepare_source_prior(final_bank.clone(),&layout),&layout);
-        let mut cache=model.denoiser.prepare(early,final_bank,&layout);
+        let relays=if config.train.freeze_encoder{encoded.relays_final.detach()}else{encoded.relays_final};
+        let mut cache=model.denoiser.prepare(early,final_bank,Some(relays),&layout);
         cache.token_priors=Some(token_priors);
         let mut docs=Vec::with_capacity(rows);
         for (row,document) in batch.iter().enumerate(){
@@ -745,6 +746,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let mut rngs=docs.iter().map(|doc|StdRng::seed_from_u64(doc.key)).collect::<Vec<_>>();
             let plain_cache=dre_relations::triplet_head::TripletSourceCache{
                 early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
+                relay_slots_per_document:cache.relay_slots_per_document,relay_docs_per_row:cache.relay_docs_per_row,
                 token_priors:cache.token_priors.clone().map(|p|p.map(|t|t.inner())),
             };
             let plain_relations=relations.clone().inner();

@@ -150,6 +150,7 @@ impl FieldReference {
     pub fn slots(&self,slots:&SlotTensors)->SlotTensors {
         SlotTensors { graph_offsets:self.graph_offsets.clone(),graph_edges:self.graph_edges.clone(),..slots.clone() }
     }
+    pub fn owner_slot(&self,owner:usize)->Option<Slot> { self.owners.get(owner).copied().flatten() }
     pub fn legal_pairs(&self,owner:usize)->&[PointerEndpoint] { &self.document(owner).pairs }
     pub fn boundaries(&self,owner:usize)->&[usize] { &self.document(owner).boundaries }
     pub fn aliases(&self,owner:usize,canonical:usize)->&[PointerEndpoint] {

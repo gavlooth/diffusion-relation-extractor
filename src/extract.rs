@@ -319,7 +319,7 @@ fn raw_facts(document:&[[usize;CHAIN_FIELDS]],boundaries:&[usize],no_relation:us
 }
 
 /// One immutable source encoding, independent of the number of materialized slots.
-struct DocumentFrame {tokenized:TokenizedSource,offsets:Vec<(usize,usize)>,h_early:Tensor<3>,h_final:Tensor<3>}
+struct DocumentFrame {tokenized:TokenizedSource,offsets:Vec<(usize,usize)>,h_early:Tensor<3>,h_final:Tensor<3>,relays_final:Tensor<4>}
 /// The batch's source rows (one document per row, padded to the longest), shared by every call.
 struct BatchSource {layout:DocumentLayout,context:SourcePointerContext,cache:dre_relations::triplet_head::TripletSourceCache}
 /// A call's legal materialized slots in creation order. A zero-slot document is real, not padding.
@@ -373,7 +373,7 @@ impl Extractor {
         #[cfg(not(test))]
         let encoded=self.model.encode(&input_ids,&layout);
         let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
-        Ok(DocumentFrame{tokenized,offsets,h_early:encoded.h_early,h_final:encoded.h_final})
+        Ok(DocumentFrame{tokenized,offsets,h_early:encoded.h_early,h_final:encoded.h_final,relays_final:encoded.relays_final})
     }
     /// One row per entry of `rows` (a document's encoding and text), each padded with zeros to the
     /// longest; padded positions are outside every document.
@@ -391,7 +391,8 @@ impl Extractor {
         let documents=rows.iter().enumerate().map(|(row,(frame,text))|dre_relations::pointer::SourcePointerDocument{row,document:0,first_token:0,
             text,token_offsets:&frame.offsets}).collect::<Vec<_>>();
         let context=SourcePointerContext::new(&source_plan,h_final.clone(),&documents,self.model.denoiser.pointer_head.none.val())?;
-        let mut cache=self.model.denoiser.prepare(h_early,h_final,&layout);
+        let relays=Tensor::cat(rows.iter().map(|(frame,_)|frame.relays_final.clone()).collect(),0);
+        let mut cache=self.model.denoiser.prepare(h_early,h_final,Some(relays),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
         Ok(BatchSource{layout:layout.host,context,cache})
     }

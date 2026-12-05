@@ -154,7 +154,11 @@ impl TripletDenoiserConfig {
             graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
-            sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device), head_norm:RmsNormConfig::new(h).init(device),
+            relay_readout:LinearConfig::new(4*h,h).init(device),
+            sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device),
+            graph_final:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
+            graph_final_interaction:Initializer::Constant { value:0.1 }.init([1],device),
+            head_norm:RmsNormConfig::new(h).init(device),
             relation_head:{
                 let mut layer=field();
                 layer.bias=Some(Initializer::Zeros.init([h],device));
@@ -203,7 +207,14 @@ pub struct TripletDenoiser {
     pub soft_evidence:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
-    pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,pub sparse_global_attention_2:SparseGlobalAttention2,
+    pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,
+    /// Projects the encoder's 4-stream persistent global document relays `[docs, R, 4, H] -> [docs, R, H]`
+    /// so SparseGlobalAttention2 reads each document's 16 global relays alongside its source tokens.
+    pub relay_readout:Linear,
+    pub sparse_global_attention_2:SparseGlobalAttention2,
+    /// Second cross-slot mixer after SparseGlobalAttention2 so slots see each other's h_final + relay
+    /// reads before emitting field potentials and circuit gates (reduces duplicate slot collisions).
+    pub graph_final:GraphMixer,pub graph_final_interaction:Param<Tensor<1>>,
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
@@ -219,6 +230,7 @@ pub struct TripletDenoiser {
 #[derive(Debug,Clone)]
 pub struct TripletSourceCache {
     pub early_bank:SourceBank,pub final_bank:SourceBank,
+    pub relay_slots_per_document:usize,pub relay_docs_per_row:usize,
     /// The span prior's per-token endpoint log potentials `[B,T+1]` per endpoint field
     /// (encoder audit: the mention head's interval scores as an Eq.(10) channel on the endpoints).
     pub token_priors:Option<[Tensor<2>;4]>,
@@ -243,12 +255,45 @@ pub struct TripletStep {
 }
 
 impl TripletDenoiser {
-    pub fn prepare(&self,h_early:Tensor<3>,h_final:Tensor<3>,layout:&BatchLayout)->TripletSourceCache {
+    pub fn prepare(&self,h_early:Tensor<3>,h_final:Tensor<3>,relays_final:Option<Tensor<4>>,layout:&BatchLayout)->TripletSourceCache {
         let _phase=dre_core::profile::phase("denoiser.prepare",||h_final.device());
         let missing=layout.valid.clone().lower_elem(0.5);
+        let early_bank=self.sparse_global_attention_1.project_bank(h_early.mask_fill(missing.clone(),0.0));
+        let clean_final=h_final.mask_fill(missing,0.0);
+        let (final_source,relay_slots_per_document,relay_docs_per_row)=if let Some(relays)=relays_final {
+            let [docs,relay_slots,streams,h]=relays.dims();
+            assert_eq!(docs,layout.host.document_count(),"relay document count must match layout");
+            assert_eq!(streams,4,"encoder relays have 4 oHC streams");
+            assert_eq!(h,self.hidden,"relay hidden width must match denoiser");
+            let device=clean_final.device();
+            let projected=project(&self.relay_readout,relays.reshape([docs*relay_slots,4*h]),self.mixed)
+                .reshape([docs,relay_slots,h]);
+            let docs_per_row=layout.host.document_capacity();
+            let mut cursor=0usize;
+            let mut row_relays=Vec::with_capacity(layout.host.batch());
+            for row_docs in layout.host.documents_per_row() {
+                let count=row_docs.len();
+                let mut row_tensor=if count>0 {
+                    projected.clone().slice([cursor..cursor+count,0..relay_slots,0..h]).reshape([1,count*relay_slots,h])
+                } else {
+                    Tensor::zeros([1,0,h],&device)
+                };
+                cursor+=count;
+                if count<docs_per_row {
+                    row_tensor=Tensor::cat(vec![row_tensor,Tensor::zeros([1,(docs_per_row-count)*relay_slots,h],&device)],1);
+                }
+                row_relays.push(row_tensor);
+            }
+            let packed_relays=Tensor::cat(row_relays,0);
+            (Tensor::cat(vec![clean_final,packed_relays],1),relay_slots,docs_per_row)
+        } else {
+            (clean_final,0,0)
+        };
         TripletSourceCache {
-            early_bank:self.sparse_global_attention_1.project_bank(h_early.mask_fill(missing.clone(),0.0)),
-            final_bank:self.sparse_global_attention_2.project_bank(h_final.mask_fill(missing,0.0)),
+            early_bank,
+            final_bank:self.sparse_global_attention_2.project_bank(final_source),
+            relay_slots_per_document,
+            relay_docs_per_row,
             token_priors:None,
         }
     }
@@ -256,7 +301,7 @@ impl TripletDenoiser {
     /// The network on a query: per-slot hidden states, Eq.(10) potentials and Eq.(11) gates.
     #[allow(clippy::too_many_arguments)]
     fn heads(&self,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,query:Tensor<3>,no_relation:usize)->(Tensor<3>,HeadOutputs){
+        relations:&Tensor<2>,domains:&RelationDomains,reference:&FieldReference,query:Tensor<3>,no_relation:usize)->(Tensor<3>,HeadOutputs){
         let [batch,queries,h]=query.dims();let device=context.values.device();
         if queries==0 {
             let hidden=Tensor::zeros([batch,0,h],&device);
@@ -280,7 +325,27 @@ impl TripletDenoiser {
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
         let early=Tensor::cat(ranges.iter().map(|range|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,slots.outside_document(range.clone()))).collect(),1);
         let mixed=self.graph.forward_with_interaction(early,slots,self.graph_interaction.val()).mask_fill(invalid.clone(),0.0);
-        let hidden=Tensor::cat(ranges.iter().map(|range|self.head_norm.forward(self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,slots.outside_document(range.clone())))).collect(),1).mask_fill(invalid,0.0);
+        let relay_outside=if cache.relay_slots_per_document>0 {
+            let r=cache.relay_slots_per_document;let width=cache.relay_docs_per_row*r;
+            let mut mask=vec![true;batch*queries*width];
+            for row in 0..batch {
+                for q in 0..queries {
+                    if let Some(slot)=reference.owner_slot(row*queries+q) {
+                        let base=(row*queries+q)*width+slot.document*r;
+                        mask[base..base+r].fill(false);
+                    }
+                }
+            }
+            Some(crate::plan::boolean(mask,[batch,queries,width],&device))
+        } else { None };
+        let attended=Tensor::cat(ranges.iter().map(|range|{
+            let mask=match &relay_outside {
+                Some(relay)=>Tensor::cat(vec![slots.outside_document(range.clone()),relay.clone().slice([0..batch,range.clone()])],2),
+                None=>slots.outside_document(range.clone()),
+            };
+            self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
+        }).collect(),1).mask_fill(invalid.clone(),0.0);
+        let hidden=self.head_norm.forward(self.graph_final.forward_with_interaction(attended,slots,self.graph_final_interaction.val())).mask_fill(invalid,0.0);
         let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries);
         if let Some(priors)=&cache.token_priors {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
@@ -545,7 +610,7 @@ impl TripletDenoiser {
         let query=identity+field_query+self.step_bias.val().reshape([1,1,h]);
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
-        let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,query,no_relation);
+        let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
             (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)),
             _=>None,
@@ -589,9 +654,13 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Ten
     }
 }
 
-/// Effective non-negative soft-evidence strength κ = softplus(raw, 1.0) ≥ 0 per family (D3, H123).
+/// Bounded non-negative soft-evidence strength κ = 9·σ(raw − offset) ∈ (0, 9) per family (D2/D3):
+/// starts at κ(0) = ln 2 ≈ 0.693 like softplus(0), while preventing runaway κ from turning soft
+/// evidence into hard exclusion (`docs/references/soft_diffusion.md` Review).
+pub const SOFT_EVIDENCE_CAP:f32=9.0;
+const SOFT_EVIDENCE_INIT_OFFSET:f32=2.484_906_6;
 pub fn soft_evidence_strength(raw:Tensor<1>)->Tensor<1> {
-    softplus(raw,1.0)
+    sigmoid(raw-SOFT_EVIDENCE_INIT_OFFSET)*SOFT_EVIDENCE_CAP
 }
 
 /// (ω_s, ω_a, ω_b) of S1 Eq.(3) from the raw parameters: ω_s = σ(scale) ∈ [0,1],

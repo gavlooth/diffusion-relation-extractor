@@ -30,7 +30,7 @@ fn fixture(device:&Device)->Fixture {
     let context=SourcePointerContext::new(&plan,features.clone(),&[
         crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(3,4)]}
     ],head.pointer_head.none.val()).unwrap();
-    let cache=head.prepare(features.clone(),features,&layout);
+    let cache=head.prepare(features.clone(),features,None,&layout);
     let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,device);
     let reference=FieldReference::new(&plan,&context).unwrap();
     let hidden=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
@@ -201,7 +201,7 @@ fn graph_messages_respect_documents(device:&Device) {
         crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
         crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"cd",token_offsets:&[(0,1),(1,2)]}
     ],head.pointer_head.none.val()).unwrap();
-    let cache=head.prepare(source.clone(),source,&layout);
+    let cache=head.prepare(source.clone(),source,None,&layout);
     let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,device);
     let reference=FieldReference::new(&plan,&context).unwrap();
     let hidden=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
@@ -401,7 +401,7 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let context=SourcePointerContext::new(&plan,features.clone(),&[
         crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}
     ],head.pointer_head.none.val()).unwrap();
-    let cache=head.prepare(features.clone(),features,&layout);
+    let cache=head.prepare(features.clone(),features,None,&layout);
     let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
@@ -435,7 +435,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let context=SourcePointerContext::new(&plan,features.clone(),&[
         crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}
     ],head.pointer_head.none.val()).unwrap();
-    let cache=head.prepare(features.clone(),features,&layout);
+    let cache=head.prepare(features.clone(),features,None,&layout);
     let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();

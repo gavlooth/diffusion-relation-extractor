@@ -142,7 +142,7 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     let reference=FieldReference::new(&plan,&context).unwrap();
     let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
         GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
-    let cache=head.prepare(features.clone(),features,&layout);
+    let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let key=7;
     let order=creation_order(gold.len(),PLACEMENT_SEED,key);

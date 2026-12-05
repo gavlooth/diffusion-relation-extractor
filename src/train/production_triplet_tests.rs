@@ -362,7 +362,7 @@ fn placement_reads_no_model_output_and_repeats_under_the_same_key_cpu(){
         // Slot 0 shows the relation of facts 1 and 2; the other three slots are hidden.
         let plain=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
             &[Some(shown.clone()),None,None,None],&[[true,false,false,false,false],[false;5],[false;5],[false;5]]).unwrap();
-        let cache=head.prepare(features.clone(),features.clone(),&layout);
+        let cache=head.prepare(features.clone(),features.clone(),None,&layout);
         let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&plain,&reference,1.0).unwrap();
         let marginals=pre.own_canonical_marginals(&plain,&reference).unwrap();
         let soft=plain.clone().with_soft_mask(pre.soft_mask(&marginals,&reference));
@@ -445,7 +445,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let dup=GoldTriplet::assignment(&gold[0].alternatives[1]);
     let state=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
         &[Some(dup.clone()),Some(dup),None],&[[true;5],[true;5],[false;5]]).unwrap();
-    let cache=head.prepare(features.clone(),features,&layout);
+    let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
     let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
@@ -562,7 +562,7 @@ fn forward_hidden_chain_rule_matches_neural_gradients_and_intrinsic_flows_cpu(){
     let domains=RelationDomains::all(&plan,3,2,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,2).unwrap();
-    let cache=head.prepare(features.clone(),features,&layout);
+    let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
     let marginals=pre.own_canonical_marginals(&hidden,&reference).unwrap();
