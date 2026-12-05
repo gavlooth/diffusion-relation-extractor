@@ -1,0 +1,78 @@
+{
+  "id": "H139-learned-field-remasking",
+  "created": "2026-12-05T17:38:49Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "base": "00883d91 (v19, learned-remask worktree). H137 at a6e8a7ad and H138 at 82bdefa3 are archived evidence from run-1b snapshot 10458, an earlier model.",
+  "claim": "Learning field error from slot context and circuit evidence will improve wrong-field detection at the same remask volume as X25, reducing the share of correct held fields erased. Measure the effect on document-disjoint own-trajectory states before testing end-to-end refinement.",
+  "mechanism": "Extra adaptation implementing the 2026-10-19 owner decision in docs/references/soft_diffusion.md. Add one GELU MLP per slot in TripletDenoiser, with h+5×7 → 2h → 2h → 5 dimensions. The two hidden layers use twice the existing slot width so each output can combine context across all five fields. Concatenate detached slot hidden state with five role-ordered groups: revealed flag, supplied flag, soft strength, soft-mask entropy, the circuit log probability of the revealed value with that field left out and all other observations retained, the Bernoulli entropy of that event, and a flag indicating that a saved field law exists. Supply finite neutral features where the saved law is absent. Project small positive log probabilities to zero when within the measured numerical error of the query, handle impossible events and zero entropy endpoints explicitly, and fail on invalid features or nonfinite logits. A finite logit above zero means remask under equal binary error costs. An exact tie keeps the value. Only a predicted unsupplied field is eligible. The decision is independent of due candidates and uses the state before any new reveals from the call. Keep the existing temperature-one leave-one-out soft law after remasking, plus the exact normalized circuit draw for proposals and the terminal readout.",
+  "targets": "Train by numerically stable unweighted binary cross-entropy, averaged over eligible revealed fields within each row and then with the existing document normalizer. Preserve the clean event, count and linker losses. The target is one when a revealed unsupplied canonical value disagrees with its assigned clean fact. Use the existing placement, preserving gold assignment for corrupted states and the existing own-state placement. Accept legal aliases of that fact compatible with supplied fields and the other currently revealed values. If the other predicted values leave no compatible alias, compare against the fact's legal aliases compatible with supplied fields, so a wrong neighbor cannot turn every field into an error. For complete unassigned slots compare to EMPTY and its inactive endpoints. Omit unassigned partial slots, hidden and supplied fields, and padding. No labels enter extraction.",
+  "code_facts": {
+    "slot_inputs": "crates/dre-relations/src/triplet_head.rs:261–273 has hidden [B,Q,h], revealed [B,Q,5] including supplied fields, and optional soft strength [B,Q,5]. Concatenate all five roles because the strength is zero on any revealed field (655–659). The soft-mask canonical entropy is already computed per owner and role at 819–853. No new tensor indexed by all endpoint values is a head input.",
+    "score_condition_and_cost": "crates/dre-relations/src/chain_queries.rs:621–653 gets its held score from a numerator and denominator replacement partition per field with available saved rows, sharing other-slot messages. These are arithmetic differences of normalized event log masses, separate from the [B,Q,h] features. The two variants per eligible role may read dense endpoint/token/byte leaves and [D,Q,S] circuit messages. Split the reusable held query from proposal scoring and share its base pass. field_state.rs:525–535 identifies stored laws separately from the fallback tensors. No full-support entropy computation is needed for the held event.",
+    "attached_training": "src/train/production_triplet.rs:862–903 already performs an attached pre-opening step using all state observations through TripletDenoiser::step_with_count_inputs (triplet_head.rs:478–489). Reuse its temperature-one posterior sweep and right messages by retaining the conditioning pass for the held queries. Compute the BCE at that pre-opening field state using the same placement rule and unsupplied reveals. The attached content loss's denominator for own rows (production_triplet.rs:982–991) conditions on supplied fields only, so it cannot substitute for this pass. Include supervised clean reveals from corrupted forward states even when the saved field law is absent. Confirm no extra denoiser call or duplicate full circuit sweep and measure replacement contractions and reads separately.",
+    "extraction": "src/extract.rs:587–651 already builds the draw condition and, after reverse selection, a separate temperature-one pass that records soft marginals. Move the temperature-one pass ahead of the learned decision and share it with soft-state recording. Keep the conditioned draw and the dependence request on their original pass. Map chain positions to physical owners via document row and slot list (extract.rs:574–585). Call the same learned gate from detached own exposure (production_triplet.rs:823–852).",
+    "old_rule_to_delete": "src/reverse.rs:247–269 sorts held and selected proposals for a cutoff, evicts held fields below it and still commits every selected candidate. Delete that competition, committed-score history used by it, place-cutoff statistics and tests requiring the old rank. Migrate src/extract/steps.rs aggregation and current diagnostics and record the held logits and action instead. Keep value-based return counts and the existing leave-one-out soft-mask update.",
+    "dependence": "src/reverse.rs:231–246 and chain_queries.rs:656–682 use δ, the absolute log probability change of a proposal when other candidates are shown (S2 Eq. (12)). It is a different quantity from held-field error. docs/faithful_head_plan.md:332 specifies calibrating the configurable placeholder in src/config.rs:179 using a trained checkpoint. This registration holds the proposal rule fixed. A separate checkpoint calibration can use observed δ breakpoints to propose operating points and compare on held-out documents."
+  },
+  "candidates": [
+    {
+      "name": "X25",
+      "assessment": "Baseline with no incremental cost. Stronger new proposals can erase an otherwise supported hold, and a call without committing candidates cannot revise any hold."
+    },
+    {
+      "name": "Circuit event confidence alone",
+      "assessment": "Small implementation and no MLP cost. H138's temperature-0.1 stochastic proxy improved known-row wrong-fact targeting precision from 25.0% to 29.3%, with unresolved full-roster difference between −18.6 and +26.5 points. It could target at most 24.32 field opportunities on judged-wrong facts in expectation, against at least 40 baseline evictions on such facts. The archive identifies judged-wrong facts but does not identify which held field is wrong. Use confidence alone as a comparator."
+    },
+    {
+      "name": "Contextual learned revision",
+      "assessment": "Preferred candidate because it can separate confident errors from correct holds using slot context, heterogeneous field roles and circuit evidence. Adds supervised targets, slot projections and held queries in the attached pre-opening step. Cost and usefulness are unmeasured."
+    }
+  ],
+  "cost_estimate": "At h=512 the MLP has 1,615,877 parameters including biases, about 6.46 MB in f32. Its 1,613,824 weight multiply-accumulates per evaluated slot are about 0.413 billion at 256 slots for one forward and about 1.24 billion with both matrix gradients. The two hidden layer outputs together take 2 MiB at 256 slots in f32, before activation temporaries, model state and batching. These are arithmetic estimates. Time, memory high-water mark, actual production packing, and retained circuit message cost need measurement.",
+  "confounders": [
+    "H137 counted 6,481 X25 evictions and 516 judged-right facts visible earlier and absent at the last call. Its pooled traces cannot connect those facts to specific evictions. H138 lacks usable per-field wrong labels and the proposed temperature-one feature vectors.",
+    "Report own versus forward states and stored-law availability by role. Clean corruption predominantly provides keep examples. Unmatched partial examples are unknown. Gold aliases and supported spans must come from the same reference as the circuit.",
+    "Compare field decisions at matched revision volume on frozen states, then test the native logit-zero boundary on trajectories. Use document-disjoint fitting and paired whole-document intervals. Report wrong fields erased, correct fields erased, relation and endpoint breakdowns, zero-candidate calls and next-call recovery.",
+    "Measure first and last gold likelihood and F1 side by side, with fixed-slot, rematched and cost-matched likelihood as D9 requires. Check corrupted-state exposure, soft-state revision, supplied fields, synthetic field dependence, cross-slot perturbation and normalized circuit-only output separately from quality."
+  ],
+  "signature": [
+    {"metric": "held_field_binary_cross_entropy_against_training_prior", "direction": "down", "min_effect": 0},
+    {"metric": "erroneous_fields_revised_at_matched_revision_count", "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "correct_fields_revised_at_matched_revision_count", "direction": "not_up", "tolerance": 0}
+  ],
+  "unit_checks_after_admission": [
+    "Check that a positive held logit remasks without a due candidate. A nonpositive logit survives a higher scoring proposal. Supplied fields stay fixed, predicted EMPTY can reopen, and the terminal result comes from the joint draw.",
+    "Verify that logits map to the five logical fields of each physical slot, including packed documents. Held scores match exact enumeration, including unavailable rows and zero-probability events. Sharing the pre-opening sweep preserves its marginal outputs.",
+    "Verify that eligible wrong and correct revealed fields give opposing logit gradients. Supplied, hidden, padded and unmatched partial fields give zero gradient. Check canonical aliases, complete EMPTY and a row with no labels. The clean-event loss still reaches its original targets.",
+    "Run cargo check --lib, the focused reverse, triplet_head and production_triplet Rust unit tests, and pytest -q tests/test_diffusion_contract_guards.py."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "command": "Pending a real-shape cost probe and immutable inputs from the scan and replay inventory produced by prod_train --scan-hardest.",
+      "purpose": "Use random tensors for the proposed projection and exact held-query work at the operating maximum and the hardest token, labelled-fact and span batches found by a full-corpus scan. Record synchronized forward and backward seconds, peak memory and conditioning-pass counts, compared with same-batch current v19 update and extraction measurements. Include dense byte and constrained-mention cases. CPU arithmetic tests and existing archived frames cannot supply these comparisons."
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "command": "Pending a frozen corpus of current-checkpoint slot states, field-level targets, and a paired diagnostic scorer.",
+      "purpose": "Fit only the auxiliary head on saved states and score on disjoint documents. Compare with the training-derived error prior for BCE, plus held-row confidence and X25 at equal revision volume. Archive the capture, split, settings and target construction before scoring."
+    }
+  ],
+  "decision_rule": {
+    "command": "Use experiments/tools/runner.mjs with a pinned registered test and experiments/tools/decide.mjs for paired decisions. Register diagnostic metric support before execution if the runner's extraction report schema does not represent the criterion.",
+    "note": "The cost tier must establish feasibility before a policy build. A detectable discrimination gain on the same held states is the cheapest evidence of usefulness. Compare the gain to measured incremental cost. No result or survival verdict is recorded."
+  },
+  "review": {
+    "status": "revise",
+    "notes": "Independent review completed. Applied its corrections on conditional pass reuse, saved-row availability, compatible aliases, partial targets, numerical limits and matched revision volume. The cost and feature-replay tests still lack executable commands and pinned current-line inputs."
+  },
+  "decision": null
+}
