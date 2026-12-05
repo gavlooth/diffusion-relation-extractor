@@ -140,9 +140,14 @@ function measure(arm, side, draw) {
 
 async function score() {
   const candidateSpec = {...specification.candidate};
+  let warmSourceSpec;
   if (specification.replay_receipt) {
     const replay = await read(specification.replay_receipt);
     candidateSpec.step = replay.source_step + specification.updates;
+    const warmSummary = join(specification.control.run, 'validation', String(replay.source_step), 'summary.json');
+    if (await Bun.file(warmSummary).exists() && (await read(warmSummary)).complete) {
+      warmSourceSpec = {...specification.control, step:replay.source_step, manifest_sha256:replay.source_manifest_sha256};
+    }
   }
   const [control, candidate] = await Promise.all([loadArm(specification.control,false),loadArm(candidateSpec,true)]);
   const roster = specification.roster;
@@ -157,30 +162,38 @@ async function score() {
   const metrics={recall:row=>row.recall, f1:row=>row.f1, duplicate_share:row=>row.duplicate_share,
     fixed_nll:row=>row.nll.fixed.per_fact, rematched_nll:row=>row.nll.rematched.per_fact,
     remask_share:row=>row.remask_share, refinement_fixed_slot_gold_nll_increase:refinementIncrease};
-  const delta = draw => {
-    const left=measure(control,'last',draw), right=measure(candidate,'last',draw);
-    const leftFirst=measure(control,'first',draw), rightFirst=measure(candidate,'first',draw);
-    return Object.fromEntries(Object.entries(metrics).map(([field,get])=>{
-      const a=get(left,leftFirst),b=get(right,rightFirst);
-      return [field,Number.isFinite(a)&&Number.isFinite(b)?b-a:null];
+  const pairWith = baseline => {
+    const delta = draw => {
+      const left=measure(baseline,'last',draw), right=measure(candidate,'last',draw);
+      const leftFirst=measure(baseline,'first',draw), rightFirst=measure(candidate,'first',draw);
+      return Object.fromEntries(Object.entries(metrics).map(([field,get])=>{
+        const a=get(left,leftFirst),b=get(right,rightFirst);
+        return [field,Number.isFinite(a)&&Number.isFinite(b)?b-a:null];
+      }));
+    };
+    const estimate=delta(roster);
+    const generator=randomGenerator(specification.bootstrap_seed);
+    const draws=Array.from({length:BOOTSTRAP_RESAMPLES},()=>delta(roster.map(()=>roster[Math.floor(generator()*roster.length)])));
+    return Object.fromEntries(Object.keys(metrics).map(field=>{
+      const values=draws.map(draw=>draw[field]).filter(Number.isFinite).sort((a,b)=>a-b);
+      return [field,{estimate:estimate[field],ci95:values.length===draws.length?[percentile(values,0.025),percentile(values,0.975)]:null}];
     }));
   };
-  const estimate=delta(roster);
-  const generator=randomGenerator(specification.bootstrap_seed);
-  const draws=Array.from({length:BOOTSTRAP_RESAMPLES},()=>delta(roster.map(()=>roster[Math.floor(generator()*roster.length)])));
-  const paired=Object.fromEntries(Object.keys(metrics).map(field=>{
-    const values=draws.map(draw=>draw[field]).filter(Number.isFinite).sort((a,b)=>a-b);
-    return [field,{estimate:estimate[field],ci95:values.length===draws.length?[percentile(values,0.025),percentile(values,0.975)]:null}];
-  }));
   const summarize=arm=>({step:arm.step,manifest:arm.manifest,seconds:arm.seconds,calls:arm.calls,
     first:measure(arm,'first',roster),last:measure(arm,'last',roster),within_refinement:arm.within_refinement,
     documents:roster.map(index=>({index,...arm.documents.get(index)}))});
   const historical = specification.historical ? summarize(await loadArm(specification.historical,false)) : null;
   if (historical) requireThat(historical.documents.every(row=>control.documents.get(row.index).record_sha256===row.record_sha256),
     'The historical cohort record digests do not match');
+  const warmSource = warmSourceSpec ? await loadArm(warmSourceSpec,false) : null;
+  if (warmSource) requireThat(roster.every(index =>
+    control.documents.get(index).record_sha256===warmSource.documents.get(index).record_sha256 &&
+    control.documents.get(index).trajectories===warmSource.documents.get(index).trajectories),
+  'The warm-source validation cohort does not match');
   return {verdict:'NOT_MEASURED',scope:'paired document comparison across training checkpoints',
     reason:'The optimizer updates also change shared weights. A same-checkpoint intervention and matched continuation are separate tests.',
-    control:summarize(control),candidate:summarize(candidate),historical,paired_terminal_delta:paired};
+    control:summarize(control),candidate:summarize(candidate),historical,paired_terminal_delta:pairWith(control),
+    warm_source:warmSource?{...summarize(warmSource),paired_terminal_delta:pairWith(warmSource)}:null};
 }
 
 requireThat(testIndex === '0' || testIndex === '1', 'Expected test index 0 or 1');
