@@ -332,9 +332,9 @@ impl PointerHead {
         Self {
             subject_start_query: square(), subject_end_query: square(),
             object_start_query: square(), object_end_query: square(),
-            subject_end_in: LinearConfig::new(2 * hidden, 2 * hidden).init(device),
+            subject_end_in: LinearConfig::new(2 * hidden + 1, 2 * hidden).init(device),
             subject_end_out: LinearConfig::new(2 * hidden, hidden).init(device),
-            object_end_in: LinearConfig::new(2 * hidden, 2 * hidden).init(device),
+            object_end_in: LinearConfig::new(2 * hidden + 1, 2 * hidden).init(device),
             object_end_out: LinearConfig::new(2 * hidden, hidden).init(device),
             subject_start_byte_query: square(), subject_end_byte_query: square(),
             object_start_byte_query: square(), object_end_byte_query: square(),
@@ -368,14 +368,14 @@ impl PointerHead {
         let effective_subject_start = start_embeddings[0].clone() * start_revealed[0].clone()
             + expected_subject_start * (start_revealed[0].clone().neg() + 1.0);
         let subject_end_hidden = (hidden.clone() + self.subject_end_out.forward(gelu(self.subject_end_in.forward(
-            Tensor::cat(vec![hidden.clone(), effective_subject_start], 2))))).mask_fill(query_missing.clone(), 0.0);
+            Tensor::cat(vec![hidden.clone(), effective_subject_start, start_revealed[0].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
         let subject_end = score(&self.subject_end_query, subject_end_hidden.clone());
         let object_start = score(&self.object_start_query, hidden.clone());
         let expected_object_start = products.expected(softmax(object_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
         let effective_object_start = start_embeddings[1].clone() * start_revealed[1].clone()
             + expected_object_start * (start_revealed[1].clone().neg() + 1.0);
         let object_end_hidden = (hidden.clone() + self.object_end_out.forward(gelu(self.object_end_in.forward(
-            Tensor::cat(vec![hidden.clone(), effective_object_start], 2))))).mask_fill(query_missing.clone(), 0.0);
+            Tensor::cat(vec![hidden.clone(), effective_object_start, start_revealed[1].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
         let object_end = score(&self.object_end_query, object_end_hidden.clone());
         let token = [subject_start, subject_end, object_start, object_end];
         if let Some(profile) = token_profile { profile.finish_many(token.iter()); }

@@ -750,6 +750,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let plain_cache=dre_relations::triplet_head::TripletSourceCache{
                 early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
                 relay_slots_per_document:cache.relay_slots_per_document,relay_docs_per_row:cache.relay_docs_per_row,
+                projected_relays:cache.projected_relays.clone().map(|t|t.inner()),doc_offsets:cache.doc_offsets.clone(),
                 token_priors:cache.token_priors.clone().map(|p|p.map(|t|t.inner())),
                 span_band:cache.span_band.clone().map(|t|t.inner()),
             };

@@ -114,8 +114,7 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
 
     def test_pointer_head_has_start_conditioned_end_mlps(self):
         text = (ROOT / "crates/dre-relations/src/pointer.rs").read_text()
-        self.assertIn("pub subject_end_in: Linear", text)
-        self.assertIn("pub object_end_in: Linear", text)
+        self.assertIn("LinearConfig::new(2 * hidden + 1, 2 * hidden)", text)
         self.assertIn("effective_subject_start", text)
         self.assertIn("effective_object_start", text)
 

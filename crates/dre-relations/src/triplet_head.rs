@@ -241,6 +241,10 @@ pub struct TripletDenoiser {
 pub struct TripletSourceCache {
     pub early_bank:SourceBank,pub final_bank:SourceBank,
     pub relay_slots_per_document:usize,pub relay_docs_per_row:usize,
+    /// Projected document relays `[docs, R, H]` and flat document start index per physical row,
+    /// reused by `count_doc_pool` at zero extra projection cost.
+    pub projected_relays:Option<Tensor<3>>,
+    pub doc_offsets:Vec<usize>,
     /// The span prior's per-token endpoint log potentials `[B,T+1]` per endpoint field
     /// (encoder audit: the mention head's interval scores as an Eq.(10) channel on the endpoints).
     pub token_priors:Option<[Tensor<2>;4]>,
@@ -262,6 +266,8 @@ pub struct TripletStep {
     /// The posterior of the step's own state that the count law read (`step_with_count_inputs`),
     /// kept for the soft mask built from the same state (`own_canonical_marginals`).
     pub own_posterior:Option<crate::chain_circuit::EvidencePosterior>,
+    pub doc_relays:Option<Tensor<3>>,
+    pub doc_offsets:Vec<usize>,
     pub context:SourcePointerContext,
     pub no_relation:usize,
 }
@@ -272,7 +278,10 @@ impl TripletDenoiser {
         let missing=layout.valid.clone().lower_elem(0.5);
         let early_bank=self.sparse_global_attention_1.project_bank(h_early.mask_fill(missing.clone(),0.0));
         let clean_final=h_final.mask_fill(missing,0.0);
-        let (final_source,relay_slots_per_document,relay_docs_per_row)=if let Some(relays)=relays_final {
+        let mut doc_offsets=Vec::with_capacity(layout.host.batch());
+        let mut cursor_offset=0usize;
+        for row_docs in layout.host.documents_per_row() {doc_offsets.push(cursor_offset);cursor_offset+=row_docs.len();}
+        let (final_source,relay_slots_per_document,relay_docs_per_row,projected_relays)=if let Some(relays)=relays_final {
             let [docs,relay_slots,streams,h]=relays.dims();
             assert_eq!(docs,layout.host.document_count(),"relay document count must match layout");
             assert_eq!(streams,4,"encoder relays have 4 oHC streams");
@@ -297,15 +306,17 @@ impl TripletDenoiser {
                 row_relays.push(row_tensor);
             }
             let packed_relays=Tensor::cat(row_relays,0);
-            (Tensor::cat(vec![clean_final,packed_relays],1),relay_slots,docs_per_row)
+            (Tensor::cat(vec![clean_final,packed_relays],1),relay_slots,docs_per_row,Some(projected))
         } else {
-            (clean_final,0,0)
+            (clean_final,0,0,None)
         };
         TripletSourceCache {
             early_bank,
             final_bank:self.sparse_global_attention_2.project_bank(final_source),
             relay_slots_per_document,
             relay_docs_per_row,
+            projected_relays,
+            doc_offsets,
             token_priors:None,
             span_band:None,
         }
@@ -452,6 +463,7 @@ impl TripletDenoiser {
         let call=self.chain_circuit.call(context,&outputs.heads,temperature);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
             soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,
+            doc_relays:cache.projected_relays.clone(),doc_offsets:cache.doc_offsets.clone(),
             context:context.clone(),no_relation:state.no_relation})
     }
     /// One production call plus the normalized H070 missing-count law for every document.
@@ -539,8 +551,14 @@ impl TripletDenoiser {
                 weights.matmul(items).reshape([1,COUNT_POOL_HEADS*width])
             };
             let (first,last)=plan.document_range(prior.row,prior.document);
-            let doc_tokens=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
+            let mut doc_tokens=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
                 .reshape([last+1-first,h]);
+            if let Some(relays)=&step.doc_relays {
+                let flat_doc=step.doc_offsets[prior.row]+prior.document;
+                let r=relays.dims()[1];
+                let doc_relays=relays.clone().slice([flat_doc..flat_doc+1,0..r,0..h]).reshape([r,h]);
+                doc_tokens=Tensor::cat(vec![doc_tokens,doc_relays],0);
+            }
             let document=attention_pool(&self.count_doc_pool,doc_tokens);
             let slot=match (slot_indices.first(),slot_indices.last()) {
                 (Some(&first),Some(&last)) if last+1-first==slot_indices.len()=>{
