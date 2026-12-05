@@ -13,9 +13,9 @@
 //! (`O(slots · heads)`), reconstructing `exp(score - maximum) / total` without score clipping.
 //! There is no neighbor cap or dropped same-document slot edge.
 
-use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
+use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::activation::silu;
+use burn::tensor::activation::{sigmoid, silu};
 use dre_core::{Precision, project};
 
 use crate::read::{exact_read, merge_heads, split_heads};
@@ -45,6 +45,7 @@ impl GraphMixerConfig {
             query: LinearConfig::new(self.hidden, width).init(device),
             key: LinearConfig::new(self.hidden, width).init(device),
             value: LinearConfig::new(self.hidden, width).init(device),
+            gate: LinearConfig::new(self.hidden, self.heads).with_initializer(Initializer::Zeros).init(device),
             output: LinearConfig::new(width, self.hidden).init(device),
             update_norm: RmsNormConfig::new(self.hidden).init(device),
             update_in: LinearConfig::new(self.hidden, self.graph_hidden).init(device),
@@ -62,6 +63,10 @@ pub struct GraphMixer {
     pub query: Linear,
     pub key: Linear,
     pub value: Linear,
+    /// Per-slot, per-head cross-slot interaction gate (removes R23 single scalar):
+    /// initialized to 0 so sigmoid(0) = 0.5 at step 0, allowing each head to specialize
+    /// in cross-slot deduplication/partitioning or self-refinement.
+    pub gate: Linear,
     pub output: Linear,
     pub update_norm: RmsNorm,
     pub update_in: Linear,
@@ -74,17 +79,6 @@ pub struct GraphMixer {
 impl GraphMixer {
     /// `x: [B, M, h]`; the field reference supplies complete-document/private-padding CSR edges.
     pub fn forward(&self, x: Tensor<3>, slots: &SlotTensors) -> Tensor<3> {
-        self.forward_impl(x, slots, None)
-    }
-
-    /// Blend complete-document attention with its exact self-only message, sharing Q/K/V.
-    /// Simplification R23 (design choice): one document-independent scalar shares cross-slot interaction
-    /// strength across slots/heads instead of learning a separate gate per query/head.
-    pub fn forward_with_interaction(&self, x: Tensor<3>, slots: &SlotTensors, interaction: Tensor<1>) -> Tensor<3> {
-        self.forward_impl(x, slots, Some(interaction))
-    }
-
-    fn forward_impl(&self, x: Tensor<3>, slots: &SlotTensors, interaction: Option<Tensor<1>>) -> Tensor<3> {
         let _profile = dre_core::profile::component("graph_attention_update", || x.device());
         let [b, m, h] = x.dims();
         let n = b * m;
@@ -95,16 +89,14 @@ impl GraphMixer {
         let normed = self.norm.forward(x.clone()).reshape([n, h]);
         let q = project(&self.query, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
         let k = project(&self.key, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
-        let v = project(&self.value, normed, self.mixed).reshape([n, self.heads, self.head_dim]);
+        let v = project(&self.value, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
+        let gate = sigmoid(project(&self.gate, normed, self.mixed)).reshape([b, m, self.heads, 1]);
         if let Some(profile) = projection_profile { profile.finish_many([&q, &k, &v]); }
         let attention_profile = dre_core::profile::exp004("graph_csr_attention", &q)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));
-        let self_message = interaction.as_ref().map(|_| v.clone().reshape([b, m, self.heads * self.head_dim]));
-        let message = entity_graph_attention(q, k, v, slots).reshape([b, m, self.heads * self.head_dim]);
-        let message = match (self_message, interaction) {
-            (Some(own), Some(gamma)) => own.clone() + (message - own) * gamma.reshape([1, 1, 1]),
-            _ => message,
-        };
+        let own = v.clone().reshape([b, m, self.heads, self.head_dim]);
+        let attended = entity_graph_attention(q, k, v, slots).reshape([b, m, self.heads, self.head_dim]);
+        let message = (own.clone() + (attended - own) * gate).reshape([b, m, self.heads * self.head_dim]);
         if let Some(profile) = attention_profile { profile.finish(&message); }
         let update_profile = dre_core::profile::exp004("graph_output_update", &message)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));
@@ -116,11 +108,14 @@ impl GraphMixer {
 
     /// Dense masked version (`[B, M, M]` neighbor matrix, `true` = neighbor). A small-`M` test oracle only.
     pub fn forward_dense(&self, x: Tensor<3>, adjacency: Tensor<3, Bool>) -> Tensor<3> {
+        let [b, m, _] = x.dims();
         let normed = self.norm.forward(x.clone());
         let q = split_heads(project(&self.query, normed.clone(), self.mixed), self.heads);
         let k = split_heads(project(&self.key, normed.clone(), self.mixed), self.heads);
-        let v = split_heads(project(&self.value, normed, self.mixed), self.heads);
-        let message = merge_heads(exact_read(q, k, v, adjacency.bool_not()));
+        let v = split_heads(project(&self.value, normed.clone(), self.mixed), self.heads);
+        let gate = sigmoid(project(&self.gate, normed, self.mixed)).reshape([b, m, self.heads, 1]).swap_dims(1, 2);
+        let attended = exact_read(q, k, v.clone(), adjacency.bool_not());
+        let message = merge_heads(v.clone() + (attended - v) * gate);
         self.update(x + project(&self.output, message, self.mixed))
     }
 

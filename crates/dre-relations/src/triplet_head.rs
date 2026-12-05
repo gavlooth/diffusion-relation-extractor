@@ -148,16 +148,16 @@ impl TripletDenoiserConfig {
             field_query_in:LinearConfig::new(5*h+10,2*h).init(device),
             field_query_mid:LinearConfig::new(2*h,2*h).init(device),
             field_query_out:LinearConfig::new(2*h,h).init(device),
+            slot_contrast:LinearConfig::new(2*h,h).init(device),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             soft_evidence:Initializer::Zeros.init([2],device),
             step_bias:Initializer::Normal {mean:0.0,std:0.02}.init([h],device),
-            graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
+            query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
             relay_readout:LinearConfig::new(4*h,h).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device),
             graph_final:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
-            graph_final_interaction:Initializer::Constant { value:0.1 }.init([1],device),
             head_norm:RmsNormConfig::new(h).init(device),
             relation_head:{
                 let mut layer=field();
@@ -198,6 +198,10 @@ pub struct TripletDenoiser {
     pub relation_mask:Param<Tensor<1>>,
     pub inactive_endpoint:Param<Tensor<2>>,
     pub field_query_in:Linear,pub field_query_mid:Linear,pub field_query_out:Linear,
+    /// Leave-one-out document slot contrast (2H -> H) before SparseGlobalAttention1 so each slot
+    /// sees its own field state contrasted against the other slots in its document before reading
+    /// the source text (breaks duplicate slot collapse at O(Q·H) cost).
+    pub slot_contrast:Linear,
     /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
@@ -206,7 +210,7 @@ pub struct TripletDenoiser {
     /// m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ).
     pub soft_evidence:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
-    pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
+    pub step_bias:Param<Tensor<1>>,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,
     /// Projects the encoder's 4-stream persistent global document relays `[docs, R, 4, H] -> [docs, R, H]`
     /// so SparseGlobalAttention2 reads each document's 16 global relays alongside its source tokens.
@@ -214,7 +218,7 @@ pub struct TripletDenoiser {
     pub sparse_global_attention_2:SparseGlobalAttention2,
     /// Second cross-slot mixer after SparseGlobalAttention2 so slots see each other's h_final + relay
     /// reads before emitting field potentials and circuit gates (reduces duplicate slot collisions).
-    pub graph_final:GraphMixer,pub graph_final_interaction:Param<Tensor<1>>,
+    pub graph_final:GraphMixer,
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
@@ -325,7 +329,7 @@ impl TripletDenoiser {
         let labels=relations.dims()[0];let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
         let early=Tensor::cat(ranges.iter().map(|range|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,slots.outside_document(range.clone()))).collect(),1);
-        let mixed=self.graph.forward_with_interaction(early,slots,self.graph_interaction.val()).mask_fill(invalid.clone(),0.0);
+        let mixed=self.graph.forward(early,slots).mask_fill(invalid.clone(),0.0);
         let relay_outside=if cache.relay_slots_per_document>0 {
             let r=cache.relay_slots_per_document;let width=cache.relay_docs_per_row*r;
             let mut mask=vec![true;batch*queries*width];
@@ -346,7 +350,7 @@ impl TripletDenoiser {
             };
             self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
         }).collect(),1).mask_fill(invalid.clone(),0.0);
-        let hidden=self.head_norm.forward(self.graph_final.forward_with_interaction(attended,slots,self.graph_final_interaction.val())).mask_fill(invalid,0.0);
+        let hidden=self.head_norm.forward(self.graph_final.forward(attended,slots)).mask_fill(invalid,0.0);
         let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed);
         if let Some(priors)=&cache.token_priors {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
@@ -610,7 +614,37 @@ impl TripletDenoiser {
                 gelu(project(&self.field_query_in,field_input,self.mixed)),
             self.mixed)),
         self.mixed);
-        let query=identity+field_query+self.step_bias.val().reshape([1,1,h]);
+        let contrast=if queries>0 {
+            let mut doc_offsets=Vec::with_capacity(batch);let mut doc_count=0usize;
+            for row in 0..batch {doc_offsets.push(doc_count);doc_count+=plan.documents_in_row(row);}
+            let mut counts=vec![0usize;doc_count];
+            let mut owner_doc=vec![doc_count as i32;batch*queries];
+            let mut real_mask=vec![0.0f32;batch*queries];
+            for row in 0..batch {
+                for q in 0..queries {
+                    if let Some(slot)=reference.owner_slot(row*queries+q) {
+                        let doc=doc_offsets[row]+slot.document;
+                        owner_doc[row*queries+q]=doc as i32;
+                        real_mask[row*queries+q]=1.0;
+                        counts[doc]+=1;
+                    }
+                }
+            }
+            let other_scale=owner_doc.iter().map(|&doc|if (doc as usize)<doc_count&&counts[doc as usize]>1 {
+                1.0/(counts[doc as usize]-1) as f32
+            } else {0.0}).collect::<Vec<_>>();
+            let owner_idx=int(owner_doc,[batch*queries],&device);
+            let real_t=crate::plan::float(real_mask,[batch*queries,1],&device);
+            let scale_t=crate::plan::float(other_scale,[batch*queries,1],&device);
+            let flat=field_query.clone().reshape([batch*queries,h])*real_t;
+            let doc_sum=Tensor::<2>::zeros([doc_count+1,h],&device)
+                .select_assign(0,owner_idx.clone(),flat.clone(),burn::tensor::IndexingUpdateOp::Add);
+            let other_mean=((doc_sum.select(0,owner_idx)-flat)*scale_t).reshape([batch,queries,h]);
+            project(&self.slot_contrast,Tensor::cat(vec![field_query.clone(),field_query.clone()-other_mean],2),self.mixed)
+        } else {
+            Tensor::zeros([batch,0,h],&device)
+        };
+        let query=identity+field_query+contrast+self.step_bias.val().reshape([1,1,h]);
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,

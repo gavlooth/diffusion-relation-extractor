@@ -119,6 +119,14 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertIn("effective_subject_start", text)
         self.assertIn("effective_object_start", text)
 
+    def test_anti_collapse_slot_contrast_and_per_head_graph_gates(self):
+        graph = (ROOT / "crates/dre-relations/src/graph.rs").read_text()
+        head = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        self.assertIn("pub gate: Linear", graph)
+        self.assertNotIn("forward_with_interaction", graph)
+        self.assertIn("pub slot_contrast:Linear", head)
+        self.assertNotIn("graph_interaction", head)
+
 
 if __name__ == "__main__":
     unittest.main()

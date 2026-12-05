@@ -806,7 +806,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
-            "graph_interaction":host(model.denoiser.graph_interaction.val().inner()),
+            "graph_gate_bias":[
+                model.denoiser.graph.gate.bias.as_ref().map(|b|host(burn::tensor::activation::sigmoid(b.val().inner()))),
+                model.denoiser.graph_final.gate.bias.as_ref().map(|b|host(burn::tensor::activation::sigmoid(b.val().inner()))),
+            ],
             "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
                 .into_iter().map(|value|value.inner()).collect(),0))}))?;
