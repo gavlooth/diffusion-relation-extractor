@@ -443,13 +443,13 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
     // The state vector's ln(1+m) component (count_basis index 1) is −100 for every state: the
     // output layer's bias carries it, its weights are zero.
-    let output_weights=vec![0.0;512*COUNT_BASIS];
+    let output_weights=vec![0.0;512*COUNT_LATENT];
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
         1.0,std::slice::from_ref(&prior)).unwrap();
     let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
-    head.count_output=linear(512,COUNT_BASIS,output_weights,&device);
-    head.count_output.bias=Some(Param::from_tensor(float((0..COUNT_BASIS).map(|k|if k==1 {-100.0} else {0.0}).collect(),[COUNT_BASIS],&device)));
+    head.count_output=linear(512,COUNT_LATENT,output_weights,&device);
+    head.count_output.bias=Some(Param::from_tensor(float((0..COUNT_LATENT).map(|k|if k==0 {-100.0} else {0.0}).collect(),[COUNT_LATENT],&device)));
     let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
         1.0,std::slice::from_ref(&prior)).unwrap();
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
@@ -543,7 +543,7 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
         ("sredfm","en",6000,41.86,0.0009,30),("webred","en",1200,3.0,0.0,5)];
     let input=|weights:Vec<f64>|CountLawInput{row:0,document:0,n_hat:0,empty_mass:0.0,filled:0.0,max_slots:64,slots:0,
         slot_empty:Vec::new(),measures:Default::default(),change:Default::default(),scalars:vec![0.7;crate::count_features::COUNT_SCALARS],
-        pooled:Tensor::<2>::ones([1,4],&device)*0.3,prior_log_masses:weights};
+        pooled:Tensor::<2>::ones([1,2*COUNT_POOL_HEADS*2],&device)*0.3,prior_log_masses:weights};
     let baselines=rows.iter().map(|&(source,language,bytes,n,t,remaining)|
         crate::slot_born::CountPrior::h070(source,language,bytes).unwrap().missing_log_weights(n,t,remaining).unwrap()).collect::<Vec<_>>();
     let law=|head:&TripletDenoiser,weights:&[Vec<f64>]|{
@@ -567,8 +567,8 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
     let zero=compare(&law(&head,&baselines),&baselines.iter().map(|b|log_softmax(b)).collect::<Vec<_>>());
     assert!(zero<1e-6,"zero residual: {zero}");
     // A nonzero residual: a fixed nonzero output layer; the law on a flat baseline is log_softmax(residual).
-    let output=(0..512*COUNT_BASIS).map(|i|((i*37%101) as f32-50.0)/5000.0).collect::<Vec<_>>();
-    head.count_output.weight=Param::from_tensor(float(output,[512,COUNT_BASIS],&device));
+    let output=(0..512*COUNT_LATENT).map(|i|((i*37%101) as f32-50.0)/5000.0).collect::<Vec<_>>();
+    head.count_output.weight=Param::from_tensor(float(output,[512,COUNT_LATENT],&device));
     let flat=law(&head,&baselines.iter().map(|b|vec![0.0;b.len()]).collect::<Vec<_>>());
     let expected=baselines.iter().zip(&flat).map(|(b,r)|log_softmax(&b.iter().zip(r).map(|(b,r)|b+r).collect::<Vec<_>>())).collect::<Vec<_>>();
     let residual=compare(&law(&head,&baselines),&expected);

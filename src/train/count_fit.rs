@@ -281,7 +281,7 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &
     let mut optimizer = AdamWConfig::new().with_weight_decay(WEIGHT_DECAY).init();
     let started = Instant::now();
     let layers = |model: &RelationExtractor| { let d = &model.denoiser; (d.count_document.clone(), d.count_slot.clone(),
-        d.count_first.clone(), d.count_second.clone(), d.count_output.clone(), d.count_gates.clone()) };
+        d.count_first.clone(), d.count_second.clone(), d.count_output.clone(), d.count_value_in.clone(), d.count_value_out.clone(), d.count_gates.clone()) };
     let (fit_nll, stop_nll) = (mean_nll(&model, fit, device), mean_nll(&model, stopping, device));
     let mut best = (stop_nll, 0usize, layers(&model));
     let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "steps": 0, "fit_nll": fit_nll, "stopping_nll": stop_nll, "best": true, "seconds": started.elapsed().as_secs_f64()})];
@@ -293,9 +293,10 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &
         if since >= PATIENCE {
             if reductions == RATE_REDUCTIONS { break; }
             // Plateau: continue from the best pass at a lower rate.
-            let (document, slot, first, second, output, gates) = best.2.clone();
+            let (document, slot, first, second, output, value_in, value_out, gates) = best.2.clone();
             let d = &mut model.denoiser;
-            (d.count_document, d.count_slot, d.count_first, d.count_second, d.count_output, d.count_gates) = (document, slot, first, second, output, gates);
+            (d.count_document, d.count_slot, d.count_first, d.count_second, d.count_output, d.count_value_in, d.count_value_out, d.count_gates) =
+                (document, slot, first, second, output, value_in, value_out, gates);
             rate *= RATE_FACTOR; reductions += 1; since = 0;
             report(json!({"kind": "fit_rate", "pass": passes.len() - 1, "from_pass": best.1, "learning_rate": rate}))?;
         }
@@ -317,9 +318,10 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &
         report(pass.clone())?;
         passes.push(pass);
     }
-    let (_, chosen, (document, slot, first, second, output, gates)) = best;
+    let (_, chosen, (document, slot, first, second, output, value_in, value_out, gates)) = best;
     let d = &mut model.denoiser;
-    (d.count_document, d.count_slot, d.count_first, d.count_second, d.count_output, d.count_gates) = (document, slot, first, second, output, gates);
+    (d.count_document, d.count_slot, d.count_first, d.count_second, d.count_output, d.count_value_in, d.count_value_out, d.count_gates) =
+        (document, slot, first, second, output, value_in, value_out, gates);
     report(json!({"kind": "fit_chosen", "pass": chosen, "passes": passes.len() - 1, "stopping_nll": best.0,
         "input_groups": input_groups(&model)}))?;
     Ok((model, passes))

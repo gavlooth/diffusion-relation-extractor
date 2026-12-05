@@ -211,7 +211,8 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
 fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let circuit=&model.denoiser.chain_circuit;
     std::iter::once(&circuit.relation_projection).chain(&circuit.endpoint_projection)
-        .chain([&model.denoiser.count_document,&model.denoiser.count_slot,&model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output])
+        .chain([&model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
+            &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out])
         .flat_map(|layer|std::iter::once(layer.weight.id).chain(layer.bias.as_ref().map(|bias|bias.id)))
         .chain(std::iter::once(model.denoiser.count_gates.id)).collect()
 }

@@ -127,6 +127,15 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertIn("pub slot_contrast:Linear", head)
         self.assertNotIn("graph_interaction", head)
 
+    def test_count_head_uses_learned_attention_pooling_and_value_mlp(self):
+        head = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        self.assertIn("pub count_doc_pool:Linear", head)
+        self.assertIn("pub count_slot_pool:Linear", head)
+        self.assertIn("pub count_value_in:Linear", head)
+        self.assertIn("pub count_value_out:Linear", head)
+        self.assertIn("pub const COUNT_POOLED_WIDTH:usize=256;", head)
+        self.assertNotIn("COUNT_BASIS", head)
+
 
 if __name__ == "__main__":
     unittest.main()

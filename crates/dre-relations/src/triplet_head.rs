@@ -20,18 +20,15 @@ use crate::plan::{SlotPlan, SlotTensors, int};
 use crate::pointer::{ByteProjection, PointerHead, SourcePointerContext};
 use crate::relation_domains::RelationDomains;
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
-/// Units of each pooled-state projection of the count network (document, slots).
-pub const COUNT_POOLED_WIDTH:usize=32;
-/// Inputs of `count_first`, the state's (H096): the two projections, ln(1+n̂), the state scalars.
+/// Learned attention-pooling heads for document tokens and materialized slots (replaces R05 flat means).
+pub const COUNT_POOL_HEADS:usize=4;
+/// Units of each pooled-state projection of the count network (document, slots), generous per AGENTS.md.
+pub const COUNT_POOLED_WIDTH:usize=256;
+/// Inputs of `count_first`: the two pooled projections, ln(1+n̂), and the gated state scalars.
 pub const COUNT_FIRST_INPUTS:usize=2*COUNT_POOLED_WIDTH+1+COUNT_SCALARS;
-// Simplification R04 (design choice): the per-document count residual is restricted to this shared 7-feature basis, rather than an independently learned residual logit for every legal missing count.
-/// The fixed basis of the missing count m the state vector is scored against (H096, review F1):
-/// 1, ln(1+m), ln(1+m)², and one-hots of m = 0..3.
-pub const COUNT_BASIS:usize=7;
-pub fn count_basis(missing:usize)->[f32;COUNT_BASIS] {
-    let log=(missing as f32).ln_1p();
-    [1.0,log,log*log,f32::from(missing==0),f32::from(missing==1),f32::from(missing==2),f32::from(missing==3)]
-}
+/// Fourier input width and learned latent dimension of the missing-count value MLP (replaces R04 7-feature basis).
+pub const COUNT_VALUE_DIM:usize=64;
+pub const COUNT_LATENT:usize=64;
 
 /// Per-document H070 count prior, the operational canvas limit supplied by the caller, and the
 /// pass's context for the count network's state inputs (level, call, previous measures; H095).
@@ -168,16 +165,19 @@ impl TripletDenoiserConfig {
             chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(device),
             gate_head:GateHead {transition:gate(groups*groups),initial:gate(groups)},
             source_query:embedding.init([h],device), source_query_position:field(),
-            // H096: one state vector h = MLP(pooled document and slot states, each through a narrow
-            // projection that starts at zero so the pooled path opens only when the data pays for it;
-            // ln(1+n̂); the state's scalar inputs, each scalar group behind a learned gate σ(g), g = 0 at
-            // init), and residual(m) = ⟨h, count_basis(m)⟩. The output starts at zero, so before fitting
-            // the law is the prior.
-            count_document:LinearConfig::new(h,COUNT_POOLED_WIDTH).with_initializer(Initializer::Zeros).init(device),
-            count_slot:LinearConfig::new(h,COUNT_POOLED_WIDTH).with_initializer(Initializer::Zeros).init(device),
+            // Generous learned count head (replaces R04 fixed 7-feature basis and R05 flat means):
+            // 4-head learned attention pooling over document tokens and slots -> 256-wide projections,
+            // 512-wide state MLP -> 64-dim latent scored against a learned 64 -> 256 -> 64 count-value MLP.
+            // `count_output` starts at zero so before fitting the law is the exact prior.
+            count_doc_pool:LinearConfig::new(h,COUNT_POOL_HEADS).init(device),
+            count_slot_pool:LinearConfig::new(h,COUNT_POOL_HEADS).init(device),
+            count_document:LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device),
+            count_slot:LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device),
             count_first:LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device),
             count_second:LinearConfig::new(512,512).init(device),
-            count_output:LinearConfig::new(512,COUNT_BASIS).with_initializer(Initializer::Zeros).init(device),
+            count_output:LinearConfig::new(512,COUNT_LATENT).with_initializer(Initializer::Zeros).init(device),
+            count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
+            count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
@@ -206,7 +206,7 @@ pub struct TripletDenoiser {
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
     /// Soft-evidence raw strength parameter per family (relation, endpoint), owner requirement
-    /// (2026-11-02): effective strength κ = softplus(raw, 1.0) ≥ 0 (D3, H123), giving the factor
+    /// (2026-11-02): effective strength κ = 9·σ(raw − offset) ∈ (0, 9) (D2/D3), giving the factor
     /// m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ).
     pub soft_evidence:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
@@ -222,10 +222,12 @@ pub struct TripletDenoiser {
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
-    /// The count network: projections of the pooled document and slot states, three layers, and one
-    /// gate logit per scalar input group (`count_features::COUNT_SCALAR_GROUPS`).
+    /// The count network: 4-head attention pooling over document tokens and slots, generous
+    /// projections and 512-wide state MLP, learned count-value MLP, and scalar group gates.
+    pub count_doc_pool:Linear,pub count_slot_pool:Linear,
     pub count_document:Linear,pub count_slot:Linear,
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
+    pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
@@ -390,11 +392,15 @@ impl TripletDenoiser {
                 bias:old.bias.zip(fresh.bias).map(|(old,fresh)|keep(old,fresh.val()))}
         }
         let h=self.hidden;
-        self.count_document=renew(self.count_document.clone(),LinearConfig::new(h,COUNT_POOLED_WIDTH).with_initializer(Initializer::Zeros).init(device));
-        self.count_slot=renew(self.count_slot.clone(),LinearConfig::new(h,COUNT_POOLED_WIDTH).with_initializer(Initializer::Zeros).init(device));
+        self.count_doc_pool=renew(self.count_doc_pool.clone(),LinearConfig::new(h,COUNT_POOL_HEADS).init(device));
+        self.count_slot_pool=renew(self.count_slot_pool.clone(),LinearConfig::new(h,COUNT_POOL_HEADS).init(device));
+        self.count_document=renew(self.count_document.clone(),LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device));
+        self.count_slot=renew(self.count_slot.clone(),LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device));
         self.count_first=renew(self.count_first.clone(),LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device));
         self.count_second=renew(self.count_second.clone(),LinearConfig::new(512,512).init(device));
-        self.count_output=renew(self.count_output.clone(),LinearConfig::new(512,COUNT_BASIS).with_initializer(Initializer::Zeros).init(device));
+        self.count_output=renew(self.count_output.clone(),LinearConfig::new(512,COUNT_LATENT).with_initializer(Initializer::Zeros).init(device));
+        self.count_value_in=renew(self.count_value_in.clone(),LinearConfig::new(COUNT_VALUE_DIM,256).init(device));
+        self.count_value_out=renew(self.count_value_out.clone(),LinearConfig::new(256,COUNT_LATENT).init(device));
         self.count_gates=keep(self.count_gates.clone(),Tensor::zeros([COUNT_GROUPS],device));
     }
     /// One denoiser and circuit pass at a masked state, the same in training and extraction.
@@ -493,19 +499,27 @@ impl TripletDenoiser {
             let remaining=prior.max_slots-slot_indices.len();
             // H108: the forward process's posterior of the missing count at this pass's level.
             let prior_log_masses=prior.prior.missing_log_weights(filled,prior.context.level,remaining)?;
+            let attention_pool=|layer:&Linear,items:Tensor<2>|{
+                let [_,width]=items.dims();
+                let weights=burn::tensor::activation::softmax(project(layer,items.clone(),self.mixed),0).transpose();
+                weights.matmul(items).reshape([1,COUNT_POOL_HEADS*width])
+            };
             let (first,last)=plan.document_range(prior.row,prior.document);
-            let document=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
-                .mean_dim(1).reshape([1,h]);
+            let doc_tokens=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
+                .reshape([last+1-first,h]);
+            let document=attention_pool(&self.count_doc_pool,doc_tokens);
             let slot=match (slot_indices.first(),slot_indices.last()) {
                 (Some(&first),Some(&last)) if last+1-first==slot_indices.len()=>{
-                    step.hidden.clone().slice([prior.row..prior.row+1,first..last+1,0..h]).mean_dim(1).reshape([1,h])
+                    let items=step.hidden.clone().slice([prior.row..prior.row+1,first..last+1,0..h]).reshape([slot_indices.len(),h]);
+                    attention_pool(&self.count_slot_pool,items)
                 }
                 (Some(_),Some(_))=>{
                     let indices=int(slot_indices.iter().map(|&query|query as i32).collect(),[slot_indices.len()],&device);
-                    step.hidden.clone().slice([prior.row..prior.row+1,0..plan.slots_per_row(),0..h])
-                        .select(1,indices).mean_dim(1).reshape([1,h])
+                    let items=step.hidden.clone().slice([prior.row..prior.row+1,0..plan.slots_per_row(),0..h])
+                        .select(1,indices).reshape([slot_indices.len(),h]);
+                    attention_pool(&self.count_slot_pool,items)
                 }
-                _=>Tensor::zeros([1,h],&device),
+                _=>Tensor::zeros([1,COUNT_POOL_HEADS*h],&device),
             };
             // The state inputs (H095), by the one shared function: owners are the row's slots in the state.
             let owners=slot_indices.iter().map(|&query|prior.row*plan.slots_per_row()+query).collect::<Vec<_>>();
@@ -530,9 +544,10 @@ impl TripletDenoiser {
     pub fn count_log_probabilities_masked(&self,inputs:&[CountLawInput],device:&Device,pooled_mask:Option<Tensor<2>>)->Tensor<2>{
         if inputs.is_empty() { return Tensor::zeros([0,0],device); }
         let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),self.hidden);
+        let pool_in=COUNT_POOL_HEADS*h;
         let pooled=Tensor::cat(inputs.iter().map(|input|input.pooled.clone()).collect(),0);
-        let projected=Tensor::cat(vec![self.count_document.forward(pooled.clone().slice([0..batch,0..h])),
-            self.count_slot.forward(pooled.slice([0..batch,h..2*h]))],1);
+        let projected=Tensor::cat(vec![self.count_document.forward(pooled.clone().slice([0..batch,0..pool_in])),
+            self.count_slot.forward(pooled.slice([0..batch,pool_in..2*pool_in]))],1);
         let projected=match pooled_mask {Some(mask)=>projected*mask,None=>projected};
         // n̂ enters on a log scale of its own; the operational ceiling bounds the support only and
         // never rescales what the residual reads.
@@ -540,11 +555,13 @@ impl TripletDenoiser {
         let groups=Tensor::<1,Int>::from_data(TensorData::new(COUNT_SCALAR_GROUPS.iter().map(|&group|group as i64).collect::<Vec<_>>(),[COUNT_SCALARS]),device);
         let gates=sigmoid(self.count_gates.val()).select(0,groups).reshape([1,COUNT_SCALARS]);
         let scalars=crate::plan::float(inputs.iter().flat_map(|input|input.scalars.iter().copied()).collect::<Vec<_>>(),[batch,COUNT_SCALARS],device)*gates;
-        // One state vector per row, scored against the fixed basis of every m on the support.
+        // Generous state vector scored against the learned Fourier count-value MLP (replaces R04 fixed basis).
         let state=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(
             Tensor::cat(vec![projected,n_hat,scalars],1))))));
-        let basis=crate::plan::float((0..width).flat_map(|missing|count_basis(missing)).collect::<Vec<_>>(),[width,COUNT_BASIS],device);
-        let residual=state.matmul(basis.transpose());
+        let fourier=crate::plan::float((0..width).flat_map(|missing|crate::pointer::position_features(missing,COUNT_VALUE_DIM)).collect::<Vec<_>>(),
+            [width,COUNT_VALUE_DIM],device);
+        let value_embeddings=self.count_value_out.forward(gelu(self.count_value_in.forward(fourier)));
+        let residual=state.matmul(value_embeddings.transpose());
         let prior_logits=crate::plan::float(inputs.iter().flat_map(|input|(0..width).map(|missing|
             input.prior_log_masses.get(missing).map_or(COUNT_PADDING_LOG_MASS,|&mass|mass as f32))).collect::<Vec<_>>(),[batch,width],device);
         log_softmax(prior_logits+residual,1)
