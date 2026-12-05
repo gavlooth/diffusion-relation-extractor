@@ -98,9 +98,11 @@ function measure(arm, side, draw) {
     const count=sum(present.map(item=>item.count));
     return [key,{per_fact:count&&present.every(item=>item.sum!==null)?sum(present.map(item=>item.sum))/count:null,count}];
   }));
+  const scored = {tp,fp,missed,recall:ratio(tp,tp+missed),f1:ratio(2*tp,2*tp+fp+missed),nll,
+    entity_duplicates:sum(rows.map(row=>row.entity_duplicates??0))};
+  if (side === 'first') return scored;
   const draws = sum(entries.map(item=>item.draws)), duplicates = sum(entries.map(item=>item.duplicateDraws));
-  return {tp,fp,missed,recall:ratio(tp,tp+missed),f1:ratio(2*tp,2*tp+fp+missed),nll,
-    entity_duplicates:sum(rows.map(row=>row.entity_duplicates??0)),draws,duplicates,duplicate_share:ratio(duplicates,draws)};
+  return {...scored,draws,duplicates,duplicate_share:ratio(duplicates,draws)};
 }
 
 async function score() {
