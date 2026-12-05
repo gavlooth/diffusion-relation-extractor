@@ -92,14 +92,28 @@ impl ConditionPass {
 
     /// `ChainCall::canonical_field_marginals` of the condition under itself, from this pass's sweeps.
     pub fn canonical_marginals(&self,reference:&FieldReference)->Result<CanonicalFieldMarginals,String>{
+        self.call.check_canonical(&self.condition,reference)?;
+        self.call.canonical_marginals(&self.evidence_posterior(),reference)
+    }
+
+    /// Physical-layout marginals of this condition, retaining the messages for held-value queries.
+    pub fn evidence_posterior(&self)->EvidencePosterior {
         let call=&self.call;
-        call.check_canonical(&self.condition,reference)?;
-        let (log_evidence,log_relation,log_aliases)=if call.dims().1==0 {call.raw_marginals(&self.condition,&self.condition)} else {
+        let (documents,slots,_)=call.dims();
+        let (log_evidence,log_relation,log_aliases)=if slots==0 {
+            let device=call.gates.device();
+            let relation=Tensor::full([call.rows,call.queries,call.potentials[0].dims()[2]],f32::NEG_INFINITY,&device);
+            let aliases=call.byte_log_probabilities.each_ref().map(|value|{
+                let [_,_,tokens,bytes]=value.dims();
+                Tensor::full([call.rows,call.queries,tokens,bytes],f32::NEG_INFINITY,&device)
+            });
+            (Tensor::zeros([documents],&device),relation,aliases)
+        } else {
             let (relation,aliases)=self.swept_posterior().clone();
             let (relation,aliases)=call.in_rows(relation,aliases);
             (self.forward.log_evidence.clone(),relation,aliases)
         };
-        call.canonical_marginals(&EvidencePosterior{evidence:self.condition.clone(),log_evidence,log_relation,log_aliases},reference)
+        EvidencePosterior{evidence:self.condition.clone(),log_evidence,log_relation,log_aliases}
     }
 
     /// The inputs of `call` under `evidence` and this pass's condition, where `call` and
@@ -417,20 +431,6 @@ impl ChainCall {
         SlotAnswers{log_condition,log_evidence:result,relation:values[offset..].chunks(labels).map(|law|law.iter().map(|v|v.exp()).collect()).collect()}
     }
 
-    /// Physical-layout positive alias log laws and the EMPTY/positive relation log law.
-    fn raw_marginals(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence])
-        ->(Tensor<1>,Tensor<3>,[Tensor<4>;4]){
-        let (d,q,_)=self.dims();
-        if q==0 {
-            let device=self.gates.device();
-            return (Tensor::zeros([d],&device),Tensor::full([self.rows,self.queries,self.potentials[0].dims()[2]],f32::NEG_INFINITY,&device),
-                self.byte_log_probabilities.each_ref().map(|v|{let [_,_,t,c]=v.dims();Tensor::full([self.rows,self.queries,t,c],f32::NEG_INFINITY,&device)}));
-        }
-        let (log_z,relation,aliases)=self.log_posteriors(evidence,condition);
-        let (relation,aliases)=self.in_rows(relation,aliases);
-        (log_z,relation,aliases)
-    }
-
     /// Chain-layout relation and alias log laws `[Dd,Qm,·]` in head layout `[rows,queries,·]`.
     fn in_rows(&self,relation:Tensor<3>,aliases:[Tensor<4>;4])->(Tensor<3>,[Tensor<4>;4]){
         let (d,q,_)=self.dims();
@@ -445,8 +445,7 @@ impl ChainCall {
     /// The posterior of one evidence list under itself, on the plain device: one forward and
     /// backward sweep that both `field_marginals` and `canonical_marginals` read.
     pub fn evidence_posterior(&self,evidence:&[ChainEvidence])->EvidencePosterior {
-        let (log_evidence,log_relation,log_aliases)=self.without_autodiff().raw_marginals(evidence,evidence);
-        EvidencePosterior {evidence:evidence.to_vec(),log_evidence,log_relation,log_aliases}
+        self.condition_pass(evidence).evidence_posterior()
     }
 
     pub fn field_marginals(&self,posterior:&EvidencePosterior)->FieldMarginals {
@@ -616,13 +615,11 @@ impl ChainCall {
     /// (`ConditionPass::left_out_canonical_marginals`, `slot_queries`).
     const HELD_ROW_ELEMENTS:usize=1<<26;
 
-    /// Confidence of the proposed canonical value and held-row leave-one-out
-    /// of revealed predictions. Other slots' original messages are reused.
-    pub fn scores(&self,pass:&ConditionPass,proposal:&ChainSample,held:&HeldRows)->CallScores {
+    /// Log probability of each proposed canonical event, including local EMPTY.
+    pub fn proposal_log_probabilities(&self,pass:&ConditionPass,proposal:&ChainSample)->FieldLogProbabilities {
         let call=&pass.call;
         let mut confidence:Vec<_>=call.counts.iter().map(|&n|vec![[None;CHAIN_FIELDS];n]).collect();
-        let mut remask=confidence.clone();
-        if call.dims().1==0{return CallScores{confidence,remask};}
+        if call.dims().1==0{return confidence;}
         let law=pass.posterior();
         for field in 0..CHAIN_FIELDS {
             for (d,sample) in proposal.documents.iter().enumerate(){for s in 0..call.counts[d]{
@@ -632,8 +629,14 @@ impl ChainCall {
                 }
             }}
         }
-        // Per held field, its held law with the held rows revealed (joint) and hidden (other):
-        // every variant's partitions from one replacement pass.
+        confidence
+    }
+
+    /// Log P(held value | all other observations) under the saved field law. Every
+    /// replacement reuses the incoming and outgoing messages of that slot.
+    pub fn held_log_probabilities(&self,pass:&ConditionPass,held:&HeldRows)->Result<FieldLogProbabilities,String> {
+        let call=&pass.call;
+        let mut scores:FieldLogProbabilities=call.counts.iter().map(|&n|vec![[None;CHAIN_FIELDS];n]).collect();
         let fields=(0..CHAIN_FIELDS).filter(|&field|held.held.iter().flatten().any(|flags|flags[field])).collect::<Vec<_>>();
         let variants=fields.iter().flat_map(|&field|{
             let held_call=call.held_field(held,field);
@@ -646,11 +649,21 @@ impl ChainCall {
         let masses=pass.replacement_partitions(&variants);
         for (&field,pair) in fields.iter().zip(masses.chunks(2)) {
             let (joint,other)=(&pair[0],&pair[1]);
-            for (d,doc) in remask.iter_mut().enumerate(){for (s,fields) in doc.iter_mut().enumerate(){
-                if held.held[d][s][field] {let i=d*call.dims().1+s;fields[field]=Some(joint[i]-other[i]);}
+            for (d,doc) in scores.iter_mut().enumerate(){for (s,fields) in doc.iter_mut().enumerate(){
+                if !held.held[d][s][field] {continue;}
+                let i=d*call.dims().1+s;
+                let score=joint[i]-other[i];
+                // Both log masses come from f32 contractions along the document's field chain.
+                // Allow accumulated rounding of their difference at the scale of these masses.
+                let rounding=f64::from(f32::EPSILON)*(1.0+joint[i].abs().max(other[i].abs()))
+                    *(call.counts[d]*CHAIN_FIELDS) as f64;
+                if !other[i].is_finite() || score.is_nan() || score==f64::INFINITY || score>rounding {
+                    return Err(format!("invalid held log probability at document {d}, slot {s}, field {field}"));
+                }
+                fields[field]=Some(score.min(0.0));
             }}
         }
-        CallScores{confidence,remask}
+        Ok(scores)
     }
 
     pub fn dependence(&self,base:&ConditionPass,proposal:&ChainSample,candidates:&[Vec<FieldRef>])->Vec<Vec<f64>> {

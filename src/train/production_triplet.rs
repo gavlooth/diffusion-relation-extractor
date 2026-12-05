@@ -3,6 +3,7 @@
 //! supervises that decision or labels slots without a fact EMPTY. Partial records score placed
 //! positives and checked negatives, marginalizing the rest of the materialized joint.
 use super::*;
+use burn::tensor::activation::softplus;
 use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
@@ -282,6 +283,46 @@ fn agreeing_aliases<'a>(state:&'a MaskedState,owner:usize,fact:&'a GoldTriplet,s
             &&state.canonical_assignment(owner,&assignment)
                 .is_ok_and(|canonical|canonical.iter().zip(shown).all(|(value,field)|field.is_none_or(|field|field==*value)))
     }).map(|(index,_)|index)
+}
+
+/// H139 targets each predicted reveal against the assigned fact's canonical aliases.
+fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,complete:bool)
+    ->Result<[Option<bool>;CHAIN_FIELDS],String>{
+    let predicted=&state.revealed_indices()[owner];
+    if predicted.iter().all(Option::is_none) {return Ok([None;CHAIN_FIELDS]);}
+    let supplied=&state.supplied_indices()[owner];
+    let Some(fact)=fact else {
+        return Ok(std::array::from_fn(|field|{
+            let empty=if field==0 {state.no_relation}else{state.reference().inactive_index(owner)};
+            (complete&&supplied[field].is_none()).then_some(predicted[field]).flatten().map(|value|value!=empty)
+        }));
+    };
+    let aliases=agreeing_aliases(state,owner,fact,supplied).map(|alias|
+        state.canonical_assignment(owner,&GoldTriplet::assignment(&fact.alternatives[alias])))
+        .collect::<Result<Vec<_>,_>>()?;
+    if aliases.is_empty() {return Err("assigned revision fact has no legal alias".into());}
+    Ok(std::array::from_fn(|field|{
+        let value=predicted[field].filter(|_|supplied[field].is_none())?;
+        let mut compatible=aliases.iter().filter(|alias|predicted.iter().enumerate().all(|(other,prediction)|
+            other==field||prediction.is_none_or(|prediction|prediction==alias[other]))).peekable();
+        let agrees=if compatible.peek().is_some() {compatible.any(|alias|alias[field]==value)}
+            else {aliases.iter().any(|alias|alias[field]==value)};
+        Some(!agrees)
+    }))
+}
+
+/// Per-document BCE, averaged over labelled reveals, with no derivative on other fields.
+fn remask_loss(logits:Tensor<3>,targets:&[[Option<bool>;CHAIN_FIELDS]])->Tensor<1>{
+    let dims @ [rows,slots,_]=logits.dims();
+    let device=logits.device();
+    let layout=|encode:fn(Option<bool>)->f32|Tensor::<3>::from_data(
+        TensorData::new(targets.iter().flatten().copied().map(encode).collect::<Vec<_>>(),dims),&device);
+    let sign=layout(|target|if target==Some(true) {-1.0}else{1.0});
+    let scored=layout(|target|u8::from(target.is_some()) as f32);
+    let scored=scored.reshape([rows,slots*CHAIN_FIELDS]);
+    let by_field=softplus(logits*sign,1.0).reshape([rows,slots*CHAIN_FIELDS]);
+    let count=scored.clone().sum_dim(1).clamp_min(1.0);
+    ((by_field*scored).sum_dim(1)/count).reshape([rows])
 }
 
 /// The own-state count target's coverage, the forward branch's definition (H089): a slot covers a
@@ -765,7 +806,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     device.sync().expect("exposure call synchronization");(std::time::Instant::now(),dre_core::profile::fusion_counts())});
                 for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
                 let pre=detached.step_with_count_inputs(&slots.plan,&slots.slots,&plain_cache,
-                    &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,&priors)?;
+                    &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,&priors,false)?;
                 metric[M::DetachedPasses as usize]+=active.len() as f32;
                 let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
                     pre_openings(&pre,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
@@ -849,7 +890,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
                     (program,aliases)
                 });
-                refinement_calls(&post,&mut state,&slots.reference,&mut row_calls,config.guidance.dependence_threshold)?;
+                refinement_calls(&detached,&post,&mut state,&slots.reference,&mut row_calls,config.guidance.dependence_threshold)?;
                 if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
                     device.sync().expect("exposure call synchronization");
                     eprintln!("{}",serde_json::json!({"kind":"exposure_call","call":calls[advancing[0]],"rows":rows,"rows_advancing":advancing.len(),
@@ -874,7 +915,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let before=counts.clone();
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
         let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
-            &slots.domains,&state,&slots.reference,1.0,&priors)?;
+            &slots.domains,&state,&slots.reference,1.0,&priors,!read_counts)?;
         // Own rows read the stored levels their exposure reached (a terminal decision before the
         // crossing kept the preterminal state); forward rows reconstruct theirs (H113).
         let decisions=pre_openings(&pre,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
@@ -887,10 +928,21 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
+        let mut revisions=pre.remask_logits.as_ref().map(|_|vec![[None;CHAIN_FIELDS];rows*queries]);
         let final_inputs=if read_counts{Some(model.denoiser.count_law_inputs(&slots.plan,&slots.context,&pre,&state,&priors)?)}else{None};
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*queries..row*queries+before[row];
             let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners,&doc.gold)}else{[doc.survivors.len(),0,0]};
+            if let Some(revisions)=&mut revisions {
+                let owners=row*queries..row*queries+before[row];
+                if owners.clone().any(|owner|state.revealed_indices()[owner].iter().any(Option::is_some)) {
+                    let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,
+                        (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key);
+                    for (owner,placement) in owners.zip(placed) {
+                        revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),doc.complete)?;
+                    }
+                }
+            }
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
             let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
                 .map_err(|e|format!("{}: {e}",examples[batch[row].index].record.id))? {
@@ -921,6 +973,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             result.count_states=count_states;
             return Ok(result);
         }
+        let revision_loss=if let (Some(logits),Some(targets))=(pre.remask_logits.as_ref(),revisions.as_ref()) {
+            metric[M::RemaskTargets as usize]+=targets.iter().flatten().filter(|target|target.is_some()).count() as f32;
+            metric[M::WrongRevealedFields as usize]+=targets.iter().flatten().filter(|&&target|target==Some(true)).count() as f32;
+            remask_loss(logits.clone(),targets)
+        }else{Tensor::zeros([rows],device)};
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
@@ -1074,13 +1131,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let linker=Tensor::cat(documents.iter().map(|document|linker_loss(model,&source,examples,std::slice::from_ref(document)))
             .collect::<Result<Vec<_>,_>>()?,0);
         let values=host(Tensor::cat(vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
-            weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner()],0));
-        loss=loss+(weighted_nll+linker).sum()/normalizer;
+            weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner(),revision_loss.clone().inner()],0));
+        loss=loss+(weighted_nll+linker+revision_loss).sum()/normalizer;
         drop(loss_profile);
         for row in 0..rows {
             let doc=&docs[row];
             let values=[values[row],values[rows+row],values[2*rows+row],values[3*rows+row],
-                values[4*rows+row],values[5*rows+row],values[6*rows+row]];
+                values[4*rows+row],values[5*rows+row],values[6*rows+row],values[7*rows+row]];
             if values.iter().any(|v|!v.is_finite()){return Err(format!("non-finite slot-born objective in {}: {values:?}",examples[batch[row].index].record.id));}
             let weighted=values[4];
             let level=levels[row];
@@ -1088,6 +1145,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let variables=variables[row]+usize::from(missing[row].is_some());
             let duplicates=duplicate_slots[row];
             for (field,value) in [(M::Objective,weighted/normalizer as f32),(M::LinkerLoss,values[3]/normalizer as f32),
+                (M::RemaskLoss,values[7]/normalizer as f32),
                 (M::TargetVariables,variables as f32),(M::TargetNll,values[0]),(M::WeightedNll,weighted),(M::ByteNll,values[1]),
                 (M::ForwardHiddenFields,forward_fields[row] as f32),(M::ForwardHiddenNll,values[5]),
                 (M::ForwardHiddenExtraNll,values[6]),(M::UnitRemainderNll,values[0]-values[5]),

@@ -68,15 +68,15 @@ fn conditional_scores_leave_one_out_and_dependence_match_enumeration(){
     let toy=Toy::random(974,3,2,2,3,1,true);let call=toy.call(&device());let mut condition=ChainEvidence::hidden(3);
     condition.fields[1][0]=values(&[0]);let pass=call.condition_pass(&[condition.clone()]);
     let draw=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));let mut held=held(&toy);held.held[0][1][0]=true;
-    let score=call.scores(&pass,&draw,&held);let denominator=toy.log_mass(&condition,&condition);
+    let proposal=call.proposal_log_probabilities(&pass,&draw);let held_scores=call.held_log_probabilities(&pass,&held).unwrap();let denominator=toy.log_mass(&condition,&condition);
     let mut candidates=Vec::new();
     for slot in 0..3 {for field in 0..5 {
         if condition.fields[slot][field]!=FieldEvidence::Hidden {continue;}
         let at=FieldRef {slot,field};candidates.push(at);let mut event=condition.clone();event.fields[slot][field]=values(&[draw.documents[0].facts[slot][field]]);
-        close(score.confidence[0][slot][field].unwrap(),toy.log_mass(&event,&condition)-denominator);
+        close(proposal[0][slot][field].unwrap(),toy.log_mass(&event,&condition)-denominator);
     }}
     let mut rest=condition.clone();rest.fields[1][0]=FieldEvidence::Hidden;
-    close(score.remask[0][1][0].unwrap(),toy.log_mass(&condition,&condition)-toy.log_mass(&rest,&condition));
+    close(held_scores[0][1][0].unwrap(),toy.log_mass(&condition,&condition)-toy.log_mass(&rest,&condition));
     let delta=call.dependence(&pass,&draw,&[candidates.clone()]);let mut all=condition.clone();
     for at in &candidates {all.fields[at.slot][at.field]=values(&[draw.documents[0].facts[at.slot][at.field]]);}
     for (i,at) in candidates.iter().enumerate(){
@@ -288,11 +288,7 @@ fn raw_byte_conditional_sampling_matches_independent_enumeration() {
             }
             assert!(RawToy::contains(&condition,&tuple),"sample violates exact endpoint, supplied pair or checked negative: {tuple:?}");
             if seed==0 {
-                let held=HeldRows {relation:call.potentials[0].clone(),
-                    endpoints:std::array::from_fn(|field|call.potentials[field+1].clone()),
-                    byte_queries:std::array::from_fn(|_|Tensor::zeros([1,1,3],&device())),
-                    held:vec![vec![[false;5]]],byte_sums:call.byte_sums.clone()};
-                let scores=call.scores(&pass,&draw,&held);
+                let scores=call.proposal_log_probabilities(&pass,&draw);
                 let denominator=toy.mass(&condition,&condition).ln();
                 let candidates=(0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden)
                     .map(|field|FieldRef {slot:0,field}).collect::<Vec<_>>();
@@ -302,7 +298,7 @@ fn raw_byte_conditional_sampling_matches_independent_enumeration() {
                         else if tuple[0]==0 {FieldEvidence::Values(vec![2])}
                         else {FieldEvidence::EndpointValues(vec![RawToy::point(tuple[at.field])])};
                     let mut event=condition.clone();event.fields[0][at.field]=exact.clone();
-                    close(scores.confidence[0][0][at.field].unwrap(),toy.mass(&event,&condition).ln()-denominator);
+                    close(scores[0][0][at.field].unwrap(),toy.mass(&event,&condition).ln()-denominator);
                     all.fields[0][at.field]=exact;
                 }
                 let dependence=call.dependence(&pass,&draw,&[candidates.clone()]);

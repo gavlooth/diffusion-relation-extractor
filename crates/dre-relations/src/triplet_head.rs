@@ -2,8 +2,8 @@
 //! masked state gives, for every slot, the Eq.(10) potentials of its five fields, the Eq.(11)
 //! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
 //! evidence of hidden fields. The chain circuit
-//! (`chain_circuit`) reads these outputs; the network never sees a circuit quantity other than the
-//! soft mask of its input.
+//! (`chain_circuit`) reads these outputs. The revision head reads that call's circuit scores
+//! to decide which predicted fields become soft again.
 use std::sync::Arc;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -11,6 +11,7 @@ use burn::prelude::*;
 use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
+use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,HeldRows};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -97,6 +98,16 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: no mass after the softmax.
 const COUNT_PADDING_LOG_MASS:f32=-1e30;
+const REMASK_FEATURES_PER_FIELD:usize=7;
+
+fn held_remask_features(log_p:f64)->[f32;2] {
+    // Keep arbitrarily small probabilities finite while retaining their ordering on the log scale.
+    if log_p==f64::NEG_INFINITY {return [-1.0,0.0];}
+    if log_p==0.0 {return [0.0,0.0];}
+    let p=log_p.exp();
+    let q=-log_p.exp_m1();
+    [(log_p/(1.0-log_p)) as f32,(-p*log_p-q*q.ln()) as f32]
+}
 
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
@@ -184,6 +195,12 @@ impl TripletDenoiserConfig {
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
+            // H139, extra adaptation: two layers of twice the slot width let each decision
+            // combine context and the circuit evidence from all five annotation fields.
+            remask_in:LinearConfig::new(h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD,2*h).init(device),
+            remask_hidden:LinearConfig::new(2*h,2*h).init(device),
+            // Zero logits keep every held field at warm start and give the output layer a BCE gradient.
+            remask_out:LinearConfig::new(2*h,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
@@ -237,6 +254,7 @@ pub struct TripletDenoiser {
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
+    pub remask_in:Linear,pub remask_hidden:Linear,pub remask_out:Linear,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -270,6 +288,8 @@ pub struct TripletStep {
     /// The posterior of the step's own state that the count law read (`step_with_count_inputs`),
     /// kept for the soft mask built from the same state (`own_canonical_marginals`).
     pub own_posterior:Option<crate::chain_circuit::EvidencePosterior>,
+    /// Attached pre-opening revision logits, in physical slot order, for auxiliary supervision.
+    pub remask_logits:Option<Tensor<3>>,
     pub doc_relays:Option<Tensor<3>>,
     pub doc_offsets:Vec<usize>,
     pub context:SourcePointerContext,
@@ -469,7 +489,7 @@ impl TripletDenoiser {
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
         let call=self.chain_circuit.call(context,&outputs.heads,temperature);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
-            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,
+            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,remask_logits:None,
             doc_relays:cache.projected_relays.clone(),doc_offsets:cache.doc_offsets.clone(),
             context:context.clone(),no_relation:state.no_relation})
     }
@@ -477,14 +497,63 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     pub fn step_with_count_inputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<TripletStep,String>{
+        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],train_remasking:bool)->Result<TripletStep,String>{
         let mut step=self.step(plan,slots,cache,context,relations,domains,state,reference,temperature)?;
         let chain_docs=step.call.documents();
-        step.own_posterior={let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
-            (!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)))};
+        if !chain_docs.is_empty() {
+            let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
+            let pass=step.call.condition_pass(&state.to_chain_evidence(chain_docs));
+            step.own_posterior=Some(pass.evidence_posterior());
+            if train_remasking&&state.revealed_indices().iter().flatten().any(Option::is_some) {
+                step.remask_logits=Some(self.remask_logits(&step,state,&pass,&state.held_rows(&step))?);
+            }
+        }
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
             Some(self.missing_count_laws(plan,context,&step,state,priors,None)?)};
         Ok(step)
+    }
+
+    /// H139 auxiliary error prediction. Read the temperature-one circuit and the existing slot
+    /// state, with gradients only to the revision layers.
+    pub fn remask_logits(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows)
+        ->Result<Tensor<3>,String>{
+        let [batch,queries,_]=step.hidden.dims();
+        let device=step.hidden.device();
+        let _component=dre_core::profile::component("field_remask_logits",||device.clone());
+        let dims=[batch,queries,CHAIN_FIELDS];
+        let supplied=crate::plan::float(state.supplied_indices().iter().flatten()
+            .map(|value|u8::from(value.is_some()) as f32).collect(),dims,&device);
+        let revealed=step.revealed.clone().detach();
+        let strength=step.soft_mask_strength.as_ref().map_or_else(||Tensor::zeros(dims,&device),
+            |strength|strength.clone().detach());
+        let entropy=state.soft_mask().map_or_else(||Tensor::zeros(dims,&device),|mask|{
+            let entropy=mask.entropy.clone().inner();
+            let entropy=if device.is_autodiff(){entropy.autodiff().detach()}else{entropy};
+            entropy*(revealed.clone().neg()+1.0)
+        });
+        let scores=step.call.held_log_probabilities(pass,held)?;
+        let mut log_probability=vec![0.0;batch*queries*CHAIN_FIELDS];
+        let mut event_entropy=log_probability.clone();
+        let mut has_held_law=log_probability.clone();
+        for (document,scores) in step.call.documents().iter().zip(scores) {
+            for (&slot,scores) in document.slots.iter().zip(scores) {
+                let offset=(document.row*queries+slot)*CHAIN_FIELDS;
+                for (field,score) in scores.into_iter().enumerate() {
+                    if let Some(log_p)=score {
+                        let [log_p,entropy]=held_remask_features(log_p);
+                        log_probability[offset+field]=log_p;
+                        event_entropy[offset+field]=entropy;
+                        has_held_law[offset+field]=1.0;
+                    }
+                }
+            }
+        }
+        let floats=|values|crate::plan::float(values,dims,&device);
+        let features=Tensor::cat(vec![step.hidden.clone().detach(),revealed,supplied,strength,entropy,
+            floats(log_probability),floats(event_entropy),floats(has_held_law)],2);
+        let hidden=gelu(project(&self.remask_in,features,self.mixed));
+        let hidden=gelu(project(&self.remask_hidden,hidden,self.mixed));
+        Ok(project(&self.remask_out,hidden,self.mixed))
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only

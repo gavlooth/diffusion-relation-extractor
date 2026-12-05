@@ -2,7 +2,7 @@
 use super::*;
 use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
 use dre_relations::pointer::SourcePointerDocument;
-use dre_relations::triplet_head::MissingCountDistribution;
+use dre_relations::triplet_head::{MissingCountDistribution,TripletDenoiserConfig};
 use dre_relations::slot_born::{CountPrior,OpeningKind};
 
 #[allow(deprecated)]
@@ -38,11 +38,19 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     let call=circuit.call(&frame.context,&heads,1.0);
     let mut log_probabilities=vec![f32::NEG_INFINITY;max_slots-slots+1];
     log_probabilities[missing]=0.0;
-    TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
+    TripletStep{heads,call,hidden:Tensor::zeros([1,slots,2],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
             empty_mass:if empty {slots as f64}else{0.0},filled:if empty {0.0}else{slots as f64},
             max_slots,measures:Default::default(),log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
-        own_posterior:None,doc_relays:None,doc_offsets:vec![0],context:frame.context.clone(),no_relation:0}
+        own_posterior:None,remask_logits:None,doc_relays:None,doc_offsets:vec![0],context:frame.context.clone(),no_relation:0}
+}
+
+fn revision_head(device:&Device,relation_logit:f32)->TripletDenoiser {
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(2).with_circuit_states(1).with_gate_groups(1).init(device);
+    head.remask_out.bias=Some(burn::module::Param::from_tensor(
+        Tensor::from_floats([relation_logit,0.0,0.0,0.0,0.0],device)));
+    head
 }
 
 /// The pre-opening decision of the only row, given its smallest hidden reveal level.
@@ -50,14 +58,15 @@ fn one_opening(step:&TripletStep,level:f64,seed:u64,key:u64,call:usize,lowest_hi
     Ok(pre_openings(step,&[OpeningRow{row:0,level,key,call,lowest_hidden}],seed)?.remove(0))
 }
 /// One reverse call of the only row.
-fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
+fn one_call(denoiser:&TripletDenoiser,step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
     threshold:f64,rng:&mut StdRng)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
-    Ok(refinement_calls(step,state,reference,&mut [RowCall{document:0,trajectory:0,host,births,rng}],threshold)?.remove(0))
+    Ok(refinement_calls(denoiser,step,state,reference,&mut [RowCall{document:0,trajectory:0,host,births,rng}],threshold)?.remove(0))
 }
 
 #[test]
 fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (zero,device)=frame(0);
+    let denoiser=revision_head(&device,0.0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let mut rng=StdRng::seed_from_u64(700);
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
@@ -69,7 +78,7 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (one,_)=frame(1);
     state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
     let content=step(&one,&device,false,2,4);
-    let (_,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    let (_,draw)=one_call(&denoiser,&content,&mut state,&one.reference,&mut host,&birth,0.05,&mut rng).unwrap();
     assert_eq!(draw.len(),1);
     assert_eq!(one.reference.logical_slot(0),Some(0));
     let decision=one_opening(&content,birth.next_level,3,7,1,host.lowest_hidden_level()).unwrap();
@@ -83,13 +92,14 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     assert_eq!(state.revealed_indices()[1..],[[None;CHAIN_FIELDS];2]);
     assert_eq!((0..3).map(|slot|three.reference.logical_slot(slot)).collect::<Vec<_>>(),vec![Some(0),Some(1),Some(2)]);
     let content=step(&three,&device,false,0,4);
-    let (_,draw)=one_call(&content,&mut state,&three.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    let (_,draw)=one_call(&denoiser,&content,&mut state,&three.reference,&mut host,&birth,0.05,&mut rng).unwrap();
     assert_eq!(draw.len(),3);
 }
 
 #[test]
 fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let (frame,device)=frame(2);
+    let denoiser=revision_head(&device,1.0);
     let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
     // A wrong, previously predicted local EMPTY is an ordinary reachable exposure state.
     let relation=FieldRef{slot:0,field:RELATION};
@@ -104,7 +114,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let content=step(&frame,&device,false,0,4);
     let evidence=state.to_chain_evidence(content.call.documents());
     state.record_call(&content,&content.call.canonical_field_marginals(&evidence,&frame.reference).unwrap(),&[],&[0]);
-    host.reveal(relation,FieldValue::Empty,0.0).unwrap();
+    host.reveal(relation,FieldValue::Empty).unwrap();
     state.reveal(0,RELATION,0).unwrap();
     let mut level=0.5;
     let mut remasked=false;
@@ -113,7 +123,12 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
         let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
             openings:0,next_level:level/2.0,kind:OpeningKind::Continue};
         let birth=slot_birth_plan(2,level,&decision).unwrap();
-        let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+        let (report,draw)=one_call(&denoiser,&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+        if !remasked && report.remasked.contains(&relation) {
+            assert_eq!(report.held_remask_logits,[(relation,1.0)]);
+            assert_eq!(state.revealed_indices()[0][RELATION],None);
+            assert!(state.soft_mask().is_some());
+        }
         remasked|=report.remasked.contains(&relation);
         reopened|=remasked&&draw[0][RELATION]==1;
         assert_eq!(draw.len(),2,"local EMPTY never removes a later slot");
@@ -129,6 +144,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
 #[test]
 fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(){
     let (zero,device)=frame(0);
+    let denoiser=revision_head(&device,0.0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let step=step(&zero,&device,true,0,4);
     let decision=one_opening(&step,1.0,3,7,0,None).unwrap();
@@ -137,7 +153,7 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
     let mut rng=StdRng::seed_from_u64(702);
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
-    let (_,draw)=one_call(&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    let (_,draw)=one_call(&denoiser,&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut rng).unwrap();
     assert!(draw.is_empty());
     let source=SourceText::new("ab");
     let inventory=terminal::inventory(Vec::new(),OutputDiagnostics::default());

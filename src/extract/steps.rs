@@ -83,16 +83,19 @@ pub struct StepStatistics {
     pub empty_commits:u64,pub returned_changed:u64,pub returned_same:u64,
     /// δ over the candidates (sum, maximum) and over the committed ones (sum).
     pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
-    /// Re-masking competition: kept revealed fields (count, Σ c at commit, Σ held-row r now), the
-    /// re-masked ones (Σ c at commit, Σ r now), and the candidates' Σ c.
-    pub kept_fields:u64,pub kept_commit_sum:f64,pub kept_now_sum:f64,
-    pub remasked_commit_sum:f64,pub remasked_now_sum:f64,pub candidate_sum:f64,
+    /// Kept reveals, revision logits summed by action, and candidates' summed log probabilities.
+    pub kept_fields:u64,
+    #[serde(default)]
+    pub kept_remask_logit_sum:f64,
+    #[serde(default)]
+    pub remasked_logit_sum:f64,
+    pub candidate_sum:f64,
     /// The drawn fact count of the call's joint draws, summed.
     pub drawn_facts:u64,
     /// Hidden fields with a positive drawn value; the largest c among them and among the hidden ∅
-    /// fields, and the score of the last place: sums and the calls that had one.
+    /// fields, with sums and counts across calls.
     pub positive_hidden:u64,pub best_positive_sum:f64,pub best_positive_calls:u64,
-    pub best_empty_sum:f64,pub best_empty_calls:u64,pub place_cutoff_sum:f64,pub place_cutoff_calls:u64,
+    pub best_empty_sum:f64,pub best_empty_calls:u64,
     /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (S1 Eq.(3)).
     pub soft_mask:SoftMaskStatistics,
     /// Wall time of the call's trajectory passes, and of the legal readout that follows them.
@@ -111,13 +114,12 @@ impl StepStatistics {
         self.returned_changed+=report.returned_changed as u64;self.returned_same+=report.returned_same as u64;
         self.dependence_sum+=report.dependence_sum;self.dependence_max=self.dependence_max.max(report.dependence_max);
         self.committed_dependence_sum+=report.committed_dependence_sum;
-        self.kept_fields+=report.kept_fields as u64;self.kept_commit_sum+=report.kept_commit_sum;self.kept_now_sum+=report.kept_now_sum;
-        self.remasked_commit_sum+=report.remasked_commit_sum;self.remasked_now_sum+=report.remasked_now_sum;
+        self.kept_fields+=report.kept_fields as u64;self.kept_remask_logit_sum+=report.kept_remask_logit_sum;
+        self.remasked_logit_sum+=report.remasked_logit_sum;
         self.candidate_sum+=report.candidate_sum;self.drawn_facts+=drawn as u64;
         self.positive_hidden+=report.positive_hidden as u64;
         for (value,sum,calls) in [(report.best_positive,&mut self.best_positive_sum,&mut self.best_positive_calls),
-            (report.best_empty,&mut self.best_empty_sum,&mut self.best_empty_calls),
-            (report.place_cutoff,&mut self.place_cutoff_sum,&mut self.place_cutoff_calls)] {
+            (report.best_empty,&mut self.best_empty_sum,&mut self.best_empty_calls)] {
             if let Some(value)=value {*sum+=value;*calls+=1;}
         }
     }
@@ -132,13 +134,12 @@ impl StepStatistics {
         self.returned_changed+=other.returned_changed;self.returned_same+=other.returned_same;
         self.dependence_sum+=other.dependence_sum;self.dependence_max=self.dependence_max.max(other.dependence_max);
         self.committed_dependence_sum+=other.committed_dependence_sum;
-        self.kept_fields+=other.kept_fields;self.kept_commit_sum+=other.kept_commit_sum;self.kept_now_sum+=other.kept_now_sum;
-        self.remasked_commit_sum+=other.remasked_commit_sum;self.remasked_now_sum+=other.remasked_now_sum;
+        self.kept_fields+=other.kept_fields;self.kept_remask_logit_sum+=other.kept_remask_logit_sum;
+        self.remasked_logit_sum+=other.remasked_logit_sum;
         self.candidate_sum+=other.candidate_sum;self.drawn_facts+=other.drawn_facts;self.soft_mask.add(&other.soft_mask);
         self.positive_hidden+=other.positive_hidden;
         self.best_positive_sum+=other.best_positive_sum;self.best_positive_calls+=other.best_positive_calls;
         self.best_empty_sum+=other.best_empty_sum;self.best_empty_calls+=other.best_empty_calls;
-        self.place_cutoff_sum+=other.place_cutoff_sum;self.place_cutoff_calls+=other.place_cutoff_calls;
         self.call_ms+=other.call_ms;self.readout_ms+=other.readout_ms;
     }
 }
