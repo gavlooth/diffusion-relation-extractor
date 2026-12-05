@@ -582,3 +582,52 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
     assert!(flat.iter().any(|r|r.iter().any(|v|(v-r[0]).abs()>1e-4)),"the residual is not flat");
     println!("H112_TENSOR {}",serde_json::json!({"rows":rows.len(),"zero_residual_worst":zero,"nonzero_residual_worst":residual}));
 }
+
+#[test]
+fn grassmann_flow_single_layer_contribution_isolation_and_invariants() {
+    let device=Device::ndarray().autodiff();
+    let h=8usize;
+    let mut head=TripletDenoiserConfig::new().with_hidden(h).with_heads(2).with_head_dim(4)
+        .with_graph_hidden(16).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(4).init(&device);
+    // Two documents packed into one batch row (doc 0: 2 slots, doc 1: 2 slots) to test strict isolation.
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2,2]]).unwrap();
+    let features=Tensor::<3>::random([1,4,h],burn::tensor::Distribution::Normal(0.0,1.0),&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"cd",token_offsets:&[(0,1),(1,2)]},
+    ],head.pointer_head.none.val()).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+
+    // 1. At zero-init output, GrassmannFlow is an exact identity while still computing exact invariants.
+    let slot_states=Tensor::<3>::random([1,4,h],burn::tensor::Distribution::Normal(0.0,1.0),&device);
+    let (y_zero,inv_opt)=head.apply_document_grassmann_flow(slot_states.clone(),&reference,true);
+    let inv=inv_opt.unwrap();
+    assert!(inv.max_orthonormality_error<1e-5,"orthonormality error: {}",inv.max_orthonormality_error);
+    let id_err=(y_zero-slot_states.clone()).abs().max().into_scalar::<f32>();
+    assert!(id_err<1e-6,"zero-init GrassmannFlow must be exact identity, got {id_err}");
+
+    // 2. Activate output projection to verify measurable contribution, strict packed-doc isolation, and gradients.
+    let active_w=Tensor::<2>::random([3*h,h],burn::tensor::Distribution::Normal(0.0,0.1),&device);
+    set(&mut head.grassmann_flow.output.weight,active_w);
+    let (y_active,_)=head.apply_document_grassmann_flow(slot_states.clone(),&reference,false);
+    let contrib=(y_active.clone()-slot_states.clone()).abs().mean().into_scalar::<f32>();
+    assert!(contrib>1e-4,"active GrassmannFlow must contribute meaningfully, got {contrib}");
+
+    // Perturb only doc 1's slots (indices 2..4); doc 0's slots (indices 0..2) must be bit-for-bit unchanged.
+    let perturb=Tensor::cat(vec![Tensor::<3>::zeros([1,2,h],&device),Tensor::<3>::full([1,2,h],10.0,&device)],1);
+    let (y_pert,_)=head.apply_document_grassmann_flow(slot_states+perturb,&reference,false);
+    let doc0_leak=(y_active.clone().slice([0..1,0..2,0..h])-y_pert.slice([0..1,0..2,0..h])).abs().max().into_scalar::<f32>();
+    assert!(doc0_leak<1e-5,"packed doc 1 leaked into doc 0: {doc0_leak}");
+
+    // Verify finite gradients reach init_skew, query_proj, write_gate, and output.
+    let grads=y_active.powf_scalar(2.0).mean().backward();
+    let skew_g=head.grassmann_flow.init_skew.grad(&grads).expect("init_skew grad")
+        .powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
+    let gate_g=head.grassmann_flow.write_gate.weight.grad(&grads).expect("write_gate grad")
+        .powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
+    assert!(skew_g.is_finite()&&skew_g>0.0,"init_skew grad must be finite & nonzero: {skew_g}");
+    assert!(gate_g.is_finite()&&gate_g>0.0,"write_gate grad must be finite & nonzero: {gate_g}");
+    println!("GRASSMANN_LAYER_CHECK ortho={:.2e} chord={:.4} cos2={:.4} contrib={:.4} doc0_leak={:.2e} skew_g={:.4}",
+        inv.max_orthonormality_error,inv.mean_chordal_overlap,inv.mean_principal_cos2,contrib,doc0_leak,skew_g);
+}

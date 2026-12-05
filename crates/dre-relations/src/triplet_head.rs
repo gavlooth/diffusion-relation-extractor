@@ -10,6 +10,7 @@ use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
+use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
@@ -160,6 +161,23 @@ impl TripletDenoiserConfig {
             relay_readout:LinearConfig::new(4*relay_width,h).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device),
             graph_final:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
+            grassmann_flow:{
+                let gf_heads=if h>=64 && h%4==0 {4} else if h>=4 && h%2==0 {2} else {1};
+                let head_dim=h/gf_heads;
+                let gf_rank=if head_dim>=16 && head_dim%8==0 {8}
+                    else if head_dim>=8 && head_dim%4==0 {4}
+                    else if head_dim>=4 && head_dim%2==0 {2}
+                    else {head_dim};
+                let gf_subspaces=head_dim/gf_rank;
+                GrassmannFlowConfig::new()
+                    .with_hidden(h)
+                    .with_heads(gf_heads)
+                    .with_subspaces(gf_subspaces)
+                    .with_rank(gf_rank)
+                    .with_zero_init_output(true)
+                    .with_precision(self.precision)
+                    .init(device)
+            },
             head_norm:RmsNormConfig::new(h).init(device),
             relation_head:{
                 let mut layer=field();
@@ -227,6 +245,9 @@ pub struct TripletDenoiser {
     /// Second cross-slot mixer after SparseGlobalAttention2 so slots see each other's h_final + relay
     /// reads before emitting field potentials and circuit gates (reduces duplicate slot collisions).
     pub graph_final:GraphMixer,
+    /// Single Multi-Subspace Grassmann Flow layer over each document's active slots (zero-init
+    /// residual output projection so contribution can be measured cleanly from v19 parity).
+    pub grassmann_flow:GrassmannFlow,
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
@@ -378,7 +399,9 @@ impl TripletDenoiser {
             };
             self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
         }).collect(),1).mask_fill(invalid.clone(),0.0);
-        let hidden=self.head_norm.forward(self.graph_final.forward(attended,slots)).mask_fill(invalid,0.0);
+        let after_graph=self.graph_final.forward(attended,slots).mask_fill(invalid.clone(),0.0);
+        let after_grassmann=self.apply_document_grassmann_flow(after_graph,reference,false).0;
+        let hidden=self.head_norm.forward(after_grassmann).mask_fill(invalid,0.0);
         let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed.clone());
         if let Some(priors)=&cache.token_priors {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
@@ -425,6 +448,68 @@ impl TripletDenoiser {
             virtual_evidence:None,
         };
         (hidden,heads)
+    }
+
+    /// Runs the single Multi-Subspace Grassmann Flow layer strictly per document (zero cross-document
+    /// leakage in packed batch rows) via one batched `forward_bidirectional` call.
+    fn apply_document_grassmann_flow(
+        &self,
+        x:Tensor<3>,
+        reference:&FieldReference,
+        record_invariants:bool,
+    )->(Tensor<3>,Option<GrassmannInvariants>) {
+        let [batch,queries,h]=x.dims();
+        let total=batch*queries;
+        if total==0 {
+            return (x,record_invariants.then(GrassmannInvariants::default));
+        }
+        let mut doc_groups:std::collections::BTreeMap<(usize,usize),Vec<usize>>=std::collections::BTreeMap::new();
+        for row in 0..batch {
+            for q in 0..queries {
+                let flat=row*queries+q;
+                if let Some(slot)=reference.owner_slot(flat) {
+                    doc_groups.entry((row,slot.document)).or_default().push(flat);
+                }
+            }
+        }
+        if doc_groups.is_empty() {
+            return (x,record_invariants.then(GrassmannInvariants::default));
+        }
+        let num_docs=doc_groups.len();
+        let max_slots=doc_groups.values().map(Vec::len).max().unwrap_or(0);
+        let device=x.device();
+        let mut gather_idx=vec![0i64;num_docs*max_slots];
+        let mut valid_mask=vec![false;num_docs*max_slots];
+        let mut inv_idx=vec![(num_docs*max_slots) as i64;total]; // trailing zero row for inactive slots
+        for (doc_i,slots) in doc_groups.values().enumerate() {
+            for (pos,&flat) in slots.iter().enumerate() {
+                let packed=doc_i*max_slots+pos;
+                gather_idx[packed]=flat as i64;
+                valid_mask[packed]=true;
+                inv_idx[flat]=packed as i64;
+            }
+        }
+        let flat_x=x.clone().reshape([total,h]);
+        let gather=Tensor::<1,Int>::from_data(burn::tensor::TensorData::new(gather_idx,[num_docs*max_slots]),&device);
+        let mask=crate::plan::boolean(valid_mask,[num_docs,max_slots],&device);
+        let doc_slots=flat_x.select(0,gather).reshape([num_docs,max_slots,h]);
+        let (flowed,inv)=if record_invariants {
+            let (f,i)=self.grassmann_flow.forward_bidirectional_with_invariants(doc_slots.clone(),Some(mask));
+            (f,Some(i))
+        } else {
+            (self.grassmann_flow.forward_bidirectional(doc_slots.clone(),Some(mask)),None)
+        };
+        let delta=(flowed-doc_slots).reshape([num_docs*max_slots,h]);
+        let delta_padded=Tensor::cat(vec![delta,Tensor::zeros([1,h],&device)],0);
+        let inv_scatter=Tensor::<1,Int>::from_data(burn::tensor::TensorData::new(inv_idx,[total]),&device);
+        let scattered=delta_padded.select(0,inv_scatter).reshape([batch,queries,h]);
+        (x+scattered,inv)
+    }
+
+    /// Measures geometric invariants (`max_orthonormality_error`, `mean_chordal_overlap`,
+    /// `mean_principal_cos2`) of the single GrassmannFlow layer on a slot state tensor.
+    pub fn grassmann_invariants(&self,slot_states:Tensor<3>,reference:&FieldReference)->GrassmannInvariants {
+        self.apply_document_grassmann_flow(slot_states,reference,true).1.unwrap_or_default()
     }
 }
 
