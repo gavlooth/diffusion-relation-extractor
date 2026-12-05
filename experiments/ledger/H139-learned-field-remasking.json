@@ -36,6 +36,51 @@
     "Compare field decisions at matched revision volume on frozen states, then test the native logit-zero boundary on trajectories. Use document-disjoint fitting and paired whole-document intervals. Report wrong fields erased, correct fields erased, relation and endpoint breakdowns, zero-candidate calls and next-call recovery.",
     "Measure first and last gold likelihood and F1 side by side, with fixed-slot, rematched and cost-matched likelihood as D9 requires. Check corrupted-state exposure, soft-state revision, supplied fields, synthetic field dependence, cross-slot perturbation and normalized circuit-only output separately from quality."
   ],
+  "local_probe": {
+    "basis": "Owner directed local projection timing before implementation. FP32 CPU using Julia 1.13.1 and one OpenBLAS thread. Two GELU hidden layers and mean BCE, with all weight and bias gradients and detached inputs. Seed 139, one warmup, seven timed repetitions per shape.",
+    "measurements": [
+      {
+        "workload": "labelled facts",
+        "shape": [
+          11,
+          256,
+          547
+        ],
+        "forward_median_seconds": 0.142727198,
+        "backward_median_seconds": 0.209752579,
+        "combined_median_seconds": 0.353672894,
+        "combined_range_seconds": [
+          0.351371946,
+          0.359950083
+        ],
+        "working_tensor_bytes": 88463400,
+        "process_peak_rss_bytes": 419561472,
+        "v19_dgx_update_seconds": 233.35,
+        "v19_dgx_peak_vram_gb": 73.56
+      },
+      {
+        "workload": "tokens and candidate spans",
+        "shape": [
+          2,
+          256,
+          547
+        ],
+        "forward_median_seconds": 0.026086137,
+        "backward_median_seconds": 0.039223323,
+        "combined_median_seconds": 0.065471897,
+        "combined_range_seconds": [
+          0.064936659,
+          0.066973026
+        ],
+        "working_tensor_bytes": 26660904,
+        "process_peak_rss_bytes": 513916928,
+        "v19_dgx_update_seconds": 109.08,
+        "v19_dgx_peak_vram_gb": 69.12
+      }
+    ],
+    "v19_dgx_cap_gb": 80,
+    "limitations": "The DGX numbers are the owner-supplied whole-update baseline. The local peak RSS includes Julia startup and compilation. Local timings and working tensor bytes describe the projection only. The DGX replay must measure whole-update time, peak VRAM, and the extra temperature-one held queries."
+  },
   "signature": [
     {"metric": "held_field_binary_cross_entropy_against_training_prior", "direction": "down", "min_effect": 0},
     {"metric": "erroneous_fields_revised_at_matched_revision_count", "direction": "up", "min_effect": 0}
