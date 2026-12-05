@@ -58,7 +58,7 @@
 // the driver exits; a restart validates what is missing and continues from the trainer's latest
 // bundle. Lock waits are logged every `lock_wait_report_seconds` while they last.
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
+import { appendFileSync, closeSync, createReadStream, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
   realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { GPU_ENV } from '../experiments/tools/runner.mjs';
@@ -75,6 +75,7 @@ type Settings = {
   environment_pause_seconds: number[]; // pauses before the retries of a piece failing with an environment exit, in turn
   lock_wait_report_seconds: number;
   frozen_step_report_seconds: number; // a piece's step unchanged this long after the grant is logged (step_frozen)
+  maximum_update_seconds?: number; // slowest launch-note update plus the measured spread
   validation: {
     documents: number[];        // the fixed set (cohort indices)
     piece_documents: number[];  // validated after every piece
@@ -105,6 +106,10 @@ const [command, runArgument, ...rest] = process.argv.slice(2);
 if (!command || !runArgument) throw new Error('usage: joint_run.ts run|piece|validate|summary RUN_DIR ...');
 const runDir = resolve(runArgument);
 const settings: Settings = JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8'));
+const maximumUpdateSeconds = settings.maximum_update_seconds;
+if (maximumUpdateSeconds !== undefined && (!Number.isFinite(maximumUpdateSeconds) || maximumUpdateSeconds <= 0)) {
+  throw new Error('maximum_update_seconds must be finite and positive');
+}
 const options = JSON.parse(readFileSync(settings.options, 'utf8'));
 const output: string = options.output;
 const stopFile = join(runDir, 'STOP');
@@ -123,6 +128,27 @@ function writeDurable(path: string, text: string) {
 function jsonLines<T>(path: string): T[] {
   const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
   return lines.flatMap((line, at) => { try { return [JSON.parse(line) as T]; } catch (error) { if (at === lines.length - 1) return []; throw error; } });
+}
+
+type UpdateLogRow = { kind: string; phase?: string; step?: number; seconds?: number; unix_time?: number };
+
+// Read the new complete lines of a trainer log without rereading earlier pieces.
+function followUpdateLog(path: string) {
+  let offset = existsSync(path) ? statSync(path).size : 0;
+  return (): UpdateLogRow[] => {
+    if (!existsSync(path)) return [];
+    const fd = openSync(path, 'r');
+    try {
+      const length = fstatSync(fd).size - offset;
+      if (length <= 0) return [];
+      const chunk = Buffer.alloc(length);
+      const bytes = readSync(fd, chunk, 0, length, offset);
+      if (bytes === 0) return [];
+      const end = chunk.lastIndexOf(10, bytes - 1) + 1;
+      offset += end;
+      return chunk.toString('utf8', 0, end).split('\n').filter(Boolean).map(line => JSON.parse(line));
+    } finally { closeSync(fd); }
+  };
 }
 const flag = (name: string) => { const at = rest.indexOf(name); return at < 0 ? undefined : rest[at + 1]; };
 // Waits `seconds`, ending early at a STOP; true when it waited the whole time.
@@ -288,7 +314,33 @@ async function piece(target: number) {
   // A step that has not moved for `frozen_step_report_seconds` of trainer time is logged, then again
   // after each further such time.
   let step = start; let movedAt: number | undefined;
+  const phases = maximumUpdateSeconds === undefined ? undefined : followUpdateLog(join(output, 'phases.jsonl'));
+  const metrics = maximumUpdateSeconds === undefined ? undefined : followUpdateLog(join(output, 'metrics.jsonl'));
+  let currentUpdate: UpdateLogRow | undefined;
+  const stopAfterUpdateFailure = (reason: string, update?: number, elapsed?: number) => {
+    if (existsSync(stopFile)) return;
+    writeDurable(stopFile, reason + '\n');
+    log({ kind: 'training_update_stopped', reason, update, seconds: elapsed, maximum_update_seconds: maximumUpdateSeconds });
+  };
   const watchStep = () => {
+    if (maximumUpdateSeconds !== undefined && !existsSync(stopFile)) {
+      for (const row of phases!()) {
+        if (row.phase !== 'update') continue;
+        if (row.kind === 'phase_begin') currentUpdate = row;
+        if (row.kind === 'phase_end') currentUpdate = undefined;
+      }
+      for (const row of metrics!()) {
+        if (row.kind === 'skipped_batch') stopAfterUpdateFailure('trainer skipped a logical batch', row.step);
+        if (row.kind === 'step' && row.seconds !== undefined && row.seconds > maximumUpdateSeconds) {
+          stopAfterUpdateFailure('optimizer update exceeded the launch-note time limit', row.step, row.seconds);
+        }
+      }
+      if (currentUpdate?.unix_time !== undefined) {
+        const elapsed = Date.now() / 1000 - currentUpdate.unix_time;
+        if (elapsed > maximumUpdateSeconds) stopAfterUpdateFailure('optimizer update exceeded the launch-note time limit',
+          currentUpdate.step === undefined ? undefined : currentUpdate.step + 1, elapsed);
+      }
+    }
     let now: number;
     try { now = latestStep(); } catch { return; } // `latest` is being replaced
     if (movedAt === undefined || now !== step) { step = now; movedAt = Date.now(); return; }
@@ -300,7 +352,9 @@ async function piece(target: number) {
   };
   const { code, stopped, seconds, lockWaitSeconds } = await underLock(['taskset', '-c', FAST_CORES, settings.prod_train,
     '--config', settings.options, '--stop-at-step', String(target)],
-    { ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1' }, logPath, undefined, watchStep);
+    { ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1',
+      ...(maximumUpdateSeconds === undefined ? {} : { DRE_PROD_TRAIN_CHILD: '1' }) }, logPath, undefined, watchStep);
+  if (maximumUpdateSeconds !== undefined) watchStep();
   const reached = latestStep();
   const skipped = skippedBatches().slice(skippedBefore);
   const failure = code !== 0 && !stopped ? failureLine(logPath, from) : undefined;
@@ -322,6 +376,9 @@ async function trainToGrid() {
     const result = await piece(nextGridStep(latestStep()));
     const dropped = droppedDocuments();
     if (result.code === ALLOCATION_FAILURE_EXIT || dropped > 0) {
+      if (maximumUpdateSeconds !== undefined && !existsSync(stopFile)) {
+        writeDurable(stopFile, 'GPU allocation refusal or dropped documents\n');
+      }
       log({ kind: 'piece_oom_or_dropped_document', step: result.reached, code: result.code, dropped_documents: dropped,
         failure: result.failure, log: result.logPath });
       throw new NeedsAttention(`training stopped at step ${result.reached} after GPU allocation refusal (exit ${result.code}) ` +

@@ -1,6 +1,6 @@
 //! The current 640-wide source encoder and one 512-wide whole-triplet denoiser.
 use burn::module::{Param,ParamId};
-use burn::nn::{Linear,LinearConfig,RmsNorm,RmsNormConfig};
+use burn::nn::{Initializer,Linear,LinearConfig,RmsNorm,RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use dre_core::BatchLayout;
@@ -10,6 +10,9 @@ use dre_relations::triplet_head::TripletDenoiser;
 use dre_relations::span_prior::{SpanPrior,SpanPriorOutput};
 use serde::Serialize;
 use crate::config::{ConfigError,RelationExtractorConfig};
+
+/// Initial definition RMS before the retained projection, matching the v18 input scale.
+pub(crate) const RELATION_DEFINITION_GAIN_INITIAL:f32=0.02;
 
 #[derive(Module,Debug)]
 pub struct RelationExtractor {
@@ -42,12 +45,17 @@ pub struct ParameterInventory {
 impl RelationExtractorConfig {
     pub fn init(&self,device:&Device)->Result<RelationExtractor,ConfigError> {
         self.validate()?;
+        let definition_norm=RmsNormConfig::new(self.denoiser.hidden);
         Ok(RelationExtractor {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
             encoder_bank_projection:LinearConfig::new(self.encoder.embedding.d_model-self.denoiser.hidden,self.denoiser.hidden)
                 .with_bias(false).init(device),
             relation_definition_pool:LinearConfig::new(self.denoiser.hidden,1).init(device),
-            relation_definition_norm:RmsNormConfig::new(self.denoiser.hidden).init(device),
+            relation_definition_norm:RmsNorm {
+                gamma:Initializer::Constant{value:f64::from(RELATION_DEFINITION_GAIN_INITIAL)}
+                    .init([definition_norm.d_model],device),
+                epsilon:definition_norm.epsilon,
+            },
             relation_definition_projection:Linear {
                 weight:Param::from_tensor(Tensor::eye(self.denoiser.hidden,device)),bias:None,
             },
@@ -170,6 +178,23 @@ impl RelationExtractor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relation_definitions_start_at_the_retained_projection_scale_cpu() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            crate::config::TextConfig::new("fixture.model".into(),"0".repeat(64),32),
+            crate::OntologyConfig::synthetic(),
+        );
+        let device=Device::cpu().autodiff();
+        let model=config.init(&device).unwrap();
+        let norm=&model.relation_definition_norm;
+        let pooled=Tensor::<2>::ones([1,config.denoiser.hidden],&device);
+        let normalized=norm.forward(pooled);
+        let output=normalized.clone().mean().into_scalar::<f32>();
+        assert!((output-0.02).abs()<2e-7,"initial relation definition RMS was {output}");
+        let gradients=normalized.sum().backward();
+        assert!(norm.gamma.val().grad(&gradients).is_some());
+    }
 
     #[test]
     fn raw_encoder_relays_keep_all_stream_channels_and_skip_document_padding_cpu() {

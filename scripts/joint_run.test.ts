@@ -14,7 +14,7 @@ const DRIVER = resolve(import.meta.dir, 'joint_run.ts');
 // The trainer: --config OPTIONS --stop-at-step N; one update per `update_ms`, a save after each;
 // failures and a STOP from RUN_DIR/trainer.json; its open descriptors into RUN_DIR/trainer-fds.
 const TRAINER = `#!/usr/bin/env bun
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const args = process.argv.slice(2);
 const output = JSON.parse(readFileSync(args[args.indexOf('--config') + 1], 'utf8')).output;
@@ -29,6 +29,8 @@ const used = existsSync(usedPath) ? JSON.parse(readFileSync(usedPath, 'utf8')) :
 let step = JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).next_step;
 const skipped = JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).skipped_batches ?? [];
 while (step < target) {
+  if (behaviour.log_update_phase) appendFileSync(join(output, 'phases.jsonl'), JSON.stringify({
+    kind: 'phase_begin', phase: 'update', step, unix_time: Date.now() / 1000 }) + '\\n');
   await Bun.sleep(behaviour.update_ms);
   const failure = (behaviour.failures ?? []).find(f => f.step === step && (used[step] ?? 0) < f.times);
   if (failure) {
@@ -112,6 +114,17 @@ const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 const write = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value));
 
 describe('joint_run driver', () => {
+  test('an in-progress update exceeding the launch-note time limit stops the run', () => {
+    const dir = makeRun({ update_ms: 2200, log_update_phase: true, stop_after: 102 });
+    const run = join(dir, 'run.json');
+    write(run, { ...json(run), maximum_update_seconds: 0.5 });
+    expect(driver(dir, 'run').exitCode).toBe(0);
+    expect(events(dir).find(e => e.kind === 'training_update_stopped')).toMatchObject({
+      update: 101, maximum_update_seconds: 0.5,
+    });
+    expect(json(join(dir, 'run', 'latest', 'resume.json')).next_step).toBe(101);
+  });
+
   test('a STOP mid-piece resumes to the grid step; snapshots of every full_every-th piece and the latest two stay', () => {
     const dir = makeRun({ stop_after: 103 });
     expect(driver(dir, 'run').exitCode).toBe(0);
