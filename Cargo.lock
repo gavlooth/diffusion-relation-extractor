@@ -2582,6 +2582,7 @@ dependencies = [
  "dre-attention",
  "dre-core",
  "dre-encoder",
+ "dre-grassmann-flow",
  "dre-kron-hola",
  "dre-relations",
  "dre-text",
@@ -2728,6 +2729,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dre-grassmann-flow"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-core",
+ "rand 0.9.5",
+]
+
+[[package]]
 name = "dre-kron-hola"
 version = "0.1.0"
 dependencies = [
@@ -2765,6 +2775,7 @@ dependencies = [
  "dre-attention",
  "dre-core",
  "dre-encoder",
+ "dre-grassmann-flow",
  "dre-text",
  "libc",
  "parking_lot",
