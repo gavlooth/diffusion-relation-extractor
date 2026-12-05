@@ -10,7 +10,8 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// H096: the count network scores every missing count from one state vector (pooled projections,
 /// ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m.
 /// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q).
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v18";
+/// v19: replace averaged R19 field projections with a 5H+10 -> 2H -> 2H -> H field-query MLP.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v19";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.

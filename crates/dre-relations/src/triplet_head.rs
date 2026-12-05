@@ -141,7 +141,13 @@ impl TripletDenoiserConfig {
         TripletDenoiser {
             relation_mask:embedding.init([h],device),
             inactive_endpoint:embedding.init([4,h],device),
-            relation_field:field(),subject_field:field(),object_field:field(),
+            // Extra adaptation (AGENTS.md "Faithful first"): replace the averaged R19 linear
+            // field projections with a generous 3-layer MLP over all five un-averaged field
+            // embeddings plus their revealed and soft-mask strength scalars (5H + 10 -> 2H -> 2H -> H)
+            // so start/end identity and cross-field conditioning survive into the slot query.
+            field_query_in:LinearConfig::new(5*h+10,2*h).init(device),
+            field_query_mid:LinearConfig::new(2*h,2*h).init(device),
+            field_query_out:LinearConfig::new(2*h,h).init(device),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             soft_evidence:Initializer::Zeros.init([2],device),
             step_bias:Initializer::Normal {mean:0.0,std:0.02}.init([h],device),
@@ -187,7 +193,7 @@ pub struct GateHead {
 pub struct TripletDenoiser {
     pub relation_mask:Param<Tensor<1>>,
     pub inactive_endpoint:Param<Tensor<2>>,
-    pub relation_field:Linear,pub subject_field:Linear,pub object_field:Linear,
+    pub field_query_in:Linear,pub field_query_mid:Linear,pub field_query_out:Linear,
     /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
@@ -511,8 +517,8 @@ impl TripletDenoiser {
         // A hidden field's E_MASK weight is (1 − r)(1 − λ) = 1 − r − λ, since λ = 0 where r = 1.
         let (r,l)=(column(&revealed,0),strength(0));
         let relation_mass=match mask {Some(mask)=>relation_value*r.clone()+mask.relation.clone()*l.clone(),None=>relation_value*r.clone()};
-        let relation=project(&self.relation_field,self.relation_mask.val().reshape([1,1,h])*((r+l).neg()+1.0)
-            +relation_mass.matmul(relations.clone().unsqueeze_dim::<3>(0)),self.mixed);
+        let relation=self.relation_mask.val().reshape([1,1,h])*((r+l).neg()+1.0)
+            +relation_mass.matmul(relations.clone().unsqueeze_dim::<3>(0));
         let masks=self.pointer_head.masks.val();
         let mut endpoints=Vec::with_capacity(4);
         for field in 0..4{
@@ -528,11 +534,15 @@ impl TripletDenoiser {
                 +inactive*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
                 +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0)));
         }
-        // Simplification R19 (design choice): average each endpoint pair to one subject/object
-        // query vector; endpoint-specific representations do not survive into the slot query.
-        let subject=project(&self.subject_field,(endpoints[0].clone()+endpoints[1].clone())*0.5,self.mixed);
-        let object=project(&self.object_field,(endpoints[2].clone()+endpoints[3].clone())*0.5,self.mixed);
-        let query=identity+relation+subject+object+self.step_bias.val().reshape([1,1,h]);
+        let [s0,s1,o0,o1]:[Tensor<3>;4]=endpoints.try_into().expect("four endpoint embeddings");
+        let input_lambda=input.cloned().unwrap_or_else(||Tensor::zeros([batch,queries,5],&device));
+        let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda],2);
+        let field_query=project(&self.field_query_out,
+            gelu(project(&self.field_query_mid,
+                gelu(project(&self.field_query_in,field_input,self.mixed)),
+            self.mixed)),
+        self.mixed);
+        let query=identity+field_query+self.step_bias.val().reshape([1,1,h]);
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,query,no_relation);

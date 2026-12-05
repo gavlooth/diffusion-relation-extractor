@@ -100,6 +100,12 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertIn("if inputs.is_empty() { return Tensor::zeros([0,0],device); }", text)
         self.assertNotIn("count law reads a document's slots as one contiguous run", text)
 
+    def test_field_query_mlp_preserves_unaveraged_endpoints(self):
+        text = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        self.assertIn("field_query_in:LinearConfig::new(5*h+10,2*h)", text)
+        self.assertNotIn("subject_field", text)
+        self.assertNotIn("object_field", text)
+
 
 if __name__ == "__main__":
     unittest.main()
