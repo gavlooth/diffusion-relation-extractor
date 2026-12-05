@@ -629,7 +629,8 @@ pub(super) fn stand_in_encoding(config:&RelationExtractorConfig,ids:&[u32],devic
     let mut rng=StdRng::seed_from_u64(u64::from_le_bytes(sha256(&bytes)[..8].try_into().unwrap()));
     let mut bank=||Tensor::<3>::from_data(TensorData::new((0..ids.len()*hidden)
         .map(|_|(rng.random::<f32>()-0.5)*0.07).collect::<Vec<_>>(),[1,ids.len(),hidden]),device);
-    dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([1,16,4,hidden],device)}
+    dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),
+        relays_final:Tensor::zeros([1,16,4,config.encoder.embedding.d_model],device)}
 }
 /// The reveal by the schedule's random marks on this call's circuit (T15's random selection): the
 /// same joint draw and width w_k, uniform random confidences for the hidden fields, every revealed

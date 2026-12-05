@@ -51,7 +51,7 @@ impl RelationExtractorConfig {
             relation_definition_projection:Linear {
                 weight:Param::from_tensor(Tensor::eye(self.denoiser.hidden,device)),bias:None,
             },
-            denoiser:self.denoiser.init(device),
+            denoiser:self.denoiser.init_with_relay_width(self.encoder.embedding.d_model,device),
             mention_head:self.span_prior.init(device),
             same_entity_linker:SameEntityLinkerConfig::new().with_source_hidden(self.denoiser.hidden).init(device),
         })
@@ -164,5 +164,33 @@ impl RelationExtractor {
     /// Banded width-W interval scores `[B, T, max_width]` preserving exact `(start, end)` pairing.
     pub fn source_span_band(&self,output:&SpanPriorOutput,layout:&BatchLayout)->Tensor<3> {
         output.banded_scores(layout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_encoder_relays_keep_all_stream_channels_and_skip_document_padding_cpu() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            crate::config::TextConfig::new("fixture.model".into(),"0".repeat(64),32),
+            crate::OntologyConfig::synthetic(),
+        );
+        let device=Device::cpu();
+        let model=config.init(&device).unwrap();
+        let encoder_width=config.encoder.embedding.d_model;
+        let hidden=config.denoiser.hidden;
+        let layout=BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2,1],vec![2]],3)
+            .with_document_padding(4),&device);
+        let bank=Tensor::zeros([2,3,hidden],&device);
+        let relays=Tensor::zeros([4,16,4,encoder_width],&device);
+
+        assert_eq!(model.denoiser.relay_readout.weight.dims(),[4*encoder_width,hidden]);
+        let cache=model.denoiser.prepare(bank.clone(),bank,Some(relays),&layout);
+        assert_eq!(cache.doc_offsets,vec![0,2]);
+        assert_eq!(cache.relay_docs_per_row,2);
+        assert_eq!(cache.projected_relays.unwrap().dims(),[3,16,hidden]);
+        device.sync().unwrap();
     }
 }

@@ -153,9 +153,9 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     close_named("κ starts at softplus(0) = ln 2",&values(&factors.relation),&[ln2*lambda0[0]*0.6f32.ln(),ln2*lambda0[0]*0.3f32.ln(),ln2*lambda0[0]*0.1f32.ln(),
         ln2*lambda0[5]*0.5f32.ln(),ln2*lambda0[5]*0.1f32.ln(),ln2*lambda0[5]*0.4f32.ln()],1e-5);
     set(&mut fixture.head.soft_evidence,float(vec![0.5,-0.25],[2],device));
-    let sp=|x:f32| (1.0f32+x.exp()).ln();
-    let (kr,ke)=(sp(0.5),sp(-0.25));
-    assert!(kr>0.0 && ke>0.0,"softplus keeps κ strictly positive even for negative raw parameters");
+    let kappa=|x:f32| SOFT_EVIDENCE_CAP/(1.0+(SOFT_EVIDENCE_CAP/ln2-1.0)*(-x).exp());
+    let (kr,ke)=(kappa(0.5),kappa(-0.25));
+    assert!(kr>ke && ke>0.0 && kr<SOFT_EVIDENCE_CAP);
     let read=fixture.run(&soft);let lambda=values(read.soft_mask_strength.as_ref().unwrap());
     let factors=read.heads.virtual_evidence.unwrap();
     let relation=values(&factors.relation);
@@ -441,8 +441,14 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
-    // The state vector's ln(1+m) component (count_basis index 1) is −100 for every state: the
-    // output layer's bias carries it, its weights are zero.
+    // The first Fourier sine is zero at count 0 and positive at counts 1 and 2. Route it to the
+    // first latent coordinate so the negative state bias lowers both nonzero count probabilities.
+    let value_width=head.count_value_in.weight.dims()[1];
+    let mut value_in=vec![0.0;COUNT_VALUE_DIM*value_width];
+    let mut value_out=vec![0.0;value_width*COUNT_LATENT];
+    value_in[0]=1.0;value_out[0]=1.0;
+    head.count_value_in=linear(COUNT_VALUE_DIM,value_width,value_in,&device);
+    head.count_value_out=linear(value_width,COUNT_LATENT,value_out,&device);
     let output_weights=vec![0.0;512*COUNT_LATENT];
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
         1.0,std::slice::from_ref(&prior)).unwrap();

@@ -87,8 +87,8 @@ pub struct CountLawInput {
     pub measures:StateMeasures,
     pub change:StateMeasures,
     pub scalars:Vec<f32>,
-    /// Simplification R05 (design choice): count context compresses all source tokens and all current slots to two means, so it cannot retain their order or detailed per-item configuration.
-    /// The mean of the document's final source states, then the mean of its slots' hidden states: `[1, 2h]`.
+    /// Concatenated attention pools of the document's source and relay states and of its
+    /// current slot states: `[1, 2 * COUNT_POOL_HEADS * h]`.
     pub pooled:Tensor<2>,
     /// The baseline's log weights of the missing count `m` on the legal support: the posterior of
     /// the H070 prior's count given `filled` survivors at the pass's level (H108, `CountPrior::missing_log_weights`).
@@ -124,6 +124,10 @@ pub struct TripletDenoiserConfig {
 pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[1e-6,10.0/3.3,-1.65],[1e-6,10.0/1.8,-0.9]];
 impl TripletDenoiserConfig {
     pub fn init(&self, device:&Device)->TripletDenoiser {
+        self.init_with_relay_width(self.hidden,device)
+    }
+
+    pub fn init_with_relay_width(&self, relay_width:usize,device:&Device)->TripletDenoiser {
         assert!(self.hidden>1 && self.slot_chunk>0 && self.gate_groups>0);
         let h=self.hidden;let groups=self.gate_groups;
         let field=||LinearConfig::new(h,h).with_bias(false).init(device);
@@ -153,7 +157,7 @@ impl TripletDenoiserConfig {
             query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
-            relay_readout:LinearConfig::new(4*h,h).init(device),
+            relay_readout:LinearConfig::new(4*relay_width,h).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device),
             graph_final:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
             head_norm:RmsNormConfig::new(h).init(device),
@@ -282,14 +286,18 @@ impl TripletDenoiser {
         let mut cursor_offset=0usize;
         for row_docs in layout.host.documents_per_row() {doc_offsets.push(cursor_offset);cursor_offset+=row_docs.len();}
         let (final_source,relay_slots_per_document,relay_docs_per_row,projected_relays)=if let Some(relays)=relays_final {
-            let [docs,relay_slots,streams,h]=relays.dims();
-            assert_eq!(docs,layout.host.document_count(),"relay document count must match layout");
+            let [relay_capacity,relay_slots,streams,relay_width]=relays.dims();
+            let docs=layout.host.document_count();
+            let h=self.hidden;
+            assert!(docs<=relay_capacity,"encoder relays must cover every document in the layout");
             assert_eq!(streams,4,"encoder relays have 4 oHC streams");
-            assert_eq!(h,self.hidden,"relay hidden width must match denoiser");
+            assert_eq!(streams*relay_width,self.relay_readout.weight.dims()[0],"raw encoder relay width must match relay readout");
             let device=clean_final.device();
-            let projected=project(&self.relay_readout,relays.reshape([docs*relay_slots,4*h]),self.mixed)
+            // The encoder puts real documents first and pads the document axis for execution.
+            let relays=if docs<relay_capacity {relays.narrow(0,0,docs)}else{relays};
+            let projected=project(&self.relay_readout,relays.reshape([docs*relay_slots,streams*relay_width]),self.mixed)
                 .reshape([docs,relay_slots,h]);
-            let docs_per_row=layout.host.document_capacity();
+            let docs_per_row=layout.host.documents_per_row().iter().map(Vec::len).max().unwrap_or(0);
             let mut cursor=0usize;
             let mut row_relays=Vec::with_capacity(layout.host.batch());
             for row_docs in layout.host.documents_per_row() {
@@ -425,9 +433,8 @@ pub(crate) struct NetworkOutputs {
     pub heads:HeadOutputs,pub hidden:Tensor<3>,pub revealed:Tensor<3>,pub soft_mask_strength:Option<Tensor<3>>,
 }
 impl TripletDenoiser {
-    /// The count network at its initial values under `device`'s current seed (zero pooled
-    /// projections, He-initialised first and second layers, zero output layer and gates), keeping its
-    /// parameter IDs: the law is then the prior. The count fit starts here.
+    /// Reinitialize the count network under `device`'s current seed, keeping its parameter IDs.
+    /// The zero output layer and gates start the count fit at the prior.
     pub fn reset_count_network(&mut self,device:&Device){
         fn keep<const D:usize>(old:Param<Tensor<D>>,fresh:Tensor<D>)->Param<Tensor<D>>{
             old.map(|old|fresh.set_require_grad(old.is_require_grad()))
@@ -546,8 +553,12 @@ impl TripletDenoiser {
             // H108: the forward process's posterior of the missing count at this pass's level.
             let prior_log_masses=prior.prior.missing_log_weights(filled,prior.context.level,remaining)?;
             let attention_pool=|layer:&Linear,items:Tensor<2>|{
-                let [_,width]=items.dims();
-                let weights=burn::tensor::activation::softmax(project(layer,items.clone(),self.mixed),0).transpose();
+                let [count,width]=items.dims();
+                if count==1 {
+                    // A single key has weight one in every head, independent of its score.
+                    return items.expand([COUNT_POOL_HEADS,width]).reshape([1,COUNT_POOL_HEADS*width]);
+                }
+                let weights=burn::tensor::activation::softmax(project(layer,items.clone(),self.mixed).transpose(),1);
                 weights.matmul(items).reshape([1,COUNT_POOL_HEADS*width])
             };
             let (first,last)=plan.document_range(prior.row,prior.document);
@@ -763,12 +774,12 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Ten
 }
 
 /// Bounded non-negative soft-evidence strength κ = 9·σ(raw − offset) ∈ (0, 9) per family (D2/D3):
-/// starts at κ(0) = ln 2 ≈ 0.693 like softplus(0), while preventing runaway κ from turning soft
+/// starts at κ(0) = ln 2 like softplus(0), while preventing runaway κ from turning soft
 /// evidence into hard exclusion (`docs/references/soft_diffusion.md` Review).
 pub const SOFT_EVIDENCE_CAP:f32=9.0;
-const SOFT_EVIDENCE_INIT_OFFSET:f32=2.484_906_6;
 pub fn soft_evidence_strength(raw:Tensor<1>)->Tensor<1> {
-    sigmoid(raw-SOFT_EVIDENCE_INIT_OFFSET)*SOFT_EVIDENCE_CAP
+    let offset=(f64::from(SOFT_EVIDENCE_CAP)/std::f64::consts::LN_2-1.0).ln();
+    sigmoid(raw-offset)*SOFT_EVIDENCE_CAP
 }
 
 /// (ω_s, ω_a, ω_b) of S1 Eq.(3) from the raw parameters: ω_s = σ(scale) ∈ [0,1],

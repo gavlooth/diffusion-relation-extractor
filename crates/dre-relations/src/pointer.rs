@@ -310,7 +310,7 @@ pub struct PointerHead {
     pub subject_end_query: Linear,
     pub object_start_query: Linear,
     pub object_end_query: Linear,
-    /// Generous nonlinear start-conditioned end MLPs (2H -> 2H -> H, AGENTS.md "Faithful first"):
+    /// Start-conditioned end MLPs (2H + 1 -> 2H -> H, AGENTS.md "Faithful first"):
     /// condition subject_end and object_end (both token and byte queries) on the exact revealed
     /// start embedding when revealed, or the expected start embedding when hidden, at O(Q·H²) cost.
     pub subject_end_in: Linear,
