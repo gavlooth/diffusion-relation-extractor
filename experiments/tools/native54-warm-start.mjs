@@ -150,12 +150,18 @@ async function score() {
     'The cohort record digests do not match');
   requireThat(roster.every(index => control.documents.get(index).trajectories === candidate.documents.get(index).trajectories),
     'The trajectory counts do not match');
+  const refinementIncrease = (last, first) => {
+    const end = last.nll.fixed.per_fact, start = first.nll.fixed.per_fact;
+    return Number.isFinite(end) && Number.isFinite(start) ? end - start : null;
+  };
   const metrics={recall:row=>row.recall, f1:row=>row.f1, duplicate_share:row=>row.duplicate_share,
-    fixed_nll:row=>row.nll.fixed.per_fact, rematched_nll:row=>row.nll.rematched.per_fact, remask_share:row=>row.remask_share};
+    fixed_nll:row=>row.nll.fixed.per_fact, rematched_nll:row=>row.nll.rematched.per_fact,
+    remask_share:row=>row.remask_share, refinement_fixed_slot_gold_nll_increase:refinementIncrease};
   const delta = draw => {
     const left=measure(control,'last',draw), right=measure(candidate,'last',draw);
+    const leftFirst=measure(control,'first',draw), rightFirst=measure(candidate,'first',draw);
     return Object.fromEntries(Object.entries(metrics).map(([field,get])=>{
-      const a=get(left),b=get(right);
+      const a=get(left,leftFirst),b=get(right,rightFirst);
       return [field,Number.isFinite(a)&&Number.isFinite(b)?b-a:null];
     }));
   };
