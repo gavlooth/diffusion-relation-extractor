@@ -32,6 +32,8 @@ async function admitDeployment() {
   for (const [index, row] of replay.rows.entries()) {
     const expected = specification.hardest_batches[index];
     requireThat(hash(await readFile(row.batch)) === expected.batch_sha256 &&
+      hash(await readFile(row.runtime_config)) === row.runtime_config_sha256 &&
+      row.runtime_config_sha256 === replay.rows[0].runtime_config_sha256 &&
       row.batch_hash === expected.batch_hash && row.expected_documents === expected.documents &&
       row.executed_documents === expected.documents && row.step === replay.source_step + 1 &&
       row.seconds > 0 && row.peak_committed_bytes > 0 && row.peak_committed_bytes <= specification.gpu_limit_bytes &&
