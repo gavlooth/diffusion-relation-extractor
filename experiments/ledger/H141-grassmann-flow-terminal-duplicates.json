@@ -1,0 +1,65 @@
+{
+  "id": "H141-grassmann-flow-terminal-duplicates",
+  "created": "2026-12-05T20:45:00Z",
+  "status": "approved",
+  "pipeline": "dedicated",
+  "claim": "Learning the added document-local residual should reduce the within-trajectory share of repeated valid terminal triples while preserving terminal recall and fixed-slot likelihood.",
+  "mechanism": "In 29968f98, the four-head bidirectional GrassmannFlow reads the live document slots after graph_final and before head_norm and the circuit inputs. It gathers document slots using FieldReference ownership, uses rank-eight frames and readout, and adds a residual. Its output weight and bias initialize to exact zero. The v19 parameter bytes, IDs, optimizer, RNG, cursor and circuit momentum are carried from the immutable step-10546 snapshot. The soft state, corruption, reverse process, document boundaries and normalized circuit output remain in use.",
+  "confounders": [
+    "The first v20 checkpoint is compared with the earlier v19 initialization checkpoint. Shared parameters also learn during the 26 updates. A same-trained-checkpoint zero-output ablation and a matched multiple-checkpoint continuation answer separate questions.",
+    "A reduction in raw duplicate count can follow fewer draws. Score the duplicate share and show both numerator and denominator, terminal recall and distinct entity predictions.",
+    "A paired document interval covers documents, not checkpoints or training seeds. The first row is an operational and adaptation diagnostic without a training-effect verdict.",
+    "The archived facts and tokens/span replays price the two scanned extreme workloads. Their single timings neither estimate run variance nor price arbitrary maximum synthetic occupancy."
+  ],
+  "signature": [{"metric":"terminal_raw_duplicate_share","direction":"down","min_effect":0}],
+  "guardrails": [
+    {"metric":"terminal_judged_recall","direction":"not_down","tolerance":0},
+    {"metric":"terminal_fixed_gold_nll","direction":"not_up","tolerance":0}
+  ],
+  "decision_rule": {
+    "command": "bun /home/christos/dre-scratch/experiments/slot-born-v20/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST",
+    "note": "The owner's launch measures one adaptation interval through the preexisting 26-update validation cadence. Test 0 verifies prior immutable cost and parity evidence. Test 1 scores the first completed row using the paired document bootstrap utilities in decide.mjs. Its training-effect verdict remains NOT_MEASURED because the paired rows come from different optimizer steps. Report first/last fixed, rematched and cost-matched NLL, judged F1 and recall, raw repeats, runtime and geometric measurements. A later scientific verdict requires a matched continuation across an adaptation window and an independently scored layer contribution."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "Independent review approved the conditional learning test at the measured cost, with duplicate share and raw counts, safeguards for recall and fixed-slot likelihood, and the distinction between an early breakage check, direct inference contribution and matched training-effect comparison. The owner directed the launch after the 10546 fixed-target regression."
+  },
+  "decision": null,
+  "native54": {
+    "roster": [16,4,17,18,2,34,5,3,26,29,14,6],
+    "bootstrap_seed": 20261121,
+    "control": {
+      "run": "/home/christos/dre-scratch/experiments/slot-born-v19",
+      "step": 10546,
+      "manifest_sha256": "bc0998c9059b88ff87f74349095fdc48c325d7c54245ce8bf89ae4a4b9421331"
+    },
+    "candidate": {
+      "run": "/home/christos/dre-scratch/experiments/slot-born-v20",
+      "step": 10572
+    },
+    "gpu_limit_bytes": 80000000000,
+    "trainer_sha256": "8509c65ed946104dc54cca99499e3ad7ce68908262b8065cd9930e643a597282",
+    "replay_report": "/home/christos/dre-scratch/experiments/work/v20-grassmann-29968f98.wVqA3I/replay-results.json",
+    "replay_report_sha256": "98670a816538e3647b9201efb55674516b87e8a061a507b55838a9054f56f14e",
+    "hardest_batches": [
+      {"documents":11,"batch_hash":"91a00a59b3211ab536c24b72016bc5eccbe84d583e9b304565c4bd97367386a9"},
+      {"documents":2,"batch_hash":"8cf07047d7345ae255a77c03decd9b40778ebe8f5ebd3c73994f564fed6e0fa7"}
+    ]
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "command": "bun /home/christos/dre-scratch/experiments/slot-born-v20/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST",
+      "purpose": "Verify the pinned replay reports for identity initialization, post-update response, full hardest-batch execution and memory fit."
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "command": "bun /home/christos/dre-scratch/experiments/slot-born-v20/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST",
+      "purpose": "Analyze the saved full native54 rows at v19 10546 and v20 10572 after the authorized production launch."
+    }
+  ]
+}
