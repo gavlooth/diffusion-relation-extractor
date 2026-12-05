@@ -301,7 +301,8 @@ impl TripletDenoiser {
     /// The network on a query: per-slot hidden states, Eq.(10) potentials and Eq.(11) gates.
     #[allow(clippy::too_many_arguments)]
     fn heads(&self,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,reference:&FieldReference,query:Tensor<3>,no_relation:usize)->(Tensor<3>,HeadOutputs){
+        relations:&Tensor<2>,domains:&RelationDomains,reference:&FieldReference,query:Tensor<3>,
+        start_embeddings:[Tensor<3>;2],start_revealed:[Tensor<3>;2],no_relation:usize)->(Tensor<3>,HeadOutputs){
         let [batch,queries,h]=query.dims();let device=context.values.device();
         if queries==0 {
             let hidden=Tensor::zeros([batch,0,h],&device);
@@ -346,7 +347,7 @@ impl TripletDenoiser {
             self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
         }).collect(),1).mask_fill(invalid.clone(),0.0);
         let hidden=self.head_norm.forward(self.graph_final.forward_with_interaction(attended,slots,self.graph_final_interaction.val())).mask_fill(invalid,0.0);
-        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries);
+        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed);
         if let Some(priors)=&cache.token_priors {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
                 .mask_fill(context.outside.clone(),f32::NEG_INFINITY);}
@@ -600,6 +601,8 @@ impl TripletDenoiser {
                 +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0)));
         }
         let [s0,s1,o0,o1]:[Tensor<3>;4]=endpoints.try_into().expect("four endpoint embeddings");
+        let start_embeddings=[s0.clone(),o0.clone()];
+        let start_revealed=[column(&revealed,1),column(&revealed,3)];
         let input_lambda=input.cloned().unwrap_or_else(||Tensor::zeros([batch,queries,5],&device));
         let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda],2);
         let field_query=project(&self.field_query_out,
@@ -610,7 +613,8 @@ impl TripletDenoiser {
         let query=identity+field_query+self.step_bias.val().reshape([1,1,h]);
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
-        let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,no_relation);
+        let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,
+            start_embeddings,start_revealed,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
             (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)),
             _=>None,

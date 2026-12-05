@@ -112,6 +112,13 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertIn("pub graph_final:GraphMixer", text)
         self.assertIn("pub const SOFT_EVIDENCE_CAP:f32=9.0;", text)
 
+    def test_pointer_head_has_start_conditioned_end_mlps(self):
+        text = (ROOT / "crates/dre-relations/src/pointer.rs").read_text()
+        self.assertIn("pub subject_end_in: Linear", text)
+        self.assertIn("pub object_end_in: Linear", text)
+        self.assertIn("effective_subject_start", text)
+        self.assertIn("effective_object_start", text)
+
 
 if __name__ == "__main__":
     unittest.main()
