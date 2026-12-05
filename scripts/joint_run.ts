@@ -89,6 +89,8 @@ type Settings = {
 const FAST_CORES = '5-9,15-19';
 const NATIVE54_TEST = 'eval::modes::tests::native54_real_bundle_step_diagnostics_and_document_cost_gpu';
 const KILL_AFTER_SECONDS = 60;
+// prod_train's exit when GPU allocation is refused / OOM (production_recovery.rs).
+const ALLOCATION_FAILURE_EXIT = 70;
 // prod_train's exit when two different batches failed alike at one step (production_recovery.rs).
 const STATE_FAILURE_EXIT = 79;
 // The driver's exit when the run needs a person (a trainer state failure, the same piece failure
@@ -176,6 +178,12 @@ const latestStep = () => latestResume().next_step as number;
 // is the trainer's FailureKind, absent in skips recorded before it existed).
 type Skip = { kind?: string; documents?: number };
 const skippedBatches = (): Skip[] => latestResume().skipped_batches ?? [];
+const droppedDocuments = (): number => {
+  const path = join(output, 'allocation-recovery.json');
+  if (!existsSync(path)) return 0;
+  const journal = JSON.parse(readFileSync(path, 'utf8'));
+  return Object.keys(journal.skipped_documents ?? {}).length;
+};
 // Skipped batches and their documents per failure kind.
 function skipsByKind(skips: Skip[]) {
   const byKind: Record<string, { batches: number; documents: number }> = {};
@@ -312,6 +320,13 @@ async function trainToGrid() {
   for (;;) {
     if (!await awaitDisk()) return { stopped: true };
     const result = await piece(nextGridStep(latestStep()));
+    const dropped = droppedDocuments();
+    if (result.code === ALLOCATION_FAILURE_EXIT || dropped > 0) {
+      log({ kind: 'piece_oom_or_dropped_document', step: result.reached, code: result.code, dropped_documents: dropped,
+        failure: result.failure, log: result.logPath });
+      throw new NeedsAttention(`training stopped at step ${result.reached} after GPU allocation refusal (exit ${result.code}) ` +
+        `or dropped documents (${dropped}); fix before restarting; see ${result.logPath}`);
+    }
     if (result.stopped || (result.code === 0 && result.reached === result.target)) return { stopped: result.stopped };
     if (result.code === STATE_FAILURE_EXIT) {
       log({ kind: 'piece_state_failure', step: result.reached, code: result.code, failure: result.failure, log: result.logPath });

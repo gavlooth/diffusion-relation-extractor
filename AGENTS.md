@@ -42,23 +42,43 @@ Amended by the owner on 2026-12-03: "the rule against runtime was meant to avoid
 
 Set by the owner on 2026-11-26.
 
-- The ask-before-training rule below exists to protect a healthy training run. Training is healthy when its validation quality is at or above its earlier level beyond measured noise. While it is not healthy, work that fixes training is exempt from that rule: the running training may be paused, stopped or restarted on a fixed build, and no go from the owner is needed. Say in the report which run was paused or replaced and how to resume it; keep its snapshots. Experiments stay at most 20 minutes in every case.
-- Work autonomously: design, test, decide and proceed without asking. Ask the owner only before weakening a listed property (D1–D10), before starting training that replaces a healthy run, and before deleting untracked files or anything a commit cannot undo. Report results and decisions; do not ask permission for a step a commit can undo.
+- The ask-before-training rule below exists to protect a healthy training run. Training is healthy when its validation quality is at or above its earlier level beyond measured noise. While it is not healthy, work that fixes training is exempt from that rule: the running training may be paused, stopped or restarted on a fixed build, and no go from the owner is needed. The rules under "Cost before build" still apply. Say in the report which run was paused or replaced and how to resume it; keep its snapshots. Experiments stay at most 20 minutes in every case.
+- Work autonomously: design, test, decide and proceed without asking. Ask the owner only before weakening a listed property (D1–D10), before starting training that replaces a healthy run, and before deleting untracked files or anything a commit cannot undo. Report results and decisions; do not ask permission for a step a commit can undo, and do not offer it as options. Report the one choice made, its reason and how to undo it. Starting, stopping or restarting training is such a step, except when it replaces a healthy run. This file is the exception: it is changed only when the owner asks, only to what he asked and to the sentences that would otherwise contradict it. Any sentence saying the owner said, set, accepted or approved something quotes his words with the date.
 - No experiment may take more than 20 minutes from start to a readable result, counting build, setup, the run and its scoring. No multi-hour runs. If a question cannot be answered inside 20 minutes, shrink the test (fewer documents, saved outputs, an offline replay) or do not run it. Training is the only exception; it needs the owner's go only when it replaces a healthy run.
 - Cheapest evidence first: saved outputs and offline replays before any new run; a look of a few minutes on a few documents before any tooling or review is built around an idea.
-- Scoped tests and stable build path (owner, 2026-12-01): run only the unit tests covering crates and modules changed since the last passing commit; do not re-run unchanged slow CPU suites (such as `extract::tests` or `triplet::tests`) that already passed on identical code (cite the passing commit). On `dgx-christos`, build from one fixed source directory path (`~/dre-scratch/experiments/work/src` with the shared `CARGO_TARGET_DIR`) instead of creating a new path per hypothesis so Cargo never invalidates vendored crate hashes and triggers full vendor rebuilds.
 - Ledger entries and the independent critic review stay; they are sized to the test: one critic pass that returns exact changes. No further review rounds unless the mechanism changes.
-- Correctness before speed. Do not optimise speed while the model's output is wrong. Raise speed only when something is pathologically slow.
+- Correctness before speed. Do not work on speed for its own sake while the model's output is wrong. A fix that makes training slower is the exception: it is made fast before it trains (see "Cost before build").
 - No hand-set numbers. Every threshold, count, rate and strength is derived from a quantity the method already computes, learned (an MLP is allowed and is sized generously), or taken from a source paper with its citation. A placeholder constant is a defect to remove, not a value to tune.
 - The model stays a diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output (see "Diffusion contract" and "Faithful first").
 - When a cheap test fails an idea, record it in the ledger and the session report so it is not retried.
-- Assume the owner is away: these tasks take long. Never wait for him on anything a commit can undo. When a task is finished, go to the next one; when nothing else is open, resume training (owner, 2026-11-27: "if you dont have anything resume training, we should be close"). That is his go for training on the current line; it still does not cover weakening a listed property or deleting what a commit cannot restore. The owner's go is not needed to train a fix while training is not healthy.
+- Assume the owner is away: these tasks take long. Never wait for him on anything a commit can undo. When a task is finished, go to the next one; when nothing else is open, resume training under the rules of "Cost before build" (owner, 2026-11-27: "if you dont have anything resume training, we should be close"). That is his go for training on the current line; it still does not cover weakening a listed property or deleting what a commit cannot restore. The owner's go is not needed to train a fix while training is not healthy.
 
 # Cost before build
 
 Set by the owner on 2026-12-04, after three heavy head designs were built before their cost was known.
 
-- Before any mechanism is built, measure whether it can run: a timing with random tensors of the real shapes, at the largest sizes the model allows and on the hardest batches seen, forward and with gradient, giving seconds and peak memory beside the current build's seconds per training update and per extraction. This comes before the quality tests of the entry, and the entry lists it as its first test.
+- Before any mechanism is built, measure whether it can run: a timing with random tensors of the real shapes, at the largest sizes the model allows and on the hardest batches, forward and with gradient, giving seconds and peak memory beside the current build's seconds per training update and per extraction. This comes before the quality tests of the entry, and the entry lists it as its first test.
 - The worst case decides. One batch or one document that fits is not evidence that training fits.
 - Every design brief names the code facts it relies on (which tensors are per slot, per document, per role; which are dense; where a normaliser is taken), and the implementer confirms each from the code with file and line before the entry is registered. A design whose stated code fact is wrong goes back to its author before any work.
 - An arithmetic cost estimate from a reviewer that says a design is many times the current cost is treated as true until a timing shows otherwise.
+
+Added on 2026-12-04, after launches the owner judged not sensible:
+
+- The hardest batches are those built from the training documents that are largest in each quantity driving time and memory (tokens, labelled facts, candidate spans). They are found by a scan of all training data, not picked from batches a build happened to run.
+- Before any training is started, restarted or resumed, a launch note is written in the session report. It states:
+  - (a) the question the run answers, and which decision will change on its first validation row comparable with earlier rows (same documents, same metric);
+  - (b) seconds per update on the hardest batches beside the current build's seconds on the same batches, and peak memory beside the GPU's limit;
+  - (c) hours to that validation row;
+  - (d) why no cheaper test (saved outputs, saved snapshots, a replay, a 20-minute experiment) answers the question, and why the answer is worth those hours.
+
+  A run started without a launch note is stopped and started again only after the note is written.
+- A build trains only after it has completed updates on a replay of the hardest batches without running out of memory and without dropping a document.
+- A build that still has a defect the current work is fixing is not trained, unless the run answers a question the fix needs that saved snapshots, saved outputs and a replay cannot answer.
+- An idle GPU is not a reason to start, restart or resume training.
+- A fix is made correct, then fast, then trained. A fixed build that is slower per update than the current build is not trained until two things are done:
+  - a profile on the replay of the hardest batches shows where the added time goes;
+  - each slow part found is either removed or written in the launch note as needed by the fix, with the reason it cannot be made faster.
+- A running training is stopped, and the cause fixed before it starts again, if any of these happens:
+  - an update takes longer than the slowest update measured for its launch note, by more than the spread of those measurements;
+  - it runs out of memory;
+  - it drops a document.

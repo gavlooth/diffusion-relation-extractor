@@ -93,11 +93,12 @@ pub(crate) fn rotate_document_sources(rotary:&RotaryEncoding,q:Tensor<4>,k:Tenso
     assert_eq!(k.dims(),q.dims());
     let coefficients=rotary.freq_complex.clone().select(0,layout.position_ids.clone().reshape([batch*tokens]))
         .reshape([batch,1,tokens,width,2]);
-    let sign=Tensor::<2>::from_floats([[1.0,0.0,0.0,1.0],[0.0,-1.0,1.0,0.0]],&q.device())
-        .reshape([1,1,1,2,4]);
     let invalid=layout.valid.clone().lower_elem(0.5).reshape([batch,1,tokens,1]);
     let rotate=|input:Tensor<4>| {
-        let paired=input.mask_fill(invalid.clone(),0.0).reshape([batch,heads,tokens,width/2,2]).matmul(sign.clone())
+        let clean=input.mask_fill(invalid.clone(),0.0).reshape([batch,heads,tokens,width/2,2]);
+        let even=clean.clone().slice([0..batch,0..heads,0..tokens,0..width/2,0..1]);
+        let odd=clean.slice([0..batch,0..heads,0..tokens,0..width/2,1..2]);
+        let paired=Tensor::cat(vec![even.clone(),odd.clone().neg(),odd,even],4)
             .reshape([batch,heads,tokens,width,2]);
         (paired*coefficients.clone()).sum_dim(4).reshape([batch,heads,tokens,width]).mask_fill(invalid.clone(),0.0)
     };

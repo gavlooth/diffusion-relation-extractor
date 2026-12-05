@@ -98,7 +98,9 @@ fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, off
     #[unroll]
     for channel in 0..channels {
         let d = lane + channel * lane_width;
-        if d < width { output[ob + d * output_stride] = accum[channel] / total; }
+        if d < width {
+            output[ob + d * output_stride] = if total > 0.0_f32 { accum[channel] / total } else { 0.0_f32 };
+        }
     }
     if lane == 0 {
         let destination = slot * normalization.stride(0) + head * normalization.stride(1);
@@ -173,7 +175,7 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
             dot = plane_sum(dot);
             gv = plane_sum(gv);
         }
-        let probability = (dot * scale - maximum).exp() / total;
+        let probability = if total > 0.0_f32 { (dot * scale - maximum).exp() / total } else { 0.0_f32 };
         let ds = probability * (gv - correction) * scale;
         #[unroll]
         for channel in 0..channels {
@@ -249,8 +251,12 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
             gv = plane_sum(gv);
         }
         let normalization_offset = other * normalization.stride(0) + head * normalization.stride(1);
-        let probability = (dot * scale - normalization[normalization_offset]).exp()
-            / normalization[normalization_offset + normalization.stride(2)];
+        let other_total = normalization[normalization_offset + normalization.stride(2)];
+        let probability = if other_total > 0.0_f32 {
+            (dot * scale - normalization[normalization_offset]).exp() / other_total
+        } else {
+            0.0_f32
+        };
         let ds = probability * (gv - correction) * scale;
         #[unroll]
         for channel in 0..channels {

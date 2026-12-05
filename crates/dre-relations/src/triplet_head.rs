@@ -421,11 +421,13 @@ impl TripletDenoiser {
             let document=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
                 .mean_dim(1).reshape([1,h]);
             let slot=match (slot_indices.first(),slot_indices.last()) {
-                (Some(&first),Some(&last))=>{
-                    if last+1-first!=slot_indices.len(){
-                        return Err("count law reads a document's slots as one contiguous run".into());
-                    }
+                (Some(&first),Some(&last)) if last+1-first==slot_indices.len()=>{
                     step.hidden.clone().slice([prior.row..prior.row+1,first..last+1,0..h]).mean_dim(1).reshape([1,h])
+                }
+                (Some(_),Some(_))=>{
+                    let indices=int(slot_indices.iter().map(|&query|query as i32).collect(),[slot_indices.len()],&device);
+                    step.hidden.clone().slice([prior.row..prior.row+1,0..plan.slots_per_row(),0..h])
+                        .select(1,indices).mean_dim(1).reshape([1,h])
                 }
                 _=>Tensor::zeros([1,h],&device),
             };
@@ -450,6 +452,7 @@ impl TripletDenoiser {
     /// `count_log_probabilities` with the count fit's dropout on the two pooled projections
     /// (`pooled_mask` `[B, 2 COUNT_POOLED_WIDTH]`); `None` everywhere else.
     pub fn count_log_probabilities_masked(&self,inputs:&[CountLawInput],device:&Device,pooled_mask:Option<Tensor<2>>)->Tensor<2>{
+        if inputs.is_empty() { return Tensor::zeros([0,0],device); }
         let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),self.hidden);
         let pooled=Tensor::cat(inputs.iter().map(|input|input.pooled.clone()).collect(),0);
         let projected=Tensor::cat(vec![self.count_document.forward(pooled.clone().slice([0..batch,0..h])),
