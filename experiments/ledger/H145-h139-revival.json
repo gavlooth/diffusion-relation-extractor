@@ -1,0 +1,57 @@
+{
+  "id": "H145-h139-revival",
+  "created": "2026-12-06T07:02:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "base": "40f96697 (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups)",
+  "claim": "Moving H139's revision MLP out of the neural global clip and weight decay into an unclipped 1e-3 parameter group, supervising strictly on own-trajectory rows (excluding 100%-correct forward rows) with duplicate-aware partial-label targets and small 1e-2 remask_out weight init will revive H139 from 0/105,696 reopens to active wrong-field revision, reducing terminal raw duplicates and improving settled-to-terminal gold NLL.",
+  "mechanism": "Extra adaptation repairing H139 (docs/references/soft_diffusion.md 'Extra adaptation — learned field revision'). Four targeted fixes: (1) Place denoiser.remask_in, denoiser.remask_hidden, denoiser.remask_out in an unclipped, zero-weight-decay AdamW group at GATE_LEARNING_RATE (1e-3) in production_optimizer_with_rates and unclipped_parameters so w(t) global clip scales (~1e-3) and WD=0.05 no longer crush hidden gradients into Adam epsilon. (2) Supervise remask_loss strictly on own-trajectory rows (doc.own == true), normalizing over active scored own rows instead of total microbatch rows so 100%-correct forward rows (has_held_law = 0) stop flooding BCE with keep targets. (3) Duplicate-aware partial-label supervision: on any own-trajectory slot not assigned a gold fact whose revealed fields agree with a gold fact already placed on another slot, mark its revealed unsupplied fields as Some(true) (wrong/reopen) instead of None; still exact under partial labels because a duplicate of an already-placed fact is strictly redundant. (4) Initialize remask_out.weight at Normal(0, 1e-2) with zero bias (via convert_bundle migrate --reset denoiser.remask_out.weight --reset denoiser.remask_out.bias) so hidden layers receive immediate nonzero gradient on update 1 while initial logits remain near zero.",
+  "code_facts": {
+    "optimizer_groups": "src/train/production_loop.rs:185-217 defines SOFT_MASK and GATES unclipped zero-WD ParamGroups and unclipped_parameters(model); remask_in/remask_hidden/remask_out currently fall into the default clipped WD=0.05 group.",
+    "remask_init": "crates/dre-relations/src/triplet_head.rs:218-221 initializes remask_out with Initializer::Zeros, giving exact zero gradient to remask_hidden and remask_in on step 1 while bias drifts negative.",
+    "remask_targets": "src/train/production_triplet.rs:290-326 defines remask_targets and remask_loss; lines 935-947 currently populate revisions for both forward (!doc.own) and own (doc.own) rows, and unassigned partial slots return [None; 5] even when duplicating an already-placed gold fact.",
+    "loss_normalization": "src/train/production_triplet.rs:1276 sums revision_loss across all rows and divides by normalizer (all microbatch documents), diluting own-row revision gradients by ~2x."
+  },
+  "cost_estimate": "Zero new parameters, zero new tensors, and zero added FLOPs: reuses the exact existing 1.62M-param H139 MLP and pre-opening circuit pass. Excluding forward rows from remask_targets reduces host target work slightly.",
+  "d1_d10_check": "Preserves D1-D10 with zero deviations: restores functional D2 revisability of unsupplied fields, keeps supplied fields fixed, keeps exact circuit-only output (D8) and train/extract state parity (D6).",
+  "confounders": [
+    "Unclipped 1e-3 LR + 1e-2 remask_out init could transiently raise false-positive reopens on early steps before the hidden layers calibrate; track both wrong-field and right-field reopen counts and AUROC.",
+    "Duplicate-aware partial targets only flag duplicates of labelled gold facts, not unlabelled duplicates; verify overall duplicate share drops without collapsing distinct recall.",
+    "Single-checkpoint F1 swings do not decide capability; evaluate intermediate H139 signals (reopen rate, wrong-vs-right AUROC, returned_changed, settled-to-terminal gold NLL) alongside paired multi-checkpoint trend."
+  ],
+  "signature": [
+    {"metric": "h139_reopen_rate", "direction": "up", "min_effect": 0},
+    {"metric": "h139_wrong_field_auroc", "direction": "up", "min_effect": 0},
+    {"metric": "terminal_raw_duplicate_share", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "terminal_fixed_gold_nll", "direction": "not_up", "tolerance": 0},
+    {"metric": "terminal_judged_recall", "direction": "not_down", "tolerance": 0}
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "Pending DGX hardest-batch replay timing + peak VRAM beside baseline main 40f96697 (Cost before build).",
+      "purpose": "Confirm zero added update time or peak VRAM on the scanned hardest facts and tokens/spans batches, finite gradients across all parameter groups including unclipped remask group, and zero OOMs/drops."
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "command": "Pending paired 26-update DGX probe from v21 10651 (migrated via convert_bundle migrate --reset denoiser.remask_out.weight --reset denoiser.remask_out.bias) scored on the 12-document native validation roster.",
+      "purpose": "Verify non-zero H139 reopens (> 1%), positive wrong-vs-right AUROC, returned_changed > 0, lower raw duplicate share, and non-regressing D9 first/settled/terminal gold NLL and recall."
+    }
+  ],
+  "decision_rule": {
+    "command": "experiments/tools/runner.mjs + experiments/tools/decide.mjs",
+    "note": "Cost-before-build replay must pass first (zero slowdown/OOM/drop). Tier 3 judges intermediate H139 activation (reopen rate, AUROC, duplicate share) and D9 settled-to-terminal NLL."
+  },
+  "review": {
+    "status": "pending",
+    "notes": "Submitted for independent falsification-critic review."
+  },
+  "decision": null
+}

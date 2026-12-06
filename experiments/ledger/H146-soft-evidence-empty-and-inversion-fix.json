@@ -1,0 +1,54 @@
+{
+  "id": "H146-soft-evidence-empty-and-inversion-fix",
+  "created": "2026-12-06T07:02:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "base": "40f96697 (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups)",
+  "claim": "Removing the 4x redundant endpoint_missing copies from empty_leaves, locally normalizing endpoint soft evidence inside each endpoint's Eq.(10) leaf normalizer, and replacing -inf -> 0.0 in evidence_log with per-slot/field minimum finite log-probability will eliminate the ~20-nat soft-evidence EMPTY bias and zero-mass inversion, turning the fixed-frame soft-evidence gold logP delta positive.",
+  "mechanism": "Repair of two bugs in soft evidence (docs/architecture_review_20261206.md A5/WP-2.2): (1) In chain_circuit.rs:648-666 (empty_leaves), delete the 4x redundant virtual_evidence.end sum so EMPTY carries relation's soft evidence m_0(EMPTY)^{kappa_0 lambda_0} once, and in ChainCall::bank include endpoint bank.soft inside endpoint Eq.(10) local normalization log_product(potential + soft, table) (with corresponding exact derivative in chain_likelihood.rs) so endpoint soft evidence shapes which token/span wins without penalizing the positive branch against EMPTY by 4 * H(endpoint). Relation soft evidence continues to compete symmetrically across EMPTY and all positive relation classes. (2) In triplet_head.rs:903-906 (evidence_log), replace log.mask_fill(impossible, 0.0) with replacing -inf by the row's minimum finite log mass (or 0.0 when an entire row is -inf/inactive) so a previously zero-mass legal value never receives a larger factor (1.0) than a positive-probability value while staying finite and revisable (D2).",
+  "code_facts": {
+    "empty_leaves_5x": "crates/dre-relations/src/chain_circuit.rs:659-666 adds bank.soft[no_relation] once at line 659 and then adds virtual_evidence.end summed over fields 1..5 at lines 660-666 (4 additional copies of log m_0(EMPTY)).",
+    "endpoint_bank_norm": "crates/dre-relations/src/chain_circuit.rs:514-565 computes endpoint bank.normaliser from bank.potential without bank.soft, causing high-entropy endpoint soft factors to shrink positive leaves relative to EMPTY.",
+    "evidence_log_inversion": "crates/dre-relations/src/triplet_head.rs:903-906 maps -inf (m == 0) to 0.0 (exp(0) == 1.0 > m^kappa for all 0 < m < 1)."
+  },
+  "cost_estimate": "Zero new parameters and slightly lower memory/compute (deletes virtual_evidence.end tensor scatter/sum on empty_leaves and reuses existing endpoint log_product normalizer with potential + soft).",
+  "d1_d10_check": "Strictly preserves D2 and D3: soft evidence remains zero at rho = 0, grows monotonically with rho, stays finite over full legal support (never hard-excluding values), applies to the current encoder-conditioned circuit, and keeps exact circuit normalization (D8).",
+  "confounders": [
+    "Existing trained soft_evidence raw parameters were pushed low/defensive under the 5x EMPTY bias; test both fixed-checkpoint ablation (zero-shot diagnostic) and post-reset warm-start via convert_bundle migrate --reset denoiser.soft_evidence.",
+    "Exact circuit likelihood gradient tests (chain_circuit_tests) must verify finite-difference derivative parity after endpoint bank.normaliser includes bank.soft."
+  ],
+  "signature": [
+    {"metric": "fixed_frame_soft_evidence_gold_log_p_delta", "direction": "up", "min_effect": 0},
+    {"metric": "terminal_fixed_gold_nll", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "terminal_judged_recall", "direction": "not_down", "tolerance": 0},
+    {"metric": "empty_calibration_error", "direction": "not_up", "tolerance": 0}
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "Pending CPU/CUDA exact f64 enumeration + finite-difference gradient check + DGX hardest-batch replay timing/VRAM beside baseline main 40f96697 (Cost before build).",
+      "purpose": "Confirm exact normalized circuit probability sums, exact gradient parity, and non-regressing hardest-batch wall time and peak VRAM."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 10,
+      "command": "Pending fixed-checkpoint SoftMaskRestart diagnostic on v21 10650 comparing fixed-frame gold logP with vs without soft evidence (old vs fixed soft evidence) on the 12-document roster.",
+      "purpose": "Measure the immediate zero-training effect on fixed-frame gold logP and EMPTY odds before running a Tier 3 adaptation probe."
+    }
+  ],
+  "decision_rule": {
+    "command": "experiments/tools/runner.mjs + experiments/tools/decide.mjs",
+    "note": "Exact normalization/gradient parity and Cost-before-build pass first; Tier 2 measures fixed-frame soft-evidence gold logP delta on v21 10650 before Tier 3."
+  },
+  "review": {
+    "status": "pending",
+    "notes": "Submitted for independent falsification-critic review."
+  },
+  "decision": null
+}

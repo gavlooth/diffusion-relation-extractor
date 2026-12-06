@@ -1,0 +1,54 @@
+{
+  "id": "H148-span-prior-ordering-and-log-band",
+  "created": "2026-12-06T07:02:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "base": "40f96697 (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups)",
+  "claim": "Applying SpanPrior token_priors before PointerHead computes expected_start, replacing the 54-step linear span_band loop with a single log-space banded logsumexp with a learned out-of-band scalar and softplus(span_pair_strength), and fixing SpanPrior::token_priors' variable-denominator +3.33 edge bias will improve span boundary exactness and endpoint gold logP while reducing denoiser latency and tape memory.",
+  "mechanism": "Completes WP-2.4 (docs/architecture_improvement_plan.md): (1) Add cache.token_priors to start token logits BEFORE PointerHead computes expected_*_start (crates/dre-relations/src/triplet_head.rs:425-430) so PointerHead and span_band condition on the same start distribution. (2) Replace the 54-step for w in 1..max_width cat loop (triplet_head.rs:443-448) with a single log-space banded marginalization logsumexp_s(log P(s) + band[s, e - s]) over 0 <= e - s < max_width, using a learned out-of-band scalar fallback (replacing hardcoded 0.0 so invalid in-band spans are never penalized more than out-of-band widths > 28) and softplus(span_pair_strength) so pairing strength stays non-negative. (3) Replace variable-denominator log-mean-exp in SpanPrior::token_priors (span_prior.rs:268-281) with fixed-denominator log-sum-exp - ln(max_width), removing the +3.33 artificial boost on document boundary tokens.",
+  "code_facts": {
+    "prior_ordering": "crates/dre-relations/src/triplet_head.rs:425-429 calls pointer_head.features(...) before adding cache.token_priors, so expected_start ignores token_priors while span_band uses post-prior start logits.",
+    "band_loop": "crates/dre-relations/src/triplet_head.rs:443-453 runs 2 * 27 = 54 sequential slice+cat ops in linear space with un-constrained span_pair_strength and 0.0 out-of-band fallback.",
+    "edge_bias": "crates/dre-relations/src/span_prior.rs:268-281 divides by values.len() (1 at doc edge vs 28 interior), adding +ln(28) = +3.33 nats to boundary tokens."
+  },
+  "cost_estimate": "Adds 2 scalar parameters (out-of-band fallback per role, 8 bytes) and eliminates 54 slice+cat ops + autodiff tape nodes per denoiser call. Net denoiser latency and memory decrease.",
+  "d1_d10_check": "Strictly preserves D1-D10: full legal endpoint support retained in PointerHead and exact circuit.",
+  "confounders": [
+    "Existing span_pair_strength values were learned under the linear-space loop; reset span_pair_strength cleanly via convert_bundle migrate --reset denoiser.span_pair_strength so softplus(span_pair_strength) starts at a clean scale.",
+    "Removing the +3.33 edge bias changes unary token prior magnitudes at document boundaries; verify endpoint gold logP on both interior and boundary entities."
+  ],
+  "signature": [
+    {"metric": "endpoint_exact_share", "direction": "up", "min_effect": 0},
+    {"metric": "terminal_fixed_gold_nll", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "terminal_judged_recall", "direction": "not_down", "tolerance": 0},
+    {"metric": "boundary_no_answer_rate", "direction": "not_up", "tolerance": 0}
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "Pending SpanPrior + TripletDenoiser CPU/CUDA parity & gradient tests + DGX hardest-batch replay timing/VRAM beside baseline main 40f96697 (Cost before build).",
+      "purpose": "Confirm zero boundary edge bias on uniform logits, exact log-space banded marginalization, finite gradients, and faster/lower-VRAM denoiser execution."
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "command": "Pending paired 26-update DGX probe from v21 10651 (migrated via convert_bundle migrate) scored on the 12-document native validation roster.",
+      "purpose": "Measure span boundary exactness, boundary_no_answer rate, and D9 fixed/rematched gold NLL."
+    }
+  ],
+  "decision_rule": {
+    "command": "experiments/tools/runner.mjs + experiments/tools/decide.mjs",
+    "note": "Unit checks + Cost-before-build pass first; Tier 3 judges endpoint exactness, boundary_no_answer, and D9 gold NLL."
+  },
+  "review": {
+    "status": "pending",
+    "notes": "Submitted for independent falsification-critic review."
+  },
+  "decision": null
+}
