@@ -11,46 +11,89 @@ fn example() -> (ProductionExample, RelationExtractorConfig) {
 }
 
 #[test]
-fn remask_targets_accept_canonical_aliases_and_skip_unknown_or_supplied_fields_cpu(){
+fn h154_label_regression_complete_aliases_and_supplied_fields_cpu() {
     use dre_relations::field_state::FieldConstraint;
-    let device=Device::ndarray();
-    let layout=DocumentLayout::one_document_per_row(&[4],4);
-    let plan=SlotPlan::queries(&layout,&[vec![3]]).unwrap();
-    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,4,2],&device),&[
-        SourcePointerDocument{row:0,document:0,first_token:0,text:"abcd",token_offsets:&[(0,1),(1,2),(2,3),(3,4)]}
-    ],Tensor::zeros([2],&device)).unwrap();
-    let domains=RelationDomains::all(&plan,3,0,&device);
-    let reference=FieldReference::new(&plan,&context).unwrap();
-    let first=RawAlternative{tokens:[1,0,0,3,3],bytes:[0,1,0,1]};
-    let second=RawAlternative{tokens:[1,1,1,3,3],bytes:[0,1,0,1]};
-    let gold=GoldTriplet{entity_triple:[0,1,1],label:1,alternatives:vec![first,second.clone()]};
-    let assignment=GoldTriplet::assignment(&second);
-    let constraints=[Some(FieldConstraint{values:assignment.clone(),known:[false,false,true,false,false]}),None,None];
-    let mut state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap()
-        .with_supplied(&constraints,&reference,&domains).unwrap();
-    let canonical=state.canonical_assignment(0,&assignment).unwrap();
-    state.reveal(0,0,1).unwrap();
-    state.reveal(0,1,canonical[1]).unwrap();
-    let gold_slice=std::slice::from_ref(&gold);
-    assert_eq!(remask_targets(&state,0,Some(&gold),gold_slice,&[None],false).unwrap(),[Some(false),Some(false),None,None,None]);
+    let device = Device::ndarray();
+    let layout = DocumentLayout::one_document_per_row(&[4], 4);
+    let plan = SlotPlan::queries(&layout, &[vec![3]]).unwrap();
+    let context = SourcePointerContext::new(
+        &plan,
+        Tensor::zeros([1, 4, 2], &device),
+        &[SourcePointerDocument {
+            row: 0,
+            document: 0,
+            first_token: 0,
+            text: "abcd",
+            token_offsets: &[(0, 1), (1, 2), (2, 3), (3, 4)],
+        }],
+        Tensor::zeros([2], &device),
+    )
+    .unwrap();
+    let domains = RelationDomains::all(&plan, 3, 0, &device);
+    let reference = FieldReference::new(&plan, &context).unwrap();
+    let first = RawAlternative {
+        tokens: [1, 0, 0, 3, 3],
+        bytes: [0, 1, 0, 1],
+    };
+    let second = RawAlternative {
+        tokens: [1, 1, 1, 3, 3],
+        bytes: [0, 1, 0, 1],
+    };
+    let gold = GoldTriplet {
+        entity_triple: [0, 1, 1],
+        label: 1,
+        alternatives: vec![first, second.clone()],
+    };
+    let assignment = GoldTriplet::assignment(&second);
+    let constraints = [
+        Some(FieldConstraint {
+            values: assignment.clone(),
+            known: [false, false, true, false, false],
+        }),
+        None,
+        None,
+    ];
+    let mut state = MaskedState::hidden(&plan, &domains, &reference, 3, 0)
+        .unwrap()
+        .with_supplied(&constraints, &reference, &domains)
+        .unwrap();
+    let canonical = state.canonical_assignment(0, &assignment).unwrap();
+    state.reveal(0, 0, 1).unwrap();
+    state.reveal(0, 1, canonical[1]).unwrap();
+    assert_eq!(
+        remask_targets(&state, 0, Some(&gold)).unwrap(),
+        [Some(false), Some(false), None, None, None]
+    );
     // The impossible other reveal must not turn a correct boundary into a revision target.
-    state.reveal(0,3,reference.canonical_index(0,PointerEndpoint{token:2,byte_offset:0}).unwrap()).unwrap();
-    assert_eq!(remask_targets(&state,0,Some(&gold),gold_slice,&[None],false).unwrap(),[Some(false),Some(false),None,Some(true),None]);
-    // Partially revealed unassigned slot on a partial document stays unscored (D4: may complete to another unlabelled fact).
-    state.reveal(1,0,1).unwrap();
-    state.reveal(2,0,0).unwrap();
-    assert_eq!(remask_targets(&state,1,None,gold_slice,&[None],false).unwrap(),[None;CHAIN_FIELDS]);
-    assert_eq!(remask_targets(&state,1,None,gold_slice,&[None],true).unwrap(),[Some(true),None,None,None,None]);
-    assert_eq!(remask_targets(&state,2,None,gold_slice,&[None],true).unwrap(),[Some(false),None,None,None,None]);
-    // H145: when slot 1 is the SOLE fully revealed occurrence of gold (slot 0 only partially revealed),
-    // slot 1 is the complete keeper (`Some(1)`) and MUST NOT be taught to erase itself on partial docs.
-    let dup_canonical=state.canonical_assignment(1,&assignment).unwrap();
-    for field in 1..CHAIN_FIELDS { state.reveal(1,field,dup_canonical[field]).unwrap(); }
-    assert_eq!(remask_targets(&state,1,None,gold_slice,&[Some(1)],false).unwrap(),[None;CHAIN_FIELDS]);
-    // When another distinct slot (`Some(0)`) is ALREADY a complete keeper of gold, slot 1 IS marked duplicate.
-    assert_eq!(remask_targets(&state,1,None,gold_slice,&[Some(0)],false).unwrap(),[Some(true);CHAIN_FIELDS]);
-    // If no complete keeper exists, unassigned slot stays unscored on partial documents.
-    assert_eq!(remask_targets(&state,1,None,gold_slice,&[None],false).unwrap(),[None;CHAIN_FIELDS]);
+    state
+        .reveal(
+            0,
+            3,
+            reference
+                .canonical_index(
+                    0,
+                    PointerEndpoint {
+                        token: 2,
+                        byte_offset: 0,
+                    },
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        remask_targets(&state, 0, Some(&gold)).unwrap(),
+        [Some(false), Some(false), None, Some(true), None]
+    );
+    state.reveal(1, 0, 1).unwrap();
+    state.reveal(2, 0, 0).unwrap();
+    assert_eq!(
+        remask_targets(&state, 1, None).unwrap(),
+        [Some(true), None, None, None, None]
+    );
+    assert_eq!(
+        remask_targets(&state, 2, None).unwrap(),
+        [Some(false), None, None, None, None]
+    );
 }
 
 #[test]
@@ -256,6 +299,270 @@ fn supplied_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[
     let reference=FieldReference::new(&plan,&context).unwrap();
     MaskedState::revealed(&plan,&domains,&reference,labels,labels-1,assignments,reveal).unwrap()
         .with_supplied(supplied,&reference,&domains).unwrap()
+}
+
+#[test]
+fn h154_label_regression_partial_placement_and_complete_witness_cpu() {
+    use dre_relations::field_state::FieldConstraint;
+    let alternative = |tokens| RawAlternative {
+        tokens,
+        bytes: [0, 1, 0, 1],
+    };
+    let gold = [GoldTriplet {
+        entity_triple: [0, 1, 0],
+        label: 0,
+        alternatives: vec![alternative([0, 0, 0, 1, 1]), alternative([0, 0, 1, 1, 1])],
+    }];
+    let fact = GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let alias = GoldTriplet::assignment(&gold[0].alternatives[1]);
+    let order = [(0, 0.5)];
+    let (seed, key) = (331, 7);
+    let unknown = FieldAssignment {
+        relation: 1,
+        endpoints: fact.endpoints,
+    };
+    let state = shown_state(3, &[Some(unknown)], &[[true; CHAIN_FIELDS]]);
+    let placed = placed_facts(&state, 0..1, &gold, &order, None, seed, key);
+    assert!(
+        matches!(placed[0], Some((0, _))),
+        "at capacity the content matcher uses the only slot"
+    );
+    let mut targets = [[None; CHAIN_FIELDS]; 1];
+    partial_remask_targets(&state, 0..1, &placed, &gold, &mut targets).unwrap();
+    assert_eq!(
+        targets, [[None; CHAIN_FIELDS]; 1],
+        "an unknown partial fact stays unscored"
+    );
+
+    let relation = [true, false, false, false, false];
+    let state = shown_state(
+        3,
+        &[Some(fact.clone()), Some(fact.clone())],
+        &[relation, [true; CHAIN_FIELDS]],
+    );
+    let placed = placed_facts(&state, 0..2, &gold, &order, None, seed, key);
+    assert!(matches!(placed.as_slice(), [Some((0, _)), None]));
+    let mut targets = [[None; CHAIN_FIELDS]; 2];
+    partial_remask_targets(&state, 0..2, &placed, &gold, &mut targets).unwrap();
+    assert_eq!(
+        targets,
+        [[Some(false), None, None, None, None], [None; CHAIN_FIELDS]],
+        "a partial assignment does not erase the sole complete witness"
+    );
+
+    let supplied = [
+        None,
+        None,
+        Some(FieldConstraint {
+            values: alias.clone(),
+            known: [false, false, false, true, false],
+        }),
+        None,
+    ];
+    let state = supplied_state(
+        3,
+        &[
+            Some(fact.clone()),
+            Some(fact),
+            Some(alias.clone()),
+            Some(alias),
+        ],
+        &[
+            relation,
+            [true; CHAIN_FIELDS],
+            [true; CHAIN_FIELDS],
+            relation,
+        ],
+        &supplied,
+    );
+    let placed = placed_facts(&state, 0..4, &gold, &order, None, seed, key);
+    let mut targets = [[None; CHAIN_FIELDS]; 4];
+    partial_remask_targets(&state, 0..4, &placed, &gold, &mut targets).unwrap();
+    assert_eq!(
+        targets,
+        [
+            [Some(false), None, None, None, None],
+            [None; CHAIN_FIELDS],
+            [Some(true), Some(true), Some(true), None, Some(true)],
+            [None; CHAIN_FIELDS]
+        ],
+        "a complete alias repeats the protected witness, and a partial alias or supplied field is unscored"
+    );
+}
+
+#[test]
+fn h154_label_regression_uses_final_augmenting_assignment_cpu() {
+    use dre_relations::field_state::FieldConstraint;
+    let alternative = |tokens| RawAlternative {
+        tokens,
+        bytes: [0, 1, 0, 1],
+    };
+    let gold = [
+        GoldTriplet {
+            entity_triple: [0, 1, 0],
+            label: 0,
+            alternatives: vec![alternative([0, 0, 0, 1, 1])],
+        },
+        GoldTriplet {
+            entity_triple: [0, 1, 1],
+            label: 1,
+            alternatives: vec![alternative([1, 0, 0, 1, 1])],
+        },
+    ];
+    let fact = GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let reversed = GoldTriplet::assignment(&alternative([0, 1, 1, 0, 0]));
+    let state = supplied_state(
+        3,
+        &[Some(fact.clone()), Some(reversed)],
+        &[
+            [false, true, false, false, false],
+            [false, false, false, true, false],
+        ],
+        &[
+            None,
+            Some(FieldConstraint {
+                values: fact,
+                known: [true, false, false, false, false],
+            }),
+        ],
+    );
+    let placed = placed_facts(&state, 0..2, &gold, &[(0, 0.75), (1, 0.25)], None, 331, 7);
+    assert_eq!(
+        placed,
+        vec![Some((1, 0)), Some((0, 0))],
+        "augmentation moves the original keeper to fact 1"
+    );
+    let mut targets = [[None; CHAIN_FIELDS]; 2];
+    partial_remask_targets(&state, 0..2, &placed, &gold, &mut targets).unwrap();
+    assert_eq!(
+        targets,
+        [[None, Some(false), None, None, None], [None; CHAIN_FIELDS]],
+        "a supplied-only final assignment cannot establish that the generated field is wrong"
+    );
+}
+
+#[test]
+fn h154_label_regression_complete_newborn_displacement_cpu() {
+    use dre_relations::field_state::FieldConstraint;
+    let device = Device::ndarray();
+    let layout = DocumentLayout::one_document_per_row(&[2, 2], 2);
+    let documents = std::array::from_fn::<_, 2, _>(|row| SourcePointerDocument {
+        row,
+        document: 0,
+        first_token: 0,
+        text: "ab",
+        token_offsets: &[(0, 1), (1, 2)],
+    });
+    let frame = |counts: &[Vec<usize>]| {
+        let plan = SlotPlan::queries(&layout, counts).unwrap();
+        let domains = RelationDomains::all(&plan, 2, 1, &device);
+        let context = SourcePointerContext::new(
+            &plan,
+            Tensor::zeros([2, 2, 2], &device),
+            &documents,
+            Tensor::zeros([2], &device),
+        )
+        .unwrap();
+        let reference = FieldReference::new(&plan, &context).unwrap();
+        (plan, domains, reference)
+    };
+    let gold = [GoldTriplet {
+        entity_triple: [0, 1, 0],
+        label: 0,
+        alternatives: vec![RawAlternative {
+            tokens: [0, 0, 0, 1, 1],
+            bytes: [0, 1, 0, 1],
+        }],
+    }];
+    let fact = GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let mut prediction = fact.clone();
+    prediction.endpoints[0] = PointerEndpoint {
+        token: 1,
+        byte_offset: 0,
+    };
+    let supplied = Some(FieldConstraint {
+        values: fact,
+        known: [false, false, false, true, false],
+    });
+    let (before, before_domains, before_reference) = frame(&[vec![1], vec![1]]);
+    let (after, after_domains, after_reference) = frame(&[vec![1], vec![2]]);
+    let state = MaskedState::revealed(
+        &before,
+        &before_domains,
+        &before_reference,
+        2,
+        1,
+        &[None, Some(prediction)],
+        &[[false; CHAIN_FIELDS], [true, true, false, false, false]],
+    )
+    .unwrap()
+    .with_supplied(&[None, supplied], &before_reference, &before_domains)
+    .unwrap();
+    let order = [(0, 0.5)];
+    let (pre_owner, post_owner) = (before.slots_per_row(), after.slots_per_row());
+    let pre = placed_facts(
+        &state,
+        pre_owner..pre_owner + 1,
+        &gold,
+        &order,
+        None,
+        331,
+        7,
+    );
+    assert_eq!(pre, vec![Some((0, 0))]);
+    assert_eq!(
+        remask_targets(&state, pre_owner, Some(&gold[0])).unwrap(),
+        [Some(false), Some(true), None, None, None]
+    );
+    let expanded = state
+        .expanded(&after, &after_domains, &after_reference)
+        .unwrap();
+    assert_ne!(pre_owner, post_owner);
+    assert_eq!(
+        expanded.revealed_indices()[post_owner],
+        state.revealed_indices()[pre_owner]
+    );
+    assert_eq!(
+        expanded.supplied_indices()[post_owner],
+        state.supplied_indices()[pre_owner]
+    );
+    let placed = placed_facts(
+        &expanded,
+        post_owner..post_owner + 2,
+        &gold,
+        &order,
+        None,
+        331,
+        7,
+    );
+    assert_eq!(placed, vec![None, Some((0, 0))]);
+    let content = content_target(
+        &ChainEvidence::hidden(2),
+        &placed,
+        &gold,
+        Vec::new(),
+        true,
+        1,
+        after.tokens(),
+    );
+    assert_eq!(content.joint.fields[0][0], FieldEvidence::Values(vec![1]));
+    let mut targets = [[None; CHAIN_FIELDS]; 2];
+    complete_remask_targets(
+        &expanded,
+        post_owner,
+        &placed,
+        &gold,
+        &mut targets[pre_owner..pre_owner + 1],
+    )
+    .unwrap();
+    assert_eq!(
+        targets,
+        [
+            [None; CHAIN_FIELDS],
+            [Some(true), Some(true), None, None, None]
+        ],
+        "the existing logit is trained toward the post-opening EMPTY assignment and skips the supplied field"
+    );
 }
 
 /// H120: on a forward row the survivors hold the first slots in descending lifetime order, and
