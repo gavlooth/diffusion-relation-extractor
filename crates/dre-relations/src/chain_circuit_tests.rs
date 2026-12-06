@@ -219,6 +219,192 @@ fn h158_ordered_pair_real_same_token_requires_positive_raw_width_cpu() {
 }
 
 #[test]
+fn h158_streaming_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
+    use std::sync::Arc;
+    use crate::{chain_oracle::RawToy, pointer::SourceToken};
+
+    let toy = RawToy::new(0.65, true);
+    let mut condition = ChainEvidence::hidden(1);
+    condition.ordered_endpoints = true;
+    condition.slot_absent = vec![vec![TupleSet {
+        relations: vec![1],
+        subjects: vec![[RawToy::point(0), RawToy::point(2)]],
+        objects: vec![[RawToy::point(3), RawToy::point(3)]],
+    }]];
+    let mut target = ChainEvidence::hidden(1);
+    target.fields[0][RELATION] = values(&[1]);
+    target.fields[0][2] = FieldEvidence::EndpointValues(vec![RawToy::point(3)]);
+
+    let tuples = toy.tuples();
+    let allowed = |tuple: &Tuple| RawToy::contains(&condition, tuple)
+        && (tuple[0] == 0 || [(tuple[1], tuple[2]), (tuple[3], tuple[4])].into_iter()
+            .all(|(start, end)| start == 3 || end == 3 || start < end));
+    let weighted = |fixture: &RawToy, tuple: &Tuple| {
+        let factors = fixture.toy.virtual_values.as_ref().unwrap();
+        let mut log_weight = factors[RELATION][0][tuple[RELATION]];
+        if tuple[RELATION] != 0 {
+            for field in 1..CHAIN_FIELDS {
+                let point = RawToy::point(tuple[field]);
+                log_weight += factors[field][0][point.token] + fixture.byte_soft[field - 1][tuple[field]];
+            }
+        }
+        fixture.probability(tuple) * log_weight.exp()
+    };
+    let masses = |fixture: &RawToy| {
+        let mut total = 0.0;
+        let mut selected = 0.0;
+        for tuple in tuples.iter().filter(|tuple| allowed(tuple)) {
+            let probability = weighted(fixture, tuple);
+            total += probability;
+            if tuple[0] == 1 && tuple[2] == 3 { selected += probability; }
+        }
+        (total.ln(), total.ln() - selected.ln())
+    };
+    let oracle = |fixture: &RawToy| {
+        let (partition, nll) = masses(fixture);
+        partition * 0.7 + nll
+    };
+    let device = Device::cpu().autodiff();
+    let (mut call, logits, potentials) = toy.call_with_potentials(&device);
+    call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(
+        SourceToken { document: 0, start: 0, end: 2, valid_offsets: vec![0, 1, 2] },
+    )])]), vec![(0, 0, 0)]));
+    let partition = call.log_evidence(std::slice::from_ref(&condition));
+    let nll = call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition));
+    let (expected_partition, expected_nll) = masses(&toy);
+    close(host(partition.clone())[0], expected_partition);
+    close(host(nll.clone())[0], expected_nll);
+    let marginals = call.marginals(std::slice::from_ref(&condition));
+    let empty = weighted(&toy, &tuples[0]) / expected_partition.exp();
+    close(host(marginals.empty)[0], empty);
+    let subject_end = host(marginals.endpoints[1].clone());
+    close(subject_end[1], (-expected_nll).exp());
+    assert!(subject_end[1] > 0.0 && empty > 0.0);
+
+    let grads = (partition * 0.7 + nll).sum().backward();
+    let epsilon = 1e-5;
+    let derivative = |change: &dyn Fn(&mut RawToy, f64)| {
+        let (mut plus, mut minus) = (toy.clone(), toy.clone());
+        change(&mut plus, epsilon);
+        change(&mut minus, -epsilon);
+        (oracle(&plus) - oracle(&minus)) / (2.0 * epsilon)
+    };
+    for (field, logit) in logits.iter().enumerate() {
+        let gradients = host(logit.grad(&grads).unwrap());
+        for (byte, &actual) in gradients[..3].iter().enumerate() {
+            close(actual, derivative(&|fixture, shift| fixture.byte_logits[field][byte] += shift));
+        }
+        assert_eq!(&gradients[3..], &[0.0; 3]);
+        for (token, actual) in host(potentials[field + 1].grad(&grads).unwrap()).into_iter().enumerate() {
+            close(actual, derivative(&|fixture, shift| fixture.toy.potential[field + 1][0][token] += shift));
+        }
+    }
+}
+
+#[test]
+fn h158_streaming_ordered_pair_packed_aliases_match_explicit_unions_cpu() {
+    use crate::{plan::SlotPlan, pointer::{PointerEndpoint, SourcePointerContext, SourcePointerDocument}};
+    use dre_core::DocumentLayout;
+
+    let device = Device::cpu().autodiff();
+    device.seed(158);
+    let layout = DocumentLayout::packed(vec![vec![2, 1]], 4);
+    let plan = SlotPlan::queries(&layout, &[vec![2, 1]]).unwrap();
+    let source = [
+        SourcePointerDocument { row: 0, document: 0, first_token: 0, text: "aéz", token_offsets: &[(0, 3), (3, 4)] },
+        SourcePointerDocument { row: 0, document: 1, first_token: 2, text: "é", token_offsets: &[(0, 2)] },
+    ];
+    let point = |token, byte_offset| PointerEndpoint { token, byte_offset };
+    let none = point(4, 0);
+    // Both aliases of byte 3 remain separate atoms. Neither can end at that same byte.
+    let coordinates = [(point(0, 0), 0), (point(0, 1), 1), (point(0, 3), 3),
+        (point(1, 0), 3), (point(1, 1), 4), (none, 0)];
+    let mut pairs = Vec::new();
+    for &(start, start_byte) in &coordinates {
+        for &(end, end_byte) in &coordinates {
+            if start == none || end == none || (start.token <= end.token && start_byte < end_byte) {
+                pairs.push([start, end]);
+            }
+        }
+    }
+    let mut ordered = [ChainEvidence::hidden(2), ChainEvidence::hidden(1)];
+    ordered[0].ordered_endpoints = true;
+    // The explicit role pair API is positive evidence, so compare positive slots on both arms.
+    for slot in &mut ordered[0].fields { slot[RELATION] = values(&[1, 2]); }
+    ordered[0].fields[1][1] = FieldEvidence::EndpointValues(vec![point(0, 3), point(1, 0)]);
+    ordered[0].slot_absent = vec![Vec::new(), vec![TupleSet {
+        relations: vec![1],
+        subjects: vec![[point(0, 3), point(1, 1)], [point(1, 0), point(1, 1)]],
+        objects: vec![[none, point(0, 0)]],
+    }]];
+    let mut explicit = ordered.clone();
+    explicit[0].ordered_endpoints = false;
+    for slot in 0..2 {
+        for role in 0..2 { explicit[0].set_slot_endpoint_pairs(slot, role, pairs.clone()); }
+    }
+    let mut target = [ChainEvidence::hidden(2), ChainEvidence::hidden(1)];
+    target[0].fields[0][RELATION] = values(&[1]);
+    target[0].fields[1][2] = FieldEvidence::EndpointValues(vec![point(1, 1)]);
+    target[1].fields[0][RELATION] = values(&[2]);
+
+    let input = |dims: [usize; 3], phase: f32| float((0..dims.iter().product())
+        .map(|i| (i as f32 * 0.172 + phase).sin() * 0.4).collect(), dims, &device).require_grad();
+    let circuit = ChainCircuitConfig::new(4).with_states(4).with_gate_groups(2).init(&device);
+    let run = |condition: &[ChainEvidence]| {
+        let encoded = input([1, 4, 4], 0.7);
+        let context = SourcePointerContext::new(&plan, encoded.clone(), &source, Tensor::zeros([4], &device)).unwrap();
+        let classes = context.byte_classes;
+        let relation = input([1, 3, 3], 0.6);
+        let endpoints: [_; 4] = std::array::from_fn(|f| input([1, 3, 5], f as f32 + 0.2));
+        let byte_query = input([4, 3, classes], 0.1);
+        let byte_source = input([1, 5, classes], 0.3);
+        let gates = input([1, 3, 4], 0.5);
+        let heads = HeadOutputs {
+            relations: input([1, 3, 4], 2.2).reshape([3, 4]),
+            no_relation: 0,
+            relation_log_potential: relation.clone(),
+            endpoint_log_potential: endpoints.each_ref().map(|tensor|
+                tensor.clone().mask_fill(context.outside.clone(), f32::NEG_INFINITY)),
+            byte_conditionals: ByteConditionals { queries: byte_query.clone(), source: byte_source.clone() },
+            transition_log_gates: gates.clone().reshape([1, 3, 2, 2]),
+            initial_log_gates: input([1, 3, 2], 0.8),
+            virtual_evidence: None,
+        };
+        let call = circuit.call_with_slot_hidden(&context, &heads, 0.65, &input([1, 3, 4], 1.1));
+        let partition = call.log_evidence(condition);
+        let nll = call.event_nll(&target, condition);
+        let query = |slot, field| {
+            let conditioned = condition[0].fields[slot].clone();
+            let mut observed = conditioned.clone();
+            observed[field] = target[0].fields[slot][field].clone();
+            SlotQuery { slot, evidence: observed, condition: conditioned }
+        };
+        let queries = [query(0, RELATION), query(1, 2)];
+        let queried = call.slot_queries(condition, 0, &queries, &queries);
+        let scores = [
+            host(partition.clone()), host(nll.clone()), queried.log_condition, queried.log_evidence,
+            queried.relation.into_iter().flatten().collect(),
+        ];
+        let grads = (partition * 0.7 + nll).sum().backward();
+        let derivatives = [encoded, relation, byte_query, byte_source, gates]
+            .into_iter().chain(endpoints)
+            .map(|tensor| host(tensor.grad(&grads).unwrap())).collect::<Vec<_>>();
+        (scores, derivatives)
+    };
+    let (scores, derivatives) = crate::chain_partial::ORDERED_TEST_CHUNK_ROWS.with(|rows| {
+        let previous = rows.replace(Some(2));
+        let result = run(&ordered);
+        rows.set(previous);
+        result
+    });
+    let (explicit_scores, explicit_derivatives) = run(&explicit);
+    for (actual, expected) in scores.iter().chain(&derivatives).zip(explicit_scores.iter().chain(&explicit_derivatives)) {
+        assert_eq!(actual.len(), expected.len());
+        for (&actual, &expected) in actual.iter().zip(expected) { close(actual, expected); }
+    }
+}
+
+#[test]
 fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
     use burn::tensor::IndexingUpdateOp;
     use crate::{field_state::FieldReference, plan::SlotPlan,

@@ -230,6 +230,7 @@ impl ChainCall {
         let mut complements = derivatives.complements;
         let mut endpoint_rows = derivatives.endpoint_complements;
         let mut endpoint_values = derivatives.endpoint_values;
+        let mut ordered_endpoints = derivatives.ordered_endpoints;
         let aliases: [Option<Tensor<3, Bool>>; CHAIN_FIELDS] = std::array::from_fn(|field|
             plain_alias_rows(evidence, &derivatives.leaves[field], field, &mut endpoint_rows[field]));
         let field = |field: usize| {
@@ -372,6 +373,18 @@ impl ChainCall {
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, at, endpoint.derivative.neg(), add).reshape([documents, slots, states]);
             }
+            if let Some(ordered) = ordered_endpoints[field].take() {
+                let (token, bytes, ordered_table, ordered_normaliser) =
+                    ordered.into_gradients(byte_derivative.take(), self.temperature, &device);
+                score = score + token.clone();
+                table = table + ordered_table;
+                normaliser = normaliser + ordered_normaliser;
+                byte_derivative = Some(bytes);
+                sum_derivative = Some(match sum_derivative.take() {
+                    Some(sum) => sum - token,
+                    None => token.neg(),
+                });
+            }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = match (&empty_mass, &bank.empty_normaliser) {
                 (Some(_), Some(_)) => self.relation_normaliser_derivative(bank, normaliser, derivatives.empty.clone()),
@@ -493,6 +506,9 @@ impl ChainCall {
                     };
                     aliases = log_add(aliases, masses.reshape([documents, slots, classes, byte_classes]));
                 }
+            }
+            if let Some(ordered) = derivatives.ordered_endpoints[field].take() {
+                aliases = ordered.merge_aliases(aliases);
             }
             (token, Some(aliases))
         };
