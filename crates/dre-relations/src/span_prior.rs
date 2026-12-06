@@ -45,9 +45,6 @@ impl SpanPriorConfig {
             second: LinearConfig::new(self.scorer_width, self.scorer_width).init(device),
             second_norm: LayerNormConfig::new(self.scorer_width).with_epsilon(SCORER_NORM_EPSILON).init(device),
             output: LinearConfig::new(self.scorer_width, 1).init(device),
-            // This exact imported tensor is now the H-dimensional tuple-span
-            // representation, not a retained dormant byte decoder.
-            span_to_byte: LinearConfig::new(self.scorer_width, h).init(device),
             start_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
             end_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
             object_start_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
@@ -68,7 +65,6 @@ pub struct SpanPrior {
     pub second: Linear,
     pub second_norm: LayerNorm,
     pub output: Linear,
-    pub span_to_byte: Linear,
     /// Original named scalars remain actual subject parameters, preserving
     /// their imported IDs, Adam moments and local clocks.
     pub start_prior_strength: Param<Tensor<1>>,
@@ -179,23 +175,6 @@ impl SpanPrior {
             logits.push(self.output.forward(self.scored_features(&cache, tile)).reshape([tile.len()]));
         }
         SpanPriorOutput { spans, logits: Tensor::cat(logits, 0), cache, max_width: self.max_width }
-    }
-    /// Arbitrary valid tuple spans use the SAME imported source/width/scorer
-    /// encoder. A span wider than training W remains legal; only its feature
-    /// embedding uses the final width bucket. No admission or truncation occurs.
-    pub fn span_representations(&self, cache: &SpanPriorCache, spans: &[SpanInterval]) -> Result<Tensor<2>, String> {
-        let hidden = cache.source.dims()[2]; let device = cache.source.device();
-        for span in spans {
-            let &(first, last) = cache.document_ranges.get(span.row).and_then(|row| row.get(span.document))
-                .ok_or("span representation references an absent document")?;
-            if span.token_start < first || span.token_end > last || span.token_start >= span.token_end {
-                return Err("tuple span crosses source/document bounds or is empty".into());
-            }
-        }
-        if spans.is_empty() { return Ok(Tensor::zeros([0, hidden], &device)); }
-        let mut output = Vec::with_capacity(spans.len().div_ceil(self.span_chunk));
-        for tile in spans.chunks(self.span_chunk) { output.push(self.span_to_byte.forward(self.scored_features(cache, tile))); }
-        Ok(Tensor::cat(output, 0))
     }
     fn scored_features(&self, cache: &SpanPriorCache, spans: &[SpanInterval]) -> Tensor<2> {
         let [rows, tokens, hidden] = cache.source.dims(); let count = spans.len(); let device = cache.source.device();
@@ -343,31 +322,14 @@ mod tests {
         }
     }
     #[test]
-    fn arbitrary_tuple_spans_are_not_limited_by_prior_width_and_remain_attached() {
-        let device = Device::ndarray().autodiff(); let head = tiny(&device);
-        let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[5], 5), &device);
-        let source = float((0..20).map(|value| (value as f32 * 0.17).sin()).collect(), [1, 5, 4], &device).require_grad();
-        let output = head.forward(source.clone(), &layout);
-        assert!(output.spans.iter().all(|span| span.token_end - span.token_start <= 2));
-        let representation = head.span_representations(&output.cache, &[SpanInterval { row: 0, document: 0, token_start: 0, token_end: 5 }]).unwrap();
-        assert_eq!(representation.dims(), [1, 4]);
-        let gradients = representation.square().sum().backward();
-        let source_gradient = source.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
-        let projection_gradient = head.span_to_byte.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
-        for gradient in [source_gradient, projection_gradient] {
-            assert!(gradient.iter().any(|value| value.is_finite() && value.abs() > 1e-8));
-        }
-        assert!(head.span_representations(&output.cache, &[SpanInterval { row: 0, document: 1, token_start: 0, token_end: 1 }]).is_err());
-    }
-    #[test]
     fn packed_document_bounds_and_poisoned_padding_do_not_leak_into_features() {
         let device = Device::ndarray(); let head = tiny(&device);
         let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 1]], 4), &device);
         let mut data = vec![0.1f32; 16]; data[12..].fill(f32::NAN);
         let output = head.forward(float(data, [1, 4, 4], &device), &layout);
         assert!(output.logits.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|value| value.is_finite()));
-        assert!(head.span_representations(&output.cache, &[SpanInterval { row: 0, document: 0, token_start: 1, token_end: 3 }]).is_err());
-        assert!(head.span_representations(&output.cache, &[SpanInterval { row: 0, document: 1, token_start: 2, token_end: 3 }]).is_ok());
+        assert!(output.spans.iter().all(|span|span.token_end<=2||span.token_start>=2));
+        assert!(output.spans.contains(&SpanInterval {row:0,document:1,token_start:2,token_end:3}));
     }
 
     #[test]
@@ -384,20 +346,18 @@ mod tests {
             let output=head.forward(source.clone(),&layout);
             let indices=output.spans.iter().enumerate().filter_map(|(index,span)|(span.document==document).then_some(index as i32)).collect::<Vec<_>>();
             let count=indices.len();let logits=output.logits.select(0,int(indices,[count],&device));
-            let span=head.span_representations(&output.cache,&[SpanInterval{row:0,document,token_start:first,token_end:first+5}]).unwrap();
-            outputs.push((logits.to_data(),span.to_data()));
-            let gradients=(logits.square().sum()+span.square().sum()).backward();
+            outputs.push(logits.to_data());
+            let gradients=logits.square().sum().backward();
             let source_gradient=source.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
             assert!(source_gradient[..first*4].iter().chain(&source_gradient[(first+5)*4..]).all(|&value|value==0.0));
             derivatives.push(vec![source_gradient[first*4..(first+5)*4].to_vec(),
                 head.first.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(),
-                head.span_to_byte.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()]);
+                head.output.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()]);
         }
         for index in 1..3{
-            for (actual,expected) in [(&outputs[index].0,&outputs[0].0),(&outputs[index].1,&outputs[0].1)]{
-                for (a,b) in actual.try_to_vec_as::<f32>().unwrap().iter().zip(expected.try_to_vec_as::<f32>().unwrap()){
-                    assert!((a-b).abs()<3e-5*(1.0+b.abs()),"{a} != {b}");
-                }
+            for (a,b) in outputs[index].try_to_vec_as::<f32>().unwrap().iter()
+                .zip(outputs[0].try_to_vec_as::<f32>().unwrap()){
+                assert!((a-b).abs()<3e-5*(1.0+b.abs()),"{a} != {b}");
             }
             for (actual,expected) in derivatives[index].iter().zip(&derivatives[0]){
                 for (a,b) in actual.iter().zip(expected){assert!((a-b).abs()<5e-5*(1.0+b.abs()),"{a} != {b}");}

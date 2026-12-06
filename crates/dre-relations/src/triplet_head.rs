@@ -4,7 +4,7 @@
 //! evidence of hidden fields. The chain circuit
 //! (`chain_circuit`) reads these outputs. The revision head reads that call's circuit scores
 //! to decide which predicted fields become soft again.
-use std::sync::Arc;
+use std::{collections::BTreeMap,sync::Arc};
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -12,22 +12,22 @@ use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
-use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,HeldRows,ProjectedChainSource};
+use crate::chain_circuit::{CHAIN_FIELDS,ChainDocument,ConditionPass,HeldRows,ProjectedChainSource};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
-use crate::count_features::{COUNT_GROUPS,COUNT_SCALARS,COUNT_SCALAR_GROUPS,CountContext,StateMeasures,count_scalars,state_measures};
+use crate::count_features::{COUNT_CONDITIONING_WIDTH,COUNT_GROUPS,COUNT_SCALARS,COUNT_SCALAR_GROUPS,CountContext,StateMeasures,count_conditioning,count_scalars,state_measures};
 use crate::plan::{SlotPlan, SlotTensors, int};
-use crate::pointer::{ByteProjection, PointerHead, SourcePointerContext};
+use crate::pointer::{ByteProjection, PointerHead, PreparedPointerSource, SourcePointerContext};
 use crate::relation_domains::RelationDomains;
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
 /// Learned attention-pooling heads for document tokens and materialized slots (replaces R05 flat means).
 pub const COUNT_POOL_HEADS:usize=4;
 /// Units of each pooled-state projection of the count network (document, slots), generous per AGENTS.md.
 pub const COUNT_POOLED_WIDTH:usize=256;
-/// Inputs of `count_first`: the two pooled projections, ln(1+n̂), and the gated state scalars.
-pub const COUNT_FIRST_INPUTS:usize=2*COUNT_POOLED_WIDTH+1+COUNT_SCALARS;
+/// Inputs of `count_first`: the two pooled projections, document conditioning, ln(1+n̂), and the gated state scalars.
+pub const COUNT_FIRST_INPUTS:usize=2*COUNT_POOLED_WIDTH+COUNT_CONDITIONING_WIDTH+1+COUNT_SCALARS;
 /// Fourier input width and learned latent dimension of the missing-count value MLP (replaces R04 7-feature basis).
 pub const COUNT_VALUE_DIM:usize=64;
 pub const COUNT_LATENT:usize=64;
@@ -90,7 +90,8 @@ pub struct CountLawInput {
     pub change:StateMeasures,
     pub scalars:Vec<f32>,
     /// Concatenated attention pools of the document's source and relay states and of its
-    /// current slot states: `[1, 2 * COUNT_POOL_HEADS * h]`.
+    /// current slot states, followed by the document conditioning. Archived frames may omit the
+    /// conditioning values, whose contribution is then zero.
     pub pooled:Tensor<2>,
     /// The baseline's log weights of the missing count `m` on the legal support: the posterior of
     /// the H070 prior's count given `filled` survivors at the pass's level (H108, `CountPrior::missing_log_weights`).
@@ -99,7 +100,8 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
-const REMASK_FEATURES_PER_FIELD:usize=7;
+const REMASK_BASE_FEATURES_PER_FIELD:usize=7;
+const REMASK_FEATURES_PER_FIELD:usize=REMASK_BASE_FEATURES_PER_FIELD+2;
 
 enum RemaskOwners<'a> {
     None,
@@ -115,6 +117,97 @@ fn held_remask_features(log_p:f64)->[f32;2] {
     let q=-log_p.exp_m1();
     if q<=0.0 {return [0.0,0.0];}
     [(log_p/(1.0-log_p)) as f32,(-p*log_p-q*q.ln()) as f32]
+}
+
+fn complete_held_fact(state:&MaskedState,owner:usize,no_relation:usize)->Option<[usize;CHAIN_FIELDS]> {
+    let [Some(relation),Some(ss),Some(se),Some(os),Some(oe)]=state.owner_conditioning(owner) else{return None;};
+    if relation==no_relation {return None;}
+    let bytes=state.reference().boundaries(owner);
+    let (ss,se,os,oe)=(*bytes.get(ss)?,*bytes.get(se)?,*bytes.get(os)?,*bytes.get(oe)?);
+    (ss<se&&os<oe).then_some([relation,ss,se,os,oe])
+}
+
+/// Log of one plus the number of other slots holding the same directed fact.
+fn held_fact_repeats(documents:&[ChainDocument],state:&MaskedState,queries:usize,no_relation:usize)->Vec<f32> {
+    let mut feature=vec![0.0;state.owners()];
+    for document in documents {
+        let facts=document.slots.iter().filter_map(|&slot|{
+            let owner=document.row*queries+slot;
+            complete_held_fact(state,owner,no_relation).map(|key|(owner,key))
+        }).collect::<Vec<_>>();
+        let mut multiplicity=BTreeMap::new();
+        for &(_,key) in &facts {*multiplicity.entry(key).or_insert(0usize)+=1;}
+        for (owner,key) in facts {feature[owner]=(multiplicity[&key] as f32).ln();}
+    }
+    feature
+}
+
+fn held_log_margin(log_held:f32,log_other:f32)->Result<f32,String> {
+    match (log_held,log_other) {
+        (f32::NEG_INFINITY,other) if other.is_finite()=>Ok(-1.0),
+        (held,f32::NEG_INFINITY) if held.is_finite()=>Ok(1.0),
+        (held,other) if held.is_finite()&&other.is_finite()=>{
+            let margin=f64::from(held)-f64::from(other);
+            Ok((margin/(1.0+margin.abs())) as f32)
+        }
+        _=>Err("held replacement law has no finite canonical value".into()),
+    }
+}
+
+/// Gather the held event and the strongest different canonical event in one read.
+fn held_and_runner_up(law:Tensor<3>,indices:Tensor<3,Int>)->Result<Vec<f32>,String> {
+    use burn::tensor::IndexingUpdateOp;
+    let law=law.detach();
+    let held=law.clone().gather(2,indices.clone());
+    let absent=Tensor::full(indices.dims(),f32::NEG_INFINITY,&law.device());
+    let alternatives=law.scatter(2,indices,absent,IndexingUpdateOp::Assign).max_dim(2);
+    Tensor::cat(vec![held,alternatives],2).into_data().try_to_vec_as::<f32>()
+        .map_err(|error|format!("read held canonical margins: {error}"))
+}
+
+fn held_runner_up_features(step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
+    selected:Option<&[usize]>)->Result<Vec<f32>,String>{
+    let [batch,queries,_]=step.hidden.dims();
+    let device=step.hidden.device();
+    let _component=dre_core::profile::component("held_runner_up_features",||device.clone());
+    let documents=step.call.documents();
+    let mut margins=vec![0.0;batch*queries*CHAIN_FIELDS];
+    let selected=selected.map(|owners|{
+        let mut selected=vec![false;batch*queries];
+        for &owner in owners {selected[owner]=true;}
+        selected
+    });
+    for field in 0..CHAIN_FIELDS {
+        let mut indices=vec![0;batch*queries];
+        let mut owners=Vec::new();
+        let mut at=documents.iter().map(|document|vec![[false;CHAIN_FIELDS];document.slots.len()]).collect::<Vec<_>>();
+        for ((document,flags),at) in documents.iter().zip(&held.held).zip(&mut at) {
+            for ((&slot,flags),at) in document.slots.iter().zip(flags).zip(at) {
+                let owner=document.row*queries+slot;
+                if !flags[field]||selected.as_ref().is_some_and(|selected|!selected[owner]) {continue;}
+                let value=state.revealed_indices()[owner][field].ok_or("held field has no predicted value")?;
+                indices[owner]=i32::try_from(value).map_err(|_|"held canonical index is too large")?;
+                at[field]=true;
+                owners.push(owner);
+            }
+        }
+        if owners.is_empty() {continue;}
+        // Keep only one field's byte-law workspace live. The circuit uses its existing
+        // held-row table limit within that field and sums token aliases before ranking.
+        let mut laws=pass.left_out_canonical_marginals(&at,held,state.reference())?;
+        let (_,law)=laws.pop().ok_or("missing held replacement law")?;
+        let law=if field==0 {law.log_relation} else {law.log_endpoints[field-1].clone()};
+        let shape=law.dims();
+        if owners.iter().any(|&owner|indices[owner] as usize>=shape[2]) {
+            return Err("held value is outside the canonical replacement law".into());
+        }
+        let indices=int(indices,[batch,queries,1],&law.device());
+        let values=held_and_runner_up(law,indices)?;
+        for owner in owners {
+            margins[owner*CHAIN_FIELDS+field]=held_log_margin(values[owner*2],values[owner*2+1])?;
+        }
+    }
+    Ok(margins)
 }
 
 #[derive(Config, Debug)]
@@ -156,9 +249,12 @@ impl TripletDenoiserConfig {
             scalar((-centre).exp_m1().ln())];
         let embedding=Initializer::Normal {mean:0.0,std:0.02};
         let sparse=SparseGlobalAttentionConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
+        // The fresh band correction starts at one hundredth of its log score.
+        let span_pair_initial=0.01f64;
+        let span_pair_raw=span_pair_initial+(-(-span_pair_initial).exp_m1()).ln();
         // Zero gate outputs give W and ρ themselves (Eq.(11) with G = 1).
         let gate=|width:usize|LinearConfig::new(h,width).with_initializer(Initializer::Zeros).init(device);
-        TripletDenoiser {
+        let mut denoiser=TripletDenoiser {
             relation_mask:embedding.init([h],device),
             inactive_endpoint:embedding.init([4,h],device),
             // Extra adaptation (AGENTS.md "Faithful first"): replace the averaged R19 linear
@@ -171,8 +267,9 @@ impl TripletDenoiserConfig {
             slot_contrast:LinearConfig::new(2*h,h).init(device),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             soft_evidence:Initializer::Zeros.init([2],device),
-            span_pair_strength:Initializer::Zeros.init([2],device),
-            span_pair_oob:Initializer::Zeros.init([2],device),
+            span_pair_strength:Initializer::Constant {value:span_pair_raw}.init([2],device),
+            span_pair_oob_before:Initializer::Zeros.init([2],device),
+            span_pair_oob_wide:Initializer::Zeros.init([2],device),
             step_bias:Initializer::Normal {mean:0.0,std:0.02}.init([h],device),
             query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
@@ -210,20 +307,32 @@ impl TripletDenoiserConfig {
             // Generous learned count head (replaces R04 fixed 7-feature basis and R05 flat means):
             // 4-head learned attention pooling over document tokens and slots -> 256-wide projections,
             // 512-wide state MLP -> 64-dim latent scored against a learned 64 -> 256 -> 64 count-value MLP.
-            // `count_output` starts at zero so before fitting the law is the exact prior.
+            // A small final weight exposes both state and count-value layers to first-update gradients.
             count_doc_pool:LinearConfig::new(h,COUNT_POOL_HEADS).init(device),
             count_slot_pool:LinearConfig::new(h,COUNT_POOL_HEADS).init(device),
             count_document:LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device),
             count_slot:LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device),
             count_first:LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device),
             count_second:LinearConfig::new(512,512).init(device),
-            count_output:LinearConfig::new(512,COUNT_LATENT).with_initializer(Initializer::Zeros).init(device),
+            count_output:{
+                let mut layer=LinearConfig::new(512,COUNT_LATENT).with_bias(false)
+                    .with_initializer(Initializer::Normal {mean:0.0,std:1e-2}).init(device);
+                layer.bias=Some(Initializer::Zeros.init([COUNT_LATENT],device));
+                layer
+            },
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
             // H139, extra adaptation: two layers of twice the slot width let each decision
             // combine context and the circuit evidence from all five annotation fields.
-            remask_in:LinearConfig::new(h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD,2*h).init(device),
+            remask_in:{
+                let old_width=h+CHAIN_FIELDS*REMASK_BASE_FEATURES_PER_FIELD;
+                let new_width=h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD;
+                let mut layer=LinearConfig::new(old_width,2*h).init(device);
+                let extra=Tensor::zeros([new_width-old_width,2*h],device);
+                layer.weight=layer.weight.map(|weight|Tensor::cat(vec![weight,extra],0)).set_require_grad(true);
+                layer
+            },
             remask_hidden:LinearConfig::new(2*h,2*h).init(device),
             // H145: small Normal(0, 1e-2) weight with exact zero bias keeps initial logits near zero
             // while giving remask_hidden and remask_in immediate nonzero gradients on update 1.
@@ -237,7 +346,12 @@ impl TripletDenoiserConfig {
                 layer
             },
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
-        }
+        };
+        // H155: seed the fresh readout so task gradients reach the learned flow on its first update.
+        // The zero bias and the checkpoint's trained projection both retain their meaning.
+        let shape=denoiser.grassmann_flow.output.weight.dims();
+        denoiser.grassmann_flow.output.weight=Initializer::Normal {mean:0.0,std:1e-2}.init(shape,device);
+        denoiser
     }
 }
 
@@ -266,12 +380,13 @@ pub struct TripletDenoiser {
     /// (2026-11-02): effective strength κ = 9·σ(raw − offset) ∈ (0, 9) (D2/D3), giving the factor
     /// m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ).
     pub soft_evidence:Param<Tensor<1>>,
-    /// Learned start-conditioned end-bias strength per role (subject_end, object_end) applied to
-    /// SpanPrior's banded `[B, T, max_width]` interval scores (replaces R03 unary-only priors).
+    /// Raw start-conditioned end-bias strength per role. Softplus gives the positive
+    /// multiplier of SpanPrior's banded `[B, T, max_width]` interval scores.
     pub span_pair_strength:Param<Tensor<1>>,
-    /// H148: learned out-of-band/invalid-order fallback logit per role `[2]` inside log-space
-    /// `banded_span_bias` (initialized at 0.0 for exact neutrality when band == 0).
-    pub span_pair_oob:Param<Tensor<1>>,
+    /// Per-role fallback if the proposed end precedes its start.
+    pub span_pair_oob_before:Param<Tensor<1>>,
+    /// Per-role fallback for spans wider than the band and for NONE or inactive starts.
+    pub span_pair_oob_wide:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,
@@ -324,6 +439,7 @@ pub struct PreparedExtractionSource {
     tables:ProjectedChainSource,
     count_documents:Vec<CountDocument>,
     count_pool:Tensor<2>,
+    pointer:PreparedPointerSource,
 }
 
 /// One network and circuit call at a masked state.
@@ -415,7 +531,8 @@ impl TripletDenoiser {
         }).collect::<Result<Vec<_>,String>>()?;
         let count_pool=self.count_document_pool(context,&cache.projected_relays,&cache.doc_offsets,&count_documents);
         let tables=self.chain_circuit.project_source(context,relations);
-        cache.prepared_extraction=Some(PreparedExtractionSource{tables,count_documents,count_pool});
+        let pointer=ByteProjection::prepare_source(&self.pointer_head,context);
+        cache.prepared_extraction=Some(PreparedExtractionSource{tables,count_documents,count_pool,pointer});
         Ok(())
     }
 
@@ -425,10 +542,18 @@ impl TripletDenoiser {
         relations:&Tensor<2>,domains:&RelationDomains,reference:&FieldReference,query:Tensor<3>,
         packed_source:&crate::document_product::PreparedDocumentSource<'_>,start_embeddings:[Tensor<3>;2],start_revealed:[Tensor<3>;2],start_token_revealed:[Tensor<3>;2],no_relation:usize)->(Tensor<3>,HeadOutputs){
         let [batch,queries,h]=query.dims();let device=context.values.device();
+        let owned;
+        let pointer_source=match &cache.prepared_extraction {
+            Some(prepared)=>&prepared.pointer,
+            None=>{
+                owned=ByteProjection::prepare_source(&self.pointer_head,context);
+                &owned
+            }
+        };
         if queries==0 {
             let hidden=Tensor::zeros([batch,0,h],&device);
             let classes=context.byte_classes;
-            let byte_source=context.byte_source();
+            let byte_source=pointer_source.byte_logits.clone();
             let byte_queries=Tensor::zeros([4,0,classes],&device);
             let groups=self.gate_head.initial.weight.val().dims()[1];
             return (hidden,HeadOutputs {
@@ -469,13 +594,14 @@ impl TripletDenoiser {
         let after_graph=self.graph_final.forward(attended,slots).mask_fill(invalid.clone(),0.0);
         let after_grassmann=self.apply_document_grassmann_flow(after_graph,reference,false).0;
         let hidden=self.head_norm.forward(after_grassmann).mask_fill(invalid,0.0);
-        let mut pointer=self.pointer_head.features(hidden.clone(),context,packed_source,start_embeddings,start_revealed.clone(),cache.token_priors.as_ref());
+        let mut pointer=self.pointer_head.features(hidden.clone(),context,packed_source,start_embeddings,start_revealed.clone(),cache.token_priors.as_ref(),pointer_source);
         if let Some(band)=&cache.span_band {
             let tokens=context.none;
             let max_width=band.dims()[2].min(tokens);
             if max_width>0 {
-                let strengths=self.span_pair_strength.val();
-                let oobs=self.span_pair_oob.val();
+                let strengths=softplus(self.span_pair_strength.val(),1.0);
+                let before=self.span_pair_oob_before.val();
+                let wide=self.span_pair_oob_wide.val();
                 let band_slice=if band.dims()[2]==max_width {band.clone()} else {band.clone().slice([0..batch,0..tokens,0..max_width])};
                 let legal_ends=context.outside.clone().slice([0..batch,0..queries,0..tokens]).bool_not()
                     .bool_and(context.query_missing.clone().bool_not().expand([batch,queries,tokens]));
@@ -486,8 +612,8 @@ impl TripletDenoiser {
                         .mask_fill(context.query_missing.clone(),f32::NEG_INFINITY);
                     let fixed=start_revealed[role].clone().equal_elem(1.0).expand([batch,queries,tokens+1]);
                     let start_log=predicted.mask_where(fixed,start_token_revealed[role].clone().log());
-                    let end_bias=crate::span_band::banded_span_bias(start_log,band_slice.clone(),
-                        oobs.clone().slice([role..role+1]),legal_ends.clone());
+                    let outside=Tensor::cat(vec![before.clone().slice([role..role+1]),wide.clone().slice([role..role+1])],0);
+                    let end_bias=crate::span_band::banded_span_bias(start_log,band_slice.clone(),outside,legal_ends.clone());
                     let scaled=end_bias*strengths.clone().slice([role..role+1]).reshape([1,1,1]);
                     let full=Tensor::cat(vec![scaled,Tensor::zeros([batch,queries,1],&device)],2);
                     pointer.token[end_field]=(pointer.token[end_field].clone()+full)
@@ -500,7 +626,7 @@ impl TripletDenoiser {
         let relation_log_potential=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed)
             .reshape([batch*queries,h]).matmul(relations.clone().swap_dims(0,1))
             .div_scalar((h as f64).sqrt()).reshape([batch,queries,labels]));
-        let projection=ByteProjection::new(&pointer.byte_queries,context);
+        let projection=ByteProjection::new(&pointer.byte_queries,context,pointer_source);
         let groups=self.gate_head.initial.weight.val().dims()[1];
         let heads=HeadOutputs {
             relations:relations.clone(),no_relation,relation_log_potential,endpoint_log_potential:pointer.token,
@@ -699,6 +825,8 @@ impl TripletDenoiser {
         let mut log_probability=vec![0.0;batch*queries*CHAIN_FIELDS];
         let mut event_entropy=log_probability.clone();
         let mut has_held_law=log_probability.clone();
+        let mut repeats=log_probability.clone();
+        let repeats_by_owner=held_fact_repeats(step.call.documents(),state,queries,step.no_relation);
         for (document,scores) in step.call.documents().iter().zip(scores) {
             for (&slot,scores) in document.slots.iter().zip(scores) {
                 let offset=(document.row*queries+slot)*CHAIN_FIELDS;
@@ -708,13 +836,15 @@ impl TripletDenoiser {
                         log_probability[offset+field]=log_p;
                         event_entropy[offset+field]=entropy;
                         has_held_law[offset+field]=1.0;
+                        repeats[offset+field]=repeats_by_owner[offset/CHAIN_FIELDS];
                     }
                 }
             }
         }
+        let margin=held_runner_up_features(step,state,pass,held,owners)?;
         let floats=|values|crate::plan::float(values,dims,&device);
         let features=Tensor::cat(vec![step.hidden.clone().detach(),revealed,supplied,strength,entropy,
-            floats(log_probability),floats(event_entropy),floats(has_held_law)],2);
+            floats(log_probability),floats(event_entropy),floats(has_held_law),floats(repeats),floats(margin)],2);
         let selected = owners.map(|owners| {
             let count = owners.len();
             let indices = int(owners.iter().map(|&owner| owner as i32).collect(), [count], &device);
@@ -821,10 +951,24 @@ impl TripletDenoiser {
         if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
         let device=context.values.device();let h=self.hidden;
         let chain_docs=step.call.documents();
-        let marginals=step.own_posterior.as_ref().map(|posterior|step.call.field_marginals(posterior));
-        let empty_values=marginals.as_ref().map(|marginals|marginals.empty.clone().inner().to_data().try_to_vec_as::<f32>()
-            .map_err(|error|format!("cannot read pre-opening EMPTY marginals: {error}"))).transpose()?;
-        let empty_width=marginals.as_ref().map(|marginals|marginals.empty.dims()[1]).unwrap_or(0);
+        let [_,queries,labels]=step.heads.relation_log_potential.dims();
+        let posterior=step.own_posterior.as_ref();
+        // The head's finite potential support is the applied RelationDomains mask, before the
+        // posterior conditions on observations. A document without slots has no active domain here.
+        let count_features=if queries==0 {Vec::new()} else {
+            let legal=step.heads.relation_log_potential.clone().inner().is_finite().float().sum_dim(2);
+            let features=match posterior {
+                Some(posterior)=>Tensor::cat(vec![legal,step.call.field_marginals(posterior).relation.inner()],2),
+                None=>legal,
+            };
+            features.into_data().try_to_vec_as::<f32>()
+                .map_err(|error|format!("cannot read pre-opening relation features: {error}"))?
+        };
+        let feature_width=1+posterior.is_some() as usize*labels;
+        let slot_features=|row,query|{
+            let start=(row*queries+query)*feature_width;
+            &count_features[start..start+feature_width]
+        };
         let mut meta=Vec::with_capacity(priors.len());
         let mut seen=std::collections::BTreeSet::new();
         for (index,prior) in priors.iter().enumerate() {
@@ -838,11 +982,12 @@ impl TripletDenoiser {
                 return Err(format!("document ({},{}) already exceeds its operational slot limit",prior.row,prior.document));
             }
             let chain_index=chain_docs.iter().position(|document|document.row==prior.row&&document.slots==slot_indices);
-            let slot_empty=match (chain_index,empty_values.as_ref()) {
-                (Some(_),Some(empty_values))=>slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).collect::<Vec<_>>(),
-                _=>Vec::new(),
-            };
-            let (n_hat,empty_mass,filled)=if chain_index.is_some()&&empty_values.is_some() {
+            let legal_labels=slot_indices.first().map_or(0,|&query|slot_features(prior.row,query)[0] as usize);
+            let relation=if chain_index.is_some()&&posterior.is_some() {
+                slot_indices.iter().map(|&query|&slot_features(prior.row,query)[1..]).collect::<Vec<_>>()
+            } else {Vec::new()};
+            let slot_empty=relation.iter().map(|law|law[step.no_relation]).collect::<Vec<_>>();
+            let (n_hat,empty_mass,filled)=if chain_index.is_some()&&posterior.is_some() {
                 let empty_sum=slot_empty.iter().sum::<f32>();
                 let filled=(slot_indices.len() as f32-empty_sum).max(0.0);
                 // Simplification R06 (design choice): H108 plugs fractional expected occupancy into the negative-binomial survivor posterior as if it were observed count evidence; it does not marginalize over latent occupied-slot counts.
@@ -853,11 +998,11 @@ impl TripletDenoiser {
             // H108: the forward process's posterior of the missing count at this pass's level.
             let prior_log_masses=prior.prior.missing_log_weights(filled,prior.context.level,remaining)?;
             let range=plan.document_range(prior.row,prior.document);
-            meta.push((prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,range));
+            meta.push((prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,range,legal_labels,relation));
         }
         let n_docs=meta.len();
         if n_docs==0 {return Ok(Vec::new());}
-        let documents=meta.iter().map(|(prior,_,_,_,_,_,_,range)|(prior.row,prior.document,*range));
+        let documents=meta.iter().map(|(prior,_,_,_,_,_,_,range,..)|(prior.row,prior.document,*range));
         let doc_pooled=match prepared {
             Some(prepared) if documents.clone().eq(prepared.count_documents.iter().copied())=>prepared.count_pool.clone(),
             _=>self.count_document_pool(context,&step.doc_relays,&step.doc_offsets,&documents.collect::<Vec<_>>()),
@@ -886,7 +1031,7 @@ impl TripletDenoiser {
         let mut nonempty_pos=vec![None;n_docs];
         for (k,&doc_i) in nonempty.iter().enumerate() {nonempty_pos[doc_i]=Some(k);}
         let mut output=Vec::with_capacity(n_docs);
-        for (doc_i,(prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,_)) in meta.into_iter().enumerate() {
+        for (doc_i,(prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,range,legal_labels,relation)) in meta.into_iter().enumerate() {
             let document=doc_pooled.clone().slice([doc_i..doc_i+1,0..COUNT_POOL_HEADS*h]);
             let slot=match (nonempty_pos[doc_i],&slot_pooled_batch) {
                 (Some(k),Some(batch))=>batch.clone().slice([k..k+1,0..COUNT_POOL_HEADS*h]),
@@ -897,8 +1042,11 @@ impl TripletDenoiser {
             let measures=state_measures(state,&owners,&slot_empty,prior.context.previous.as_ref());
             let change=prior.context.previous.map_or(StateMeasures::default(),|previous|measures.minus(previous));
             let scalars=count_scalars(&measures,&change,&prior.context).to_vec();
+            let observed=owners.iter().map(|&owner|state.owner_conditioning(owner)).collect::<Vec<_>>();
+            let extra=count_conditioning(range.1+1-range.0,legal_labels,labels,step.no_relation,&observed,&relation);
+            let conditioning=crate::plan::float(extra.to_vec(),[1,COUNT_CONDITIONING_WIDTH],&device);
             output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass,filled,max_slots:prior.max_slots,
-                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot],1),slot_empty,measures,change,scalars,prior_log_masses});
+                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot,conditioning],1),slot_empty,measures,change,scalars,prior_log_masses});
         }
         Ok(output)
     }
@@ -916,7 +1064,23 @@ impl TripletDenoiser {
         if inputs.is_empty() { return Tensor::zeros([0,0],device); }
         let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),self.hidden);
         let pool_in=COUNT_POOL_HEADS*h;
-        let pooled=Tensor::cat(inputs.iter().map(|input|input.pooled.clone()).collect(),0);
+        let pooled_width=2*pool_in;
+        let mut pools=Vec::with_capacity(batch);
+        let mut extra=Vec::with_capacity(batch);
+        for input in inputs {
+            let [rows,width]=input.pooled.dims();
+            assert_eq!(rows,1,"a count input describes one document");
+            let conditioning=if width==pooled_width {
+                Tensor::zeros([1,COUNT_CONDITIONING_WIDTH],device)
+            } else {
+                assert_eq!(width,pooled_width+COUNT_CONDITIONING_WIDTH,"invalid count input width");
+                input.pooled.clone().slice([0..1,pooled_width..width])
+            };
+            pools.push(input.pooled.clone().slice([0..1,0..pooled_width]));
+            extra.push(conditioning);
+        }
+        let pooled=Tensor::cat(pools,0);
+        let extra=Tensor::cat(extra,0);
         let projected=Tensor::cat(vec![self.count_document.forward(pooled.clone().slice([0..batch,0..pool_in])),
             self.count_slot.forward(pooled.slice([0..batch,pool_in..2*pool_in]))],1);
         let projected=match pooled_mask {Some(mask)=>projected*mask,None=>projected};
@@ -928,7 +1092,7 @@ impl TripletDenoiser {
         let scalars=crate::plan::float(inputs.iter().flat_map(|input|input.scalars.iter().copied()).collect::<Vec<_>>(),[batch,COUNT_SCALARS],device)*gates;
         // Generous state vector scored against the learned Fourier count-value MLP (replaces R04 fixed basis).
         let state=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(
-            Tensor::cat(vec![projected,n_hat,scalars],1))))));
+            Tensor::cat(vec![projected,extra,n_hat,scalars],1))))));
         let fourier=crate::plan::float((0..width).flat_map(|missing|crate::pointer::position_features(missing,COUNT_VALUE_DIM)).collect::<Vec<_>>(),
             [width,COUNT_VALUE_DIM],device);
         let value_embeddings=self.count_value_out.forward(gelu(self.count_value_in.forward(fourier)));

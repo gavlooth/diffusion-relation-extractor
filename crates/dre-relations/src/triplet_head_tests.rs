@@ -63,6 +63,22 @@ impl Fixture {
 }
 
 #[test]
+fn h157_split_oob_starts_with_small_positive_strength_cpu() {
+    let device=Device::ndarray().autodiff();
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).init(&device);
+    let raw=head.span_pair_strength.val();
+    let strength=softplus(raw.clone(),1.0);
+    close_named("initial strength",&values(&strength),&[0.01;2],f32::EPSILON);
+    assert_eq!(values(&head.span_pair_oob_before.val()),[0.0;2]);
+    assert_eq!(values(&head.span_pair_oob_wide.val()),[0.0;2]);
+    let gradients=strength.sum().backward();
+    let expected=-(-0.01f32).exp_m1();
+    let gradient=raw.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    close_named("strength adjoint",&gradient,&[expected;2],f32::EPSILON);
+}
+
+#[test]
 fn content_changes_reuses_canonical_marginals_cpu() {
     let device=Device::cpu();
     let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
@@ -459,7 +475,7 @@ fn graph_messages_respect_documents(device:&Device) {
         set(&mut layer.weight,float(weights,[inputs,outputs],device));
         set(layer.bias.as_mut().unwrap(),Tensor::zeros([outputs],device));
     };
-    route(&mut head.remask_in,4+(REMASK_FEATURES_PER_FIELD-1)*CHAIN_FIELDS);
+    route(&mut head.remask_in,4+(REMASK_BASE_FEATURES_PER_FIELD-1)*CHAIN_FIELDS);
     route(&mut head.remask_hidden,0);
     route(&mut head.remask_out,0);
     let step=|state:&MaskedState|head.step(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,1.0).unwrap();
@@ -710,6 +726,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     head.count_value_in=linear(COUNT_VALUE_DIM,value_width,value_in,&device);
     head.count_value_out=linear(value_width,COUNT_LATENT,value_out,&device);
     let output_weights=vec![0.0;512*COUNT_LATENT];
+    head.count_output=linear(512,COUNT_LATENT,output_weights.clone(),&device);
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
         1.0,std::slice::from_ref(&prior),false).unwrap();
     let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
@@ -980,8 +997,8 @@ impl Fixture {
 
 /// H112 tests[0], H108 (a2) check 2: the batched f32 tensor law against the f64 scalar reference,
 /// on a batch mixing documents, levels, real n and capacities, compared as probabilities within
-/// 1e-6 (as the other count-law tests compare). With the residual at zero (the initial zero output
-/// layer) it is the normalised baseline; with a nonzero residual it is log_softmax(baseline +
+/// 1e-6 (as the other count-law tests compare). With a zeroed output layer it is the
+/// normalised baseline; with a nonzero residual it is log_softmax(baseline +
 /// residual), the residual read as the law on a flat baseline; a positive missing count at level
 /// zero keeps zero mass.
 #[test]
@@ -1014,6 +1031,7 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
         }
         worst
     };
+    head.count_output.weight=head.count_output.weight.clone().map(|weight|weight.zeros_like());
     let zero=compare(&law(&head,&baselines),&baselines.iter().map(|b|log_softmax(b)).collect::<Vec<_>>());
     assert!(zero<1e-6,"zero residual: {zero}");
     // A nonzero residual: a fixed nonzero output layer; the law on a flat baseline is log_softmax(residual).
@@ -1028,8 +1046,122 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
 }
 
 #[test]
-fn grassmann_flow_single_layer_contribution_isolation_and_invariants() {
+fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
+    let device=Device::ndarray();
+    device.seed(160);
+    let Fixture{mut head,plan,cache,context,reference,relations,..}=fixture(&device);
+    let output=values(&head.count_output.weight.val());
+    assert!(output.iter().all(|weight|weight.is_finite()));
+    assert!(output.iter().any(|&weight|weight!=0.0));
+    let domains=RelationDomains::new(&plan,&[(0,0,vec![0,NO_RELATION])],LABELS,NO_RELATION,&device).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+    let priors=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
+        &domains,&state,&reference,1.0,&priors,false).unwrap();
+    let mut inputs=head.count_law_inputs(&plan,&context,&step,&state,&priors).unwrap();
+    let recorded=inputs.remove(0);
+    let end=recorded.pooled.dims()[1];
+    let pooled_width=2*COUNT_POOL_HEADS*2;
+    let data=values(&recorded.pooled);
+    assert_eq!(end,pooled_width+COUNT_CONDITIONING_WIDTH);
+    assert!((data[pooled_width]-3.0_f32.ln()).abs()<1e-7);
+    assert_eq!(data[pooled_width+1],0.5);
+    assert!(data[pooled_width+2]>0.0);
+    assert_eq!(data[pooled_width+3],0.0);
+    assert_eq!(recorded.scalars.len(),COUNT_SCALARS);
+    let mut archived=recorded.clone();
+    archived.pooled=archived.pooled.slice([0..1,0..pooled_width]);
+    let first=2*COUNT_POOLED_WIDTH;
+    let added=first..first+COUNT_CONDITIONING_WIDTH;
+    head.count_first.weight=head.count_first.weight.clone().map(|weight|weight.slice_assign(
+        [added,0..512],Tensor::zeros([COUNT_CONDITIONING_WIDTH,512],&device)));
+    let batch=[archived,recorded];
+    let laws=values(&head.count_log_probabilities(&batch,&device));
+    let width=batch[0].prior_log_masses.len();
+    assert_eq!(laws[..width],laws[width..]);
+}
+
+#[test]
+fn h154_features_runner_up_excludes_the_held_canonical_value_cpu() {
+    let device=Device::ndarray();
+    let absent=f32::NEG_INFINITY;
+    let law=float(vec![
+        -3.0,-0.5,-1.5,absent,
+        absent,-1.0,-2.0,absent,
+        absent,absent,0.0,absent,
+        -1.0,-1.0,-2.0,absent,
+    ],[1,4,4],&device);
+    let pairs=held_and_runner_up(law,int(vec![1,0,2,0],[1,4,1],&device)).unwrap();
+    assert_eq!(pairs,[-0.5,-1.5,absent,-1.0,0.0,absent,-1.0,-1.0]);
+    let margins=pairs.chunks_exact(2).map(|p|held_log_margin(p[0],p[1]).unwrap()).collect::<Vec<_>>();
+    assert_eq!(margins,[0.5,-1.0,1.0,0.0]);
+    assert!(held_log_margin(absent,absent).is_err());
+}
+
+#[test]
+fn h154_features_held_endpoint_margin_sums_boundary_aliases_cpu() {
+    let device=Device::ndarray();
+    device.seed(154);
+    let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
+    let step=|state:&MaskedState|head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,
+        &domains,state,&reference,1.0).unwrap();
+    let first=step(&hidden);
+    let original=first.own_canonical_marginals(&hidden,&reference).unwrap();
+    hidden.record_call(&first,&original,&[],&[0]);
+    let boundary=reference.boundary_index(1,3).unwrap();
+    assert!(reference.aliases(1,boundary).len()>1);
+    hidden.reveal(1,1,boundary).unwrap();
+    let next=step(&hidden);
+    let held=hidden.held_rows(&next);
+    let pass=next.call.condition_pass(&hidden.to_chain_evidence(next.call.documents()));
+    let features=held_runner_up_features(&next,&hidden,&pass,&held,Some(&[1])).unwrap();
+    let (_,law)=pass.left_out_canonical_marginals(&held.held,&held,&reference).unwrap().remove(0);
+    let [_,_,tokens,classes]=law.log_aliases[0].dims();
+    let aliases=values(&law.log_aliases[0]);
+    let mass=reference.aliases(1,boundary).iter().map(|point|
+        f64::from(aliases[(tokens+point.token)*classes+point.byte_offset]).exp()).sum::<f64>();
+    let width=reference.maximum_support();
+    let canonical=values(&law.log_endpoints[0]);
+    let runner_up=canonical[width..].iter().enumerate().filter(|(index,_)|*index!=boundary)
+        .map(|(_,value)|*value).fold(f32::NEG_INFINITY,f32::max);
+    let expected=held_log_margin(mass.ln() as f32,runner_up).unwrap();
+    close_named("canonical held margin",&features[CHAIN_FIELDS+1..CHAIN_FIELDS+2],&[expected],1e-6);
+    assert!(features.iter().enumerate().all(|(index,&value)|index==CHAIN_FIELDS+1||value==0.0));
+}
+
+#[test]
+fn h154_features_duplicate_facts_are_directed_complete_and_document_local_cpu() {
+    let device=Device::ndarray();
+    let layout=DocumentLayout::packed(vec![vec![2,2]],4);
+    let plan=SlotPlan::queries(&layout,&[vec![4,1]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,4,2],&device),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"cd",token_offsets:&[(0,1),(1,2)]},
+    ],Tensor::zeros([2],&device)).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,&device);
+    let mut state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+    for (owner,bytes) in [[0,1,1,2],[0,1,1,2],[1,2,0,1],[0,1,1,2],[0,1,1,2]].into_iter().enumerate() {
+        state.reveal(owner,0,0).unwrap();
+        for (field,byte) in bytes.into_iter().enumerate() {
+            if owner==3&&field==3 {continue;}
+            state.reveal(owner,field+1,reference.boundary_index(owner,byte).unwrap()).unwrap();
+        }
+    }
+    let documents=[
+        ChainDocument{row:0,source_document:0,slots:vec![0,1,2,3]},
+        ChainDocument{row:0,source_document:1,slots:vec![4]},
+    ];
+    let expected=[2.0_f32.ln(),2.0_f32.ln(),0.0,0.0,0.0];
+    assert_eq!(held_fact_repeats(&documents,&state,5,NO_RELATION),expected);
+    let permuted=[ChainDocument{slots:vec![3,1,2,0],..documents[0].clone()},documents[1].clone()];
+    assert_eq!(held_fact_repeats(&permuted,&state,5,NO_RELATION),expected);
+}
+
+#[test]
+fn h155_init_fresh_flow_contribution_gradients_and_document_isolation_cpu() {
     let device=Device::ndarray().autodiff();
+    device.seed(155);
     let h=8usize;
     let mut head=TripletDenoiserConfig::new().with_hidden(h).with_heads(2).with_head_dim(4)
         .with_graph_hidden(16).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(4).init(&device);
@@ -1043,8 +1175,20 @@ fn grassmann_flow_single_layer_contribution_isolation_and_invariants() {
     ],head.pointer_head.none.val()).unwrap();
     let reference=FieldReference::new(&plan,&context).unwrap();
 
-    // 1. At zero-init output, GrassmannFlow is an exact identity while still computing exact invariants.
     let slot_states=Tensor::<3>::random([1,4,h],burn::tensor::Distribution::Normal(0.0,1.0),&device);
+    let weights=head.grassmann_flow.output.weight.val();
+    let rms=weights.square().mean().sqrt().into_scalar::<f32>();
+    assert!((0.007..0.013).contains(&rms),"fresh output weight RMS {rms}");
+    assert!(values(&head.grassmann_flow.output.bias.as_ref().unwrap().val()).iter().all(|&x|x==0.0));
+    let fresh=head.apply_document_grassmann_flow(slot_states.clone(),&reference,false).0;
+    assert!((fresh.clone()-slot_states.clone()).abs().max().into_scalar::<f32>()>0.0);
+    let grads=fresh.square().mean().backward();
+    let upstream=head.grassmann_flow.value_proj.weight.grad(&grads).expect("first value projection gradient");
+    let magnitude=upstream.square().sum().into_scalar::<f32>();
+    assert!(magnitude.is_finite()&&magnitude>0.0);
+
+    // A checkpoint with a zero readout still gives the identity and the same invariants.
+    set(&mut head.grassmann_flow.output.weight,Tensor::zeros([3*h,h],&device));
     let (y_zero,inv_opt)=head.apply_document_grassmann_flow(slot_states.clone(),&reference,true);
     let inv=inv_opt.unwrap();
     assert!(inv.max_orthonormality_error<1e-5,"orthonormality error: {}",inv.max_orthonormality_error);
