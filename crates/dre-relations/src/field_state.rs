@@ -178,6 +178,10 @@ impl FieldReference {
             return Err("canonical reference differs from the endpoint law".into());
         }
         let device=aliases.device();let owners=self.batch*self.queries;
+        // A zero in Burn's reshape copies the corresponding input dimension.
+        if owners==0 {
+            return Ok(Tensor::full([self.batch,self.queries,self.maximum],f32::NEG_INFINITY,&device));
+        }
         let aliases=aliases.reshape([owners,self.width*self.classes]);
         let inactive=inactive.reshape([owners,1]);
         let mut output=Tensor::<2>::full([owners,self.maximum],f32::NEG_INFINITY,&device);

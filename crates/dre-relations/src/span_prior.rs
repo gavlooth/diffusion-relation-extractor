@@ -270,12 +270,13 @@ impl SpanPriorOutput {
             }
             int(lengths,[rows,tokens,1],&device)
         });
-        let offsets=Tensor::<1,Int>::arange(0..width as i64,&device).cast(burn::tensor::DType::I32).reshape([1,1,width]);
+        let index_options=(&device,starts.dtype());
+        let offsets=Tensor::<1,Int>::arange(0..width as i64,index_options).reshape([1,1,width]);
         let valid_starts=offsets.clone().expand([rows,tokens,width]).lower(starts.clone().expand([rows,tokens,width]));
         // Intervals ending at a token were enumerated in ascending start order.
         let from_end=ends.clone()-1-offsets.clone();
         let valid_ends=from_end.clone().greater_equal_elem(0);
-        let indices=Tensor::<1,Int>::arange(0..(rows*tokens) as i64,&device).cast(burn::tensor::DType::I32).reshape([rows,tokens,1])*self.max_width as i64;
+        let indices=Tensor::<1,Int>::arange(0..(rows*tokens) as i64,index_options).reshape([rows,tokens,1])*self.max_width as i64;
         let end_indices=(indices-from_end.clone().clamp_min(0)*(self.max_width-1) as i64).clamp_min(0);
         let ending=band.clone().reshape([rows*tokens*self.max_width])
             .select(0,end_indices.reshape([rows*tokens*width])).reshape([rows,tokens,width]);

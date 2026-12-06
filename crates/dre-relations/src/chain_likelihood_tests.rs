@@ -332,28 +332,38 @@ fn plain_event_nll_equals_the_tracked_value() {
     }}
 }
 
-fn check_paired_events(call: &ChainCall, targets: &[ChainEvidence], other: &[ChainEvidence], conditions: &[ChainEvidence]) {
+fn check_paired_events(
+    make_call: impl Fn() -> ChainCall,
+    targets: &[ChainEvidence],
+    other: &[ChainEvidence],
+    conditions: &[ChainEvidence],
+) {
+    // Both losses in each comparison share one upstream graph and must be
+    // differentiated together. Build a fresh graph for the second comparison.
+    let separate_call = make_call();
+    let paired_call = make_call();
+    let device = separate_call.gates.device();
     let rows = targets.len();
     let weights = |offset: usize| float((0..rows).map(|row| match (row + offset) % 4 {
         0 => 0.7, 1 => -1.3, 2 => 0.0, _ => 1.1,
-    }).collect(), [rows], &call.gates.device());
-    let (a, a_flows) = call.event_nll_with_flows(targets, conditions);
-    let (b, b_flows) = call.event_nll_with_flows(other, conditions);
+    }).collect(), [rows], &device);
+    let (a, a_flows) = separate_call.event_nll_with_flows(targets, conditions);
+    let (b, b_flows) = separate_call.event_nll_with_flows(other, conditions);
     let ((paired_a, paired_a_flows), (paired_b, paired_b_flows)) =
-        call.paired_event_nll_with_flows(targets, other, conditions);
+        paired_call.paired_event_nll_with_flows(targets, other, conditions);
     assert_eq!(host(a.clone()), host(paired_a.clone()));
     assert_eq!(host(b.clone()), host(paired_b.clone()));
     let separate = (a * weights(0) + b * weights(1)).sum().backward();
     let paired = (paired_a * weights(0) + paired_b * weights(1)).sum().backward();
-    for input in inputs(call) {
-        assert_eq!(gradient(call, input, &separate), gradient(call, input, &paired), "paired {input:?}");
+    for input in inputs(&separate_call) {
+        assert_eq!(gradient(&separate_call, input, &separate), gradient(&paired_call, input, &paired), "paired {input:?}");
     }
-    for tensor in &call.byte_log_probabilities {
-        assert_eq!(tensor.grad(&separate).map(host), tensor.grad(&paired).map(host));
+    for (a, b) in separate_call.byte_log_probabilities.iter().zip(&paired_call.byte_log_probabilities) {
+        assert_eq!(a.grad(&separate).map(host), b.grad(&paired).map(host));
     }
-    if let Some(sums) = &call.byte_sums {
-        for tensor in sums {
-            assert_eq!(tensor.grad(&separate).map(host), tensor.grad(&paired).map(host));
+    if let Some(sums) = &separate_call.byte_sums {
+        for (a, b) in sums.iter().zip(paired_call.byte_sums.as_ref().unwrap()) {
+            assert_eq!(a.grad(&separate).map(host), b.grad(&paired).map(host));
         }
     }
     for (old, new) in [(a_flows, paired_a_flows), (b_flows, paired_b_flows)] {
@@ -364,7 +374,7 @@ fn check_paired_events(call: &ChainCall, targets: &[ChainEvidence], other: &[Cha
             assert_eq!(host(old.transition), host(new.transition));
         }
     }
-    let plain = call.without_autodiff();
+    let plain = separate_call.without_autodiff();
     let (a, b) = plain.paired_event_nll(targets, other, conditions);
     assert_eq!(host(a), host(plain.event_nll(targets, conditions)));
     assert_eq!(host(b), host(plain.event_nll(other, conditions)));
@@ -377,28 +387,34 @@ fn paired_event_nll_and_flows_equal_separate_calls_exactly() {
         let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
         for events in [cases(), short_cases()] {
             let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
-            let mut call = toy.call_repeated(&device().autodiff(), targets.len());
-            call.counts = targets.iter().map(|event| event.fields.len()).collect();
-            call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
-                row, source_document: 0, slots: (0..n).collect(),
-            }).collect();
-            leaves(&mut call);
+            let make_call = || {
+                let mut call = toy.call_repeated(&device().autodiff(), targets.len());
+                call.counts = targets.iter().map(|event| event.fields.len()).collect();
+                call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
+                    row, source_document: 0, slots: (0..n).collect(),
+                }).collect();
+                leaves(&mut call);
+                call
+            };
             // A smaller target keeps each condition and only the first target field.
             let other: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| {
                 let mut other = condition.clone();
                 if !target.fields.is_empty() { other.fields[0][0] = target.fields[0][0].clone(); }
                 other
             }).collect();
-            check_paired_events(&call, &targets, &other, &conditions);
+            check_paired_events(make_call, &targets, &other, &conditions);
         }
         let raw = RawToy::new(temperature, soft);
         for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
             let mut target = RawToy::exact([1, 1, 2, 0, 1]);
             target.absent = condition.absent.clone();
             target.supplied_endpoint_mentions = condition.supplied_endpoint_mentions.clone();
-            let (mut call, _, _) = raw.call_with_potentials(&device().autodiff());
-            other_leaves(&mut call);
-            check_paired_events(&call, &[target], &[condition.clone()], &[condition]);
+            let make_call = || {
+                let (mut call, _, _) = raw.call_with_potentials(&device().autodiff());
+                other_leaves(&mut call);
+                call
+            };
+            check_paired_events(make_call, &[target], &[condition.clone()], &[condition]);
         }
     }}
 }

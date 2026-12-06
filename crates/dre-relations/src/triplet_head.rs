@@ -232,7 +232,7 @@ impl TripletDenoiserConfig {
                     .with_initializer(Initializer::Normal { mean: 0.0, std: 1e-2 })
                     .init(device);
                 if let Some(bias)=layer.bias.take() {
-                    layer.bias=Some(bias.map(|value|value.zeros_like()));
+                    layer.bias=Some(bias.map(|value|value.zeros_like()).set_require_grad(true));
                 }
                 layer
             },

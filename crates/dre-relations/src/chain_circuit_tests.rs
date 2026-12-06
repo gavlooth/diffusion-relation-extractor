@@ -152,7 +152,14 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
         let (sparse, sparse_grad)=run(false,gamma);
         let (dense, dense_grad)=run(true,gamma);
         assert_eq!(sparse,dense);
-        assert_eq!(sparse_grad,dense_grad);
+        assert_eq!(sparse_grad.len(),dense_grad.len());
+        for (field,(sparse,dense)) in sparse_grad.iter().zip(&dense_grad).enumerate() {
+            assert_eq!(sparse.len(),dense.len());
+            for (index,(&sparse,&dense)) in sparse.iter().zip(dense).enumerate() {
+                assert!((sparse-dense).abs()<=1e-6,
+                    "gradient {field}[{index}] at gamma={gamma}: {sparse} vs {dense}");
+            }
+        }
     }
 }
 

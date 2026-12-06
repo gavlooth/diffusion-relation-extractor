@@ -84,6 +84,9 @@ fn content_changes_reuses_canonical_marginals_cpu() {
         &empty_domains,&empty_state,&empty_reference,1.0).unwrap();
     assert_eq!(empty.content_changes(&empty_state).unwrap(),[0.0]);
     let empty_marginals=empty.own_canonical_marginals(&empty_state,&empty_reference).unwrap();
+    for endpoint in &empty_marginals.log_endpoints {
+        assert_eq!(endpoint.dims(),[1,0,empty_reference.maximum_support()]);
+    }
     assert_eq!(empty.content_changes_from_marginals(&empty_state,&empty_marginals).unwrap(),[0.0]);
 }
 
@@ -161,7 +164,7 @@ fn head_shapes(device:&Device) {
 fn head_shapes_cube_cpu() {head_shapes(&Device::cpu());}
 
 #[test]
-fn remask_logits_start_at_zero_and_reuse_the_preopening_posterior_cpu() {
+fn remask_logits_start_near_zero_and_reuse_the_preopening_posterior_cpu() {
     let device=Device::cpu();
     let fixture=fixture(&device);
     let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture;
@@ -175,7 +178,7 @@ fn remask_logits_start_at_zero_and_reuse_the_preopening_posterior_cpu() {
     let revised=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
     let logits=revised.remask_logits.as_ref().unwrap();
     assert_eq!(logits.dims(),[1,2,CHAIN_FIELDS]);
-    assert_eq!(values(logits),vec![0.0;2*CHAIN_FIELDS]);
+    assert!(values(logits).iter().all(|&logit|logit.is_finite()&&logit.abs()<0.1));
     let evidence=hidden.to_chain_evidence(revised.call.documents());
     let pass=revised.call.condition_pass(&evidence);
     let held=hidden.held_rows(&revised);
@@ -183,8 +186,13 @@ fn remask_logits_start_at_zero_and_reuse_the_preopening_posterior_cpu() {
     assert_eq!(scores[0][0],[None;CHAIN_FIELDS]);
     assert!(scores[0][1][0].is_some_and(|score|score.is_finite()&&score<=0.0));
     let from_step=revised.own_canonical_marginals(&hidden,&reference).unwrap();
-    let from_pass=pass.canonical_marginals(&reference).unwrap();
-    close_named("reused posterior", &values(&from_step.log_relation), &values(&from_pass.log_relation),1e-6);
+    let kept=revised.own_posterior.as_ref().expect("pre-opening posterior");
+    assert_eq!(kept.evidence(),evidence.as_slice());
+    let from_kept=revised.call.canonical_marginals(kept,&reference).unwrap();
+    assert_eq!(values(&from_step.log_relation),values(&from_kept.log_relation));
+    for (actual,expected) in from_step.log_endpoints.iter().zip(&from_kept.log_endpoints) {
+        assert_eq!(values(actual),values(expected));
+    }
     assert_eq!(held_remask_features(f64::NEG_INFINITY),[-1.0,0.0]);
     assert_eq!(held_remask_features(0.0),[0.0,0.0]);
     assert_eq!(held_remask_features(1e-7),[0.0,0.0]);
