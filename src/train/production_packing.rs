@@ -256,7 +256,7 @@ mod budget_tests {
 
     #[test]
     fn query_reservations_change_encoder_row_placement_cpu() {
-        let limits=MicrobatchLimits {row_tokens:64,row_slots:32,max_padded_tokens:64,max_padded_slots:64,
+        let limits=MicrobatchLimits {row_tokens:64,row_slots:32,max_padded_tokens:64,max_padded_slots:128,
             length_bucket:16,max_document_tokens:64};
         let reserved=plan(&[16,16],32,&limits);
         let tokens_only=plan(&[16,16],0,&limits);

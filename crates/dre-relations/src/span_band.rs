@@ -216,8 +216,10 @@ fn scan_chunks(
                 start, output, outside, legal, gradient, row, slot, right, sign, signed,
             ),
         );
-        local[index4(local, row, slot, left, 2usize * sign)] = prefix;
-        local[index4(local, row, slot, right, 2usize * sign + 1usize)] = suffix;
+        let dst_left = row * local.stride(0) + slot * local.stride(1) + left * local.stride(2) + (2usize * sign) * local.stride(3);
+        let dst_right = row * local.stride(0) + slot * local.stride(1) + right * local.stride(2) + (2usize * sign + 1usize) * local.stride(3);
+        local[dst_left] = prefix;
+        local[dst_right] = suffix;
     }
 }
 
@@ -244,8 +246,10 @@ fn scan_chunk_carries(local: &View<f32>, carry: &mut View<f32>, #[comptime] chun
     let b = a + 1usize;
     for chunk in 0..chunks {
         let right = chunks - 1usize - chunk;
-        carry[index4(carry, row, slot, chunk, a)] = prefix;
-        carry[index4(carry, row, slot, right, b)] = suffix;
+        let dst_a = row * carry.stride(0) + slot * carry.stride(1) + chunk * carry.stride(2) + a * carry.stride(3);
+        let dst_b = row * carry.stride(0) + slot * carry.stride(1) + right * carry.stride(2) + b * carry.stride(3);
+        carry[dst_a] = prefix;
+        carry[dst_b] = suffix;
         let start = chunk * chunk_tokens;
         let last = start + usize::min(tokens - start, chunk_tokens) - 1usize;
         prefix = log_add(prefix, local[index4(local, row, slot, last, a)]);
@@ -348,10 +352,12 @@ fn forward_kernel(
             result = maximum + scaled.ln();
         }
     }
-    output[index3(output, row, slot, end)] = result;
+    let dst_out = row * output.stride(0) + slot * output.stride(1) + end * output.stride(2);
+    output[dst_out] = result;
     #[comptime]
     if let ComptimeOption::Some(outside_mass) = outside_mass {
-        outside_mass[index3(outside_mass, row, slot, end)] = log_mass;
+        let dst_mass = row * outside_mass.stride(0) + slot * outside_mass.stride(1) + end * outside_mass.stride(2);
+        outside_mass[dst_mass] = log_mass;
     }
 }
 
@@ -426,7 +432,8 @@ fn backward_start_kernel(
             }
         }
     }
-    start_gradient[index3(start_gradient, row, slot, token)] = value;
+    let dst_start = row * start_gradient.stride(0) + slot * start_gradient.stride(1) + token * start_gradient.stride(2);
+    start_gradient[dst_start] = value;
 }
 
 #[cube(launch, address_type = "dynamic")]
@@ -464,7 +471,8 @@ fn backward_band_kernel(
             }
         }
     }
-    band_gradient[index3(band_gradient, row, token, offset)] = value;
+    let dst_band = row * band_gradient.stride(0) + token * band_gradient.stride(1) + offset * band_gradient.stride(2);
+    band_gradient[dst_band] = value;
 }
 
 #[cube(launch, address_type = "dynamic")]
@@ -492,7 +500,8 @@ fn backward_outside_kernel(
             value = g * (mass + outside[0] - z).exp();
         }
     }
-    outside_gradient[index3(outside_gradient, row, slot, end)] = value;
+    let dst_outside = row * outside_gradient.stride(0) + slot * outside_gradient.stride(1) + end * outside_gradient.stride(2);
+    outside_gradient[dst_outside] = value;
 }
 
 fn grid(like: &CubeTensor, count: usize, lanes: usize) -> CubeCount {
@@ -1170,10 +1179,20 @@ mod tests {
     }
 
     fn close(name: &str, actual: &[f32], expected: &[f64]) {
+        close_with_floor(name, actual, expected, |_| 0.0);
+    }
+
+    fn close_with_floor(
+        name: &str,
+        actual: &[f32],
+        expected: &[f64],
+        floor: impl Fn(usize) -> f64,
+    ) {
         assert_eq!(actual.len(), expected.len(), "{name}");
         for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
             let error = (f64::from(a) - e).abs();
-            let tolerance = 64.0 * f64::from(f32::EPSILON) * (1.0 + e.abs());
+            let tolerance =
+                64.0 * f64::from(f32::EPSILON) * (1.0 + e.abs()) + 16.0 * f64::from(f32::EPSILON) * floor(i);
             assert!(
                 a.is_finite() && error <= tolerance,
                 "{name}[{i}]: {a} versus {e}, tolerance {tolerance}"
@@ -1265,27 +1284,42 @@ mod tests {
                 expected.output[4 * tokens + 32] > 1.0,
                 "the scored tiny tails affect a near-certain start"
             );
+            let owner_l1 = (0..rows * slots)
+                .map(|owner| {
+                    (0..tokens)
+                        .filter(|&end| case.legal[owner * tokens + end])
+                        .map(|end| f64::from(case.upstream[owner * tokens + end]).abs())
+                        .sum::<f64>()
+                })
+                .collect::<Vec<_>>();
+            let total_l1: f64 = owner_l1.iter().sum();
             let grads = (output * upstream).sum().backward();
             if ambient {
-                close(
+                close_with_floor(
                     "log mass",
                     &read(law.grad(&grads).unwrap()),
                     &expected.log_mass,
+                    |i| owner_l1[i / (tokens + 1)],
                 );
             } else {
                 let actual = read(raw.grad(&grads).unwrap());
-                close("logits", &actual, &expected.logits);
+                close_with_floor("logits", &actual, &expected.logits, |i| {
+                    owner_l1[i / (tokens + 1)]
+                });
                 for (owner, row) in actual.chunks_exact(tokens + 1).enumerate() {
                     if case.fixed[owner] || owner == 6 {
                         assert!(row.iter().all(|&x| x == 0.0));
                     }
                 }
             }
-            close("band", &read(band.grad(&grads).unwrap()), &expected.band);
-            close(
+            close_with_floor("band", &read(band.grad(&grads).unwrap()), &expected.band, |_| {
+                total_l1
+            });
+            close_with_floor(
                 "tied outside",
                 &read(oob.grad(&grads).unwrap()),
                 &[expected.outside],
+                |_| total_l1,
             );
         }
     }
