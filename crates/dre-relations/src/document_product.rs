@@ -1,7 +1,7 @@
 //! Document-local products with unchanged global query/source axes.
 //! Immutable maps pack length buckets on GPU; native GEMM keeps the backend's
-//! FP32/BF16 accumulation policy. Only metadata, never a differentiable value,
-//! survives across steps. NONE remains one shared source position per row.
+//! FP32/BF16 accumulation policy. Each step packs its source once, and the
+//! source adjoint sums into the original layout. NONE is shared per source row.
 //! Device allocations may pad row pitches. Every pack/scatter addresses logical
 //! elements through allocation strides rather than assuming a flat row layout.
 use std::{collections::BTreeMap, sync::Arc};
@@ -24,6 +24,18 @@ struct ProductSpec { none: usize, buckets: Vec<Bucket> }
 #[derive(Debug)]
 pub(crate) struct DocumentProducts {
     spec: Arc<ProductSpec>, queries: Tensor<1, IntKind>, tokens: Tensor<1, IntKind>, rows: Tensor<1, IntKind>,
+    source_rows:Tensor<1,IntKind>,
+}
+
+/// Per-step compact source shared by every score and expectation using this layout.
+pub(crate) struct PreparedDocumentSource<'a> {
+    layout:&'a DocumentProducts,
+    original:Tensor<3>,
+    packed:Tensor<2>,
+}
+impl PreparedDocumentSource<'_> {
+    pub fn scores(&self,query:Tensor<3>)->Tensor<3> {self.layout.product(query,self,SCORE)}
+    pub fn expected(&self,weights:Tensor<3>)->Tensor<3> {self.layout.product(weights,self,EXPECT)}
 }
 impl DocumentProducts {
     pub(crate) fn new(documents: &[Arc<Vec<Option<usize>>>], ranges: &[Arc<Vec<(usize, usize)>>], none: usize, device: &Device) -> Self {
@@ -50,6 +62,7 @@ impl DocumentProducts {
             }
         }
         let mut q_map = Vec::new(); let mut t_map = Vec::new(); let mut row_map = Vec::new(); let mut buckets = Vec::new();
+        let mut source_rows=Vec::new();
         for (tokens, groups) in groups {
             let q_count = groups.iter().map(|(_, q, _)| q.len()).max().unwrap().max(16).next_power_of_two();
             let bucket = Bucket { groups: groups.len(), queries: q_count, tokens, q_offset: q_map.len(), t_offset: t_map.len(), row_offset: row_map.len() };
@@ -57,25 +70,48 @@ impl DocumentProducts {
                 row_map.push(i32::try_from(row).expect("source row fits i32"));
                 q_map.extend(q.iter().copied()); q_map.resize(q_map.len() + q_count - q.len(), -1);
                 t_map.extend(t.iter().copied()); t_map.resize(t_map.len() + tokens - t.len(), -1);
+                source_rows.extend(std::iter::repeat_n(i32::try_from(row).expect("source row fits i32"),tokens));
             }
             buckets.push(bucket);
         }
         let upload = |data: Vec<i32>| { let n = data.len(); Tensor::from_data(TensorData::new(data, [n]), (device, DType::I32)) };
-        Self { spec: Arc::new(ProductSpec { none, buckets }), queries: upload(q_map), tokens: upload(t_map), rows: upload(row_map) }
+        Self {spec:Arc::new(ProductSpec {none,buckets}),queries:upload(q_map),tokens:upload(t_map),rows:upload(row_map),
+            source_rows:upload(source_rows)}
     }
-    fn product(&self, a: Tensor<3>, b: Tensor<3>, kind: usize) -> Tensor<3> {
-        assert_eq!(a.dtype(), b.dtype());
+
+    pub(crate) fn prepare(&self,source:Tensor<3>)->PreparedDocumentSource<'_> {
+        let [rows,positions,hidden]=source.dims();
+        let size=self.source_rows.dims()[0];
+        // The operation registers the source gradient against the original layout.
+        // This shared pack is only used for arithmetic inside the operation.
+        let packed=if size==0 || positions==0 {
+            Tensor::zeros([size,hidden],(&source.device().inner(),source.dtype()))
+        } else {
+            let outside=self.tokens.clone().lower_elem(0).bool_or(self.tokens.clone().greater_equal_elem(positions as i32));
+            let indices=(self.source_rows.clone()*positions as i32+self.tokens.clone()).mask_fill(outside.clone(),0);
+            source.clone().inner().reshape([rows*positions,hidden]).select(0,indices)
+                .mask_fill(outside.reshape([size,1]).expand([size,hidden]),0.0)
+        };
+        PreparedDocumentSource {layout:self,original:source,packed}
+    }
+
+    fn product(&self,a:Tensor<3>,source:&PreparedDocumentSource<'_>,kind:usize)->Tensor<3> {
+        assert_eq!(a.dtype(),source.original.dtype());
         assert!(matches!(a.dtype(), DType::F32 | DType::BF16));
         let ad = a.device().is_autodiff();
         let index = |value: &Tensor<1, IntKind>| if ad { value.clone().autodiff() } else { value.clone() };
+        let packed=if ad {source.packed.clone().autodiff()}else{source.packed.clone()};
         Tensor::from_dispatch(<burn::backend::Dispatch as DocumentProductOps>::document_product(
-            a.into_dispatch(), b.into_dispatch(), index(&self.queries).into_dispatch(),
-            index(&self.tokens).into_dispatch(), index(&self.rows).into_dispatch(), self.spec.clone(), kind))
+            a.into_dispatch(),source.original.clone().into_dispatch(),packed.into_dispatch(),index(&self.queries).into_dispatch(),
+            index(&self.tokens).into_dispatch(),index(&self.rows).into_dispatch(),self.spec.clone(),kind))
     }
-    pub(crate) fn scores(&self, query: Tensor<3>, source: Tensor<3>) -> Tensor<3> { self.product(query, source, SCORE) }
-    pub(crate) fn expected(&self, weights: Tensor<3>, source: Tensor<3>) -> Tensor<3> { self.product(weights, source, EXPECT) }
+
+    #[cfg(test)]
+    pub(crate) fn scores(&self, query: Tensor<3>, source: Tensor<3>) -> Tensor<3> {self.prepare(source).scores(query)}
+    #[cfg(test)]
+    pub(crate) fn expected(&self, weights: Tensor<3>, source: Tensor<3>) -> Tensor<3> {self.prepare(source).expected(weights)}
 }
-fn product_meta(a: &TensorSpec, b: &TensorSpec, _queries: &TensorSpec, _tokens: &TensorSpec, _rows: &TensorSpec, _spec: &Arc<ProductSpec>, kind: &usize) -> TensorSpec {
+fn product_meta(a: &TensorSpec, b: &TensorSpec, _packed_source:&TensorSpec, _queries: &TensorSpec, _tokens: &TensorSpec, _rows: &TensorSpec, _spec: &Arc<ProductSpec>, kind: &usize) -> TensorSpec {
     let shape = match *kind {
         SCORE => [a.shape[0], a.shape[1], b.shape[1]],
         EXPECT => [a.shape[0], a.shape[1], b.shape[2]],
@@ -87,7 +123,7 @@ fn product_meta(a: &TensorSpec, b: &TensorSpec, _queries: &TensorSpec, _tokens: 
 #[backend_extension(Cube, Autodiff, Fusion)]
 trait DocumentProductOps: Backend {
     #[fusion(meta = product_meta)]
-    fn document_product(a: FloatTensor<Self>, b: FloatTensor<Self>, queries: IntTensor<Self>, tokens: IntTensor<Self>, rows: IntTensor<Self>, spec: Arc<ProductSpec>, kind: usize) -> FloatTensor<Self>;
+    fn document_product(a: FloatTensor<Self>, b: FloatTensor<Self>, packed_source:FloatTensor<Self>, queries: IntTensor<Self>, tokens: IntTensor<Self>, rows: IntTensor<Self>, spec: Arc<ProductSpec>, kind: usize) -> FloatTensor<Self>;
 }
 #[cube(launch, address_type = "dynamic")]
 fn pack_features<F: Float>(input: &View<F>, queries: &View<i32>, output: &mut View<F>, offset: usize, #[define(F)] _dtype: ElemType) {
@@ -102,20 +138,6 @@ fn pack_features<F: Float>(input: &View<F>, queries: &View<i32>, output: &mut Vi
     let group = i / (output.shape(1) * width);
     let query = (i / width) % output.shape(1);
     let destination = group * output.stride(0) + query * output.stride(1) + (i % width) * output.stride(2);
-    output[destination] = value;
-}
-#[cube(launch, address_type = "dynamic")]
-fn pack_source<F: Float>(input: &View<F>, tokens: &View<i32>, rows: &View<i32>, output: &mut View<F>, token_offset: usize, row_offset: usize, #[define(F)] _dtype: ElemType) {
-    let i = ABSOLUTE_POS as usize;
-    if i >= output.shape(0) * output.shape(1) * output.shape(2) { terminate!(); }
-    let width = output.shape(2); let item = i / width;
-    let token = tokens[token_offset + item]; let group = item / output.shape(1);
-    let mut value = F::cast_from(0.0f32);
-    if token >= 0 && (token as usize) < input.shape(1) {
-        let row = rows[row_offset + group] as usize;
-        value = input[row * input.stride(0) + token as usize * input.stride(1) + (i % width) * input.stride(2)];
-    }
-    let destination = group * output.stride(0) + (item % output.shape(1)) * output.stride(1) + (i % width) * output.stride(2);
     output[destination] = value;
 }
 #[cube(launch, address_type = "dynamic")]
@@ -189,14 +211,6 @@ fn features(input: CubeTensor, queries: CubeTensor, bucket: &Bucket) -> CubeTens
         input.into_tensor_arg(), queries.into_tensor_arg(), output.clone().into_tensor_arg(), bucket.q_offset, dtype);
     output
 }
-fn source(input: CubeTensor, tokens: CubeTensor, rows: CubeTensor, bucket: &Bucket) -> CubeTensor {
-    let output = empty(&input, [bucket.groups, bucket.tokens, input.shape()[2]]);
-    let client = input.client.clone(); let dtype = dtype_to_storage_type(input.dtype);
-    let address = crate::cube_address::circuit_address_type([&input, &tokens, &rows, &output]);
-    pack_source::launch(&client, grid(&input, output.shape().num_elements()), CubeDim::new_1d(256), address,
-        input.into_tensor_arg(), tokens.into_tensor_arg(), rows.into_tensor_arg(), output.clone().into_tensor_arg(), bucket.t_offset, bucket.row_offset, dtype);
-    output
-}
 fn weights(input: CubeTensor, queries: CubeTensor, tokens: CubeTensor, bucket: &Bucket) -> CubeTensor {
     let output = empty(&input, [bucket.groups, bucket.queries, bucket.tokens]);
     let client = input.client.clone(); let dtype = dtype_to_storage_type(input.dtype);
@@ -206,15 +220,22 @@ fn weights(input: CubeTensor, queries: CubeTensor, tokens: CubeTensor, bucket: &
     output
 }
 impl DocumentProductOps for CubeBackend {
-    fn document_product(a: CubeTensor, b: CubeTensor, queries: CubeTensor, tokens: CubeTensor, rows: CubeTensor, spec: Arc<ProductSpec>, kind: usize) -> CubeTensor {
+    fn document_product(a: CubeTensor, b: CubeTensor, packed_source:CubeTensor, queries: CubeTensor, tokens: CubeTensor, rows: CubeTensor, spec: Arc<ProductSpec>, kind: usize) -> CubeTensor {
         let x = a.shape(); let y = b.shape();
         let shape = match kind { SCORE => [x[0], x[1], y[1]], EXPECT => [x[0], x[1], y[2]], SOURCE_ADJOINT => [x[0], y[2], x[2]], _ => unreachable!() };
         let output = Self::float_zeros(Shape::new(shape), &a.device, a.dtype.into());
         if output.shape().num_elements() == 0 { return output; }
         for bucket in &spec.buckets {
+            let source=|| {
+                let first=bucket.t_offset as isize;
+                let end=first+(bucket.groups*bucket.tokens) as isize;
+                let hidden=packed_source.shape()[1];
+                let slice=Self::float_slice(packed_source.clone(),&[Slice::new(first,Some(end),1),Slice::new(0,None,1)]);
+                Self::float_reshape(slice,Shape::new([bucket.groups,bucket.tokens,hidden]))
+            };
             let packed = match kind {
-                SCORE => Self::float_matmul(features(a.clone(), queries.clone(), bucket), Self::float_swap_dims(source(b.clone(), tokens.clone(), rows.clone(), bucket), 1, 2)),
-                EXPECT => Self::float_matmul(weights(a.clone(), queries.clone(), tokens.clone(), bucket), source(b.clone(), tokens.clone(), rows.clone(), bucket)),
+                SCORE => Self::float_matmul(features(a.clone(), queries.clone(), bucket), Self::float_swap_dims(source(), 1, 2)),
+                EXPECT => Self::float_matmul(weights(a.clone(), queries.clone(), tokens.clone(), bucket), source()),
                 SOURCE_ADJOINT => Self::float_matmul(Self::float_swap_dims(weights(b.clone(), queries.clone(), tokens.clone(), bucket), 1, 2), features(a.clone(), queries.clone(), bucket)),
                 _ => unreachable!(),
             };
@@ -235,35 +256,36 @@ impl DocumentProductOps for CubeBackend {
     }
 }
 impl<B: Backend + DocumentProductOps, C: CheckpointStrategy> DocumentProductOps for Autodiff<B, C> {
-    fn document_product(a: FloatTensor<Self>, b: FloatTensor<Self>, queries: IntTensor<Self>, tokens: IntTensor<Self>, rows: IntTensor<Self>, spec: Arc<ProductSpec>, kind: usize) -> FloatTensor<Self> {
+    fn document_product(a: FloatTensor<Self>, b: FloatTensor<Self>, packed_source:FloatTensor<Self>, queries: IntTensor<Self>, tokens: IntTensor<Self>, rows: IntTensor<Self>, spec: Arc<ProductSpec>, kind: usize) -> FloatTensor<Self> {
         #[derive(Debug)] struct ProductBackward;
         impl<B: Backend + DocumentProductOps> Backward<B, 2> for ProductBackward {
-            type State = (FloatTensor<B>, FloatTensor<B>, IntTensor<B>, IntTensor<B>, IntTensor<B>, Arc<ProductSpec>, usize);
+            type State = (FloatTensor<B>, FloatTensor<B>, FloatTensor<B>, IntTensor<B>, IntTensor<B>, IntTensor<B>, Arc<ProductSpec>, usize);
             fn backward(self, ops: Ops<Self::State, 2>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
                 let gradient = grads.consume::<B>(&ops.node);
-                let (a, b, queries, tokens, rows, spec, kind) = ops.state;
+                let (a,b,packed_source,queries,tokens,rows,spec,kind)=ops.state;
                 if let Some(parent) = &ops.parents[0] {
                     let (left, right, mode) = match kind {
                         SCORE => (gradient.clone(), b.clone(), EXPECT),
                         EXPECT => (gradient.clone(), b.clone(), SCORE),
-                        SOURCE_ADJOINT => (b.clone(), gradient.clone(), EXPECT), _ => unreachable!(),
+                        _ => unreachable!(),
                     };
-                    grads.register::<B>(parent.id, B::document_product(left, right, queries.clone(), tokens.clone(), rows.clone(), spec.clone(), mode));
+                    grads.register::<B>(parent.id, B::document_product(left,right,packed_source.clone(),queries.clone(), tokens.clone(), rows.clone(), spec.clone(), mode));
                 }
                 if let Some(parent) = &ops.parents[1] {
                     let (left, right, mode) = match kind {
                         SCORE => (a, gradient, SOURCE_ADJOINT),
                         EXPECT => (gradient, a, SOURCE_ADJOINT),
-                        SOURCE_ADJOINT => (a, gradient, SCORE), _ => unreachable!(),
+                        _ => unreachable!(),
                     };
-                    grads.register::<B>(parent.id, B::document_product(left, right, queries, tokens, rows, spec, mode));
+                    grads.register::<B>(parent.id, B::document_product(left,right,packed_source,queries, tokens, rows, spec, mode));
                 }
             }
         }
         let parents = [a.node(), b.node()]; let a = a.into_primitive(); let b = b.into_primitive();
-        let output = B::document_product(a.clone(), b.clone(), queries.clone(), tokens.clone(), rows.clone(), spec.clone(), kind);
+        let packed_source=packed_source.into_primitive();
+        let output = B::document_product(a.clone(),b.clone(),packed_source.clone(),queries.clone(),tokens.clone(),rows.clone(),spec.clone(),kind);
         match ProductBackward.prepare::<C>(parents).compute_bound().stateful() {
-            OpsKind::Tracked(prep) => prep.finish((a, b, queries, tokens, rows, spec, kind), output),
+            OpsKind::Tracked(prep) => prep.finish((a,b,packed_source,queries,tokens,rows,spec,kind),output),
             OpsKind::UnTracked(prep) => prep.finish(output),
         }
     }

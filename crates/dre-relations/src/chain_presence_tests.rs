@@ -223,8 +223,7 @@ fn gradients_match_enumeration(device: &Device, toy: &Toy, targets: &[ChainEvide
                         diff(&|t, d| t.table[field][value][state] += d) }
                     ["gates"] => {
                         let g = toy.groups; let (slot, from, to) = (index / (g * g), index / g % g, index % g);
-                        // The call's input is exp(log gate).
-                        diff(&|t, d| t.gates[slot][from][to] += d) * (-toy.gates[slot][from][to]).exp()
+                        diff(&|t, d| t.gates[slot][from][to] += d)
                     }
                     ["soft", f] => {
                         let field: usize = f.parse().unwrap(); let classes = toy.potential[field][0].len();
@@ -348,3 +347,23 @@ fn split_presence_gradients_match_enumeration_gpu() { split_presence_gradients_m
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
 fn split_presence_on_empty_only_support_gpu() { split_presence_on_empty_only_support(&gpu()); }
+
+#[test]
+fn unit_temperature_single_total_matches_split_with_empty_only_support_cpu() {
+    let device=Device::ndarray();
+    let mut toy=toy(1072,true,1.0);
+    toy.potential[RELATION][1][1..].fill(f64::NEG_INFINITY);
+    let call=toy.call(&device);
+    let condition=vec![ChainEvidence::hidden(2)];
+    let bank=call.bank(&condition,RELATION);
+    let scores=&bank.potential;
+    let table=&bank.table;
+    let unit=crate::chain_log_product::log_product(scores.clone(),table.clone());
+    let positive=crate::chain_log_product::log_product(call.without_empty(scores.clone()),table.clone());
+    let shift=crate::chain_kernels::finite_shift(positive);
+    let split=shift.clone()-shift+unit.clone();
+    assert_eq!(host(bank.normaliser),host(split));
+    assert_eq!(host(bank.empty_normaliser.unwrap()),host(unit));
+    let marginal=call.marginals(&condition);
+    near(host(marginal.empty)[1],1.0,1e-6,"EMPTY-only slot");
+}

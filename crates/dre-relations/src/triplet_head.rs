@@ -104,9 +104,10 @@ const REMASK_FEATURES_PER_FIELD:usize=7;
 fn held_remask_features(log_p:f64)->[f32;2] {
     // Keep arbitrarily small probabilities finite while retaining their ordering on the log scale.
     if log_p==f64::NEG_INFINITY {return [-1.0,0.0];}
-    if log_p==0.0 {return [0.0,0.0];}
+    if log_p>=0.0 {return [0.0,0.0];}
     let p=log_p.exp();
     let q=-log_p.exp_m1();
+    if q<=0.0 {return [0.0,0.0];}
     [(log_p/(1.0-log_p)) as f32,(-p*log_p-q*q.ln()) as f32]
 }
 
@@ -388,14 +389,12 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     fn heads(&self,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,reference:&FieldReference,query:Tensor<3>,
-        start_embeddings:[Tensor<3>;2],start_revealed:[Tensor<3>;2],start_token_revealed:[Tensor<3>;2],no_relation:usize)->(Tensor<3>,HeadOutputs){
+        packed_source:&crate::document_product::PreparedDocumentSource<'_>,start_embeddings:[Tensor<3>;2],start_revealed:[Tensor<3>;2],start_token_revealed:[Tensor<3>;2],no_relation:usize)->(Tensor<3>,HeadOutputs){
         let [batch,queries,h]=query.dims();let device=context.values.device();
         if queries==0 {
             let hidden=Tensor::zeros([batch,0,h],&device);
             let classes=context.byte_classes;
-            let byte_source=(context.values.clone().reshape([batch*(context.none+1),h])
-                .matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
-                .reshape([batch,context.none+1,classes]);
+            let byte_source=context.byte_source();
             let byte_queries=Tensor::zeros([4,0,classes],&device);
             let groups=self.gate_head.initial.weight.val().dims()[1];
             return (hidden,HeadOutputs {
@@ -436,7 +435,7 @@ impl TripletDenoiser {
         let after_graph=self.graph_final.forward(attended,slots).mask_fill(invalid.clone(),0.0);
         let after_grassmann=self.apply_document_grassmann_flow(after_graph,reference,false).0;
         let hidden=self.head_norm.forward(after_grassmann).mask_fill(invalid,0.0);
-        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed.clone(),cache.token_priors.as_ref());
+        let mut pointer=self.pointer_head.features(hidden.clone(),context,packed_source,start_embeddings,start_revealed.clone(),cache.token_priors.as_ref());
         if let Some(band)=&cache.span_band {
             let tokens=context.none;
             let max_width=band.dims()[2].min(tokens);
@@ -872,6 +871,7 @@ impl TripletDenoiser {
         let relation_mass=match mask {Some(mask)=>relation_value*r.clone()+mask.relation.clone()*l.clone(),None=>relation_value*r.clone()};
         let relation=self.relation_mask.val().reshape([1,1,h])*((r+l).neg()+1.0)
             +relation_mass.matmul(relations.clone().unsqueeze_dim::<3>(0));
+        let packed_source=context.products.prepare(context.values.clone());
         let masks=self.pointer_head.masks.val();
         let mut endpoints=Vec::with_capacity(4);
         for field in 0..4{
@@ -883,7 +883,7 @@ impl TripletDenoiser {
                 inactive=inactive+column(&mask.inactive,field)*l.clone();
             }
             endpoints.push(masks.clone().slice([field..field+1]).reshape([1,1,h])*((r+l).neg()+1.0)
-                +context.products.expected(token,context.values.clone())
+                +packed_source.expected(token)
                 +inactive*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
                 +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0)));
         }
@@ -932,7 +932,7 @@ impl TripletDenoiser {
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,
-            start_embeddings,start_revealed,start_token_revealed,no_relation);
+            &packed_source,start_embeddings,start_revealed,start_token_revealed,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
             (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)),
             _=>None,

@@ -59,8 +59,7 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
         let at = indices(&values.iter().map(|&(d, slot, v)| (d * slots + slot) * classes + v).collect::<Vec<_>>(), &device);
         let mut score = bank.potential.clone().reshape([documents * slots * classes]).select(0, at.clone());
         if let Some(soft) = &bank.soft { score = score + soft.clone().reshape([documents * slots * classes]).select(0, at); }
-        let table = bank.table.clone().reshape([documents * classes, states])
-            .select(0, indices(&values.iter().map(|&(d, _, v)| d * classes + v).collect::<Vec<_>>(), &device));
+        let table=bank.table_rows(values.iter().map(|&(d,_,value)|(d,value)));
         let normaliser = bank.normaliser.clone().reshape([documents * slots, states])
             .select(0, indices(&values.iter().map(|&(d, slot, _)| d * slots + slot).collect::<Vec<_>>(), &device));
         parts.push(score.reshape([count, 1]).expand([count, states]) + table - normaliser);

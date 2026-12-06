@@ -52,137 +52,105 @@ pub(crate) fn log_add<const D: usize>(a: Tensor<D>, b: Tensor<D>) -> Tensor<D> {
     safe_log((a - top.clone()).exp() + (b - top.clone()).exp()) + top
 }
 
+/// Log-sum-exp along one axis of a possibly empty-support message.
+pub(crate) fn log_sum_dim<const D:usize>(x:Tensor<D>,dim:usize)->Tensor<D> {
+    let top=finite_shift(x.clone().max_dim(dim));
+    safe_log((x-top.clone()).exp().sum_dim(dim))+top
+}
+
 /// The shared transition W with per-document Eq. (11) block gates.
-/// W_i(z,z′) = W(z,z′) E_i[g(z),g(z′)] / n_i(z), n_i(z) = Σ_c E_i[g(z),c] R(z,c),
-/// R(z,c) = Σ_{z′∈c} W(z,z′).
-#[derive(Debug, Clone)]
+/// log W_i(z,z′) = log W(z,z′) + log E_i[g(z),g(z′)] − log n_i(z).
+#[derive(Debug,Clone)]
 pub(crate) struct Transfer {
-    /// W `[S,S]` (probabilities).
-    weights: Tensor<2>,
-    /// R `[S,G]`: W is trained by Eq. (9), so n_i carries no flow.
-    row_group: Tensor<2>,
-    pub groups: usize,
-    pub width: usize,
-    pub states: usize,
+    grouped:crate::chain_gated::GroupedTransition,
+    /// log W minus its block maximum, [S,S].
+    scaled_log_weights:Tensor<2>,
+    block_max:Tensor<3>,
+    /// log Σ_{z′∈h} W(z,z′), [1,S,G].
+    log_row_group:Tensor<3>,
+    pub groups:usize,
+    pub width:usize,
+    pub states:usize,
 }
 
 impl Transfer {
-    pub fn new(log_transition: Tensor<2>, groups: usize) -> Self {
-        let [states, columns] = log_transition.dims();
-        assert_eq!(states, columns);
-        assert_eq!(states % groups, 0);
-        let width = states / groups;
-        let weights = log_transition.exp();
-        let row_group = weights.clone().reshape([states, groups, width]).sum_dim(2).reshape([states, groups]);
-        Self { weights, row_group, groups, width, states }
+    pub fn new(log_transition:Tensor<2>,groups:usize)->Self {
+        let [states,columns]=log_transition.dims();
+        assert_eq!(states,columns);
+        assert_eq!(states%groups,0);
+        let width=states/groups;
+        let log_row_group=log_sum_dim(log_transition.clone().reshape([states,groups,width]),2)
+            .reshape([1,states,groups]);
+        let blocks=log_transition.reshape([groups,width,groups,width]);
+        let block_max=finite_shift(blocks.clone().max_dim(3).max_dim(1));
+        let scaled_log_weights=(blocks-block_max.clone()).reshape([states,states]);
+        let grouped=crate::chain_gated::GroupedTransition::new(scaled_log_weights.clone(),groups);
+        Self {grouped,scaled_log_weights,block_max:block_max.reshape([1,groups,groups]),log_row_group,groups,width,states}
     }
 
-    /// n(z) for gates `[N,G,G]` (exp of the log-gates), `[N,S]`.
-    pub fn normaliser(&self, gates: Tensor<3>) -> Tensor<2> {
-        let [rows, groups, _] = gates.dims();
-        let by_state = gates.unsqueeze_dim::<4>(2).expand([rows, groups, self.width, groups])
-            .reshape([rows, self.states, groups]);
-        (by_state * self.row_group.clone().unsqueeze_dim::<3>(0)).sum_dim(2).reshape([rows, self.states])
+    fn gate_row_masses(&self,log_gates:Tensor<3>)->Tensor<3> {
+        let rows=log_gates.dims()[0];
+        log_gates.unsqueeze_dim::<4>(2).expand([rows,self.groups,self.width,self.groups])
+            .reshape([rows,self.states,self.groups])+self.log_row_group.clone()
     }
 
-    /// The gated transitions of N documents: gates `[N,G,G]`, their normalisers `[N,S]`.
-    pub fn gated(&self, gates: Tensor<3>, normaliser: Tensor<2>) -> Gated {
-        let [documents, groups, _] = gates.dims();
-        Gated { weights: self.weights.clone(), log_gates: safe_log(gates).reshape([documents, groups * groups]),
-            log_normaliser: safe_log(normaliser), groups }
+    /// log n(z) for log-gates [N,G,G], [N,S].
+    pub fn normaliser(&self,log_gates:Tensor<3>)->Tensor<2> {
+        let rows=log_gates.dims()[0];
+        if rows==0 {return Tensor::zeros([0,self.states],&log_gates.device());}
+        let per=(crate::chain_gated::GATED_ELEMENTS/(self.groups*self.states).max(1)).max(1);
+        let one=|gates:Tensor<3>| {
+            let count=gates.dims()[0];
+            log_sum_dim(self.gate_row_masses(gates),2).reshape([count,self.states])
+        };
+        if rows<=per {return one(log_gates);}
+        Tensor::cat(log_gates.split(per,0).into_iter().map(one).collect(),0)
     }
 
-    /// ∂/∂E `[N,G,G]` from ∂/∂n `[N,S]`: n(z) = Σ_c E[g(z),c] R(z,c) is linear in E.
-    pub fn normaliser_derivative(&self, derivative: Tensor<2>) -> Tensor<3> {
-        let [rows, _] = derivative.dims();
-        (derivative.unsqueeze_dim::<3>(2) * self.row_group.clone().unsqueeze_dim::<3>(0))
-            .reshape([rows, self.groups, self.width, self.groups]).sum_dim(2).reshape([rows, self.groups, self.groups])
+    pub fn gated(&self,log_gates:Tensor<3>,log_normaliser:Tensor<2>)->Gated {
+        let documents=log_gates.dims()[0];
+        Gated {grouped:self.grouped.clone(),log_gates:log_gates.reshape([documents,self.groups*self.groups]),
+            block_max:self.block_max.clone(),log_normaliser,groups:self.groups}
     }
 }
 
-/// The gated transitions W_d of N documents. Every product over rows assigned to these
-/// documents is one batched matrix product (`chain_gated`); W_d is never kept.
-#[derive(Debug, Clone)]
+#[derive(Debug,Clone)]
 pub(crate) struct Gated {
-    weights: Tensor<2>,
-    /// log E_d `[N,G·G]`.
-    log_gates: Tensor<2>,
-    /// log n_d `[N,S]`.
-    log_normaliser: Tensor<2>,
-    groups: usize,
-}
-
-/// Shift each group of `x` (`[rows, S]`) by its maximum entry and exponentiate:
-/// returns `(exp(x - top) [rows, S], top [rows, G])`.
-fn shift_groups(x: Tensor<2>, groups: usize, width: usize) -> (Tensor<2>, Tensor<2>) {
-    let [rows, states] = x.dims();
-    let grouped = x.reshape([rows, groups, width]);
-    let top = grouped.clone().max_dim(2);
-    let shifted = (grouped - finite_shift(top.clone())).exp().reshape([rows, states]);
-    (shifted, top.reshape([rows, groups]))
+    grouped:crate::chain_gated::GroupedTransition,
+    log_gates:Tensor<2>,
+    block_max:Tensor<3>,
+    log_normaliser:Tensor<2>,
+    groups:usize,
 }
 
 impl Gated {
-    pub fn documents(&self) -> usize { self.log_gates.dims()[0] }
+    pub fn documents(&self)->usize {self.log_gates.dims()[0]}
 
-    /// log Σ_z e^{a[z]} W(z,z′) E_r[g(z),g(z′)] per row of a `[rows,S]` (with `transposed`,
-    /// log Σ_{z′} W(z,z′) E_r[g(z),g(z′)] e^{a[z′]}), E_r the gates of the row's document. Each
-    /// source group of a is shifted to its largest entry and its gates carry that shift; each
-    /// target group takes its largest gated shift. The product's gate weights are then at most
-    /// one, so a term flushes only against a larger term of its own source group through W:
-    /// however far apart the gates and the groups' masses lie, every target keeps the largest
-    /// group's mass.
-    fn log_product(&self, a: Tensor<2>, layout: &Layout, transposed: bool) -> Tensor<2> {
-        let [rows, states] = a.dims();
-        let (groups, width) = (self.groups, states / self.groups);
-        let (u, top) = shift_groups(a, groups, width);
-        // log E[c,h] + the source group's shift: c's for the product, h's for its transpose.
-        let log_gates = layout.rows_of(self.log_gates.clone()).reshape([rows, groups, groups]);
-        let (weighted, axis) = if transposed {
-            (log_gates + top.reshape([rows, 1, groups]), 2)
-        } else {
-            (log_gates + top.reshape([rows, groups, 1]), 1)
-        };
-        let target = finite_shift(weighted.clone().max_dim(axis));
-        let coefficients = (weighted - target.clone()).exp();
-        let product = crate::chain_gated::gated_product(u.reshape([rows, 1, states]), self.weights.clone(), coefficients, transposed).reshape([rows, states]);
-        let target = target.reshape([rows, groups, 1]).expand([rows, groups, width]).reshape([rows, states]);
-        safe_log(product) + target
+    fn log_gates(&self,layout:&Layout)->Tensor<3> {
+        layout.rows_of(self.log_gates.clone()).reshape([layout.rows,self.groups,self.groups])
     }
 
-    /// Transposed log-product `log_product(b, layout, true)` fused with the gate derivative block
-    /// sums `Σ_{z∈c, z′∈h} u[z] v[z′] W[z,z′]` (`v` the group-shifted `exp` of `b`), sharing the
-    /// single batched `v · Wᵀ` matmul. Returns `(moved, v, to_shifts, gate_sums)`.
-    fn log_product_transposed_with_gate_derivative(&self, b: Tensor<2>, u: Tensor<2>, layout: &Layout)
-        -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<3>) {
-        let [rows, states] = b.dims();
-        let (groups, width) = (self.groups, states / self.groups);
-        let (v, to) = shift_groups(b, groups, width);
-        let log_gates = layout.rows_of(self.log_gates.clone()).reshape([rows, groups, groups]);
-        let weighted = log_gates + to.clone().reshape([rows, 1, groups]);
-        let target = finite_shift(weighted.clone().max_dim(2));
-        let coefficients = (weighted - target.clone()).exp();
-        let (product, sums) = crate::chain_gated::gated_transposed_with_gate_derivative(
-            v.clone().reshape([rows, 1, states]),
-            u.reshape([rows, 1, states]),
-            self.weights.clone(),
-            coefficients,
-        );
-        let target = target.reshape([rows, groups, 1]).expand([rows, groups, width]).reshape([rows, states]);
-        (safe_log(product.reshape([rows, states])) + target, v, to, sums)
+    fn forward_input(&self,x:Tensor<2>,normaliser:&Tensor<2>)->Tensor<2> {
+        // A state with no supported transition contributes no mass.
+        (x-finite_shift(normaliser.clone())).mask_fill(normaliser.clone().equal_elem(f32::NEG_INFINITY),f32::NEG_INFINITY)
     }
 
-    /// A message moved by x ↦ x W_d for each row of x, d the row's document under `layout`.
-    pub fn forward_message(&self, (x, scale): (Tensor<2>, Tensor<1>), layout: &Layout) -> (Tensor<2>, Tensor<1>) {
-        if layout.rows == 0 { return (x, scale); }
-        let normaliser = layout.rows_of(self.log_normaliser.clone());
-        renormalise(self.log_product(x - normaliser, layout, false), scale)
+    fn backward_output(&self,y:Tensor<2>,normaliser:&Tensor<2>)->Tensor<2> {
+        self.forward_input(y,normaliser)
     }
 
-    /// A message moved by y ↦ W_d y.
-    pub fn backward_message(&self, (y, scale): (Tensor<2>, Tensor<1>), layout: &Layout) -> (Tensor<2>, Tensor<1>) {
-        if layout.rows == 0 { return (y, scale); }
-        renormalise(self.log_product(y, layout, true) - layout.rows_of(self.log_normaliser.clone()), scale)
+    pub fn forward_message(&self,(x,scale):(Tensor<2>,Tensor<1>),layout:&Layout)->(Tensor<2>,Tensor<1>) {
+        if layout.rows==0 {return (x,scale);}
+        let normaliser=layout.rows_of(self.log_normaliser.clone());
+        let x=self.forward_input(x,&normaliser);
+        renormalise(self.grouped.product(x,self.log_gates(layout)+self.block_max.clone(),false),scale)
+    }
+
+    pub fn backward_message(&self,(y,scale):(Tensor<2>,Tensor<1>),layout:&Layout)->(Tensor<2>,Tensor<1>) {
+        if layout.rows==0 {return (y,scale);}
+        let normaliser=layout.rows_of(self.log_normaliser.clone());
+        let moved=self.grouped.product(y,self.log_gates(layout)+self.block_max.clone(),true);
+        renormalise(self.backward_output(moved,&normaliser),scale)
     }
 }
 
@@ -218,13 +186,13 @@ impl Layout {
         match &self.owners { None => x, Some((documents, _)) => x.select(0, documents.clone()) }
     }
 
-    /// Rows `[rows,W]` padded per document to `[N,P,W]` with zero rows.
-    fn pad(&self, x: Tensor<2>) -> Tensor<3> {
+    /// Rows `[rows,W]` padded per document to `[N,P,W]` with the supplied fill.
+    fn pad(&self, x: Tensor<2>,fill:f32) -> Tensor<3> {
         let width = x.dims()[1];
         match &self.owners {
             None => x.reshape([self.documents, 1, width]),
-            Some((_, places)) => Tensor::<2>::zeros([self.documents * self.padded, width], &x.device())
-                .select_assign(0, places.clone(), x, burn::tensor::IndexingUpdateOp::Add)
+            Some((_, places)) => Tensor::<2>::full([self.documents * self.padded, width],fill,&x.device())
+                .select_assign(0, places.clone(), x, burn::tensor::IndexingUpdateOp::Assign)
                 .reshape([self.documents, self.padded, width]),
         }
     }
@@ -257,10 +225,12 @@ impl Intrinsic {
 pub(crate) struct ChainInputs {
     /// log leaf `[D,Q,S]` per field (zero for a hidden field without soft evidence).
     pub leaves: [Tensor<3>; 5],
+    /// Log totals of the ordinary field events before leaf normalization or alias replacement.
+    pub event_totals: [Tensor<3>; 5],
     /// Local EMPTY branch leaf `[D,Q,S]`.
     pub empty:Tensor<3>,
     pub padded:Tensor<3,Bool>,
-    /// exp of the transition log-gates `[D,Q,G,G]`.
+    /// The transition log-gates `[D,Q,G,G]`.
     pub gates: Tensor<4>,
     pub initial_gates:Tensor<2>,
     /// Slots whose transfer is not the plain chain (tuple-set constraints, supplied
@@ -409,12 +379,12 @@ pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &
     (event + log_sum, conditional, log_conditional)
 }
 
-/// One entry of `endpoint_events`: token event `[1,1,V]`, conditional byte law `[1,V,C]`.
+/// One entry of `endpoint_events`: token event `[1,1,V]` and log conditional byte law `[1,V,C]`.
 pub(crate) fn endpoint_event(bank: &crate::chain_circuit::FieldBank, document: usize, slot: usize,
     points: &[crate::pointer::PointerEndpoint], except: bool) -> (Tensor<3>, Tensor<3>) {
-    let (event, conditional, _) = endpoint_events(bank, &[(document, slot, points, except)]);
+    let (event, _, log_conditional) = endpoint_events(bank, &[(document, slot, points, except)]);
     let classes = event.dims()[1];
-    (event.reshape([1, 1, classes]), conditional)
+    (event.reshape([1, 1, classes]), log_conditional)
 }
 
 /// Exact endpoint leaves `[E,S]` of alias-set entries: log Σ over each entry's aliases of
@@ -489,8 +459,7 @@ pub(crate) fn endpoint_values(bank: &crate::chain_circuit::FieldBank,
     let at = index(entries.iter().map(|&(d, q, p)| (((d * slots + q) * classes + p.token) * byte_classes + p.byte_offset) as i32).collect());
     score = score + bytes.clone().reshape([documents * slots * classes * byte_classes]).select(0, at)
         / f64::from(bank.byte_temperature);
-    let table = bank.table.clone().reshape([documents * classes, states])
-        .select(0, index(entries.iter().map(|&(d, _, p)| (d * classes + p.token) as i32).collect()));
+    let table=bank.table_rows(entries.iter().map(|&(d,_,point)|(d,point.token)));
     let normaliser = bank.normaliser.clone().reshape([documents * slots, states])
         .select(0, index(entries.iter().map(|&(d, q, _)| (d * slots + q) as i32).collect()));
     score.reshape([count, 1]) + table - normaliser
@@ -717,6 +686,7 @@ impl ChainInputs {
 #[derive(Debug, Clone)]
 pub(crate) struct Forward {
     pub log_evidence: Tensor<1>,
+    pub log_normalisers:Tensor<2>,
     pub entry: Vec<(Tensor<2>, Tensor<1>)>,
     pub alpha: Vec<Vec<(Tensor<2>, Tensor<1>)>>,
     pub out: Vec<(Tensor<2>, Tensor<1>)>,
@@ -724,11 +694,10 @@ pub(crate) struct Forward {
     pub positive:Vec<(Tensor<2>,Tensor<1>)>,
 }
 
-/// The gated transitions of every slot, normalisers `[D,Q,S]` computed once.
-fn slot_transfers<'a>(inputs: &'a ChainInputs, transfer: &'a Transfer) -> impl Fn(usize) -> Gated + 'a {
-    let (documents, slots) = inputs.dims();
-    let normalisers = transfer.normaliser(inputs.gates.clone().reshape([documents * slots, transfer.groups, transfer.groups]))
-        .reshape([documents, slots, transfer.states]);
+/// The gated transitions of every slot use the precomputed log normalisers.
+fn slot_transfers<'a>(inputs:&'a ChainInputs,transfer:&'a Transfer,log_normalisers:Tensor<2>)->impl Fn(usize)->Gated+'a {
+    let (documents,slots)=inputs.dims();
+    let normalisers=log_normalisers.reshape([documents,slots,transfer.states]);
     move |slot: usize| transfer.gated(inputs.gate(slot),
         normalisers.clone().slice([0..documents, slot..slot + 1]).reshape([documents, transfer.states]))
 }
@@ -753,8 +722,11 @@ pub(crate) fn column_guard(inputs: &ChainInputs, slot: usize) -> Option<dre_core
 pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool) -> Forward {
     let (documents, slots) = inputs.dims();
     let device=inputs.gates.device();
-    if slots==0 {return Forward {log_evidence:Tensor::zeros([documents],&device),entry:Vec::new(),alpha:Vec::new(),out:Vec::new(),relation_entry:Vec::new(),positive:Vec::new()};}
-    let gated = slot_transfers(inputs, transfer);
+    if slots==0 {return Forward {log_evidence:Tensor::zeros([documents],&device),
+        log_normalisers:Tensor::zeros([0,transfer.states],&device),entry:Vec::new(),alpha:Vec::new(),
+        out:Vec::new(),relation_entry:Vec::new(),positive:Vec::new()};}
+    let log_normalisers=transfer.normaliser(inputs.gates.clone().reshape([documents*slots,transfer.groups,transfer.groups]));
+    let gated=slot_transfers(inputs,transfer,log_normalisers.clone());
     let (mut x, mut scale) = match &inputs.boundary {
         Some(boundary) => boundary.start.clone(),
         None => renormalise(intrinsic.initial(inputs.initial_gates.clone()), Tensor::zeros([documents],&device)),
@@ -800,7 +772,7 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
         Some(Boundary { end: (b, s), .. }) => scale + s.clone() + log_total(x + b.clone()),
         None => scale + log_total(x),
     };
-    Forward { log_evidence, entry, alpha, out, relation_entry,positive }
+    Forward {log_evidence,log_normalisers,entry,alpha,out,relation_entry,positive}
 }
 
 /// Derivatives of log Z (per document) in every input of the recursion, from one
@@ -868,10 +840,8 @@ struct Sweep<'a> {
     flows: bool,
     /// A posterior query: every derivative is kept as its log (`Differentiate::posterior`).
     log: bool,
-    /// Current slot: its gate derivative from the products `[D,G,G]` and ∂/∂n `[D,S]` (formed
-    /// only with `gates`).
-    direct: Option<Tensor<3>>,
-    normaliser: Option<Tensor<2>>,
+    /// Current slot's derivative in log E [D,G,G].
+    gate_gradient:Option<Tensor<3>>,
     /// Current slot's plain leaf derivatives per field `[D,S]`.
     leaves: [Option<Tensor<2>>; 5],
     /// Per slot (pushed last to first).
@@ -906,7 +876,11 @@ impl Sweep<'_> {
             Tensor::cat(std::mem::take(&mut self.flow_w), 2)
         };
         self.flow_k = 0;
-        let flows = u.matmul(w).reshape([documents, states, states]);
+        let (groups,width)=(self.transfer.groups,self.transfer.width);
+        let rows=u.dims()[3];
+        let log_flow=log_product(u.reshape([documents*groups,width,rows]),w.reshape([documents*groups,rows,states]))
+            .reshape([documents,states,states]);
+        let flows=(log_flow+self.transfer.scaled_log_weights.clone().unsqueeze_dim::<3>(0)).exp();
         self.transition = Some(match self.transition.take() {
             Some(sum) => sum + flows,
             None => flows,
@@ -917,7 +891,8 @@ impl Sweep<'_> {
     fn weight(&self, s: Tensor<1>, t: Tensor<1>, owners: Option<&Tensor<1, Int>>) -> Tensor<2> {
         let [rows] = s.dims();
         let log_z = match owners { Some(owners) => self.log_z.clone().select(0, owners.clone()), None => self.log_z.clone() };
-        (s + t - log_z).reshape([rows, 1])
+        let absent=log_z.clone().equal_elem(f32::NEG_INFINITY);
+        (s+t-finite_shift(log_z)).mask_fill(absent,f32::NEG_INFINITY).reshape([rows,1])
     }
 
     /// The derivative of a leaf from the message after it and the adjoint there, formed in
@@ -939,64 +914,68 @@ impl Sweep<'_> {
     /// the plain adjoint gives the same message.
     fn records_transfers(&self) -> bool { self.gates || self.flows }
 
-    /// Adjoint through x ↦ (x/n_d) (W ⊙ E_d) for rows of `layout`, recording the slot's
-    /// transfer statistics; x the forward message into the transfer. A row's pair (z, z′) has
-    /// posterior mass e^{a(z)} W(z,z′) E[g(z),g(z′)] e^{b(z′)}, a = x + its scale + s − log Z −
-    /// log n: each side enters the products in linear space shifted to its groups' largest
-    /// entries, and the shifts meet the gates per group pair in log space, as in the transfer.
+    /// Each edge contributes posterior pair masses. A log gate receives its
+    /// block's mass minus the mass leaving each source state times that state's
+    /// prior share of the block. The Eq. (9) flows keep the normalizer fixed.
     fn transfer(&mut self, gated: &Gated, layout: &Layout, owners: Option<&Tensor<1, Int>>, x: &(Tensor<2>, Tensor<1>),
         b: Tensor<2>, s: Tensor<1>) -> (Tensor<2>, Tensor<1>) {
-        let normaliser = layout.rows_of(gated.log_normaliser.clone());
-        if layout.rows == 0 {
-            return renormalise(gated.log_product(b, layout, true) - normaliser, s);
-        }
-        let (documents, [rows, states]) = (self.documents, b.dims());
-        let (groups, width) = (self.transfer.groups, states / self.transfer.groups);
-        let a = x.0.clone() + self.weight(x.1.clone(), s.clone(), owners) - normaliser.clone();
-        let per_document = |rows: Tensor<2>| { let width = rows.dims()[1]; layout.pad(rows).sum_dim(1).reshape([documents, width]) };
-        let (u, from) = shift_groups(a.clone(), groups, width);
-        let (moved, v, to, sums) = if self.gates {
-            let (moved, v, to, sums) = gated.log_product_transposed_with_gate_derivative(b, u.clone(), layout);
-            (moved, v, to, Some(sums))
+        let [rows,states]=b.dims();
+        if rows==0 {return (b,s);}
+        let (documents,groups,width)=(self.documents,self.transfer.groups,self.transfer.width);
+        let normaliser=layout.rows_of(gated.log_normaliser.clone());
+        let a=gated.forward_input(x.0.clone()+self.weight(x.1.clone(),s.clone(),owners),&normaliser);
+        let log_gates=gated.log_gates(layout);
+        let shifted=log_gates.clone()+gated.block_max.clone();
+        let moved=if self.gates {
+            let per=(crate::chain_gated::GATED_ELEMENTS/(groups*states).max(1)).max(1);
+            let one=|b:Tensor<2>,a:Tensor<2>,shifted:Tensor<3>| {
+                let count=b.dims()[0];
+                // Contributions [destination group,row,source group,source state].
+                let by_group=gated.grouped.contributions(b,shifted,true);
+                let mass=(by_group.clone()+a.reshape([1,count,groups,width])).exp()
+                    .sum_dim(3).reshape([groups,count,groups]).permute([1,2,0]);
+                (log_sum_dim(by_group,0).reshape([count,states]),mass)
+            };
+            let (moved,direct)=if rows<=per {
+                one(b.clone(),a.clone(),shifted.clone())
+            } else {
+                let (messages,masses):(Vec<_>,Vec<_>)=b.clone().split(per,0).into_iter()
+                    .zip(a.clone().split(per,0)).zip(shifted.clone().split(per,0))
+                    .map(|((b,a),g)|one(b,a,g)).unzip();
+                (Tensor::cat(messages,0),Tensor::cat(masses,0))
+            };
+            let prior=self.transfer.gate_row_masses(log_gates);
+            let n=normaliser.clone().reshape([rows,states,1]);
+            let prior=(prior-finite_shift(n.clone())).mask_fill(n.equal_elem(f32::NEG_INFINITY)
+                .expand([rows,states,groups]),f32::NEG_INFINITY);
+            let normaliser_mass=(a.clone()+moved.clone()).reshape([rows,states,1])+prior;
+            let indirect=normaliser_mass.exp().reshape([rows,groups,width,groups]).sum_dim(2)
+                .reshape([rows,groups,groups]);
+            let gradient=layout.pad((direct-indirect).reshape([rows,groups*groups]),0.0)
+                .sum_dim(1).reshape([documents,groups,groups]);
+            self.gate_gradient=Some(match self.gate_gradient.take() {Some(sum)=>sum+gradient,None=>gradient});
+            moved
         } else {
-            let moved = gated.log_product(b.clone(), layout, true);
-            let (v, to) = shift_groups(b, groups, width);
-            (moved, v, to, None)
+            gated.grouped.product(b.clone(),shifted.clone(),true)
         };
-        if self.gates {
-            // ∂/∂n(z) = −(the pair masses leaving z) / n(z).
-            let leaving = (a + moved.clone() - normaliser.clone()).exp();
-            let norm_grad = per_document(leaving).neg();
-            self.normaliser = Some(match self.normaliser.take() { Some(sum) => sum + norm_grad, None => norm_grad });
-        }
-        // log of each group pair's shifts `[rows,G,G]`, c the source group of the pair and h its target.
-        let pair = from.reshape([rows, groups, 1]) + to.reshape([rows, 1, groups]);
-        if let Some(sums) = sums {
-            let direct = per_document((sums * pair.clone().exp()).reshape([rows, groups * groups])).reshape([documents, groups, groups]);
-            self.direct = Some(match self.direct.take() { Some(sum) => sum + direct, None => direct });
-        }
         if self.flows {
-            // Σ_rows e^{pair + log E} u(z) v(z′) per document `[D,S,S]`: the pair masses over W. Each
-            // source group c's sum is one product over the document's rows, v weighted by c's row.
-            let gates = layout.rows_of(gated.log_gates.clone()).reshape([rows, groups, groups]);
-            let weighted = (v.reshape([rows, 1, groups, width]) * (pair + gates).exp().reshape([rows, groups, groups, 1]))
-                .reshape([rows, groups * states]);
-            let padded = layout.padded;
-            let u = layout.pad(u).reshape([documents, padded, groups, width]).permute([0, 2, 3, 1]);
-            let weighted = layout.pad(weighted).reshape([documents, padded, groups, states]).swap_dims(1, 2);
-            // Cap buffered scratch at ~16 MiB of f32 (`4_194_304` elements of `weighted`) and 64 edges.
-            let max_k = (4_194_304 / (documents * groups * states).max(1)).clamp(1, 64);
-            if self.flow_k > 0 && self.flow_k + padded > max_k {
-                self.flush_flows();
-            }
+            // Sum over buffered rows in log space. Folding each block's log W
+            // maximum into the right factor leaves only centered log W to add
+            // after the product. Exponentiate only the resulting pair masses.
+            let weighted=b.reshape([rows,1,groups,width])+shifted.reshape([rows,groups,groups,1]);
+            let padded=layout.padded;
+            let u=layout.pad(a,f32::NEG_INFINITY).reshape([documents,padded,groups,width]).permute([0,2,3,1]);
+            let w=layout.pad(weighted.reshape([rows,groups*states]),f32::NEG_INFINITY)
+                .reshape([documents,padded,groups,states]).swap_dims(1,2);
+            // Keep about 16 MiB of right factors and at most 64 buffered rows.
+            let max_k=(4_194_304/(documents*groups*states).max(1)).clamp(1,64);
+            if self.flow_k>0 && self.flow_k+padded>max_k {self.flush_flows();}
             self.flow_u.push(u);
-            self.flow_w.push(weighted);
-            self.flow_k += padded;
-            if self.flow_k >= max_k {
-                self.flush_flows();
-            }
+            self.flow_w.push(w);
+            self.flow_k+=padded;
+            if self.flow_k>=max_k {self.flush_flows();}
         }
-        renormalise(moved - normaliser, s)
+        renormalise(gated.backward_output(moved,&normaliser),s)
     }
 
     /// Close the current slot: its gate derivative and its leaf derivatives.
@@ -1004,10 +983,8 @@ impl Sweep<'_> {
         let documents = self.documents;
         let groups = self.transfer.groups;
         if self.gates {
-            let mut gate = Tensor::<3>::zeros([documents, groups, groups], device);
-            if let Some(direct) = self.direct.take() { gate = gate + direct; }
-            if let Some(normaliser) = self.normaliser.take() { gate = gate + self.transfer.normaliser_derivative(normaliser); }
-            self.slot_gates.push(gate);
+            self.slot_gates.push(self.gate_gradient.take()
+                .unwrap_or_else(||Tensor::zeros([documents,groups,groups],device)));
         }
         for field in 0..5 {
             let none = if self.log { f32::NEG_INFINITY } else { 0.0 };
@@ -1165,11 +1142,11 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         initial_gates:(!d.posterior).then(||Tensor::zeros([documents,states],&device)),empty:Tensor::zeros([documents,0,states],&device),
         flows:d.flows.then(||DocumentFlows {initial:Tensor::zeros([documents,states],&device),transition:Tensor::zeros([documents,states,states],&device)})
     })};}
-    let gated = slot_transfers(inputs, transfer);
+    let gated=slot_transfers(inputs,transfer,forward.log_normalisers.clone());
     let own = Layout::own(documents);
     let mut empty_beta=Vec::new();
     let mut sweep = differentiate.map(|Differentiate { posterior, flows }| Sweep {
-        transfer, log_z: forward.log_evidence.clone(), documents, gates: !posterior, flows, log: posterior, direct: None, normaliser: None,
+        transfer, log_z: forward.log_evidence.clone(), documents, gates: !posterior, flows, log: posterior, gate_gradient:None,
         leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),endpoint_values:Default::default(),endpoint_complements:Default::default(),
         empty:Vec::new(), transition: None, flow_u: Vec::new(), flow_w: Vec::new(), flow_k: 0,
     });
@@ -1242,7 +1219,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         sweep.flush_flows();
         let flows = sweep.flows.then(|| DocumentFlows {
             initial: initial.clone().expect("an initial posterior with flows"),
-            transition: sweep.transition.take().map(|t| t * transfer.weights.clone().unsqueeze_dim::<3>(0))
+            transition: sweep.transition.take()
                 .unwrap_or_else(|| Tensor::zeros([documents, states, states], &device)),
         });
         let stack = |list: Vec<Tensor<2>>| Tensor::<2>::stack::<3>(reverse(list), 1);
@@ -1257,4 +1234,68 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         }
     });
     Backward { derivatives,empty_beta }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{chain_circuit::FieldBank,plan::float,pointer::PointerEndpoint};
+
+    #[test]
+    fn off_peak_log_gates_and_transition_weights_keep_finite_flows_cpu() {
+        let device=Device::ndarray();
+        let absent=f32::NEG_INFINITY;
+        let intrinsic=Intrinsic::from_parameters(float(vec![0.0,absent,absent,absent],[4],&device),float(vec![
+            0.0,-2.0,-250.0,-251.0,
+            0.0,-3.0,-252.0,-253.0,
+            absent,absent,-1.0,absent,
+            absent,absent,absent,absent,
+        ],[4,4],&device));
+        let transfer=Transfer::new(intrinsic.log_transition.clone(),2);
+        let inputs=ChainInputs {
+            leaves:std::array::from_fn(|field| match field {
+                0=>float(vec![0.0,absent,absent,absent],[1,1,4],&device),
+                1=>float(vec![absent,absent,0.0,absent],[1,1,4],&device),
+                _=>Tensor::zeros([1,1,4],&device),
+            }),
+            event_totals:std::array::from_fn(|_|Tensor::zeros([1,1,4],&device)),
+            empty:Tensor::full([1,1,4],absent,&device),
+            padded:crate::plan::boolean(vec![false],[1,1,1],&device),
+            gates:float(vec![0.0,-180.0,absent,0.0],[1,1,2,2],&device),
+            initial_gates:Tensor::zeros([1,4],&device),programs:vec![None],boundary:None,
+        };
+        let pass=forward(&inputs,&intrinsic,&transfer,true);
+        let z=pass.log_evidence.clone().into_scalar::<f32>();
+        let expected=-430.0-(1.0+(-2.0f32).exp()).ln();
+        assert!((z-expected).abs()<2e-4,"{z} vs {expected}");
+        let derivative=backward(&inputs,&intrinsic,&transfer,&pass,Some(Differentiate{posterior:false,flows:true}))
+            .derivatives.unwrap();
+        let gate=derivative.gates.unwrap().to_data().to_vec::<f32>().unwrap();
+        for (actual,expected) in gate.into_iter().zip([-1.0,1.0,0.0,0.0]) {
+            assert!((actual-expected).abs()<2e-4,"{actual} vs {expected}");
+        }
+        let flow=derivative.flows.unwrap().transition.to_data().to_vec::<f32>().unwrap();
+        assert!(flow.iter().all(|&mass|mass.is_finite()&&mass>=0.0));
+        assert!((flow[2]-1.0).abs()<2e-4,"{}",flow[2]);
+        assert!((flow[10]-3.0).abs()<2e-4,"{}",flow[10]);
+        assert!((flow.iter().sum::<f32>()-4.0).abs()<2e-4);
+    }
+
+    #[test]
+    fn restricted_byte_draw_keeps_log_probability_below_linear_f32_range_cpu() {
+        let device=Device::ndarray();
+        let bank=FieldBank {
+            empty:None, potential:Tensor::zeros([1,1,1],&device),soft:None,
+            table:Tensor::zeros([1,1,1],&device),normaliser:Tensor::zeros([1,1,1],&device),empty_normaliser:None,
+            byte_log_probabilities:Some(float(vec![0.0,-20.0,-5.0],[1,1,1,3],&device)),
+            byte_sum:None,byte_temperature:0.1,
+        };
+        let point=|byte_offset|PointerEndpoint{token:0,byte_offset};
+        let (token,bytes)=endpoint_event(&bank,0,0,&[point(0),point(1)],false);
+        assert!(token.into_scalar::<f32>().abs()<1e-6);
+        let bytes=bytes.to_data().to_vec::<f32>().unwrap();
+        assert_eq!(bytes[0],0.0);
+        assert!((bytes[1]+200.0).abs()<1e-4);
+        assert_eq!(bytes[2],f32::NEG_INFINITY);
+    }
 }

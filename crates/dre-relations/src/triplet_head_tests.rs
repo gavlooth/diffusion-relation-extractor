@@ -112,6 +112,7 @@ fn remask_logits_start_at_zero_and_reuse_the_preopening_posterior_cpu() {
     close_named("reused posterior", &values(&from_step.log_relation), &values(&from_pass.log_relation),1e-6);
     assert_eq!(held_remask_features(f64::NEG_INFINITY),[-1.0,0.0]);
     assert_eq!(held_remask_features(0.0),[0.0,0.0]);
+    assert_eq!(held_remask_features(1e-7),[0.0,0.0]);
     close_named("half-probability event entropy",&held_remask_features(-2.0_f64.ln())[1..],&[2.0_f32.ln()],1e-6);
 }
 

@@ -51,6 +51,28 @@ trait RepairOps: Backend {
         factor: FloatTensor<Self>, gemm: FloatTensor<Self>, minimum: FloatTensor<Self>, left: bool) -> FloatTensor<Self>;
 }
 
+/// A fixed right operand shared by plain-device products throughout a chain sweep.
+#[derive(Debug, Clone)]
+pub(crate) struct LogProductRight { log:Tensor<3>, shifted:Tensor<3>, top:Tensor<3> }
+impl LogProductRight {
+    pub fn new(log:Tensor<3>)->Self {
+        let top=log.clone().max_dim(1);
+        let shifted=(log.clone()-finite_shift(top.clone())).exp();
+        Self {log,shifted,top}
+    }
+
+    pub fn product(&self, left:Tensor<3>)->Tensor<3> {
+        let top=left.clone().max_dim(2);
+        let mass=(left.clone()-finite_shift(top.clone())).exp().matmul(self.shifted.clone());
+        repair_product(left,self.log.clone(),mass,top,self.top.clone(),false)
+    }
+}
+
+fn repair_product(a:Tensor<3>,b:Tensor<3>,mass:Tensor<3>,left:Tensor<3>,right:Tensor<3>,counted:bool)->Tensor<3> {
+    Tensor::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(
+        a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),counted))
+}
+
 /// The shifted factors A `[D,Q,V]`, B `[D,V,S]`, their product and the row and column maxima (−∞ on empty support).
 struct Shifted { a: Tensor<3>, b: Tensor<3>, mass: Tensor<3>, left: Tensor<3>, right: Tensor<3> }
 impl Shifted {
@@ -60,7 +82,8 @@ impl Shifted {
             let device=a.device();
             return Self { a:Tensor::zeros(a.dims(), &device), b:Tensor::zeros(b.dims(), &device),
                 mass:Tensor::zeros([documents, rows, columns], &device),
-                left:Tensor::full([documents, rows, 1], f32::NEG_INFINITY, &device), right:Tensor::full([documents, 1, columns], f32::NEG_INFINITY, &device) };
+                left:Tensor::full([documents, rows, 1], f32::NEG_INFINITY, &device),
+                right:Tensor::full([b.dims()[0], 1, columns], f32::NEG_INFINITY, &device) };
         }
         let left=a.clone().max_dim(2);
         let right=b.clone().max_dim(1);
@@ -69,9 +92,7 @@ impl Shifted {
         Self {a,b,mass,left,right}
     }
     fn total(&self, a: Tensor<3>, b: Tensor<3>, counted: bool) -> Tensor<3> {
-        Tensor::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(
-            a.into_dispatch(), b.into_dispatch(), self.mass.clone().into_dispatch(),
-            self.left.clone().into_dispatch(), self.right.clone().into_dispatch(), counted))
+        repair_product(a,b,self.mass.clone(),self.left.clone(),self.right.clone(),counted)
     }
 }
 fn primitive<B: Backend, const D: usize>(tensor: Tensor<D>) -> FloatTensor<B> where DispatchTensor: DispatchKindConversion<B> {
@@ -95,9 +116,13 @@ fn adjoints<B: Backend>(a: FloatTensor<B>, b: FloatTensor<B>, d: FloatTensor<B>,
     // These entries are excluded, not clamped: `correction` adds their exact shares.
     let ratio=(d.clone()/shifted.mass.clone().mask_fill(unsafe_output.clone(),1.0)).mask_fill(unsafe_output,0.0);
     let total=known_total.map(Tensor::<3>::from_primitive::<B>).unwrap_or_else(||shifted.total(a.clone(),b.clone(),false));
+    // A shifted zero can still have finite log mass after repair. Only skip
+    // outputs with no support or no incoming adjoint in the correction scan.
+    let inactive = total.clone().equal_elem(f32::NEG_INFINITY).bool_or(d.clone().equal_elem(0.0));
+    let active_mass = shifted.mass.clone().mask_fill(inactive, f32::INFINITY);
     let side=|factor:Tensor<3>,gemm:Tensor<3>,axis,left|Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::correction(
         a.clone().into_dispatch(),b.clone().into_dispatch(),shifted.mass.clone().into_dispatch(),total.clone().into_dispatch(),
-        d.clone().into_dispatch(),factor.into_dispatch(),gemm.into_dispatch(),shifted.mass.clone().min_dim(axis).into_dispatch(),left));
+        d.clone().into_dispatch(),factor.into_dispatch(),gemm.into_dispatch(),active_mass.clone().min_dim(axis).into_dispatch(),left));
     let left=side(shifted.a.clone(),ratio.clone().matmul(shifted.b.clone().swap_dims(1,2)),2,true);
     let right=side(shifted.b.clone(),shifted.a.clone().swap_dims(1,2).matmul(ratio),1,false);
     (primitive::<B,3>(left),primitive::<B,3>(right))
@@ -156,14 +181,15 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right
     let z=index%columns;let q=(index/columns)%rows;let doc=index/(rows*columns);
     let shifted=mass[doc*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2)];
     let row=left[doc*left.stride(0)+q*left.stride(1)];
-    let column=right[doc*right.stride(0)+z*right.stride(2)];
+    let table_doc=if b.shape(0)==1 {0} else {doc};
+    let column=right[table_doc*right.stride(0)+z*right.stride(2)];
     let destination=doc*output.stride(0)+q*output.stride(1)+z*output.stride(2);
     let unsafe_output=shifted<=limit;
     // The shifts already identify empty support: do not scan V for each state.
     let mut value=f32::cast_from(f32::NEG_INFINITY);
     if unsafe_output {
         if row!=f32::cast_from(f32::NEG_INFINITY)&&column!=f32::cast_from(f32::NEG_INFINITY) {
-            let ab=doc*a.stride(0)+q*a.stride(1);let bb=doc*b.stride(0)+z*b.stride(2);
+            let ab=doc*a.stride(0)+q*a.stride(1);let bb=table_doc*b.stride(0)+z*b.stride(2);
             let mut top=f32::cast_from(f32::NEG_INFINITY);
             for v in 0..a.shape(2) {
                 let term=a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)];
@@ -280,13 +306,14 @@ impl RepairOps for burn::backend::NdArray {
         let (docs,rows,values,columns)=(a.shape()[0],a.shape()[1],a.shape()[2],b.shape()[2]);
         let width=columns*if counted{2}else{1};let mut output=vec![0.0f32;docs*rows*width];
         for doc in 0..docs {for q in 0..rows {for z in 0..columns {
-            let (shifted,row,column)=(mass[[doc,q,z]],left[[doc,q,0]],right[[doc,0,z]]);
+            let table_doc=if b.shape()[0]==1 {0}else{doc};
+            let (shifted,row,column)=(mass[[doc,q,z]],left[[doc,q,0]],right[[table_doc,0,z]]);
             let unsafe_output=shifted<=threshold(values);
             let value=if !unsafe_output {shifted.ln()+row+column}
                 else if row==f32::NEG_INFINITY||column==f32::NEG_INFINITY {f32::NEG_INFINITY}
                 else {
                     // Independent f64 scalar oracle for the device's streaming reduction.
-                    let term=|v|f64::from(a[[doc,q,v]])+f64::from(b[[doc,v,z]]);
+                    let term=|v|f64::from(a[[doc,q,v]])+f64::from(b[[table_doc,v,z]]);
                     let top=(0..values).map(term).fold(f64::NEG_INFINITY,|top,x|if top.is_nan(){top}else if x.is_nan(){x}else{top.max(x)});
                     if top.is_finite(){(top+(0..values).map(|v|(term(v)-top).exp()).sum::<f64>().ln()) as f32}else{top as f32}
                 };
@@ -333,11 +360,25 @@ pub(crate) fn log_product_derivative(a:Tensor<3>,b:Tensor<3>,d:Tensor<3>)->(Tens
     let (a,b)=<burn::backend::Dispatch as LogProductOps>::log_product_adjoints(a.into_dispatch(),b.into_dispatch(),d.into_dispatch());
     (Tensor::from_dispatch(a),Tensor::from_dispatch(b))
 }
+/// Adjoints of an already evaluated log product. Use the same event and table
+/// that supplied `total` so small shifted masses use their saved log total.
+pub(crate) fn log_product_derivative_with_total(a:Tensor<3>,b:Tensor<3>,d:Tensor<3>,total:Tensor<3>)->(Tensor<3>,Tensor<3>) {
+    assert_eq!(a.dtype(),burn::tensor::DType::F32,"log products require FP32");
+    assert_eq!(b.dtype(),burn::tensor::DType::F32,"log products require FP32");
+    let (a,b)=<burn::backend::Dispatch as LogProductOps>::log_product_adjoints_with_total(
+        a.into_dispatch(),b.into_dispatch(),d.into_dispatch(),total.into_dispatch());
+    (Tensor::from_dispatch(a),Tensor::from_dispatch(b))
+}
 /// The log of `log_product_derivative`'s ∂/∂a for log weights: log Σ_z e^{log_d[d,q,z]} e^{a[d,q,v] +
 /// b[d,v,z] − log_product(a,b)[d,q,z]} `[D,Q,V]`. Each value's share is summed over z in log space, so
 /// a value keeps its log mass however far below f32's range it lies; −∞ only where it has none.
 pub(crate) fn log_product_masses(a:Tensor<3>,b:Tensor<3>,log_d:Tensor<3>)->Tensor<3> {
     let total=log_product(a.clone(),b.clone());
+    log_product_masses_with_total(a,b,log_d,total)
+}
+
+/// Log value masses with the saved total of this exact event and table.
+pub(crate) fn log_product_masses_with_total(a:Tensor<3>,b:Tensor<3>,log_d:Tensor<3>,total:Tensor<3>)->Tensor<3> {
     // A state without support carries no mass: its weight stays −∞, never −∞ − (−∞).
     let weight=(log_d-finite_shift(total.clone())).mask_fill(total.equal_elem(f32::NEG_INFINITY),f32::NEG_INFINITY);
     a+log_product(weight,b.swap_dims(1,2))

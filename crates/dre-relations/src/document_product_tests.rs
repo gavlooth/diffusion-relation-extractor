@@ -130,3 +130,38 @@ fn document_pointer_context_views_cuda() {
     }
     device.sync().unwrap();
 }
+
+#[test]
+fn shared_source_pack_preserves_scores_expectations_and_gradients_cube_cpu() {
+    let base=Device::cpu();
+    let device=base.clone().autodiff();
+    let layout=DocumentLayout::packed(vec![vec![2,1],vec![2]],4);
+    let plan=SlotPlan::queries(&layout,&[vec![1,1],vec![1]]).unwrap().with_slot_padding(2);
+    let products=metadata(&plan,&base);
+    let (b,q,h)=(plan.batch(),plan.slots_per_row(),4);
+    for positions in [plan.tokens(),plan.tokens()+1] {
+        let run=|grouped| {
+            let (query_leaf,query)=operand([b,q,h],0,true,&device);
+            let (source_leaf,source)=operand([b,positions,h],1,true,&device);
+            let (weight_leaf,weight)=operand([b,q,positions],2,false,&device);
+            let mask=outside(&plan,positions,&device);
+            let weight=weight.mask_fill(mask.clone(),0.0);
+            let (scores,expected)=if grouped {
+                let prepared=products.prepare(source);
+                (prepared.scores(query),prepared.expected(weight))
+            } else {
+                (query.matmul(source.clone().swap_dims(1,2)),weight.matmul(source))
+            };
+            let scores=scores.mask_fill(mask,0.0);
+            let loss=scores.clone().square().sum()+expected.clone().square().sum()*0.7;
+            let grads=loss.backward();
+            [download(scores),download(expected),download(query_leaf.grad(&grads).unwrap()),
+                download(source_leaf.grad(&grads).unwrap()),download(weight_leaf.grad(&grads).unwrap())]
+        };
+        let actual=run(true);
+        let reference=run(false);
+        for (index,(a,e)) in actual.iter().zip(&reference).enumerate() {
+            close(a,e,false,&format!("source positions {positions}, output or adjoint {index}"));
+        }
+    }
+}

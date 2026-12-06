@@ -11,7 +11,7 @@ use dre_attention::{LocalAttention, LocalAttentionConfig};
 use dre_core::{BatchLayout, DocumentLayout};
 use dre_encoder::{SwiGluStage, SwiGluStageConfig};
 use serde::{Deserialize, Serialize};
-use crate::plan::{boolean, float, int};
+use crate::plan::{float, int};
 
 /// Fixed epsilon of both imported scorer LayerNorms, shared with GPU replay.
 pub(crate) const SCORER_NORM_EPSILON:f64=1e-5;
@@ -251,35 +251,42 @@ impl SpanPriorOutput {
             .select_assign(0, indices, self.logits.clone(), burn::tensor::IndexingUpdateOp::Assign)
             .reshape([rows, tokens, width])
     }
-    /// Exact original stable endpoint log-mean-exp over EVERY scored interval.
+    /// Stable endpoint log-mean-exp over every scored interval in the source band.
     /// NONE and padding remain zero, with no threshold or top-k operation.
     pub fn token_priors(&self, layout: &BatchLayout) -> [Tensor<2>; 2] {
         let (rows, tokens) = (layout.host.batch(), layout.host.tokens()); let device = self.logits.device();
         if self.spans.is_empty() { return std::array::from_fn(|_| Tensor::zeros([rows, tokens + 1], &device)); }
-        std::array::from_fn(|end| {
-            let mut groups = vec![Vec::new(); rows * (tokens + 1)];
-            for (index, span) in self.spans.iter().enumerate() {
-                let token = if end == 0 { span.token_start } else { span.token_end - 1 };
-                groups[span.row * (tokens + 1) + token].push(index);
-            }
-            let width = groups.iter().map(Vec::len).max().unwrap_or(1).max(1); let count = groups.len();
-            let mut indices = vec![0; count * width]; let mut missing = vec![true; count * width];
-            let mut absent = Vec::with_capacity(count); let mut normalization = Vec::with_capacity(count);
-            for (group, values) in groups.iter().enumerate() {
-                absent.push(values.is_empty()); normalization.push(values.len().max(1) as f32);
-                if values.is_empty() { missing[group * width] = false; }
-                for (column, &index) in values.iter().enumerate() {
-                    indices[group * width + column] = index as i32; missing[group * width + column] = false;
+        let width=self.max_width.min(tokens);
+        let band=self.banded_scores(layout);
+        let [starts,ends]=std::array::from_fn(|end| {
+            let mut lengths=vec![0;rows*tokens];
+            for (row,documents) in self.cache.document_ranges.iter().enumerate() {
+                for &(first,last) in documents {
+                    for token in first..last {
+                        let count=if end==0 {last-token}else{token-first+1};
+                        lengths[row*tokens+token]=count.min(width) as i32;
+                    }
                 }
             }
-            let absent = boolean(absent, [count, 1], &device);
-            let selected = self.logits.clone().select(0, int(indices, [count * width], &device)).reshape([count, width])
-                .mask_fill(absent.clone(), 0.0).mask_fill(boolean(missing, [count, width], &device), f32::NEG_INFINITY);
-            let maximum = selected.clone().max_dim(1);
-            let reduced = ((selected - maximum.clone()).exp().sum_dim(1)).log() + maximum
-                - float(normalization, [count, 1], &device).log();
-            reduced.mask_fill(absent, 0.0).reshape([rows, tokens + 1])
-        })
+            int(lengths,[rows,tokens,1],&device)
+        });
+        let offsets=Tensor::<1,Int>::arange(0..width as i64,&device).cast(burn::tensor::DType::I32).reshape([1,1,width]);
+        let valid_starts=offsets.clone().expand([rows,tokens,width]).lower(starts.clone().expand([rows,tokens,width]));
+        // Intervals ending at a token were enumerated in ascending start order.
+        let from_end=ends.clone()-1-offsets.clone();
+        let valid_ends=from_end.clone().greater_equal_elem(0);
+        let indices=Tensor::<1,Int>::arange(0..(rows*tokens) as i64,&device).cast(burn::tensor::DType::I32).reshape([rows,tokens,1])*self.max_width as i64;
+        let end_indices=(indices-from_end.clone().clamp_min(0)*(self.max_width-1) as i64).clamp_min(0);
+        let ending=band.clone().reshape([rows*tokens*self.max_width])
+            .select(0,end_indices.reshape([rows*tokens*width])).reshape([rows,tokens,width]);
+        let starting=band.slice([0..rows,0..tokens,0..width]);
+        let reduce=|scores:Tensor<3>,valid:Tensor<3,Bool>,counts:Tensor<3,Int>| {
+            let event=scores.mask_fill(valid.bool_not(),f32::NEG_INFINITY);
+            let log_mean=crate::chain_kernels::log_sum_dim(event,2)-counts.clone().clamp_min(1).float().log();
+            let log_mean=log_mean.mask_fill(counts.equal_elem(0),0.0).reshape([rows,tokens]);
+            Tensor::cat(vec![log_mean,Tensor::zeros([rows,1],&device)],1)
+        };
+        [reduce(starting,valid_starts,starts),reduce(ending,valid_ends,ends)]
     }
 }
 

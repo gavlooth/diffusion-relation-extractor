@@ -150,8 +150,8 @@ impl Direction {
             k_conv: normal.init([config.conv_width, keys], device),
             v_conv: normal.init([config.conv_width, values], device),
             decay_scale: Param::from_tensor(Tensor::<1>::random(
-                [config.heads], Distribution::Uniform(0.0, 16.0), device,
-            ).clamp_min(1e-7).log()),
+                [config.heads], Distribution::Uniform(1.0, 16.0), device,
+            ).log()),
             decay_bias: Param::from_tensor(decay_bias),
             norm: RmsNormConfig::new(config.value_dim).with_epsilon(config.norm_epsilon).init(device),
             cache: ExactMemory {

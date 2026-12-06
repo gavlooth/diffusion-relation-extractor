@@ -629,18 +629,21 @@ pub fn decided_links(probabilities: &[f64]) -> usize {
 fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     (0..n).map(|i| {
         let mut z = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
-        let mut derivative;
-        loop {
+        // The cosine seed converges in a few steps. Fail explicitly if floating-point
+        // arithmetic stalls rather than leaving extraction in an unending loop.
+        for _ in 0..64 {
             let (mut current, mut previous) = (1.0, 0.0);
             for j in 1..=n {
                 (current, previous) = (((2 * j - 1) as f64 * z * current - (j - 1) as f64 * previous) / j as f64, current);
             }
-            derivative = n as f64 * (z * current - previous) / (z * z - 1.0);
+            let derivative = n as f64 * (z * current - previous) / (z * z - 1.0);
             let step = current / derivative;
             z -= step;
-            if step.abs() < 1e-15 { break; }
+            if step.abs() < 1e-15 {
+                return ((1.0 - z) / 2.0, 1.0 / ((1.0 - z * z) * derivative * derivative));
+            }
         }
-        ((1.0 - z) / 2.0, 1.0 / ((1.0 - z * z) * derivative * derivative))
+        panic!("Gauss–Legendre root {i} of degree {n} did not converge");
     }).collect()
 }
 
@@ -685,6 +688,20 @@ pub fn link_groups(batch: &LinkBatch, probabilities: &[f32]) -> LinkedEntities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_gauss_legendre_rules_integrate_polynomials() {
+        for n in [70, 71, 256] {
+            let rule = gauss_legendre(n);
+            assert_eq!(rule.len(), n);
+            assert!(rule.iter().all(|&(node, weight)| node > 0.0 && node < 1.0 && weight > 0.0 && weight.is_finite()));
+            assert!(rule.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            for power in [0, 1, 5, 2 * n as i32 - 1] {
+                let integrated: f64 = rule.iter().map(|&(node, weight)| weight * node.powi(power)).sum();
+                assert!((integrated - 1.0 / f64::from(power + 1)).abs() < 1e-12, "{n}, {power}: {integrated}");
+            }
+        }
+    }
 
     fn mention(row: usize, document: usize, tokens: (usize, usize), bytes: (usize, usize), text: &str) -> LinkMention {
         LinkMention {

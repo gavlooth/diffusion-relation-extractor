@@ -203,7 +203,7 @@ impl Toy {
             let classes = self.table[field].len();
             float(flat3(&self.table[field]), [1, classes, states], device)
         });
-        let gates = float(self.gates.iter().flatten().flatten().map(|&v| v.exp() as f32).collect(), [1, slots, groups, groups], device);
+        let gates = float(self.gates.iter().flatten().flatten().map(|&v| v as f32).collect(), [1, slots, groups, groups], device);
         let initial_gates = float((0..states).map(|z| self.initial_gates[z / width] as f32).collect(), [1, states], device);
         let virtual_evidence = self.virtual_values.as_ref().map(|values| VirtualEvidence {
             values: std::array::from_fn(|field| float(flat3(&values[field]), [1, slots, values[field][0].len()], device)),

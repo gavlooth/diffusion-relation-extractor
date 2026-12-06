@@ -241,7 +241,7 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                     _=>gradient(&call,input,&grads),
                 };
                 for (index,&actual) in got.iter().enumerate() {
-                    let mut plus=toy.clone();let mut minus=toy.clone();let mut scale=1.0;
+                    let mut plus=toy.clone();let mut minus=toy.clone();
                     match input {
                         Input::Potential(field)=>{
                             plus.toy.potential[field][0][index]+=epsilon;
@@ -254,8 +254,6 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                         Input::Gates=>{
                             plus.toy.gates[0][index/2][index%2]+=epsilon;
                             minus.toy.gates[0][index/2][index%2]-=epsilon;
-                            // The custom operation's input is exp(log gate).
-                            scale=(-toy.toy.gates[0][index/2][index%2]).exp();
                         },
                         Input::InitialGates=>{
                             plus.toy.initial_gates[index]+=epsilon;
@@ -272,7 +270,7 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                             }
                         },
                     }
-                    close(actual,scale*(expected_loss(&plus)-expected_loss(&minus))/(2.0*epsilon),&format!("{input:?}"),index);
+                    close(actual,(expected_loss(&plus)-expected_loss(&minus))/(2.0*epsilon),&format!("{input:?}"),index);
                 }
             }
             // Intrinsic flows are f64 log-weight derivatives with their local

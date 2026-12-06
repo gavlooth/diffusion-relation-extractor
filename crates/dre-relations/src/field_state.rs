@@ -657,15 +657,11 @@ impl MaskedState {
         }
     }
     fn device(&self)->Device { self.reference.positions.device() }
-    fn value_tensor(&self,values:&[[Option<usize>;5]])->(Tensor<3,Int>,Tensor<3,Bool>) {
-        let [batch,queries]=[self.reference.batch,self.reference.queries];let device=self.device();
-        (int(values.iter().flat_map(|fields|fields.map(|value|value.map_or(-1,|value|value as i32))).collect(),[batch,queries,5],&device),
-            boolean(values.iter().flat_map(|fields|fields.map(|value|value.is_some())).collect(),[batch,queries,5],&device))
-    }
     /// `[B,Q,5]`: true where a field is revealed or supplied.
     pub fn revealed_mask(&self)->Tensor<3,Bool> {
-        let values=(0..self.owners()).map(|owner|std::array::from_fn(|field|self.value(owner,field))).collect::<Vec<_>>();
-        self.value_tensor(&values).1
+        let [batch,queries]=[self.reference.batch,self.reference.queries];
+        let flags=(0..self.owners()).flat_map(|owner|(0..5).map(move |field|self.value(owner,field).is_some()));
+        boolean(flags.collect(),[batch,queries,5],&self.device())
     }
     /// Value embedding inputs of revealed and supplied fields (design §B1), zero for hidden ones:
     /// relation one-hot `[B,Q,R]`, each endpoint's token `[B,Q,T+1]` and byte `[B,Q,4,C]` mass

@@ -250,7 +250,7 @@ pub struct ChainCall {
     pub(crate) potentials: [Tensor<3>; CHAIN_FIELDS],
     /// log π (unnormalised, its normaliser cancels in Eq. (10)) `[Dd,V_f,S]`.
     pub(crate) tables: [Tensor<3>; CHAIN_FIELDS],
-    /// exp of the transition log-gates `[Dd,Qm,G,G]`.
+    /// Transition log-gates `[Dd,Qm,G,G]`.
     pub(crate) gates: Tensor<4>,
     pub(crate) initial_gates: Tensor<2>,
     pub(crate) virtual_evidence: Option<VirtualEvidence>,
@@ -395,7 +395,7 @@ impl ChainCircuit {
         // value leaves f32's exponential range. The shift carries no gradient (its derivative is zero).
         let log_gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
             .reshape([count, slots, groups, groups]);
-        let gates = (log_gates.clone() - log_gates.max_dim(3).detach()).exp();
+        let gates = log_gates.clone() - log_gates.max_dim(3).detach();
         let first = int(documents.iter().map(|document| i32::try_from(document.row * queries + document.slots.first().copied().unwrap_or(0))
             .expect("slot index fits i32")).collect(), [count], &device);
         let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups]).select(0, first);
@@ -465,6 +465,19 @@ pub(crate) struct FieldBank {
     pub byte_log_probabilities:Option<Tensor<4>>,
     pub byte_sum:Option<Tensor<3>>,
     pub byte_temperature:f32,
+}
+
+impl FieldBank {
+    /// Select only the rows of π used by exact values or single-byte endpoints.
+    pub(crate) fn table_rows(&self,entries:impl Iterator<Item=(usize,usize)>)->Tensor<2> {
+        let [tables,classes,states]=self.table.dims();
+        let indices=entries.map(|(document,value)| {
+            let at=if tables==1 {value} else {document*classes+value};
+            i32::try_from(at).expect("table index fits i32")
+        }).collect::<Vec<_>>();
+        let count=indices.len();
+        self.table.clone().reshape([tables*classes,states]).select(0,int(indices,[count],&self.table.device()))
+    }
 }
 
 #[cfg(test)]
@@ -650,6 +663,10 @@ impl ChainCall {
     /// {EMPTY}; padding uses it) has N_γ⁺ = N₁⁺ = −∞ and no finite positive leaf: both shifts
     /// read 0, so n⁺ = N₁ there and −∞ − (−∞) is never formed. Returns (n⁺, N₁).
     fn relation_normalisers(&self, potential: &Tensor<3>, table: &Tensor<3>) -> (Tensor<3>, Tensor<3>) {
+        if self.temperature == 1.0 {
+            let all = log_product(potential.clone(), table.clone());
+            return (all.clone(), all);
+        }
         let unit = potential.clone() * f64::from(self.temperature);
         let all = log_product(unit.clone(), table.clone());
         let unit_positive = log_product(self.without_empty(unit), table.clone());
@@ -698,7 +715,7 @@ impl ChainCall {
             None=>(bank.potential.clone(),bank.normaliser.clone()),
         };
         let mut leaf=potential.slice([0..documents,0..slots,self.no_relation..self.no_relation+1])
-            +bank.table.clone().slice([0..documents,self.no_relation..self.no_relation+1,0..states]).reshape([documents,1,states])
+            +bank.table.clone().slice([0..bank.table.dims()[0],self.no_relation..self.no_relation+1,0..states])
             -normaliser;
         if let Some(soft)=&bank.soft {leaf=leaf+soft.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1]);}
         let blocked=boolean((0..documents*slots).map(|flat| {
@@ -727,7 +744,8 @@ impl ChainCall {
         assert_eq!(condition.len(), documents, "one condition per chain document");
         for evidence in evidence { assert!(evidence.fields.is_empty(), "evidence covers the document slots"); }
         let device = self.gates.device();
-        ChainInputs {leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),
+        let leaves=std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device));
+        ChainInputs {event_totals:leaves.clone(),leaves,
             empty:Tensor::zeros([documents,0,states],&device),gates:self.gates.clone(),initial_gates:self.initial_gates.clone(),
             padded:self.padded(),programs:Vec::new(),boundary:None}
     }
@@ -746,18 +764,30 @@ impl ChainCall {
         }
         let padded = self.padded();
         let plain: Vec<bool> = (0..slots).map(|slot| !crate::chain_partial::program_slot(self, evidence, slot)).collect();
+        let mut totals = Vec::with_capacity(CHAIN_FIELDS);
         let leaves = std::array::from_fn(|field| match reuse {
-            Some((base, changed)) if changed != field => base.leaves[field].clone(),
+            Some((base, changed)) if changed != field => {
+                totals.push(base.event_totals[field].clone());
+                base.leaves[field].clone()
+            }
             _ => {
                 let bank = &banks[field];
                 let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
-                let leaf = (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0);
+                let total = if field!=RELATION && bank.soft.is_none()
+                    && evidence.iter().all(|doc|doc.fields.iter().all(|slot|matches!(slot[field],FieldEvidence::Hidden))) {
+                    bank.normaliser.clone()
+                } else {
+                    log_product(event,bank.table.clone())
+                };
+                let leaf = (total.clone() - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0);
+                totals.push(total);
                 with_alias_leaves(leaf, bank, evidence, &plain, field)
             }
         });
+        let event_totals = totals.try_into().expect("one event total per field");
         let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves);
         let empty = self.empty_leaves(evidence, condition, banks);
-        ChainInputs { leaves, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs, boundary:None }
+        ChainInputs { leaves, event_totals, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs, boundary:None }
     }
     /// The same call with every tensor detached and off the autodiff backend.
     pub fn without_autodiff(&self) -> Self {

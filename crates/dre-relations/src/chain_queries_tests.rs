@@ -18,7 +18,7 @@ fn one_row(base:&ChainCall,held:&ChainCall,condition:&[ChainEvidence],field:usiz
             held.byte_log_probabilities[f].clone().slice(slice.clone()));
     }
     let mut evidence=condition.to_vec();evidence[d].fields[s][field]=FieldEvidence::Hidden;
-    let (_,relation,aliases)=call.log_posteriors_between(&evidence,condition,None);
+    let (_,relation,aliases)=call.log_posteriors_between(&evidence,condition,None,None);
     (relation.slice(slice.clone()).exp(),aliases.map(|mass|mass.slice(slice.clone()).exp()))
 }
 
@@ -654,7 +654,7 @@ fn pass_posterior_and_messages_equal_their_own_sweeps_cpu(){
         let own=backward(&pass.inputs,&pass.call.intrinsic(),&pass.transfer,&pass.forward,None).empty_beta;
         if !posterior_first {let _=pass.right();}
         let (relation,aliases)=pass.swept_posterior().clone();
-        let (_,expected,expected_aliases)=call.without_autodiff().log_posteriors_between(&condition,&condition,None);
+        let (_,expected,expected_aliases)=call.without_autodiff().log_posteriors_between(&condition,&condition,None,None);
         assert_eq!(values(relation),values(expected),"{}",what("relation law"));
         for (f,(law,expected)) in aliases.into_iter().zip(expected_aliases).enumerate() {
             assert_eq!(values(law),values(expected),"{}",what(&format!("alias law {f}")));
@@ -790,7 +790,7 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     out.push(("gradient of gates".into(),grad(&call.gates,&grads)));
     out.push(("gradient of initial gates".into(),grad(&call.initial_gates,&grads)));
     let plain=call.without_autodiff();
-    let (z,relation,aliases)=plain.log_posteriors_between(target,target,None);
+    let (z,relation,aliases)=plain.log_posteriors_between(target,target,None,None);
     out.push(("own posterior log Z".into(),values(z)));
     out.push(("own relation posterior".into(),values(relation.exp())));
     for (f,law) in aliases.into_iter().enumerate() {out.push((format!("own alias posterior {f}"),values(law.exp())));}
@@ -901,9 +901,9 @@ fn single_operation_timings_gpu(){
         let condition=vec![ChainEvidence::hidden(q);d];
         // a. one gated transfer of D rows.
         let gates=call.gates.clone().slice([0..d,0..1]).reshape([d,groups,groups]);
-        let x=Tensor::<3>::random([d,1,states],burn::tensor::Distribution::Uniform(0.0,1.0),&device);
-        let weights=call.log_transition.clone().exp();
-        bench("gated_product",d,q,d*s2,&mut ||{let _=crate::chain_gated::gated_product(x.clone(),weights.clone(),gates.clone(),false);});
+        let x=Tensor::<2>::random([d,states],burn::tensor::Distribution::Uniform(-1.0,0.0),&device);
+        let product=crate::chain_gated::GroupedTransition::new(call.log_transition.clone(),groups);
+        bench("gated_product",d,q,d*s2,&mut ||{let _=product.product(x.clone(),gates.clone(),false);});
         // b. forward sweep (messages kept) and backward sweep (adjoints only).
         let intrinsic=call.intrinsic();let transfer=call.transfer(&intrinsic);
         let inputs=call.inputs(&condition,&condition);

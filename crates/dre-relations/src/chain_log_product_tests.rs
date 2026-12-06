@@ -136,3 +136,21 @@ fn cases(device:&Device){
 fn range_repair_values_adjoints_and_counts_cpu(){cases(&Device::ndarray());cases(&Device::cpu());}
 #[test]
 fn range_repair_values_adjoints_and_counts_gpu(){cases(&dre_core::gpu_device());}
+
+#[test]
+fn shared_table_and_saved_totals_keep_rare_and_padded_rows_cpu() {
+    let device=Device::ndarray();
+    let a=tensor(vec![0.0,-200.0,f32::NEG_INFINITY,f32::NEG_INFINITY,0.0,-2.0,0.0,0.0],[2,2,2],&device);
+    let b=tensor(vec![-200.0,0.0,0.0,-5.0],[1,2,2],&device);
+    let repeated=b.clone().expand([2,2,2]);
+    let total=log_product(a.clone(),b.clone());
+    let expected=log_product(a.clone(),repeated.clone());
+    assert_eq!(host(total.clone()),host(expected.clone()));
+    let log_d=tensor(vec![0.0,0.0,f32::NEG_INFINITY,f32::NEG_INFINITY,0.0,0.0,0.0,0.0],[2,2,2],&device);
+    let masses=log_product_masses_with_total(a.clone(),b,log_d.clone(),total);
+    assert_eq!(host(masses),host(log_product_masses(a.clone(),repeated.clone(),log_d.clone())));
+    let (a1,b1)=log_product_derivative_with_total(a.clone(),repeated.clone(),log_d.clone().exp(),expected);
+    let (a2,b2)=log_product_derivative(a,repeated,log_d.exp());
+    assert_eq!(host(a1),host(a2));
+    assert_eq!(host(b1),host(b2));
+}

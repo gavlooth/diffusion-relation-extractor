@@ -54,6 +54,7 @@ pub struct SourcePointerContext {
     pub byte_classes: usize,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
     pub(crate) products: std::sync::Arc<crate::document_product::DocumentProducts>,
+    byte_source_cache:std::sync::Arc<std::sync::OnceLock<Tensor<3>>>,
 }
 
 /// Deterministic position features have no learned table length and impose no query or byte-offset cap.
@@ -146,7 +147,7 @@ impl SourcePointerContext {
             offset_features: float(features, [byte_classes, h], &device),
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
-            document_ranges, products,
+            document_ranges, products,byte_source_cache:Default::default(),
         })
     }
 
@@ -169,6 +170,7 @@ impl SourcePointerContext {
             context.offset_features=context.offset_features.autodiff().detach();
         }
         (context.h_final,context.values)=Self::source_values(h_final,none_embedding,context.source_missing.clone());
+        context.byte_source_cache=Default::default();
         Ok(context)
     }
 
@@ -222,6 +224,7 @@ impl SourcePointerContext {
             byte_classes: self.byte_classes,
             document_ranges,
             products,
+            byte_source_cache:Default::default(),
         })
     }
 
@@ -234,11 +237,15 @@ impl SourcePointerContext {
             documents, ranges, none, &values.clone().inner().device()))
     }
 
-    fn product_layout(&self, range: std::ops::Range<usize>) -> std::sync::Arc<crate::document_product::DocumentProducts> {
-        if range.start == 0 && range.end == self.outside.dims()[1] { return self.products.clone(); }
-        let documents = std::sync::Arc::new(self.slot_documents.iter()
-            .map(|row| std::sync::Arc::new(row[range.clone()].to_vec())).collect());
-        Self::products(&documents, &self.document_ranges, self.none, &self.values)
+    pub(crate) fn byte_source(&self)->Tensor<3> {
+        let project=|| {
+            let [rows,width,hidden]=self.values.dims();
+            (self.values.clone().reshape([rows*width,hidden])
+                .matmul(self.offset_features.clone().transpose())/(hidden as f64).sqrt())
+                .reshape([rows,width,self.byte_classes])
+        };
+        // Attached passes own their graph; detached calls can reuse this projection.
+        if self.values.device().is_autodiff() {project()} else {self.byte_source_cache.get_or_init(project).clone()}
     }
 
     fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>,
@@ -282,7 +289,7 @@ impl SourcePointerContext {
             source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            document_ranges: self.document_ranges.clone(), products})
+            document_ranges: self.document_ranges.clone(), products,byte_source_cache:self.byte_source_cache.clone()})
     }
 
     pub fn without_autodiff(&self) -> Self {
@@ -388,36 +395,35 @@ impl PointerHead {
     /// biases (`[B, T+1]`), applied BEFORE computing `expected_*_start` (H148) so PointerHead and
     /// `span_band` condition on the exact same start distribution.
     pub(crate) fn features(&self, hidden: Tensor<3>, context: &SourcePointerContext,
-        range: std::ops::Range<usize>, start_embeddings: [Tensor<3>; 2], start_revealed: [Tensor<3>; 2],
+        products:&crate::document_product::PreparedDocumentSource<'_>, start_embeddings: [Tensor<3>; 2], start_revealed: [Tensor<3>; 2],
         token_priors: Option<&[Tensor<2>; POINTER_FIELDS]>) -> PointerFeatures {
         let [b, m, h] = hidden.dims();
-        debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.outside.dims()[1]);
+        debug_assert_eq!(m,context.outside.dims()[1]);
         debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
         debug_assert_eq!([context.outside.dims()[0],context.outside.dims()[2]],[b,context.none+1]);
         let profile = dre_core::profile::exp004("pointer_heads", &hidden)
             .map(|profile| profile.dimensions(context.none, m, 0));
         let token_profile = dre_core::profile::exp004("pointer_token_heads", &hidden)
             .map(|profile| profile.dimensions(context.none, m, 0));
-        let products = context.product_layout(range.clone());
-        let outside = context.outside.clone().slice([0..b, range.clone()]);
-        let query_missing=context.query_missing.clone().slice([0..b,range]);
+        let outside=context.outside.clone();
+        let query_missing=context.query_missing.clone();
         let hidden=hidden.mask_fill(query_missing.clone(),0.0);
         let score = |head: &Linear, query: Tensor<3>, field: usize| {
-            let mut logits = products.scores(head.forward(query), context.values.clone()) / (h as f64).sqrt();
+            let mut logits = products.scores(head.forward(query)) / (h as f64).sqrt();
             if let Some(priors) = token_priors {
                 logits = logits + priors[field].clone().unsqueeze_dim::<3>(1);
             }
             logits.mask_fill(outside.clone(), f32::NEG_INFINITY)
         };
         let subject_start = score(&self.subject_start_query, hidden.clone(), SUBJECT_START);
-        let expected_subject_start = products.expected(softmax(subject_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
+        let expected_subject_start = products.expected(softmax(subject_start.clone(),2).mask_fill(query_missing.clone(),0.0));
         let effective_subject_start = start_embeddings[0].clone() * start_revealed[0].clone()
             + expected_subject_start * (start_revealed[0].clone().neg() + 1.0);
         let subject_end_hidden = (hidden.clone() + self.subject_end_out.forward(gelu(self.subject_end_in.forward(
             Tensor::cat(vec![hidden.clone(), effective_subject_start, start_revealed[0].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
         let subject_end = score(&self.subject_end_query, subject_end_hidden.clone(), SUBJECT_END);
         let object_start = score(&self.object_start_query, hidden.clone(), OBJECT_START);
-        let expected_object_start = products.expected(softmax(object_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
+        let expected_object_start = products.expected(softmax(object_start.clone(),2).mask_fill(query_missing.clone(),0.0));
         let effective_object_start = start_embeddings[1].clone() * start_revealed[1].clone()
             + expected_object_start * (start_revealed[1].clone().neg() + 1.0);
         let object_end_hidden = (hidden.clone() + self.object_end_out.forward(gelu(self.object_end_in.forward(
@@ -452,7 +458,7 @@ pub struct ByteProjection {
 
 impl ByteProjection {
     pub fn new(byte_queries: &[Tensor<3>; POINTER_FIELDS], context: &SourcePointerContext) -> Self {
-        let [batch, width, hidden] = context.values.dims();
+        let hidden=context.values.dims()[2];
         let owners = byte_queries[0].dims()[0] * byte_queries[0].dims()[1];
         let classes = context.byte_classes;
         let offsets = context.offset_features.clone().transpose();
@@ -460,7 +466,7 @@ impl ByteProjection {
         Self {
             query: Tensor::cat(byte_queries.iter().map(|query| query.clone().reshape([owners, hidden])
                 .matmul(offsets.clone()) / scale).collect(), 0).reshape([POINTER_FIELDS, owners, classes]),
-            source: (context.values.clone().reshape([batch * width, hidden]).matmul(offsets) / scale).reshape([batch, width, classes]),
+            source:context.byte_source(),
         }
     }
 }

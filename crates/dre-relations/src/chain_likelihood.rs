@@ -16,7 +16,7 @@ use crate::chain_circuit::*;
 use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, Forward,
     Intrinsic, Transfer, ValueRows, backward, complement_derivatives, complement_log_masses, endpoint_derivatives, endpoint_log_masses,
     finite_shift, forward, log_add, log_scatter, log_total, safe_log};
-use crate::chain_log_product::{log_product_derivative, log_product_masses};
+use crate::chain_log_product::{log_product_derivative, log_product_derivative_with_total, log_product_masses_with_total};
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
@@ -195,7 +195,8 @@ impl ChainCall {
             let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
             let token_level = match &aliases[field] { Some(alias) => unit.clone().bool_or(alias.clone()), None => unit.clone() };
             let leaf = derivatives.leaves[field].clone().mask_fill(token_level.expand([documents, slots, states]), 0.0);
-            let (event_score, event_table) = log_product_derivative(event.clone(), bank.table.clone(), leaf.clone());
+            let (event_score, event_table) = log_product_derivative_with_total(
+                event, bank.table.clone(), leaf.clone(), inputs.event_totals[field].clone());
             let mut score = event_score;
             let mut table = event_table;
             let mut normaliser = leaf.neg();
@@ -308,7 +309,8 @@ impl ChainCall {
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = match (&empty_mass, &bank.empty_normaliser) {
                 (Some(_), Some(_)) => self.relation_normaliser_derivative(bank, normaliser, derivatives.empty.clone()),
-                _ => log_product_derivative(bank.potential.clone(), bank.table.clone(), normaliser),
+                _ => log_product_derivative_with_total(
+                    bank.potential.clone(), bank.table.clone(), normaliser, bank.normaliser.clone()),
             };
             let (fixed, _) = self.field_masks(condition, field);
             let fixed = fixed.expand([documents, slots, classes]);
@@ -368,7 +370,7 @@ impl ChainCall {
                 Some(moved) => leaf.mask_fill(moved.expand([documents, slots, states]), f32::NEG_INFINITY),
                 None => leaf,
             };
-            let mut token = log_product_masses(event, bank.table.clone(), leaf);
+            let mut token = log_product_masses_with_total(event, bank.table.clone(), leaf, inputs.event_totals[field].clone());
             if field == RELATION {
                 let empty = log_total(derivatives.empty.clone().reshape([rows, states])).reshape([documents, slots, 1]);
                 token = token.slice_assign([0..documents, 0..slots, self.no_relation..self.no_relation + 1], empty);
@@ -427,18 +429,22 @@ impl ChainCall {
     /// not. Slots without positive relations give zero (`log_product_derivative` of empty rows).
     fn relation_normaliser_derivative(&self, bank: &FieldBank, positive: Tensor<3>, empty: Tensor<3>) -> (Tensor<3>, Tensor<3>) {
         let temperature = f64::from(self.temperature);
+        let all = bank.empty_normaliser.as_ref().expect("split relation bank").clone();
+        if self.temperature == 1.0 {
+            return log_product_derivative_with_total(bank.potential.clone(), bank.table.clone(), positive - empty, all);
+        }
         let unit = bank.potential.clone() * temperature;
         let (tempered_score, tempered_table) =
             log_product_derivative(self.without_empty(bank.potential.clone()), bank.table.clone(), positive.clone());
         let (unit_positive_score, unit_positive_table) =
             log_product_derivative(self.without_empty(unit.clone()), bank.table.clone(), positive.clone().neg());
-        let (all_score, all_table) = log_product_derivative(unit, bank.table.clone(), positive - empty);
+        let (all_score, all_table) = log_product_derivative_with_total(unit, bank.table.clone(), positive - empty, all);
         (tempered_score + (unit_positive_score + all_score) * temperature, tempered_table + unit_positive_table + all_table)
     }
 
     /// The posterior of documents that are stretches of a longer chain between `boundary`.
-    pub(crate) fn log_posteriors_between(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], boundary: Option<Boundary>)
-        -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
+    pub(crate) fn log_posteriors_between(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
+        prior_transfer:Option<&Transfer>)->(Tensor<1>,Tensor<3>,[Tensor<4>;4]) {
         let call = self.conditioned_bytes(condition);
         let (documents, slots, _) = call.dims();
         let device = call.gates.device();
@@ -446,13 +452,17 @@ impl ChainCall {
             return (Tensor::zeros([documents], &device), Tensor::zeros(call.potentials[RELATION].dims(), &device),
                 call.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device)));
         }
-        let intrinsic = call.intrinsic();
-        let transfer = call.transfer(&intrinsic);
-        let banks = call.banks(condition);
-        let mut inputs = call.inputs_with(evidence, condition, &banks, None);
-        inputs.boundary = boundary;
-        let pass = forward(&inputs, &intrinsic, &transfer, true);
-        let (relation, aliases, _) = call.swept_log_posteriors(evidence, &banks, &inputs, &intrinsic, &transfer, &pass);
+        let intrinsic=call.intrinsic();
+        let owned;
+        let transfer=match prior_transfer {
+            Some(transfer)=>transfer,
+            None=>{owned=call.transfer(&intrinsic); &owned}
+        };
+        let banks=call.banks(condition);
+        let mut inputs=call.inputs_with(evidence,condition,&banks,None);
+        inputs.boundary=boundary;
+        let pass=forward(&inputs,&intrinsic,transfer,true);
+        let (relation,aliases,_)=call.swept_log_posteriors(evidence,&banks,&inputs,&intrinsic,transfer,&pass);
         (pass.log_evidence, relation, aliases)
     }
 

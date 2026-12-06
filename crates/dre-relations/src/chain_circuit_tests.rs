@@ -271,36 +271,26 @@ fn state_split_preserves_the_local_empty_law(){
     close(host(toy.call(&device()).log_evidence(&[hidden.clone()]))[0],host(split.call(&device()).log_evidence(&[hidden]))[0]);
 }
 
-/// The group-wise product, its transpose and the gate derivative against the dense matrix
-/// W ⊙ (E_d ⊗ 1) `[D,S,S]` (formed here only), for every group width of S = 8.
-fn group_wise_gated_product_equals_dense(plain: &Device) {
-    let (documents, rows, states) = (3, 2, 8);
-    let values = |n: usize, seed: f32| (0..n).map(|i| ((i as f32 + seed) * 0.731).sin()).collect::<Vec<_>>();
-    let x0 = float(values(documents * rows * states, 0.3), [documents, rows, states], plain);
-    let w0 = float(values(states * states, 1.7).into_iter().map(|v| v.abs() + 0.05).collect(), [states, states], plain);
-    let dense = |w: Tensor<2>, e: Tensor<3>| {
-        let [d, groups, _] = e.dims(); let width = states / groups;
-        (w.reshape([1, groups, width, groups, width]).expand([d, groups, width, groups, width])
-            * e.reshape([d, groups, 1, groups, 1]).expand([d, groups, width, groups, width])).reshape([d, states, states])
-    };
-    let close = |what: &str, a: Vec<f64>, b: Vec<f64>| {
-        assert_eq!(a.len(), b.len(), "{what}");
-        for (index, (a, b)) in a.into_iter().zip(b).enumerate() { assert!((a - b).abs() <= 1e-5 * b.abs().max(1.0), "{what}[{index}]: {a} vs {b}"); }
-    };
-    for groups in [1, 2, 4, 8] {
-        let e0 = float(values(documents * groups * groups, 2.9).into_iter().map(|v| v.abs() + 0.5).collect(), [documents, groups, groups], plain);
-        let matrix = dense(w0.clone(), e0.clone());
-        close(&format!("forward G={groups}"), host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), false)),
-            host(x0.clone().matmul(matrix.clone())));
-        close(&format!("transposed G={groups}"), host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), true)),
-            host(x0.clone().matmul(matrix.clone().swap_dims(1, 2))));
-        // Loss Σ y², y = x (W ⊙ E): β = 2y.
-        let e = e0.clone().autodiff().require_grad();
-        let y = x0.clone().autodiff().matmul(dense(w0.clone().autodiff(), e.clone()));
-        let grads = (y.clone() * y.clone()).sum().backward();
-        let beta = y.inner() * 2.0;
-        close(&format!("gate derivative G={groups}"), host(crate::chain_gated::gated_gate_derivative(x0.clone(), beta, w0.clone(), groups)),
-            host(e.grad(&grads).unwrap()));
+/// The production grouped product and its transpose against the dense matrix.
+fn group_wise_gated_product_equals_dense(plain:&Device) {
+    let (rows,states)=(6,8);
+    let values=|n:usize,seed:f32|(0..n).map(|i|((i as f32+seed)*0.731).sin().abs()+0.05).collect::<Vec<_>>();
+    let x=float(values(rows*states,0.3),[rows,states],plain);
+    let w=float(values(states*states,1.7),[states,states],plain);
+    for groups in [1,2,4,8] {
+        let width=states/groups;
+        let e=float(values(rows*groups*groups,2.9),[rows,groups,groups],plain);
+        let dense=w.clone().reshape([1,states,states])
+            *e.clone().reshape([rows,groups,1,groups,1]).expand([rows,groups,width,groups,width]).reshape([rows,states,states]);
+        let product=crate::chain_gated::GroupedTransition::new(w.clone().log(),groups);
+        for transposed in [false,true] {
+            let weights=if transposed {dense.clone().swap_dims(1,2)} else {dense.clone()};
+            let expected=x.clone().reshape([rows,1,states]).matmul(weights).reshape([rows,states]);
+            let actual=product.product(x.clone().log(),e.clone().log(),transposed).exp();
+            for (a,b) in host(actual).into_iter().zip(host(expected)) {
+                assert!((a-b).abs()<=1e-5*b.abs().max(1.0),"{a} vs {b}");
+            }
+        }
     }
 }
 

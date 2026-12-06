@@ -189,3 +189,13 @@ fn kron_hola_logical_visibility_is_not_numerical_tile_cpu() {
     assert!(expected.iter().zip(&shortened).any(|(a,b)| (a-b).abs()>1e-5),
         "fixture must distinguish logical256 from replay16");
 }
+
+#[test]
+fn fresh_decay_scales_are_in_the_log_of_the_initial_interval_cpu() {
+    let device=Device::ndarray();
+    let layer=BidirKronHolaConfig::new().with_d_model(8).with_heads(2).init(&device);
+    let weights=Weights::capture(&layer);
+    for value in weights.forward.decay_scale.into_iter().chain(weights.reverse.decay_scale) {
+        assert!(value.is_finite() && value>=0.0 && value<=(16.0f32.ln() as f64));
+    }
+}
