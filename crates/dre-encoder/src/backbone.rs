@@ -111,10 +111,10 @@ impl BlockOperatorConfig {
         match self {
             Self::LocalAttention(config) => StageOperator::LocalAttention(config.clone().with_precision(precision).init(device)),
             Self::LocalGlobalRelaySparse(config) => StageOperator::LocalGlobalRelaySparse(config.clone().with_precision(precision).init(device)),
-            Self::Wavelet(config) => StageOperator::Wavelet(config.clone().with_precision(dre_core::Precision::Fp32).init(device)),
+            Self::Wavelet(config) => StageOperator::Wavelet(config.clone().with_precision(precision).init(device)),
             Self::Lngram(config) => StageOperator::Lngram(config.clone().with_precision(precision).init(device)),
             Self::KronHolaBidir(config) => StageOperator::KronHolaBidir(config.clone()
-                .with_encoder_depth(encoder_depth).with_precision(dre_core::Precision::Fp32).init(device)),
+                .with_encoder_depth(encoder_depth).with_precision(precision).init(device)),
             Self::SwiGlu(config) => StageOperator::SwiGlu(config.clone().with_precision(precision).init(device)),
         }
     }
@@ -213,7 +213,6 @@ impl Backbone15Config {
                 _ => config.init(self.precision, self.schedule.len(), device),
             };
             BackboneStage {
-                // oHC, wavelet and KronLSTM + HOLA retain FP32 arithmetic.
                 ohc,
                 operator,
             }

@@ -419,6 +419,107 @@ fn paired_event_nll_and_flows_equal_separate_calls_exactly() {
     }}
 }
 
+fn check_lazy_likelihood(
+    make_call: impl Fn() -> ChainCall,
+    targets: &[ChainEvidence],
+    conditions: &[ChainEvidence],
+) {
+    // Both events in each comparison share one upstream graph. Give the
+    // eager and lazy comparisons separate graphs for their backward calls.
+    let lazy_call = make_call();
+    let eager_call = make_call();
+    let device = lazy_call.gates.device();
+    let rows = targets.len();
+    let weights = |offset: usize| float((0..rows).map(|row| match (row + offset) % 4 {
+        0 => 0.7, 1 => -1.3, 2 => 0.0, _ => 1.1,
+    }).collect(), [rows], &device);
+    let ((a, a_flows), (b, b_flows)) = lazy_call.paired_event_nll_with_flows(targets, conditions, conditions);
+    let (eager_a, eager_a_flows) = eager_call.eager_event_nll_with_flows(targets, conditions);
+    let (eager_b, eager_b_flows) = eager_call.eager_event_nll_with_flows(conditions, conditions);
+    assert_eq!(host(a.clone()), host(eager_a.clone()));
+    assert_eq!(host(b.clone()), host(eager_b.clone()));
+    let lazy = (a * weights(0) + b * weights(1)).sum().backward();
+    let eager = (eager_a * weights(0) + eager_b * weights(1)).sum().backward();
+    for input in inputs(&lazy_call) {
+        assert_eq!(gradient(&lazy_call, input, &lazy), gradient(&eager_call, input, &eager), "lazy {input:?}");
+    }
+    for (a, b) in lazy_call.byte_log_probabilities.iter().zip(&eager_call.byte_log_probabilities) {
+        assert_eq!(a.grad(&lazy).map(host), b.grad(&eager).map(host));
+    }
+    if let Some(sums) = &lazy_call.byte_sums {
+        for (a, b) in sums.iter().zip(eager_call.byte_sums.as_ref().unwrap()) {
+            assert_eq!(a.grad(&lazy).map(host), b.grad(&eager).map(host));
+        }
+    }
+    for (lazy_flows, eager_flows) in [(a_flows, eager_a_flows), (b_flows, eager_b_flows)] {
+        let lazy = lazy_flows.extract(&lazy);
+        let eager = eager_flows.extract(&eager);
+        for (lazy, eager) in [(lazy.positive, eager.positive), (lazy.negative, eager.negative)] {
+            assert_eq!(host(lazy.initial), host(eager.initial));
+            assert_eq!(host(lazy.transition), host(eager.transition));
+        }
+    }
+}
+
+#[test]
+fn lazy_likelihood_gradients_and_flows_equal_eager_reference_exactly() {
+    use crate::chain_oracle::RawToy;
+    for temperature in [1.0, 0.65] { for soft in [false, true] {
+        let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
+        for events in [cases(), short_cases()] {
+            let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
+            let make_call = || {
+                let mut call = toy.call_repeated(&device().autodiff(), targets.len());
+                call.counts = targets.iter().map(|event| event.fields.len()).collect();
+                call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
+                    row, source_document: 0, slots: (0..n).collect(),
+                }).collect();
+                leaves(&mut call);
+                call
+            };
+            check_lazy_likelihood(make_call, &targets, &conditions);
+        }
+        let raw = RawToy::new(temperature, soft);
+        for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
+            let mut target = RawToy::exact([1, 1, 2, 0, 1]);
+            target.absent = condition.absent.clone();
+            target.supplied_endpoint_mentions = condition.supplied_endpoint_mentions.clone();
+            let make_call = || {
+                let (mut call, _, _) = raw.call_with_potentials(&device().autodiff());
+                other_leaves(&mut call);
+                call
+            };
+            check_lazy_likelihood(make_call, &[target], &[condition]);
+        }
+    }}
+}
+
+#[test]
+fn compact_likelihood_messages_replay_matches_full_sweep_exactly() {
+    use crate::chain_kernels::{Differentiate, backward, forward, likelihood_forward};
+    let (targets, conditions): (Vec<_>, Vec<_>) = cases().into_iter().unzip();
+    let evidence: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| conjunction(target, condition)).collect();
+    let call = Toy::random(81, 3, 4, 2, 3, 2, true).call_repeated(&device(), targets.len()).conditioned_bytes(&conditions);
+    let intrinsic = call.intrinsic();
+    let transfer = call.transfer(&intrinsic);
+    let banks = call.banks(&conditions);
+    let inputs = call.inputs_with(&evidence, &conditions, &banks, None);
+    let full = forward(&inputs, &intrinsic, &transfer, true);
+    let compact = likelihood_forward(&inputs, &intrinsic, &transfer, None);
+    assert_eq!(host(full.log_evidence.clone()), host(compact.log_evidence.clone()));
+    assert_eq!(compact.entry.len(), full.entry.len());
+    assert!(compact.alpha.is_empty() && compact.out.is_empty() && compact.relation_entry.is_empty() && compact.positive.is_empty());
+    let full = backward(&inputs, &intrinsic, &transfer, &full, Some(Differentiate { posterior: false, flows: true })).derivatives.unwrap();
+    let compact = backward(&inputs, &intrinsic, &transfer, &compact, Some(Differentiate { posterior: false, flows: true })).derivatives.unwrap();
+    for (full, compact) in full.leaves.into_iter().zip(compact.leaves) { assert_eq!(host(full), host(compact)); }
+    assert_eq!(host(full.empty), host(compact.empty));
+    assert_eq!(host(full.gates.unwrap()), host(compact.gates.unwrap()));
+    assert_eq!(host(full.initial_gates.unwrap()), host(compact.initial_gates.unwrap()));
+    let (full, compact) = (full.flows.unwrap(), compact.flows.unwrap());
+    assert_eq!(host(full.initial), host(compact.initial));
+    assert_eq!(host(full.transition), host(compact.transition));
+}
+
 #[test]
 fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
     use crate::chain_oracle::RawToy;

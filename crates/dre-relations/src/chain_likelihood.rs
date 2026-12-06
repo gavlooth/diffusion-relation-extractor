@@ -1,8 +1,8 @@
 //! The likelihood queries of the chain (ℓ(e), the event NLL and the Eq. (9) flows) as one
 //! custom autodiff operation. Its inputs are the call's head outputs, normalized byte
 //! laws, tempered byte sums, gates and soft evidence. Its forward runs one recursion
-//! and backward sweep per term on the plain device; autodiff retains only the resulting
-//! per-document input derivatives. The Eq. (9) flows keep local normalizers fixed and
+//! per term on the plain device; autodiff retains the forward messages and forms input
+//! derivatives during backward. The Eq. (9) flows keep local normalizers fixed and
 //! reach the caller through zero log-ω perturbations.
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +15,7 @@ use burn::prelude::*;
 use crate::chain_circuit::*;
 use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, Forward,
     Intrinsic, Transfer, ValueRows, backward, complement_derivatives, complement_log_masses, endpoint_derivatives, endpoint_log_masses,
-    finite_shift, forward, log_add, log_scatter, log_total, safe_log};
+    finite_shift, forward, likelihood_forward, log_add, log_scatter, log_total, safe_log};
 use crate::chain_log_product::{log_product_derivative, log_product_derivative_with_total, log_product_masses_with_total};
 use crate::plan::float;
 
@@ -49,6 +49,9 @@ struct SharedCondition {
     banks: Option<[FieldBank; CHAIN_FIELDS]>,
     value: Option<Tensor<1>>,
     derivatives: Option<InputDerivatives>,
+    pass: Option<Forward>,
+    #[cfg(test)]
+    eager_reference: bool,
 }
 
 impl std::fmt::Debug for SharedCondition {
@@ -578,13 +581,24 @@ impl ChainCall {
         (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
     }
 
+    #[cfg(test)]
+    pub(crate) fn eager_event_nll_with_flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> (Tensor<1>, EventFlowLeaves) {
+        let shared = SharedCondition { eager_reference: true, ..SharedCondition::default() };
+        let (nll, mut leaves) = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, true,
+            Some(Arc::new(Mutex::new(shared))));
+        let joint = leaves.pop().expect("joint perturbation");
+        let condition = leaves.pop().expect("condition perturbation");
+        (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
+    }
+
     /// Two event NLLs sharing the conditioned banks and condition sweep. Each event
     /// keeps its own subtraction and backward operation, so caller weights stay separate.
     pub fn paired_event_nll(&self, target: &[ChainEvidence], other_target: &[ChainEvidence], condition: &[ChainEvidence])
         -> (Tensor<1>, Tensor<1>) {
         let shared = Arc::new(Mutex::new(SharedCondition::default()));
         let first = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, false, Some(shared.clone())).0;
-        let second = self.likelihood_with_shared_condition(Self::event_terms(other_target, condition).into(), true, false, Some(shared)).0;
+        let second = self.likelihood_with_shared_condition(Self::event_terms(other_target, condition).into(), true, false, Some(shared.clone())).0;
+        shared.lock().expect("paired condition cache").banks = None;
         (first, second)
     }
 
@@ -598,7 +612,9 @@ impl ChainCall {
             let condition = leaves.pop().expect("condition perturbation");
             (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
         };
-        (event(target, shared.clone()), event(other_target, shared))
+        let result = (event(target, shared.clone()), event(other_target, shared.clone()));
+        shared.lock().expect("paired condition cache").banks = None;
+        result
     }
 
     /// Σ_d weight_d · ∂ log Z(evidence_d)/∂ log ω, one sweep per term, on the plain device.
@@ -748,19 +764,86 @@ impl LikelihoodOps for burn::backend::NdArray {
 enum Derivative {
     Active { per_document: Tensor<2>, shape: Vec<usize>, shared: bool },
     Zero { shape: Vec<usize> },
+    Reduced { gradient: Tensor<2>, shape: Vec<usize> },
+}
+
+#[derive(Debug, Clone)]
+struct LikelihoodMessages {
+    call: ChainCall,
+    shapes: Vec<Vec<usize>>,
+    passes: Vec<Option<Forward>>,
+    likelihood: Arc<Likelihood>,
+}
+
+#[derive(Debug, Clone)]
+enum LikelihoodTape {
+    Messages(LikelihoodMessages),
+    #[cfg(test)]
+    EagerReference(Vec<Option<Derivative>>),
+}
+
+fn keep_messages<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: Arc<Likelihood>) -> (FloatTensor<B>, LikelihoodMessages)
+    where DispatchTensor: DispatchKindConversion<B> {
+    let shapes = inputs.iter().map(|t| burn::backend::TensorMetadata::shape(t).to_vec()).collect();
+    let call = rebuild::<B>(inputs, &likelihood);
+    let intrinsic = call.intrinsic();
+    let transfer = call.transfer(&intrinsic);
+    let mut cached_banks: Option<(&[ChainEvidence], [FieldBank; CHAIN_FIELDS])> = None;
+    let mut passes = Vec::with_capacity(likelihood.terms.len());
+    let mut value: Option<Tensor<1>> = None;
+    let mut normalisers = None;
+    for (t, term) in likelihood.terms.iter().enumerate() {
+        let (log_z, pass) = if call.dims().1 == 0 {
+            assert_eq!(term.evidence.len(), call.documents.len(), "one evidence per chain document");
+            assert_eq!(term.condition.len(), call.documents.len(), "one condition per chain document");
+            for document in &term.evidence { assert!(document.fields.is_empty(), "evidence covers zero slots"); }
+            (Tensor::zeros([call.documents.len()], &call.gates.device()), None)
+        } else {
+            let banks = match &cached_banks {
+                Some((previous, banks)) if *previous == term.condition.as_slice() => banks,
+                _ => {
+                    let banks = if let Some(shared) = &likelihood.shared_condition {
+                        shared.lock().expect("paired condition cache").banks
+                            .get_or_insert_with(|| call.banks(&term.condition)).clone()
+                    } else { call.banks(&term.condition) };
+                    cached_banks = Some((term.condition.as_slice(), banks));
+                    &cached_banks.as_ref().expect("cached banks").1
+                }
+            };
+            let sweep = || {
+                let inputs = call.inputs_with(&term.evidence, &term.condition, banks, None);
+                likelihood_forward(&inputs, &intrinsic, &transfer, normalisers.clone())
+            };
+            let pass = if let Some(shared) = likelihood.shared_condition.as_ref().filter(|_| t == 0) {
+                shared.lock().expect("paired condition cache").pass.get_or_insert_with(sweep).clone()
+            } else { sweep() };
+            normalisers = Some(pass.log_normalisers.clone());
+            (pass.log_evidence.clone(), Some(pass))
+        };
+        let term_value = log_z * term.sign;
+        value = Some(match value.take() { Some(sum) => sum + term_value, None => term_value });
+        passes.push(pass);
+    }
+    (primitive::<B, 1>(value.expect("a term")), LikelihoodMessages { call, shapes, passes, likelihood })
 }
 
 #[derive(Debug)]
 struct LikelihoodBackward;
 
 impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where DispatchTensor: DispatchKindConversion<B> {
-    type State = Vec<Option<Derivative>>;
+    type State = LikelihoodTape;
 
     fn backward(self, ops: Ops<Self::State, N>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
         let weight = Tensor::<1>::from_primitive::<B>(grads.consume::<B>(&ops.node));
         let [documents] = weight.dims();
         let device = weight.device();
-        for (parent, derivative) in ops.parents.iter().zip(ops.state) {
+        let derivatives = match ops.state {
+            LikelihoodTape::Messages(saved) => derivatives_from_messages(&saved.call, &saved.likelihood,
+                &saved.shapes, Some(&saved.passes), Some(&weight)).1,
+            #[cfg(test)]
+            LikelihoodTape::EagerReference(derivatives) => derivatives,
+        };
+        for (parent, derivative) in ops.parents.iter().zip(derivatives) {
             let (Some(node), Some(derivative)) = (parent, derivative) else { continue };
             let grad = match derivative {
                 Derivative::Active { per_document, shape, shared } => {
@@ -769,6 +852,9 @@ impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where Dis
                     } else {
                         per_document * weight.clone().reshape([documents, 1])
                     };
+                    B::float_reshape(primitive::<B, 2>(gradient), Shape::from(shape))
+                }
+                Derivative::Reduced { gradient, shape } => {
                     B::float_reshape(primitive::<B, 2>(gradient), Shape::from(shape))
                 }
                 Derivative::Zero { shape } => {
@@ -781,17 +867,22 @@ impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where Dis
     }
 }
 
-/// The value and, per input, its derivative of every document's value.
-fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> (FloatTensor<B>, Vec<Option<Derivative>>)
-    where DispatchTensor: DispatchKindConversion<B> {
-    let count = inputs.len();
-    let input_shapes: Vec<Vec<usize>> = inputs.iter().map(|t| burn::backend::TensorMetadata::shape(t).to_vec()).collect();
-    let call = rebuild::<B>(inputs, likelihood);
+/// Form derivatives on the plain device, reusing kept messages when available.
+fn derivatives_from_messages(call: &ChainCall, likelihood: &Likelihood, input_shapes: &[Vec<usize>],
+    passes: Option<&[Option<Forward>]>, weight: Option<&Tensor<1>>) -> (Tensor<1>, Vec<Option<Derivative>>) {
+    let count = input_shapes.len();
     let documents = call.documents.len();
     let mut value: Option<Tensor<1>> = None;
     let mut derivatives: Vec<Option<Derivative>> = vec![None; count];
     let mut add = |index: usize, tensor: Tensor<2>, shape: Vec<usize>, shared: bool, sign: f32| {
         let tensor = tensor * sign;
+        if let Some(weight) = weight.filter(|_| shared) {
+            // Each term has its own flow leaf: apply its original per-document
+            // cotangent after its sign, before releasing the document flow rows.
+            let gradient = weight.clone().reshape([1, documents]).matmul(tensor);
+            derivatives[index] = Some(Derivative::Reduced { gradient, shape });
+            return;
+        }
         derivatives[index] = Some(match derivatives[index].take() {
             Some(Derivative::Active { per_document, shape, shared }) => {
                 Derivative::Active { per_document: per_document + tensor, shape, shared }
@@ -821,11 +912,18 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         };
         let condition_term = likelihood.shared_condition.as_ref().filter(|_| t == 0);
         let cached = condition_term.and_then(|shared| {
-            let shared = shared.lock().expect("paired condition cache");
-            shared.value.clone().zip(shared.derivatives.clone())
+            let mut shared = shared.lock().expect("paired condition cache");
+            shared.value.clone().zip(shared.derivatives.take())
         });
         let (log_z, d) = cached.unwrap_or_else(|| {
-            let result = call.derivatives_with(&term.evidence, &term.condition, &intrinsic, &transfer, banks, likelihood.masked, likelihood.flows, None);
+            let result = if let Some(pass) = passes.and_then(|passes| passes[t].as_ref()) {
+                let inputs = call.inputs_with(&term.evidence, &term.condition, banks, None);
+                let d = call.swept_derivatives(&term.evidence, &term.condition, banks, &inputs,
+                    &intrinsic, &transfer, pass, likelihood.masked, likelihood.flows);
+                (pass.log_evidence.clone(), d)
+            } else {
+                call.derivatives_with(&term.evidence, &term.condition, &intrinsic, &transfer, banks, likelihood.masked, likelihood.flows, None)
+            };
             if let Some(shared) = condition_term {
                 let mut shared = shared.lock().expect("paired condition cache");
                 shared.value = Some(result.0.clone());
@@ -861,7 +959,7 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
             derivatives[idx] = Some(Derivative::Zero { shape: input_shapes[idx].clone() });
         }
     }
-    (primitive::<B, 1>(value.expect("a term")), derivatives)
+    (value.expect("a term"), derivatives)
 }
 
 fn record<B: Backend, C: CheckpointStrategy>(inputs: Vec<FloatTensor<Autodiff<B, C>>>, likelihood: Arc<Likelihood>)
@@ -870,8 +968,15 @@ fn record<B: Backend, C: CheckpointStrategy>(inputs: Vec<FloatTensor<Autodiff<B,
     let guards: [NodeGuard; INPUTS] = guards.try_into().unwrap_or_else(|_| unreachable!("one guard per input"));
     match LikelihoodBackward.prepare::<C>(guards).compute_bound().stateful() {
         OpsKind::Tracked(prep) => {
-            let (value, derivatives) = differentiate::<B>(primitives, &likelihood);
-            prep.finish(derivatives, value)
+            #[cfg(test)]
+            if likelihood.shared_condition.as_ref().is_some_and(|shared| shared.lock().expect("paired condition cache").eager_reference) {
+                let shapes = primitives.iter().map(|t| burn::backend::TensorMetadata::shape(t).to_vec()).collect::<Vec<_>>();
+                let call = rebuild::<B>(primitives, &likelihood);
+                let (value, derivatives) = derivatives_from_messages(&call, &likelihood, &shapes, None, None);
+                return prep.finish(LikelihoodTape::EagerReference(derivatives), primitive::<B, 1>(value));
+            }
+            let (value, messages) = keep_messages::<B>(primitives, likelihood);
+            prep.finish(LikelihoodTape::Messages(messages), value)
         }
         OpsKind::UnTracked(prep) => prep.finish(evaluate::<B>(primitives, &likelihood)),
     }
