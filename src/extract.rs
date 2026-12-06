@@ -5,7 +5,7 @@
 //! only its own slot, and every unsupplied field remains revisable until the document ends.
 //! First and terminal legal readouts include pooling, constraint projection and entity linking.
 //! The source encoding is immutable; gold diagnostics never participate in decoding.
-use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet,BinaryHeap},fmt,path::Path,rc::Rc,time::Instant};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet,BinaryHeap},fmt,path::Path,rc::Rc,sync::Arc,time::Instant};
 use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
@@ -155,7 +155,7 @@ impl ExtractError {
 }
 #[derive(Debug)]
 pub struct Extractor {
-    pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
+    pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:Arc<SentencePieceTokenizer>,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
     pub capture_diagnostics:bool,pub output_schema:Option<String>,pub(crate) device:Device,
 }
@@ -860,11 +860,14 @@ impl Extractor {
         let mut extractor=Self::new(bundle.config,bundle.model.valid(),bundle.tokenizer,device)?;
         extractor.manifest=Some(bundle.manifest);Ok(extractor)
     }
-    pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:SentencePieceTokenizer,device:Device)->Result<Self,ExtractError>{
+    pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:impl Into<Arc<SentencePieceTokenizer>>,device:Device)->Result<Self,ExtractError>{
         config.ontology.validate_definitions().map_err(ExtractError::Output)?;
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
-        Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
+        let mut model=model.valid();
+        model.mention_head.set_precision(config.span_prior.precision);
+        model.same_entity_linker.set_precision(config.denoiser.precision);
+        Ok(Self{config,model,tokenizer:tokenizer.into(),ontology,manifest:None,entity_facts:None,
             capture_diagnostics:false,output_schema:None,device})
     }
     pub fn extract(&self,id:&str,raw:&[u8],entities:&[EntityMentions],request:ExtractionRequest<'_>)->Result<Extraction,ExtractError>{

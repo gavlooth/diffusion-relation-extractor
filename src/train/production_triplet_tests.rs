@@ -358,6 +358,74 @@ fn wave4b_rank_one_alias_support_uses_separate_endpoints_cpu() {
 }
 
 #[test]
+fn wave5b_pointer_role_loss_credits_exact_pairs_and_gradients_cpu() {
+    use dre_relations::chain_circuit::ByteConditionals;
+    use dre_relations::field_state::FieldConstraint;
+    let device=Device::cpu().autodiff();
+    let layout=DocumentLayout::one_document_per_row(&[3,3],3);
+    let plan=SlotPlan::queries(&layout,&[vec![2],vec![2]]).unwrap();
+    let documents=std::array::from_fn::<_,2,_>(|row|SourcePointerDocument{
+        row,document:0,first_token:0,text:"abc",token_offsets:&[(0,1),(1,2),(2,3)],
+    });
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([2,3,4],&device),&documents,Tensor::zeros([4],&device)).unwrap();
+    let domains=RelationDomains::all(&plan,2,0,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let subject=[[point(0,0),point(0,1)],[point(1,0),point(2,0)]];
+    let object=[point(2,0),point(2,1)];
+    let partial=GoldTriplet::new([0,1,1],subject.to_vec(),vec![object]);
+    let same_start=GoldTriplet::new([1,0,1],vec![[point(0,1),point(2,0)],[point(1,0),point(2,0)]],vec![object]);
+    let supplied=FieldConstraint{values:same_start.assignment(0),known:[false,true,false,true,true]};
+    let state=MaskedState::hidden(&plan,&domains,&reference,2,0).unwrap()
+        .with_supplied(&[None,None,Some(supplied),None],&reference,&domains).unwrap();
+    let mut targets=Vec::new();
+    add_role_pointer_targets(&mut targets,&state,0,0,&partial).unwrap();
+    add_role_pointer_targets(&mut targets,&state,1,2,&same_start).unwrap();
+    add_role_pointer_targets(&mut targets,&state,0,1,&GoldTriplet::new([0,1,0],subject.to_vec(),vec![object])).unwrap();
+    assert_eq!(targets.len(),3);
+    assert_eq!(targets[2].aliases,[[None,Some(point(2,0))]].into_iter().collect());
+    let token_scores=std::array::from_fn(|_|Tensor::<3>::zeros([2,2,4],&device).detach().set_require_grad(true));
+    let byte_queries=Tensor::<3>::zeros([4,4,context.byte_classes],&device).detach().set_require_grad(true);
+    let heads=HeadOutputs{
+        relations:Tensor::zeros([2,4],&device),no_relation:0,
+        relation_log_potential:Tensor::zeros([2,2,2],&device),endpoint_log_potential:token_scores.clone(),
+        byte_conditionals:ByteConditionals{queries:byte_queries.clone(),source:Tensor::zeros([2,4,context.byte_classes],&device)},
+        transition_log_gates:Tensor::zeros([2,2,1,1],&device),initial_log_gates:Tensor::zeros([2,2,1],&device),
+        virtual_evidence:None,
+    };
+    let losses=role_pointer_losses(&heads,&context.byte_outside,&targets,2);
+    let actual=host(losses.clone().inner());
+    // Four equiprobable tokens including NONE. The visible tokens have two legal offsets.
+    // The subject has two paired events, the object one. The second row predicts just one end.
+    let expected=[32.0f32.ln()+64.0f32.ln(),8.0f32.ln()];
+    assert!(actual.into_iter().zip(expected).all(|(value,expected)|(value-expected).abs()<2e-6));
+    let gradients=losses.sum().backward();
+    let start=host(token_scores[0].grad(&gradients).unwrap());
+    assert!(start[..4].iter().any(|g|g.abs()>0.0));
+    assert!(start[4..].iter().all(|&g|g==0.0),"supplied and unplaced starts have no loss");
+    let object=host(token_scores[2].grad(&gradients).unwrap());
+    assert!(object[4..].iter().all(|&g|g==0.0),"fully supplied and unplaced object endpoints have no loss");
+    let bytes=host(byte_queries.grad(&gradients).unwrap());
+    assert!(bytes.iter().all(|g|g.is_finite()));
+    assert!(bytes.iter().any(|g|g.abs()>0.0));
+}
+
+#[test]
+fn wave5b_rated_negative_only_event_preserves_judgements_without_slots_cpu() {
+    let s=[PointerEndpoint{token:0,byte_offset:0},PointerEndpoint{token:0,byte_offset:1}];
+    let o=[PointerEndpoint{token:1,byte_offset:0},PointerEndpoint{token:1,byte_offset:1}];
+    let absent=TupleSet{relations:vec![1],subjects:vec![s],objects:vec![o]};
+    let target=content_target(&ChainEvidence::hidden(0),&[],&[],vec![absent.clone()],false,0,2).unwrap();
+    assert_eq!(target.joint.absent,[absent.clone()]);
+    assert!(target.joint.fields.is_empty());
+    assert_eq!(target.variables(),0,"zero slots already satisfy the negative event");
+    let target=content_target(&ChainEvidence::hidden(1),&[None],&[],vec![absent.clone()],false,0,2).unwrap();
+    assert_eq!(target.joint.absent,[absent]);
+    assert_eq!(target.joint.fields[0][0],FieldEvidence::Hidden,"the judgement does not make a whole slot EMPTY");
+    assert_eq!(target.variables(),1);
+}
+
+#[test]
 fn wave4b_factored_alias_draws_keep_the_legacy_tuple_order_cpu() {
     let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
     let pairs=|t|vec![[point(t+1,0),point(t+2,1)],[point(t,1),point(t+1,2)],[point(t,0),point(t+1,2)]];

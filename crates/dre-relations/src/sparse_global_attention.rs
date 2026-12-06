@@ -1,10 +1,10 @@
 //! The two mandatory sparse global-attention layers of the relation denoiser (spec §4.1, §6.4 A and C):
-//! [`SparseGlobalAttention1`] (`S1`) reads the stage-5 bank `H_early`, [`SparseGlobalAttention2`] (`S2`) reads the
+//! [`SparseGlobalAttention1`] (`S1`) reads the early bank `H_early`, [`SparseGlobalAttention2`] (`S2`) reads the
 //! last-block bank `H_final` (15 blocks for A4, 20 for grown A5). Each layer owns its `W_Q, W_K, W_V, W_O`:
 //!
 //! ```text
-//! K, V = split_heads(H_c W_{K,V})                                  [B, heads, T, head_dim], once per batch
-//! Q    = split_heads(RMSNorm(R) W_Q)                               [B, heads, C, head_dim]
+//! K, V = head_norm(split_heads(H_c W_{K,V}))                       [B, heads, T, head_dim], once per batch
+//! Q    = head_norm(split_heads(RMSNorm(R) W_Q))                     [B, heads, C, head_dim]
 //! R'   = R + merge_heads(softmax(Q Kᵀ / √head_dim + mask) V) W_O   [B, C, h]
 //! ```
 //!
@@ -16,13 +16,15 @@
 //!
 //! The two layers are separate types with the same code; neither shares parameters with the other.
 //!
-//! Authorities: [22] Longformer global tokens, <https://arxiv.org/abs/2004.05150>; [23] ETC global-local
+//! Sources: [22] Longformer global tokens, <https://arxiv.org/abs/2004.05150>; [23] ETC global-local
 //! attention, <https://aclanthology.org/2020.emnlp-main.19/>; [24] Hugging Face Longformer (separate global
 //! Q/K/V and masking, comparison only), <https://github.com/huggingface/transformers/blob/main/src/transformers/models/longformer/modeling_longformer.py>.
 //! Unlike Longformer's symmetric global attention, this read is one-way: slots attend to source positions only.
 
-use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
+use burn::module::Param;
+use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
+use burn::tensor::DType;
 use dre_core::{Precision, project};
 
 use crate::read::{exact_read, merge_heads, read_weights, split_heads};
@@ -63,6 +65,16 @@ impl SourceBank {
     }
 }
 
+fn normalize_heads(x: Tensor<4>, norm: &RmsNorm, amount: Tensor<1>) -> Tensor<4> {
+    let x = x.cast(DType::F32);
+    let weight = amount.reshape([1, 1, 1, 1]);
+    // The learned contribution can grow from zero when loading pre-normalization weights.
+    // Interpolate the gain so zero applies an exactly unit multiplier.
+    let rms = (x.clone().square().mean_dim(3) + norm.epsilon).sqrt();
+    let gain = norm.gamma.val().reshape([1, 1, 1, x.dims()[3]]) / rms;
+    x * ((weight.clone().neg() + 1.0) + gain * weight)
+}
+
 macro_rules! sparse_global_attention {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
@@ -74,6 +86,11 @@ macro_rules! sparse_global_attention {
             pub query: Linear,
             pub key: Linear,
             pub value: Linear,
+            pub query_norm: RmsNorm,
+            pub key_norm: RmsNorm,
+            pub value_norm: RmsNorm,
+            /// One learned normalization contribution each for query, key, and value.
+            pub norm_gate: Param<Tensor<1>>,
             /// `W_O: [heads·head_dim, h]`.
             pub output: Linear,
             heads: usize,
@@ -92,6 +109,10 @@ macro_rules! sparse_global_attention {
                     query: LinearConfig::new(config.hidden, width).init(device),
                     key: LinearConfig::new(config.hidden, width).init(device),
                     value: LinearConfig::new(config.hidden, width).init(device),
+                    query_norm: RmsNormConfig::new(config.head_dim).init(device),
+                    key_norm: RmsNormConfig::new(config.head_dim).init(device),
+                    value_norm: RmsNormConfig::new(config.head_dim).init(device),
+                    norm_gate: Initializer::Ones.init([3], device),
                     output: LinearConfig::new(width, config.hidden).init(device),
                     heads: config.heads,
                     head_dim: config.head_dim,
@@ -123,17 +144,21 @@ macro_rules! sparse_global_attention {
             pub fn project_bank(&self, h: Tensor<3>) -> SourceBank {
                 let profile = dre_core::profile::exp004(concat!(stringify!($name), "_project_bank"), &h)
                     .map(|profile| profile.dimensions(h.dims()[1], 0, 0));
+                let gates = self.norm_gate.val();
                 let bank = SourceBank {
-                    key: split_heads(project(&self.key, h.clone(), self.mixed), self.heads),
-                    value: split_heads(project(&self.value, h, self.mixed), self.heads),
+                    key: normalize_heads(split_heads(project(&self.key, h.clone(), self.mixed), self.heads),
+                        &self.key_norm, gates.clone().narrow(0, 1, 1)),
+                    value: normalize_heads(split_heads(project(&self.value, h, self.mixed), self.heads),
+                        &self.value_norm, gates.narrow(0, 2, 1)),
                 };
                 if let Some(profile) = profile { profile.finish_many([&bank.key, &bank.value]); }
                 bank
             }
 
-            /// `Q = split_heads(RMSNorm(x) W_Q)`, `[B, heads, C, head_dim]`.
+            /// Normalized query heads, `[B, heads, C, head_dim]`.
             pub fn query_heads(&self, x: Tensor<3>) -> Tensor<4> {
-                split_heads(project(&self.query, self.norm.forward(x), self.mixed), self.heads)
+                normalize_heads(split_heads(project(&self.query, self.norm.forward(x), self.mixed), self.heads),
+                    &self.query_norm, self.norm_gate.val().narrow(0, 0, 1))
             }
 
             /// `x + W_O · read`, `x: [B, C, h]`; `outside: [B, C, T]` is `true` at keys outside each slot's
@@ -166,7 +191,7 @@ macro_rules! sparse_global_attention {
 }
 
 sparse_global_attention!(
-    /// `S1`: relation slots read the stage-5 bank `H_early` (less transformed lexical/evidence features).
+    /// `S1`: relation slots read `H_early` (less transformed lexical/evidence features).
     SparseGlobalAttention1
 );
 
@@ -174,3 +199,52 @@ sparse_global_attention!(
     /// `S2`: graph-updated relation slots read the last-block bank `H_final` (deeper contextual evidence).
     SparseGlobalAttention2
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave5b_sparse_qk_and_value_norms_start_with_unit_scale_and_warm_start_neutral_cpu() {
+        let device = Device::cpu();
+        let mut layer = SparseGlobalAttention1::new(
+            &SparseGlobalAttentionConfig::new().with_hidden(4).with_heads(2).with_head_dim(2),
+            &device,
+        );
+        let identity = || Linear {
+            weight: Param::from_tensor(Tensor::<2>::eye(4, &device)),
+            bias: Some(Param::from_tensor(Tensor::zeros([4], &device))),
+        };
+        layer.query = identity();
+        layer.key = identity();
+        layer.value = identity();
+        let values = |n: usize| (Tensor::<1>::arange(1..(n * 4 + 1) as i64, &device).float() / 4.0)
+            .reshape([1, n, 4]);
+        let source = values(3);
+        let slots = values(2);
+        let bank = layer.project_bank(source.clone());
+        for (tensor, norm) in [(layer.query_heads(slots.clone()), &layer.query_norm),
+            (bank.key, &layer.key_norm), (bank.value, &layer.value_norm)] {
+            assert_eq!(tensor.dtype(), DType::F32);
+            assert_eq!(norm.gamma.val().to_data().try_to_vec_as::<f32>().unwrap(), [1.0, 1.0]);
+            let mean_square = tensor.square().mean_dim(3).to_data().try_to_vec_as::<f32>().unwrap();
+            assert!(mean_square.into_iter().all(|value| (value - 1.0).abs() < 1e-4));
+        }
+        layer.norm_gate = Param::from_tensor(Tensor::zeros([3], &device));
+        let bank = layer.project_bank(source.clone());
+        let raw_source = split_heads(source, 2);
+        assert_eq!(bank.key.to_data(), raw_source.to_data());
+        assert_eq!(bank.value.to_data(), raw_source.to_data());
+        assert_eq!(layer.query_heads(slots.clone()).to_data(),
+            split_heads(layer.query.forward(layer.norm.forward(slots)), 2).to_data());
+
+        let autodiff = Device::cpu().autodiff();
+        let input = Tensor::<4>::full([1, 1, 2, 2], 2.0, &autodiff).require_grad();
+        let amount = Tensor::<1>::zeros([1], &autodiff).require_grad();
+        let result = normalize_heads(input.clone(), &RmsNormConfig::new(2).init(&autodiff), amount.clone());
+        assert_eq!(result.to_data(), input.to_data());
+        let gradients = result.sum().backward();
+        assert_eq!(input.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), [1.0; 4]);
+        assert!(amount.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()[0] < -1.0);
+    }
+}

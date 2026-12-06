@@ -232,9 +232,10 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
 #[cube(launch)]
 fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
     delta: &View<f32>, normalization: &View<f32>, grad: &View<f32>, dk: &mut View<f32>, dv: &mut View<f32>,
-    #[comptime] width: usize, #[comptime] lane_width: usize, #[define(I)] _types: ElemType) {
-    let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
+    #[comptime] width: usize, #[comptime] lane_width: usize, #[comptime] planes: usize, #[define(I)] _types: ElemType) {
+    let row = CUBE_POS as usize;
     let lane = UNIT_POS_X as usize;
+    let plane = UNIT_POS_Y as usize;
     let heads = q.shape(1);
     if row >= q.shape(0) * heads { terminate!(); }
     let slot = row / heads;
@@ -243,44 +244,44 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
     let vb = slot * v.stride(0) + head * v.stride(1);
     let channels = comptime!((width + lane_width - 1) / lane_width);
     // Every query that reads this key is listed in its own row of the symmetric graph.
-    let mut edge = u32::cast_from(offsets[slot]) as usize;
+    let first = u32::cast_from(offsets[slot]) as usize;
     let end = u32::cast_from(offsets[slot + 1usize]) as usize;
     let key_destination = slot * dk.stride(0) + head * dk.stride(1);
     let value_destination = slot * dv.stride(0) + head * dv.stride(1);
-    if private_self_edge::<I>(edges, slot, edge, end) {
+    if private_self_edge::<I>(edges, slot, first, end) {
         let upstream = slot * grad.stride(0) + head * grad.stride(1);
         let dk_stride = dk.stride(2);
         let dv_stride = dv.stride(2);
         #[unroll]
         for channel in 0..channels {
             let d = lane + channel * lane_width;
-            if d < width {
+            if plane == 0 && d < width {
                 dk[key_destination + d * dk_stride] = 0.0f32;
                 dv[value_destination + d * dv_stride] = grad[upstream + d * grad.stride(2)];
             }
         }
         terminate!();
     }
-    let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
-    let mut key = Array::<f32>::new(cached_channels);
-    let mut value = Array::<f32>::new(cached_channels);
+    // All planes read one key/value tile and reduce disjoint incoming edge groups.
+    let mut key = Shared::<[f32]>::new_slice(width);
+    let mut value = Shared::<[f32]>::new_slice(width);
     let mut key_grad = Array::<f32>::new(channels);
     let mut value_grad = Array::<f32>::new(channels);
+    let mut query = Array::<f32>::new(channels);
+    let mut upstream = Array::<f32>::new(channels);
     #[unroll]
     for channel in 0..channels {
         let d = lane + channel * lane_width;
         key_grad[channel] = 0.0;
         value_grad[channel] = 0.0;
-        if comptime!(lane_width > 1) {
-            key[channel] = 0.0;
-            value[channel] = 0.0;
-            if d < width {
-                key[channel] = k[kb + d * k.stride(2)];
-                value[channel] = v[vb + d * v.stride(2)];
-            }
+        if plane == 0 && d < width {
+            key[d] = k[kb + d * k.stride(2)];
+            value[d] = v[vb + d * v.stride(2)];
         }
     }
+    sync_cube();
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
+    let mut edge = first + plane;
     while edge < end {
         let other = u32::cast_from(edges[edge]) as usize;
         let qb = other * q.stride(0) + head * q.stride(1);
@@ -292,10 +293,12 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         for channel in 0..channels {
             let d = lane + channel * lane_width;
             if d < width {
-                let key_value = if comptime!(lane_width > 1) { key[channel] } else { k[kb + d * k.stride(2)] };
-                let value_value = if comptime!(lane_width > 1) { value[channel] } else { v[vb + d * v.stride(2)] };
-                dot += q[qb + d * q.stride(2)] * key_value;
-                gv += grad[gb + d * grad.stride(2)] * value_value;
+                let query_value = q[qb + d * q.stride(2)];
+                let upstream_value = grad[gb + d * grad.stride(2)];
+                query[channel] = query_value;
+                upstream[channel] = upstream_value;
+                dot += query_value * key[d];
+                gv += upstream_value * value[d];
             }
         }
         if comptime!(lane_width > 1) {
@@ -314,20 +317,39 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         for channel in 0..channels {
             let d = lane + channel * lane_width;
             if d < width {
-                key_grad[channel] += ds * q[qb + d * q.stride(2)];
-                value_grad[channel] += probability * grad[gb + d * grad.stride(2)];
+                key_grad[channel] += ds * query[channel];
+                value_grad[channel] += probability * upstream[channel];
             }
         }
-        edge += 1usize;
+        edge += planes;
     }
+    let partial_size = comptime!(planes * width);
+    let mut partial_keys = Shared::<[f32]>::new_slice(partial_size);
+    let mut partial_values = Shared::<[f32]>::new_slice(partial_size);
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        if d < width {
+            partial_keys[plane * width + d] = key_grad[channel];
+            partial_values[plane * width + d] = value_grad[channel];
+        }
+    }
+    sync_cube();
     let key_stride = dk.stride(2);
     let value_stride = dv.stride(2);
     #[unroll]
     for channel in 0..channels {
         let d = lane + channel * lane_width;
-        if d < width {
-            dk[key_destination + d * key_stride] = key_grad[channel];
-            dv[value_destination + d * value_stride] = value_grad[channel];
+        if plane == 0 && d < width {
+            let mut key_total = partial_keys[d];
+            let mut value_total = partial_values[d];
+            #[unroll]
+            for other_plane in 1..planes {
+                key_total += partial_keys[other_plane * width + d];
+                value_total += partial_values[other_plane * width + d];
+            }
+            dk[key_destination + d * key_stride] = key_total;
+            dv[value_destination + d * value_stride] = value_total;
         }
     }
 }
@@ -383,12 +405,17 @@ impl EntityGraphOps for CubeBackend {
                 properties.hardware.plane_size_min, properties.hardware.plane_size_max);
             let count = dispatch(&client, slots * heads, cube_dim.y);
             let types = dtype_to_storage_type(offsets.dtype);
-            graph_query_backward_kernel::launch(&client, count.clone(), cube_dim,
+            graph_query_backward_kernel::launch(&client, count, cube_dim,
                 q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), offsets.clone().into_tensor_arg(), edges.clone().into_tensor_arg(),
                 output.into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), width, lane_width, types);
-            graph_key_value_backward_kernel::launch(&client, count, cube_dim,
+            // Four groups of incoming edges share one tile, matching the plane count of
+            // the cooperative forward launch.
+            const KEY_VALUE_PLANES:u32 = 4;
+            let key_value_dim=CubeDim::new_2d(cube_dim.x,KEY_VALUE_PLANES);
+            graph_key_value_backward_kernel::launch(&client, dispatch(&client, slots * heads, 1), key_value_dim,
                 q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
-                delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), width, lane_width, types);
+                delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(),
+                width, lane_width, KEY_VALUE_PLANES as usize, types);
         }
         (dq, dk, dv)
     }
@@ -498,7 +525,7 @@ pub(crate) fn entity_graph_attention(
 
 #[cfg(test)]
 mod graph_attention_tests {
-    use super::{entity_graph_attention, launch_dimensions};
+    use super::{dense_graph_attention, entity_graph_attention, launch_dimensions};
     use burn::cubecl::prelude::CubeDim;
     use burn::prelude::*;
     use dre_core::DocumentLayout;
@@ -506,6 +533,56 @@ mod graph_attention_tests {
     use crate::field_state::FieldReference;
     use crate::plan::SlotPlan;
     use crate::pointer::{SourcePointerContext, SourcePointerDocument};
+
+    #[test]
+    fn wave5b_graph_shared_key_value_tile_matches_dense_adjoint_cpu() {
+        let device = Device::cpu().autodiff();
+        let layout = DocumentLayout::packed(vec![vec![3], vec![1, 2]], 3);
+        let plan = SlotPlan::queries(&layout, &[vec![3], vec![1, 1]]).unwrap();
+        let slots = crate::plan::SlotTensors {
+            graph_offsets: crate::plan::int(vec![0, 2, 4, 6, 7, 8, 9], [7], &device),
+            graph_edges: crate::plan::int(vec![1, 2, 0, 2, 0, 1, 3, 4, 5], [9], &device),
+            ..plan.tensors(&device)
+        };
+        let outside = crate::plan::boolean(
+            vec![true, false, false, false, true, false, false, false, true,
+                false, true, true, true, false, true, true, true, false],
+            [2, 3, 3], &device,
+        );
+        let own_only = crate::plan::boolean(vec![false, false, false, true, true, true], [2, 3], &device);
+        let make = |field: usize| {
+            Tensor::<3>::from_data(TensorData::new(
+                (0..24).map(|i| ((i * 13 + field * 5) % 17) as f32 * 0.125 - 1.0).collect::<Vec<_>>(),
+                [6, 2, 2],
+            ), &device)
+        };
+        let read = |t: &Tensor<3>| t.to_data().try_to_vec_as::<f32>().unwrap();
+        let run = |tiled: bool| {
+            let inputs: [_; 3] = std::array::from_fn(|field| make(field).require_grad());
+            let [q, k, v] = inputs.clone();
+            let output = if tiled {
+                let (output, private) = entity_graph_attention(q, k, v, &slots);
+                assert_eq!(private.to_data(), own_only.to_data());
+                output
+            } else {
+                let split = |tensor: Tensor<3>| tensor.reshape([2, 3, 2, 2]).swap_dims(1, 2);
+                dense_graph_attention(split(q), split(k), split(v), outside.clone(), own_only.clone())
+                    .swap_dims(1, 2).reshape([6, 2, 2])
+            };
+            let values = read(&output);
+            let gradients = (output * make(3)).sum().backward();
+            let adjoints = inputs.map(|input| read(&input.grad(&gradients).unwrap()));
+            (values, adjoints)
+        };
+        let (actual, actual_grads) = run(true);
+        let (expected, expected_grads) = run(false);
+        for (a, e) in std::iter::once(actual).chain(actual_grads)
+            .zip(std::iter::once(expected).chain(expected_grads)) {
+            for (a, e) in a.into_iter().zip(e) {
+                assert!(a.is_finite() && (a-e).abs() < 3e-6, "{a} != {e}");
+            }
+        }
+    }
 
     #[test]
     fn graph_launch_requires_plane_operations_and_fixed_width() {

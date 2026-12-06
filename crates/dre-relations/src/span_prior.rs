@@ -3,15 +3,20 @@
 //! names/shapes. No decoder, top-k, threshold, density policy or byte head lives
 //! here. `max_width` bounds prior feature work only: tuple span representations
 //! accept arbitrary same-document widths and clamp only the width embedding.
-use burn::module::Param;
+use burn::backend::{Backend, Dispatch, DispatchKindConversion, DispatchTensor, backend_extension,
+    autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients,
+        ops::{Backward, NodeGuard, Ops, OpsKind}}, tensor::{FloatTensor, IntTensor}};
+use burn::module::{Param, ParamId};
 use burn::nn::{Embedding, EmbeddingConfig, LayerNorm, LayerNormConfig, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, softplus};
 use dre_attention::{LocalAttention, LocalAttentionConfig};
-use dre_core::{BatchLayout, DocumentLayout};
+use dre_core::{BatchLayout, DocumentLayout, Precision, project};
 use dre_encoder::{SwiGluStage, SwiGluStageConfig};
 use serde::{Deserialize, Serialize};
-use crate::plan::{float, int};
+#[cfg(test)]
+use crate::plan::float;
+use crate::plan::int;
 
 /// Fixed epsilon of both imported scorer LayerNorms, shared with GPU replay.
 pub(crate) const SCORER_NORM_EPSILON:f64=1e-5;
@@ -27,6 +32,7 @@ pub struct SpanPriorConfig {
     #[config(default = 64)] pub head_dim: usize,
     #[config(default = 1024)] pub feedforward_hidden: usize,
     #[config(default = 4096)] pub span_chunk: usize,
+    #[config(default = "Precision::Fp32")] pub precision: Precision,
 }
 impl SpanPriorConfig {
     pub fn init(&self, device: &Device) -> SpanPrior {
@@ -49,7 +55,7 @@ impl SpanPriorConfig {
             end_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
             object_start_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
             object_end_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
-            max_width: self.max_width, span_chunk: self.span_chunk,
+            max_width: self.max_width, span_chunk: self.span_chunk, mixed: self.precision==Precision::Bf16Mixed,
         }
     }
 }
@@ -75,6 +81,7 @@ pub struct SpanPrior {
     pub object_end_prior_strength: Param<Tensor<1>>,
     max_width: usize,
     span_chunk: usize,
+    mixed: bool,
 }
 
 /// Physical half-open token coordinates. Raw in-token offsets are kept by the
@@ -135,6 +142,10 @@ fn document_ranges(layout: &DocumentLayout) -> Vec<Vec<(usize, usize)>> {
 }
 
 impl SpanPrior {
+    pub fn set_precision(&mut self, precision: Precision) {
+        self.mixed=precision==Precision::Bf16Mixed;
+    }
+
     /// Endpoint order is SS, SE, OS, OE. Raw source priors remain start/end;
     /// weighting is independent for every endpoint in the current model.
     pub fn endpoint_prior_strengths(&self) -> [Tensor<1>; 4] {
@@ -170,20 +181,24 @@ impl SpanPrior {
         }
         let source = self.source_features(h_final, layout);
         let cache = SpanPriorCache::from_source(source, layout);
-        let mut logits = Vec::with_capacity(spans.len().div_ceil(self.span_chunk));
-        for tile in spans.chunks(self.span_chunk) {
-            logits.push(self.output.forward(self.scored_features(&cache, tile)).reshape([tile.len()]));
-        }
-        SpanPriorOutput { spans, logits: Tensor::cat(logits, 0), cache, max_width: self.max_width }
+        let indices=span_indices(&spans,tokens,&device);
+        let inputs=self.scorer_inputs(&cache);
+        let setup=SpanScorer{tile:self.span_chunk,mixed:self.mixed};
+        let [a,b,c,d,e,f,g,h,i,j,k,l,m]=inputs.map(Tensor::into_dispatch);
+        let logits=Tensor::from_dispatch(<Dispatch as SpanScoreOps>::score_spans(
+            a,b,c,d,e,f,g,h,i,j,k,l,m,indices.into_dispatch(),setup));
+        SpanPriorOutput { spans, logits, cache, max_width: self.max_width }
     }
-    fn scored_features(&self, cache: &SpanPriorCache, spans: &[SpanInterval]) -> Tensor<2> {
-        let [rows, tokens, hidden] = cache.source.dims(); let count = spans.len(); let device = cache.source.device();
-        let features = span_features(cache.source.clone().reshape([rows * tokens, hidden]), cache.prefix.clone(), tokens, spans);
-        let widths = int(spans.iter().map(|span| ((span.token_end - span.token_start - 1).min(self.max_width - 1)) as i32).collect(), [count, 1], &device);
-        let width = self.width_embedding.forward(widths).reshape([count, self.width_embedding.weight.val().dims()[1]]);
-        let features = Tensor::cat(vec![features, width], 1);
-        let first = self.first_norm.forward(gelu(self.first.forward(features)));
-        self.second_norm.forward(gelu(self.second.forward(first)))
+
+    fn scorer_inputs(&self,cache:&SpanPriorCache)->[Tensor<2>;SPAN_INPUTS] {
+        let [rows,tokens,hidden]=cache.source.dims();
+        let bias=|layer:&Linear|layer.bias.as_ref().expect("span projection bias").val().unsqueeze_dim(0);
+        let scale=|layer:&LayerNorm|layer.gamma.val().unsqueeze_dim(0);
+        let shift=|layer:&LayerNorm|layer.beta.as_ref().expect("span LayerNorm bias").val().unsqueeze_dim(0);
+        [cache.source.clone().reshape([rows*tokens,hidden]),cache.prefix.clone(),self.width_embedding.weight.val(),
+            self.first.weight.val(),bias(&self.first),scale(&self.first_norm),shift(&self.first_norm),
+            self.second.weight.val(),bias(&self.second),scale(&self.second_norm),shift(&self.second_norm),
+            self.output.weight.val(),bias(&self.output)]
     }
 }
 
@@ -202,16 +217,148 @@ fn document_prefix(source: Tensor<3>, layout: &DocumentLayout) -> Tensor<2> {
     }
     Tensor::cat(result, 0).reshape([rows * (tokens + 1), hidden])
 }
-fn span_features(source: Tensor<2>, prefix: Tensor<2>, tokens: usize, spans: &[SpanInterval]) -> Tensor<2> {
-    let count = spans.len(); let device = source.device();
-    let indices = |values: Vec<i32>| int(values, [count], &device);
-    let start = indices(spans.iter().map(|span| (span.row * tokens + span.token_start) as i32).collect());
-    let end = indices(spans.iter().map(|span| (span.row * tokens + span.token_end - 1) as i32).collect());
-    let lower = indices(spans.iter().map(|span| (span.row * (tokens + 1) + span.token_start + 1) as i32).collect());
-    let upper = indices(spans.iter().map(|span| (span.row * (tokens + 1) + (span.token_end - 1).max(span.token_start + 1)) as i32).collect());
-    let widths = float(spans.iter().map(|span| (span.token_end - span.token_start).saturating_sub(2).max(1) as f32).collect(), [count, 1], &device);
-    let interior = (prefix.clone().select(0, upper) - prefix.select(0, lower)) / widths;
-    Tensor::cat(vec![source.clone().select(0, start), source.select(0, end), interior], 1)
+fn span_indices(spans:&[SpanInterval],tokens:usize,device:&Device)->Tensor<2,Int> {
+    let columns:[fn(&SpanInterval,usize)->usize;6]=[
+        |span,tokens|span.row*tokens+span.token_start,
+        |span,tokens|span.row*tokens+span.token_end-1,
+        |span,tokens|span.row*(tokens+1)+span.token_start+1,
+        |span,tokens|span.row*(tokens+1)+(span.token_end-1).max(span.token_start+1),
+        |span,_|(span.token_end-span.token_start).saturating_sub(2).max(1),
+        |span,_|span.token_end-span.token_start-1,
+    ];
+    let values=columns.into_iter().flat_map(|column|spans.iter()
+        .map(move |span|i32::try_from(column(span,tokens)).expect("span index fits i32"))).collect();
+    int(values,[columns.len(),spans.len()],device)
+}
+
+const SPAN_INPUTS:usize=13;
+#[derive(Debug,Clone,Copy)]
+struct SpanScorer {tile:usize,mixed:bool}
+
+fn score_span_tile(inputs:&[Tensor<2>;SPAN_INPUTS],indices:Tensor<2,Int>,mixed:bool)->Tensor<1>{
+    let count=indices.dims()[1];
+    let [start,end,lower,upper,widths,width_ids]=std::array::from_fn(|column|
+        indices.clone().narrow(0,column,1).reshape([count]));
+    let [source,prefix,embedding,w1,b1,g1,n1,w2,b2,g2,n2,w3,b3]=inputs;
+    let widths=widths.float().reshape([count,1]);
+    let interior = (prefix.clone().select(0, upper) - prefix.clone().select(0, lower)) / widths;
+    let features=Tensor::cat(vec![source.clone().select(0,start),source.clone().select(0,end),interior,
+        embedding.clone().select(0,width_ids)],1);
+    let vector=|value:&Tensor<2>|value.clone().reshape([value.dims()[1]]);
+    let project_tile=|value,weight:&Tensor<2>,bias:&Tensor<2>| {
+        // These wrappers only lend the existing tensor handles to the shared projection.
+        let linear=Linear{weight:Param::initialized(ParamId::from(0u64),weight.clone()),
+            bias:Some(Param::initialized(ParamId::from(0u64),vector(bias)))};
+        project(&linear,value,mixed)
+    };
+    let norm=|value,scale:&Tensor<2>,shift:&Tensor<2>|
+        burn::tensor::module::layer_norm(gelu(value),vector(scale),Some(vector(shift)),SCORER_NORM_EPSILON);
+    let first=norm(project_tile(features,w1,b1),g1,n1);
+    let second=norm(project_tile(first,w2,b2),g2,n2);
+    project_tile(second,w3,b3).reshape([count])
+}
+
+fn span_scores(inputs:&[Tensor<2>;SPAN_INPUTS],indices:&Tensor<2,Int>,setup:SpanScorer)->Tensor<1>{
+    let count=indices.dims()[1];
+    let logits=(0..count).step_by(setup.tile).map(|start| {
+        let len=setup.tile.min(count-start);
+        score_span_tile(inputs,indices.clone().narrow(1,start,len),setup.mixed)
+    }).collect();
+    Tensor::cat(logits,0)
+}
+
+#[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff)]
+trait SpanScoreOps:Backend {
+    #[allow(clippy::too_many_arguments)]
+    fn score_spans(a:FloatTensor<Self>,b:FloatTensor<Self>,c:FloatTensor<Self>,d:FloatTensor<Self>,
+        e:FloatTensor<Self>,f:FloatTensor<Self>,g:FloatTensor<Self>,h:FloatTensor<Self>,i:FloatTensor<Self>,
+        j:FloatTensor<Self>,k:FloatTensor<Self>,l:FloatTensor<Self>,m:FloatTensor<Self>,
+        indices:IntTensor<Self>,setup:SpanScorer)->FloatTensor<Self>;
+}
+
+macro_rules! span_score_entry {
+    (|$inputs:ident,$indices:ident,$setup:ident|$body:expr)=>{
+        fn score_spans(a:FloatTensor<Self>,b:FloatTensor<Self>,c:FloatTensor<Self>,d:FloatTensor<Self>,
+            e:FloatTensor<Self>,f:FloatTensor<Self>,g:FloatTensor<Self>,h:FloatTensor<Self>,i:FloatTensor<Self>,
+            j:FloatTensor<Self>,k:FloatTensor<Self>,l:FloatTensor<Self>,m:FloatTensor<Self>,
+            $indices:IntTensor<Self>,$setup:SpanScorer)->FloatTensor<Self>{
+            let $inputs=[a,b,c,d,e,f,g,h,i,j,k,l,m];
+            $body
+        }
+    }
+}
+
+fn plain_scores<B:Backend>(inputs:[FloatTensor<B>;SPAN_INPUTS],indices:IntTensor<B>,setup:SpanScorer)
+    ->FloatTensor<B> where DispatchTensor:DispatchKindConversion<B>{
+    let inputs=inputs.map(Tensor::<2>::from_primitive::<B>);
+    let indices=Tensor::<2,Int>::from_primitive::<B>(indices);
+    span_scores(&inputs,&indices,setup).try_into_primitive::<B>().expect("plain span logits")
+}
+
+impl SpanScoreOps for burn::backend::Cube {
+    span_score_entry!(|inputs,indices,setup|plain_scores::<Self>(inputs,indices,setup));
+}
+#[cfg(any(test,feature="cpu-oracle"))]
+impl SpanScoreOps for burn::backend::NdArray {
+    span_score_entry!(|inputs,indices,setup|plain_scores::<Self>(inputs,indices,setup));
+}
+
+#[derive(Debug,Clone)]
+struct SpanReplay {
+    inputs:[Tensor<2>;SPAN_INPUTS],
+    indices:Tensor<2,Int>,
+    setup:SpanScorer,
+}
+
+#[derive(Debug)]
+struct SpanBackward;
+
+impl<B:Backend> Backward<B,SPAN_INPUTS> for SpanBackward where DispatchTensor:DispatchKindConversion<B> {
+    type State=SpanReplay;
+    fn backward(self,ops:Ops<Self::State,SPAN_INPUTS>,grads:&mut Gradients,_checkpointer:&mut Checkpointer){
+        let weights=Tensor::<1>::from_primitive::<B>(grads.consume::<B>(&ops.node));
+        let SpanReplay{inputs,indices,setup}=ops.state;
+        let count=indices.dims()[1];
+        let indices=indices.autodiff();
+        let mut sums:[Option<Tensor<2>>;SPAN_INPUTS]=Default::default();
+        for start in (0..count).step_by(setup.tile) {
+            let len=setup.tile.min(count-start);
+            // Fresh leaves keep the tile on its own graph while the outer backward holds its graph lock.
+            let leaves=std::array::from_fn(|index|inputs[index].clone().autodiff().detach()
+                .set_require_grad(ops.parents[index].is_some()));
+            let value=score_span_tile(&leaves,indices.clone().narrow(1,start,len),setup.mixed);
+            let incoming=weights.clone().narrow(0,start,len).autodiff();
+            let mut tile_grads=(value*incoming).sum().backward();
+            for ((sum,leaf),parent) in sums.iter_mut().zip(leaves).zip(&ops.parents) {
+                if parent.is_none() {continue;}
+                let gradient=leaf.grad_remove(&mut tile_grads).expect("span tile input gradient");
+                *sum=Some(match sum.take(){Some(total)=>total+gradient,None=>gradient});
+            }
+        }
+        for (parent,sum) in ops.parents.iter().zip(sums) {
+            if let (Some(parent),Some(sum))=(parent,sum) {
+                grads.register::<B>(parent.id,sum.try_into_primitive::<B>().expect("plain accumulated span gradient"));
+            }
+        }
+    }
+}
+
+fn recorded_scores<B:Backend,C:CheckpointStrategy>(inputs:[FloatTensor<Autodiff<B,C>>;SPAN_INPUTS],
+    indices:IntTensor<B>,setup:SpanScorer)->FloatTensor<Autodiff<B,C>> where DispatchTensor:DispatchKindConversion<B>{
+    let (values,guards):(Vec<_>,Vec<NodeGuard>)=inputs.into_iter().map(|input|input.into_parts()).unzip();
+    let guards:[NodeGuard;SPAN_INPUTS]=guards.try_into().unwrap_or_else(|_|unreachable!("one node per span input"));
+    let values:[FloatTensor<B>;SPAN_INPUTS]=values.try_into().unwrap_or_else(|_|unreachable!("one tensor per span input"));
+    let inputs=values.map(Tensor::<2>::from_primitive::<B>);
+    let indices=Tensor::<2,Int>::from_primitive::<B>(indices);
+    let result=span_scores(&inputs,&indices,setup).try_into_primitive::<B>().expect("plain span logits");
+    match SpanBackward.prepare::<C>(guards).compute_bound().stateful(){
+        OpsKind::Tracked(prep)=>prep.finish(SpanReplay{inputs,indices,setup},result),
+        OpsKind::UnTracked(prep)=>prep.finish(result),
+    }
+}
+
+impl<B:Backend,C:CheckpointStrategy> SpanScoreOps for Autodiff<B,C> where DispatchTensor:DispatchKindConversion<B>{
+    span_score_entry!(|inputs,indices,setup|recorded_scores::<B,C>(inputs,indices,setup));
 }
 impl SpanPriorOutput {
     /// Banded interval scores `[B, T, max_width]` preserving exact `(start, end)` pairing
@@ -276,6 +423,57 @@ mod tests {
     fn tiny(device: &Device) -> SpanPrior {
         SpanPriorConfig::new(2).with_source_hidden(4).with_scorer_width(8).with_width_embedding(3)
             .with_heads(1).with_head_dim(4).with_feedforward_hidden(8).with_span_chunk(3).init(device)
+    }
+
+    #[test]
+    fn wave5b_span_tiles_recompute_exact_forward_and_gradients_cpu() {
+        let device=Device::cpu().autodiff();
+        device.seed(205);
+        let head=tiny(&device);
+        let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![3,2]],6),&device);
+        let values=(0..24).map(|i|(i as f32*0.37).sin()).collect::<Vec<_>>();
+        let run=|checkpointed| {
+            let source=float(values.clone(),[1,6,4],&device).detach().set_require_grad(true);
+            let logits=if checkpointed {head.forward(source.clone(),&layout).logits} else {
+                let cache=SpanPriorCache::from_source(head.source_features(source.clone(),&layout),&layout);
+                let spans=intervals(&layout.host,head.max_width);
+                span_scores(&head.scorer_inputs(&cache),&span_indices(&spans,6,&device),SpanScorer{tile:3,mixed:false})
+            };
+            let logits_data=logits.clone().inner().into_data();
+            let grads=logits.square().sum().backward();
+            let read=|gradient:Tensor<2>|gradient.into_data().try_to_vec_as::<f32>().unwrap();
+            let mut dx=vec![source.grad(&grads).unwrap().into_data().try_to_vec_as::<f32>().unwrap()];
+            for weight in [&head.width_embedding.weight,&head.first.weight,&head.second.weight,&head.output.weight]{
+                dx.push(read(weight.val().grad(&grads).unwrap()));
+            }
+            for bias in [head.first.bias.as_ref().unwrap(),&head.first_norm.gamma,head.first_norm.beta.as_ref().unwrap(),
+                head.second.bias.as_ref().unwrap(),&head.second_norm.gamma,head.second_norm.beta.as_ref().unwrap(),head.output.bias.as_ref().unwrap()]{
+                dx.push(bias.val().grad(&grads).unwrap().into_data().try_to_vec_as::<f32>().unwrap());
+            }
+            (logits_data,dx)
+        };
+        let (actual,gradients)=run(true);
+        let (expected,oracle)=run(false);
+        assert_eq!(actual,expected);
+        for (actual,expected) in gradients.iter().flatten().zip(oracle.iter().flatten()) {
+            assert!((actual-expected).abs()<4e-5*(1.0+expected.abs()),"{actual} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn wave5b_span_mixed_projection_keeps_logits_and_gradients_finite_cpu() {
+        let device=Device::cpu().autodiff();
+        device.seed(507);
+        let mut head=tiny(&device);
+        head.set_precision(Precision::Bf16Mixed);
+        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[4],4),&device);
+        let source=float((0..16).map(|i|(i as f32*0.2).cos()).collect(),[1,4,4],&device).detach().set_require_grad(true);
+        let logits=head.forward(source.clone(),&layout).logits;
+        assert_eq!(logits.dtype(),burn::tensor::DType::F32);
+        assert!(logits.clone().inner().into_data().try_to_vec_as::<f32>().unwrap().into_iter().all(f32::is_finite));
+        let grads=logits.square().sum().backward();
+        assert!(source.grad(&grads).unwrap().into_data().try_to_vec_as::<f32>().unwrap().into_iter().all(f32::is_finite));
+        assert!(head.first.weight.val().grad(&grads).unwrap().into_data().try_to_vec_as::<f32>().unwrap().into_iter().all(f32::is_finite));
     }
 
     #[test]
