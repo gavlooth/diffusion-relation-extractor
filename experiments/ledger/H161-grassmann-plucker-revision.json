@@ -1,0 +1,202 @@
+{
+  "id": "H161-grassmann-plucker-revision",
+  "created": "2026-12-06T19:19:25.850Z",
+  "status": "registered",
+  "base": "5ab3ac564e3ff0e031bc277247ba936d63ca5d6f",
+  "claim": "Replacing one document GrassmannFlow mixer with the adapted Zhang rank-two block will transmit companion-slot evidence to a fixed hidden target and reduce exact within-trajectory duplicate facts at comparable emission counts. The unnormalized mean can be factored exactly. Measure cost before building and judge quality by its gain relative to measured incremental cost.",
+  "mechanism": "Replace only the mixer after graph_final. Keep the existing downstream head_norm outside the new block. Reduce each slot vector to r=32, wedge it with the leave-one-out mean of its active document partners, project the complete signed wedge, and apply the paper’s per-channel sigmoid interpolation, LayerNorm, dropout, residual 4d GELU FFN and LayerNorm. Use the same input states, corruption, objective, reverse law, source support and exact normalized circuit in both arms.",
+  "source_plan": {
+    "path": "docs/faithful_head_plan.md:392–420",
+    "revision": "db8cea6e",
+    "paper": "Zhang Chong, Attention Is Not What You Need, https://arxiv.org/html/2512.19428v1, §§3.2, 4.1, 4.2, 6.4 and 8",
+    "verbatim": "### A7. Grassmann revision plan (2026-12-06)\n\nThis plan applies to the present `TripletDenoiser` on `main` at `8521ba64`. Zhang's §3.2 defines the published layer. §6.4 and §8 discuss global invariants and higher-rank planes as future work. The current head uses a bidirectional per-document mixer with learned subspaces, principal-angle routing, an independent Cayley update per subspace and ridge value binding. That mechanism is an **extra adaptation**. [Zhang, arXiv:2512.19428v1](https://arxiv.org/html/2512.19428v1) · [Current call](../crates/dre-relations/src/triplet_head.rs#L575) · [Current mixer](../crates/dre-grassmann-flow/src/lib.rs#L693)\n\n#### What to preserve and what the paper leaves open\n\n| Element | Verdict for the revision | Source |\n|---|---|---|\n| Map each hidden state into a common lower-dimensional space | **FAITHFUL.** Keep the learned linear reduction. Use ambient width `r = 32` from the paper's language-model setting for the first comparison. This is a cited starting setting. | §3.2 step 1, §4.1 |\n| Pair states and compute the full signed wedge | **FAITHFUL.** Keep the rank-two plane. For a receiving slot `i` and partner `j`, use `p[a,b] = z[i,a] z[j,b] − z[i,b] z[j,a]` for every `a < b`. Anchor orientation at the receiving slot. | §3.2 steps 2–3 |\n| Neighbor selection | **NECESSARY ADAPTATION.** Sequence offsets and the causal direction depend on sequence order. Pair active slots within the same document using current denoising inputs. The paper permits a set of offsets within a layer or a schedule across layers. Both choices assume sequence order. Here each direction has its own receiving slot, and only the current document state supplies partners. | §3.2 step 2, diffusion D3, D6–D7 |\n| Normalize each wedge and aggregate neighbors | **PAPER OPTIONS.** The paper makes per-pair norm division optional and gives summation or averaging as examples. Start with the unnormalized wedge and the mean of valid partners. Make the partner count come from the current document mask. | §3.2 steps 3–4 |\n| Project, fuse and finish the block | **FAITHFUL.** Use the learned linear Plücker projection and a per-channel sigmoid gate computed from the concatenated slot and geometric features. Keep the two-input interpolation, LayerNorm and dropout, then the residual feed-forward block with GELU, width `4d` and LayerNorm. Use dropout 0.1 as the paper's reported SNLI setting. Any replacement or omission here is an **extra adaptation** and needs its own stated reason. | §3.2 steps 4–6, §4.2 |\n| Inactive and singleton documents | **NECESSARY ADAPTATION.** Exclude padding and inactive slots from pairs and pooling. When a slot has zero partners, pass its hidden state through the fusion input, then apply the block's normalization and feed-forward operations. An active slot with all fields hidden remains eligible. | Diffusion D2–D3, D6–D7 |\n| Global frames and value memory | **EXTRA ADAPTATION.** Record the learned initial frame bank, principal-angle soft routing, independently learned Cayley steps, and the Gram-system value fit with its fixed-frame leave-one-out readout as departures. The reference candidate replaces them with pairwise wedges and gated fusion. | §3.2, §6.4, §8 |\n\nThe Grassmann module supplies hidden features to the existing circuit. Keep the current soft-state inputs, document isolation, shared document latent and exact joint decoding under [D1–D10](references/soft_diffusion.md#contract). Compare one block at the current call site after `graph_final` to isolate the replacement. If it replaces the bidirectional mixer, remove that mixer's unused parameters, diagnostics, migration entries and callers. Review the separate causal path by its actual callers before deleting shared code. At migration, copy unchanged tensors and record dropped mixer state and fresh parameters. The old global mixer and the new pairwise maps have different parameter meanings.\n\n#### Candidate designs and order of work\n\n| Candidate | Expected gain and limit | Cost and effort |\n|---|---|---|\n| **First candidate.** Mean over all other active slots in the same document, using the paper's unnormalized wedges. | Every slot can receive information on the all-hidden call and after intermediate revisions. Uses a shared first moment within each document, so partner effects can cancel. | One masked sum per document plus one wedge per slot. By bilinearity, `mean_j(z_i ∧ z_j) = z_i ∧ mean_j(z_j)`. The same learned affine projection commutes with the mean. Compute the mean with the receiving slot excluded. Low pairing effort. The paper's feed-forward block still adds dense compute. |\n| **Source-aware pairs.** Weight partner means by overlap of the visibility-weighted endpoint distributions supplied as input to the current call. Use document-local source positions and exclude NONE. Use the document mean when the overlap sum is zero. | Could keep same-entity messages from being averaged with unrelated slots once endpoint evidence becomes informative. Adds a task-specific weighting rule and can propagate an uncertain endpoint association. | Exact normalized weighted means also move inside the wedge. The source contractions and their gradients still cost memory and time. Medium effort. Consider only if the first candidate shows cancellation or insufficient selectivity. |\n| **Per-pair normalization.** Use the paper's optional norm division before projecting and averaging the same document pairs. | Retains pair directions when a few large wedges dominate. Amplifies small wedges and cannot use the mean-input identity. | Requires evaluating pairs, with chunked evaluation if needed. At 256 active slots and `r = 32`, the full ordered wedge tensor has `256 × 255 × 496` elements, about 124 MiB in FP32 before gradients. This is a static estimate of the wedge tensor alone. Higher effort. Use small documents for the first comparison of this option. |\n\nStart with the unnormalized mean because it exercises the published operator, covers all current slots, and permits an exact factorization. The first experiment test in the ledger is the required random-tensor forward and backward timing at the largest supported shapes and on the hardest batches found by scanning the training corpus. Record peak memory and time against the current mixer's training update and extraction. Compare at the same document shapes, dtype and call count. Treat all cost estimates above as static until this replay runs.\n\nBefore building the full replacement, follow [the experiment protocol](../experiments/README.md) with a committed entry, independent falsification review, the cheapest surviving tier in `runner.mjs`, and the verdict in `decide.mjs`. The cheap mechanism check uses a direct small pair calculation as an oracle for the factored forward and gradients. Check slot permutation equivariance, packed isolation, singleton and dirty padding, and whether a cross-slot perturbation reaches a fixed receiving slot in the all-hidden and partly revealed states. For a quality comparison, report first- and last-call gold log-probability and F1 side by side, with the growth-free pair, within-trajectory duplicate rate, and the effect of revealing a companion slot on the same hidden target. Expect a measurable companion effect and fewer duplicate predictions at a comparable fact count. A change indistinguishable from paired noise provides no evidence of a benefit. Judge any real effect against measured time, memory, and implementation cost. This plan has no new timing or quality measurements."
+  },
+  "code_facts": {
+    "slot_entry": "crates/dre-relations/src/triplet_head.rs:551–581 and 1236–1258. slot_hidden consumes current slot queries and source banks, masks inactive slots, and calls the mixer after graph_final and before the independent head_norm. Its output conditions the current head projections. Read only the mixer at that boundary for the isolated perturbation experiment.",
+    "ownership_and_axes": "crates/dre-relations/src/triplet_head.rs:662–707 and crates/dre-relations/src/field_state.rs:213. Input is [B,Q,d], grouping keys are (packed source row, document). The current wrapper gathers [D,L,d] with L largest live slot count across the D groups, masks padding, applies the mixer and gathers its delta back to [B,Q,d]. B counts packed source rows and Q is physical slots per row, neither is a document count.",
+    "permutation": "crates/dre-relations/src/plan.rs:44–72. A logical slot ID keys position features and RNG. Slot permutation moves full logical records, preserving identity. Test the mixer with metadata moved in concert and compare after inverse permutation. This does not assert invariance under changing the ordered circuit topology.",
+    "baseline_width_and_precision": "crates/dre-relations/src/triplet_head.rs:196–205,270–286,335–338 and crates/dre-grassmann-flow/src/lib.rs:51–78,117–151,607–687. At d=512 the default head builds four Grassmann heads, head width 128, sixteen subspaces of rank 8. Dense projections take the configured precision. The configuration creates a zero output weight and init_with_relay_width subsequently replaces that weight with Normal(0,0.01). Verify the actual frozen checkpoint rather than assuming either fresh initializer. Frame and solve math stays FP32.",
+    "baseline_workspace": "crates/dre-grassmann-flow/src/lib.rs:603–687,693–718,720–763. Baseline packs batch and heads as N=D×H; projected slot features are [N,L,128]. Routing scores are per slot and subspace [N,L,M]. Frames [N,M,r,k] and normalized Gram [N,M,k,k] are per document/head/subspace, all dense. At width 512 use baseline ambient r=128 here (the candidate uses 32). Normalize weighted Gram and RHS by each subspace’s accumulated write mass plus hardcoded 1e-4 at crates/dre-grassmann-flow/src/lib.rs:711. That constant differs from EPS = 1e-6 at line 31. The first update’s z_m0 adds 1.0 at line 699. The leave-one-out fit holds U and normalization fixed, and the full forward still uses the receiving slot when adapting U. At lines 712–740, dense per-slot per-subspace intermediates also include [N,M,L,k] for c_m1, u_m and q_m1 and [N,M,L,1] for pi_m1, w_m, cu, d_m and up.",
+    "circuit": "crates/dre-relations/src/triplet_head.rs:584–650,753–772,1143–1193,1236–1258. Source endpoint and relation potentials and transition gates consume the mixed hidden states, and call_with_source_and_hidden continues to construct the circuit. Preserve the existing soft masked features and evidence, the document latent and the normalized chain. No prediction path is added.",
+    "supported_shapes": "src/train/production_loop.rs:74–115 and crates/dre-relations/src/plan.rs:40–63. Production defaults row_tokens=512, row_slots=256, max_padded_tokens=2048, max_padded_slots=1024, but max_slots and max_calls are explicit run limits. Use the exact admitted options, document lengths, per-document slots and physical packed shapes. Do not equate 256 with a universal model limit. src/train/production_data.rs:237–246,1098–1107 supplies loader length filtering and reloading by train-shard position. crates/dre-relations/src/span_prior.rs:113–129 enumerates the auxiliary span workload separately from circuit pointer support.",
+    "d9_reports": "src/eval/diffusion.rs:183–184,475–497 contains paired first/last and settled/terminal readouts plus fixed and rematched gold likelihood. src/eval/diffusion.rs:136–140,161–166 exposes an endpoint-reveal probe. An endpoint-reveal probe within one slot is not the companion-slot intervention. Add the paired companion evidence measurements in the later probe harness.",
+    "migration": "src/train/checkpoint_conversion/migrate.rs:335–410,687–715,723–746,809–818 handles fresh, same-name and dropped tensors and Adam state; 1189–1208 has the explicit H160 test for grassmann_flow.output.weight and unrelated auxiliary tensors. There is no Grassmann-specific production tensor transfer at this revision.",
+    "raw_duplicate_evidence": "src/extract.rs:802–845 already has a diagnostic that reads last-call joint draws per trajectory and slot. The paired probe must preserve raw legal tuple keys and counts before deduplication; src/eval/diffusion.rs:223 reports duplicate entity facts at the readout and cannot by itself identify pre-dedup within-trajectory repetitions."
+  },
+  "retirement_if_replaced": {
+    "call_sites": "crates/dre-relations/src/triplet_head.rs:13,270–286,335–338,385–387,580,654–714. Replace the old member, initializer, fresh output override and apply_document_grassmann_flow helper. Remove grassmann_invariants and its GrassmannInvariants import for this head. Keep graph_final at line 579 and the existing head_norm at lines 388 and 581 intact. Preserve document packing and masking semantics.",
+    "parameter_prefix": "denoiser.grassmann_flow.",
+    "parameter_suffixes": [
+      "norm.gamma",
+      "query_proj.weight",
+      "query_proj.bias",
+      "key_proj.weight",
+      "key_proj.bias",
+      "value_proj.weight",
+      "value_proj.bias",
+      "write_gate.weight",
+      "write_gate.bias",
+      "init_skew",
+      "subspace_temp",
+      "subspace_bias",
+      "retract_step",
+      "delta_ridge",
+      "output.weight",
+      "output.bias"
+    ],
+    "evidence": "crates/dre-grassmann-flow/src/lib.rs:96–151,156–177. The causal option is disabled in this head, so causal-only tensors are absent from this native checkpoint inventory. Reject unexpected aliases rather than silently carrying old values into new maps.",
+    "diagnostics_and_tests": "Retire the head’s max_orthonormality_error, mean_chordal_overlap and mean_principal_cos2 diagnostics and the old mixer-specific assertions in crates/dre-relations/src/triplet_head_tests.rs:1270–1330. Replace them with slot mask, gradient and document-isolation assertions for the new block. Audit bidirectional-only helpers and tests at crates/dre-grassmann-flow/src/lib.rs:32–37,587–764,882–945,974–1124 and remove code used only by the removed mixer. Retain the shared invert_spd_batched at crates/dre-grassmann-flow/src/lib.rs:199–241 and its test h147_cholesky_inverse_exact_at_high_condition_number_and_differentiable at lines 947–972 while causal callers remain. forward_causal_inner uses the solve at line 552.",
+    "separate_causal_audit": "crates/dre-grassmann-flow/src/lib.rs:339–585 still has causal methods. crates/dre-grassmann-flow/examples/vs_attention.rs:164–206,528–550 calls them with with_causal(true). Audit those example and unit-test callers before removing shared geometry and the dependency entries in Cargo.toml:11,39,73 and crates/dre-relations/Cargo.toml:16,23. The direct dre-grassmann-flow.workspace = true entry in root Cargo.toml:83 has zero callers in src/ or tests/ and can be removed independently of the causal callers. Retain dependency entries consumed by the remaining causal code.",
+    "checkpoint": "Use fresh parameter IDs and fresh Adam slots for the new Plücker maps, gate, FFN and two LayerNorm modules. No old mixer tensor maps into them. Record the retired tensor names and Adam IDs in the receipt. Transfer unchanged model values and optimizer state by name. In the H160 fixture above, remove the old Grassmann output preservation case and keep the count/linker checks. No change to circuit state or law enters the experiment."
+  },
+  "d1_d10_check": {
+    "D1": "Source text, tokens and byte support stay immutable.",
+    "D2": "Visibility and soft distributions keep revisable unsupplied fields and fixed supplied fields.",
+    "D3": "Current soft-state embeddings and circuit evidence remain the denoiser input.",
+    "D4": "Corrupted-clean training targets and the existing own-trajectory exposure and joint loss stay identical.",
+    "D5": "Keep the reverse law and call/slot settings, recording actual calls and slot growth.",
+    "D6": "Training and extraction use the same mixer and state interface. No gold-only input path.",
+    "D7": "Read other live same-document slots and keep the circuit’s shared document latent. Test companion effects and isolation independently of quality.",
+    "D8": "Normalized circuit alone produces facts, EMPTY and scores.",
+    "D9": "Use paired first/last fixed-event gold log p and F1, the growth-free pair, synthetic dependency and within-document perturbation checks. Show coverage and both assignment diagnostics.",
+    "D10": "Report actual training and extraction time, memory, call count and quality at the matched budget. Any conclusion uses measured gain and cost."
+  },
+  "proposed_shapes_and_cost": [
+    "Use current document packing once. Per slot, reduce [D,L,d] to [D,L,32]. Compute one masked [D,32] sum and active count n per document. Compute inv_partners as 1/(n−1) when n>1 and 0 otherwise. Use (n−1).clamp_min(1) as the divisor before division and then zero inv_partners for n<=1. This keeps both branches finite in autodiff. Multiply sum−z_i by inv_partners for the leave-one-out mean z_bar_i. Use all 32×31/2=496 signed coordinates z[i,a]*z_bar[i,b] − z[i,b]*z_bar[i,a] for a<b. The affine projection commutes with the mean because the valid partner weights sum to one. Compute alpha_i = sigmoid(W_gate [h_i; g_i] + b_gate) and h_tilde_i = alpha_i * h_i + (1 − alpha_i) * g_i. Dense Linear projections follow self.precision through project(..., self.mixed). Compute the signed wedge subtraction and both LayerNorm accumulations in FP32. For n=1 use h_i as the fusion input to LayerNorm, dropout and the residual GELU FFN with final LayerNorm. Mask inactive input slots before arithmetic. Mask the block output and scatter out_masked directly through a trailing zero row, replacing x + scattered at crates/dre-relations/src/triplet_head.rs:703–707. Inactive outputs and their input adjoints must be exactly zero even when the incoming padding is nonfinite.",
+    "At d=512 the bidirectional GrassmannFlow baseline (causal=false) has 16 parameter tensors, 1,643,268 parameters and 1,574,912 dense linear MACs per slot. The Zhang block with r=32, p=496, 4d=2048, linear biases and two LayerNorm modules has 2,897,440 parameters (+1,254,172, 1.76× baseline) and 2,891,776 dense linear MACs per slot. The 4d FFN accounts for 72.5% of candidate dense linear MACs. Report actual physical-slot work if the implementation computes over dense padding. Candidate work includes [D,L,496] and [D,L,2048]. No [D,L,L,496] is needed. The 256×255×496 explicit-pair wedge alone is about 124 MiB in FP32 before gradients. These are arithmetic estimates only.",
+    "Keep source-overlap weighting and per-pair norm division deferred. If an admitted probe shows cancellation or insufficient selectivity, register a separate design. Compare their extra contractions or explicit pair evaluations against the measured mean-mixer benefit. Keep r=32, FFN width 4d and dropout 0.1 tied to the cited settings."
+  ],
+  "confounders": [
+    "The model already has upstream cross-slot graph mixing and a slot contrast using a per-document mean (crates/dre-relations/src/triplet_head.rs:1206–1239). A full-path perturbation can move the target without using the new layer. Isolate the same post-graph receiver inputs first, then test the full diffusion call separately.",
+    "A uniform unnormalized mean can cancel independent partners and merge distinct partner sets. A nonzero hidden vector change does not establish normalized circuit event gain or fewer duplicates.",
+    "Fresh candidate weights lack the trained baseline mixer’s adaptation. Continue both arms on identical data/order/optimizer schedules. Pin a paired window from baseline swing before approval; report the trajectory of quality over the window and do not infer general quality from a first or lone endpoint.",
+    "Apparent duplicate improvement can arise from emitting fewer non-EMPTY facts or different counts, slot growth, extraction budget or missing events. Record raw emitted slots and distinct facts, and compare duplicate rate in matched fact-count strata before deduplication.",
+    "A wider dense feed-forward block may cost more despite factorization and removal of the Gram solve. Compare end-to-end time and peak allocated/reserved memory at unchanged physical packing, dtype, device and call budget, with warmup and timed repetitions separated.",
+    "Do not mix Wave 5 head, circuit, loss or encoder changes into the two A7 arms. Hold topology and shared parameter bytes, corpus snapshot, packing, slot identities and evaluation settings fixed. Baseline and candidate model/evaluator digests may differ for the declared comparison only."
+  ],
+  "signature": [
+    {
+      "metric": "stage:companion_probability_shift_plus_one",
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "stage:within_trajectory_duplicate_rate",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:zero_emission_documents",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "report_contract": {
+    "pipeline": "Each action consumes immutable paired reports through runner.mjs and its existing decide.mjs command. Paths identify future artifacts. Use finite nonnegative scalars in the expected metric rows with gold=1 per canonical paired unit. Preserve the raw reports and record the score adapter, digest, manifest-to-report mapping and every attempted row. For stage:cost_admission_failures and stage:mechanism_invariant_failures, use a single canonical summary row (N=1, gold=1) carrying the total failure count across every required case. Encode baseline=0 and candidate=total_failures. If the adapter retains multiple canonical rows for these guards, write the same total failure count on every row, with the baseline still zero and gold=1 for every row. Do not scatter individual failures over rows: decide.mjs:304–306 fails not_up only when the point estimate exceeds tolerance and ci95[0] > 0, so a sparse failure can disappear in the bootstrap. With either total-count encoding a single failure gives ci95=[total_failures,total_failures] and a deterministic KILLED verdict. Keep failed-case evidence with any summary row.",
+    "quality_counters": "Freeze the adapted Test 2 cohort prospectively to canonical held-out documents with at least two distinct gold facts. From that cohort freeze exact document, slot, field and fact identities before seeing results. Within each document, target slot i retains a fixed assigned gold fact f_target and all five fields stay hidden. Toggle all five fields of a distinct non-EMPTY gold fact f_companion at slot j, j != i in the same document, from hidden to exact revealed evidence. Hold every other slot k != i,j and all other inputs identical within the intervention. Evaluate the normalized circuit at temperature=1.0, using the untempered probability P_1. Encode companion_probability_shift_plus_one as 1 + mean(P_1(f_target on i with j revealed) − P_1(f_target on i with j hidden)) across matched repetitions within each canonical document. The common offset cancels in arm differences. Also report raw probability change and fixed-event log probability. Log the change in P_1(f_companion on target i) and a separate isolated post-graph_final mixer-input perturbation shift to distinguish the mixer’s contribution from slot_contrast, graph and graph_final. Keep the full-cohort D9 first/settled/terminal readouts alongside the frozen Test 2 cohort. Require a finite companion metric on every canonical scoring row. Report any missing or invalid planned pair explicitly and withhold the adapted report until the frozen roster is complete rather than deleting rows or filling probabilities. Within each document compute stage:within_trajectory_duplicate_rate from repeated legal non-EMPTY facts divided by emitted legal non-EMPTY facts before any within-trajectory deduplication. Use 0.0 when emitted_legal_non_empty is zero, with zero repeated facts. Encode stage:zero_emission_documents as 1 on zero-emission documents and 0 otherwise, with gold=1. Retain the raw numerator and denominator, distinct_legal_non_empty_facts, expected versus emitted counts and matched-fact-count strata. Use the same native predicate and exact two source-byte spans as the tuple identity in both arms. Keep the production entity-level duplicate counts alongside that raw view.",
+    "cost": "Report per-action preparation and actual GPU time separately. The planned minute allocations below total the existing 20-minute limit and are operational allocations, never effect thresholds. Reallocate within that same limit during review if needed. If a credible adaptation window or a complete hardest-replay envelope would exceed it, leave the result unavailable and use saved artifacts or scope a cheaper test before running. Never drop a hard case to make a positive verdict possible.",
+    "preregistration_pins": "Review approval covers this protocol. Before each measurement or report-only verdict, freeze the relevant immutable source data and tokenizer IDs, selected worst-shape rows and complete scan provenance, paired checkpoint and optimizer state, hardware and allocator identity, RNG and corruption settings, fixtures, report producer binaries and precision. If Test 2 window, checkpoint, cohort or report pins are added after Tests 0 and 1, re-record both earlier report-only decide.mjs verdicts under the updated committed entry from the immutable saved reports with pinned sha256 values at zero GPU cost. Alternatively register Test 2 as a separate pinned entry after Tests 0 and 1 survive. The runner verifies the registration commit, entry content hash and prerequisite report bytes."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 8,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H161-grassmann-plucker-revision/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H161-grassmann-plucker-revision/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "title": "Cost Before Build",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "preparation": "The measurement script first scans all admitted training shards through the frozen loader and tokenizer. Rank by real tokens, labeled facts or alias alternatives, candidate spans, active slots, maximum per-document slots, padded query axes and packed document count. Freeze the union of each driving maximum and joint worst legal packings, including hard multi-document skew; break ties by canonical record identity. Supplement those saved hardest batches with seeded random tensors at the maximum supported shape combinations implied by the exact run limits. Keep an audit of every scanned shard, its filters, unavailable shapes and the first refused workload.",
+      "checks": [
+        "Measure the current compiled bidirectional GrassmannFlow and a disposable random-tensor reproduction of the entire proposed block, including packing, masking, projections, wedge, gate, LayerNorm, dropout and FFN. Use the same dtype, allocators, physical shape, slot mask, device, model shapes and call count. No production implementation is required for this measurement.",
+        "Report synchronized forward and backward seconds, peak allocated and reserved bytes against the device limit, spread across matched runs and setup cost. Alongside compare current and candidate-isolated full training update and extraction replay at the same shapes and calls, clearly identifying any projected end-to-end delta as an estimate until both real arms are measured.",
+        "Measure and verify fit for all largest supported shapes and hardest replay batches with zero dropped documents. Count every missing required case, OOM, dropped document or incomplete hardest replay as an admission failure and preserve the original case evidence. Emit the total via stage:cost_admission_failures in a single canonical paired summary row with gold=1, baseline=0 and candidate=total_failures, or repeat that same total on every canonical row as specified in the report contract. Any failure must yield a deterministic KILLED verdict rather than be diluted across rows. Timing faster than baseline is not an admission criterion."
+      ]
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 2,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H161-grassmann-plucker-revision/inputs/test-1/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H161-grassmann-plucker-revision/inputs/test-1/candidate.json"
+      },
+      "requires_survival": [
+        0
+      ],
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "title": "Cheap mechanism oracle",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:mechanism_invariant_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "checks": [
+        "With dropout disabled in valid() evaluation mode or with p=0, compare direct signed pair wedges and explicit averaging with the factored wedge using identical projected slot states, parameters and upstream adjoints. Compare outputs and gradients for inputs and live parameters to an independent scalar f64 oracle. Check slot permutation equivariance in this dropout-disabled comparison and record errors against a numeric envelope derived from dtype and operation counts. Separately test training-mode dropout=0.1 with the same explicit mask in both oracle arms, including scaling and gradient parity. Verify valid() evaluation mode deterministically applies the identity dropout transform.",
+        "Test two document groups in one packed row, permuted logical records with their masks, empty and singleton groups and nonfinite dirty padding. Confirm isolation, zero padded outputs and adjoints and exact singleton fusion passthrough before the norms and FFN. Use unequal document sizes and non-collinear partners. Check finite gradients on both all-singleton and mixed singleton/multi-slot batches. With a loss seeded only at singleton outputs, W_red, W_plucker and W_gate must have exactly zero gradients, while both LayerNorm modules and the FFN receive finite nonzero gradients from the singleton paths. In the mixed batch also seed the multi-slot outputs separately to check that the geometric projections still receive finite nonzero gradients from those paths.",
+        "On valid all-hidden and partly revealed states hold the receiving slot and target evidence fixed and perturb a same-document companion at the mixer input. Check nonzero target response beyond measured numerical noise and zero response in a second packed document. Use a synthetic dependency with a known direction and separately trace the full circuit call under the existing soft-state rules. Count every missing or failed invariant and emit the total via stage:mechanism_invariant_failures in a single canonical paired summary row with gold=1, baseline=0 and candidate=total_failures, or repeat that same total on every canonical row as specified in the report contract. Any failure must yield a deterministic KILLED verdict."
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H161-grassmann-plucker-revision/inputs/test-2/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H161-grassmann-plucker-revision/inputs/test-2/candidate.json"
+      },
+      "requires_survival": [
+        0,
+        1
+      ],
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "title": "Paired adaptation and quality comparison",
+      "checks": [
+        "Before observing results, freeze the adapted scoring cohort to canonical held-out documents with at least two distinct gold facts. Freeze the same fixed hidden targets, companion pairs, target event hashes, model and context settings, logical slots and matched RNG inputs in both arms. Before emitting inputs/test-2/baseline.json and inputs/test-2/candidate.json, the Test 2 harness must explicitly call assertPairedResume from experiments/tools/runner.mjs with both resume states and corresponding configs, checking step, seed, loader cursor, consumed tokens, packing, learning-rate schedule and recorded options. Compare after the same baseline-derived adaptation window and continuation procedure. Freeze documents and repeated observations before seeing results. If a matched window cannot be completed within the 20-minute experiment limit, defer quality judgement.",
+        "Preserve full-cohort D9 first-call and last-call gold log probability and F1 side by side, including fixed and rematched event views and target availability, alongside the growth-free settled/terminal pair at matched coverage. For the adapted Test 2 cohort, hold target i fully hidden with all five fields hidden and a fixed assigned f_target. Toggle all five fields of distinct non-EMPTY f_companion at slot j != i in the same document from hidden to exact revealed evidence. Keep all other slots and inputs identical and score the untempered P_1 at temperature=1.0. Report the companion reveal probability and log-probability change for f_target on i, the change in P_1(f_companion on i), and the isolated post-graph_final mixer-input perturbation shift. Require every adapted scoring row to have a finite companion metric. Show raw duplicate count, distinct_legal_non_empty_facts, zero-emission count, duplicate rate and comparable emission counts before deduplication with matched-fact-count strata.",
+        "Report paired canonical-document estimates and the 95% intervals computed by decide.mjs. The registered directions are increased companion effect and fewer duplicates at comparable fact counts. There is zero minimum effect in the schema. Distinguish noise from effect, then judge measured extraction/update time, peak memory, parameter and implementation cost. Retain all D9 evidence even when a signature is flat or adverse."
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent critic pass completed. All 12 edits applied and verified, including shared causal code retention, deterministic failure aggregation, zero-emission scoring, the paired companion intervention and resume checks, exact cost accounting and safe singleton behavior. Execution inputs and their digests still need to be recorded before measurement."
+  },
+  "decision": null
+}
