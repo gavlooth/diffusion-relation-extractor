@@ -387,9 +387,35 @@ pub(crate) fn endpoint_event(bank: &crate::chain_circuit::FieldBank, document: u
     (event.reshape([1, 1, classes]), log_conditional)
 }
 
-/// Exact endpoint leaves `[E,S]` of alias-set entries: log Σ over each entry's aliases of
-/// ψ P(b|t) π, minus the slot's normaliser; one product per document.
 pub(crate) fn endpoint_leaves(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry]) -> Tensor<2> {
+    let states = bank.table.dims()[2];
+    let device = bank.potential.device();
+    let (mut singles, mut sets) = (Vec::new(), Vec::new());
+    let (mut single_rows, mut set_rows) = (Vec::new(), Vec::new());
+    for (row, &(doc, slot, points, except)) in entries.iter().enumerate() {
+        if let ([point], false) = (points, except) {
+            singles.push((doc, slot, *point));
+            single_rows.push(row as i32);
+        } else {
+            sets.push((doc, slot, points, except));
+            set_rows.push(row as i32);
+        }
+    }
+    if singles.is_empty() { return endpoint_set_leaves(bank, entries); }
+    let singleton = singleton_alias_leaves(bank, &singles);
+    if sets.is_empty() { return singleton; }
+    let at = |rows: Vec<i32>| {
+        let count = rows.len();
+        crate::plan::int(rows, [count], &device)
+    };
+    Tensor::<2>::zeros([entries.len(),states],&device)
+        .select_assign(0,at(single_rows),singleton,burn::tensor::IndexingUpdateOp::Assign)
+        .select_assign(0,at(set_rows),endpoint_set_leaves(bank,&sets),burn::tensor::IndexingUpdateOp::Assign)
+}
+
+/// Exact endpoint leaves `[E,S]` of alias sets and complements: log Σ over each entry's
+/// aliases of ψ P(b|t) π, minus the slot's normaliser; one product per document.
+fn endpoint_set_leaves(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry]) -> Tensor<2> {
     let [documents, slots, _] = bank.potential.dims();
     let states = bank.table.dims()[2];
     let device = bank.potential.device();
@@ -438,11 +464,18 @@ pub(crate) fn endpoint_log_masses(bank: &crate::chain_circuit::FieldBank, entrie
 /// token/byte support. Byte normalization is already represented by `byte_sum`.
 pub(crate) fn endpoint_values(bank: &crate::chain_circuit::FieldBank,
     entries: &[(usize, usize, crate::pointer::PointerEndpoint)]) -> Tensor<2> {
+    if entries.is_empty() { return Tensor::zeros([0, bank.table.dims()[2]], &bank.table.device()); }
+    let (score,table,normaliser)=endpoint_value_rows(bank,entries);
+    score+table-normaliser
+}
+
+fn endpoint_value_rows(bank: &crate::chain_circuit::FieldBank,
+    entries: &[(usize, usize, crate::pointer::PointerEndpoint)]) -> (Tensor<2>,Tensor<2>,Tensor<2>) {
     let [documents, slots, classes] = bank.potential.dims();
     let states = bank.table.dims()[2];
     let device = bank.potential.device();
     let count = entries.len();
-    if count == 0 { return Tensor::zeros([0, states], &device); }
+    assert!(count > 0);
     let bytes = bank.byte_log_probabilities.as_ref().expect("endpoint byte law");
     let byte_classes = bytes.dims()[3];
     assert!(entries.iter().all(|&(_, _, point)| point.token < classes && point.byte_offset < byte_classes),
@@ -462,7 +495,26 @@ pub(crate) fn endpoint_values(bank: &crate::chain_circuit::FieldBank,
     let table=bank.table_rows(entries.iter().map(|&(d,_,point)|(d,point.token)));
     let normaliser = bank.normaliser.clone().reshape([documents * slots, states])
         .select(0, index(entries.iter().map(|&(d, q, _)| (d * slots + q) as i32).collect()));
-    score.reshape([count, 1]) + table - normaliser
+    (score.reshape([count, 1]), table, normaliser)
+}
+
+/// A selected byte has one term in the product. Read that term directly but keep the dense
+/// product's column shift, exp/log, additions, and tiny-mass repair in the same order.
+fn singleton_alias_leaves(bank: &crate::chain_circuit::FieldBank,
+    entries: &[(usize, usize, crate::pointer::PointerEndpoint)]) -> Tensor<2> {
+    let (score, table, normaliser) = endpoint_value_rows(bank, entries);
+    let [documents, classes, states] = bank.table.dims();
+    let device = bank.table.device();
+    let at = crate::plan::int(entries.iter().map(|&(doc,_,_)| if documents == 1 {0} else {doc as i32}).collect(),
+        [entries.len()], &device);
+    let top = bank.table.clone().max_dim(1).reshape([documents, states]).select(0, at);
+    let shifted = (table.clone() - finite_shift(top.clone())).exp();
+    let repair = shifted.clone().lower_equal_elem(crate::chain_log_product::threshold(classes));
+    let no_mass = score.clone().equal_elem(f32::NEG_INFINITY).expand([entries.len(),states])
+        .bool_or(top.clone().equal_elem(f32::NEG_INFINITY));
+    let repaired = score.clone() + table + 0.0;
+    ((safe_log(shifted) + score + top).mask_where(repair, repaired)
+        .mask_fill(no_mass, f32::NEG_INFINITY)) - normaliser
 }
 
 /// Entries of one segment of a slot: each entry belongs to a row and carries one

@@ -4,7 +4,7 @@
 //! and backward sweep per term on the plain device; autodiff retains only the resulting
 //! per-document input derivatives. The Eq. (9) flows keep local normalizers fixed and
 //! reach the caller through zero log-ω perturbations.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients,
@@ -41,6 +41,20 @@ pub(crate) struct Likelihood {
     /// The two inputs after the soft evidence are the zero log-ω perturbations of the
     /// condition and joint terms.
     flows: bool,
+    shared_condition: Option<Arc<Mutex<SharedCondition>>>,
+}
+
+#[derive(Default)]
+struct SharedCondition {
+    banks: Option<[FieldBank; CHAIN_FIELDS]>,
+    value: Option<Tensor<1>>,
+    derivatives: Option<InputDerivatives>,
+}
+
+impl std::fmt::Debug for SharedCondition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedCondition").finish_non_exhaustive()
+    }
 }
 
 /// Inputs: potentials ×5, tables ×5, transition/start gates, intrinsic log ρ/W,
@@ -85,6 +99,7 @@ impl EventFlowLeaves {
 }
 
 /// ∂ log Z per document in each tensor of the call (and the per-document flows).
+#[derive(Clone)]
 struct InputDerivatives {
     potentials: [Tensor<3>; CHAIN_FIELDS],
     tables: [Tensor<3>; CHAIN_FIELDS],
@@ -477,7 +492,12 @@ impl ChainCall {
 
     /// Σ_t sign_t ℓ_t per document through the likelihood operation; with `flows` the
     /// zero log-ω perturbation of each term, whose gradient is that term's signed flows.
-    fn likelihood(&self, mut terms: Vec<Term>, masked: bool, flows: bool) -> (Tensor<1>, Vec<Tensor<1>>) {
+    fn likelihood(&self, terms: Vec<Term>, masked: bool, flows: bool) -> (Tensor<1>, Vec<Tensor<1>>) {
+        self.likelihood_with_shared_condition(terms, masked, flows, None)
+    }
+
+    fn likelihood_with_shared_condition(&self, mut terms: Vec<Term>, masked: bool, flows: bool,
+        shared_condition: Option<Arc<Mutex<SharedCondition>>>) -> (Tensor<1>, Vec<Tensor<1>>) {
         if let Some(layout)=self.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis()) {
             for term in &mut terms {
                 term.evidence=layout.evidence(&term.evidence);
@@ -516,7 +536,7 @@ impl ChainCall {
         let likelihood = Arc::new(Likelihood {
             documents: owners, counts: call.counts.clone(), no_relation: call.no_relation, groups: call.groups,
             rows: documents, queries: slots, temperature: call.temperature, virtual_evidence: call.virtual_evidence.is_some(),
-            byte_sums: call.byte_sums.is_some(), terms, masked, flows,
+            byte_sums: call.byte_sums.is_some(), terms, masked, flows, shared_condition,
         });
         let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19,
             a20, a21, a22, a23, a24, a25, a26, a27, a28]: [DispatchTensor; INPUTS] =
@@ -556,6 +576,29 @@ impl ChainCall {
         let joint = leaves.pop().expect("joint perturbation");
         let condition = leaves.pop().expect("condition perturbation");
         (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
+    }
+
+    /// Two event NLLs sharing the conditioned banks and condition sweep. Each event
+    /// keeps its own subtraction and backward operation, so caller weights stay separate.
+    pub fn paired_event_nll(&self, target: &[ChainEvidence], other_target: &[ChainEvidence], condition: &[ChainEvidence])
+        -> (Tensor<1>, Tensor<1>) {
+        let shared = Arc::new(Mutex::new(SharedCondition::default()));
+        let first = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, false, Some(shared.clone())).0;
+        let second = self.likelihood_with_shared_condition(Self::event_terms(other_target, condition).into(), true, false, Some(shared)).0;
+        (first, second)
+    }
+
+    /// Paired event NLLs with independent condition and joint flow leaves for each event.
+    pub fn paired_event_nll_with_flows(&self, target: &[ChainEvidence], other_target: &[ChainEvidence], condition: &[ChainEvidence])
+        -> ((Tensor<1>, EventFlowLeaves), (Tensor<1>, EventFlowLeaves)) {
+        let shared = Arc::new(Mutex::new(SharedCondition::default()));
+        let event = |target, shared| {
+            let (nll, mut leaves) = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, true, Some(shared));
+            let joint = leaves.pop().expect("joint perturbation");
+            let condition = leaves.pop().expect("condition perturbation");
+            (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
+        };
+        (event(target, shared.clone()), event(other_target, shared))
     }
 
     /// Σ_d weight_d · ∂ log Z(evidence_d)/∂ log ω, one sweep per term, on the plain device.
@@ -635,13 +678,23 @@ fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) ->
         let banks = match &cached_banks {
             Some((prev, banks)) if *prev == term.condition.as_slice() => banks,
             _ => {
-                let built = call.banks(&term.condition);
+                let built = if let Some(shared) = &likelihood.shared_condition {
+                    let mut shared = shared.lock().expect("paired condition cache");
+                    shared.banks.get_or_insert_with(|| call.banks(&term.condition)).clone()
+                } else { call.banks(&term.condition) };
                 cached_banks = Some((term.condition.as_slice(), built));
                 &cached_banks.as_ref().expect("cached banks").1
             }
         };
-        let inputs = call.inputs_with(&term.evidence, &term.condition, banks, None);
-        let term_value = forward(&inputs, &intrinsic, &transfer, false).log_evidence * term.sign;
+        let sweep = || {
+            let inputs = call.inputs_with(&term.evidence, &term.condition, banks, None);
+            forward(&inputs, &intrinsic, &transfer, false).log_evidence
+        };
+        let log_z = if let Some(shared) = likelihood.shared_condition.as_ref().filter(|_| term.evidence == term.condition) {
+            let mut shared = shared.lock().expect("paired condition cache");
+            shared.value.get_or_insert_with(sweep).clone()
+        } else { sweep() };
+        let term_value = log_z * term.sign;
         value = Some(match value.take() { Some(sum) => sum + term_value, None => term_value });
     }
     primitive::<B, 1>(value.expect("a term"))
@@ -758,12 +811,28 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         let banks = match &cached_banks {
             Some((prev, banks)) if *prev == term.condition.as_slice() => banks,
             _ => {
-                let built = call.banks(&term.condition);
+                let built = if let Some(shared) = &likelihood.shared_condition {
+                    let mut shared = shared.lock().expect("paired condition cache");
+                    shared.banks.get_or_insert_with(|| call.banks(&term.condition)).clone()
+                } else { call.banks(&term.condition) };
                 cached_banks = Some((term.condition.as_slice(), built));
                 &cached_banks.as_ref().expect("cached banks").1
             }
         };
-        let (log_z, d) = call.derivatives_with(&term.evidence, &term.condition, &intrinsic, &transfer, banks, likelihood.masked, likelihood.flows, None);
+        let condition_term = likelihood.shared_condition.as_ref().filter(|_| t == 0);
+        let cached = condition_term.and_then(|shared| {
+            let shared = shared.lock().expect("paired condition cache");
+            shared.value.clone().zip(shared.derivatives.clone())
+        });
+        let (log_z, d) = cached.unwrap_or_else(|| {
+            let result = call.derivatives_with(&term.evidence, &term.condition, &intrinsic, &transfer, banks, likelihood.masked, likelihood.flows, None);
+            if let Some(shared) = condition_term {
+                let mut shared = shared.lock().expect("paired condition cache");
+                shared.value = Some(result.0.clone());
+                shared.derivatives = Some(result.1.clone());
+            }
+            result
+        });
         value = Some(match value.take() { Some(sum) => sum + log_z.clone() * term.sign, None => log_z * term.sign });
         let mut put = |index: usize, (tensor, shape): (Tensor<2>, Vec<usize>)| add(index, tensor, shape, false, term.sign);
         for field in 0..CHAIN_FIELDS {

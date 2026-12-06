@@ -390,8 +390,8 @@ impl RawToy {
             if field==0 {potential}else{match &call.byte_sums {Some(sums)=>potential+sums[field-1].clone(),None=>potential}}
         });
         if let Some(evidence)=&mut call.virtual_evidence {
-            evidence.byte_factors=Some(std::array::from_fn(|field|float(
-                self.byte_soft[field].iter().map(|&x|x as f32).chain([0.0;2]).collect(),[1,1,2,3],device)));
+            evidence.byte_factors=Some(crate::chain_circuit::ByteFactors::Dense(std::array::from_fn(|field|float(
+                self.byte_soft[field].iter().map(|&x|x as f32).chain([0.0;2]).collect(),[1,1,2,3],device))));
         }
         (call,logits,potentials)
     }

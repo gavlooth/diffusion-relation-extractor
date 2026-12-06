@@ -62,6 +62,81 @@ impl Fixture {
     }
 }
 
+#[test]
+fn content_changes_reuses_canonical_marginals_cpu() {
+    let device=Device::cpu();
+    let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
+    hidden.reveal(0,0,0).unwrap();
+    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
+        &domains,&hidden,&reference,1.0,&prior,false).unwrap();
+    let marginals=step.own_canonical_marginals(&hidden,&reference).unwrap();
+    let expected=step.content_changes(&hidden).unwrap();
+    assert!(expected[0]>0.0);
+    assert_eq!(step.content_changes_from_marginals(&hidden,&marginals).unwrap(),expected);
+
+    let empty_plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![0]]).unwrap();
+    let empty_context=context.with_plan(&empty_plan).unwrap();
+    let empty_domains=RelationDomains::all(&empty_plan,LABELS,NO_RELATION,&device);
+    let empty_reference=FieldReference::new(&empty_plan,&empty_context).unwrap();
+    let empty_state=MaskedState::hidden(&empty_plan,&empty_domains,&empty_reference,LABELS,NO_RELATION).unwrap();
+    let empty=head.step(&empty_plan,&empty_plan.tensors(&device),&cache,&empty_context,&relations,
+        &empty_domains,&empty_state,&empty_reference,1.0).unwrap();
+    assert_eq!(empty.content_changes(&empty_state).unwrap(),[0.0]);
+    let empty_marginals=empty.own_canonical_marginals(&empty_state,&empty_reference).unwrap();
+    assert_eq!(empty.content_changes_from_marginals(&empty_state,&empty_marginals).unwrap(),[0.0]);
+}
+
+#[test]
+fn prepared_extraction_source_matches_fresh_tables_and_count_pools_cpu() {
+    let device=Device::cpu();
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,1],vec![1]],3),&device);
+    let source=float((0..12).map(|i|(i as f32 * 0.3).sin()).collect(),[2,3,2],&device);
+    let relays=float((0..48).map(|i|(i as f32 * 0.2).cos()).collect(),[3,2,4,2],&device);
+    let relations=float(vec![0.1,-0.2,0.3,0.7,-0.8,0.6],[3,2],&device);
+    let source_plan=SlotPlan::queries(&layout.host,&[vec![1,1],vec![1]]).unwrap();
+    let source_context=SourcePointerContext::new(&source_plan,source.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"é",token_offsets:&[(0,2)]},
+        crate::pointer::SourcePointerDocument{row:1,document:0,first_token:0,text:"c",token_offsets:&[(0,1)]},
+    ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(source.clone(),source,Some(relays),&layout);
+    let priors=[(1,0),(0,1),(0,0)].map(|(row,document)|{
+        let mut prior=CountPriorInput::h070_document(row,document,"klue","en",100,5).unwrap();
+        prior.context.level=0.5;
+        prior
+    });
+    let mut prepared=cache.clone();
+    head.prepare_extraction_source(&mut prepared,&source_context,&relations,&priors).unwrap();
+    let frozen=prepared.prepared_extraction.as_ref().unwrap();
+    for (counts,temperature) in [(vec![vec![2,0],vec![1]],1.0),(vec![vec![0,1],vec![2]],0.65)] {
+        let plan=SlotPlan::queries(&layout.host,&counts).unwrap();
+        let context=source_context.with_plan(&plan).unwrap();
+        let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,&device);
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+        let slots=plan.tensors(&device);
+        let run=|cache:&TripletSourceCache|head.step_with_count_inputs(&plan,&slots,cache,&context,&relations,
+            &domains,&state,&reference,temperature,&priors,false).unwrap();
+        let fresh=run(&cache);
+        let cached=run(&prepared);
+        assert_eq!(fresh.call.documents(),cached.call.documents());
+        for (fresh,cached) in fresh.call.tables.iter().zip(&cached.call.tables) {
+            assert_eq!(values(fresh),values(cached));
+        }
+        let evidence=state.to_chain_evidence(fresh.call.documents());
+        assert_eq!(values(&fresh.call.log_evidence(&evidence)),values(&cached.call.log_evidence(&evidence)));
+        let fresh_count=head.count_law_inputs(&plan,&context,&fresh,&state,&priors).unwrap();
+        let cached_count=head.count_law_inputs_at(&plan,&context,&cached,&state,&priors,None,Some(frozen)).unwrap();
+        for (fresh,cached) in fresh_count.iter().zip(cached_count) {
+            assert_eq!(values(&fresh.pooled),values(&cached.pooled));
+            assert_eq!(fresh.measures,cached.measures);
+        }
+    }
+}
+
 /// T14: one row of potentials and gates for every slot; EMPTY has a potential and ⊥
 /// is no endpoint value; zero gate outputs at initialisation.
 fn head_shapes(device:&Device) {
@@ -114,6 +189,87 @@ fn remask_logits_start_at_zero_and_reuse_the_preopening_posterior_cpu() {
     assert_eq!(held_remask_features(0.0),[0.0,0.0]);
     assert_eq!(held_remask_features(1e-7),[0.0,0.0]);
     close_named("half-probability event entropy",&held_remask_features(-2.0_f64.ln())[1..],&[2.0_f32.ln()],1e-6);
+}
+
+#[test]
+fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
+    use burn::module::Module;
+
+    let device = Device::cpu().autodiff();
+    device.seed(79);
+    let mut head = TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).init(&device);
+    for weight in [&mut head.remask_out.weight, &mut head.count_output.weight] {
+        let dims = weight.dims();
+        let weights = (0..dims[0]*dims[1]).map(|index| (index as f32 * 0.3).sin() * 0.1).collect();
+        set(weight, float(weights, dims, &device));
+    }
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[2,2],2), &device);
+    let plan = SlotPlan::queries(&layout.host, &[vec![3],vec![2]]).unwrap();
+    let source = float(vec![-1.0,0.2,1.0,-0.3, -0.5,0.4,0.8,-0.1], [2,2,2], &device);
+    let relations = float(vec![0.1,0.2,0.3,0.4,0.5,0.6], [3,2], &device);
+    let domains = RelationDomains::all(&plan, LABELS, NO_RELATION, &device);
+    let priors = std::array::from_fn::<_,2,_>(|row| {
+        let mut prior = CountPriorInput::h070_document(row,0,"klue","en",100,5).unwrap();
+        prior.context.level = 0.5;
+        prior
+    });
+    let selected = [1,4];
+    let score = float(vec![0.0,1.0,0.0,0.0,-1.0,0.0], [2,3,1], &device);
+    let run = |compact| {
+        let head = head.clone().fork(&device);
+        let context = SourcePointerContext::new(&plan, source.clone(), &[
+            crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+            crate::pointer::SourcePointerDocument{row:1,document:0,first_token:0,text:"cd",token_offsets:&[(0,1),(1,2)]},
+        ], head.pointer_head.none.val()).unwrap();
+        let reference = FieldReference::new(&plan,&context).unwrap();
+        let mut state = MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+        let cache = head.prepare(source.clone(),source.clone(),None,&layout);
+        let slots = plan.tensors(&device);
+        let first = head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
+        let marginals = first.own_canonical_marginals(&state,&reference).unwrap();
+        state.record_call(&first,&marginals,&[],&[0,1]);
+        state.reveal(0,0,1).unwrap();
+        state.reveal(1,0,0).unwrap();
+        state.reveal(4,0,1).unwrap();
+        let pre = if compact {
+            head.step_with_count_inputs_for_remask_owners(&plan,&slots,&cache,&context,&relations,&domains,
+                &state,&reference,1.0,&priors,&selected)
+        } else {
+            head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,1.0,&priors,true)
+        }.unwrap();
+        let logits = pre.remask_logits.unwrap();
+        assert_eq!(logits.dims(),[2,3,CHAIN_FIELDS]);
+        let logits_host = values(&logits);
+        let laws = pre.missing_count_laws.unwrap();
+        let count_host = laws.iter().map(|law| values(&law.log_probabilities)).collect::<Vec<_>>();
+        let revision = (softplus(logits * score.clone(),1.0) * score.clone().abs()).sum();
+        let count_nll = Tensor::cat(laws.into_iter().map(|law| law.log_probabilities.slice([0..1])).collect(),0).sum().neg();
+        let grads = (revision + count_nll).backward();
+        let layers = [&head.remask_in,&head.remask_hidden,&head.remask_out,&head.count_doc_pool,&head.count_slot_pool];
+        let gradients = layers.into_iter().map(|layer| (
+            values(&layer.weight.grad(&grads).expect("weight gradient")),
+            values(&layer.bias.as_ref().unwrap().grad(&grads).expect("bias gradient")),
+        )).collect::<Vec<_>>();
+        (logits_host,count_host,gradients)
+    };
+
+    let (full,full_counts,full_gradients) = run(false);
+    let (compact,compact_counts,compact_gradients) = run(true);
+    for (owner,(actual,expected)) in compact.chunks_exact(CHAIN_FIELDS).zip(full.chunks_exact(CHAIN_FIELDS)).enumerate() {
+        if selected.contains(&owner) {
+            close_named("selected revision logits",actual,expected,1e-6);
+            assert!(actual.iter().any(|&value| value != 0.0));
+        } else {
+            assert_eq!(actual,[0.0;CHAIN_FIELDS]);
+        }
+    }
+    assert_eq!(compact_counts,full_counts);
+    for ((weights,bias),(expected_weights,expected_bias)) in compact_gradients.iter().zip(&full_gradients) {
+        assert!(weights.iter().all(|weight| weight.is_finite()) && weights.iter().any(|&weight| weight != 0.0));
+        close_named("weight gradient",weights,expected_weights,1e-5);
+        close_named("bias gradient",bias,expected_bias,1e-5);
+    }
 }
 
 #[test]
@@ -222,8 +378,7 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let relation=values(&factors.relation);
     close_named("relation factor",&relation,&[kr*lambda[0]*0.6f32.ln(),kr*lambda[0]*0.3f32.ln(),kr*lambda[0]*0.1f32.ln(),
         kr*lambda[5]*0.5f32.ln(),kr*lambda[5]*0.1f32.ln(),kr*lambda[5]*0.4f32.ln()],1e-5);
-    let endpoint=values(&factors.endpoints[0]);
-    let [_,_,width,bytes]=factors.endpoints[0].dims();
+    let endpoint=values(&factors.endpoints.canonical[0]);
     let canonical=values(&fixture.canonical(&marginals,&base.heads.byte_conditionals).log_endpoints[0].clone().exp());
     let support=fixture.reference.maximum_support();
     for slot in 0..2 {
@@ -238,7 +393,7 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
             let mass=pos_masses[index];
             let log_m=if mass==0.0 {min_pos_log-std::f32::consts::LN_2} else {mass.ln()};
             let expected=alpha*log_m-renyi_log_z;
-            let actual=endpoint[(slot*width+point.token)*bytes+point.byte_offset];
+            let actual=endpoint[slot*support+index];
             close_named("canonical byte factor",&[actual],&[expected],1e-5);
         }
         let boundary=fixture.reference.boundary_index(slot,3).unwrap();
@@ -446,8 +601,10 @@ fn underflowed_legal_values_stay_below_unlikely_ones(device:&Device) {
     assert!(unlikely_factor>1e-5f32.ln()&&unlikely_factor<1e-1f32.ln(),"slot 0's relation 1 is unlikely, not impossible: {unlikely_factor}");
     assert!(relation[LABELS+1]< -250.0,"an underflowed legal relation keeps its log mass: {} (relation 1 at about 1e-3: {unlikely_factor})",relation[LABELS+1]);
     assert!(relation[NO_RELATION]< -250.0,"EMPTY on a confident positive slot stays penalised once in relation: {}",relation[NO_RELATION]);
-    let endpoint=values(&factors.endpoints[0]);let bytes=factors.endpoints[0].dims()[3];
-    let legal=fixture.reference.legal_pairs(1).iter().map(|point|endpoint[(width+point.token)*bytes+point.byte_offset]).collect::<Vec<_>>();
+    let endpoint=values(&factors.endpoints.canonical[0]);
+    let support=fixture.reference.maximum_support();
+    let legal=fixture.reference.legal_pairs(1).iter().map(|point|
+        endpoint[support+fixture.reference.canonical_index(1,*point).unwrap()]).collect::<Vec<_>>();
     assert!(legal.iter().all(|f|f.is_finite()),"every legal endpoint value is finite: {legal:?}");
     assert!(legal.iter().any(|&f|f< -250.0),"slot 1's far token keeps its log mass: {legal:?}");
     assert!(relation.iter().all(|f|f.is_finite())&&endpoint.iter().all(|f|f.is_finite()),"finite factors");
@@ -617,19 +774,14 @@ fn h146_soft_evidence_renyi_centering_and_zero_floor_ndarray() {
     let mask=fixture.soft_mask(&marginals,&bytes);
     let zero_factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::zeros([1,2,5],&device),Tensor::ones([2],&device),NO_RELATION);
     assert!(values(&zero_factors.relation).iter().all(|&v|v==0.0));
-    assert!(values(&zero_factors.endpoints[0]).iter().all(|&v|v==0.0));
+    assert!(values(&zero_factors.endpoints.canonical[0]).iter().all(|&v|v==0.0));
 
     let factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::ones([1,2,5],&device)*0.8,float(vec![1.2,2.5],[2],&device),NO_RELATION);
     let pos=values(&mask.positive_canonical[0]);
     let support=fixture.reference.maximum_support();
-    let endpoint=values(&factors.endpoints[0]);
-    let [_,_,width,byte_classes]=factors.endpoints[0].dims();
+    let endpoint=values(&factors.endpoints.canonical[0]);
     for slot in 0..2 {
-        let mut canonical_factor=vec![0.0f32;support];
-        for point in fixture.reference.legal_pairs(slot) {
-            let idx=fixture.reference.canonical_index(slot,*point).unwrap();
-            canonical_factor[idx]=endpoint[(slot*width+point.token)*byte_classes+point.byte_offset];
-        }
+        let canonical_factor=&endpoint[slot*support..(slot+1)*support];
         let fixed_point_mult:f32=(0..support).map(|i|pos[slot*support+i]*canonical_factor[i].exp()).sum();
         close_named("Rényi fixed-point multiplier == 1",&[fixed_point_mult],&[1.0],1e-5);
         // Peaked P concentrated on the argmax of m^+ gets multiplier > 1 (D3 reweighting intact!).

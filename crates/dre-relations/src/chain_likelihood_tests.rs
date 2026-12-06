@@ -68,7 +68,10 @@ fn other_leaves(call:&mut ChainCall) {
     call.initial_gates = call.initial_gates.clone().require_grad();
     if let Some(v) = call.virtual_evidence.as_mut() {
         v.values = v.values.clone().map(|t| t.require_grad());
-        v.byte_factors=v.byte_factors.clone().map(|factors|factors.map(|t|t.require_grad()));
+        if let Some(factors)=v.byte_factors.as_mut() {
+            let dense=factors.dense_mut();
+            *dense=dense.clone().map(|t|t.require_grad());
+        }
     }
 }
 
@@ -99,7 +102,7 @@ fn gradient(call: &ChainCall, input: Input, grads: &Gradients) -> Vec<f64> {
         Input::Gates => one(&call.gates, grads),
         Input::InitialGates => one(&call.initial_gates, grads),
         Input::Soft(field) => one(&soft().values[field], grads),
-        Input::ByteSoft(field)=>one(&soft().byte_factors.as_ref().unwrap()[field],grads),
+        Input::ByteSoft(field)=>one(&soft().byte_factors.as_ref().unwrap().dense()[field],grads),
     }
 }
 
@@ -118,7 +121,7 @@ fn moved(call: &ChainCall, input: Input, index: usize, delta: f64) -> ChainCall 
         Input::InitialGates => call.initial_gates = shift(&call.initial_gates, index, delta),
         Input::Soft(field) => { let v = call.virtual_evidence.as_mut().unwrap(); v.values[field] = shift(&v.values[field], index, delta); }
         Input::ByteSoft(field)=>{
-            let factors=call.virtual_evidence.as_mut().unwrap().byte_factors.as_mut().unwrap();
+            let factors=call.virtual_evidence.as_mut().unwrap().byte_factors.as_mut().unwrap().dense_mut();
             factors[field]=shift(&factors[field],index,delta);
         },
     }
@@ -325,6 +328,77 @@ fn plain_event_nll_equals_the_tracked_value() {
             let (target, condition) = ([target], [condition]);
             assert_eq!(host(call.without_autodiff().event_nll(&target, &condition)), host(call.event_nll(&target, &condition)),
                 "temperature {temperature}, soft={soft}");
+        }
+    }}
+}
+
+fn check_paired_events(call: &ChainCall, targets: &[ChainEvidence], other: &[ChainEvidence], conditions: &[ChainEvidence]) {
+    let rows = targets.len();
+    let weights = |offset: usize| float((0..rows).map(|row| match (row + offset) % 4 {
+        0 => 0.7, 1 => -1.3, 2 => 0.0, _ => 1.1,
+    }).collect(), [rows], &call.gates.device());
+    let (a, a_flows) = call.event_nll_with_flows(targets, conditions);
+    let (b, b_flows) = call.event_nll_with_flows(other, conditions);
+    let ((paired_a, paired_a_flows), (paired_b, paired_b_flows)) =
+        call.paired_event_nll_with_flows(targets, other, conditions);
+    assert_eq!(host(a.clone()), host(paired_a.clone()));
+    assert_eq!(host(b.clone()), host(paired_b.clone()));
+    let separate = (a * weights(0) + b * weights(1)).sum().backward();
+    let paired = (paired_a * weights(0) + paired_b * weights(1)).sum().backward();
+    for input in inputs(call) {
+        assert_eq!(gradient(call, input, &separate), gradient(call, input, &paired), "paired {input:?}");
+    }
+    for tensor in &call.byte_log_probabilities {
+        assert_eq!(tensor.grad(&separate).map(host), tensor.grad(&paired).map(host));
+    }
+    if let Some(sums) = &call.byte_sums {
+        for tensor in sums {
+            assert_eq!(tensor.grad(&separate).map(host), tensor.grad(&paired).map(host));
+        }
+    }
+    for (old, new) in [(a_flows, paired_a_flows), (b_flows, paired_b_flows)] {
+        let old = old.extract(&separate);
+        let new = new.extract(&paired);
+        for (old, new) in [(old.positive, new.positive), (old.negative, new.negative)] {
+            assert_eq!(host(old.initial), host(new.initial));
+            assert_eq!(host(old.transition), host(new.transition));
+        }
+    }
+    let plain = call.without_autodiff();
+    let (a, b) = plain.paired_event_nll(targets, other, conditions);
+    assert_eq!(host(a), host(plain.event_nll(targets, conditions)));
+    assert_eq!(host(b), host(plain.event_nll(other, conditions)));
+}
+
+#[test]
+fn paired_event_nll_and_flows_equal_separate_calls_exactly() {
+    use crate::chain_oracle::RawToy;
+    for temperature in [1.0, 0.65] { for soft in [false, true] {
+        let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
+        for events in [cases(), short_cases()] {
+            let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
+            let mut call = toy.call_repeated(&device().autodiff(), targets.len());
+            call.counts = targets.iter().map(|event| event.fields.len()).collect();
+            call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
+                row, source_document: 0, slots: (0..n).collect(),
+            }).collect();
+            leaves(&mut call);
+            // A smaller target keeps each condition and only the first target field.
+            let other: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| {
+                let mut other = condition.clone();
+                if !target.fields.is_empty() { other.fields[0][0] = target.fields[0][0].clone(); }
+                other
+            }).collect();
+            check_paired_events(&call, &targets, &other, &conditions);
+        }
+        let raw = RawToy::new(temperature, soft);
+        for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
+            let mut target = RawToy::exact([1, 1, 2, 0, 1]);
+            target.absent = condition.absent.clone();
+            target.supplied_endpoint_mentions = condition.supplied_endpoint_mentions.clone();
+            let (mut call, _, _) = raw.call_with_potentials(&device().autodiff());
+            other_leaves(&mut call);
+            check_paired_events(&call, &[target], &[condition.clone()], &[condition]);
         }
     }}
 }

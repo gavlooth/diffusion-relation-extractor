@@ -5,12 +5,16 @@
 //! Every per-document list in this module (evidence, uniforms, samples, scores)
 //! follows `ChainCall::documents()`.
 // Simplification R14 (design choice): EMPTY is a local relation value and the chain continues through later slots; count/birth decisions live outside this circuit rather than in an absorbing END state.
+use std::sync::Arc;
+
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
+use burn::tensor::IndexingUpdateOp;
 
 use crate::chain_kernels::{AliasEntry, ChainInputs, Intrinsic, Transfer, finite_shift};
 use crate::chain_log_product::log_product;
+use crate::field_state::FieldReference;
 use crate::plan::{boolean, int};
 use crate::pointer::PointerEndpoint;
 use crate::pointer::SourcePointerContext;
@@ -85,8 +89,14 @@ pub struct ByteConditionals {
 pub struct FieldLogFactors {
     /// `[D,Q,|R|]` all relations including EMPTY at `no_relation`.
     pub relation: Tensor<3>,
-    /// `[D,Q,N+1,C]` per endpoint: canonical boundary factor at each legal alias.
-    pub endpoints: [Tensor<4>; 4],
+    /// `[D,Q,M]` per endpoint: one factor per canonical boundary.
+    pub endpoints: EndpointLogFactors,
+}
+
+#[derive(Debug, Clone)]
+pub struct EndpointLogFactors {
+    pub(crate) canonical: [Tensor<3>; 4],
+    pub(crate) reference: FieldReference,
 }
 
 /// What WP2's head produces at every call, for all Q slots.
@@ -235,7 +245,54 @@ pub use crate::chain_queries::{ConditionPass,EvidencePosterior,SlotAnswers,SlotQ
 #[derive(Debug, Clone)]
 pub(crate) struct VirtualEvidence {
     pub values: [Tensor<3>; CHAIN_FIELDS],
-    pub byte_factors: Option<[Tensor<4>; 4]>,
+    pub byte_factors: Option<ByteFactors>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoundaryAlias {
+    // NONE remains at the end of the token axis when the call selects documents.
+    token: Option<usize>,
+    byte: usize,
+    boundary: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CanonicalByteFactors {
+    canonical: [Tensor<3>; 4],
+    aliases: Vec<Arc<[BoundaryAlias]>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ByteFactors {
+    Canonical(CanonicalByteFactors),
+    #[cfg(test)]
+    Dense([Tensor<4>; 4]),
+}
+
+impl ByteFactors {
+    pub(crate) fn select(&self, documents: impl Iterator<Item=usize>,
+        canonical: impl Fn(&Tensor<3>) -> Tensor<3>, _dense: impl Fn(&Tensor<4>) -> Tensor<4>) -> Self {
+        match self {
+            Self::Canonical(factors) => Self::Canonical(CanonicalByteFactors {
+                canonical: factors.canonical.each_ref().map(canonical),
+                aliases: documents.map(|doc| factors.aliases[doc].clone()).collect(),
+            }),
+            #[cfg(test)]
+            Self::Dense(factors) => Self::Dense(factors.each_ref().map(_dense)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dense(&self) -> &[Tensor<4>; 4] {
+        let Self::Dense(factors) = self else { panic!("expected dense byte test factors") };
+        factors
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dense_mut(&mut self) -> &mut [Tensor<4>; 4] {
+        let Self::Dense(factors) = self else { panic!("expected dense byte test factors") };
+        factors
+    }
 }
 
 /// One circuit call: the leaf tables and gates of this network pass at temperature γ,
@@ -307,32 +364,85 @@ fn tempered_byte_sum(log: Tensor<4>, temperature: f32) -> Tensor<3> {
         .mask_fill(max.equal_elem(f32::NEG_INFINITY), 0.0).reshape([rows, queries, width])
 }
 
+fn tilt_byte_law(log: Tensor<4>, u: Tensor<4>, base: Option<Tensor<3>>, temperature: f32)
+    -> (Tensor<3>, Tensor<4>) {
+    let [documents, slots, tokens, _] = log.dims();
+    let gamma = f64::from(temperature);
+    let partition = tempered_byte_sum(log.clone() / gamma + u.clone(), 1.0);
+    let token = match base {
+        Some(base) => partition - base,
+        None => partition,
+    };
+    let law = log + (u - token.clone().reshape([documents, slots, tokens, 1])) * gamma;
+    (token, law)
+}
+
 /// Repeat each group's value over its b states: `[N,G]` → `[N,S]`.
 fn by_state(gates: Tensor<2>, width: usize) -> Tensor<2> {
     let [rows, groups] = gates.dims();
     gates.unsqueeze_dim::<3>(2).expand([rows, groups, width]).reshape([rows, groups * width])
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectedChainSource {
+    tables: [Tensor<3>; CHAIN_FIELDS],
+}
+
+fn chain_documents(encoder: &SourcePointerContext) -> Vec<ChainDocument> {
+    encoder.document_ranges.iter().enumerate().flat_map(|(row, range)|
+        (0..range.len()).map(move |source_document| {
+            let slots = encoder.slot_documents[row].iter().enumerate()
+                .filter_map(|(slot, document)| (*document == Some(source_document)).then_some(slot)).collect();
+            ChainDocument { row, source_document, slots }
+        })).collect()
+}
+
+fn call_endpoint_layout(encoder: &SourcePointerContext, documents: &[ChainDocument]) -> EndpointLayout {
+    EndpointLayout::new(encoder.values.dims()[1], documents.iter().map(|document| {
+        let (first, last) = encoder.document_ranges[document.row][document.source_document];
+        (first, last - first + 1)
+    }).collect())
+}
+
 impl ChainCircuit {
     pub fn states(&self) -> usize { self.transition.dims()[0] }
 
     pub fn call(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32) -> ChainCall {
+        self.call_with_source(encoder, heads, temperature, None)
+    }
+
+    pub(crate) fn project_source(&self, encoder: &SourcePointerContext, relations: &Tensor<2>) -> ProjectedChainSource {
+        let documents = chain_documents(encoder);
+        let layout = call_endpoint_layout(encoder, &documents);
+        let (indices, padding) = layout.source_indices(&documents, &encoder.values.device());
+        ProjectedChainSource { tables: self.project_tables(encoder, relations, relations.dims()[0],
+            &layout, documents.len(), indices, padding) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_tables(&self, encoder: &SourcePointerContext, relations: &Tensor<2>, relation_classes: usize, layout: &EndpointLayout,
+        documents: usize, source_indices: Tensor<1, Int>, source_padding: Tensor<3, Bool>) -> [Tensor<3>; CHAIN_FIELDS] {
+        let [rows, physical_width, hidden] = encoder.values.dims();
+        let values = encoder.values.clone().reshape([rows * physical_width, hidden])
+            .select(0, source_indices).reshape([documents, layout.width, hidden])
+            .mask_fill(source_padding.clone(), 0.0);
+        let relation_table = self.relation_projection.forward(relations.clone()).unsqueeze_dim::<3>(0)
+            .expand([documents, relation_classes, self.states()]);
+        std::array::from_fn(|field| if field == RELATION { relation_table.clone() } else {
+            self.endpoint_projection[field - 1].forward(values.clone()).mask_fill(source_padding.clone(), f32::NEG_INFINITY)
+        })
+    }
+
+    pub(crate) fn call_with_source(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32,
+        projected: Option<&ProjectedChainSource>) -> ChainCall {
         assert!(temperature > 0.0 && temperature.is_finite());
         let device = heads.relation_log_potential.device();
         let [rows, queries, relations] = heads.relation_log_potential.dims();
-        let [_, physical_width, hidden] = encoder.values.dims();
+        let [_, physical_width, _] = encoder.values.dims();
         let (states, groups) = (self.states(), self.gate_groups);
         let width = states / groups;
-        let documents=encoder.document_ranges.iter().enumerate().flat_map(|(row,range)|
-            (0..range.len()).map(move |source_document| {
-                let slots=encoder.slot_documents[row].iter().enumerate()
-                    .filter_map(|(slot,document)|(*document==Some(source_document)).then_some(slot)).collect();
-                ChainDocument{row,source_document,slots}
-            })).collect::<Vec<_>>();
-        let endpoint_layout = EndpointLayout::new(physical_width, documents.iter().map(|document| {
-            let (first, last) = encoder.document_ranges[document.row][document.source_document];
-            (first, last - first + 1)
-        }).collect());
+        let documents = chain_documents(encoder);
+        let endpoint_layout = call_endpoint_layout(encoder, &documents);
         let positions = endpoint_layout.width;
         if queries==0 {
             let count=documents.len();let byte_classes=encoder.byte_classes;
@@ -382,14 +492,10 @@ impl ChainCircuit {
             }*scale;
             match &byte_sums { Some(sums) => potential + sums[field - 1].clone(), None => potential }
         });
-        let values = encoder.values.clone().reshape([rows * physical_width, hidden])
-            .select(0, source_indices).reshape([count, positions, hidden])
-            .mask_fill(source_padding.clone(), 0.0);
-        let relation_table = self.relation_projection.forward(heads.relations.clone()).unsqueeze_dim::<3>(0)
-            .expand([count, relations, states]);
-        let tables = std::array::from_fn(|field| if field == RELATION { relation_table.clone() } else {
-            self.endpoint_projection[field - 1].forward(values.clone()).mask_fill(source_padding.clone(), f32::NEG_INFINITY)
-        });
+        let tables = match projected {
+            Some(projected) => projected.tables.clone(),
+            None => self.project_tables(encoder, &heads.relations, relations, &endpoint_layout, count, source_indices, source_padding),
+        };
         // Eq. (11) gates are invariant to a constant added to a source group's row (it cancels in the
         // normaliser n): exponentiate each row after moving its largest entry to zero, so no learned
         // value leaves f32's exponential range. The shift carries no gradient (its derivative is zero).
@@ -401,13 +507,29 @@ impl ChainCircuit {
         let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups]).select(0, first);
         let initial_gates = by_state(initial, width);
         let virtual_evidence = heads.virtual_evidence.as_ref().map(|factors| {
+            let layout = &endpoint_layout;
+            let aliases = documents.iter().enumerate().map(|(d, doc)| {
+                let owner = doc.row * queries + doc.slots.first().copied().unwrap_or(0);
+                let Some(slot) = factors.endpoints.reference.owner_slot(owner) else {
+                    return Arc::<[BoundaryAlias]>::from([]);
+                };
+                factors.endpoints.reference.document_aliases(slot.row, slot.document)
+                    .iter().enumerate().flat_map(|(boundary, aliases)| aliases.iter().filter_map(move |&point| {
+                        if point.token + 1 == physical_width {
+                            Some(BoundaryAlias { token: None, byte: point.byte_offset, boundary })
+                        } else {
+                            layout.point(d, point).map(|local| BoundaryAlias {
+                                token: Some(local.token), byte: local.byte_offset, boundary,
+                            })
+                        }
+                    })).collect::<Arc<[_]>>()
+            }).collect();
             VirtualEvidence {
                 values: std::array::from_fn(|field| if field == RELATION { gather3(factors.relation.clone()) }
                     else { Tensor::zeros([count,slots,positions],&device) }),
-                byte_factors: Some(factors.endpoints.each_ref().map(|factor|match &endpoint_gather {
-                    Some((indices,padding))=>factor.clone().reshape([rows*queries*physical_width,byte_classes]).select(0,indices.clone())
-                        .reshape([count,slots,positions,byte_classes]).mask_fill(padding.clone().unsqueeze_dim::<4>(3),0.0),
-                    None=>gather3(factor.clone().reshape([rows,queries,positions*byte_classes])).reshape([count,slots,positions,byte_classes]),
+                byte_factors: Some(ByteFactors::Canonical(CanonicalByteFactors {
+                    canonical: factors.endpoints.canonical.each_ref().map(|factor| gather3(factor.clone())),
+                    aliases,
                 })),
             }
         });
@@ -535,20 +657,63 @@ impl ChainCall {
         let mut result=self.clone();
         let Some(virtuals)=result.virtual_evidence.as_mut() else{return result;};
         let Some(factors)=virtuals.byte_factors.take() else{return result;};
-        if self.dims().1==0{return result;}
-        for (f,factor) in factors.into_iter().enumerate() {
+        let (documents, slots, _) = self.dims();
+        if documents == 0 || slots == 0 {return result;}
+        let [_, _, tokens, bytes] = self.byte_log_probabilities[0].dims();
+        let device = self.gates.device();
+        let alias_indices = match &factors {
+            ByteFactors::Canonical(factors) => factors.aliases.iter().map(|aliases| {
+                (!aliases.is_empty()).then(|| {
+                    let at = |values| int(values, [aliases.len()], &device);
+                    let token = |alias: &BoundaryAlias| alias.token.unwrap_or(tokens - 1);
+                    (
+                        at(aliases.iter().map(|alias| alias.boundary as i32).collect()),
+                        at(aliases.iter().map(|alias| (token(alias) * bytes + alias.byte) as i32).collect()),
+                    )
+                })
+            }).collect::<Vec<_>>(),
+            #[cfg(test)]
+            ByteFactors::Dense(_) => Vec::new(),
+        };
+        for f in 0..4 {
             let log=self.byte_log_probabilities[f].clone();
-            let [d,q,t,c]=log.dims();
             let (fixed,_)=self.field_masks(condition,f+1);
-            let u=factor.mask_fill(fixed.reshape([d,q,1,1]).expand([d,q,t,c]),0.0);
-            let tilted=log.clone()/f64::from(self.temperature)+u.clone();
-            let partition=tempered_byte_sum(tilted,1.0);
-            let token=match &self.byte_sums {
-                Some(base)=>partition-base[f].clone(),
-                None=>partition,
+            let base = self.byte_sums.as_ref().map(|sums| &sums[f]);
+            let (token, law) = match &factors {
+                ByteFactors::Canonical(factors) => {
+                    let [_, _, boundaries] = factors.canonical[f].dims();
+                    let canonical = factors.canonical[f].clone()
+                        .mask_fill(fixed.reshape([documents, slots, 1]).expand([documents, slots, boundaries]), 0.0);
+                    let mut partitions = Vec::with_capacity(documents);
+                    let mut laws = Vec::with_capacity(documents);
+                    for (doc, aliases) in alias_indices.iter().enumerate() {
+                        // Only the document being conditioned gets a byte factor buffer. Keeping
+                        // the full byte reduction here also preserves its gradient reduction order.
+                        let u = if let Some((canonical_at, byte_at)) = aliases {
+                            let values = canonical.clone().narrow(0, doc, 1).reshape([slots, boundaries])
+                                .select(1, canonical_at.clone());
+                            Tensor::<2>::zeros([slots, tokens * bytes], &device)
+                                .select_assign(1, byte_at.clone(), values, IndexingUpdateOp::Assign)
+                                .reshape([1, slots, tokens, bytes])
+                        } else {
+                            Tensor::<4>::zeros([1, 1, 1, 1], &device)
+                        };
+                        let (token, law) = tilt_byte_law(log.clone().narrow(0, doc, 1),
+                            u, base.map(|sum| sum.clone().narrow(0, doc, 1)), self.temperature);
+                        partitions.push(token);
+                        laws.push(law);
+                    }
+                    (Tensor::cat(partitions, 0), Tensor::cat(laws, 0))
+                }
+                #[cfg(test)]
+                ByteFactors::Dense(factors) => {
+                    let u = factors[f].clone().mask_fill(fixed.reshape([documents, slots, 1, 1])
+                        .expand([documents, slots, tokens, bytes]), 0.0);
+                    tilt_byte_law(log, u, base.cloned(), self.temperature)
+                }
             };
-            virtuals.values[f+1]=virtuals.values[f+1].clone()+token.clone();
-            result.byte_log_probabilities[f]=log+(u-token.reshape([d,q,t,1]))*f64::from(self.temperature);
+            virtuals.values[f+1]=virtuals.values[f+1].clone()+token;
+            result.byte_log_probabilities[f]=law;
         }
         result
     }
@@ -799,7 +964,7 @@ impl ChainCall {
             initial_gates: plain(&self.initial_gates),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
                 values: v.values.each_ref().map(plain),
-                byte_factors:v.byte_factors.as_ref().map(|f|f.each_ref().map(plain)) }),
+                byte_factors:v.byte_factors.as_ref().map(|f| f.select(0..self.documents.len(), plain, plain)) }),
             log_initial: plain(&self.log_initial), log_transition: plain(&self.log_transition),
             no_relation:self.no_relation,
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
@@ -852,7 +1017,7 @@ impl ChainCall {
             gates: pick4(&self.gates), initial_gates: pick2(&self.initial_gates),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
                 values: std::array::from_fn(|f|if f==RELATION {pick3(&v.values[f])} else {endpoint3(&v.values[f])}),
-                byte_factors: v.byte_factors.as_ref().map(|factors| factors.each_ref().map(endpoint4)) }),
+                byte_factors: v.byte_factors.as_ref().map(|f| f.select(listed.iter().copied(), pick3, endpoint4)) }),
             log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
             no_relation: self.no_relation, groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
             byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(endpoint3)),
@@ -888,13 +1053,10 @@ fn with_alias_leaves(leaf: Tensor<3>, bank: &FieldBank, evidence: &[ChainEvidenc
     let _alias = dre_core::profile::columns(dre_core::profile::Column::AliasLeaves, 0);
     let [documents, slots, states] = leaf.dims();
     let device = leaf.device();
-    let flat: Vec<usize> = entries.iter().map(|&(document, slot, _, _)| document * slots + slot).collect();
-    let mut replaced = vec![false; documents * slots];
-    for &at in &flat { replaced[at] = true; }
-    let rows = Tensor::<2>::zeros([documents * slots, states], &device)
-        .select_assign(0, int(flat.iter().map(|&at| at as i32).collect(), [flat.len()], &device),
-            crate::chain_kernels::endpoint_leaves(bank, &entries), burn::tensor::IndexingUpdateOp::Add)
-        .reshape([documents, slots, states]);
-    leaf.mask_where(boolean(replaced, [documents, slots, 1], &device).expand([documents, slots, states]), rows)
+    let flat = int(entries.iter().map(|&(document, slot, _, _)| (document * slots + slot) as i32).collect(),
+        [entries.len()], &device);
+    leaf.reshape([documents * slots, states]).select_assign(0, flat,
+        crate::chain_kernels::endpoint_leaves(bank, &entries) + 0.0, IndexingUpdateOp::Assign)
+        .reshape([documents, slots, states])
 }
 

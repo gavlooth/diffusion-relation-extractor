@@ -602,7 +602,7 @@ impl ChainCall {
             tables:self.tables.each_ref().map(|t|t.clone().narrow(0,document,1)),
             gates:pick4(&self.gates),initial_gates:self.initial_gates.clone().narrow(0,document,1).expand([n,self.initial_gates.dims()[1]]),
             virtual_evidence:self.virtual_evidence.as_ref().map(|v|VirtualEvidence{values:v.values.each_ref().map(pick3),
-                byte_factors:v.byte_factors.as_ref().map(|factors|factors.each_ref().map(pick4))}),
+                byte_factors:v.byte_factors.as_ref().map(|f| f.select(std::iter::repeat_n(document,n), pick3, pick4))}),
             log_initial:self.log_initial.clone(),log_transition:self.log_transition.clone(),
             groups:self.groups,no_relation:self.no_relation,rows:n,queries:width,temperature:self.temperature,
             byte_sums:self.byte_sums.as_ref().map(|_|std::array::from_fn(|f|pick3(&source(f+1).byte_sums.as_ref()

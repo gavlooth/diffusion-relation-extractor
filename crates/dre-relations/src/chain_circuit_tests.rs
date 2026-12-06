@@ -2,7 +2,7 @@
 use burn::prelude::*;
 use crate::chain_circuit::*;
 use crate::chain_oracle::{Toy,Tuple};
-use crate::plan::float;
+use crate::plan::{float, int};
 fn device()->Device {Device::ndarray()}
 fn host<const D:usize>(x:Tensor<D>)->Vec<f64>{x.inner().into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()}
 fn close(a:f64,b:f64){assert!((a-b).abs()<3e-5,"{a} vs {b}");}
@@ -64,6 +64,99 @@ fn local_empty_and_non_null_endpoint_are_an_impossible_event(){
 }
 
 #[test]
+fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
+    use burn::tensor::IndexingUpdateOp;
+    use crate::{field_state::FieldReference, plan::SlotPlan,
+        pointer::{PointerEndpoint, SourcePointerContext, SourcePointerDocument}};
+    use dre_core::DocumentLayout;
+
+    let device=Device::ndarray().autodiff();
+    let layout=DocumentLayout::packed(vec![vec![2,3]],5);
+    let plan=SlotPlan::queries(&layout,&[vec![2,1]]).unwrap();
+    let input=|shape:[usize;3],seed:f32|float((0..shape.iter().product()).map(|i|
+        (i as f32 * 0.172 + seed).sin()*0.4).collect(),shape,&device).require_grad();
+    let source=[SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        SourcePointerDocument{row:0,document:1,first_token:2,text:"xyz",token_offsets:&[(0,1),(1,2),(2,3)]}];
+    let circuit=ChainCircuitConfig::new(4).with_states(4).with_gate_groups(2).init(&device);
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let mut condition=[ChainEvidence::hidden(2),ChainEvidence::hidden(1)];
+    condition[0].fields[0][1]=FieldEvidence::EndpointValues(vec![point(0,1),point(1,0)]);
+    let mut target=condition.clone();
+    target[0].fields[1][2]=FieldEvidence::EndpointValues(vec![point(5,0)]); // NONE
+    target[1].fields[0][0]=values(&[1]);
+    target[1].fields[0][4]=FieldEvidence::EndpointValues(vec![point(3,1),point(4,0)]);
+    let run=|dense:bool, gamma:f32| {
+        let context=SourcePointerContext::new(&plan,input([1,5,4],0.7),&source,Tensor::zeros([4],&device)).unwrap();
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let factors:[_;4]=std::array::from_fn(|f|input([1,3,reference.maximum_support()],f as f32+0.9));
+        let byte_classes=context.byte_classes;
+        let byte_query=input([4,3,byte_classes],0.1);
+        let byte_source=input([1,6,byte_classes],0.3);
+        let heads=HeadOutputs {
+            relations:input([1,3,4],2.2).reshape([3,4]),
+            relation_log_potential:input([1,3,3],0.6), no_relation:0,
+            endpoint_log_potential:std::array::from_fn(|f|input([1,3,6],f as f32+0.2)
+                .mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
+            byte_conditionals:ByteConditionals {queries:byte_query.clone(),source:byte_source.clone()},
+            transition_log_gates:input([1,3,4],0.5).reshape([1,3,2,2]),
+            initial_log_gates:input([1,3,2],0.8),
+            virtual_evidence:Some(FieldLogFactors {relation:input([1,3,3],0.4),endpoints:reference.alias_factors(factors.clone())}),
+        };
+        let mut call=circuit.call(&context,&heads,gamma);
+        if dense {
+            let [documents,slots,tokens,bytes]=call.byte_log_probabilities[0].dims();
+            let support=reference.maximum_support();
+            let endpoint_layout=call.endpoint_layout.as_ref().unwrap();
+            let dense=std::array::from_fn(|field| {
+                let canonical=call.to_chain(factors[field].clone());
+                let rows=call.documents().iter().enumerate().map(|(d, doc)| {
+                    let owner=doc.slots[0]; // This packed fixture has one physical row.
+                    let (mut boundaries,mut addresses)=(Vec::new(),Vec::new());
+                    for boundary in 0..support {
+                        for &point in reference.aliases(owner,boundary) {
+                            let point=endpoint_layout.point(d,point).unwrap();
+                            boundaries.push(boundary as i32);
+                            addresses.push((point.token*bytes+point.byte_offset) as i32);
+                        }
+                    }
+                    let count=addresses.len();
+                    let factors=canonical.clone().narrow(0,d,1).reshape([slots,support])
+                        .select(1,int(boundaries,[count],&device));
+                    Tensor::<2>::zeros([slots,tokens*bytes],&device)
+                        .select_assign(1,int(addresses,[count],&device),factors,IndexingUpdateOp::Assign)
+                }).collect();
+                Tensor::cat(rows,0).reshape([documents,slots,tokens,bytes])
+            });
+            call.virtual_evidence.as_mut().unwrap().byte_factors=Some(ByteFactors::Dense(dense));
+        }
+        let compact=call.compact_evidence(&condition);
+        let conditioned=call.conditioned_bytes(&compact);
+        let mut laws=conditioned.byte_log_probabilities.map(host).to_vec();
+        laws.extend(conditioned.virtual_evidence.unwrap().values.map(host));
+        let posterior=call.condition_pass(&condition).canonical_marginals(&reference).unwrap();
+        laws.push(host(posterior.log_relation));
+        laws.extend(posterior.log_endpoints.map(host));
+        laws.push(host(call.documents_subset(&[0]).log_evidence(&condition[..1])));
+        let loss=call.event_nll(&target,&condition);
+        let z=call.log_evidence(&condition);
+        laws.push(host(loss.clone()));
+        laws.push(host(z.clone()));
+        let grads=(loss.sum()+z.sum()*0.37).backward();
+        let mut gd=factors.each_ref().map(|factor|host(factor.grad(&grads).unwrap())).to_vec();
+        assert!(gd.iter().all(|field|field.iter().any(|&value| value != 0.0)));
+        gd.push(host(byte_query.grad(&grads).unwrap()));
+        gd.push(host(byte_source.grad(&grads).unwrap()));
+        (laws,gd)
+    };
+    for gamma in [1.0,0.37] {
+        let (sparse, sparse_grad)=run(false,gamma);
+        let (dense, dense_grad)=run(true,gamma);
+        assert_eq!(sparse,dense);
+        assert_eq!(sparse_grad,dense_grad);
+    }
+}
+
+#[test]
 fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
     use std::sync::Arc;
     use crate::{field_state::FieldReference, plan::SlotPlan,
@@ -120,8 +213,7 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
             let endpoint:[_;4]=std::array::from_fn(|f|fixture([1,slots,width],f as f32 + 0.2));
             let byte_query=fixture([4,slots,byte_classes],0.1);
             let byte_source=fixture([1,width,byte_classes],0.3);
-            let byte_factors:[_;4]=std::array::from_fn(|f| fixture([1,slots,width*byte_classes],f as f32+0.9)
-                .reshape([1,slots,width,byte_classes]).detach().require_grad());
+            let byte_factors:[_;4]=std::array::from_fn(|f| fixture([1,slots,reference.maximum_support()],f as f32+0.9));
             let heads=HeadOutputs {
                 relations:fixture([1,3,4],2.2).reshape([3,4]),
                 relation_log_potential:relation.clone(),no_relation:0,
@@ -130,14 +222,12 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
                 transition_log_gates:fixture([1,slots,4],0.5).reshape([1,slots,2,2]),
                 initial_log_gates:fixture([1,slots,2],0.8),
                 virtual_evidence:Some(FieldLogFactors {relation:fixture([1,slots,3],0.4),
-                    endpoints:byte_factors.clone()}),
+                    endpoints:reference.alias_factors(byte_factors.clone())}),
             };
             let call=circuit.call(&context,&heads,gamma);
             assert_eq!(call.tables[1].dims(),[lengths.len(),expected_width,4]);
             assert_eq!(call.potentials[1].dims(),[lengths.len(),2,expected_width]);
             assert_eq!(call.byte_log_probabilities[0].dims(),[lengths.len(),2,expected_width,byte_classes]);
-            assert_eq!(call.virtual_evidence.as_ref().unwrap().byte_factors.as_ref().unwrap()[0].dims(),
-                [lengths.len(),2,expected_width,byte_classes]);
             let pass=call.condition_pass(&evidence);
             let posterior=pass.canonical_marginals(&reference).unwrap();
             let uniforms=ChainUniforms::from_seed(22,call.documents());
