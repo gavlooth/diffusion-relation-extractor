@@ -55,6 +55,21 @@ trait RepairOps: Backend {
 /// A fixed right operand shared by plain-device products throughout a chain sweep.
 #[derive(Debug, Clone)]
 pub(crate) struct LogProductRight { log:Tensor<3>, shifted:Tensor<3>, top:Tensor<3> }
+
+pub(crate) struct LogProductParts {
+    pub a: Tensor<3>,
+    pub b: Tensor<3>,
+    pub mass: Tensor<3>,
+    pub left: Tensor<3>,
+    pub right: Tensor<3>,
+}
+
+impl LogProductParts {
+    pub(crate) fn recover(self) -> Tensor<3> {
+        repair_product(self.a,self.b,self.mass,self.left,self.right,false,false)
+    }
+}
+
 impl LogProductRight {
     pub fn new(log:Tensor<3>)->Self {
         let top=log.clone().max_dim(1);
@@ -62,10 +77,10 @@ impl LogProductRight {
         Self {log,shifted,top}
     }
 
-    pub fn product(&self, left:Tensor<3>)->Tensor<3> {
-        let top=left.clone().max_dim(2);
-        let mass=(left.clone()-finite_shift(top.clone())).exp().matmul(self.shifted.clone());
-        repair_product(left,self.log.clone(),mass,top,self.top.clone(),false,false)
+    pub(crate) fn prepare(&self, a:Tensor<3>)->LogProductParts {
+        let left=a.clone().max_dim(2);
+        let mass=(a.clone()-finite_shift(left.clone())).exp().matmul(self.shifted.clone());
+        LogProductParts{a,b:self.log.clone(),mass,left,right:self.top.clone()}
     }
 }
 
@@ -201,18 +216,13 @@ impl<B:Backend+LogProductOps,C:CheckpointStrategy> LogProductOps for Autodiff<B,
     }
 }
 
-#[cube(launch,address_type="dynamic")]
-fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right:&View<f32>,
-    output:&mut View<f32>,limit:f32,inverse_accuracy:f32,#[comptime] counted:bool,#[comptime] saved:bool) {
-    let index=ABSOLUTE_POS as usize;
-    let rows=a.shape(1);let columns=b.shape(2);
-    if index>=a.shape(0)*rows*columns{terminate!();}
-    let z=index%columns;let q=(index/columns)%rows;let doc=index/(rows*columns);
+#[cube]
+pub(crate) fn repair_entry(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right:&View<f32>,
+    doc:usize,q:usize,z:usize,limit:f32,inverse_accuracy:f32,#[comptime] saved:bool)->(f32,bool) {
     let shifted=mass[doc*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2)];
     let row=left[doc*left.stride(0)+q*left.stride(1)];
     let table_doc=if b.shape(0)==1usize {0usize} else {doc};
     let column=right[table_doc*right.stride(0)+z*right.stride(2)];
-    let destination=doc*output.stride(0)+q*output.stride(1)+z*output.stride(2);
     let supported=row!=f32::cast_from(f32::NEG_INFINITY)&&column!=f32::cast_from(f32::NEG_INFINITY);
     let mut unsafe_output=shifted<=limit;
     let mut value=f32::cast_from(f32::NEG_INFINITY);
@@ -253,6 +263,18 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right
             value=top+sum.ln();
         }
     }
+    (value,unsafe_output)
+}
+
+#[cube(launch,address_type="dynamic")]
+fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right:&View<f32>,
+    output:&mut View<f32>,limit:f32,inverse_accuracy:f32,#[comptime] counted:bool,#[comptime] saved:bool) {
+    let index=ABSOLUTE_POS as usize;
+    let rows=a.shape(1);let columns=b.shape(2);
+    if index>=a.shape(0)*rows*columns{terminate!();}
+    let z=index%columns;let q=(index/columns)%rows;let doc=index/(rows*columns);
+    let (value,unsafe_output)=repair_entry(a,b,mass,left,right,doc,q,z,limit,inverse_accuracy,saved);
+    let destination=doc*output.stride(0)+q*output.stride(1)+z*output.stride(2);
     output[destination]=value;
     if comptime!(counted){
         let counted_destination=destination+columns*output.stride(2);
@@ -285,7 +307,7 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
                 else {b[table_doc*b.stride(0)+middle*b.stride(1)+last*b.stride(2)]};
             if fixed>f32::cast_from(f32::NEG_INFINITY) {
                 let v=if comptime!(left) {last} else {middle};
-                let extent=if comptime!(left) {b.shape(2)} else {a.shape(1)};
+                let extent=if comptime!(left) {b.shape(1)} else {a.shape(1)};
                 for other in 0usize..extent {
                     let q=if comptime!(left) {middle} else {other};
                     let z=if comptime!(left) {other} else {last};
@@ -294,7 +316,7 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
                         let n=total[owner*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
                         let weight=d[owner*d.stride(0)+q*d.stride(1)+z*d.stride(2)];
                         if n>f32::cast_from(f32::NEG_INFINITY)&&weight!=0.0f32 {
-                            let term=if comptime!(left) {fixed+b[table_doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)]}
+                            let term=if comptime!(left) {fixed+b[table_doc*b.stride(0)+z*b.stride(1)+v*b.stride(2)]}
                                 else {fixed+a[owner*a.stride(0)+q*a.stride(1)+v*a.stride(2)]};
                             let log_share=term-n;
                             // A share is at most one even when the rounded total is a little low.
@@ -338,6 +360,14 @@ impl RepairOps for CubeBackend {
         let output=Self::float_empty(factor.shape(),&a.device,a.dtype.into());
         let count=factor.shape().num_elements();
         if count>0 {
+            // Adjacent left-adjoint threads vary in v. Store the repair's B
+            // slice with v contiguous, as for the right adjoint's state axis.
+            let b=if left {
+                let shape=b.shape();
+                let swapped=Self::float_swap_dims(b,1,2);
+                let flat=Self::float_reshape(swapped,Shape::new([shape.num_elements()]));
+                Self::float_reshape(flat,Shape::new([shape[0],shape[2],shape[1]]))
+            } else {b};
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&total,&d,&factor,&gemm,&minimum,&output]);
             correction_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
                 a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),total.into_tensor_arg(),d.into_tensor_arg(),

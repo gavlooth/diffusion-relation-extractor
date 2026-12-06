@@ -9,35 +9,14 @@ thread_local! {
 }
 
 #[test]
-fn wave4b_gold_diagnostic_rectangles_are_a_disjoint_exact_product_cpu() {
+fn wave5a_gold_diagnostic_keeps_role_pairs_joint_cpu() {
     let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
     let [a,b,c,d,e,f]=[point(0,0),point(0,1),point(1,0),point(1,1),point(2,0),point(2,1)];
     let fact=GoldTriplet::new([0,1,1],vec![[a,d],[a,e],[b,d],[b,e],[c,f]],vec![[d,f],[e,f]]);
-    let mut condition=ChainEvidence::hidden(1);
-    condition.fields[0][1]=FieldEvidence::EndpointValues(vec![a,b]);
-    let points=|fields:&[FieldEvidence;CHAIN_FIELDS],field:usize|match &fields[field] {
-        FieldEvidence::EndpointValues(points)=>points.clone(),
-        _=>panic!("a diagnostic rectangle has exact endpoints"),
-    };
-    let queries=fact_slot_queries(&condition,0,&fact);
-    assert_eq!(queries.len(),1);
-    assert_eq!(queries[0].condition,condition.fields[0]);
-    let check=|condition:&ChainEvidence|{
-        let mut tuples=BTreeSet::new();
-        for query in fact_slot_queries(condition,0,&fact) {
-            for ss in points(&query.evidence,1) {for se in points(&query.evidence,2) {
-                for os in points(&query.evidence,3) {for oe in points(&query.evidence,4) {
-                    assert!(tuples.insert([ss,se,os,oe]));
-                }}
-            }}
-        }
-        let expected=(0..fact.alias_count()).map(|index|fact.assignment(index)).filter(|assignment| {
-            assignment.endpoints.iter().enumerate().all(|(field,&point)|endpoint_in(&condition.fields[0][field+1],point))
-        }).map(|assignment|assignment.endpoints).collect::<BTreeSet<_>>();
-        assert_eq!(tuples,expected);
-    };
-    check(&condition);
-    check(&ChainEvidence::hidden(1));
+    let query=fact_slot_query(0,&fact);
+    assert_eq!((query.slot,query.relation),(0,fact.label));
+    assert_eq!(query.pairs,[vec![[a,d],[a,e],[b,d],[b,e],[c,f]],vec![[d,f],[e,f]]]);
+    assert!(!query.pairs[0].contains(&[a,f]));
 }
 
 /// Element `index` of a per-document log mass.
@@ -127,10 +106,11 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
     let soft_rows=soft.filter(|_|fixed.iter().any(Option::is_some)).map(|mask|mask.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())).transpose()?;
     for (index,fact) in run.gold.iter().enumerate(){
-        let fixed_slot=fixed[index].map(|(slot,_)|slot);
+        let fixed_position=fixed[index].filter(|&(slot,_)|slot<slots);
+        let fixed_slot=fixed_position.map(|(slot,_)|slot);
         let rematched_slot=positions[index].map(|(slot,_)|slot);
         let cost_slot=cost_positions[index].map(|(slot,_)|slot);
-        let reveal=fixed[index].filter(|(slot,_)|matches!(evidence[document].fields[*slot][0],FieldEvidence::Hidden));
+        let reveal=fixed_position.filter(|(slot,_)|matches!(evidence[document].fields[*slot][0],FieldEvidence::Hidden));
         let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
             let mask=soft?;let owner=slot_owners[slot];
             if !mask.present[owner] || state.revealed_indices()[owner][0].is_some(){return None;}
@@ -152,6 +132,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
             fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
             input_soft_relation_argmax,relation_reveal:reveal.map(|(slot,alias)|reveal_curve(&unit,&evidence,document,slot_owners[slot],slot,fact,alias)).transpose()?});
     }
+    row_call.fixed_assignment_coverage=(!run.gold.is_empty()).then(||row_call.fixed_assigned as f64/run.gold.len() as f64);
     run.result.calls.push(row_call);
     Ok(())
 }
@@ -161,7 +142,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
 /// cost-matched score stands beside them. Two frames of one tiny head: every slot hidden, then
 /// slot 2 showing the fact the first frame put on slot 0.
 #[test]
-fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu(){
+fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
     use dre_relations::triplet_head::TripletDenoiserConfig;
     let device=Device::cpu();
     device.seed(73);
@@ -175,7 +156,10 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
     let domains=RelationDomains::all(&plan,3,no_relation,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
+    let gold=vec![test_gold([0,1,0], vec![
+        RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]},
+        RawAlternative{tokens:[0,1,1,1,1],bytes:[0,1,0,1]},
+    ]),
         test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
@@ -183,6 +167,8 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     let order=creation_order(gold.len(),PLACEMENT_SEED,key);
     let (first,second)=(order[0].0,order[1].0);
     assert_eq!((first,second),(0,1),"H123 source-ordered placement preserves ascending fact order");
+    let mut partial=GoldLikelihoodRun{gold:gold.clone(),order:order.clone(),key,fixed:Some(vec![None,Some((1,0))]),
+        result:DocumentGoldLikelihood::default(),queries:GoldQueries::default()};
     let mut run=GoldLikelihoodRun{gold:gold.clone(),order,key,fixed:None,
         result:DocumentGoldLikelihood::default(),queries:GoldQueries::default()};
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
@@ -194,9 +180,15 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     let mut steps=Vec::new();
     for (call,state) in [(1,&hidden),(2,&shown)] {
         let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference,temperature).unwrap();
-        run.measure(call,&step,state,0,None).unwrap();
+        let before=run.queries.conditioning;
+        if call==1 {run.measure(call,&step,state,0,None).unwrap();}
+        else {run.measure_paired(Some(&mut partial),call,&step,state,0,None).unwrap();}
+        assert_eq!(run.queries.conditioning-before,2,"one conditioned sweep per temperature");
         steps.push((step,state));
     }
+    let partial_call=&partial.result.calls[0];
+    assert_eq!(partial_call.fixed_assignment_coverage,Some(0.5));
+    assert_eq!(partial.queries.conditioning,0,"paired fixed placements use the same passes");
     let calls=run.finish().calls;
     let fixed=|call:&GoldCall|call.targets.iter().map(|target|target.fixed.as_ref().map(|score|score.slot)).collect::<Vec<_>>();
     let rematched=|call:&GoldCall|call.targets.iter().map(|target|target.rematched.as_ref().map(|score|score.slot)).collect::<Vec<_>>();
@@ -210,6 +202,7 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     assert_eq!((fixed(&calls[1]),rematched(&calls[1])),(by_lifetime,on_frame));
     assert_eq!((calls[0].rematched_moved_targets,calls[1].rematched_moved_targets),(0,2));
     for call in &calls {
+        assert_eq!(call.fixed_assignment_coverage,Some(1.0));
         assert_eq!((call.fixed_assigned,call.rematched_assigned,call.cost_matched_assigned),(2,2,2));
         assert!(call.rematched_log_p_sum.is_finite()&&call.cost_matched_log_p_sum.is_finite());
         assert!(call.targets.iter().all(|target|target.cost_matched.is_some()));
@@ -230,6 +223,13 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         let doc=&step.call.documents()[0];
         let raw=state.to_chain_evidence(std::slice::from_ref(doc)).pop().expect("single document");
         let evidence=vec![supplied_condition(raw,state,doc,step.hidden.dims()[1])];
+        let unit=step.call.untempered();
+        for (target,fact) in call.targets.iter().zip(&gold) {
+            for (score,circuit) in [(target.fixed.as_ref().unwrap(),&unit),(target.decoding_fixed.as_ref().unwrap(),&step.call)] {
+                let expected=score_at(step,circuit,&evidence,0,fact,score.slot).unwrap();
+                assert!((score.log_p-expected.log_p).abs()<1e-4);
+            }
+        }
         // The cost-matched slots are the detached one-to-one cost matching's on this frame.
         let cost_matched=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,0,&gold,
             step.call.marginals(&evidence)).unwrap(),gold.len()).into_iter()
