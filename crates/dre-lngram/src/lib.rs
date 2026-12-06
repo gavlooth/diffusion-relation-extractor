@@ -227,6 +227,7 @@ impl Lngram {
         let addresses = routing::addresses(&symbols, &self.orders, self.alphabet(), layout);
 
         let mut memories = Vec::with_capacity(self.orders.len());
+        let mut missing_orders = Vec::with_capacity(self.orders.len());
         for (index, (table, &order)) in self.tables.iter().zip(&self.orders).enumerate() {
             let rows = self.alphabet().pow(order as u32);
             let local = addresses.clone().slice_dim(0, index..index + 1).reshape([batch, tokens, self.routes]);
@@ -254,6 +255,7 @@ impl Lngram {
                 None => memory,
             };
             memories.push(memory);
+            missing_orders.push(missing);
         }
         let memory: Tensor<4> = Tensor::stack::<5>(memories, 2).reshape([
             batch,
@@ -262,16 +264,28 @@ impl Lngram {
             self.routes * self.memory_dim,
         ]);
 
-        let key = self.key_norm.forward(dre_core::project(&self.key, memory.clone(), self.mixed));
-        let value = dre_core::project(&self.value, memory, self.mixed);
-        let query = self.query_norm.forward(u).unsqueeze_dim::<4>(2);
-        let gates = sigmoid((query * key).sum_dim(3).div_scalar((d_model as f64).sqrt()));
-        let readout: Tensor<3> = (gates * value).sum_dim(2).reshape([batch, tokens, d_model]);
+        let readout = self.read_memory(u, memory, Tensor::cat(missing_orders, 2));
         let output = match &self.smoothing {
             Some(smoothing) => readout.clone() + smoothing.forward(readout, layout),
             None => readout,
         };
         output.mask_fill(padding,0.0)
+    }
+
+    fn read_memory(&self, input: Tensor<3>, memory: Tensor<4>, missing: Tensor<4, Bool>) -> Tensor<3> {
+        let [batch, tokens, d_model] = input.dims();
+        let key = self
+            .key_norm
+            .forward(dre_core::project(&self.key, memory.clone(), self.mixed));
+        let value = dre_core::project(&self.value, memory, self.mixed);
+        let query = self.query_norm.forward(input).unsqueeze_dim::<4>(2);
+        let gates = sigmoid((query * key).sum_dim(3).div_scalar((d_model as f64).sqrt()));
+        // A missing order has no readout, including the biases from both projections.
+        let missing = missing.expand([batch, tokens, self.orders.len(), d_model]);
+        (gates * value)
+            .mask_fill(missing, 0.0)
+            .sum_dim(2)
+            .reshape([batch, tokens, d_model])
     }
 
     /// Discretizer logits `z = RMSNorm(u) W_q`, `[B, T, routes · bits_per_route]`; bit `j` of route `r` is
@@ -403,5 +417,47 @@ fn shift_earlier_float<const D: usize>(x: Tensor<D>, steps: usize) -> Tensor<D> 
         return zeros;
     }
     Tensor::cat(vec![x.slice_dim(1, steps..tokens), zeros], 1)
+}
+
+#[cfg(test)]
+#[test]
+fn missing_ngram_orders_cannot_read_projection_biases_cpu() {
+    let device = Device::ndarray().autodiff();
+    let mut module = LngramConfig::new()
+        .with_d_model(1)
+        .with_routes(1)
+        .with_bits_per_route(1)
+        .with_memory_dim(1)
+        .with_smoothing(false)
+        .init(&device);
+    module.key.bias = Some(Param::from_tensor(Tensor::from_data([1.0f32], &device)));
+    module.value.bias = Some(Param::from_tensor(Tensor::from_data([2.0f32], &device)));
+    let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![3, 2]], 6), &device);
+    let missing = Tensor::cat(
+        module
+            .orders
+            .iter()
+            .map(|&order| full_ngram(&layout, order).bool_not().reshape([1, 6, 1, 1]))
+            .collect(),
+        2,
+    );
+    let readout = module.read_memory(
+        Tensor::zeros([1, 6, 1], &device),
+        Tensor::zeros([1, 6, 2, 1], &device),
+        missing,
+    );
+    // With zero query, each legal order contributes sigmoid(0) * 2.
+    let values = readout.to_data().try_to_vec_as::<f32>().unwrap();
+    assert_eq!(values, [0.0, 1.0, 2.0, 0.0, 1.0, 0.0]);
+    let gradients = readout.sum().backward();
+    let gradient = module
+        .value
+        .bias
+        .as_ref()
+        .unwrap()
+        .grad(&gradients)
+        .unwrap()
+        .into_scalar::<f32>();
+    assert_eq!(gradient, 2.0);
 }
 

@@ -314,6 +314,9 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
     if query_valid { dim = 0usize; while dim < 64usize { dq[row * 64usize + dim] = F::cast_from(accum[dim]); dim += 1usize; } }
 }
 
+// Half a query tile for each of Q and dO leaves one full value tile within 16 KiB.
+const KEY_BACKWARD_QUERY_ROWS: usize = 32 / 2;
+
 #[cube(launch)]
 pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dk: &mut CubeTensorView<F>, dv: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
@@ -325,24 +328,27 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
     let head = (cube / tiles) % heads;
     let key_tile = cube % tiles;
     let key_base = key_tile * 32usize;
-    let token = key_base + UNIT_POS_X as usize;
+    let lane = UNIT_POS_X as usize;
+    let token = key_base + lane;
     let key_valid = token < tokens;
     let mut key_vector = Array::<f32>::new(64usize);
-    let mut value_vector = Array::<f32>::new(64usize);
+    // At a fixed component, CUDA lanes access distinct shared-memory banks.
+    let mut shared_value = Shared::<[f32]>::new_slice(64usize * 32usize);
     let mut dim = 0usize;
     while dim < 64usize {
-        key_vector[dim] = f32::cast_from(0.0_f32);
-        value_vector[dim] = f32::cast_from(0.0_f32);
         if key_valid {
             let offset = b * k.stride(0) + head * k.stride(1) + token * k.stride(2) + dim * k.stride(3);
             let value_offset = b * v.stride(0) + head * v.stride(1) + token * v.stride(2) + dim * v.stride(3);
             key_vector[dim] = f32::cast_from(k[offset]);
-            value_vector[dim] = f32::cast_from(v[value_offset]);
+            shared_value[dim * 32usize + lane] = f32::cast_from(v[value_offset]);
+        } else {
+            key_vector[dim] = f32::cast_from(0.0_f32);
+            shared_value[dim * 32usize + lane] = f32::cast_from(0.0_f32);
         }
         dim += 1usize;
     }
-    let mut shared_q = Shared::<[f32]>::new_slice(32usize * 64usize);
-    let mut shared_grad = Shared::<[f32]>::new_slice(32usize * 64usize);
+    let mut shared_q = Shared::<[f32]>::new_slice(KEY_BACKWARD_QUERY_ROWS * 64usize);
+    let mut shared_grad = Shared::<[f32]>::new_slice(KEY_BACKWARD_QUERY_ROWS * 64usize);
     let mut accum_k = Array::<f32>::new(64usize);
     let mut accum_v = Array::<f32>::new(64usize);
     dim = 0usize;
@@ -352,8 +358,8 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
     let query_hi = if last_key + LOCAL_ATTENTION_RADIUS < tokens { last_key + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
     let mut query_base = query_lo;
     while query_base <= query_hi {
-        let mut load = UNIT_POS_X as usize;
-        while load < 32usize * 64usize {
+        let mut load = lane;
+        while load < KEY_BACKWARD_QUERY_ROWS * 64usize {
             let query = query_base + load / 64usize;
             let component = load % 64usize;
             if query < tokens {
@@ -369,7 +375,7 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
         }
         sync_cube();
         let mut query_lane = 0usize;
-        while query_lane < 32usize {
+        while query_lane < KEY_BACKWARD_QUERY_ROWS {
             let query = query_base + query_lane;
             if key_valid && query < tokens && token + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= token && I::cast_from(token as u32) >= I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]) && I::cast_from(token as u32) <= I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]) {
                 let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
@@ -379,7 +385,7 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
                 dim = 0usize;
                 while dim < 64usize {
                     dot += shared_q[query_lane * 64usize + dim] * key_vector[dim];
-                    grad_value += shared_grad[query_lane * 64usize + dim] * value_vector[dim];
+                    grad_value += shared_grad[query_lane * 64usize + dim] * shared_value[dim * 32usize + lane];
                     dim += 1usize;
                 }
                 let probability = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
@@ -394,7 +400,7 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
             query_lane += 1usize;
         }
         sync_cube();
-        query_base += 32usize;
+        query_base += KEY_BACKWARD_QUERY_ROWS;
     }
     if key_valid {
         let output = ((b * heads + head) * tokens + token) * 64usize;
@@ -559,6 +565,98 @@ mod correction_tests {
 
     fn values(tensor: CubeTensor) -> Vec<f32> {
         burn::tensor::try_read_sync(CubeBackend::float_into_data(tensor)).unwrap().unwrap().try_to_vec_as::<f32>().unwrap()
+    }
+
+    #[cfg(feature = "cpu-kernel")]
+    #[test]
+    fn key_backward_cpu_matches_ordered_scalar_gradients() {
+        use burn::backend::ops::IntTensorOps;
+
+        let device = Device::cpu();
+        let DispatchDevice::Cube(device) = device.as_dispatch().clone() else {
+            panic!("key backward regression requires a CubeCL device");
+        };
+        let tokens = 69usize;
+        let width = 64usize;
+        let dims = [1, 1, tokens, width];
+        let (starts, ends) = dre_core::DocumentLayout::packed(vec![vec![43, 23]], tokens).limits_host();
+        let starts = CubeBackend::int_from_data(TensorData::new(starts, [1, tokens]), &device);
+        let ends = CubeBackend::int_from_data(TensorData::new(ends, [1, tokens]), &device);
+        // Opposite query pairs and equal key pairs make every score exactly zero.
+        let query = |index: usize| {
+            let magnitude = if (index / width + (index % width) / 2) % 2 == 0 { 0.5 } else { 1.0 };
+            if index % 2 == 0 { magnitude } else { -magnitude }
+        };
+        let key = |index: usize| (((index / width * 5 + (index % width) / 2) % 11) as f32 - 5.0) / 16.0;
+        let value = |index: usize| (((index / width * 11 + (index % width) * 5) % 9) as f32 - 4.0) / 16.0;
+        let grad = |index: usize| {
+            if index % width == width - 1 {
+                // The middle contribution rounds away in order, across the query load boundary.
+                match index / width {
+                    15 => 16_777_216.0,
+                    16 => 1.0,
+                    17 => -16_777_216.0,
+                    _ => 0.0,
+                }
+            } else {
+                (((index / width * 7 + (index % width) * 3) % 17) as f32 - 8.0) / 64.0
+            }
+        };
+        let correction = (0..tokens).map(|row| (row % 5) as f32 / 16.0).collect::<Vec<_>>();
+        let probability = 0.125_f32;
+        let normalization = CubeBackend::float_from_data(
+            TensorData::new([0.0, probability.recip()].repeat(tokens), [1, 1, tokens, 2]),
+            &device,
+        );
+        let delta = CubeBackend::float_from_data(TensorData::new(correction.clone(), [1, 1, tokens]), &device);
+        let upload = |row_values: &dyn Fn(usize) -> f32| CubeBackend::float_from_data(
+            TensorData::new((0..tokens * width).map(row_values).collect::<Vec<_>>(), dims),
+            &device,
+        );
+        let q = upload(&query);
+        let k = upload(&key);
+        let v = upload(&value);
+        let upstream = upload(&grad);
+        let dk = dense_zeros(&k, k.shape());
+        let dv = dense_zeros(&v, v.shape());
+        let client = q.client.clone();
+        let count = attention_cube_count(&client, tokens.div_ceil(32));
+        key_backward_kernel::launch(
+            &client, count, CubeDim::new_1d(32),
+            q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
+            delta.into_tensor_arg(), normalization.into_tensor_arg(), upstream.into_tensor_arg(),
+            dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(),
+            [dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::I32)],
+        );
+
+        let actual_k = values(dk);
+        let actual_v = values(dv);
+        let documents = [0..43, 43..66];
+        let document = |token| documents.iter().position(|range| range.contains(&token));
+        for token in 0..tokens {
+            let mut expected_k = [0.0_f32; 64];
+            let mut expected_v = [0.0_f32; 64];
+            if let Some(doc) = document(token) {
+                for (row, &correction) in correction.iter().enumerate() {
+                    if document(row) == Some(doc) && row.abs_diff(token) <= LOCAL_ATTENTION_RADIUS {
+                        let mut product = 0.0_f32;
+                        for dim in 0..width {
+                            product += grad(row * width + dim) * value(token * width + dim);
+                        }
+                        let score_gradient = probability * (product - correction) * 0.125;
+                        for dim in 0..width {
+                            expected_k[dim] += score_gradient * query(row * width + dim);
+                            expected_v[dim] += probability * grad(row * width + dim);
+                        }
+                    }
+                }
+            }
+            for dim in 0..width {
+                let at = token * width + dim;
+                assert_eq!(actual_k[at].to_bits(), expected_k[dim].to_bits(), "key gradient at ({token}, {dim})");
+                assert_eq!(actual_v[at].to_bits(), expected_v[dim].to_bits(), "value gradient at ({token}, {dim})");
+            }
+        }
     }
 
     fn check(device: Device, dtype: DType) {

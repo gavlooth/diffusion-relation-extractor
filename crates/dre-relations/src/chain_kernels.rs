@@ -88,23 +88,11 @@ impl Transfer {
         Self {grouped,scaled_log_weights,block_max:block_max.reshape([1,groups,groups]),log_row_group,groups,width,states}
     }
 
-    fn gate_row_masses(&self,log_gates:Tensor<3>)->Tensor<3> {
-        let rows=log_gates.dims()[0];
-        log_gates.unsqueeze_dim::<4>(2).expand([rows,self.groups,self.width,self.groups])
-            .reshape([rows,self.states,self.groups])+self.log_row_group.clone()
-    }
-
     /// log n(z) for log-gates [N,G,G], [N,S].
     pub fn normaliser(&self,log_gates:Tensor<3>)->Tensor<2> {
         let rows=log_gates.dims()[0];
         if rows==0 {return Tensor::zeros([0,self.states],&log_gates.device());}
-        let per=(crate::chain_gated::GATED_ELEMENTS/(self.groups*self.states).max(1)).max(1);
-        let one=|gates:Tensor<3>| {
-            let count=gates.dims()[0];
-            log_sum_dim(self.gate_row_masses(gates),2).reshape([count,self.states])
-        };
-        if rows<=per {return one(log_gates);}
-        Tensor::cat(log_gates.split(per,0).into_iter().map(one).collect(),0)
+        crate::chain_gated::normalisers(log_gates,self.log_row_group.clone())
     }
 
     pub fn gated(&self,log_gates:Tensor<3>,log_normaliser:Tensor<2>)->Gated {
@@ -734,7 +722,8 @@ impl ChainInputs {
 /// `alpha[i][f]` the message before field f's leaf for a plain slot; for a program slot
 /// whose rows are its documents, `alpha[i][k]` the message before segment k (before R's
 /// leaf, after R's leaf, after the subject pair), empty for other program slots; `out[i]`
-/// the message after slot i's last leaf.
+/// the message after slot i's last leaf. Likelihood passes keep only `entry` and
+/// `log_normalisers`, and rebuild the plain slot's field messages during backward.
 #[derive(Debug, Clone)]
 pub(crate) struct Forward {
     pub log_evidence: Tensor<1>,
@@ -769,15 +758,40 @@ pub(crate) fn column_guard(inputs: &ChainInputs, slot: usize) -> Option<dre_core
     dre_core::profile::columns(if inputs.programs[slot].is_some() { Column::SweepProgram } else { Column::SweepPlain }, 1)
 }
 
+/// Advance a plain slot through its five fields, optionally retaining each field's input.
+fn plain_slot_forward(inputs: &ChainInputs, slot: usize, gated: &Gated, layout: &Layout,
+    mut x: Tensor<2>, mut scale: Tensor<1>, keep: bool) -> (Tensor<2>, Tensor<1>, Vec<(Tensor<2>, Tensor<1>)>) {
+    let mut positions = Vec::new();
+    for field in 0..5 {
+        if keep { positions.push((x.clone(), scale.clone())); }
+        (x, scale) = weigh(x, scale, inputs.leaf(slot, field));
+        if field < 4 { (x, scale) = gated.forward_message((x, scale), layout); }
+    }
+    (x, scale, positions)
+}
+
 /// The circuit's partition function per document under `inputs`; with `keep`
 /// every slot's messages are retained for backward sweeps and draws.
 pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool) -> Forward {
+    forward_inner(inputs, intrinsic, transfer, keep, false, None)
+}
+
+/// Keep only slot boundaries and gate normalizers for a likelihood backward.
+/// The backward reconstructs each plain slot's field messages from its boundary.
+pub(crate) fn likelihood_forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer,
+    normalisers: Option<Tensor<2>>) -> Forward {
+    forward_inner(inputs, intrinsic, transfer, true, true, normalisers)
+}
+
+fn forward_inner(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool, compact: bool,
+    normalisers: Option<Tensor<2>>) -> Forward {
     let (documents, slots) = inputs.dims();
     let device=inputs.gates.device();
     if slots==0 {return Forward {log_evidence:Tensor::zeros([documents],&device),
         log_normalisers:Tensor::zeros([0,transfer.states],&device),entry:Vec::new(),alpha:Vec::new(),
         out:Vec::new(),relation_entry:Vec::new(),positive:Vec::new()};}
-    let log_normalisers=transfer.normaliser(inputs.gates.clone().reshape([documents*slots,transfer.groups,transfer.groups]));
+    let log_normalisers=normalisers.unwrap_or_else(||
+        transfer.normaliser(inputs.gates.clone().reshape([documents*slots,transfer.groups,transfer.groups])));
     let gated=slot_transfers(inputs,transfer,log_normalisers.clone());
     let (mut x, mut scale) = match &inputs.boundary {
         Some(boundary) => boundary.start.clone(),
@@ -793,10 +807,10 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
         if keep { entry.push(original.clone()); }
         if slot > 0 { (x, scale) = gated.forward_message((x, scale), &layout); }
         let at_relation=(x.clone(),scale.clone());
-        if keep { relation_entry.push(at_relation.clone()); }
+        if keep && !compact { relation_entry.push(at_relation.clone()); }
         let mut positions = Vec::new();
         if let Some(program) = &inputs.programs[slot] {
-            if keep && program.rows_are_documents() {
+            if keep && !compact && program.rows_are_documents() {
                 let mut tape = Vec::new();
                 let (y, s) = program_rows(program, x, scale, &gated, Some(&mut tape));
                 positions = tape.into_iter().map(|segment| segment.before).collect();
@@ -806,19 +820,15 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
                 (x, scale) = slot_program(program, x, scale, &gated);
             }
         } else {
-            for field in 0..5 {
-                if keep { positions.push((x.clone(), scale.clone())); }
-                (x, scale) = weigh(x, scale, inputs.leaf(slot, field));
-                if field < 4 { (x, scale) = gated.forward_message((x, scale), &layout); }
-            }
+            (x, scale, positions) = plain_slot_forward(inputs, slot, &gated, &layout, x, scale, keep && !compact);
         }
-        if keep { alpha.push(positions); positive.push((x.clone(),scale.clone())); }
+        if keep && !compact { alpha.push(positions); positive.push((x.clone(),scale.clone())); }
         (x,scale)=add_messages((x,scale),weigh(at_relation.0,at_relation.1,inputs.empty(slot)));
         // Padding is an identity, never an additional latent transition or flow.
         let padding=inputs.padding(slot);
         x=x.mask_where(padding.clone().expand([documents,transfer.states]),original.0);
         scale=scale.mask_where(padding.reshape([documents]),original.1);
-        if keep {out.push((x.clone(),scale.clone()));}
+        if keep && !compact {out.push((x.clone(),scale.clone()));}
     }
     let log_evidence = match &inputs.boundary {
         Some(Boundary { end: (b, s), .. }) => scale + s.clone() + log_total(x + b.clone()),
@@ -979,31 +989,10 @@ impl Sweep<'_> {
         let log_gates=gated.log_gates(layout);
         let shifted=log_gates.clone()+gated.block_max.clone();
         let moved=if self.gates {
-            let per=(crate::chain_gated::GATED_ELEMENTS/(groups*states).max(1)).max(1);
-            let one=|b:Tensor<2>,a:Tensor<2>,shifted:Tensor<3>| {
-                let count=b.dims()[0];
-                // Contributions [destination group,row,source group,source state].
-                let by_group=gated.grouped.contributions(b,shifted,true);
-                let mass=(by_group.clone()+a.reshape([1,count,groups,width])).exp()
-                    .sum_dim(3).reshape([groups,count,groups]).permute([1,2,0]);
-                (log_sum_dim(by_group,0).reshape([count,states]),mass)
-            };
-            let (moved,direct)=if rows<=per {
-                one(b.clone(),a.clone(),shifted.clone())
-            } else {
-                let (messages,masses):(Vec<_>,Vec<_>)=b.clone().split(per,0).into_iter()
-                    .zip(a.clone().split(per,0)).zip(shifted.clone().split(per,0))
-                    .map(|((b,a),g)|one(b,a,g)).unzip();
-                (Tensor::cat(messages,0),Tensor::cat(masses,0))
-            };
-            let prior=self.transfer.gate_row_masses(log_gates);
-            let n=normaliser.clone().reshape([rows,states,1]);
-            let prior=(prior-finite_shift(n.clone())).mask_fill(n.equal_elem(f32::NEG_INFINITY)
-                .expand([rows,states,groups]),f32::NEG_INFINITY);
-            let normaliser_mass=(a.clone()+moved.clone()).reshape([rows,states,1])+prior;
-            let indirect=normaliser_mass.exp().reshape([rows,groups,width,groups]).sum_dim(2)
-                .reshape([rows,groups,groups]);
-            let gradient=layout.pad((direct-indirect).reshape([rows,groups*groups]),0.0)
+            let (moved,direct)=gated.grouped.transposed_with_gate_masses(b.clone(),shifted.clone(),a.clone());
+            let gradient=crate::chain_gated::gate_derivative(log_gates,self.transfer.log_row_group.clone(),
+                normaliser.clone(),a.clone(),moved.clone(),direct);
+            let gradient=layout.pad(gradient.reshape([rows,groups*groups]),0.0)
                 .sum_dim(1).reshape([documents,groups,groups]);
             self.gate_gradient=Some(match self.gate_gradient.take() {Some(sum)=>sum+gradient,None=>gradient});
             moved
@@ -1208,21 +1197,30 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     for slot in (0..slots).rev() {
         let _column = column_guard(inputs, slot);
         let current = gated(slot);
+        let replay;
+        let (at_relation, alpha) = if forward.relation_entry.is_empty() {
+            let entry = forward.entry[slot].clone();
+            let at_relation = if slot > 0 { current.forward_message(entry, &own) } else { entry };
+            let positions = if inputs.programs[slot].is_none() {
+                plain_slot_forward(inputs, slot, &current, &own, at_relation.0.clone(), at_relation.1.clone(), true).2
+            } else { Vec::new() };
+            replay = (at_relation, positions);
+            (&replay.0, &replay.1)
+        } else { (&forward.relation_entry[slot], &forward.alpha[slot]) };
         let (output_b,output_s)=next.take().unwrap_or_else(||match &inputs.boundary {
             Some(boundary)=>boundary.end.clone(),
             None=>(Tensor::zeros([documents,states],&device),Tensor::zeros([documents],&device)),
         });
         empty_beta.push((output_b.clone(),output_s.clone()));
         if let Some(sweep)=sweep.as_mut() {
-            let after=weigh(forward.relation_entry[slot].0.clone(),forward.relation_entry[slot].1.clone(),inputs.empty(slot));
+            let after=weigh(at_relation.0.clone(),at_relation.1.clone(),inputs.empty(slot));
             sweep.empty.push(sweep.posterior(&after,&output_b,&output_s,None));
         }
         let padding=inputs.padding(slot);
         let (mut b,mut s)=(output_b.clone().mask_fill(padding.clone().expand([documents,states]),f32::NEG_INFINITY),output_s.clone());
         if let Some(program) = &inputs.programs[slot] {
-            (b, s) = program_adjoint(sweep.as_mut(), slot, program, &forward.relation_entry[slot], &current, b, s);
+            (b, s) = program_adjoint(sweep.as_mut(), slot, program, at_relation, &current, b, s);
         } else {
-            let alpha = &forward.alpha[slot];
             for field in (0..5).rev() {
                 let leaf = inputs.leaf(slot, field);
                 if let Some(sweep) = sweep.as_mut() {
@@ -1292,6 +1290,119 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
 mod tests {
     use super::*;
     use crate::{chain_circuit::FieldBank,plan::float,pointer::PointerEndpoint};
+
+    fn check_gated_sweep(device: &Device) {
+        let (documents, groups, width) = (3, 3, 4);
+        let states = groups * width;
+        let owners = [2, 0, 2, 1, 0];
+        let rows = owners.len();
+        let missing = f32::NEG_INFINITY;
+        let mut weights = (0..states * states).map(|i| {
+            if i % 9 == 0 { missing } else { -(((i * 13 + 4) % 23) as f32) * 0.21 }
+        }).collect::<Vec<_>>();
+        weights[states..2 * states].fill(missing);
+        weights[2 * states..3 * states].fill(missing);
+        weights[2 * states + 9] = -320.0;
+        weights[3 * states + 9] = -480.0;
+        let gates = vec![
+            0.0, -0.5, -225.0, -3.2, 0.0, -0.9, missing, -0.3, 0.0,
+            missing, missing, missing, missing, missing, missing, missing, missing, missing,
+            missing, missing, -215.0, -3.0, missing, 0.0, -0.7, 0.0, missing,
+        ];
+        let x = (0..rows * states).map(|i| {
+            if i % 5 == 0 || i / states == 2 { missing } else { -(((i * 7 + 4) % 23) as f32) * 0.4 }
+        }).collect::<Vec<_>>();
+        let mut b = (0..rows * states).map(|i| {
+            if i % 7 == 0 { missing } else { -(((i * 13 + 3) % 19) as f32) * 0.23 }
+        }).collect::<Vec<_>>();
+        b[..states].fill(missing);
+        b[9] = 0.0;
+        let scales = [0.2, -0.5, 1.2, -0.4, 0.1];
+        let left = float(x.clone(), [rows, states], device);
+        let right = float(b.clone(), [rows, states], device);
+        let transfer = Transfer::new(float(weights.clone(), [states, states], device), groups);
+        let all_gates = float(gates.clone(), [documents, groups, groups], device);
+        let norms = transfer.normaliser(all_gates.clone());
+        let gated = transfer.gated(all_gates, norms.clone());
+        let layout = Layout::new(&owners, documents, device);
+        let row_norms = layout.rows_of(norms.clone());
+        let row_gates = gated.log_gates(&layout);
+        let scale = || float(scales.to_vec(), [rows], device);
+        let forward = log_masses(gated.forward_message((left.clone(), scale()), &layout));
+        let backward = log_masses(gated.backward_message((right.clone(), scale()), &layout));
+        let source = gated.forward_input(left, &row_norms);
+        let (moved, direct) = gated.grouped.transposed_with_gate_masses(
+            right, row_gates.clone() + gated.block_max, source.clone(),
+        );
+        let gradient = crate::chain_gated::gate_derivative(row_gates, transfer.log_row_group,
+            row_norms, source, moved.clone(), direct.clone());
+
+        fn log_sum(terms: impl Iterator<Item=f64> + Clone) -> f64 {
+            let top = terms.clone().fold(f64::NEG_INFINITY, f64::max);
+            if top == f64::NEG_INFINITY { return top; }
+            top + terms.map(|term| (term-top).exp()).sum::<f64>().ln()
+        }
+        fn compare<const D: usize>(actual: Tensor<D>, expected: &[f64]) {
+            let actual = actual.into_data().to_vec::<f32>().unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (index, (a, &e)) in actual.into_iter().zip(expected).enumerate() {
+                if e == f64::NEG_INFINITY { assert_eq!(a, f32::NEG_INFINITY, "index {index}"); }
+                else {
+                    assert!((f64::from(a) - e).abs() < 3e-5 + 2e-6 * e.abs(), "index {index}: {a} versus {e}");
+                }
+            }
+        }
+
+        let edge = |doc: usize, from: usize, to: usize| {
+            f64::from(weights[from * states + to])
+                + f64::from(gates[(doc * groups + from / width) * groups + to / width])
+        };
+        let norm = |doc, from| log_sum((0..states).map(|to| edge(doc, from, to)));
+        let expected_norms = (0..documents).flat_map(|doc|(0..states).map(move |from|norm(doc,from))).collect::<Vec<_>>();
+        compare(norms, &expected_norms);
+        let (mut expected_fwd, mut expected_bwd, mut expected_moved) = (Vec::new(),Vec::new(),Vec::new());
+        let mut expected_direct = vec![0.0; rows * groups * groups];
+        let mut expected_gradient = expected_direct.clone();
+        for (row, &doc) in owners.iter().enumerate() {
+            let at = |state| row * states + state;
+            let source = |state| {
+                let n = norm(doc,state);
+                if n == f64::NEG_INFINITY { n } else { f64::from(x[at(state)]) - n }
+            };
+            for to in 0..states {
+                let moved = log_sum((0..states).map(|from|source(from) + edge(doc,from,to)));
+                expected_fwd.push(moved + f64::from(scales[row]));
+            }
+            for from in 0..states {
+                let n = norm(doc,from);
+                let moved = log_sum((0..states).map(|to|edge(doc,from,to) + f64::from(b[at(to)])));
+                expected_moved.push(moved);
+                expected_bwd.push(if n == f64::NEG_INFINITY { n } else { moved - n + f64::from(scales[row]) });
+                if n == f64::NEG_INFINITY { continue; }
+                for to_group in 0..groups {
+                    let at_gate = (row * groups + from / width) * groups + to_group;
+                    let range = to_group * width..(to_group + 1) * width;
+                    let mass: f64 = range.clone().map(|to|
+                        (source(from) + edge(doc,from,to) + f64::from(b[at(to)])).exp()).sum();
+                    let prior = log_sum(range.map(|to|edge(doc,from,to))) - n;
+                    expected_direct[at_gate] += mass;
+                    expected_gradient[at_gate] += mass - (source(from) + moved + prior).exp();
+                }
+            }
+        }
+        compare(forward, &expected_fwd);
+        compare(backward, &expected_bwd);
+        compare(moved, &expected_moved);
+        compare(direct, &expected_direct);
+        compare(gradient, &expected_gradient);
+        assert!(expected_moved[2] < -500.0 && expected_moved[2].is_finite());
+    }
+
+    #[test]
+    fn fused_gated_sweep_matches_dense_messages_and_gate_adjoints_cpu() {
+        check_gated_sweep(&Device::ndarray());
+        check_gated_sweep(&Device::cpu());
+    }
 
     #[test]
     fn off_peak_log_gates_and_transition_weights_keep_finite_flows_cpu() {
