@@ -297,7 +297,7 @@ fn h152_circuit_left_out_keeps_the_held_end_pair_cpu() {
 
 #[test]
 fn h154_reduced_margin_sizes_chunks_by_byte_laws_cpu() {
-    let per_row=|tokens|4*(tokens+1)*64*std::mem::size_of::<f32>();
+    let per_row=|tokens:usize|4*(tokens+1)*64*std::mem::size_of::<f32>();
     for (tokens,rows,expected) in [(4096,2,25_171_968),(8192,1,25_168_896)] {
         let bytes=per_row(tokens);
         assert_eq!(held_margin_rows(bytes).unwrap(),rows);

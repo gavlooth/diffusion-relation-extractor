@@ -373,7 +373,7 @@ fn h158_streaming_ordered_pair_packed_aliases_match_explicit_unions_cpu() {
         let call = circuit.call_with_slot_hidden(&context, &heads, 0.65, &input([1, 3, 4], 1.1));
         let partition = call.log_evidence(condition);
         let nll = call.event_nll(&target, condition);
-        let query = |slot, field| {
+        let query = |slot: usize, field: usize| {
             let conditioned = condition[0].fields[slot].clone();
             let mut observed = conditioned.clone();
             observed[field] = target[0].fields[slot][field].clone();

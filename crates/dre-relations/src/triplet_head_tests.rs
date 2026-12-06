@@ -644,7 +644,7 @@ fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
         rho[z]*=weights.iter().enumerate().filter(|(r,_)|*r!=NO_RELATION).map(|(_,v)|v).sum::<f64>()/weights.iter().sum::<f64>();}
     let weights=values(&call.role_log_transitions.as_ref().unwrap().clone().narrow(0,1,1));
     let gates=values(&call.gates.clone().narrow(2,1,1));let mut entry=vec![0.0;states];
-    for from in 0..states {let row=(0..states).map(|to|f64::from(weights[from*states+to]).exp()*f64::from(gates[(from/block)*groups+to/block])).collect::<Vec<_>>();
+    for from in 0..states {let row=(0..states).map(|to|(f64::from(weights[from*states+to])+f64::from(gates[(from/block)*groups+to/block])).exp()).collect::<Vec<_>>();
         let total=row.iter().sum::<f64>();for to in 0..states {entry[to]+=rho[from]*row[to]/total;}}
     let table=values(&call.tables[1]);let psi=values(&step.heads.endpoint_log_potential[0]);
     let normalizer=(0..states).map(|z|pairs.iter().enumerate().map(|(i,&(t,_))|
