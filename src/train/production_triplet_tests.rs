@@ -31,22 +31,26 @@ fn remask_targets_accept_canonical_aliases_and_skip_unknown_or_supplied_fields_c
     let canonical=state.canonical_assignment(0,&assignment).unwrap();
     state.reveal(0,0,1).unwrap();
     state.reveal(0,1,canonical[1]).unwrap();
-    assert_eq!(remask_targets(&state,0,Some(&gold),&[&gold],false).unwrap(),[Some(false),Some(false),None,None,None]);
+    let gold_slice=std::slice::from_ref(&gold);
+    assert_eq!(remask_targets(&state,0,Some(&gold),gold_slice,&[None],false).unwrap(),[Some(false),Some(false),None,None,None]);
     // The impossible other reveal must not turn a correct boundary into a revision target.
     state.reveal(0,3,reference.canonical_index(0,PointerEndpoint{token:2,byte_offset:0}).unwrap()).unwrap();
-    assert_eq!(remask_targets(&state,0,Some(&gold),&[&gold],false).unwrap(),[Some(false),Some(false),None,Some(true),None]);
+    assert_eq!(remask_targets(&state,0,Some(&gold),gold_slice,&[None],false).unwrap(),[Some(false),Some(false),None,Some(true),None]);
     // Partially revealed unassigned slot on a partial document stays unscored (D4: may complete to another unlabelled fact).
     state.reveal(1,0,1).unwrap();
     state.reveal(2,0,0).unwrap();
-    assert_eq!(remask_targets(&state,1,None,&[&gold],false).unwrap(),[None;CHAIN_FIELDS]);
-    assert_eq!(remask_targets(&state,1,None,&[&gold],true).unwrap(),[Some(true),None,None,None,None]);
-    assert_eq!(remask_targets(&state,2,None,&[&gold],true).unwrap(),[Some(false),None,None,None,None]);
-    // H145: a fully revealed (all 5 fields) exact duplicate of an already-placed gold fact IS marked wrong even on partial documents.
+    assert_eq!(remask_targets(&state,1,None,gold_slice,&[None],false).unwrap(),[None;CHAIN_FIELDS]);
+    assert_eq!(remask_targets(&state,1,None,gold_slice,&[None],true).unwrap(),[Some(true),None,None,None,None]);
+    assert_eq!(remask_targets(&state,2,None,gold_slice,&[None],true).unwrap(),[Some(false),None,None,None,None]);
+    // H145: when slot 1 is the SOLE fully revealed occurrence of gold (slot 0 only partially revealed),
+    // slot 1 is the complete keeper (`Some(1)`) and MUST NOT be taught to erase itself on partial docs.
     let dup_canonical=state.canonical_assignment(1,&assignment).unwrap();
     for field in 1..CHAIN_FIELDS { state.reveal(1,field,dup_canonical[field]).unwrap(); }
-    assert_eq!(remask_targets(&state,1,None,&[&gold],false).unwrap(),[Some(true);CHAIN_FIELDS]);
-    // If no gold fact was assigned to another slot, unassigned slot stays unscored on partial documents.
-    assert_eq!(remask_targets(&state,1,None,&[],false).unwrap(),[None;CHAIN_FIELDS]);
+    assert_eq!(remask_targets(&state,1,None,gold_slice,&[Some(1)],false).unwrap(),[None;CHAIN_FIELDS]);
+    // When another distinct slot (`Some(0)`) is ALREADY a complete keeper of gold, slot 1 IS marked duplicate.
+    assert_eq!(remask_targets(&state,1,None,gold_slice,&[Some(0)],false).unwrap(),[Some(true);CHAIN_FIELDS]);
+    // If no complete keeper exists, unassigned slot stays unscored on partial documents.
+    assert_eq!(remask_targets(&state,1,None,gold_slice,&[None],false).unwrap(),[None;CHAIN_FIELDS]);
 }
 
 #[test]

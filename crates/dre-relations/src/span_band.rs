@@ -158,19 +158,19 @@ fn forward_kernel(
     }
     let p_oob = if sum_p < 1.0f32 { 1.0f32 - sum_p } else { 0.0f32 };
 
-    let mut max_v = f32::cast_from(f32::NEG_INFINITY);
+    let mut max_t = f32::cast_from(f32::NEG_INFINITY);
     let mut has_any = 0u32;
     if p_oob > 0.0f32 {
-        max_v = oob_val;
+        max_t = p_oob.ln() + oob_val;
         has_any = 1u32;
     }
     for w2 in 0..w_max {
         let s = e - w2;
         let p = start_dist[s_b + s * s_t];
         if p > 0.0f32 {
-            let v = band[bn_b + s * bn_t + w2 * bn_w];
-            if has_any == 0u32 || v > max_v {
-                max_v = v;
+            let t = p.ln() + band[bn_b + s * bn_t + w2 * bn_w];
+            if has_any == 0u32 || t > max_t {
+                max_t = t;
                 has_any = 1u32;
             }
         }
@@ -180,22 +180,17 @@ fn forward_kernel(
     if has_any != 0u32 {
         let mut acc = 0.0f32;
         if p_oob > 0.0f32 {
-            acc += p_oob * (oob_val - max_v).exp();
+            acc += (p_oob.ln() + oob_val - max_t).exp();
         }
         for w3 in 0..w_max {
             let s = e - w3;
             let p = start_dist[s_b + s * s_t];
             if p > 0.0f32 {
-                let v = band[bn_b + s * bn_t + w3 * bn_w];
-                acc += p * (v - max_v).exp();
+                let t = p.ln() + band[bn_b + s * bn_t + w3 * bn_w];
+                acc += (t - max_t).exp();
             }
         }
-        if acc > 1e-30f32 {
-            result = max_v + acc.ln();
-        } else {
-            let floor = f32::cast_from(1e-30f32);
-            result = max_v + floor.ln();
-        }
+        result = max_t + acc.ln();
     }
     out[dst] = result;
 }
@@ -238,19 +233,25 @@ fn backward_start_kernel(
     let mut gs = 0.0f32;
     for w in 0..w_lim {
         let e = s + w;
-        let l_val = out[o_b + e * o_t];
         let g_val = grad_out[g_b + e * g_t];
-        let b_val = band[bn_b + s * bn_t + w * bn_w];
-        let ew_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
-        let mut sp = 0.0f32;
-        for k in 0..ew_max {
-            sp += start_dist[s_b + (e - k) * s_t];
+        if g_val != 0.0f32 {
+            let l_val = out[o_b + e * o_t];
+            let b_val = band[bn_b + s * bn_t + w * bn_w];
+            let ew_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
+            let mut sp = 0.0f32;
+            for k in 0..ew_max {
+                sp += start_dist[s_b + (e - k) * s_t];
+            }
+            let diff_b = b_val - l_val;
+            let clamped_b = if diff_b > 80.0f32 { 80.0f32 } else { diff_b };
+            let mut term = clamped_b.exp();
+            if sp < 1.0f32 {
+                let diff_o = oob_val - l_val;
+                let clamped_o = if diff_o > 80.0f32 { 80.0f32 } else { diff_o };
+                term -= clamped_o.exp();
+            }
+            gs += g_val * term;
         }
-        let mut term = (b_val - l_val).exp();
-        if sp < 1.0f32 {
-            term -= (oob_val - l_val).exp();
-        }
-        gs += g_val * term;
     }
     grad_start[dst] = gs;
 }
@@ -290,8 +291,10 @@ fn backward_oob_elem_kernel(
     let mut val = 0.0f32;
     if p_oob > 0.0f32 {
         let g_e = grad_out[b * grad_out.stride(0) + q * grad_out.stride(1) + e * grad_out.stride(2)];
-        let l_e = out[b * out.stride(0) + q * out.stride(1) + e * out.stride(2)];
-        val = g_e * p_oob * (oob_val - l_e).exp();
+        if g_e != 0.0f32 {
+            let l_e = out[b * out.stride(0) + q * out.stride(1) + e * out.stride(2)];
+            val = g_e * (p_oob.ln() + oob_val - l_e).exp();
+        }
     }
     grad_oob_elem[dst] = val;
 }
@@ -332,8 +335,10 @@ fn backward_band_kernel(
             let p = start_dist[s_b + q * s_q];
             if p > 0.0f32 {
                 let g_val = grad_out[g_b + q * g_q];
-                let l_val = out[o_b + q * o_q];
-                gb += g_val * p * (b_val - l_val).exp();
+                if g_val != 0.0f32 {
+                    let l_val = out[o_b + q * o_q];
+                    gb += g_val * (p.ln() + b_val - l_val).exp();
+                }
             }
         }
     }
@@ -492,22 +497,23 @@ mod ndarray_impl {
                             sum_p += sd[s_base + (e - w)];
                         }
                         let p_oob = (1.0 - sum_p).max(0.0);
-                        let mut max_v = f32::NEG_INFINITY;
+                        let mut max_t = f32::NEG_INFINITY;
                         if p_oob > 0.0 {
-                            max_v = oob_val;
+                            max_t = p_oob.ln() + oob_val;
                         }
                         for w in 0..w_max {
                             let s = e - w;
-                            if sd[s_base + s] > 0.0 {
-                                let v = bn[(b * t_dim + s) * w_dim + w];
-                                if v > max_v {
-                                    max_v = v;
+                            let p = sd[s_base + s];
+                            if p > 0.0 {
+                                let t = p.ln() + bn[(b * t_dim + s) * w_dim + w];
+                                if t > max_t {
+                                    max_t = t;
                                 }
                             }
                         }
-                        if max_v.is_finite() {
+                        if max_t.is_finite() {
                             let mut acc = if p_oob > 0.0 {
-                                p_oob * (oob_val - max_v).exp()
+                                (p_oob.ln() + oob_val - max_t).exp()
                             } else {
                                 0.0
                             };
@@ -515,11 +521,11 @@ mod ndarray_impl {
                                 let s = e - w;
                                 let p = sd[s_base + s];
                                 if p > 0.0 {
-                                    let v = bn[(b * t_dim + s) * w_dim + w];
-                                    acc += p * (v - max_v).exp();
+                                    let t = p.ln() + bn[(b * t_dim + s) * w_dim + w];
+                                    acc += (t - max_t).exp();
                                 }
                             }
-                            out[s_base + e] = max_v + acc.max(1e-30).ln();
+                            out[s_base + e] = max_t + acc.ln();
                         }
                     }
                 }
@@ -553,12 +559,15 @@ mod ndarray_impl {
                         }
                         let oob_active = sum_p < 1.0;
                         let g = g_out[s_base + e];
+                        if g == 0.0 {
+                            continue;
+                        }
                         let l = l_out[s_base + e];
-                        let oob_exp = (oob_val - l).exp();
+                        let oob_exp = (oob_val - l).min(80.0).exp();
                         for w in 0..w_max {
                             let s = e - w;
                             let b_idx = (b * t_dim + s) * w_dim + w;
-                            let b_exp = (bn[b_idx] - l).exp();
+                            let b_exp = (bn[b_idx] - l).min(80.0).exp();
                             g_start[s_base + s] += g * (b_exp - if oob_active { oob_exp } else { 0.0 });
                         }
                     }
@@ -586,13 +595,16 @@ mod ndarray_impl {
                     for e in 0..t_dim {
                         let w_max = w_dim.min(e + 1);
                         let g = g_out[s_base + e];
+                        if g == 0.0 {
+                            continue;
+                        }
                         let l = l_out[s_base + e];
                         for w in 0..w_max {
                             let s = e - w;
                             let p = sd[s_base + s];
                             if p > 0.0 {
                                 let b_idx = (b * t_dim + s) * w_dim + w;
-                                g_band[b_idx] += g * p * (bn[b_idx] - l).exp();
+                                g_band[b_idx] += g * (p.ln() + bn[b_idx] - l).exp();
                             }
                         }
                     }
@@ -625,8 +637,9 @@ mod ndarray_impl {
                             sum_p += sd[s_base + (e - w)];
                         }
                         let p_oob = (1.0 - sum_p).max(0.0);
-                        if p_oob > 0.0 {
-                            g_oob += g_out[s_base + e] * p_oob * (oob_val - l_out[s_base + e]).exp();
+                        let g = g_out[s_base + e];
+                        if p_oob > 0.0 && g != 0.0 {
+                            g_oob += g * (p_oob.ln() + oob_val - l_out[s_base + e]).exp();
                         }
                     }
                 }
@@ -814,6 +827,31 @@ mod tests {
             let fd = ((eval_loss(&p_vec, &plus, o_val) - eval_loss(&p_vec, &minus, o_val)) / (2.0 * f64::from(eps))) as f32;
             assert!((gb[i] - fd).abs() < 2e-3, "band grad[{i}] mismatch: analytic {} vs fd {fd}", gb[i]);
         }
+
+        // 4. Extreme dynamic-range & zero-gradient regression checks (pre-launch critic audit):
+        // (a) p = 1e-35, band = 100, oob = 0 -> exact log-sum-exp = ln(1e-35 * e^100 + 1) = 19.40952
+        let p_tiny = Tensor::<3>::from_data(TensorData::new(vec![1e-35f32], [1, 1, 1]), &device).require_grad();
+        let b_big = Tensor::<3>::from_data(TensorData::new(vec![100.0f32], [1, 1, 1]), &device).require_grad();
+        let o_zero = Tensor::<1>::from_floats([0.0f32], &device).require_grad();
+        let out_tiny = banded_span_bias(p_tiny.clone(), b_big.clone(), o_zero.clone());
+        let val_tiny = host(out_tiny.clone().inner())[0];
+        let expected_tiny = ((1e-35f64).ln() + 100.0f64).exp().ln_1p() as f32;
+        assert!((val_tiny - expected_tiny).abs() < 1e-4, "log-sum-exp mismatch: {val_tiny} vs {expected_tiny}");
+        let grads_tiny = out_tiny.sum().backward();
+        assert!(host(b_big.grad(&grads_tiny).unwrap())[0].is_finite());
+        assert!(host(o_zero.grad(&grads_tiny).unwrap())[0].is_finite());
+        assert!(host(p_tiny.grad(&grads_tiny).unwrap())[0].is_finite());
+
+        // (b) p = 0, band = 100, oob = 0, upstream grad = 0 -> exact 0 output & 0 finite grads (no 0*inf NaN)
+        let p_zero = Tensor::<3>::from_data(TensorData::new(vec![0.0f32], [1, 1, 1]), &device).require_grad();
+        let b_big2 = Tensor::<3>::from_data(TensorData::new(vec![100.0f32], [1, 1, 1]), &device).require_grad();
+        let o_zero2 = Tensor::<1>::from_floats([0.0f32], &device).require_grad();
+        let out_zero = banded_span_bias(p_zero.clone(), b_big2.clone(), o_zero2.clone());
+        assert_eq!(host(out_zero.clone().inner())[0], 0.0);
+        let grads_zero = (out_zero * Tensor::<3>::zeros([1, 1, 1], &device)).sum().backward();
+        assert_eq!(host(p_zero.grad(&grads_zero).unwrap())[0], 0.0);
+        assert_eq!(host(b_big2.grad(&grads_zero).unwrap())[0], 0.0);
+        assert_eq!(host(o_zero2.grad(&grads_zero).unwrap())[0], 0.0);
     }
 
     #[test]

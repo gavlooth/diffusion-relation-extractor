@@ -232,9 +232,12 @@ impl ConditionPass {
             let start=messages(&self.forward.relation_entry);
             let end=messages(self.right());
             let held_calls=fields.iter().map(|&field|base.held_field(held,field)).collect::<Vec<_>>();
-            let per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>().max(1);
-            // Rows per pass are also capped by their gated partial products (G·rows·S); powers of two (the
-            // last row repeated, its extra results unread), so calls meet few distinct shapes.
+            let byte_per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>();
+            let table_per_row=base.tables.iter().map(|t|t.dims()[1..].iter().product::<usize>()).sum::<usize>();
+            let per_row=(byte_per_row+table_per_row).max(1);
+            // Rows per pass are capped by both byte-law and replicated table elements (as in
+            // `slot_queries`) and by gated partial products (G·rows·S); powers of two (the last
+            // row repeated, its extra results unread), so calls meet few distinct shapes.
             let largest=(group_elements/per_row).min(GATED_ELEMENTS/(self.transfer.groups*states).max(1)).max(1);
             for group in rows.chunks(1<<largest.ilog2()) {
                 let count=group.len().next_power_of_two();

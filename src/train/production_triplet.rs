@@ -367,8 +367,10 @@ fn agreeing_aliases<'a>(state:&'a MaskedState,owner:usize,fact:&'a GoldTriplet,s
 /// H139/H145 targets each predicted reveal on own-trajectory rows against the assigned fact's
 /// canonical aliases. For unassigned slots on partial documents, partially revealed slots remain
 /// unscored (D4: they may still complete to an unlabelled fact); only a fully revealed (all 5
-/// fields) exact duplicate of a gold fact already placed on another slot is marked wrong.
-fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,assigned_gold:&[&GoldTriplet],complete:bool)
+/// fields) duplicate of a gold fact that ALSO has another distinct fully revealed keeper slot
+/// (`complete_keepers[g] == Some(k)` with `k != owner`) is marked wrong, so a sole complete
+/// occurrence is never taught to erase itself when a partially revealed slot claimed placement.
+fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,gold:&[GoldTriplet],complete_keepers:&[Option<usize>],complete:bool)
     ->Result<[Option<bool>;CHAIN_FIELDS],String>{
     let predicted=&state.revealed_indices()[owner];
     if predicted.iter().all(Option::is_none) {return Ok([None;CHAIN_FIELDS]);}
@@ -378,7 +380,8 @@ fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,assig
             let full=state.owner_conditioning(owner);
             let is_complete_duplicate=full.iter().all(Option::is_some)
                 &&full[0]!=Some(state.no_relation)
-                &&assigned_gold.iter().any(|gold|agreeing_aliases(state,owner,gold,&full).next().is_some());
+                &&gold.iter().zip(complete_keepers).any(|(fact,&keeper)|
+                    keeper.is_some_and(|k|k!=owner)&&agreeing_aliases(state,owner,fact,&full).next().is_some());
             return Ok(std::array::from_fn(|field|{
                 (is_complete_duplicate&&supplied[field].is_none()).then_some(predicted[field]).flatten().map(|_|true)
             }));
@@ -1099,9 +1102,19 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 if owners.clone().any(|owner|state.revealed_indices()[owner].iter().any(Option::is_some)) {
                     let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,
                         None,rng_seed,doc.key);
-                    let assigned_gold:Vec<&GoldTriplet>=placed.iter().flatten().map(|&(fact,_)|&doc.gold[fact]).collect();
+                    let mut complete_keepers=vec![None;doc.gold.len()];
+                    for owner in owners.clone() {
+                        let full=state.owner_conditioning(owner);
+                        if full.iter().all(Option::is_some)&&full[0]!=Some(state.no_relation) {
+                            for (g,fact) in doc.gold.iter().enumerate() {
+                                if complete_keepers[g].is_none()&&agreeing_aliases(&state,owner,fact,&full).next().is_some() {
+                                    complete_keepers[g]=Some(owner);
+                                }
+                            }
+                        }
+                    }
                     for (owner,placement) in owners.zip(placed) {
-                        revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),&assigned_gold,doc.complete)?;
+                        revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),&doc.gold,&complete_keepers,doc.complete)?;
                     }
                 }
             }
@@ -1135,11 +1148,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             result.count_states=count_states;
             return Ok(result);
         }
-        let revision_loss=if let (Some(logits),Some(targets))=(pre.remask_logits.as_ref(),revisions.as_ref()) {
-            metric[M::RemaskTargets as usize]+=targets.iter().flatten().filter(|target|target.is_some()).count() as f32;
+        let (revision_loss,has_revision_loss)=if let (Some(logits),Some(targets))=(pre.remask_logits.as_ref(),revisions.as_ref()) {
+            let scored_count=targets.iter().flatten().filter(|target|target.is_some()).count();
+            metric[M::RemaskTargets as usize]+=scored_count as f32;
             metric[M::WrongRevealedFields as usize]+=targets.iter().flatten().filter(|&&target|target==Some(true)).count() as f32;
-            remask_loss(logits.clone(),targets)
-        }else{Tensor::zeros([rows],device)};
+            if scored_count>0 {(remask_loss(logits.clone(),targets),true)}
+            else {(Tensor::zeros([rows],device),false)}
+        }else{(Tensor::zeros([rows],device),false)};
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
@@ -1293,7 +1308,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let linker=linker_losses_batched(model,&source,examples,&documents)?;
         let values=host(Tensor::cat(vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
             weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner(),revision_loss.clone().inner()],0));
-        loss=loss+(weighted_nll+linker).sum()/normalizer+revision_loss.sum()/revision_normalizer;
+        loss=loss+(weighted_nll+linker).sum()/normalizer;
+        if has_revision_loss {loss=loss+revision_loss.sum()/revision_normalizer;}
         drop(loss_profile);
         for row in 0..rows {
             let doc=&docs[row];
