@@ -324,6 +324,7 @@ fn exposure_cache(cache: &TripletSourceCache, rows: &[usize]) -> TripletSourceCa
         doc_offsets: (0..rows.len()).collect(),
         token_priors: cache.token_priors.as_ref().map(|fields| fields.each_ref().map(|tensor| tensor.clone().select(0, at.clone()))),
         span_band: cache.span_band.as_ref().map(|tensor| tensor.clone().select(0, at)),
+        prepared_extraction:None,
     }
 }
 
@@ -334,6 +335,7 @@ fn plain_source_cache(cache: &TripletSourceCache) -> TripletSourceCache {
         projected_relays:cache.projected_relays.clone().map(Tensor::inner),doc_offsets:cache.doc_offsets.clone(),
         token_priors:cache.token_priors.clone().map(|p|p.map(Tensor::inner)),
         span_band:cache.span_band.clone().map(Tensor::inner),
+        prepared_extraction:None,
     }
 }
 
@@ -1089,13 +1091,19 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let before=counts.clone();
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
         let queries=slots.plan.slots_per_row();
-        let revision_rows=docs.iter().enumerate().map(|(row,doc)|{
-            !read_counts&&doc.own&&(row*queries..row*queries+before[row]).any(|owner|{
-                state.revealed_indices()[owner].iter().zip(&state.supplied_indices()[owner])
-                    .any(|(revealed,supplied)|revealed.is_some()&&supplied.is_none())
-            })
-        }).collect::<Vec<_>>();
-        let train_remasking=revision_rows.contains(&true);
+        let mut revision_rows = vec![false; rows];
+        let mut revision_owners = Vec::new();
+        if !read_counts {
+            for (row, _) in docs.iter().enumerate().filter(|(_, doc)| doc.own) {
+                let first = revision_owners.len();
+                revision_owners.extend((row*queries..row*queries+before[row]).filter(|&owner| {
+                    state.revealed_indices()[owner].iter().zip(&state.supplied_indices()[owner])
+                        .any(|(revealed, supplied)| revealed.is_some() && supplied.is_none())
+                }));
+                revision_rows[row] = revision_owners.len() > first;
+            }
+        }
+        let train_remasking = !revision_owners.is_empty();
         // Trusted count NLL also trains the source and slot features through both poolers.
         // Keep that graph on rows with count supervision, and keep H139's own parameter graph.
         let plain_pre=device.is_autodiff() && !train_remasking && (read_counts||docs.iter().all(|doc|!doc.complete));
@@ -1105,8 +1113,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             denoiser.step_with_count_inputs(&slots.plan,&slots.slots.without_autodiff(),&plain_source_cache(&cache),
                 &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains,plain,plain.reference(),1.0,&priors,false)?
         }else{
-            model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
-                &slots.domains,&state,&slots.reference,1.0,&priors,train_remasking)?
+            model.denoiser.step_with_count_inputs_for_remask_owners(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
+                &slots.domains,&state,&slots.reference,1.0,&priors,&revision_owners)?
         };
         #[cfg(test)]
         if EXPOSURE_SHAPES.with(|shapes| shapes.borrow().is_some()) {
@@ -1288,17 +1296,22 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             if scored.contains(&true) {
                 let _component=dre_core::profile::component("attached_event_likelihood",||device.clone());
                 let mask=|flags:&[bool]|Tensor::<1>::from_floats(flags.iter().map(|&flag|if flag {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),device);
-                let (nll,leaves)=if device.is_autodiff(){
+                let has_forward=forward_fields.iter().any(|&fields|fields>0);
+                let (nll,leaves,forward,forward_leaves)=if has_forward {
+                    if device.is_autodiff(){
+                        let ((nll,leaves),(forward,forward_leaves))=
+                            attached.call.paired_event_nll_with_flows(&targets,&forward_targets,&conditions);
+                        (nll,Some(leaves),Some(forward),Some(forward_leaves))
+                    }else{
+                        let (nll,forward)=attached.call.paired_event_nll(&targets,&forward_targets,&conditions);
+                        (nll,None,Some(forward),None)
+                    }
+                }else if device.is_autodiff(){
                     let (nll,leaves)=attached.call.event_nll_with_flows(&targets,&conditions);
-                    (nll,Some(leaves))
-                }else{(attached.call.event_nll(&targets,&conditions),None)};
-                let mut forward_leaves=None;
-                if forward_fields.iter().any(|&fields|fields>0) {
-                    let nll=if device.is_autodiff(){
-                        let (nll,leaves)=attached.call.event_nll_with_flows(&forward_targets,&conditions);
-                        forward_leaves=Some(leaves);nll
-                    }else{attached.call.event_nll(&forward_targets,&conditions)};
-                    forward_nll=nll*mask(&forward_fields.iter().map(|&fields|fields>0).collect::<Vec<_>>());
+                    (nll,Some(leaves),None,None)
+                }else{(attached.call.event_nll(&targets,&conditions),None,None,None)};
+                if let Some(forward)=forward {
+                    forward_nll=forward*mask(&forward_fields.iter().map(|&fields|fields>0).collect::<Vec<_>>());
                     forward_extra=forward_nll.clone()*Tensor::<1>::from_floats(
                         extra_weights.iter().map(|&weight|weight as f32).collect::<Vec<_>>().as_slice(),device);
                 }

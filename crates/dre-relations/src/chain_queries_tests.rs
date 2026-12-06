@@ -52,7 +52,7 @@ fn with_bytes(mut call:ChainCall,bytes:usize)->ChainCall {
     let laws=std::array::from_fn(|f|burn::tensor::activation::log_softmax(pattern(dims(f),f as f32,1.5,&device),3));
     let factors=std::array::from_fn(|f|pattern(dims(f),3.0+f as f32,0.5,&device));
     call.byte_log_probabilities=laws;
-    call.virtual_evidence.as_mut().unwrap().byte_factors=Some(factors);
+    call.virtual_evidence.as_mut().unwrap().byte_factors=Some(crate::chain_circuit::ByteFactors::Dense(factors));
     call
 }
 
@@ -254,6 +254,44 @@ fn alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu(){
             expected_table=expected_table.clone().slice_assign([d..d+1],expected_table.slice([d..d+1])+entry_table);
         }
         near(&values(table),&values(expected_table),"table derivative");
+    }
+}
+
+#[test]
+fn singleton_alias_leaves_match_dense_product_bitwise_cpu() {
+    use crate::chain_kernels::{endpoint_events, endpoint_leaves, per_document};
+    use crate::chain_log_product::log_product;
+    let device = device();
+    let call = with_bytes(documents(&[3, 2], 3, 4, 3, &device), 3);
+    let condition = [ChainEvidence::hidden(3), ChainEvidence::hidden(2)];
+    let mut bank = call.banks(&condition)[1].clone();
+    let [documents, slots, tokens] = bank.potential.dims();
+    let states = bank.table.dims()[2];
+    // Cover a shifted term small enough to use the log-space repair, and an impossible byte.
+    bank.table = bank.table.slice_assign([0..1, 0..1, 0..1], Tensor::full([1, 1, 1], -120.0, &device));
+    bank.byte_log_probabilities = bank.byte_log_probabilities.take().map(|log| {
+        log.slice_assign([1..2, 0..1, 0..1, 2..3], Tensor::full([1, 1, 1, 1], f32::NEG_INFINITY, &device))
+    });
+    let single = [point(0, 0)];
+    let impossible = [point(0, 2)];
+    let several = [point(2, 0), point(2, 1), point(1, 0)];
+    let entries: [crate::chain_kernels::AliasEntry; 6] = [
+        (0, 0, &single, false), (1, 1, &single, true), (0, 1, &several, false),
+        (1, 0, &impossible, false), (0, 2, &[], false), (1, 1, &single, false),
+    ];
+    for temperature in [1.0, 0.37] {
+        bank.byte_temperature = temperature;
+        bank.byte_sum = (temperature != 1.0).then(|| Tensor::full([documents, slots, tokens], 0.13, &device));
+        let (events, _, _) = endpoint_events(&bank, &entries);
+        let owners = entries.iter().map(|entry| entry.0).collect::<Vec<_>>();
+        let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
+        let depth = events.dims()[1];
+        let rows = crate::plan::int(entries.iter().map(|&(d, s, _, _)| (d * slots + s) as i32).collect(),
+            [entries.len()], &device);
+        let expected = log_product(events, bank.table.clone()).reshape([documents * depth, states]).select(0, flat)
+            - bank.normaliser.clone().reshape([documents * slots, states]).select(0, rows);
+        let bits = |tensor| values(tensor).into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        assert_eq!(bits(endpoint_leaves(&bank, &entries)), bits(expected));
     }
 }
 
@@ -770,7 +808,8 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     {
         let soft=call.virtual_evidence.as_mut().unwrap();
         soft.values=soft.values.clone().map(|t|t.require_grad());
-        soft.byte_factors=soft.byte_factors.clone().map(|factors|factors.map(|t|t.require_grad()));
+        let factors=soft.byte_factors.as_mut().unwrap().dense_mut();
+        *factors=factors.clone().map(|t|t.require_grad());
     }
     let weights=Tensor::<1>::from_floats([0.7f32,-1.3,0.4].as_slice(),&call.gates.device());
     let (nll,log_z)=(call.event_nll(target,condition),call.log_evidence(target));
@@ -785,7 +824,7 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     }
     for f in 0..4 {
         out.push((format!("gradient of byte law {f}"),grad(&call.byte_log_probabilities[f],&grads)));
-        out.push((format!("gradient of byte soft evidence {f}"),grad(&soft.byte_factors.as_ref().unwrap()[f],&grads)));
+        out.push((format!("gradient of byte soft evidence {f}"),grad(&soft.byte_factors.as_ref().unwrap().dense()[f],&grads)));
     }
     out.push(("gradient of gates".into(),grad(&call.gates,&grads)));
     out.push(("gradient of initial gates".into(),grad(&call.initial_gates,&grads)));

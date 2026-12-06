@@ -3,7 +3,7 @@
 use std::{collections::{BTreeMap,HashMap}, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
-use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,FieldEvidence,HeldRows};
+use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,EndpointLogFactors,FieldEvidence,HeldRows};
 use crate::relation_domains::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
@@ -195,20 +195,12 @@ impl FieldReference {
         }
         Ok(output.reshape([self.batch,self.queries,self.maximum]))
     }
-    /// Lift a canonical factor to every legal encoding of its boundary, without
-    /// dividing by the alias count: the aliases describe the same observation.
-    pub(crate) fn alias_factors(&self,canonical:Tensor<3>)->Tensor<4>{
-        let device=canonical.device();let owners=self.batch*self.queries;
-        let canonical=canonical.reshape([owners,self.maximum]);
-        let mut output=Tensor::<2>::zeros([owners,self.width*self.classes],&device);
-        for doc in self.documents.iter(){
-            let count=doc.owners.dims()[0];if count==0{continue;}
-            let values=canonical.clone().select(0,doc.owners.clone()).select(1,doc.canonical.clone());
-            let rows=Tensor::<2>::zeros([count,self.width*self.classes],&device).select_assign(
-                1,doc.addresses.clone(),values,IndexingUpdateOp::Assign);
-            output=output.select_assign(0,doc.owners.clone(),rows,IndexingUpdateOp::Assign);
-        }
-        output.reshape([self.batch,self.queries,self.width,self.classes])
+    /// Keep one factor per boundary until the byte law reads its legal aliases.
+    pub(crate) fn alias_factors(&self,canonical:[Tensor<3>;4])->EndpointLogFactors{
+        EndpointLogFactors {canonical,reference:self.clone()}
+    }
+    pub(crate) fn document_aliases(&self,row:usize,document:usize)->&[Vec<PointerEndpoint>]{
+        &self.documents[self.row_documents[row][document]].aliases
     }
     fn document(&self,owner:usize)->&DocumentReference { &self.documents[self.owner_documents[owner]] }
 }
@@ -785,7 +777,14 @@ impl TripletStep {
         let documents=self.call.documents();
         if documents.iter().all(|document|document.slots.is_empty()) {return Ok(vec![0.0;documents.len()]);}
         let laws=self.own_canonical_marginals(state,state.reference())?;
-        content_changes(state,documents,laws.log_relation.exp(),laws.log_endpoints.map(Tensor::exp))
+        self.content_changes_from_marginals(state,&laws)
+    }
+
+    /// Read content change from the canonical marginals of this call and state.
+    pub fn content_changes_from_marginals(&self,state:&MaskedState,laws:&CanonicalFieldMarginals)->Result<Vec<f64>,String> {
+        let documents=self.call.documents();
+        if documents.iter().all(|document|document.slots.is_empty()) {return Ok(vec![0.0;documents.len()]);}
+        content_changes(state,documents,laws.log_relation.clone().exp(),laws.log_endpoints.clone().map(Tensor::exp))
     }
 }
 

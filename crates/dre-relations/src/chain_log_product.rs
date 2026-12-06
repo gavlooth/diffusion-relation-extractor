@@ -22,7 +22,7 @@ use burn::cubecl::frontend::Tensor as View;
 use burn::prelude::{Shape, Tensor};
 use crate::chain_kernels::finite_shift;
 
-fn threshold(values: usize) -> f32 { values as f32 * (f32::MIN_POSITIVE / f32::EPSILON) }
+pub(crate) fn threshold(values: usize) -> f32 { values as f32 * (f32::MIN_POSITIVE / f32::EPSILON) }
 
 #[backend_extension(Cube, NdArray: cfg(any(test, feature="cpu-oracle")), Autodiff)]
 trait LogProductOps: Backend {

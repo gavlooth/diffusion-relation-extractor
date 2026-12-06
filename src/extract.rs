@@ -941,13 +941,17 @@ impl Extractor {
         for (index,run) in runs.iter_mut().enumerate() {
             for (trajectory,row) in run.runs.iter_mut().enumerate() {row.row=index*trajectories+trajectory;}
         }
-        let source={let _phase=phase("extract_batch_source");
+        let mut source={let _phase=phase("extract_batch_source");
             self.batch_source(&runs.iter().flat_map(|run|std::iter::repeat_n((&run.frame,run.source.as_str()),trajectories)).collect::<Vec<_>>())?};
         let allowed=runs.iter().flat_map(|run|std::iter::repeat_n(run.ontology.allowed.clone(),trajectories)).collect::<Vec<_>>();
         // Each call sets the rows' level and call; a row's previous call's measures carry over (H095).
         let mut priors=runs.iter().enumerate().flat_map(|(index,run)|(0..trajectories).map(move |trajectory|
             CountPriorInput::h070_document(index*trajectories+trajectory,0,run.request.request.source,run.request.request.language,
                 run.request.raw.len(),run.request.request.limits.max_slots))).collect::<Result<Vec<_>,_>>()?;
+        {
+            let _phase=phase("extract_source_projections");
+            self.model.denoiser.prepare_extraction_source(&mut source.cache,&source.context,relations,&priors)?;
+        }
         let mut slots=vec![0;rows];
         let mut frame=self.slot_frame(&source,&allowed,labels,no_relation,&slots)?;
         let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,labels,no_relation)?;
@@ -987,7 +991,12 @@ impl Extractor {
             let prepass={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,
                     relations,&frame.domains,&state,&frame.reference,1.0,&priors,false)?};
-            let content=prepass.content_changes(&state)?;
+            let preopening_marginals=prepass.call.documents().iter().any(|document|!document.slots.is_empty())
+                .then(||prepass.own_canonical_marginals(&state,&frame.reference)).transpose()?;
+            let content=match &preopening_marginals {
+                Some(marginals)=>prepass.content_changes_from_marginals(&state,marginals)?,
+                None=>prepass.content_changes(&state)?,
+            };
             let laws=prepass.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
             let logs=count_logs(laws)?;
             let mut births=vec![None;rows];
@@ -1044,9 +1053,11 @@ impl Extractor {
             let advanced=(0..rows).filter(|&row|births[row].is_some()&&slots[row]>0).collect::<Vec<_>>();
             if !advanced.is_empty() {
                 let _phase=phase("extract_preopening_soft_mask");
-                let marginals=prepass.own_canonical_marginals(&state,&frame.reference)?;
-                state.set_soft_mask_rows(prepass.soft_mask(&marginals,&frame.reference),&advanced);
+                let marginals=preopening_marginals.as_ref().expect("materialized slots have pre-opening marginals");
+                state.set_soft_mask_rows(prepass.soft_mask(marginals,&frame.reference),&advanced);
             }
+            drop(preopening_marginals);
+            drop(prepass);
             for run in runs.iter_mut() {
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     let Some(birth)=&births[row.row] else {continue;};

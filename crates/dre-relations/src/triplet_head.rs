@@ -12,7 +12,7 @@ use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
-use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,HeldRows};
+use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,HeldRows,ProjectedChainSource};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -100,6 +100,12 @@ pub struct CountLawInput {
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
 const REMASK_FEATURES_PER_FIELD:usize=7;
+
+enum RemaskOwners<'a> {
+    None,
+    All,
+    Selected(&'a [usize]),
+}
 
 fn held_remask_features(log_p:f64)->[f32;2] {
     // Keep arbitrarily small probabilities finite while retaining their ordering on the log scale.
@@ -307,6 +313,17 @@ pub struct TripletSourceCache {
     pub token_priors:Option<[Tensor<2>;4]>,
     /// Banded width-W interval scores `[B, T, W]` preserving exact `(start, end)` pairing.
     pub span_band:Option<Tensor<3>>,
+    /// Frozen predictions share the source projections across calls.
+    pub prepared_extraction:Option<PreparedExtractionSource>,
+}
+
+type CountDocument = (usize,usize,(usize,usize));
+
+#[derive(Debug,Clone)]
+pub struct PreparedExtractionSource {
+    tables:ProjectedChainSource,
+    count_documents:Vec<CountDocument>,
+    count_pool:Tensor<2>,
 }
 
 /// One network and circuit call at a masked state.
@@ -382,7 +399,24 @@ impl TripletDenoiser {
             doc_offsets,
             token_priors:None,
             span_band:None,
+            prepared_extraction:None,
         }
+    }
+
+    /// Prepare projections for calls that use this source, relation inventory, and prior order.
+    pub fn prepare_extraction_source(&self,cache:&mut TripletSourceCache,context:&SourcePointerContext,
+        relations:&Tensor<2>,priors:&[CountPriorInput])->Result<(),String> {
+        cache.prepared_extraction=None;
+        if context.values.device().is_autodiff() || relations.device().is_autodiff() {return Ok(());}
+        let count_documents=priors.iter().map(|prior| {
+            let range=context.document_ranges.get(prior.row).and_then(|row|row.get(prior.document)).copied()
+                .ok_or("count prior identifies a missing document")?;
+            Ok((prior.row,prior.document,range))
+        }).collect::<Result<Vec<_>,String>>()?;
+        let count_pool=self.count_document_pool(context,&cache.projected_relays,&cache.doc_offsets,&count_documents);
+        let tables=self.chain_circuit.project_source(context,relations);
+        cache.prepared_extraction=Some(PreparedExtractionSource{tables,count_documents,count_pool});
+        Ok(())
     }
 
     /// The network on a query: per-slot hidden states, Eq.(10) potentials and Eq.(11) gates.
@@ -578,7 +612,8 @@ impl TripletDenoiser {
         ->Result<TripletStep,String>{
         let _component=dre_core::profile::component("triplet_network",||context.values.device());
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
-        let call=self.chain_circuit.call(context,&outputs.heads,temperature);
+        let projected=cache.prepared_extraction.as_ref().map(|source|&source.tables);
+        let call=self.chain_circuit.call_with_source(context,&outputs.heads,temperature,projected);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
             soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,remask_logits:None,
             doc_relays:cache.projected_relays.clone(),doc_offsets:cache.doc_offsets.clone(),
@@ -589,18 +624,49 @@ impl TripletDenoiser {
     pub fn step_with_count_inputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
         reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],train_remasking:bool)->Result<TripletStep,String>{
+        let owners = if train_remasking && state.revealed_indices().iter().flatten().any(Option::is_some) {
+            RemaskOwners::All
+        } else {
+            RemaskOwners::None
+        };
+        self.step_with_count_and_remask(plan,slots,cache,context,relations,domains,state,reference,temperature,priors,owners)
+    }
+
+    /// Train revision on the given physical owners (`row * slots_per_row + slot`) in increasing
+    /// order. Returned revision logits have the original slot layout with zeros elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_count_inputs_for_remask_owners(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
+        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
+        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],owners:&[usize])->Result<TripletStep,String>{
+        if owners.windows(2).any(|pair| pair[0] >= pair[1]) || owners.last().is_some_and(|&owner| owner >= state.owners()) {
+            return Err("revision owners must be distinct, increasing, and inside the slot layout".into());
+        }
+        let owners = match owners.len() {
+            0 => RemaskOwners::None,
+            count if count == state.owners() => RemaskOwners::All,
+            _ => RemaskOwners::Selected(owners),
+        };
+        self.step_with_count_and_remask(plan,slots,cache,context,relations,domains,state,reference,temperature,priors,owners)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_with_count_and_remask(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
+        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
+        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],owners:RemaskOwners<'_>)->Result<TripletStep,String>{
         let mut step=self.step(plan,slots,cache,context,relations,domains,state,reference,temperature)?;
         let chain_docs=step.call.documents();
         if !chain_docs.is_empty() {
             let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
             let pass=step.call.condition_pass(&state.to_chain_evidence(chain_docs));
             step.own_posterior=Some(pass.evidence_posterior());
-            if train_remasking&&state.revealed_indices().iter().flatten().any(Option::is_some) {
-                step.remask_logits=Some(self.remask_logits(&step,state,&pass,&state.held_rows(&step))?);
-            }
+            step.remask_logits = match owners {
+                RemaskOwners::None => None,
+                RemaskOwners::All => Some(self.remask_logits(&step,state,&pass,&state.held_rows(&step))?),
+                RemaskOwners::Selected(owners) => Some(self.remask_logits_at(&step,state,&pass,&state.held_rows(&step),Some(owners))?),
+            };
         }
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
-            Some(self.missing_count_laws(plan,context,&step,state,priors,None)?)};
+            Some(self.missing_count_laws(plan,context,&step,state,priors,None,cache.prepared_extraction.as_ref())?)};
         Ok(step)
     }
 
@@ -608,6 +674,11 @@ impl TripletDenoiser {
     /// state, with gradients only to the revision layers.
     pub fn remask_logits(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows)
         ->Result<Tensor<3>,String>{
+        self.remask_logits_at(step,state,pass,held,None)
+    }
+
+    fn remask_logits_at(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
+        owners:Option<&[usize]>)->Result<Tensor<3>,String>{
         let [batch,queries,_]=step.hidden.dims();
         let device=step.hidden.device();
         let _component=dre_core::profile::component("field_remask_logits",||device.clone());
@@ -642,9 +713,27 @@ impl TripletDenoiser {
         let floats=|values|crate::plan::float(values,dims,&device);
         let features=Tensor::cat(vec![step.hidden.clone().detach(),revealed,supplied,strength,entropy,
             floats(log_probability),floats(event_entropy),floats(has_held_law)],2);
+        let selected = owners.map(|owners| {
+            let count = owners.len();
+            let indices = int(owners.iter().map(|&owner| owner as i32).collect(), [count], &device);
+            (count, indices)
+        });
+        let features = if let Some((count, indices)) = &selected {
+            let width = features.dims()[2];
+            features.reshape([batch*queries,width]).select(0,indices.clone()).reshape([1,*count,width])
+        } else {
+            features
+        };
         let hidden=gelu(project(&self.remask_in,features,self.mixed));
         let hidden=gelu(project(&self.remask_hidden,hidden,self.mixed));
-        Ok(project(&self.remask_out,hidden,self.mixed))
+        let logits=project(&self.remask_out,hidden,self.mixed);
+        Ok(if let Some((count, indices)) = selected {
+            Tensor::zeros([batch*queries,CHAIN_FIELDS],(&device,logits.dtype()))
+                .select_assign(0,indices,logits.reshape([count,CHAIN_FIELDS]),burn::tensor::IndexingUpdateOp::Assign)
+                .reshape(dims)
+        } else {
+            logits
+        })
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
@@ -652,12 +741,13 @@ impl TripletDenoiser {
     pub fn counterfactual_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
         priors:&[CountPriorInput],n_hats:&[usize])->Result<Vec<MissingCountDistribution>,String>{
         if n_hats.len()!=priors.len(){return Err("one counterfactual n_hat is required per count prior".into());}
-        self.missing_count_laws(plan,context,step,state,priors,Some(n_hats))
+        self.missing_count_laws(plan,context,step,state,priors,Some(n_hats),None)
     }
 
     fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
-        priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<MissingCountDistribution>,String>{
-        let inputs=self.count_law_inputs_at(plan,context,step,state,priors,n_hat_override)?;
+        priors:&[CountPriorInput],n_hat_override:Option<&[usize]>,prepared:Option<&PreparedExtractionSource>)
+        ->Result<Vec<MissingCountDistribution>,String>{
+        let inputs=self.count_law_inputs_at(plan,context,step,state,priors,n_hat_override,prepared)?;
         if inputs.is_empty(){return Ok(Vec::new());}
         let log_probabilities=self.count_log_probabilities(&inputs,&context.values.device());
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
@@ -672,11 +762,59 @@ impl TripletDenoiser {
     /// entry per prior in its order: the inputs of `count_log_probabilities`.
     pub fn count_law_inputs(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
         priors:&[CountPriorInput])->Result<Vec<CountLawInput>,String>{
-        self.count_law_inputs_at(plan,context,step,state,priors,None)
+        self.count_law_inputs_at(plan,context,step,state,priors,None,None)
+    }
+
+    fn count_document_pool(&self,context:&SourcePointerContext,doc_relays:&Option<Tensor<3>>,
+        doc_offsets:&[usize],documents:&[CountDocument])->Tensor<2> {
+        let device=context.values.device();
+        let h=self.hidden;
+        let n_docs=documents.len();
+        if n_docs==0 {return Tensor::zeros([0,COUNT_POOL_HEADS*h],&device);}
+        let [h_batch,h_tokens,_]=context.h_final.dims();
+        let relay_width=doc_relays.as_ref().map_or(0,|relays|relays.dims()[1]);
+        let flat_doc_bank=match doc_relays {
+            Some(relays)=>{
+                let [total_docs,r,_]=relays.dims();
+                Tensor::cat(vec![
+                    context.h_final.clone().reshape([h_batch*h_tokens,h]),
+                    relays.clone().reshape([total_docs*r,h]),
+                ],0)
+            }
+            None=>context.h_final.clone().reshape([h_batch*h_tokens,h]),
+        };
+        let relay_base=h_batch*h_tokens;
+        let max_doc_items=documents.iter().map(|&(_,_,(first,last))|last+1-first+relay_width).max().unwrap_or(1);
+        let mut doc_indices=vec![0i32;n_docs*max_doc_items];
+        let mut doc_padded=vec![true;n_docs*max_doc_items];
+        for (doc_i,&(row,document,(first,last))) in documents.iter().enumerate() {
+            let row_base=row*h_tokens;
+            let mut pos=doc_i*max_doc_items;
+            for tok in first..=last {
+                doc_indices[pos]=(row_base+tok) as i32;
+                doc_padded[pos]=false;
+                pos+=1;
+            }
+            if relay_width>0 {
+                let flat_doc=doc_offsets[row]+document;
+                let r_start=relay_base+flat_doc*relay_width;
+                for r_i in 0..relay_width {
+                    doc_indices[pos]=(r_start+r_i) as i32;
+                    doc_padded[pos]=false;
+                    pos+=1;
+                }
+            }
+        }
+        let doc_items=flat_doc_bank.select(0,int(doc_indices,[n_docs*max_doc_items],&device)).reshape([n_docs,max_doc_items,h]);
+        let doc_scores=project(&self.count_doc_pool,doc_items.clone(),self.mixed).swap_dims(1,2);
+        let doc_mask=crate::plan::boolean(doc_padded,[n_docs,1,max_doc_items],&device).expand([n_docs,COUNT_POOL_HEADS,max_doc_items]);
+        let doc_weights=burn::tensor::activation::softmax(doc_scores.mask_fill(doc_mask,f32::NEG_INFINITY),2);
+        doc_weights.matmul(doc_items).reshape([n_docs,COUNT_POOL_HEADS*h])
     }
 
     fn count_law_inputs_at(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
-        priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<CountLawInput>,String>{
+        priors:&[CountPriorInput],n_hat_override:Option<&[usize]>,prepared:Option<&PreparedExtractionSource>)
+        ->Result<Vec<CountLawInput>,String>{
         let expected= (0..plan.batch()).map(|row|plan.documents_in_row(row)).sum::<usize>();
         if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
         let device=context.values.device();let h=self.hidden;
@@ -717,45 +855,11 @@ impl TripletDenoiser {
         }
         let n_docs=meta.len();
         if n_docs==0 {return Ok(Vec::new());}
-        let [h_batch,h_tokens,_]=context.h_final.dims();
-        let relay_width=step.doc_relays.as_ref().map_or(0,|relays|relays.dims()[1]);
-        let flat_doc_bank=match &step.doc_relays {
-            Some(relays)=>{
-                let [total_docs,r,_]=relays.dims();
-                Tensor::cat(vec![
-                    context.h_final.clone().reshape([h_batch*h_tokens,h]),
-                    relays.clone().reshape([total_docs*r,h]),
-                ],0)
-            }
-            None=>context.h_final.clone().reshape([h_batch*h_tokens,h]),
+        let documents=meta.iter().map(|(prior,_,_,_,_,_,_,range)|(prior.row,prior.document,*range));
+        let doc_pooled=match prepared {
+            Some(prepared) if documents.clone().eq(prepared.count_documents.iter().copied())=>prepared.count_pool.clone(),
+            _=>self.count_document_pool(context,&step.doc_relays,&step.doc_offsets,&documents.collect::<Vec<_>>()),
         };
-        let relay_base=h_batch*h_tokens;
-        let max_doc_items=meta.iter().map(|(_,_,_,_,_,_,_,(first,last))|last+1-first+relay_width).max().unwrap_or(1);
-        let mut doc_indices=vec![0i32;n_docs*max_doc_items];
-        let mut doc_padded=vec![true;n_docs*max_doc_items];
-        for (doc_i,(prior,_,_,_,_,_,_,(first,last))) in meta.iter().enumerate() {
-            let row_base=prior.row*h_tokens;
-            let mut pos=doc_i*max_doc_items;
-            for tok in *first..=*last {
-                doc_indices[pos]=(row_base+tok) as i32;
-                doc_padded[pos]=false;
-                pos+=1;
-            }
-            if relay_width>0 {
-                let flat_doc=step.doc_offsets[prior.row]+prior.document;
-                let r_start=relay_base+flat_doc*relay_width;
-                for r_i in 0..relay_width {
-                    doc_indices[pos]=(r_start+r_i) as i32;
-                    doc_padded[pos]=false;
-                    pos+=1;
-                }
-            }
-        }
-        let doc_items=flat_doc_bank.select(0,int(doc_indices,[n_docs*max_doc_items],&device)).reshape([n_docs,max_doc_items,h]);
-        let doc_scores=project(&self.count_doc_pool,doc_items.clone(),self.mixed).swap_dims(1,2);
-        let doc_mask=crate::plan::boolean(doc_padded,[n_docs,1,max_doc_items],&device).expand([n_docs,COUNT_POOL_HEADS,max_doc_items]);
-        let doc_weights=burn::tensor::activation::softmax(doc_scores.mask_fill(doc_mask,f32::NEG_INFINITY),2);
-        let doc_pooled=doc_weights.matmul(doc_items).reshape([n_docs,COUNT_POOL_HEADS*h]);
         let nonempty:Vec<usize>=meta.iter().enumerate().filter_map(|(i,(_,slots,..))|(!slots.is_empty()).then_some(i)).collect();
         let slot_pooled_batch=(!nonempty.is_empty()).then(||{
             let n_nonempty=nonempty.len();
@@ -973,7 +1077,7 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Ten
     let relation_strength=column(0)*relation_kappa;
     FieldLogFactors {
         relation:mask.evidence_relation.clone()*relation_strength,
-        endpoints:std::array::from_fn(|field|{
+        endpoints:reference.alias_factors(std::array::from_fn(|field|{
             let alpha=column(field+1)*endpoint_kappa.clone();
             let p=mask.positive_canonical[field].clone();
             let active=p.clone().sum_dim(2).greater_elem(0.5).bool_and(alpha.clone().greater_elem(0.0));
@@ -982,9 +1086,8 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Ten
             let shift=max_term.mask_fill(active.clone().bool_not(),0.0);
             let renyi_log_z=((p*(term.clone()-shift.clone()).exp()).sum_dim(2).clamp_min(1e-30).log()+shift)
                 .mask_fill(active.clone().bool_not(),0.0);
-            let centered=(term-renyi_log_z).mask_fill(active.bool_not(),0.0);
-            reference.alias_factors(centered)
-        }),
+            (term-renyi_log_z).mask_fill(active.bool_not(),0.0)
+        })),
     }
 }
 
