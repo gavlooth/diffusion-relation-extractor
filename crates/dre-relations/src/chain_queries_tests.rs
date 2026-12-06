@@ -548,14 +548,21 @@ fn h158_streaming_ordered_pair_ffbs_keeps_the_keyed_draw_across_chunks_cpu() {
 
 #[test]
 fn h158_streaming_ordered_pair_byte_draws_match_the_copied_bank_cpu() {
+    use crate::chain_circuit::{ByteLaw, FactoredByteLaw};
     let device=Device::cpu();
-    let law=float(vec![-0.1,-1.7,-2.3,-0.5,-1.9,-4.0,-0.7,-2.6],[1,1,4,2],&device);
+    let factored=FactoredByteLaw {
+        query:float(vec![0.1,-0.3],[1,1,2],&device),
+        source:float(vec![-0.1,-1.7,-2.3,-0.5,-1.9,-4.0,-0.7,-2.6],[1,4,2],&device),
+        outside:crate::plan::boolean(vec![false;8],[1,4,2],&device),
+        tilt:None,
+    };
+    let dense=ByteLaw::Factored(factored.clone()).rows(&[(0,0)]).reshape([1,1,4,2]);
     let temperature=0.4;
     let bank=|log_bytes|DrawBank{
         event:vec![-0.2,-0.4,-0.7,-1.0],table:Vec::new(),log_bytes:Some(log_bytes),byte_sum:None,table_rows:1,
     };
-    let reference=bank(DrawBytes::Copied(host(law.clone()/f64::from(temperature))));
-    let streamed=bank(DrawBytes::ByRow{tensor:law,temperature});
+    let reference=bank(DrawBytes{law:ByteLaw::Dense(dense),temperature});
+    let streamed=bank(DrawBytes{law:ByteLaw::Factored(factored),temperature});
     let points=[point(3,0),point(1,1),point(0,0),point(1,0),point(0,0)];
     for except in [false,true] {
         for u in [0.0,0.2,0.5,0.999] {

@@ -271,9 +271,9 @@ impl CircuitMomentum {
             return (next,Accumulation {targets:update.targets,pending_targets,completed_steps,step:None});
         }
         let beta=crate::config::CIRCUIT_FLOW_MOMENTUM;
-        let folded_positive=self.positive.folded(&positive.divided(documents),beta);
-        let folded_negative=self.negative.folded(&negative.divided(documents),beta);
-        let folded_reach=self.reach.folded(&reach.divided(documents),beta);
+        let folded_positive=self.positive.folded(positive.divided(documents),beta);
+        let folded_negative=self.negative.folded(negative.divided(documents),beta);
+        let folded_reach=self.reach.folded(reach.divided(documents),beta);
         let scale=1.0-beta.powi((completed_steps+1) as i32);
         let (initial,transition)=folded_reach.divided(scale);
         let step=CircuitStep {flows:ChainFlows {positive:flow_set(folded_positive.divided(scale)),negative:flow_set(folded_negative.divided(scale))},
@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn wave5a_intrinsic_edge_updates_are_independent_and_row_stochastic_cpu() {
         const S:usize=8;
-        let device=Device::cpu();
+        let device=Device::cpu().autodiff();
         let mut circuit=dre_relations::chain_circuit::ChainCircuitConfig::new(4).with_states(S).with_gate_groups(2).init(&device);
         let id=circuit.transition.id;
         let current=host(circuit.transition.val());

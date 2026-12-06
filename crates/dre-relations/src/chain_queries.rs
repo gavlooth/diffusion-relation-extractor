@@ -544,7 +544,7 @@ impl ConditionPass {
         let fields=(0..CHAIN_FIELDS).filter(|&f|at.iter().flatten().any(|flags|flags[f])).collect::<Vec<_>>();
         let none=|columns:usize|Tensor::<2>::full([documents*slots,columns],f32::NEG_INFINITY,&device);
         let mut laws=fields.iter().map(|&field|(field,none(r),
-            std::array::from_fn(|f|{let [_,_,t,c]=base.byte_dims(f);none(t*c)})))
+            std::array::from_fn::<_,4,_>(|f|{let [_,_,t,c]=base.byte_dims(f);none(t*c)})))
             .collect::<Vec<_>>();
         let mut checks=Vec::new();
         self.visit_left_out_chunks(at,held,self.left_out_group_rows(group_elements),|field,d,group,z,p,a|{

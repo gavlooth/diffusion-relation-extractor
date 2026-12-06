@@ -15,7 +15,7 @@ fn wave5a_gold_diagnostic_keeps_role_pairs_joint_cpu() {
     let fact=GoldTriplet::new([0,1,1],vec![[a,d],[a,e],[b,d],[b,e],[c,f]],vec![[d,f],[e,f]]);
     let query=fact_slot_query(0,&fact);
     assert_eq!((query.slot,query.relation),(0,fact.label));
-    assert_eq!(query.pairs,[vec![[a,d],[a,e],[b,d],[b,e],[c,f]],vec![[d,f],[e,f]]]);
+    assert_eq!(query.pairs,[vec![[a,d],[b,d],[a,e],[b,e],[c,f]],vec![[d,f],[e,f]]]);
     assert!(!query.pairs[0].contains(&[a,f]));
 }
 

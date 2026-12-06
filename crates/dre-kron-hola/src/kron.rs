@@ -1,5 +1,7 @@
-//! F32 KronLSTM recurrence, one 64-lane workgroup per scan row and head.
-//! Each lane owns one value column. Backward replays one chunk from a
+//! F32 KronLSTM recurrence, one workgroup per scan row and head.
+//! GPU lanes each own a value column. One CPU unit owns all columns of its row
+//! and head because CPU workgroup barriers spin across pinned workers.
+//! Backward replays one chunk from a
 //! boundary checkpoint; it never reconstructs a state by dividing by alpha.
 //! `erase` and `write` are sigmoid-activated affine gates, including their
 //! learned per-head biases. The shared mixer projections apply those biases;
@@ -126,132 +128,160 @@ fn forward_kernel(
     mut auxiliary: ComptimeOption<&mut View<f32>>,
     #[comptime] chunk: usize,
     #[comptime] plane_width: usize,
+    #[comptime] lanes: usize,
 ) {
-    let j = UNIT_POS as usize;
-    let head = CUBE_POS as usize;
-    let h = head % q.shape(2);
-    let b = head / q.shape(2);
-    if b >= q.shape(0) {
-        terminate!();
-    }
+    let lane = UNIT_POS as usize;
+    let group = CUBE_POS as usize;
+    let head = group % q.shape(2);
+    let batch = group / q.shape(2);
+    if batch >= q.shape(0) { terminate!(); }
     let time = q.shape(1);
     let heads = q.shape(2);
-    let chunks = (time + chunk - 1) / chunk;
+    let chunks = (time + chunk - 1usize) / chunk;
     let output_len = q.shape(0) * time * heads * V;
-    let packed_stride = packed.stride(0);
-    let mut state = Array::<f32>::new(K);
-    let partials = comptime!(V / plane_width);
-    let mut reduction = Shared::<[f32]>::new_slice(partials * 2);
-    let mut keys = Shared::<[f32]>::new_slice(2 * K);
-    let mut i = 0usize;
-    while i < K {
-        state[i] = 0.0f32;
-        i += 1;
+    let columns = comptime!(V / lanes);
+    let partials = comptime!(lanes / plane_width);
+    let mut state = Array::<f32>::new(K * columns);
+    let mut values = Array::<f32>::new(columns);
+    let mut reduction = Shared::<[f32]>::new_slice(partials * 2usize);
+    let mut keys = Shared::<[f32]>::new_slice(2usize * K);
+
+    let mut component = 0usize;
+    while component < K * columns {
+        state[component] = 0.0f32;
+        component += 1usize;
     }
+    let mut key_channel = lane;
+    while key_channel < K {
+        keys[key_channel] = k[ix(k, batch, 0usize, head, key_channel)];
+        key_channel += lanes;
+    }
+    if comptime!(lanes > 1) { sync_cube(); }
+
     let mut t = 0usize;
-    if j < K { keys[j] = k[ix(k, b, t, h, j)]; }
-    sync_cube();
     while t < time {
         let key_base = (t % 2usize) * K;
-        #[comptime]
-        if let ComptimeOption::Some(checkpoint) = checkpoint.as_mut() {
-            if t % chunk == 0 {
-                let stride = checkpoint.stride(0);
-                i = 0;
-                while i < K {
-                    let dst = (((head * chunks + t / chunk) * K + i) * V + j) * stride;
-                    checkpoint[dst] = state[i];
-                    i += 1;
-                }
-            }
-        }
-        let active = valid[b * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
-        let restarting = reset[b * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
-        let mut value = 0.0f32;
+        let token = (batch * time + t) * heads + head;
+        let active = valid[batch * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
+        let restarting = reset[batch * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
         let mut bilinear = 0.0f32;
         let mut key_square = 0.0f32;
-        if active {
-            value = v[ix(v, b, t, h, j)];
-            i = 0;
-            while i < K {
-                let key = keys[key_base + i];
-                state[i] = if restarting {
-                    0.0f32
-                } else {
-                    state[i] * alpha[ix(alpha, b, t, h, i)]
-                };
-                bilinear += key * state[i] * value;
-                key_square += key * key;
-                i += 1;
+        let mut value_square = 0.0f32;
+
+        let mut col = 0usize;
+        while col < columns {
+            let channel = lane + col * lanes;
+            #[comptime]
+            if let ComptimeOption::Some(checkpoint) = checkpoint.as_mut() {
+                if t % chunk == 0usize {
+                    let mut i = 0usize;
+                    while i < K {
+                        let dst = (((group * chunks + t / chunk) * K + i) * V + channel) * checkpoint.stride(0);
+                        checkpoint[dst] = state[col * K + i];
+                        i += 1usize;
+                    }
+                }
             }
+            values[col] = 0.0f32;
+            if active {
+                let value = v[ix(v, batch, t, head, channel)];
+                values[col] = value;
+                value_square += value * value;
+                let mut i = 0usize;
+                while i < K {
+                    let key = keys[key_base + i];
+                    let at = col * K + i;
+                    let previous = if restarting { 0.0f32 } else { state[at] * alpha[ix(alpha, batch, t, head, i)] };
+                    state[at] = previous;
+                    bilinear += key * previous * value;
+                    if col == 0usize { key_square += key * key; }
+                    i += 1usize;
+                }
+            }
+            col += 1usize;
         }
-        let mut value_square = value * value;
         if comptime!(plane_width > 1) {
             bilinear = plane_sum(bilinear);
             value_square = plane_sum(value_square);
         }
-        if j % plane_width == 0usize {
-            let partial = j / plane_width;
-            reduction[partial] = bilinear;
-            reduction[partials + partial] = value_square;
-        }
-        sync_cube();
-        let mut stride = (partials / 2).runtime();
-        while stride > 1usize {
-            if j < stride {
-                reduction[j] += reduction[j + stride];
-                reduction[partials + j] += reduction[partials + j + stride];
+        if comptime!(lanes > 1) {
+            if lane % plane_width == 0usize {
+                let part = lane / plane_width;
+                reduction[part] = bilinear;
+                reduction[partials + part] = value_square;
             }
             sync_cube();
-            stride /= 2;
-        }
-        let mut p = reduction[0usize];
-        let mut norm_square = reduction[partials];
-        if comptime!(partials > 1) {
-            p += reduction[1usize];
-            norm_square += reduction[partials + 1usize];
-        }
-        let key_norm = f32::sqrt(key_square);
-        let value_norm = f32::sqrt(norm_square);
-        let mut correction = 0.0f32;
-        if active {
-            correction = write[ix(write, b, t, h, 0)] - erase[ix(erase, b, t, h, 0)] * p;
-        }
-        // Load the next key during the barrier that finishes this token’s reduction.
-        if j < K && t + 1usize < time {
-            let dst = K - key_base + j;
-            keys[dst] = k[ix(k, b, t + 1usize, h, j)];
-        }
-        sync_cube();
-        let mut output = 0.0f32;
-        if active {
-            i = 0;
-            while i < K {
-                state[i] += correction * keys[key_base + i] * value;
-                output += q[ix(q, b, t, h, i)] * state[i];
-                i += 1;
+            // The unpaired middle element of an odd count stays in the live prefix.
+            let mut live = partials.runtime();
+            while live > 2usize {
+                let pairs = live / 2usize;
+                let next = live - pairs;
+                if lane < pairs {
+                    reduction[lane] += reduction[lane + next];
+                    reduction[partials + lane] += reduction[partials + lane + next];
+                }
+                sync_cube();
+                live = next;
+            }
+            bilinear = reduction[0usize];
+            value_square = reduction[partials];
+            if comptime!(partials > 1) {
+                bilinear += reduction[1usize];
+                value_square += reduction[partials + 1usize];
             }
         }
-        let token = (b * time + t) * heads + h;
-        let dst = (token * V + j) * packed_stride;
-        packed[dst] = output / f32::sqrt(K as f32);
-        if j == 0 {
+        let key_norm = f32::sqrt(key_square);
+        let value_norm = f32::sqrt(value_square);
+        let mut correction = 0.0f32;
+        if active {
+            correction = write[ix(write, batch, t, head, 0usize)] - erase[ix(erase, batch, t, head, 0usize)] * bilinear;
+        }
+        if t + 1usize < time {
+            let mut i = lane;
+            while i < K {
+                let dst = K - key_base + i;
+                keys[dst] = k[ix(k, batch, t + 1usize, head, i)];
+                i += lanes;
+            }
+        }
+        // All lanes finish reading the reduction before the next token can reuse it.
+        if comptime!(lanes > 1) { sync_cube(); }
+
+        let packed_stride = packed.stride(0);
+        col = 0usize;
+        while col < columns {
+            let channel = lane + col * lanes;
+            let mut output = 0.0f32;
+            if active {
+                let mut i = 0usize;
+                while i < K {
+                    let at = col * K + i;
+                    state[at] += correction * keys[key_base + i] * values[col];
+                    output += q[ix(q, batch, t, head, i)] * state[at];
+                    i += 1usize;
+                }
+            }
+            let dst = (token * V + channel) * packed_stride;
+            packed[dst] = output / f32::sqrt(K as f32);
+            col += 1usize;
+        }
+        if lane == 0usize {
             #[comptime]
             if let ComptimeOption::Some(auxiliary) = auxiliary.as_mut() {
                 let stride = auxiliary.stride(0);
-                let dst = (token * 4) * stride;
+                let dst = token * 4usize * stride;
                 auxiliary[dst] = correction;
-                let dst = (token * 4 + 1) * stride;
-                auxiliary[dst] = p;
-                let dst = (token * 4 + 2) * stride;
+                let dst = dst + stride;
+                auxiliary[dst] = bilinear;
+                let dst = dst + stride;
                 auxiliary[dst] = key_norm;
-                let dst = (token * 4 + 3) * stride;
+                let dst = dst + stride;
                 auxiliary[dst] = value_norm;
             }
             let dst = (output_len + token) * packed_stride;
             packed[dst] = f32::abs(correction) * key_norm * value_norm;
         }
-        t += 1;
+        t += 1usize;
     }
 }
 
@@ -276,146 +306,171 @@ fn backward_kernel(
     dw: &mut View<f32>,
     #[comptime] chunk: usize,
     #[comptime] plane_width: usize,
+    #[comptime] lanes: usize,
 ) {
-    let j = UNIT_POS as usize;
-    let head = CUBE_POS as usize;
-    let h = head % q.shape(2);
-    let b = head / q.shape(2);
-    if b >= q.shape(0) {
-        terminate!();
-    }
+    let lane = UNIT_POS as usize;
+    let group = CUBE_POS as usize;
+    let head = group % q.shape(2);
+    let batch = group / q.shape(2);
+    if batch >= q.shape(0) { terminate!(); }
     let time = q.shape(1);
     let heads = q.shape(2);
-    let chunks = (time + chunk - 1) / chunk;
+    let chunks = (time + chunk - 1usize) / chunk;
     let output_len = q.shape(0) * time * heads * V;
-    let replay_stride = replay.stride(0);
-    let mut state = Array::<f32>::new(K);
-    let mut adjoint = Array::<f32>::new(K);
-    let partials = comptime!(V / plane_width);
+    let columns = comptime!(V / lanes);
+    let partials = comptime!(lanes / plane_width);
+    let mut state = Array::<f32>::new(K * columns);
+    let mut adjoint = Array::<f32>::new(K * columns);
+    let mut values = Array::<f32>::new(columns);
+    let mut hidden_grads = Array::<f32>::new(columns);
+    let mut value_grads = Array::<f32>::new(columns);
     let mut scalar = Shared::<[f32]>::new_slice(partials);
-    let mut channels = Shared::<[f32]>::new_slice(3 * K * partials);
+    let mut channels = Shared::<[f32]>::new_slice(3usize * K * partials);
     let mut keys = Shared::<[f32]>::new_slice(chunk * K);
-    let mut i = 0usize;
-    while i < K {
-        adjoint[i] = 0.0f32;
-        i += 1;
+    let replay_stride = replay.stride(0);
+
+    let mut component = 0usize;
+    while component < K * columns {
+        adjoint[component] = 0.0f32;
+        component += 1usize;
     }
-    let mut c = chunks;
-    while c > 0 {
-        c -= 1;
-        i = 0;
-        while i < K {
-            state[i] = checkpoint[(((head * chunks + c) * K + i) * V + j) * checkpoint.stride(0)];
-            i += 1;
-        }
-        let mut offset = j;
-        while offset < chunk * K {
-            let t = c * chunk + offset / K;
-            if t < time { keys[offset] = k[ix(k, b, t, h, offset % K)]; }
-            offset += V;
-        }
-        sync_cube();
-        let mut r = 0usize;
-        while r < chunk && c * chunk + r < time {
-            let t = c * chunk + r;
-            let token = (b * time + t) * heads + h;
-            let active = valid[b * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
-            let restarting = reset[b * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
-            let correction = auxiliary[(token * 4) * auxiliary.stride(0)];
-            let mut value = 0.0f32;
-            if active { value = v[ix(v, b, t, h, j)]; }
-            i = 0;
+    let mut chunk_index = chunks;
+    while chunk_index > 0usize {
+        chunk_index -= 1usize;
+        let mut col = 0usize;
+        while col < columns {
+            let channel = lane + col * lanes;
+            let mut i = 0usize;
             while i < K {
-                // This value column is read and written by this invocation only.
-                let dst = (((head * chunk + r) * K + i) * V + j) * replay_stride;
-                replay[dst] = state[i];
-                if active {
-                    let bar = if restarting {
-                        0.0f32
-                    } else {
-                        alpha[ix(alpha, b, t, h, i)] * state[i]
-                    };
-                    state[i] = bar + correction * keys[r * K + i] * value;
-                }
-                i += 1;
+                let at = (((group * chunks + chunk_index) * K + i) * V + channel) * checkpoint.stride(0);
+                state[col * K + i] = checkpoint[at];
+                i += 1usize;
             }
-            r += 1;
+            col += 1usize;
         }
-        while r > 0 {
-            r -= 1;
-            let t = c * chunk + r;
-            let token = (b * time + t) * heads + h;
-            let active = valid[b * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
-            let restarting = reset[b * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
-            let correction = auxiliary[(token * 4) * auxiliary.stride(0)];
-            let p = auxiliary[(token * 4 + 1) * auxiliary.stride(0)];
-            let key_norm = auxiliary[(token * 4 + 2) * auxiliary.stride(0)];
-            let value_norm = auxiliary[(token * 4 + 3) * auxiliary.stride(0)];
-            let mut value = 0.0f32;
-            let mut dy = 0.0f32;
+        let mut offset = lane;
+        while offset < chunk * K {
+            let t = chunk_index * chunk + offset / K;
+            if t < time { keys[offset] = k[ix(k, batch, t, head, offset % K)]; }
+            offset += lanes;
+        }
+        if comptime!(lanes > 1) { sync_cube(); }
+
+        let mut r = 0usize;
+        while r < chunk && chunk_index * chunk + r < time {
+            let t = chunk_index * chunk + r;
+            let token = (batch * time + t) * heads + head;
+            let active = valid[batch * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
+            let restarting = reset[batch * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
+            let correction = auxiliary[token * 4usize * auxiliary.stride(0)];
+
+            col = 0usize;
+            while col < columns {
+                let channel = lane + col * lanes;
+                let mut value = 0.0f32;
+                if active { value = v[ix(v, batch, t, head, channel)]; }
+                let mut i = 0usize;
+                while i < K {
+                    let at = col * K + i;
+                    let dst = (((group * chunk + r) * K + i) * V + channel) * replay_stride;
+                    replay[dst] = state[at];
+                    if active {
+                        let previous = if restarting { 0.0f32 } else { alpha[ix(alpha, batch, t, head, i)] * state[at] };
+                        state[at] = previous + correction * keys[r * K + i] * value;
+                    }
+                    i += 1usize;
+                }
+                col += 1usize;
+            }
+            r += 1usize;
+        }
+
+        while r > 0usize {
+            r -= 1usize;
+            let t = chunk_index * chunk + r;
+            let token = (batch * time + t) * heads + head;
+            let active = valid[batch * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
+            let restarting = reset[batch * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
+            let correction = auxiliary[token * 4usize * auxiliary.stride(0)];
+            let bilinear = auxiliary[(token * 4usize + 1usize) * auxiliary.stride(0)];
+            let key_norm = auxiliary[(token * 4usize + 2usize) * auxiliary.stride(0)];
+            let value_norm = auxiliary[(token * 4usize + 3usize) * auxiliary.stride(0)];
             let mut beta = 0.0f32;
             let mut score_grad = 0.0f32;
-            let mut dr = 0.0f32;
             if active {
-                value = v[ix(v, b, t, h, j)];
-                beta = erase[ix(erase, b, t, h, 0)];
-                dy = upstream[(token * V + j) * upstream.stride(0)] / f32::sqrt(K as f32);
+                beta = erase[ix(erase, batch, t, head, 0usize)];
                 score_grad = upstream[(output_len + token) * upstream.stride(0)];
-                i = 0;
-                while i < K {
-                    adjoint[i] += q[ix(q, b, t, h, i)] * dy;
-                    dr += adjoint[i] * keys[r * K + i] * value;
-                    i += 1;
+            }
+            let mut dr = 0.0f32;
+            col = 0usize;
+            while col < columns {
+                let channel = lane + col * lanes;
+                values[col] = 0.0f32;
+                hidden_grads[col] = 0.0f32;
+                value_grads[col] = 0.0f32;
+                if active {
+                    let value = v[ix(v, batch, t, head, channel)];
+                    let dy = upstream[(token * V + channel) * upstream.stride(0)] / f32::sqrt(K as f32);
+                    values[col] = value;
+                    hidden_grads[col] = dy;
+                    let mut i = 0usize;
+                    while i < K {
+                        let at = col * K + i;
+                        adjoint[at] += q[ix(q, batch, t, head, i)] * dy;
+                        dr += adjoint[at] * keys[r * K + i] * value;
+                        i += 1usize;
+                    }
                 }
+                col += 1usize;
             }
             if comptime!(plane_width > 1) { dr = plane_sum(dr); }
-            if j % plane_width == 0usize { scalar[j / plane_width] = dr; }
-            sync_cube();
-            let mut stride = (partials / 2).runtime();
-            while stride > 1usize {
-                if j < stride {
-                    scalar[j] += scalar[j + stride];
-                }
+            if comptime!(lanes > 1) {
+                if lane % plane_width == 0usize { scalar[lane / plane_width] = dr; }
                 sync_cube();
-                stride /= 2;
+                let mut live = partials.runtime();
+                while live > 2usize {
+                    let pairs = live / 2usize;
+                    let next = live - pairs;
+                    if lane < pairs { scalar[lane] += scalar[lane + next]; }
+                    sync_cube();
+                    live = next;
+                }
+                dr = scalar[0usize];
+                if comptime!(partials > 1) { dr += scalar[1usize]; }
             }
-            let mut sign = 0.0f32;
-            if correction > 0.0f32 {
-                sign = 1.0f32;
-            } else if correction < 0.0f32 {
-                sign = -1.0f32;
-            }
-            dr = scalar[0usize];
-            if comptime!(partials > 1) { dr += scalar[1usize]; }
+            let sign = if correction > 0.0f32 { 1.0f32 } else if correction < 0.0f32 { -1.0f32 } else { 0.0f32 };
             dr += score_grad * sign * key_norm * value_norm;
             let mut key_score_scale = 0.0f32;
             let mut value_score_scale = 0.0f32;
-            if key_norm > 0.0f32 {
-                key_score_scale = score_grad * f32::abs(correction) * value_norm / key_norm;
-            }
-            if value_norm > 0.0f32 {
-                value_score_scale = score_grad * f32::abs(correction) * key_norm / value_norm;
-            }
-            let mut value_grad = 0.0f32;
-            i = 0;
+            if key_norm > 0.0f32 { key_score_scale = score_grad * f32::abs(correction) * value_norm / key_norm; }
+            if value_norm > 0.0f32 { value_score_scale = score_grad * f32::abs(correction) * key_norm / value_norm; }
+
+            let mut i = 0usize;
             while i < K {
                 let mut query_grad = 0.0f32;
                 let mut key_grad = 0.0f32;
                 let mut decay_grad = 0.0f32;
                 if active {
                     let key = keys[r * K + i];
-                    let decay = alpha[ix(alpha, b, t, h, i)];
-                    let previous = replay[(((head * chunk + r) * K + i) * V + j) * replay_stride];
-                    let bar = if restarting { 0.0f32 } else { decay * previous };
-                    query_grad = (bar + correction * key * value) * dy;
-                    key_grad = correction * adjoint[i] * value - beta * dr * bar * value;
-                    value_grad += correction * adjoint[i] * key - beta * dr * bar * key;
-                    let dbar = adjoint[i] - beta * dr * key * value;
-                    if restarting {
-                        adjoint[i] = 0.0f32;
-                    } else {
-                        decay_grad = dbar * previous;
-                        adjoint[i] = decay * dbar;
+                    let decay = alpha[ix(alpha, batch, t, head, i)];
+                    col = 0usize;
+                    while col < columns {
+                        let channel = lane + col * lanes;
+                        let at = col * K + i;
+                        let value = values[col];
+                        let previous = replay[(((group * chunk + r) * K + i) * V + channel) * replay_stride];
+                        let bar = if restarting { 0.0f32 } else { decay * previous };
+                        query_grad += (bar + correction * key * value) * hidden_grads[col];
+                        key_grad += correction * adjoint[at] * value - beta * dr * bar * value;
+                        value_grads[col] += correction * adjoint[at] * key - beta * dr * bar * key;
+                        let dbar = adjoint[at] - beta * dr * key * value;
+                        if restarting {
+                            adjoint[at] = 0.0f32;
+                        } else {
+                            decay_grad += dbar * previous;
+                            adjoint[at] = decay * dbar;
+                        }
+                        col += 1usize;
                     }
                 }
                 if comptime!(plane_width > 1) {
@@ -423,57 +478,72 @@ fn backward_kernel(
                     key_grad = plane_sum(key_grad);
                     decay_grad = plane_sum(decay_grad);
                 }
-                if j % plane_width == 0usize {
-                    let partial = j / plane_width;
-                    channels[i * partials + partial] = query_grad;
-                    channels[(K + i) * partials + partial] = key_grad;
-                    channels[(2 * K + i) * partials + partial] = decay_grad;
+                if comptime!(lanes == 1) {
+                    let dst = token * K + i;
+                    dq[dst] = query_grad;
+                    let mut direct = 0.0f32;
+                    if active { direct = key_score_scale * keys[r * K + i]; }
+                    dk[dst] = key_grad + direct;
+                    da[dst] = decay_grad;
+                } else if lane % plane_width == 0usize {
+                    let part = lane / plane_width;
+                    channels[i * partials + part] = query_grad;
+                    channels[(K + i) * partials + part] = key_grad;
+                    channels[(2usize * K + i) * partials + part] = decay_grad;
                 }
-                i += 1;
+                i += 1usize;
             }
-            sync_cube();
-            if j < K {
-                let key_index = token * K + j;
-                let mut query_total = channels[j * partials];
-                let mut key_total = channels[(K + j) * partials];
-                let mut decay_total = channels[(2 * K + j) * partials];
-                if comptime!(partials > 1) {
+            if comptime!(lanes > 1) {
+                sync_cube();
+                if lane < K {
+                    let mut query_total = channels[lane * partials];
+                    let mut key_total = channels[(K + lane) * partials];
+                    let mut decay_total = channels[(2usize * K + lane) * partials];
                     let mut part = 1usize;
                     while part < partials {
-                        query_total += channels[j * partials + part];
-                        key_total += channels[(K + j) * partials + part];
-                        decay_total += channels[(2 * K + j) * partials + part];
+                        query_total += channels[lane * partials + part];
+                        key_total += channels[(K + lane) * partials + part];
+                        decay_total += channels[(2usize * K + lane) * partials + part];
                         part += 1usize;
                     }
+                    let dst = token * K + lane;
+                    dq[dst] = query_total;
+                    let mut direct = 0.0f32;
+                    if active { direct = key_score_scale * keys[r * K + lane]; }
+                    dk[dst] = key_total + direct;
+                    da[dst] = decay_total;
                 }
-                dq[key_index] = query_total;
-                let mut direct = 0.0f32;
-                if active {
-                    direct = key_score_scale * keys[r * K + j];
-                }
-                dk[key_index] = key_total + direct;
-                da[key_index] = decay_total;
             }
-            let value_index = token * V + j;
-            dv[value_index] = value_grad + value_score_scale * value;
-            if j == 0 {
-                de[token] = -dr * p;
-                dw[token] = dr;
+            col = 0usize;
+            while col < columns {
+                let dst = token * V + lane + col * lanes;
+                dv[dst] = value_grads[col] + value_score_scale * values[col];
+                col += 1usize;
             }
-            // All lanes must finish reading scalar/channel reductions before reuse.
-            sync_cube();
+            if lane == 0usize {
+                let dst = token;
+                de[dst] = -dr * bilinear;
+                dw[dst] = dr;
+            }
+            // All lanes finish reading the scalar and channel reductions before reuse.
+            if comptime!(lanes > 1) { sync_cube(); }
         }
     }
 }
+
 // The portable reduction uses one shared slot per lane. A fixed-size hardware
 // plane combines its lanes in registers and writes only its subtotal.
 pub(super) fn reduction_plane_width(q: &CubeTensor) -> usize {
     let properties = q.client.properties();
     let width = properties.hardware.plane_size_min;
     if properties.features.plane.contains(PlaneFeature::Ops)
-        && width == properties.hardware.plane_size_max && matches!(width, 32 | 64) {
+        && width == properties.hardware.plane_size_max && matches!(width, 32 | 64) && V % width as usize == 0 {
         width as usize
     } else { 1 }
+}
+
+pub(super) fn workgroup_lanes(x: &CubeTensor, gpu_lanes: usize) -> usize {
+    if matches!(&x.device, cubecl::Device::Cpu(_)) { 1 } else { gpu_lanes }
 }
 
 fn checked_elements(dims: &[usize]) -> usize {
@@ -560,14 +630,15 @@ pub(crate) fn run_scan(
         let auxiliary_len = checked_elements(&[batch, time, heads, 4]);
         (empty(&q, [checkpoint_len]), empty(&q, [auxiliary_len]))
     });
+    let lanes = workgroup_lanes(&q, V);
     forward_kernel::launch(
-        &q.client, count(&q, batch * heads), CubeDim::new_1d(V as u32),
+        &q.client, count(&q, batch * heads), CubeDim::new_1d(lanes as u32),
         q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(),
         alpha.into_tensor_arg(), erase.into_tensor_arg(), write.into_tensor_arg(),
         valid.into_tensor_arg(), reset.into_tensor_arg(), packed.clone().into_tensor_arg(),
         saved.as_ref().map(|(checkpoint, _)| checkpoint.clone().into_tensor_arg()).into(),
         saved.as_ref().map(|(_, auxiliary)| auxiliary.clone().into_tensor_arg()).into(),
-        tile, reduction_plane_width(&q),
+        tile, reduction_plane_width(&q), lanes,
     );
     (packed, saved)
 }
@@ -601,14 +672,15 @@ pub(crate) fn run_backward(
     let da = empty(&q, alpha.shape());
     let de = empty(&q, erase.shape());
     let dw = empty(&q, erase.shape());
+    let lanes = workgroup_lanes(&q, V);
     backward_kernel::launch(
-        &q.client, count(&q, batch * heads), CubeDim::new_1d(V as u32),
+        &q.client, count(&q, batch * heads), CubeDim::new_1d(lanes as u32),
         q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(),
         alpha.into_tensor_arg(), erase.into_tensor_arg(), valid.into_tensor_arg(),
         reset.into_tensor_arg(), checkpoint.into_tensor_arg(), auxiliary.into_tensor_arg(),
         upstream.into_tensor_arg(), replay.into_tensor_arg(), dq.clone().into_tensor_arg(),
         dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), da.clone().into_tensor_arg(),
-        de.clone().into_tensor_arg(), dw.clone().into_tensor_arg(), tile, reduction_plane_width(&q),
+        de.clone().into_tensor_arg(), dw.clone().into_tensor_arg(), tile, reduction_plane_width(&q), lanes,
     );
     (dq, dk, dv, da, de, dw)
 }

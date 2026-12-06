@@ -218,7 +218,7 @@ mod tests {
         layer.query = identity();
         layer.key = identity();
         layer.value = identity();
-        let values = |n: usize| (Tensor::<1>::arange(1..(n * 4 + 1) as i64, &device).float() / 4.0)
+        let values = |n: usize| (Tensor::<1, Int>::arange(1..(n * 4 + 1) as i64, &device).float() / 4.0)
             .reshape([1, n, 4]);
         let source = values(3);
         let slots = values(2);

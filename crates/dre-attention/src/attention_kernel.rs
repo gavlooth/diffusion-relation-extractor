@@ -3,7 +3,7 @@ use burn::backend::TensorMetadata;
 use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
 use cubecl::frontend::{Shared, Tensor as CubeTensorView};
-use crate::relay_attention_kernel::{ATTENTION_TILE_THREADS, QUERY_TILE_ROWS, key_backward_kernel, relay_forward_kernel, relay_query_backward_kernel};
+use crate::relay_attention_kernel::{AttentionTile, key_backward_kernel, relay_forward_kernel, relay_query_backward_kernel};
 
 fn attention_cube_count_with_limits(cubes: usize, max_x: u32, max_y: u32) -> CubeCount {
     let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
@@ -113,20 +113,20 @@ pub(crate) trait AttentionKernelOps: Backend {
 // Cache the original ordered FP32 dot once per query/head. Keep the scalar
 // multiply/add expression and dimension order: no reduction tree or altered FMA policy.
 #[cube(launch)]
-fn backward_correction_kernel<F: Float>(o: &CubeTensorView<F>, grad: &CubeTensorView<F>, delta: &mut CubeTensorView<f32>, #[define(F)] _dtype: ElemType) {
+fn backward_correction_kernel<F: Float>(o: &CubeTensorView<F>, grad: &CubeTensorView<F>, delta: &mut CubeTensorView<f32>, #[define(F)] _dtype: ElemType, #[comptime] rows: usize, #[comptime] parallel: bool) {
     let heads = o.shape(1);
     let tokens = o.shape(2);
-    let tiles = (tokens + QUERY_TILE_ROWS - 1usize) / QUERY_TILE_ROWS;
+    let tiles = (tokens + rows - 1usize) / rows;
     let cube = CUBE_POS as usize;
     if cube >= o.shape(0) * heads * tiles { terminate!(); }
     let b = cube / (heads * tiles);
     let head = (cube / tiles) % heads;
-    let base = (cube % tiles) * QUERY_TILE_ROWS;
+    let base = (cube % tiles) * rows;
     let lane = UNIT_POS_X as usize;
-    let mut shared_grad = Shared::<[f32]>::new_slice(QUERY_TILE_ROWS * 64usize);
-    let mut shared_output = Shared::<[f32]>::new_slice(QUERY_TILE_ROWS * 64usize);
+    let mut shared_grad = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
+    let mut shared_output = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
     let mut index = lane;
-    while index < QUERY_TILE_ROWS * 64usize {
+    while index < rows * 64usize {
         let query = base + index / 64usize;
         let dim = index % 64usize;
         if query < tokens {
@@ -137,9 +137,9 @@ fn backward_correction_kernel<F: Float>(o: &CubeTensorView<F>, grad: &CubeTensor
         }
         index += CUBE_DIM_X as usize;
     }
-    sync_cube();
+    if comptime!(parallel) { sync_cube(); }
     let query = base + lane;
-    if lane < QUERY_TILE_ROWS && query < tokens {
+    if lane < rows && query < tokens {
         let mut correction = 0.0f32;
         for dim in 0usize..64usize {
             let at = lane * 64usize + dim;
@@ -161,7 +161,8 @@ pub(super) fn dense_zeros(reference: &CubeTensor, shape: Shape) -> CubeTensor {
 fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor) -> (CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
     assert_eq!(width, 64);
-    let groups = batch * heads * tokens.div_ceil(QUERY_TILE_ROWS);
+    let tile = AttentionTile::for_device(&q.device);
+    let groups = batch * heads * tokens.div_ceil(tile.rows);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
     let int_dtype = starts.dtype;
     let output = dense_zeros(&q, q.shape());
@@ -169,12 +170,12 @@ fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor,
     let count = attention_cube_count(&client, groups);
     let float_type = dtype_to_storage_type(dtype);
     relay_forward_kernel::launch(
-        &client, count, CubeDim::new_1d(ATTENTION_TILE_THREADS),
+        &client, count, tile.dim(),
         q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(),
         q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(),
         starts.clone().into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
         output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(),
-        [float_type, float_type, dtype_to_storage_type(int_dtype)], false, false,
+        [float_type, float_type, dtype_to_storage_type(int_dtype)], false, false, tile.rows, tile.columns,
     );
     (output, normalization)
 }
@@ -185,8 +186,9 @@ fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor,
 pub(super) fn backward_correction_cube(o: &CubeTensor, grad: &CubeTensor) -> CubeTensor {
     let [batch, heads, tokens, width] = o.shape().dims::<4>(); assert_eq!(width, 64);
     let delta = CubeBackend::float_empty(Shape::new([batch, heads, tokens]), &o.device, burn::tensor::DType::F32.into());
-    let count = attention_cube_count(&o.client, batch * heads * tokens.div_ceil(QUERY_TILE_ROWS));
-    backward_correction_kernel::launch(&o.client, count, CubeDim::new_1d(ATTENTION_TILE_THREADS), o.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), dtype_to_storage_type(o.dtype));
+    let tile = AttentionTile::for_device(&o.device);
+    let count = attention_cube_count(&o.client, batch * heads * tokens.div_ceil(tile.rows));
+    backward_correction_kernel::launch(&o.client, count, tile.dim(), o.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), dtype_to_storage_type(o.dtype), tile.rows, tile.columns > 1);
     delta
 }
 
@@ -195,9 +197,10 @@ fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor
     let client = q.client.clone(); let dtype = q.dtype;
     let dq = dense_zeros(&q, q.shape()); let dk = dense_zeros(&q, k.shape()); let dv = dense_zeros(&q, v.shape());
     let delta = backward_correction_cube(&o, &grad);
-    let groups = batch * heads * tokens.div_ceil(QUERY_TILE_ROWS);
+    let tile = AttentionTile::for_device(&q.device);
+    let groups = batch * heads * tokens.div_ceil(tile.rows);
     let count = attention_cube_count(&client, groups);
-    let dim = CubeDim::new_1d(ATTENTION_TILE_THREADS);
+    let dim = tile.dim();
     let float_type = dtype_to_storage_type(dtype);
     let types = [float_type, float_type, dtype_to_storage_type(starts.dtype)];
     relay_query_backward_kernel::launch(
@@ -206,13 +209,13 @@ fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor
         q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(),
         starts.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(),
         delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(),
-        dq.clone().into_tensor_arg(), None.into(), types, false, false,
+        dq.clone().into_tensor_arg(), None.into(), types, false, false, tile.rows, tile.columns,
     );
     key_backward_kernel::launch(
         &client, count, dim,
         q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
         delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(),
-        dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types, true, false,
+        dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types, true, false, tile.rows, tile.columns,
     );
     (dq, dk, dv)
 }
@@ -385,13 +388,14 @@ mod correction_tests {
         let dk = dense_zeros(&k, k.shape());
         let dv = dense_zeros(&v, v.shape());
         let client = q.client.clone();
-        let count = attention_cube_count(&client, tokens.div_ceil(QUERY_TILE_ROWS));
+        let tile = AttentionTile::for_device(&q.device);
+        let count = attention_cube_count(&client, tokens.div_ceil(tile.rows));
         key_backward_kernel::launch(
-            &client, count, CubeDim::new_1d(ATTENTION_TILE_THREADS),
+            &client, count, tile.dim(),
             q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
             delta.into_tensor_arg(), normalization.into_tensor_arg(), upstream.into_tensor_arg(),
             dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(),
-            [dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::I32)], true, false,
+            [dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::I32)], true, false, tile.rows, tile.columns,
         );
 
         let actual_k = values(dk);

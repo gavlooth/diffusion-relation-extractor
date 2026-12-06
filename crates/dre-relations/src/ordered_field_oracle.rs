@@ -262,21 +262,26 @@ fn legal_span_sum_moves_shared_transition_after_start_prefix() {
 }
 
 /// Sum one positive slot over all legal span pairs without materializing a
-/// span matrix. `initial` is the state distribution entering the first relation.
+/// span matrix. `initial` is the root state distribution entering slot 0.
 fn one_slot_positive_mass_by_state(toy: &Toy, initial: &[f64]) -> Vec<f64> {
     let mut row: Vec<_> = initial.iter().enumerate().map(|(state, &mass)| {
         mass * (1..toy.relations()).map(|r| toy.leaf(0, 0, state, r)).sum::<f64>()
     }).collect();
     for start_field in [1, 3] {
-        let entering_start = toy.step(0, &row);
-        let mut prefix_after_start = vec![0.0; toy.states];
-        row.fill(0.0);
+        let mut role_at_start = vec![0.0; toy.states];
+        let mut prefix_start = vec![0.0; toy.states];
         for point in 0..toy.width() {
-            let entering_end = toy.step(0, &prefix_after_start);
-            for state in 0..toy.states {
-                row[state] += entering_end[state] * toy.leaf(0, start_field + 1, state, point);
-                prefix_after_start[state] += entering_start[state] * toy.leaf(0, start_field, state, point);
+            let end_from_start: Vec<f64> = (0..toy.states).map(|z1| {
+                (0..toy.states).map(|z2| toy.transfer(0, z1, z2) * toy.leaf(0, start_field + 1, z2, point)).sum()
+            }).collect();
+            for z1 in 0..toy.states {
+                role_at_start[z1] += prefix_start[z1] * end_from_start[z1];
+                prefix_start[z1] += toy.leaf(0, start_field, z1, point);
             }
+        }
+        for root in 0..toy.states {
+            let arm: f64 = (0..toy.states).map(|z1| toy.transfer(0, root, z1) * role_at_start[z1]).sum();
+            row[root] *= arm;
         }
     }
     row

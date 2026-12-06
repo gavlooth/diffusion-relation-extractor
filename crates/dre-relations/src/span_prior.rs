@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn wave5b_span_tiles_recompute_exact_forward_and_gradients_cpu() {
-        let device=Device::cpu().autodiff();
+        let device=Device::ndarray().autodiff();
         device.seed(205);
         let head=tiny(&device);
         let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![3,2]],6),&device);
@@ -464,10 +464,11 @@ mod tests {
     fn wave5b_span_mixed_projection_keeps_logits_and_gradients_finite_cpu() {
         let device=Device::cpu().autodiff();
         device.seed(507);
-        let mut head=tiny(&device);
+        let mut head=SpanPriorConfig::new(2).with_source_hidden(64).with_scorer_width(16).with_width_embedding(4)
+            .with_heads(1).with_head_dim(64).with_feedforward_hidden(64).with_span_chunk(3).init(&device);
         head.set_precision(Precision::Bf16Mixed);
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[4],4),&device);
-        let source=float((0..16).map(|i|(i as f32*0.2).cos()).collect(),[1,4,4],&device).detach().set_require_grad(true);
+        let source=float((0..256).map(|i|(i as f32*0.2).cos()).collect(),[1,4,64],&device).detach().set_require_grad(true);
         let logits=head.forward(source.clone(),&layout).logits;
         assert_eq!(logits.dtype(),burn::tensor::DType::F32);
         assert!(logits.clone().inner().into_data().try_to_vec_as::<f32>().unwrap().into_iter().all(f32::is_finite));

@@ -510,7 +510,8 @@ fn wave4a_likelihood_retains_plain_messages_and_matches_full_sweep_exactly() {
     let compact = likelihood_forward(&inputs, &intrinsic, &transfer, None);
     assert_eq!(host(full.log_evidence.clone()), host(compact.log_evidence.clone()));
     assert_eq!(compact.entry.len(), full.entry.len());
-    assert_eq!(compact.alpha.len(), full.alpha.len());
+    assert_eq!(compact.plain.is_some(), full.plain.is_some());
+    assert_eq!(compact.programs.len(), full.programs.len());
     assert_eq!(compact.relation_entry.len(), full.relation_entry.len());
     assert!(compact.out.is_empty() && compact.positive.is_empty());
     let full = backward(&inputs, &intrinsic, &transfer, &full, Some(Differentiate { posterior: false, flows: true })).derivatives.unwrap();

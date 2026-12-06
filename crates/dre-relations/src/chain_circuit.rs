@@ -771,7 +771,8 @@ mod factored_partition {
             let raw=query.clone().select(0,index.clone())+source.clone().select(0,at_source.clone());
             let aliases=alias.clone().select(0,at_source.clone());
             let legal=aliases.clone().greater_equal_elem(0);
-            let address=(aliases.mask_fill(legal.clone().bool_not(),0)+index.clone().reshape([count,1])*classes as i32).reshape([count*bytes]);
+            let aliases=aliases.mask_fill(legal.clone().bool_not(),0).cast(index.dtype());
+            let address=(aliases+index.clone().reshape([count,1])*classes as i32).reshape([count*bytes]);
             let weights=canonical.clone().select(0,address.clone()).reshape([count,bytes]);
             let raw=raw.mask_fill(legal.bool_not(),f32::NEG_INFINITY);
             let raw=raw.clone()-crate::chain_kernels::finite_shift(raw.max_dim(1));

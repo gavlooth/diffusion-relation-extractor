@@ -164,9 +164,9 @@ mod tests {
             weight: burn::module::Param::from_tensor(weight),
             bias: Some(burn::module::Param::from_tensor(bias)),
         };
-        let weight = Tensor::<1>::arange(0..16, &device).float().reshape([4, 4]) / 16.0;
-        let bias = Tensor::<1>::arange(0..4, &device).float() / 4.0;
-        let input = Tensor::<1>::arange(0..8, &device).float().reshape([1, 2, 4]) / 8.0;
+        let weight = Tensor::<1, Int>::arange(0..16, &device).float().reshape([4, 4]) / 16.0;
+        let bias = Tensor::<1, Int>::arange(0..4, &device).float() / 4.0;
+        let input = Tensor::<1, Int>::arange(0..8, &device).float().reshape([1, 2, 4]) / 8.0;
         let old_in = linear(weight.clone(), bias.clone());
         let old_out = linear(weight.clone(), bias.clone());
         let expected = input.clone()
