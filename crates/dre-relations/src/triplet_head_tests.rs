@@ -221,17 +221,22 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let relation=values(&factors.relation);
     close_named("relation factor",&relation,&[kr*lambda[0]*0.6f32.ln(),kr*lambda[0]*0.3f32.ln(),kr*lambda[0]*0.1f32.ln(),
         kr*lambda[5]*0.5f32.ln(),kr*lambda[5]*0.1f32.ln(),kr*lambda[5]*0.4f32.ln()],1e-5);
-    close_named("EMPTY factor",&values(&factors.relation_empty),&[kr*lambda[0]*0.1f32.ln(),kr*lambda[5]*0.4f32.ln()],1e-5);
-    close_named("⊥ factor",&values(&factors.endpoint_missing)[..4],&[1,2,3,4].map(|f|ke*lambda[f]*0.1f32.ln()),1e-5);
     let endpoint=values(&factors.endpoints[0]);
     let [_,_,width,bytes]=factors.endpoints[0].dims();
     let canonical=values(&fixture.canonical(&marginals,&base.heads.byte_conditionals).log_endpoints[0].clone().exp());
     let support=fixture.reference.maximum_support();
     for slot in 0..2 {
+        let inactive_idx=fixture.reference.inactive_index(slot);
+        let alpha=ke*lambda[slot*5+1];
+        let pos_total:f32=(0..support).filter(|&i|i!=inactive_idx).map(|i|canonical[slot*support+i]).sum();
+        let pos_masses:Vec<f32>=(0..support).map(|i|if i==inactive_idx||pos_total==0.0 {0.0} else {canonical[slot*support+i]/pos_total}).collect();
+        let min_pos_log=pos_masses.iter().copied().filter(|&m|m>0.0).map(f32::ln).fold(0.0f32,f32::min);
+        let renyi_log_z=pos_masses.iter().copied().filter(|&m|m>0.0).map(|m|m.powf(1.0+alpha)).sum::<f32>().ln();
         for point in fixture.reference.legal_pairs(slot) {
             let index=fixture.reference.canonical_index(slot,*point).unwrap();
-            let mass=canonical[slot*support+index];
-            let expected=if mass==0.0 {0.0} else {ke*lambda[slot*5+1]*mass.ln()};
+            let mass=pos_masses[index];
+            let log_m=if mass==0.0 {min_pos_log-std::f32::consts::LN_2} else {mass.ln()};
+            let expected=alpha*log_m-renyi_log_z;
             let actual=endpoint[(slot*width+point.token)*bytes+point.byte_offset];
             close_named("canonical byte factor",&[actual],&[expected],1e-5);
         }
@@ -435,18 +440,16 @@ fn underflowed_legal_values_stay_below_unlikely_ones(device:&Device) {
     let marginals=call.canonical_field_marginals(&[ChainEvidence::hidden(2)],&fixture.reference).unwrap();
     let mask=SoftMask::from_canonical(&marginals,&fixture.reference,&fixture.context);
     let factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::ones([1,2,5],device),Tensor::ones([2],device),NO_RELATION);
-    let (relation,empty,missing)=(values(&factors.relation),values(&factors.relation_empty),values(&factors.endpoint_missing));
+    let relation=values(&factors.relation);
     let unlikely_factor=relation[1];
     assert!(unlikely_factor>1e-5f32.ln()&&unlikely_factor<1e-1f32.ln(),"slot 0's relation 1 is unlikely, not impossible: {unlikely_factor}");
     assert!(relation[LABELS+1]< -250.0,"an underflowed legal relation keeps its log mass: {} (relation 1 at about 1e-3: {unlikely_factor})",relation[LABELS+1]);
-    assert!(empty[0]< -250.0,"EMPTY on a confident positive slot stays penalised: {}",empty[0]);
-    assert!(missing[..4].iter().all(|&m|m< -250.0),"each ⊥ carries EMPTY's log mass: {missing:?}");
+    assert!(relation[NO_RELATION]< -250.0,"EMPTY on a confident positive slot stays penalised once in relation: {}",relation[NO_RELATION]);
     let endpoint=values(&factors.endpoints[0]);let bytes=factors.endpoints[0].dims()[3];
     let legal=fixture.reference.legal_pairs(1).iter().map(|point|endpoint[(width+point.token)*bytes+point.byte_offset]).collect::<Vec<_>>();
-    assert!(legal.iter().all(|f|f.is_finite()&&*f<0.0),"every legal endpoint value is penalised by its own mass: {legal:?}");
+    assert!(legal.iter().all(|f|f.is_finite()),"every legal endpoint value is finite: {legal:?}");
     assert!(legal.iter().any(|&f|f< -250.0),"slot 1's far token keeps its log mass: {legal:?}");
-    for factor in [&factors.relation,&factors.endpoint_missing] {assert!(values(factor).iter().all(|f|f.is_finite()),"finite factors");}
-    assert!(values(&factors.relation_empty).iter().all(|f|f.is_finite())&&endpoint.iter().all(|f|f.is_finite()),"finite factors");
+    assert!(relation.iter().all(|f|f.is_finite())&&endpoint.iter().all(|f|f.is_finite()),"finite factors");
 }
 #[test]
 fn underflowed_legal_values_stay_below_unlikely_ones_cube_cpu() {underflowed_legal_values_stay_below_unlikely_ones(&Device::cpu());}
@@ -569,20 +572,68 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
 fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
     let device=Device::ndarray();
     let t=|columns:usize|float((1..=4*columns).map(|x|x as f32).collect(),[2,2,columns],&device);
-    let mask=SoftMask {relation:t(3),evidence_relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),evidence_inactive:t(4),
+    let mask=SoftMask {relation:t(3),evidence_relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),
         byte:t(8).reshape([2,2,4,2]),evidence_canonical:std::array::from_fn(|_|t(3)),
+        positive_canonical:std::array::from_fn(|_|t(3)),
         entropy:t(5),present:Arc::new(vec![true,true,true,false]),input_closed:true};
     let remapped=mask.remap(&[vec![Some(1),None,Some(0)],vec![None,Some(0),None]]);
     assert_eq!(&*remapped.present,&[true,false,true,false,true,false]);assert!(remapped.input_closed);
     for (old,new) in [(mask.relation,remapped.relation),(mask.evidence_relation,remapped.evidence_relation),(mask.inactive,remapped.inactive),
-        (mask.evidence_inactive,remapped.evidence_inactive),(mask.entropy,remapped.entropy),
+        (mask.entropy,remapped.entropy),
         (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8]))].into_iter()
-        .chain(mask.token.into_iter().zip(remapped.token)).chain(mask.evidence_canonical.into_iter().zip(remapped.evidence_canonical)){
+        .chain(mask.token.into_iter().zip(remapped.token))
+        .chain(mask.evidence_canonical.into_iter().zip(remapped.evidence_canonical))
+        .chain(mask.positive_canonical.into_iter().zip(remapped.positive_canonical)){
         let width=old.dims()[2];let old=values(&old);let new=values(&new);
         for (owner,source) in [Some(1),None,Some(0),None,Some(2),None].into_iter().enumerate(){
             let actual=&new[owner*width..(owner+1)*width];
             match source {Some(source)=>assert_eq!(actual,&old[source*width..(source+1)*width]),None=>assert!(actual.iter().all(|v|*v==0.0))}
         }
+    }
+}
+
+#[test]
+fn h146_soft_evidence_renyi_centering_and_zero_floor_ndarray() {
+    let device=Device::ndarray();
+    // 1. evidence_log maps legal zero (-inf) strictly below the smallest positive log-mass (never 0.0),
+    // while keeping all-inf rows neutral (0.0) and finite rows exact.
+    let logs=float(vec![0.6f32.ln(),0.4f32.ln(),f32::NEG_INFINITY, f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY],[1,2,3],&device);
+    let floored=values(&evidence_log(logs));
+    close_named("finite preserved",&floored[..2],&[0.6f32.ln(),0.4f32.ln()],1e-6);
+    close_named("legal zero below min",&[floored[2]],&[0.4f32.ln()-std::f32::consts::LN_2],1e-6);
+    assert!(floored[2].is_finite()&&floored[2]<floored[1],"legal zero stays finite (D2) and below positive mass");
+    close_named("empty row neutral",&floored[3..],&[0.0,0.0,0.0],1e-6);
+
+    // 2. Rényi centering: at fixed point P(v|s) = m^+(v), Σ_v m^+(v) exp(centered(v)) == 1.0 identically,
+    // while misaligned P(v|s) != m^+(v) produces multiplier != 1.0 (D3 post-normalization reweighting preserved),
+    // and alpha == 0 vanishes identically.
+    let fixture=fixture(&device);
+    let marginals=fixture.marginals();
+    let bytes=ByteConditionals {
+        queries:Tensor::zeros([4,2,fixture.context.byte_classes],&device),
+        source:Tensor::zeros([1,fixture.context.none+1,fixture.context.byte_classes],&device),
+    };
+    let mask=fixture.soft_mask(&marginals,&bytes);
+    let zero_factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::zeros([1,2,5],&device),Tensor::ones([2],&device),NO_RELATION);
+    assert!(values(&zero_factors.relation).iter().all(|&v|v==0.0));
+    assert!(values(&zero_factors.endpoints[0]).iter().all(|&v|v==0.0));
+
+    let factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::ones([1,2,5],&device)*0.8,float(vec![1.2,2.5],[2],&device),NO_RELATION);
+    let pos=values(&mask.positive_canonical[0]);
+    let support=fixture.reference.maximum_support();
+    let endpoint=values(&factors.endpoints[0]);
+    let [_,_,width,byte_classes]=factors.endpoints[0].dims();
+    for slot in 0..2 {
+        let mut canonical_factor=vec![0.0f32;support];
+        for point in fixture.reference.legal_pairs(slot) {
+            let idx=fixture.reference.canonical_index(slot,*point).unwrap();
+            canonical_factor[idx]=endpoint[(slot*width+point.token)*byte_classes+point.byte_offset];
+        }
+        let fixed_point_mult:f32=(0..support).map(|i|pos[slot*support+i]*canonical_factor[i].exp()).sum();
+        close_named("Rényi fixed-point multiplier == 1",&[fixed_point_mult],&[1.0],1e-5);
+        // Peaked P concentrated on the argmax of m^+ gets multiplier > 1 (D3 reweighting intact!).
+        let best=(0..support).max_by(|&a,&b|pos[slot*support+a].total_cmp(&pos[slot*support+b])).unwrap();
+        assert!(canonical_factor[best].exp()>1.0,"aligned latent state gets >1 reweighting (D3): {}",canonical_factor[best].exp());
     }
 }
 

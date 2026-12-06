@@ -44,14 +44,14 @@ pub(crate) struct Likelihood {
 }
 
 /// Inputs: potentials ×5, tables ×5, transition/start gates, intrinsic log ρ/W,
-/// soft evidence ×5 and inactive factors, byte log probabilities ×4, gathered
-/// tempered byte sums ×4, and the two flow perturbations. Absent inputs are `[1]` zeros.
+/// soft evidence ×5, byte log probabilities ×4, gathered tempered byte sums ×4,
+/// and the two flow perturbations. Absent inputs are `[1]` zeros.
 const OMEGA: usize = 12;
 const VIRTUAL: usize = 14;
-const BYTES: usize = 20;
-const BYTE_SUMS: usize = 24;
-const FLOWS: usize = 28;
-const INPUTS: usize = 30;
+const BYTES: usize = 19;
+const BYTE_SUMS: usize = 23;
+const FLOWS: usize = 27;
+const INPUTS: usize = 29;
 
 /// Packed Eq. (9) flows: log W `[S·S]`, then log ρ `[S]`.
 fn packed_flows(states: usize) -> usize { states * states + states }
@@ -92,7 +92,7 @@ struct InputDerivatives {
     initial_gates: Tensor<2>,
     bytes: [Option<Tensor<4>>; 4],
     byte_sums: [Option<Tensor<3>>; 4],
-    virtual_evidence: Option<([Tensor<3>; CHAIN_FIELDS], Tensor<3>)>,
+    virtual_evidence: Option<[Tensor<3>; CHAIN_FIELDS]>,
     flows: Option<Tensor<2>>,
 }
 
@@ -161,8 +161,7 @@ impl ChainCall {
                 initial_gates: Tensor::zeros(self.initial_gates.dims(), &device),
                 bytes: [None, None, None, None],
                 byte_sums: [None, None, None, None],
-                virtual_evidence: self.virtual_evidence.as_ref().map(|v| (v.values.each_ref().map(zero),
-                    Tensor::zeros(v.end.dims(), &device))),
+                virtual_evidence: self.virtual_evidence.as_ref().map(|v| v.values.each_ref().map(zero)),
                 flows: flows.then(|| Tensor::zeros([documents, packed_flows(states)], &device)),
             });
         }
@@ -334,12 +333,7 @@ impl ChainCall {
         };
         let fields: [FieldDerivatives; CHAIN_FIELDS] = std::array::from_fn(field);
         let virtual_evidence = self.virtual_evidence.as_ref().map(|_| {
-            let empty=derivatives.empty.clone().sum_dim(2);
-            let end=Tensor::cat((0..CHAIN_FIELDS).map(|field| {
-                let (fixed,_)=self.field_masks(condition,field);
-                if field==0 {Tensor::zeros([documents,slots,1],&device)}else{empty.clone().mask_fill(fixed,0.0)}
-            }).collect(),2);
-            (std::array::from_fn(|field| fields[field].soft.clone().expect("soft evidence")),end)
+            std::array::from_fn(|field| fields[field].soft.clone().expect("soft evidence"))
         });
         InputDerivatives {
             potentials: std::array::from_fn(|field| fields[field].potential.clone()),
@@ -492,10 +486,9 @@ impl ChainCall {
         inputs.push(call.log_transition.clone().into_dispatch());
         if let Some(virtual_evidence) = &call.virtual_evidence {
             inputs.extend(virtual_evidence.values.iter().map(|t| t.clone().into_dispatch()));
-            inputs.push(virtual_evidence.end.clone().into_dispatch());
         }
         let placeholder = || Tensor::<1>::zeros([1], &device).into_dispatch();
-        if call.virtual_evidence.is_none() { inputs.extend((0..CHAIN_FIELDS + 1).map(|_| placeholder())); }
+        if call.virtual_evidence.is_none() { inputs.extend((0..CHAIN_FIELDS).map(|_| placeholder())); }
         inputs.extend(call.byte_log_probabilities.iter().map(|t| t.clone().into_dispatch()));
         if let Some(sums) = &call.byte_sums {
             inputs.extend(sums.iter().map(|t| t.clone().into_dispatch()));
@@ -516,10 +509,10 @@ impl ChainCall {
             byte_sums: call.byte_sums.is_some(), terms, masked, flows,
         });
         let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19,
-            a20, a21, a22, a23, a24, a25, a26, a27, a28, a29]: [DispatchTensor; INPUTS] =
+            a20, a21, a22, a23, a24, a25, a26, a27, a28]: [DispatchTensor; INPUTS] =
             inputs.try_into().unwrap_or_else(|_| unreachable!("every likelihood input"));
         let value = <burn::backend::Dispatch as LikelihoodOps>::chain_likelihood(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12,
-            a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, likelihood);
+            a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, likelihood);
         (Tensor::from_dispatch(value), perturbations)
     }
 
@@ -597,9 +590,9 @@ fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> 
     let (gates, initial_gates) = (take(&mut inputs), take(&mut inputs));
     let (log_initial, log_transition) = (take(&mut inputs), take(&mut inputs));
     let virtual_evidence = if likelihood.virtual_evidence {
-        Some(VirtualEvidence { values: std::array::from_fn(|_| take::<B, 3>(&mut inputs)), end: take(&mut inputs), byte_factors: None })
+        Some(VirtualEvidence { values: std::array::from_fn(|_| take::<B, 3>(&mut inputs)), byte_factors: None })
     } else {
-        for _ in 0..CHAIN_FIELDS + 1 { inputs.next().expect("soft evidence placeholder"); }
+        for _ in 0..CHAIN_FIELDS { inputs.next().expect("soft evidence placeholder"); }
         None
     };
     let byte_log_probabilities = std::array::from_fn(|_| take::<B, 4>(&mut inputs));
@@ -644,7 +637,7 @@ fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) ->
     primitive::<B, 1>(value.expect("a term"))
 }
 
-/// The extension takes bare tensors only: 30 arguments in the order above.
+/// The extension takes bare tensors only: 29 arguments in the order above.
 #[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff)]
 trait LikelihoodOps: Backend {
     #[allow(clippy::too_many_arguments)]
@@ -654,10 +647,10 @@ trait LikelihoodOps: Backend {
         a14: FloatTensor<Self>, a15: FloatTensor<Self>, a16: FloatTensor<Self>, a17: FloatTensor<Self>, a18: FloatTensor<Self>,
         a19: FloatTensor<Self>, a20: FloatTensor<Self>, a21: FloatTensor<Self>, a22: FloatTensor<Self>, a23: FloatTensor<Self>,
         a24: FloatTensor<Self>, a25: FloatTensor<Self>, a26: FloatTensor<Self>, a27: FloatTensor<Self>, a28: FloatTensor<Self>,
-        a29: FloatTensor<Self>, likelihood: Arc<Likelihood>) -> FloatTensor<Self>;
+        likelihood: Arc<Likelihood>) -> FloatTensor<Self>;
 }
 
-/// `chain_likelihood` of one backend with the 30 inputs gathered into a list for `$body`.
+/// `chain_likelihood` of one backend with the 29 inputs gathered into a list for `$body`.
 macro_rules! chain_likelihood {
     (|$inputs:ident, $likelihood:ident| $body:expr) => {
         fn chain_likelihood(a0: FloatTensor<Self>, a1: FloatTensor<Self>, a2: FloatTensor<Self>, a3: FloatTensor<Self>,
@@ -666,9 +659,9 @@ macro_rules! chain_likelihood {
             a14: FloatTensor<Self>, a15: FloatTensor<Self>, a16: FloatTensor<Self>, a17: FloatTensor<Self>, a18: FloatTensor<Self>,
             a19: FloatTensor<Self>, a20: FloatTensor<Self>, a21: FloatTensor<Self>, a22: FloatTensor<Self>, a23: FloatTensor<Self>,
             a24: FloatTensor<Self>, a25: FloatTensor<Self>, a26: FloatTensor<Self>, a27: FloatTensor<Self>, a28: FloatTensor<Self>,
-            a29: FloatTensor<Self>, $likelihood: Arc<Likelihood>) -> FloatTensor<Self> {
+            $likelihood: Arc<Likelihood>) -> FloatTensor<Self> {
             let $inputs = vec![a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20,
-                a21, a22, a23, a24, a25, a26, a27, a28, a29];
+                a21, a22, a23, a24, a25, a26, a27, a28];
             $body
         }
     };
@@ -756,9 +749,8 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         }
         put(10, flat(d.gates, documents));
         put(11, flat(d.initial_gates, documents));
-        if let Some((values, end)) = d.virtual_evidence {
+        if let Some(values) = d.virtual_evidence {
             for (field, values) in values.into_iter().enumerate() { put(VIRTUAL + field, flat(values, documents)); }
-            put(VIRTUAL + CHAIN_FIELDS, flat(end, documents));
         }
         if let Some(flows) = d.flows {
             let packed = flows.dims()[1];

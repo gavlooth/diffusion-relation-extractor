@@ -616,7 +616,7 @@ impl ChainCall {
             potentials:self.potentials.each_ref().map(pick3),tables:self.tables.each_ref().map(|t|t.clone().select(0,owner.clone())),
             gates:pick4(&self.gates),initial_gates:self.initial_gates.clone().select(0,owner.clone()),
             virtual_evidence:self.virtual_evidence.as_ref().map(|v|VirtualEvidence{values:v.values.each_ref().map(pick3),
-                end:pick3(&v.end),byte_factors:v.byte_factors.as_ref().map(|factors|factors.each_ref().map(pick4))}),
+                byte_factors:v.byte_factors.as_ref().map(|factors|factors.each_ref().map(pick4))}),
             log_initial:self.log_initial.clone(),log_transition:self.log_transition.clone(),
             groups:self.groups,no_relation:self.no_relation,rows:n,queries:width,temperature:self.temperature,
             byte_sums:self.byte_sums.as_ref().map(|sums|sums.each_ref().map(pick3)),

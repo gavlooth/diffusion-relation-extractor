@@ -129,8 +129,8 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
                 byte_conditionals:ByteConditionals {queries:byte_query.clone(),source:byte_source.clone()},
                 transition_log_gates:fixture([1,slots,4],0.5).reshape([1,slots,2,2]),
                 initial_log_gates:fixture([1,slots,2],0.8),
-                virtual_evidence:Some(FieldLogFactors {relation:fixture([1,slots,3],0.4),relation_empty:Tensor::zeros([1,slots],&device),
-                    endpoints:byte_factors.clone(),endpoint_missing:fixture([1,slots,4],0.8)}),
+                virtual_evidence:Some(FieldLogFactors {relation:fixture([1,slots,3],0.4),
+                    endpoints:byte_factors.clone()}),
             };
             let call=circuit.call(&context,&heads,gamma);
             assert_eq!(call.tables[1].dims(),[lengths.len(),expected_width,4]);

@@ -68,21 +68,19 @@ fn other_leaves(call:&mut ChainCall) {
     call.initial_gates = call.initial_gates.clone().require_grad();
     if let Some(v) = call.virtual_evidence.as_mut() {
         v.values = v.values.clone().map(|t| t.require_grad());
-        v.end = v.end.clone().require_grad();
         v.byte_factors=v.byte_factors.clone().map(|factors|factors.map(|t|t.require_grad()));
     }
 }
 
 /// The tensors of the call that carry a gradient.
 #[derive(Debug, Clone, Copy)]
-enum Input { Potential(usize), Table(usize), Gates, InitialGates, Soft(usize), SoftEnd, ByteSoft(usize) }
+enum Input { Potential(usize), Table(usize), Gates, InitialGates, Soft(usize), ByteSoft(usize) }
 
 fn inputs(call: &ChainCall) -> Vec<Input> {
     let mut out: Vec<Input> = (0..CHAIN_FIELDS).flat_map(|field| [Input::Potential(field), Input::Table(field)]).collect();
     out.extend([Input::Gates, Input::InitialGates]);
     if call.virtual_evidence.is_some() {
         out.extend((0..CHAIN_FIELDS).map(Input::Soft));
-        out.push(Input::SoftEnd);
         if call.virtual_evidence.as_ref().unwrap().byte_factors.is_some() {
             out.extend((0..4).map(Input::ByteSoft));
         }
@@ -101,7 +99,6 @@ fn gradient(call: &ChainCall, input: Input, grads: &Gradients) -> Vec<f64> {
         Input::Gates => one(&call.gates, grads),
         Input::InitialGates => one(&call.initial_gates, grads),
         Input::Soft(field) => one(&soft().values[field], grads),
-        Input::SoftEnd => one(&soft().end, grads),
         Input::ByteSoft(field)=>one(&soft().byte_factors.as_ref().unwrap()[field],grads),
     }
 }
@@ -120,7 +117,6 @@ fn moved(call: &ChainCall, input: Input, index: usize, delta: f64) -> ChainCall 
         Input::Gates => call.gates = shift(&call.gates, index, delta),
         Input::InitialGates => call.initial_gates = shift(&call.initial_gates, index, delta),
         Input::Soft(field) => { let v = call.virtual_evidence.as_mut().unwrap(); v.values[field] = shift(&v.values[field], index, delta); }
-        Input::SoftEnd => { let v = call.virtual_evidence.as_mut().unwrap(); v.end = shift(&v.end, index, delta); }
         Input::ByteSoft(field)=>{
             let factors=call.virtual_evidence.as_mut().unwrap().byte_factors.as_mut().unwrap();
             factors[field]=shift(&factors[field],index,delta);
@@ -268,10 +264,6 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                         Input::Soft(field)=>{
                             plus.toy.virtual_values.as_mut().unwrap()[field][0][index]+=epsilon;
                             minus.toy.virtual_values.as_mut().unwrap()[field][0][index]-=epsilon;
-                        },
-                        Input::SoftEnd=>{
-                            plus.toy.virtual_end.as_mut().unwrap()[0][index]+=epsilon;
-                            minus.toy.virtual_end.as_mut().unwrap()[0][index]-=epsilon;
                         },
                         Input::ByteSoft(field)=>{
                             if index<4 {

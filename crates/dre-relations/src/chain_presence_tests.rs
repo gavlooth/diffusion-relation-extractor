@@ -119,7 +119,7 @@ fn gradients(call: &ChainCall, targets: &[ChainEvidence], conditions: &[ChainEvi
     call.potentials = call.potentials.map(|t| t.require_grad());
     call.tables = call.tables.map(|t| t.require_grad());
     call.gates = call.gates.require_grad();
-    if let Some(v) = call.virtual_evidence.as_mut() { v.values = v.values.clone().map(|t| t.require_grad()); v.end = v.end.clone().require_grad(); }
+    if let Some(v) = call.virtual_evidence.as_mut() { v.values = v.values.clone().map(|t| t.require_grad()); }
     let grads = call.event_nll(targets, conditions).sum().backward();
     let mut out = Vec::new();
     for field in 0..CHAIN_FIELDS {
@@ -129,7 +129,6 @@ fn gradients(call: &ChainCall, targets: &[ChainEvidence], conditions: &[ChainEvi
     out.push(("gates".into(), host(call.gates.grad(&grads).unwrap())));
     if let Some(v) = &call.virtual_evidence {
         for field in 0..CHAIN_FIELDS { out.push((format!("soft {field}"), host(v.values[field].grad(&grads).unwrap()))); }
-        out.push(("soft end".into(), host(v.end.grad(&grads).unwrap())));
     }
     out
 }
@@ -227,8 +226,6 @@ fn gradients_match_enumeration(device: &Device, toy: &Toy, targets: &[ChainEvide
                         // The call's input is exp(log gate).
                         diff(&|t, d| t.gates[slot][from][to] += d) * (-toy.gates[slot][from][to]).exp()
                     }
-                    ["soft", "end"] => { let (slot, field) = (index / CHAIN_FIELDS, index % CHAIN_FIELDS);
-                        diff(&|t, d| t.virtual_end.as_mut().unwrap()[slot][field] += d) }
                     ["soft", f] => {
                         let field: usize = f.parse().unwrap(); let classes = toy.potential[field][0].len();
                         let (slot, value) = (index / classes, index % classes);
@@ -258,7 +255,6 @@ fn first_slot(toy: &Toy) -> Toy {
     one.potential = toy.potential.clone().map(|rows| rows[..1].to_vec());
     one.gates = toy.gates[..1].to_vec();
     one.virtual_values = toy.virtual_values.clone().map(|v| v.map(|rows| rows[..1].to_vec()));
-    one.virtual_end = toy.virtual_end.clone().map(|rows| rows[..1].to_vec());
     one
 }
 

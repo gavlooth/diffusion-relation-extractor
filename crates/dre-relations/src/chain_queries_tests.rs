@@ -34,7 +34,7 @@ fn documents(counts:&[usize],queries:usize,states:usize,width:usize,device:&Devi
     call.gates=Tensor::cat(calls.iter().map(|c|c.gates.clone()).collect(),0);
     call.initial_gates=Tensor::cat(calls.iter().map(|c|c.initial_gates.clone()).collect(),0);
     call.virtual_evidence=Some(VirtualEvidence{values:std::array::from_fn(|f|cat3(&|c|c.virtual_evidence.as_ref().unwrap().values[f].clone())),
-        end:cat3(&|c|c.virtual_evidence.as_ref().unwrap().end.clone()),byte_factors:None});
+        byte_factors:None});
     call.counts=counts.to_vec();
     call.documents=counts.iter().enumerate().map(|(row,&count)|ChainDocument{row,source_document:0,slots:(0..count).collect()}).collect();
     call
@@ -770,7 +770,6 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     {
         let soft=call.virtual_evidence.as_mut().unwrap();
         soft.values=soft.values.clone().map(|t|t.require_grad());
-        soft.end=soft.end.clone().require_grad();
         soft.byte_factors=soft.byte_factors.clone().map(|factors|factors.map(|t|t.require_grad()));
     }
     let weights=Tensor::<1>::from_floats([0.7f32,-1.3,0.4].as_slice(),&call.gates.device());
@@ -790,7 +789,6 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     }
     out.push(("gradient of gates".into(),grad(&call.gates,&grads)));
     out.push(("gradient of initial gates".into(),grad(&call.initial_gates,&grads)));
-    out.push(("gradient of soft EMPTY".into(),grad(&soft.end,&grads)));
     let plain=call.without_autodiff();
     let (z,relation,aliases)=plain.log_posteriors_between(target,target,None);
     out.push(("own posterior log Z".into(),values(z)));

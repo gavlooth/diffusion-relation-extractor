@@ -77,19 +77,16 @@ pub struct ByteConditionals {
     pub source: Tensor<3>,
 }
 
-/// κλ log m for hidden fields (soft evidence after normalisation, plan §A2.5 (ii)).
-/// Applied only at fields hidden in the conditioning state. EMPTY and its
-/// deterministic inactive endpoints receive the corresponding local factors.
+/// κλ log m for hidden fields (soft evidence after normalisation, plan §A2.5 (ii), H146).
+/// Applied only at fields hidden in the conditioning state. EMPTY receives its single factor from
+/// `relation[..., no_relation]` (no redundant endpoint copies); positive endpoints receive
+/// state-independent Rényi-centered conditional factors.
 #[derive(Debug, Clone)]
 pub struct FieldLogFactors {
-    /// `[D,Q,|R|]` positive relations.
+    /// `[D,Q,|R|]` all relations including EMPTY at `no_relation`.
     pub relation: Tensor<3>,
-    /// `[D,Q]` EMPTY.
-    pub relation_empty: Tensor<2>,
     /// `[D,Q,N+1,C]` per endpoint: canonical boundary factor at each legal alias.
     pub endpoints: [Tensor<4>; 4],
-    /// `[D,Q,4]` ⊥ per endpoint field.
-    pub endpoint_missing: Tensor<3>,
 }
 
 /// What WP2's head produces at every call, for all Q slots.
@@ -233,12 +230,11 @@ pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 pub use crate::chain_likelihood::EventFlowLeaves;
 pub use crate::chain_queries::{ConditionPass,EvidencePosterior,SlotAnswers,SlotQuery};
 
-/// Soft evidence gathered to the chain's documents: κλ log m per field value
-/// `[Dd,Qm,V_f]` and each field's EMPTY / ⊥ factor `[Dd,Qm,5]`.
+/// Soft evidence gathered to the chain's documents: κλ log m per field value `[Dd,Qm,V_f]`.
+/// EMPTY receives its single factor from `values[RELATION][..., no_relation]` (H146).
 #[derive(Debug, Clone)]
 pub(crate) struct VirtualEvidence {
     pub values: [Tensor<3>; CHAIN_FIELDS],
-    pub end: Tensor<3>,
     pub byte_factors: Option<[Tensor<4>; 4]>,
 }
 
@@ -405,9 +401,6 @@ impl ChainCircuit {
         let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups]).select(0, first);
         let initial_gates = by_state(initial, width);
         let virtual_evidence = heads.virtual_evidence.as_ref().map(|factors| {
-            let missing = gather3(factors.endpoint_missing.clone());
-            let empty = factors.relation_empty.clone().reshape([rows * queries, 1]).select(0, index.clone())
-                .reshape([count, slots, 1]);
             VirtualEvidence {
                 values: std::array::from_fn(|field| if field == RELATION { gather3(factors.relation.clone()) }
                     else { Tensor::zeros([count,slots,positions],&device) }),
@@ -416,7 +409,6 @@ impl ChainCircuit {
                         .reshape([count,slots,positions,byte_classes]).mask_fill(padding.clone().unsqueeze_dim::<4>(3),0.0),
                     None=>gather3(factor.clone().reshape([rows,queries,positions*byte_classes])).reshape([count,slots,positions,byte_classes]),
                 })),
-                end: Tensor::cat(vec![empty, missing], 2),
             }
         });
         ChainCall { documents, counts, potentials, tables, gates, initial_gates, virtual_evidence,
@@ -698,8 +690,8 @@ impl ChainCall {
     }
 
     /// Local EMPTY leaf: relation Eq.(10) with presence at temperature 1 (`relation_normalisers`),
-    /// deterministic null endpoints, and only the soft factors of fields hidden in the conditioning state.
-    fn empty_leaves(&self, evidence:&[ChainEvidence], condition:&[ChainEvidence], banks:&[FieldBank;CHAIN_FIELDS])->Tensor<3> {
+    /// deterministic null endpoints, and EMPTY's single soft factor when relation is hidden (H146).
+    fn empty_leaves(&self, evidence:&[ChainEvidence], _condition:&[ChainEvidence], banks:&[FieldBank;CHAIN_FIELDS])->Tensor<3> {
         let (documents,slots,states)=self.dims();let device=self.gates.device();let bank=&banks[RELATION];
         let (potential,normaliser)=match &bank.empty_normaliser {
             Some(all)=>(bank.potential.clone()*f64::from(self.temperature),all.clone()),
@@ -709,13 +701,6 @@ impl ChainCall {
             +bank.table.clone().slice([0..documents,self.no_relation..self.no_relation+1,0..states]).reshape([documents,1,states])
             -normaliser;
         if let Some(soft)=&bank.soft {leaf=leaf+soft.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1]);}
-        if let Some(virtual_evidence)=&self.virtual_evidence {
-            let hidden=boolean((0..documents*slots*CHAIN_FIELDS).map(|flat| {
-                let (d,s,f)=(flat/(slots*CHAIN_FIELDS),flat/CHAIN_FIELDS%slots,flat%CHAIN_FIELDS);
-                f>0&&s<self.counts[d]&&condition[d].fields[s][f]==FieldEvidence::Hidden
-            }).collect(),[documents,slots,CHAIN_FIELDS],&device);
-            leaf=leaf+virtual_evidence.end.clone().mask_fill(hidden.bool_not(),0.0).sum_dim(2);
-        }
         let blocked=boolean((0..documents*slots).map(|flat| {
             let (d,s)=(flat/slots,flat%slots);
             s>=self.counts[d]||(0..CHAIN_FIELDS).any(|f|match &evidence[d].fields[s][f] {
@@ -783,7 +768,7 @@ impl ChainCall {
             gates: plain(&self.gates),
             initial_gates: plain(&self.initial_gates),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: v.values.each_ref().map(plain), end: plain(&v.end),
+                values: v.values.each_ref().map(plain),
                 byte_factors:v.byte_factors.as_ref().map(|f|f.each_ref().map(plain)) }),
             log_initial: plain(&self.log_initial), log_transition: plain(&self.log_transition),
             no_relation:self.no_relation,
@@ -836,7 +821,7 @@ impl ChainCall {
             }),
             gates: pick4(&self.gates), initial_gates: pick2(&self.initial_gates),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: std::array::from_fn(|f|if f==RELATION {pick3(&v.values[f])} else {endpoint3(&v.values[f])}), end: pick3(&v.end),
+                values: std::array::from_fn(|f|if f==RELATION {pick3(&v.values[f])} else {endpoint3(&v.values[f])}),
                 byte_factors: v.byte_factors.as_ref().map(|factors| factors.each_ref().map(endpoint4)) }),
             log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
             no_relation: self.no_relation, groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,

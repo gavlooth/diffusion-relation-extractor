@@ -28,9 +28,8 @@ pub(crate) struct Toy {
     /// Transition log-gates `[slot][g][c]` and initial gates `[G]`.
     pub gates: Vec<Vec<Vec<f64>>>,
     pub initial_gates: Vec<f64>,
-    /// κλ log m `[field][slot][value]` and each field's EMPTY / ⊥ factor `[slot][field]`.
+    /// κλ log m `[field][slot][value]`. EMPTY receives `virtual_values[0][slot][0]` once (H146).
     pub virtual_values: Option<[Vec<Vec<f64>>; CHAIN_FIELDS]>,
-    pub virtual_end: Option<Vec<[f64; CHAIN_FIELDS]>>,
     /// γ of the call: `potential` holds log ψ/γ; EMPTY against a fact reads γ·potential.
     pub temperature: f64,
 }
@@ -55,15 +54,15 @@ impl Toy {
         let transition: Vec<Vec<f64>> = (0..states).map(|_| normalised((0..states).map(|_| normal(1.2).exp()).collect())).collect();
         let gates = (0..slots).map(|_| (0..groups).map(|_| (0..groups).map(|_| normal(0.9)).collect()).collect()).collect();
         let initial_gates = (0..groups).map(|_| normal(0.7)).collect();
-        let (virtual_values, virtual_end) = if soft {
-            (Some(std::array::from_fn(|field| (0..slots).map(|_| {
+        let virtual_values = if soft {
+            Some(std::array::from_fn(|field| (0..slots).map(|_| {
                 let classes = if field == 0 { relations } else { width };
-                (0..classes).map(|v| if field == 0 && v == 0 { 0.0 } else { normal(0.6) }).collect()
-            }).collect())), Some((0..slots).map(|_| std::array::from_fn(|_| normal(0.4))).collect()))
-        } else { (None, None) };
+                (0..classes).map(|_| normal(0.6)).collect()
+            }).collect()))
+        } else { None };
         Self { slots, states, groups, potential, table,
             initial_base: initial.clone(), transition_base: transition.clone(),
-            initial, transition, gates, initial_gates, virtual_values, virtual_end, temperature: 1.0 }
+            initial, transition, gates, initial_gates, virtual_values, temperature: 1.0 }
     }
 
     /// The same toy decoded at temperature γ (its potentials are read as log ψ/γ).
@@ -148,14 +147,16 @@ impl Toy {
     }
 
     /// Soft-evidence weight of a sequence under a conditioning state: fields hidden
-    /// in the condition weigh their value, or their EMPTY / ⊥ factor in EMPTY slots.
+    /// in the condition weigh their value; EMPTY receives only its single relation factor (H146).
     pub fn soft_weight(&self, sequence: &[Tuple], condition: &ChainEvidence) -> f64 {
-        let (Some(values), Some(end)) = (&self.virtual_values, &self.virtual_end) else { return 1.0 };
+        let Some(values) = &self.virtual_values else { return 1.0 };
         let mut log = 0.0;
         for slot in 0..self.slots {
             for field in 0..CHAIN_FIELDS {
                 if condition.fields[slot][field] != FieldEvidence::Hidden { continue; }
-                log += if sequence[slot][0]!=0 || field==0 { values[field][slot][sequence[slot][field]] } else { end[slot][field] };
+                if sequence[slot][0] != 0 || field == 0 {
+                    log += values[field][slot][sequence[slot][field]];
+                }
             }
         }
         log.exp()
@@ -206,7 +207,6 @@ impl Toy {
         let initial_gates = float((0..states).map(|z| self.initial_gates[z / width] as f32).collect(), [1, states], device);
         let virtual_evidence = self.virtual_values.as_ref().map(|values| VirtualEvidence {
             values: std::array::from_fn(|field| float(flat3(&values[field]), [1, slots, values[field][0].len()], device)),
-            end: float(self.virtual_end.as_ref().unwrap().iter().flatten().map(|&v| v as f32).collect(), [1, slots, CHAIN_FIELDS], device),
             byte_factors:None,
         });
         ChainCall {
@@ -251,7 +251,7 @@ impl Toy {
             gates: Tensor::cat(vec![one.gates.clone(); copies], 0),
             initial_gates: Tensor::cat(vec![one.initial_gates.clone(); copies], 0),
             virtual_evidence: one.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: v.values.each_ref().map(cat3), end: cat3(&v.end),byte_factors:None }),
+                values: v.values.each_ref().map(cat3), byte_factors:None }),
             byte_log_probabilities:one.byte_log_probabilities.each_ref().map(|t|Tensor::cat(vec![t.clone();copies],0)),
             rows: copies, ..one
         }
@@ -335,9 +335,9 @@ impl RawToy {
         evidence.supplied_endpoint_mentions.as_ref().is_none_or(|pairs|pairs.contains(&subject)&&pairs.contains(&object))
     }
     fn soft_weight(&self,tuple:&Tuple,condition:&ChainEvidence)->f64 {
-        let (Some(values),Some(end))=(&self.toy.virtual_values,&self.toy.virtual_end) else {return 1.0;};
+        let Some(values)=&self.toy.virtual_values else {return 1.0;};
         (0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden).map(|field| {
-            if field>0&&tuple[0]==0 {end[0][field]}
+            if field>0&&tuple[0]==0 {0.0}
             else {values[field][0][if field==0 {tuple[0]}else{Self::point(tuple[field]).token}]
                 +if field==0 {0.0}else{self.byte_soft[field-1][tuple[field]]}}
         }).sum::<f64>().exp()
