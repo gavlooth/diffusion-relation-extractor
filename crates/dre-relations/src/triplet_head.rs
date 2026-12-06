@@ -154,17 +154,6 @@ fn held_log_margin(log_held:f32,log_other:f32)->Result<f32,String> {
     }
 }
 
-/// Gather the held event and the strongest different canonical event in one read.
-fn held_and_runner_up(law:Tensor<3>,indices:Tensor<3,Int>)->Result<Vec<f32>,String> {
-    use burn::tensor::IndexingUpdateOp;
-    let law=law.detach();
-    let held=law.clone().gather(2,indices.clone());
-    let absent=Tensor::full(indices.dims(),f32::NEG_INFINITY,&law.device());
-    let alternatives=law.scatter(2,indices,absent,IndexingUpdateOp::Assign).max_dim(2);
-    Tensor::cat(vec![held,alternatives],2).into_data().try_to_vec_as::<f32>()
-        .map_err(|error|format!("read held canonical margins: {error}"))
-}
-
 fn held_runner_up_features(step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
     selected:Option<&[usize]>)->Result<Vec<f32>,String>{
     let [batch,queries,_]=step.hidden.dims();
@@ -177,34 +166,27 @@ fn held_runner_up_features(step:&TripletStep,state:&MaskedState,pass:&ConditionP
         for &owner in owners {selected[owner]=true;}
         selected
     });
-    for field in 0..CHAIN_FIELDS {
-        let mut indices=vec![0;batch*queries];
-        let mut owners=Vec::new();
-        let mut at=documents.iter().map(|document|vec![[false;CHAIN_FIELDS];document.slots.len()]).collect::<Vec<_>>();
-        for ((document,flags),at) in documents.iter().zip(&held.held).zip(&mut at) {
-            for ((&slot,flags),at) in document.slots.iter().zip(flags).zip(at) {
-                let owner=document.row*queries+slot;
-                if !flags[field]||selected.as_ref().is_some_and(|selected|!selected[owner]) {continue;}
+    let mut requested=documents.iter().map(|document|vec![[None;CHAIN_FIELDS];document.slots.len()]).collect::<Vec<_>>();
+    for ((document,flags),requested) in documents.iter().zip(&held.held).zip(&mut requested) {
+        for ((&slot,flags),requested) in document.slots.iter().zip(flags).zip(requested) {
+            let owner=document.row*queries+slot;
+            if selected.as_ref().is_some_and(|selected|!selected[owner]) {continue;}
+            for field in 0..CHAIN_FIELDS {
+                if !flags[field] {continue;}
                 let value=state.revealed_indices()[owner][field].ok_or("held field has no predicted value")?;
-                indices[owner]=i32::try_from(value).map_err(|_|"held canonical index is too large")?;
-                at[field]=true;
-                owners.push(owner);
+                requested[field]=Some(value);
             }
         }
-        if owners.is_empty() {continue;}
-        // Keep only one field's byte-law workspace live. The circuit uses its existing
-        // held-row table limit within that field and sums token aliases before ranking.
-        let mut laws=pass.left_out_canonical_marginals(&at,held,state.reference())?;
-        let (_,law)=laws.pop().ok_or("missing held replacement law")?;
-        let law=if field==0 {law.log_relation} else {law.log_endpoints[field-1].clone()};
-        let shape=law.dims();
-        if owners.iter().any(|&owner|indices[owner] as usize>=shape[2]) {
-            return Err("held value is outside the canonical replacement law".into());
-        }
-        let indices=int(indices,[batch,queries,1],&law.device());
-        let values=held_and_runner_up(law,indices)?;
-        for owner in owners {
-            margins[owner*CHAIN_FIELDS+field]=held_log_margin(values[owner*2],values[owner*2+1])?;
+    }
+    let pairs=pass.held_value_and_runner_up_log_masses(&requested,held,state.reference())?;
+    for ((document,requested),pairs) in documents.iter().zip(&requested).zip(&pairs) {
+        for ((&slot,requested),pairs) in document.slots.iter().zip(requested).zip(pairs) {
+            let owner=document.row*queries+slot;
+            for field in 0..CHAIN_FIELDS {
+                if requested[field].is_none() {continue;}
+                let (held_log,other_log)=pairs[field].ok_or("missing held margin pair")?;
+                margins[owner*CHAIN_FIELDS+field]=held_log_margin(held_log,other_log)?;
+            }
         }
     }
     Ok(margins)

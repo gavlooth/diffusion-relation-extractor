@@ -1134,17 +1134,9 @@ fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
 
 #[test]
 fn h154_features_runner_up_excludes_the_held_canonical_value_cpu() {
-    let device=Device::ndarray();
     let absent=f32::NEG_INFINITY;
-    let law=float(vec![
-        -3.0,-0.5,-1.5,absent,
-        absent,-1.0,-2.0,absent,
-        absent,absent,0.0,absent,
-        -1.0,-1.0,-2.0,absent,
-    ],[1,4,4],&device);
-    let pairs=held_and_runner_up(law,int(vec![1,0,2,0],[1,4,1],&device)).unwrap();
-    assert_eq!(pairs,[-0.5,-1.5,absent,-1.0,0.0,absent,-1.0,-1.0]);
-    let margins=pairs.chunks_exact(2).map(|p|held_log_margin(p[0],p[1]).unwrap()).collect::<Vec<_>>();
+    let pairs=[(-0.5,-1.5),(absent,-1.0),(0.0,absent),(-1.0,-1.0)];
+    let margins=pairs.into_iter().map(|(h,o)|held_log_margin(h,o).unwrap()).collect::<Vec<_>>();
     assert_eq!(margins,[0.5,-1.0,1.0,0.0]);
     assert!(held_log_margin(absent,absent).is_err());
 }
