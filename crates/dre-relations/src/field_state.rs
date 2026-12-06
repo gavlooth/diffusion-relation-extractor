@@ -22,10 +22,7 @@ struct DocumentReference {
     lookup: BTreeMap<PointerEndpoint, usize>,
     owners: Tensor<1, Int>,
     canonical: Tensor<1, Int>,
-    tokens: Tensor<1, Int>,
-    bytes: Tensor<1, Int>,
     addresses: Tensor<1, Int>, // token * classes + byte, in canonical alias order
-    weights: Tensor<2>,
 }
 /// Supports and reverse aliases are immutable and shared across trajectory states.
 /// Endpoints are sorted unique raw boundaries, positive NONE, then inactive.
@@ -39,7 +36,6 @@ pub struct FieldReference {
     positions: Tensor<3>,
     graph_offsets: Tensor<1, Int>,
     graph_edges: Tensor<1, Int>,
-    inactive_indices: Tensor<3, Int>,
     legal: Tensor<3, Bool>,
     counts: Tensor<3>,
     batch: usize,
@@ -74,25 +70,22 @@ impl FieldReference {
                 aliases.push(vec![PointerEndpoint { token:context.none, byte_offset:0 }]);
                 aliases.push(Vec::new());
                 let mut pairs=Vec::new(); let mut lookup=BTreeMap::new();
-                let mut canonical=Vec::new(); let mut tokens=Vec::new(); let mut bytes=Vec::new(); let mut weights=Vec::new();
-                for (index,addresses) in aliases.iter().enumerate() {
-                    for &pair in addresses {
+                let mut canonical=Vec::new(); let mut addresses=Vec::new();
+                for (index,addresses_list) in aliases.iter().enumerate() {
+                    for &pair in addresses_list {
                         pairs.push(pair); lookup.insert(pair,index);
-                        canonical.push(index as i32); tokens.push(pair.token as i32); bytes.push(pair.byte_offset as i32);
-                        weights.push(1.0/addresses.len() as f32);
+                        canonical.push(index as i32);
+                        addresses.push((pair.token*classes+pair.byte_offset) as i32);
                     }
                 }
                 pairs.sort_unstable();
                 let count=canonical.len();
-                let addresses=tokens.iter().zip(&bytes).map(|(&t,&b)|t*classes as i32+b).collect();
                 let owner_indices=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
                     (slot.document==document).then_some((row*queries+query) as i32)).collect::<Vec<_>>();
                 let owner_count=owner_indices.len();
                 documents.push(DocumentReference { boundaries,pairs,aliases,lookup,
                     owners:int(owner_indices,[owner_count],&device), canonical:int(canonical,[count],&device),
-                    tokens:int(tokens,[count],&device), bytes:int(bytes,[count],&device),
-                    addresses:int(addresses,[count],&device),
-                    weights:float(weights,[1,count],&device) });
+                    addresses:int(addresses,[count],&device) });
             }
             rows.push(row_documents);
         }
@@ -129,14 +122,12 @@ impl FieldReference {
             } else { edges.push((row*queries+query) as i32); }
             offsets.push(edges.len() as i32);
         }}
-        let inactive_indices=owner_documents.iter().map(|&document|(documents[document].aliases.len()-1) as i32).collect();
         drop(host_phase);
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
         // Complete-document rows and private self edges: a symmetric graph.
         let (graph_offsets,graph_edges)=(int(offsets,[batch*queries+1],&device),int(edges,[edge_count],&device));
         Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),row_documents:Arc::new(rows),owners:Arc::new(owners),
             positions:float(positions,[batch,queries,hidden],&device),graph_offsets,graph_edges,
-            inactive_indices:int(inactive_indices,[batch,queries,1],&device),
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
             batch,queries,width,classes,maximum })
     }
@@ -220,22 +211,6 @@ impl FieldReference {
         output.reshape([self.batch,self.queries,self.width,self.classes])
     }
     fn document(&self,owner:usize)->&DocumentReference { &self.documents[self.owner_documents[owner]] }
-    fn project(&self,probabilities:Tensor<3>)->(Tensor<3>,Tensor<3>) {
-        let device=probabilities.device(); let owners=self.batch*self.queries;
-        let probabilities=probabilities.reshape([owners,self.maximum]);
-        let mut token=Tensor::<2>::zeros([owners,self.width],&device);
-        let mut byte=Tensor::<2>::zeros([owners,self.classes],&device);
-        for document in self.documents.iter() {
-            let count=document.owners.dims()[0]; if count==0 { continue; }
-            let weights=if device.is_autodiff() { document.weights.clone().inner().autodiff().detach() } else { document.weights.clone().inner() };
-            let mass=probabilities.clone().select(0,document.owners.clone()).select(1,document.canonical.clone())*weights;
-            let tokens=Tensor::<2>::zeros([count,self.width],&device).select_assign(1,document.tokens.clone(),mass.clone(),IndexingUpdateOp::Add);
-            let bytes=Tensor::<2>::zeros([count,self.classes],&device).select_assign(1,document.bytes.clone(),mass,IndexingUpdateOp::Add);
-            token=token.select_assign(0,document.owners.clone(),tokens,IndexingUpdateOp::Assign);
-            byte=byte.select_assign(0,document.owners.clone(),bytes,IndexingUpdateOp::Assign);
-        }
-        (token.reshape([self.batch,self.queries,self.width]),byte.reshape([self.batch,self.queries,self.classes]))
-    }
 }
 fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
     if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
@@ -695,30 +670,77 @@ impl MaskedState {
     /// Value embedding inputs of revealed and supplied fields (design §B1), zero for hidden ones:
     /// relation one-hot `[B,Q,R]`, each endpoint's token `[B,Q,T+1]` and byte `[B,Q,4,C]` mass
     /// (aliases of one boundary share its unit mass; NONE is its own token) and ⊥ indicator `[B,Q,4]`.
+    /// Built directly by sparse alias scatter without materializing `[B,Q,4,maximum]`.
     pub fn revealed_inputs(&self)->(Tensor<3>,[Tensor<3>;4],Tensor<4>,Tensor<3>) {
-        let [batch,queries]=[self.reference.batch,self.reference.queries];let (labels,maximum)=(self.labels,self.reference.maximum);
+        let [batch,queries]=[self.reference.batch,self.reference.queries];
+        let (labels,width,classes)=(self.labels,self.reference.width,self.reference.classes);
         let device=self.device();
         if queries==0 {
             return (Tensor::zeros([batch,queries,labels],&device),
-                std::array::from_fn(|_|Tensor::zeros([batch,queries,self.reference.width],&device)),
-                Tensor::zeros([batch,queries,4,self.reference.classes],&device),
+                std::array::from_fn(|_|Tensor::zeros([batch,queries,width],&device)),
+                Tensor::zeros([batch,queries,4,classes],&device),
                 Tensor::zeros([batch,queries,4],&device));
         }
-        let values=(0..self.owners()).map(|owner|std::array::from_fn(|field|self.value(owner,field))).collect::<Vec<_>>();
-        let (values,known)=self.value_tensor(&values);
-        let relation=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels])
-            .equal(values.clone().slice([0..batch,0..queries,0..1])).float()*known.clone().slice([0..batch,0..queries,0..1]).float();
-        let endpoints=Tensor::<1,Int>::arange(0..maximum as i64,&device).reshape([1,1,1,maximum])
-            .equal(values.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3)).float()
-            *known.slice([0..batch,0..queries,1..5]).float().unsqueeze_dim::<4>(3);
-        let mut tokens=Vec::with_capacity(4);let mut bytes=Vec::with_capacity(4);
-        for field in 0..4 {
-            let (token,byte)=self.reference.project(endpoints.clone().slice([0..batch,0..queries,field..field+1,0..maximum]).reshape([batch,queries,maximum]));
-            tokens.push(token);bytes.push(byte.unsqueeze_dim::<4>(2));
+        let owners=self.owners();
+        let mut rel_idx=Vec::new();
+        let mut tok_idx:[Vec<i32>;4]=Default::default();
+        let mut tok_val:[Vec<f32>;4]=Default::default();
+        let mut byte_idx=Vec::new();
+        let mut byte_val=Vec::new();
+        let mut inactive=vec![0.0f32;owners*4];
+        for owner in 0..owners {
+            if let Some(rel)=self.value(owner,0) {
+                rel_idx.push((owner*labels+rel) as i32);
+            }
+            let inactive_id=self.reference.inactive_index(owner);
+            for field in 0..4 {
+                let Some(canonical)=self.value(owner,field+1) else { continue; };
+                if canonical==inactive_id {
+                    inactive[owner*4+field]=1.0;
+                    continue;
+                }
+                let aliases=self.reference.aliases(owner,canonical);
+                if aliases.is_empty() { continue; }
+                let share=1.0/aliases.len() as f32;
+                let tok_base=owner*width;
+                let byte_base=(owner*4+field)*classes;
+                for &alias in aliases {
+                    tok_idx[field].push((tok_base+alias.token) as i32);
+                    tok_val[field].push(share);
+                    byte_idx.push((byte_base+alias.byte_offset) as i32);
+                    byte_val.push(share);
+                }
+            }
         }
-        let inactive=endpoints.reshape([batch*queries*4,maximum]).gather(1,self.reference.inactive_indices.clone()
-            .reshape([batch*queries,1,1]).expand([batch*queries,4,1]).reshape([batch*queries*4,1])).reshape([batch,queries,4]);
-        (relation,tokens.try_into().unwrap(),Tensor::cat(bytes,2),inactive)
+        let relation=if rel_idx.is_empty() {
+            Tensor::zeros([batch,queries,labels],&device)
+        } else {
+            let count=rel_idx.len();
+            Tensor::<1>::zeros([owners*labels],&device)
+                .select_assign(0,int(rel_idx,[count],&device),Tensor::ones([count],&device),IndexingUpdateOp::Assign)
+                .reshape([batch,queries,labels])
+        };
+        let tokens:[Tensor<3>;4]=std::array::from_fn(|field|{
+            let count=tok_idx[field].len();
+            if count==0 {
+                Tensor::zeros([batch,queries,width],&device)
+            } else {
+                let idx=std::mem::take(&mut tok_idx[field]);
+                let val=std::mem::take(&mut tok_val[field]);
+                Tensor::<1>::zeros([owners*width],&device)
+                    .select_assign(0,int(idx,[count],&device),float(val,[count],&device),IndexingUpdateOp::Add)
+                    .reshape([batch,queries,width])
+            }
+        });
+        let bytes=if byte_idx.is_empty() {
+            Tensor::zeros([batch,queries,4,classes],&device)
+        } else {
+            let count=byte_idx.len();
+            Tensor::<1>::zeros([owners*4*classes],&device)
+                .select_assign(0,int(byte_idx,[count],&device),float(byte_val,[count],&device),IndexingUpdateOp::Add)
+                .reshape([batch,queries,4,classes])
+        };
+        (relation,tokens,bytes,float(inactive,[batch,queries,4],&device))
     }
     pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();

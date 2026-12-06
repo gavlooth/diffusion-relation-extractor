@@ -535,6 +535,47 @@ impl SameEntityLinker {
         let weights = vec![1.0; labels.len()];
         LinkLoss { loss: binary_bce(logits, &KnownBinaryTargets { labels, weights }), known_pairs: known.len(), positive_pairs }
     }
+
+    /// Batched per-document mean BCE `[documents]`, running `self.score` once across all documents
+    /// instead of one forward/backward per document. Documents with zero known pairs receive `0.0`.
+    pub fn training_losses_per_document(
+        &self,
+        source: Tensor<3>,
+        batch: &LinkBatch,
+        type_probabilities: Option<Tensor<2>>,
+        targets: &[LinkTarget],
+        pair_document: &[usize],
+        documents: usize,
+    ) -> Tensor<1> {
+        assert_eq!(targets.len(), batch.pair_count(), "one target per pair");
+        assert_eq!(pair_document.len(), batch.pair_count(), "one document index per pair");
+        let device = source.device();
+        let mut known = Vec::new();
+        let mut labels = Vec::new();
+        let mut docs = Vec::new();
+        let mut counts = vec![0usize; documents];
+        for (index, (&target, &doc)) in targets.iter().zip(pair_document).enumerate() {
+            if target == LinkTarget::Unknown { continue; }
+            known.push(index);
+            labels.push(f32::from(u8::from(target == LinkTarget::Same)));
+            docs.push(doc as i32);
+            counts[doc] += 1;
+        }
+        if known.is_empty() {
+            return Tensor::zeros([documents], &device);
+        }
+        let logits = self.score(source, batch, &known, type_probabilities).cast(burn::tensor::DType::F32);
+        let labels_t = Tensor::<1>::from_data(TensorData::new(labels, [known.len()]), &device);
+        let per_pair = burn::tensor::activation::softplus(logits.clone(), 1.0) - logits * labels_t;
+        let doc_indices = crate::plan::int(docs, [known.len()], &device);
+        let summed = Tensor::<1>::zeros([documents], &device)
+            .select_assign(0, doc_indices, per_pair, burn::tensor::IndexingUpdateOp::Add);
+        let denom = Tensor::<1>::from_data(
+            TensorData::new(counts.into_iter().map(|c| c.max(1) as f32).collect::<Vec<_>>(), [documents]),
+            &device,
+        );
+        summed / denom
+    }
 }
 
 /// One linked entity: its mentions (ascending indices into the batch) and their unchanged byte spans.

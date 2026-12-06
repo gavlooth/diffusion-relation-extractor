@@ -1236,7 +1236,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
                 // Documents without a target variable have no content term.
                 content=nll*mask(&scored);
-                if byte_rows.contains(&true) {
+                if (cfg!(test) || dre_core::profile::component_profile_enabled()) && byte_rows.contains(&true) {
                     // A diagnostic outside the loss: its value on the plain call, with no derivatives on the tape.
                     byte=(content.clone().inner()-attached.call.without_autodiff().event_nll(&byte_targets,&conditions))*mask(&byte_rows).inner();
                 }
@@ -1269,8 +1269,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         // NLL(T|C)+(w−1)NLL(B|C)=w NLL(B|C)+NLL(T|B,C). Own rows and count keep unit weight.
         let weighted_nll=nll.clone()+forward_extra.clone();
         // Simplification T10 (design choice): the entity linker is an auxiliary loss, separate from the diffusion joint and not multiplied by inverse-level weight.
-        let linker=Tensor::cat(documents.iter().map(|document|linker_loss(model,&source,examples,std::slice::from_ref(document)))
-            .collect::<Result<Vec<_>,_>>()?,0);
+        let linker=linker_losses_batched(model,&source,examples,&documents)?;
         let values=host(Tensor::cat(vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
             weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner(),revision_loss.clone().inner()],0));
         loss=loss+(weighted_nll+linker+revision_loss).sum()/normalizer;
@@ -1367,21 +1366,40 @@ fn terminal_link_mentions(record: &crate::data::Record, document: &Document, con
 }
 
 /// The same-entity linker on its own parameters over the frozen encoder output (S0 §9 entity
-/// IDs): every annotated mention, including safe different-entity pairs.
-fn linker_loss(model: &RelationExtractor, context: &SourcePointerContext, examples: &[ProductionExample],
+/// IDs): every annotated mention, batched in one `LinkBatch::within_documents` call across the
+/// microbatch while preserving exact per-document mean BCE.
+fn linker_losses_batched(model: &RelationExtractor, context: &SourcePointerContext, examples: &[ProductionExample],
     documents: &[Document]) -> Result<Tensor<1>, String> {
     use dre_relations::same_entity::{LinkBatch, link_targets};
     // Simplification T11 (design choice): linker supervision is a separate loss on detached encoder output, with no diffusion-time weighting.
-    let mut loss = Tensor::zeros([1], &context.h_final.device());
-    for document in documents {
+    if documents.is_empty() {
+        return Ok(Tensor::zeros([0], &context.h_final.device()));
+    }
+    let mut all_mentions = Vec::new();
+    let mut all_identities = Vec::new();
+    let mut doc_lookup = std::collections::BTreeMap::new();
+    for (doc_idx, document) in documents.iter().enumerate() {
+        doc_lookup.insert((document.row, document.document), doc_idx);
         let record = &examples[document.example].record;
         let mentions = record.entities.iter().flat_map(|entity| entity.mentions.iter().map(|mention| (mention.start, mention.end))).collect();
         let (mentions, identities) = terminal_link_mentions(record, document, context, mentions)?;
-        let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
-        let targets = link_targets(&links, &identities);
-        loss = loss + model.same_entity_linker.training_loss(context.h_final.clone().detach(), &links, None, &targets).loss;
+        all_mentions.extend(mentions);
+        all_identities.extend(identities);
     }
-    Ok(loss)
+    let links = LinkBatch::within_documents(all_mentions).map_err(|error| error.to_string())?;
+    let targets = link_targets(&links, &all_identities);
+    let pair_document: Vec<usize> = links.pairs().iter().map(|&(left, _)| {
+        let m = &links.mentions()[left];
+        doc_lookup[&(m.row, m.document)]
+    }).collect();
+    Ok(model.same_entity_linker.training_losses_per_document(
+        context.h_final.clone().detach(),
+        &links,
+        None,
+        &targets,
+        &pair_document,
+        documents.len(),
+    ))
 }
 
 #[path = "production_gold_likelihood.rs"]

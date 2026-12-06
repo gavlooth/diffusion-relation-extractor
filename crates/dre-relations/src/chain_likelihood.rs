@@ -90,8 +90,8 @@ struct InputDerivatives {
     tables: [Tensor<3>; CHAIN_FIELDS],
     gates: Tensor<4>,
     initial_gates: Tensor<2>,
-    bytes: [Tensor<4>; 4],
-    byte_sums: [Tensor<3>; 4],
+    bytes: [Option<Tensor<4>>; 4],
+    byte_sums: [Option<Tensor<3>>; 4],
     virtual_evidence: Option<([Tensor<3>; CHAIN_FIELDS], Tensor<3>)>,
     flows: Option<Tensor<2>>,
 }
@@ -132,9 +132,21 @@ fn plain_alias_rows(evidence: &[ChainEvidence], inputs: &ChainInputs, leaves: &T
 
 impl ChainCall {
     /// log Z of one evidence under its condition per document, with the closed-form
-    /// derivatives in every tensor of the call. On the plain device. With `boundary` each
-    /// document is a stretch of a longer chain between the given messages (`Boundary`).
+    /// derivatives in every tensor of the call. On the plain device.
     fn derivatives(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], masked: bool, flows: bool,
+        boundary: Option<Boundary>) -> (Tensor<1>, InputDerivatives) {
+        let intrinsic = self.intrinsic();
+        let transfer = self.transfer(&intrinsic);
+        let banks = self.banks(condition);
+        self.derivatives_with(evidence, condition, &intrinsic, &transfer, &banks, masked, flows, boundary)
+    }
+
+    /// log Z of one evidence under its condition per document, with the closed-form
+    /// derivatives in every tensor of the call. On the plain device, reusing caller-supplied
+    /// `intrinsic`, `transfer`, and `banks` across terms sharing a condition.
+    #[allow(clippy::too_many_arguments)]
+    fn derivatives_with(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], intrinsic: &Intrinsic,
+        transfer: &Transfer, banks: &[FieldBank; CHAIN_FIELDS], masked: bool, flows: bool,
         boundary: Option<Boundary>) -> (Tensor<1>, InputDerivatives) {
         let (documents, slots, states) = self.dims();
         let device = self.gates.device();
@@ -147,20 +159,17 @@ impl ChainCall {
                 potentials: self.potentials.each_ref().map(zero), tables: self.tables.each_ref().map(zero),
                 gates: Tensor::zeros(self.gates.dims(), &device),
                 initial_gates: Tensor::zeros(self.initial_gates.dims(), &device),
-                bytes: self.byte_log_probabilities.each_ref().map(|t| Tensor::zeros(t.dims(), &device)),
-                byte_sums: std::array::from_fn(|field| zero(&self.potentials[field + 1])),
+                bytes: [None, None, None, None],
+                byte_sums: [None, None, None, None],
                 virtual_evidence: self.virtual_evidence.as_ref().map(|v| (v.values.each_ref().map(zero),
                     Tensor::zeros(v.end.dims(), &device))),
                 flows: flows.then(|| Tensor::zeros([documents, packed_flows(states)], &device)),
             });
         }
-        let intrinsic = self.intrinsic();
-        let transfer = self.transfer(&intrinsic);
-        let banks = self.banks(condition);
-        let mut inputs = self.inputs_with(evidence, condition, &banks, None);
+        let mut inputs = self.inputs_with(evidence, condition, banks, None);
         inputs.boundary = boundary;
-        let pass = forward(&inputs, &intrinsic, &transfer, true);
-        let derivatives = self.swept_derivatives(evidence, condition, &banks, &inputs, &intrinsic, &transfer, &pass, masked, flows);
+        let pass = forward(&inputs, intrinsic, transfer, true);
+        let derivatives = self.swept_derivatives(evidence, condition, banks, &inputs, intrinsic, transfer, &pass, masked, flows);
         (pass.log_evidence, derivatives)
     }
 
@@ -242,9 +251,8 @@ impl ChainCall {
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, at, complement.derivative.neg(), add).reshape([documents, slots, states]);
             }
-            let mut byte_derivative = (field != RELATION).then(||
-                Tensor::<4>::zeros(self.byte_log_probabilities[field - 1].dims(), &device));
-            let mut sum_derivative = (field != RELATION).then(|| Tensor::<3>::zeros(bank.potential.dims(), &device));
+            let mut byte_derivative: Option<Tensor<4>> = None;
+            let mut sum_derivative: Option<Tensor<3>> = None;
             if let Some(endpoint) = endpoint_values[field].take() {
                 let count = endpoint.entries.len();
                 let byte_classes = self.byte_log_probabilities[field - 1].dims()[3];
@@ -281,7 +289,10 @@ impl ChainCall {
                 let token = Tensor::<2>::zeros([documents * slots, classes], &device)
                     .select_assign(0, at.clone(), entry_token.clone(), add).reshape([documents, slots, classes]);
                 score = score + token.clone();
-                sum_derivative = Some(sum_derivative.take().expect("endpoint sum derivative") - token);
+                sum_derivative = Some(match sum_derivative.take() {
+                    Some(sum) => sum - token,
+                    None => token.neg(),
+                });
                 table = table + entry_table;
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, at.clone(), endpoint.derivative.neg(), add).reshape([documents, slots, states]);
@@ -289,7 +300,11 @@ impl ChainCall {
                 let mass = Tensor::<2>::zeros([documents * slots, classes * byte_classes], &device)
                     .select_assign(0, at, masses.reshape([count, classes * byte_classes]), add)
                     .reshape([documents, slots, classes, byte_classes]);
-                byte_derivative = Some(byte_derivative.take().expect("endpoint byte derivative") + mass / f64::from(self.temperature));
+                let scaled = mass / f64::from(self.temperature);
+                byte_derivative = Some(match byte_derivative.take() {
+                    Some(prev) => prev + scaled,
+                    None => scaled,
+                });
             }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = match (&empty_mass, &bank.empty_normaliser) {
@@ -329,8 +344,8 @@ impl ChainCall {
         InputDerivatives {
             potentials: std::array::from_fn(|field| fields[field].potential.clone()),
             tables: std::array::from_fn(|field| fields[field].table.clone()),
-            bytes: std::array::from_fn(|field| fields[field + 1].bytes.clone().expect("byte derivative")),
-            byte_sums: std::array::from_fn(|field| fields[field + 1].byte_sum.clone().expect("byte sum derivative")),
+            bytes: std::array::from_fn(|field| fields[field + 1].bytes.clone()),
+            byte_sums: std::array::from_fn(|field| fields[field + 1].byte_sum.clone()),
             gates: derivatives.gates.expect("gate derivatives"), initial_gates: derivatives.initial_gates.expect("initial gate derivatives"),
             virtual_evidence, flows: derivatives.flows.map(pack),
         }
@@ -611,9 +626,22 @@ fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) ->
     let call = rebuild::<B>(inputs, likelihood);
     let intrinsic = call.intrinsic();
     let transfer = call.transfer(&intrinsic);
-    let value = likelihood.terms.iter().map(|term| forward(&call.inputs(&term.evidence, &term.condition), &intrinsic, &transfer, false)
-        .log_evidence * term.sign).reduce(|a, b| a + b).expect("a term");
-    primitive::<B, 1>(value)
+    let mut cached_banks: Option<(&[ChainEvidence], [FieldBank; CHAIN_FIELDS])> = None;
+    let mut value: Option<Tensor<1>> = None;
+    for term in &likelihood.terms {
+        let banks = match &cached_banks {
+            Some((prev, banks)) if *prev == term.condition.as_slice() => banks,
+            _ => {
+                let built = call.banks(&term.condition);
+                cached_banks = Some((term.condition.as_slice(), built));
+                &cached_banks.as_ref().expect("cached banks").1
+            }
+        };
+        let inputs = call.inputs_with(&term.evidence, &term.condition, banks, None);
+        let term_value = forward(&inputs, &intrinsic, &transfer, false).log_evidence * term.sign;
+        value = Some(match value.take() { Some(sum) => sum + term_value, None => term_value });
+    }
+    primitive::<B, 1>(value.expect("a term"))
 }
 
 /// The extension takes bare tensors only: 30 arguments in the order above.
@@ -701,8 +729,19 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         let rest = shape.iter().skip(1).product::<usize>();
         (tensor.reshape([documents, rest]), shape)
     }
+    let intrinsic = call.intrinsic();
+    let transfer = call.transfer(&intrinsic);
+    let mut cached_banks: Option<(&[ChainEvidence], [FieldBank; CHAIN_FIELDS])> = None;
     for (t, term) in likelihood.terms.iter().enumerate() {
-        let (log_z, d) = call.derivatives(&term.evidence, &term.condition, likelihood.masked, likelihood.flows, None);
+        let banks = match &cached_banks {
+            Some((prev, banks)) if *prev == term.condition.as_slice() => banks,
+            _ => {
+                let built = call.banks(&term.condition);
+                cached_banks = Some((term.condition.as_slice(), built));
+                &cached_banks.as_ref().expect("cached banks").1
+            }
+        };
+        let (log_z, d) = call.derivatives_with(&term.evidence, &term.condition, &intrinsic, &transfer, banks, likelihood.masked, likelihood.flows, None);
         value = Some(match value.take() { Some(sum) => sum + log_z.clone() * term.sign, None => log_z * term.sign });
         let mut put = |index: usize, (tensor, shape): (Tensor<2>, Vec<usize>)| add(index, tensor, shape, false, term.sign);
         for field in 0..CHAIN_FIELDS {
@@ -710,8 +749,10 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
             put(CHAIN_FIELDS + field, flat(d.tables[field].clone(), documents));
         }
         for field in 0..4 {
-            put(BYTES + field, flat(d.bytes[field].clone(), documents));
-            if likelihood.byte_sums { put(BYTE_SUMS + field, flat(d.byte_sums[field].clone(), documents)); }
+            if let Some(bytes) = &d.bytes[field] { put(BYTES + field, flat(bytes.clone(), documents)); }
+            if likelihood.byte_sums {
+                if let Some(sums) = &d.byte_sums[field] { put(BYTE_SUMS + field, flat(sums.clone(), documents)); }
+            }
         }
         put(10, flat(d.gates, documents));
         put(11, flat(d.initial_gates, documents));

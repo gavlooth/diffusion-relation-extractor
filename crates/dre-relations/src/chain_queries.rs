@@ -795,16 +795,32 @@ impl ChainCall {
                     }
                 }
             }}
-            // The flattened normalizer is document-major, not slot-major.
-            let at=int((0..documents).map(|d|(d*slots+slot) as i32).collect(),[documents],&self.gates.device());
-            let n=normalisers.clone().select(0,at);
-            let gated=pass.transfer.gated(pass.inputs.gate(slot),n);let mut tape=Vec::new();
-            let input=&pass.forward.relation_entry[slot];
-            let out=program_rows(&program,input.0.clone(),input.1.clone(),&gated,Some(&mut tape));
-            let out=log_message(&mut reads,out);
-            let segments=tape.into_iter().map(|t|(log_message(&mut reads,t.before),t.first.map(|m|log_message(&mut reads,m)),
-                t.second.map(|m|log_message(&mut reads,m)))).collect::<Vec<_>>();
-            messages.push((out,segments));
+            if pass.inputs.programs[slot].is_none() {
+                // Plain slots already have their forward α messages in `pass.forward.alpha[slot]`;
+                // reuse them directly with `weigh` instead of re-running 4 transition GEMMs.
+                let alpha = &pass.forward.alpha[slot];
+                let after: [(Tensor<2>, Tensor<1>); 5] = std::array::from_fn(|f| {
+                    crate::chain_kernels::weigh(alpha[f].0.clone(), alpha[f].1.clone(), pass.inputs.leaf(slot, f))
+                });
+                let out = log_message(&mut reads, after[4].clone());
+                let segments = vec![
+                    (log_message(&mut reads, alpha[0].clone()), Some(log_message(&mut reads, after[0].clone())), None),
+                    (log_message(&mut reads, after[0].clone()), Some(log_message(&mut reads, after[1].clone())), Some(log_message(&mut reads, after[2].clone()))),
+                    (log_message(&mut reads, after[2].clone()), Some(log_message(&mut reads, after[3].clone())), Some(log_message(&mut reads, after[4].clone()))),
+                ];
+                messages.push((out, segments));
+            } else {
+                // The flattened normalizer is document-major, not slot-major.
+                let at=int((0..documents).map(|d|(d*slots+slot) as i32).collect(),[documents],&self.gates.device());
+                let n=normalisers.clone().select(0,at);
+                let gated=pass.transfer.gated(pass.inputs.gate(slot),n);let mut tape=Vec::new();
+                let input=&pass.forward.relation_entry[slot];
+                let out=program_rows(&program,input.0.clone(),input.1.clone(),&gated,Some(&mut tape));
+                let out=log_message(&mut reads,out);
+                let segments=tape.into_iter().map(|t|(log_message(&mut reads,t.before),t.first.map(|m|log_message(&mut reads,m)),
+                    t.second.map(|m|log_message(&mut reads,m)))).collect::<Vec<_>>();
+                messages.push((out,segments));
+            }
             programs.push(program);
         }
         let stack=|reads:&mut HostReads,messages:&Vec<(Tensor<2>,Tensor<1>)>|reads.push(Tensor::<2>::stack::<3>(messages.iter().cloned().map(log_masses).collect(),1));

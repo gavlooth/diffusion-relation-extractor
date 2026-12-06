@@ -753,12 +753,17 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             }
             drop(relations);
             let (grads,norm,unclipped_norm,group_norms)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
-                // Per-group pre-clip norms (module path to depth two), intrinsic adjoints included.
-                let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
-                let accumulated=if config.train.phase==TrainingPhase::CircuitFirst {
-                    retain_gradients(&model,accumulated,&circuit_first_parameters(&model))} else {accumulated};
-                let (grads,norm,unclipped_norm)=clip_neural_gradients(&model,&model.denoiser.chain_circuit,accumulated,
-                    config.train.optimizer.gradient_clip_norm,&unclipped_parameters(&model));
+                let unclipped=unclipped_parameters(&model);
+                let (grads,group_norms,norm,unclipped_norm)=if config.train.phase==TrainingPhase::CircuitFirst {
+                    let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
+                    let accumulated=retain_gradients(&model,accumulated,&circuit_first_parameters(&model));
+                    let (grads,norm,unclipped_norm)=clip_neural_gradients(&model,&model.denoiser.chain_circuit,accumulated,
+                        config.train.optimizer.gradient_clip_norm,&unclipped);
+                    (grads,group_norms,norm,unclipped_norm)
+                } else {
+                    super::production_gradient::clip_neural_gradients_with_group_norms(&model,&model.denoiser.chain_circuit,accumulated,
+                        config.train.optimizer.gradient_clip_norm,&unclipped)
+                };
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm,unclipped_norm,group_norms)};
             // The gate head, soft-mask scalars and κ stay out of the clip, so their norm is checked too:
