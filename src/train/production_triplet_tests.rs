@@ -979,8 +979,8 @@ fn batched_objective_equals_each_document_alone_cpu(){
 
 /// Per float parameter (module path and shape), the sum of its gradient over `sets`; None when no
 /// set has one.
-fn parameter_gradients(model:&RelationExtractor,sets:&[&GradientsParams])->Vec<(String,Option<Vec<f32>>)> {
-    use burn::module::{Module,ModuleVisitor,Param};
+fn parameter_gradients(model:&impl burn::module::Module,sets:&[&GradientsParams])->Vec<(String,Option<Vec<f32>>)> {
+    use burn::module::{ModuleVisitor,Param};
     struct Summed<'a>{sets:&'a [&'a GradientsParams],path:Vec<String>,out:Vec<(String,Option<Vec<f32>>)>}
     impl ModuleVisitor for Summed<'_> {
         fn enter_module(&mut self,name:&str,_kind:&str) {self.path.push(name.into());}
@@ -1039,6 +1039,10 @@ struct MixedFixture {config:RelationExtractorConfig,examples:Vec<ProductionExamp
     banks:Vec<(Tensor<3>,Tensor<3>)>,device:Device}
 impl MixedFixture {
     fn new(device:Device)->Self {
+        Self::with_small_heads(device, false)
+    }
+
+    fn with_small_heads(device: Device, small: bool) -> Self {
         use burn::module::{Module,ModuleVisitor,Param};
         let (partial,mut config)=example();
         config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
@@ -1056,6 +1060,19 @@ impl MixedFixture {
         let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
         device.seed(7);
         let mut model=config.init(&device).unwrap();
+        if small {
+            // The test starts after the encoder. Smaller consumers still exercise every rollout,
+            // pointer and circuit path while keeping CPU kernel compilation practical.
+            let hidden = 64;
+            config.denoiser = config.denoiser.clone().with_hidden(hidden).with_heads(1)
+                .with_head_dim(hidden).with_graph_hidden(hidden).with_circuit_states(4).with_gate_groups(2);
+            config.span_prior = config.span_prior.clone().with_source_hidden(hidden).with_heads(1)
+                .with_head_dim(hidden).with_scorer_width(2 * hidden).with_feedforward_hidden(2 * hidden);
+            model.denoiser = config.denoiser.init_with_relay_width(config.encoder.embedding.d_model, &device);
+            model.mention_head = config.span_prior.init(&device);
+            model.same_entity_linker = dre_relations::same_entity::SameEntityLinkerConfig::new()
+                .with_source_hidden(hidden).init(&device);
+        }
         // The linker's dropout would draw from the device's random stream, which tests running beside
         // this one share on the CPU: off, so both sides of a comparison draw nothing.
         model.same_entity_linker.mlp.first_dropout.prob=0.0;model.same_entity_linker.mlp.second_dropout.prob=0.0;
@@ -1066,7 +1083,13 @@ impl MixedFixture {
         }).collect::<Vec<_>>();
         struct Read;
         impl ModuleVisitor for Read {fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}}
-        model.visit(&mut Read);
+        if small {
+            model.denoiser.visit(&mut Read);
+            model.mention_head.visit(&mut Read);
+            model.same_entity_linker.visit(&mut Read);
+        } else {
+            model.visit(&mut Read);
+        }
         device.sync().unwrap();
         Self{config,examples,seed,model,banks,device}
     }
@@ -1080,13 +1103,116 @@ impl MixedFixture {
             if used<tokens {parts.push(Tensor::zeros([1,tokens-used,hidden],device));}
             Tensor::cat(parts,1)
         }).collect(),0);
-        let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
-            relays_final:fixture_relays(&self.config,&placement,device)};
+        let relay_width = self.config.encoder.embedding.d_model;
+        let relays_per_document = 16 * 4 * relay_width;
+        let relay_values = placement.iter().flatten().flat_map(|&document| (0..relays_per_document).map(move |channel|
+            (document + 1) as f32 * (channel as f32 * 0.017).sin() * 0.01)).collect::<Vec<_>>();
+        let relays_final = Tensor::from_data(TensorData::new(relay_values,
+            [placement.iter().map(Vec::len).sum::<usize>(), 16, 4, relay_width]), device);
+        let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),relays_final};
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
         device.seed(draws);
         rollout(&self.model,&self.config,examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,
             encoded,relations,tokens,false).unwrap()
     }
+}
+
+#[test]
+fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
+    let device = Device::cpu().autodiff();
+    let mut fixture = MixedFixture::with_small_heads(device.clone(), true);
+    // The forward row owns the longest source. This also exercises rebuilding the canonical
+    // soft-mask width when the own rows rejoin the full attached frame.
+    let (_, tokenizer) = crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let forward = &mut fixture.examples[1];
+    forward.record.text.push_str(" A longer source with more tokens and boundaries.");
+    forward.tokenized = crate::text::TokenizedSource::new(&tokenizer, dre_text::SourceText::new(&forward.record.text)).unwrap();
+    fixture.banks[1] = {
+        let bank = || Tensor::<3>::random([1, forward.tokenized.len(), fixture.config.denoiser.hidden],
+            burn::tensor::Distribution::Normal(0.0, 0.02), &device);
+        (bank(), bank())
+    };
+    let branches = [true, false, true, false, true];
+    fixture.seed = (0..100_000).find(|&seed| {
+        let key = |row| source_key(&fixture.examples[row], 0, row, seed);
+        let time = |row| f64::from(indexed_uniform(seed, key(row), 0, 0, 0, TIME_PURPOSE)) + 0.5/16_777_216.0;
+        branches.iter().enumerate().all(|(row, &own)| own_trajectory(0.5, seed, key(row)) == own)
+            && time(0) > 0.90 && time(2) < 0.10
+            && creation_order(1, seed, key(1))[0].1 > time(1)
+    }).expect("mixed rows with different stopping levels and a forward survivor");
+    let definitions = Tensor::<2>::random([fixture.config.ontology.labels.len(), fixture.config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0, 0.02), &device).require_grad();
+    let run = |full| {
+        FULL_EXPOSURE_REFERENCE.with(|reference| reference.set(full));
+        EXPOSURE_SHAPES.with(|shapes| *shapes.borrow_mut() = Some(Vec::new()));
+        let objective = fixture.run(vec![vec![0, 1], vec![2]], 2, 3, definitions.clone(), 29);
+        let shapes = EXPOSURE_SHAPES.with(|shapes| shapes.borrow_mut().take().unwrap());
+        let state = EXPOSURE_RESULT.with(|capture| capture.borrow_mut().take().unwrap());
+        FULL_EXPOSURE_REFERENCE.with(|reference| reference.set(false));
+        (objective, shapes, state)
+    };
+    let (expected, full, (old, held_old)) = run(true);
+    let (actual, compact, (new, held_new)) = run(false);
+    assert_eq!(compact[0], (true, vec![0, 2], 0));
+    assert!(full[0].2 > 0, "the full reference must include the forward survivor");
+    assert!(compact.iter().any(|(before, active, width)| !before && !active.is_empty() && *width > 0));
+    assert!(compact.iter().all(|(_, active, _)| active.iter().all(|&row| branches[row])));
+    assert!(compact.iter().any(|(_, active, _)| active.len() < 2), "test must retire an own row");
+    assert_eq!(old.revealed_indices(), new.revealed_indices());
+    assert_eq!(old.supplied_indices(), new.supplied_indices());
+    assert_eq!(held_old.held, held_new.held);
+    assert_eq!(expected.slots, actual.slots);
+
+    let check = Mismatches::new(2e-5);
+    let (old_mask, new_mask) = (old.soft_mask().expect("own soft mask"), new.soft_mask().expect("own soft mask"));
+    assert_eq!(old_mask.present, new_mask.present);
+    assert_eq!(old_mask.input_closed, new_mask.input_closed);
+    for (a, b) in [
+        (&old_mask.relation, &new_mask.relation), (&old_mask.evidence_relation, &new_mask.evidence_relation),
+        (&old_mask.inactive, &new_mask.inactive), (&old_mask.evidence_inactive, &new_mask.evidence_inactive),
+        (&old_mask.entropy, &new_mask.entropy),
+    ].into_iter().chain(old_mask.token.iter().zip(&new_mask.token))
+        .chain(old_mask.evidence_canonical.iter().zip(&new_mask.evidence_canonical)) {
+        check.close(&host(a.clone()), &host(b.clone()), "pre-opening soft-mask row");
+    }
+    check.close(&host(old_mask.byte.clone()), &host(new_mask.byte.clone()), "soft-mask bytes");
+
+    let compare_held = |left: &Tensor<3>, right: &Tensor<3>, field: usize| {
+        let [_, queries, width] = left.dims();
+        assert_eq!(left.dims(), right.dims());
+        let (left, right) = (host(left.clone()), host(right.clone()));
+        for (row, fields) in held_old.held.iter().enumerate() {
+            for (slot, &flags) in fields.iter().enumerate() {
+                if !flags[field] { continue; }
+                let offset = (row * queries + slot) * width;
+                let (a, b) = (&left[offset..offset+width], &right[offset..offset+width]);
+                let finite = a.iter().zip(b).filter_map(|(&a, &b)| {
+                    if a.is_finite() && b.is_finite() { Some((a, b)) } else { assert_eq!(a, b); None }
+                }).unzip::<_, _, Vec<_>, Vec<_>>();
+                check.close(&finite.0, &finite.1, "saved held law");
+            }
+        }
+    };
+    compare_held(&held_old.relation, &held_new.relation, 0);
+    for field in 0..4 {
+        compare_held(&held_old.endpoints[field], &held_new.endpoints[field], field+1);
+        compare_held(&held_old.byte_queries[field], &held_new.byte_queries[field], field+1);
+    }
+    match (held_old.byte_sums, held_new.byte_sums) {
+        (Some(old), Some(new)) => for field in 0..4 { compare_held(&old[field], &new[field], field+1); },
+        (None, None) => (),
+        _ => panic!("held byte law inventory differs"),
+    }
+    check.close(&host(expected.total.inner()), &host(actual.total.inner()), "total loss");
+    check.close(&host(expected.denoising_metrics.inner()), &host(actual.denoising_metrics.inner()), "denoising metrics");
+    check.close(&host(expected.relation_gradient.unwrap()), &host(actual.relation_gradient.unwrap()), "relation input gradient");
+    // Compare the parameters of the denoiser exercised by both exposure schedules.
+    let compared = check.gradients(
+        &parameter_gradients(&fixture.model.denoiser, &[expected.gradients.as_ref().unwrap()]),
+        &parameter_gradients(&fixture.model.denoiser, &[actual.gradients.as_ref().unwrap()]),
+    );
+    assert!(compared > 0);
+    check.assert_none(compared);
 }
 
 /// The relation definitions encoded once per update (`UpdateRelations`) give the same objective

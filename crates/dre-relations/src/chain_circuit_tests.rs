@@ -64,6 +64,139 @@ fn local_empty_and_non_null_endpoint_are_an_impossible_event(){
 }
 
 #[test]
+fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
+    use std::sync::Arc;
+    use crate::{field_state::FieldReference, plan::SlotPlan,
+        pointer::{PointerEndpoint, SourcePointerContext, SourcePointerDocument}};
+    use dre_core::DocumentLayout;
+
+    let device=Device::ndarray().autodiff();
+    let lengths=[2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3];
+    let tokens=lengths.iter().sum::<usize>();
+    let width=tokens+1;
+    let counts=[2,1,1,1,0,1,1,1,0,0,0,0,0,0,0,1];
+    let slots=counts.iter().sum::<usize>();
+    let layout=DocumentLayout::packed(vec![lengths.to_vec()],tokens);
+    let plan=SlotPlan::queries(&layout,&[counts.to_vec()]).unwrap();
+    let fixture=|shape:[usize;3],seed:f32|float((0..shape.iter().product()).map(|i|
+        (i as f32 * 0.172 + seed).sin()*0.4).collect(),shape,&device).require_grad();
+    let offsets=lengths.map(|length|(0..length).map(|t|(t,t+1)).collect::<Vec<_>>());
+    let source=lengths.iter().enumerate().scan(0,|start,(document,&length)|{
+        let entry=SourcePointerDocument{row:0,document,first_token:*start,text:&"abc"[..length],token_offsets:&offsets[document]};
+        *start+=length;
+        Some(entry)
+    }).collect::<Vec<_>>();
+    let circuit=ChainCircuitConfig::new(4).with_states(4).with_gate_groups(2).init(&device);
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let mut evidence=counts.map(ChainEvidence::hidden);
+    evidence[0].fields[0][1]=FieldEvidence::EndpointValues(vec![point(0,1),point(1,0)]);
+    evidence[0].fields[1][0]=values(&[0]);
+    evidence[0].fields[1][3]=values(&[width]); // inactive, distinct from NONE
+    evidence[2].fields[0][0]=values(&[1,2]);
+    evidence[2].fields[0][3]=values(&[5,tokens]);
+    let last_document=lengths.len()-1;
+    let last=tokens-lengths[last_document];
+    let pair=[point(last,0),point(last+2,1)];
+    evidence[last_document].supplied_endpoint_mentions=Some(vec![pair]);
+    evidence[last_document].slot_absent=vec![vec![TupleSet {relations:vec![2],subjects:vec![pair],objects:vec![pair]}]];
+    let mut target=counts.map(ChainEvidence::hidden);
+    target[0].fields[0][0]=values(&[1]);
+    target[2].fields[0][2]=FieldEvidence::EndpointValues(vec![point(6,1)]);
+    target[last_document].fields[0][0]=values(&[1]);
+    let same=|a:Vec<f64>,b:Vec<f64>| {
+        assert_eq!(a.len(),b.len());
+        for (x,y) in a.into_iter().zip(b) { if x!=y { close(x,y); } }
+    };
+    for gamma in [1.0,0.37] {
+        let run=|dense:bool,expected_width| {
+            let encoded=fixture([1,tokens,4],0.7);
+            let mut context=SourcePointerContext::new(&plan,encoded.clone(),&source,Tensor::zeros([4],&device)).unwrap();
+            let reference=FieldReference::new(&plan,&context).unwrap();
+            // The full-width oracle admits every source token into each table. The head's ordinary
+            // document mask still gives other documents zero mass, as in the original circuit layout.
+            if dense {context.document_ranges=Arc::new(vec![Arc::new(vec![(0,tokens-1);lengths.len()])]);}
+            let byte_classes=context.byte_classes;
+            let relation=fixture([1,slots,3],0.6);
+            let endpoint:[_;4]=std::array::from_fn(|f|fixture([1,slots,width],f as f32 + 0.2));
+            let byte_query=fixture([4,slots,byte_classes],0.1);
+            let byte_source=fixture([1,width,byte_classes],0.3);
+            let byte_factors:[_;4]=std::array::from_fn(|f| fixture([1,slots,width*byte_classes],f as f32+0.9)
+                .reshape([1,slots,width,byte_classes]).detach().require_grad());
+            let heads=HeadOutputs {
+                relations:fixture([1,3,4],2.2).reshape([3,4]),
+                relation_log_potential:relation.clone(),no_relation:0,
+                endpoint_log_potential:endpoint.each_ref().map(|t|t.clone().mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
+                byte_conditionals:ByteConditionals {queries:byte_query.clone(),source:byte_source.clone()},
+                transition_log_gates:fixture([1,slots,4],0.5).reshape([1,slots,2,2]),
+                initial_log_gates:fixture([1,slots,2],0.8),
+                virtual_evidence:Some(FieldLogFactors {relation:fixture([1,slots,3],0.4),relation_empty:Tensor::zeros([1,slots],&device),
+                    endpoints:byte_factors.clone(),endpoint_missing:fixture([1,slots,4],0.8)}),
+            };
+            let call=circuit.call(&context,&heads,gamma);
+            assert_eq!(call.tables[1].dims(),[lengths.len(),expected_width,4]);
+            assert_eq!(call.potentials[1].dims(),[lengths.len(),2,expected_width]);
+            assert_eq!(call.byte_log_probabilities[0].dims(),[lengths.len(),2,expected_width,byte_classes]);
+            assert_eq!(call.virtual_evidence.as_ref().unwrap().byte_factors.as_ref().unwrap()[0].dims(),
+                [lengths.len(),2,expected_width,byte_classes]);
+            let pass=call.condition_pass(&evidence);
+            let posterior=pass.canonical_marginals(&reference).unwrap();
+            let uniforms=ChainUniforms::from_seed(22,call.documents());
+            let draws=call.sample(&pass,&uniforms);
+            let proposals=call.proposal_log_probabilities(&pass,&draws);
+            let subset=call.documents_subset(&[0]);
+            assert_eq!(subset.tables[1].dims()[1],if dense{width}else{lengths[0]+1});
+            let subset_pass=subset.condition_pass(&evidence[..1]);
+            let subset_uniforms=ChainUniforms{documents:vec![uniforms.documents[0].clone()]};
+            assert_eq!(subset.sample(&subset_pass,&subset_uniforms).documents,[draws.documents[0].clone()]);
+            let query=SlotQuery{slot:0,evidence:target[0].fields[0].clone(),condition:evidence[0].fields[0].clone()};
+            let queries=call.slot_queries(&evidence,0,&[query.clone()],&[query]);
+            let mut held=HeldRows {
+                relation:relation.clone(),endpoints:heads.endpoint_log_potential.clone(),
+                byte_queries:std::array::from_fn(|f|byte_query.clone().slice([f..f+1]).reshape([1,slots,byte_classes])),
+                held:counts.iter().map(|&n|vec![[false;CHAIN_FIELDS];n]).collect(),byte_sums:call.byte_sums(),
+            };
+            held.held[0][0][1]=true;
+            held.held[2][0][3]=true;
+            let held_scores=call.held_log_probabilities(&pass,&held).unwrap();
+            let held_marginals=pass.left_out_canonical_marginals(&held.held,&held,&reference).unwrap();
+            let value=host(call.log_evidence(&evidence));
+            let loss=call.event_nll(&target,&evidence);
+            let objective=host(loss.clone());
+            let grads=loss.sum().backward();
+            let mut gradient=vec![host(encoded.grad(&grads).unwrap()),host(relation.grad(&grads).unwrap()),
+                host(byte_query.grad(&grads).unwrap()),host(byte_source.grad(&grads).unwrap())];
+            for f in 0..4 {
+                gradient.push(host(endpoint[f].grad(&grads).unwrap()));
+                gradient.push(host(byte_factors[f].grad(&grads).unwrap()));
+                gradient.push(host(circuit.endpoint_projection[f].weight.grad(&grads).unwrap()));
+            }
+            (value,objective,posterior,draws,proposals,held_scores,held_marginals,queries,gradient)
+        };
+        let (z,nll,marginal,draws,scores,held,revised,queries,grad)=run(false,4);
+        let (full_z,full_nll,full_marginal,full_draws,full_scores,full_held,full_revised,full_queries,full_grad)=run(true,width);
+        same(z,full_z);
+        same(nll,full_nll);
+        same(host(marginal.log_relation),host(full_marginal.log_relation));
+        for (a,b) in marginal.log_endpoints.into_iter().zip(full_marginal.log_endpoints) { same(host(a),host(b)); }
+        for (a,b) in marginal.log_aliases.into_iter().zip(full_marginal.log_aliases) { same(host(a),host(b)); }
+        assert_eq!(draws,full_draws);
+        for (a,b) in scores.into_iter().flatten().flatten().zip(full_scores.into_iter().flatten().flatten())
+            .chain(held.into_iter().flatten().flatten().zip(full_held.into_iter().flatten().flatten())) {
+            match (a,b) { (Some(a),Some(b))=>close(a,b), (None,None)=>(), _=>panic!("score masks differ") }
+        }
+        assert_eq!(revised.len(),full_revised.len());
+        for ((f,a),(g,b)) in revised.into_iter().zip(full_revised) {
+            assert_eq!(f,g);
+            for (p,q) in a.log_endpoints.into_iter().zip(b.log_endpoints) { same(host(p),host(q)); }
+        }
+        same(queries.log_condition,full_queries.log_condition);
+        same(queries.log_evidence,full_queries.log_evidence);
+        for (a,b) in queries.relation.into_iter().zip(full_queries.relation) {same(a,b);}
+        for (a,b) in grad.into_iter().zip(full_grad) { same(a,b); }
+    }
+}
+
+#[test]
 fn conditional_scores_leave_one_out_and_dependence_match_enumeration(){
     let toy=Toy::random(974,3,2,2,3,1,true);let call=toy.call(&device());let mut condition=ChainEvidence::hidden(3);
     condition.fields[1][0]=values(&[0]);let pass=call.condition_pass(&[condition.clone()]);

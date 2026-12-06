@@ -404,6 +404,10 @@ fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool
     Ok(saved==requested)
 }
 fn apply_resume_options(state:&mut ResumeState,options:&ProductionOptions)->Result<(),String>{
+    if state.packing_policy != PACKING_POLICY {
+        return Err(format!("checkpoint packing identity {} differs from {}; import into a separate output to change the packing stream",
+            state.packing_policy, PACKING_POLICY));
+    }
     if !same_experiment_options(&state.recorded_options,options)? {
         return Err("native triplet resume options differ from saved experiment; import into a separate output to change policy".into());
     }
@@ -1062,6 +1066,17 @@ mod phase_telemetry_tests {
             loader:json!({"pending_seed":u64::MAX,"draw":47}),validation_identity:"full-native-cohort".into(),
             validation_per_shard:2,recorded_options:serde_json::to_value(&options).unwrap(),tensor_transfer:None,
             nonfinite_gradient_retries:1,nonfinite_gradient_failures:0,failed_batch:Some("pending-batch".into()),skipped_batches:Vec::new()}
+    }
+    #[test]
+    fn production_packing_previous_identity_is_readable_and_refuses_exact_resume_cpu() {
+        let options = ProductionOptions::default();
+        let mut saved = resume_fixture(&options);
+        saved.packing_policy = super::super::production_packing::PREVIOUS_PACKING_POLICY.into();
+        saved.validate().unwrap();
+        let error = apply_resume_options(&mut saved, &options).unwrap_err();
+        assert!(error.contains("packing identity"));
+        saved.packing_policy = "unrecognized_packing".into();
+        assert!(saved.validate().is_err());
     }
     #[test]
     fn validation_interval_resume_preserves_training_and_selection_state_cpu() {

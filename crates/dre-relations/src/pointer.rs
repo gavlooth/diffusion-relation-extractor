@@ -187,6 +187,44 @@ impl SourcePointerContext {
         Ok(context)
     }
 
+    /// Gather source rows while retaining token and byte coordinates. The new slot plan uses the
+    /// selected rows in the same order, with fresh slot ownership and document products.
+    pub fn select_source_rows(&self, rows: &[usize], plan: &SlotPlan) -> Result<Self, String> {
+        let [batch, tokens, _] = self.h_final.dims();
+        if rows.len() != plan.batch() || tokens != plan.tokens()
+            || rows.iter().enumerate().any(|(new, &old)| {
+                old >= batch || self.document_ranges[old].len() != plan.documents_in_row(new)
+                    || self.document_ranges[old].iter().enumerate().any(|(doc, &range)| {
+                        plan.try_document_range(new, doc) != Some(range)
+                    })
+            })
+        {
+            return Err("selected pointer rows do not match the slot plan".into());
+        }
+        let device = self.h_final.device();
+        let indices = crate::plan::int(rows.iter().map(|&row| row as i32).collect(), [rows.len()], &device);
+        let values = self.values.clone().select(0, indices.clone());
+        let document_ranges = std::sync::Arc::new(rows.iter()
+            .map(|&row| self.document_ranges[row].clone()).collect());
+        let (outside, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
+        let products = Self::products(&slot_documents, &document_ranges, self.none, &values);
+        Ok(Self {
+            h_final: self.h_final.clone().select(0, indices.clone()),
+            values,
+            outside,
+            query_missing,
+            source_missing: self.source_missing.clone().select(0, indices.clone()),
+            byte_outside: self.byte_outside.clone().select(0, indices),
+            offset_features: self.offset_features.clone(),
+            token_offsets: std::sync::Arc::new(rows.iter().map(|&row| self.token_offsets[row].clone()).collect()),
+            slot_documents,
+            none: self.none,
+            byte_classes: self.byte_classes,
+            document_ranges,
+            products,
+        })
+    }
+
     fn products(
         documents: &std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
         ranges: &std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
