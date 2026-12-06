@@ -477,15 +477,17 @@ impl TripletDenoiser {
                 let strengths=self.span_pair_strength.val();
                 let oobs=self.span_pair_oob.val();
                 let band_slice=if band.dims()[2]==max_width {band.clone()} else {band.clone().slice([0..batch,0..tokens,0..max_width])};
+                let legal_ends=context.outside.clone().slice([0..batch,0..queries,0..tokens]).bool_not()
+                    .bool_and(context.query_missing.clone().bool_not().expand([batch,queries,tokens]));
                 for role in 0..2 {
                     let start_field=role*2;
                     let end_field=role*2+1;
-                    let predicted=burn::tensor::activation::softmax(pointer.token[start_field].clone(),2)
-                        .mask_fill(context.query_missing.clone(),0.0);
-                    let start_dist=(start_token_revealed[role].clone()*start_revealed[role].clone()
-                        +predicted*(start_revealed[role].clone().neg()+1.0))
-                        .slice([0..batch,0..queries,0..tokens]);
-                    let end_bias=crate::span_band::banded_span_bias(start_dist,band_slice.clone(),oobs.clone().slice([role..role+1]));
+                    let predicted=log_softmax(pointer.token[start_field].clone(),2)
+                        .mask_fill(context.query_missing.clone(),f32::NEG_INFINITY);
+                    let fixed=start_revealed[role].clone().equal_elem(1.0).expand([batch,queries,tokens+1]);
+                    let start_log=predicted.mask_where(fixed,start_token_revealed[role].clone().log());
+                    let end_bias=crate::span_band::banded_span_bias(start_log,band_slice.clone(),
+                        oobs.clone().slice([role..role+1]),legal_ends.clone());
                     let scaled=end_bias*strengths.clone().slice([role..role+1]).reshape([1,1,1]);
                     let full=Tensor::cat(vec![scaled,Tensor::zeros([batch,queries,1],&device)],2);
                     pointer.token[end_field]=(pointer.token[end_field].clone()+full)
@@ -1038,7 +1040,8 @@ impl TripletDenoiser {
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,reference,query,
             &packed_source,start_embeddings,start_revealed,start_token_revealed,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
-            (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)),
+            (Some(mask),Some(lambda)) if queries>0=>Some(soft_evidence_factors(mask,reference,domains,&revealed,
+                lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)?),
             _=>None,
         };
         Ok(NetworkOutputs {heads,hidden,revealed,soft_mask_strength:lambda})
@@ -1050,45 +1053,116 @@ impl TripletDenoiser {
     }
 }
 
-/// H146: soft evidence's log m of a log law: exact log m where m > 0, and `row_min - ln 2`
-/// where m == 0 on a non-empty row (strictly finite and revisable under D2, while strictly
-/// below every positive-probability value so a zero-mass value never gets factor 1.0 > m^kappa).
-/// Rows with no finite entry (padded/absent) stay 0.0 (neutral).
-fn evidence_log<const D:usize>(log:Tensor<D>)->Tensor<D> {
-    let impossible=log.clone().equal_elem(f32::NEG_INFINITY);
-    let all_impossible=impossible.clone().all_dim(D-1);
-    let row_min=log.clone().mask_fill(impossible.clone(),0.0).min_dim(D-1)-std::f32::consts::LN_2;
-    let fallback=row_min.mask_fill(all_impossible,0.0).expand(log.dims());
-    log.mask_where(impossible,fallback)
+/// Keep true support for the normalizer and give legal zeros finite factors below that support.
+struct EvidenceLogs {
+    finite:Tensor<3,Bool>,
+    has_mass:Tensor<3,Bool>,
+    values:Tensor<3>,
+    invalid:Tensor<3,Bool>,
+}
+
+fn evidence_logs(log:&Tensor<3>,legal:&Tensor<3,Bool>)->EvidenceLogs {
+    let finite=log.clone().is_finite().bool_and(legal.clone());
+    let has_mass=finite.clone().any_dim(2);
+    let zero=log.clone().equal_elem(f32::NEG_INFINITY).bool_and(legal.clone());
+    let row_min=log.clone().mask_fill(finite.clone().bool_not(),f32::INFINITY).min_dim(2)
+        .mask_fill(has_mass.clone().bool_not(),0.0);
+    let floor=row_min.clone()-std::f32::consts::LN_2;
+    let unrepresentable=zero.clone().any_dim(2).bool_and(has_mass.clone())
+        .bool_and(floor.clone().equal(row_min).bool_or(floor.clone().is_finite().bool_not()));
+    let invalid=legal.clone().bool_and(finite.clone().bool_not()).bool_and(zero.clone().bool_not())
+        .any_dim(2).bool_or(unrepresentable);
+    let values=log.clone().mask_fill(finite.clone().bool_not(),0.0)
+        .mask_where(zero.bool_and(has_mass.clone().expand(log.dims())),floor.expand(log.dims()));
+    EvidenceLogs{finite,has_mass,values,invalid}
+}
+
+/// The shifted log weights and their log-sum-exp, with zero row totals on empty support.
+fn reference_log_parts(log:Tensor<3>,finite:&Tensor<3,Bool>,has_mass:&Tensor<3,Bool>)
+    ->(Tensor<3>,Tensor<3>,Tensor<3>) {
+    let log=log.mask_fill(finite.clone().bool_not(),f32::NEG_INFINITY);
+    let shift=log.clone().max_dim(2).mask_fill(has_mass.clone().bool_not(),0.0).detach();
+    let shifted=log-shift.clone();
+    let log_sum=shifted.clone().exp().sum_dim(2).mask_fill(has_mass.clone().bool_not(),1.0).log();
+    (shifted,log_sum,shift)
+}
+
+/// Return A(alpha)-A(0) on the true positive reference support, including its derivative at zero.
+fn renyi_shift(conditional:Tensor<3>,finite:&Tensor<3,Bool>,has_mass:&Tensor<3,Bool>,alpha:Tensor<3>)->Tensor<3> {
+    let conditional=conditional.mask_fill(finite.clone().bool_not(),0.0);
+    let log_sum=|log| {
+        let (_,sum,shift)=reference_log_parts(log,finite,has_mass);
+        sum+shift
+    };
+    log_sum(conditional.clone()+conditional.clone()*alpha)-log_sum(conditional)
+}
+
+fn relation_evidence(law:EvidenceLogs,legal:Tensor<3,Bool>,positive:Tensor<3,Bool>,active:Tensor<3,Bool>,
+    alpha:Tensor<3>,weighted:Tensor<3>)
+    ->Tensor<3> {
+    let shape=law.values.dims();
+    let finite_positive=law.finite.bool_and(positive.clone());
+    let has_positive=finite_positive.clone().any_dim(2);
+    // The presence log mass is shift + sum. Form the conditional in the shifted
+    // coordinates so even a very small presence retains its identity distribution.
+    let (shifted,sum,_)=reference_log_parts(law.values.clone(),&finite_positive,&has_positive);
+    let conditional=shifted-sum;
+    let centre=renyi_shift(conditional,&finite_positive,&has_positive,alpha.clone())
+        .expand(shape).mask_fill(positive.bool_not(),0.0);
+    (weighted-centre).mask_fill(legal.bool_and(active.expand(shape)).bool_not(),0.0)
 }
 
 // Simplification R15 (design choice): the owner requires soft evidence, and this implementation applies it after Eq.(10) leaf normalization; hidden-field guesses can therefore reweight the joint partition instead of only changing that field's locally normalized leaf.
-/// Soft evidence after Eq.(10)'s normalisation (plan §A2.5 (ii), decision 3, H146):
-/// - Relation carries `κ_rel λ_0 log m_0(r)` across all relations including EMPTY once (no 4×
-///   endpoint EMPTY copies).
-/// - Each positive endpoint carries state-independent Rényi-centered conditional log factors
-///   `α log m_f^+(v) - log Σ_u m_f^+(u)^{1+α}` (`α = κ_end λ_f`), preserving full post-normalization
-///   D3 latent/EMPTY reweighting while eliminating high-entropy endpoint shift toward EMPTY and
-///   vanishing identically at `α = 0`.
-pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Tensor<3>,kappa:Tensor<1>,_no_relation:usize)->FieldLogFactors {
-    let [batch,queries,_]=mask.relation.dims();
+/// Soft evidence after Eq. (10) (H146, H156). The relation contributes presence once.
+/// Positive relation identities and endpoint values are centered within their positive law.
+pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,domains:&RelationDomains,revealed:&Tensor<3>,
+    lambda:Tensor<3>,kappa:Tensor<1>,no_relation:usize)->Result<FieldLogFactors,String> {
+    let [batch,queries,labels]=mask.relation.dims();
+    let device=lambda.device();
     let column=|field:usize|lambda.clone().slice([0..batch,0..queries,field..field+1]);
     let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
-    let relation_strength=column(0)*relation_kappa;
-    FieldLogFactors {
-        relation:mask.evidence_relation.clone()*relation_strength,
-        endpoints:reference.alias_factors(std::array::from_fn(|field|{
-            let alpha=column(field+1)*endpoint_kappa.clone();
-            let p=mask.positive_canonical[field].clone();
-            let active=p.clone().sum_dim(2).greater_elem(0.5).bool_and(alpha.clone().greater_elem(0.0));
-            let term=mask.evidence_canonical[field].clone()*alpha;
-            let max_term=term.clone().mask_fill(p.clone().equal_elem(0.0),f32::NEG_INFINITY).max_dim(2);
-            let shift=max_term.mask_fill(active.clone().bool_not(),0.0);
-            let renyi_log_z=((p*(term.clone()-shift.clone()).exp()).sum_dim(2).clamp_min(1e-30).log()+shift)
-                .mask_fill(active.clone().bool_not(),0.0);
-            (term-renyi_log_z).mask_fill(active.bool_not(),0.0)
-        })),
+    let present=crate::plan::boolean(mask.present.iter().enumerate()
+        .map(|(owner,&present)|present&&reference.owner_slot(owner).is_some()).collect(),[batch,queries,1],&device);
+    let active=|field:usize|present.clone().bool_and(revealed.clone().slice([0..batch,0..queries,field..field+1]).equal_elem(0.0));
+    let legal_relations=domains.mask_logits(Tensor::zeros([batch,queries,labels],&device)).equal_elem(0.0);
+    let classes=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
+    let positive=legal_relations.clone().bool_and(classes.not_equal_elem(no_relation as i64).expand([batch,queries,labels]));
+    // An EMPTY-only domain cannot receive a presence or an identity correction.
+    let active_relation=active(0).bool_and(positive.clone().any_dim(2));
+    let relation=evidence_logs(&mask.evidence_relation,&legal_relations);
+    let relation_alpha=column(0)*relation_kappa;
+    let relation_weighted=relation.values.clone()*relation_alpha.clone();
+    let bad_weights=|weights:&Tensor<3>,legal:&Tensor<3,Bool>|weights.clone().is_finite().bool_not()
+        .bool_and(legal.clone()).any_dim(2);
+    let mut invalid=relation.invalid.clone().bool_or(relation.has_mass.clone().bool_not())
+        .bool_or(bad_weights(&relation_weighted,&legal_relations)).bool_and(active_relation.clone());
+    let maximum=reference.maximum_support();
+    let inactive=int((0..batch*queries).map(|owner|reference.inactive_index(owner) as i32).collect(),[batch,queries,1],&device);
+    let positions=Tensor::<1,Int>::arange(0..maximum as i64,&device).reshape([1,1,maximum]);
+    let legal_endpoints=positions.expand([batch,queries,maximum]).lower(inactive.expand([batch,queries,maximum]));
+    let endpoints=mask.evidence_canonical.each_ref().map(|log|evidence_logs(log,&legal_endpoints));
+    let weighted_endpoints=endpoints.iter().enumerate().map(|(field,law)| {
+        let alpha=column(field+1)*endpoint_kappa.clone();
+        let weighted=law.values.clone()*alpha.clone();
+        invalid=invalid.clone().bool_or(law.invalid.clone().bool_or(bad_weights(&weighted,&legal_endpoints))
+            .bool_and(active(field+1)));
+        (alpha,weighted)
+    }).collect::<Vec<_>>();
+    if invalid.any().into_data().try_to_vec_as::<bool>().map_err(|error|error.to_string())?[0] {
+        return Err("active soft evidence has no representable legal reference law".into());
     }
+    let endpoint_factors=std::array::from_fn(|field|{
+        let (alpha,weighted)=&weighted_endpoints[field];
+        let law=&endpoints[field];
+        let enabled=active(field+1).bool_and(law.has_mass.clone());
+        let centre=renyi_shift(mask.evidence_canonical[field].clone(),&law.finite,&law.has_mass,alpha.clone());
+        (weighted.clone()-centre).mask_fill(enabled.expand([batch,queries,maximum])
+            .bool_and(legal_endpoints.clone()).bool_not(),0.0)
+    });
+    Ok(FieldLogFactors {
+        relation:relation_evidence(relation,legal_relations,positive,active_relation,relation_alpha,relation_weighted),
+        endpoints:reference.alias_factors(endpoint_factors),
+    })
 }
 
 /// Bounded non-negative soft-evidence strength κ = 9·σ(raw − offset) ∈ (0, 9) per family (D2/D3):
@@ -1114,16 +1188,15 @@ pub fn soft_mask_strength(parameters:&[Param<Tensor<1>>;3],entropy:Tensor<3>)->T
 
 /// Full legal canonical distributions from the circuit. Alias probabilities
 /// also determine the token and byte moments of the expected input embedding;
-/// entropy and virtual evidence both read the canonical (alias-summed) law, the
-/// evidence as the circuit's log masses (`evidence_log`).
+/// entropy and virtual evidence both read the canonical (alias-summed) law.
 #[derive(Debug,Clone)]
 pub struct SoftMask {
     /// μ `[B,Q,R]`, EMPTY at its inventory index.
     pub relation:Tensor<3>,
-    /// The soft evidence's log μ `[B,Q,R]` (`evidence_log`).
+    /// Exact relation log μ `[B,Q,R]`, including −∞ for zero mass.
     pub evidence_relation:Tensor<3>,
     /// The soft evidence's conditional positive log μ `[B,Q,canonical]` per endpoint field:
-    /// raw boundaries, positive NONE (`evidence_log` on conditional positive law).
+    /// raw boundaries and positive NONE, with −∞ at zero mass.
     pub evidence_canonical:[Tensor<3>;4],
     /// Conditional positive canonical probabilities m_f^+(c) ∈ [0,1] `[B,Q,canonical]` per endpoint
     /// (sums to 1 over positive support; 0.0 on inactive/zero/illegal/padded rows).
@@ -1171,18 +1244,15 @@ impl SoftMask {
             let cols=Tensor::<1,Int>::arange(0..support as i64,&device).reshape([1,1,support]).expand([batch,queries,support]);
             let inactive_mask=cols.equal(indices.clone().expand([batch,queries,support]));
             let pos_log=canonical.mask_fill(inactive_mask,f32::NEG_INFINITY);
-            let max_pos=pos_log.clone().max_dim(2);
-            let has_pos=max_pos.clone().equal_elem(f32::NEG_INFINITY).bool_not();
-            let shift=max_pos.mask_fill(has_pos.clone().bool_not(),0.0);
-            let log_pos_sum=(pos_log.clone()-shift.clone()).exp().sum_dim(2).clamp_min(1e-30).log()+shift;
-            let no_pos=has_pos.bool_not().expand([batch,queries,support]);
-            let cond_pos_log=(pos_log-log_pos_sum).mask_fill(no_pos.clone(),f32::NEG_INFINITY);
-            let pos_prob=cond_pos_log.clone().exp().mask_fill(no_pos,0.0);
-            positive_canonical.push(pos_prob);
-            evidence_canonical.push(evidence_log(cond_pos_log));
+            let finite=pos_log.clone().is_finite();
+            let has_pos=finite.clone().any_dim(2);
+            let (shifted,sum,_)=reference_log_parts(pos_log,&finite,&has_pos);
+            let cond_pos_log=shifted-sum;
+            positive_canonical.push(cond_pos_log.clone().exp());
+            evidence_canonical.push(cond_pos_log);
         }
         let log_inactive=Tensor::cat(inactive,2);
-        Self {relation:log_relation.clone().exp(),evidence_relation:evidence_log(log_relation),
+        Self {relation:log_relation.clone().exp(),evidence_relation:log_relation,
             evidence_canonical:evidence_canonical.try_into().expect("four endpoints"),
             positive_canonical:positive_canonical.try_into().expect("four endpoints"),
             token:token.try_into().expect("four endpoints"),inactive:log_inactive.exp(),
@@ -1198,11 +1268,12 @@ impl SoftMask {
         let indices=int(old_for_new.iter().enumerate().flat_map(|(row,map)|map.iter().map(move |old| {
             assert!(old.is_none_or(|old|old<old_queries));(row*old_queries+old.unwrap_or(0)) as i32
         })).collect(),[batch*queries],&device);
-        let kept=crate::plan::float(old_for_new.iter().flatten().map(|old|if old.is_some(){1.0}else{0.0}).collect(),[batch,queries,1],&device);
+        let missing=crate::plan::boolean(old_for_new.iter().flatten().map(Option::is_none).collect(),[batch,queries,1],&device);
         let gather=|value:Tensor<3>| {
             let classes=value.dims()[2];
             if old_queries==0 {Tensor::zeros([batch,queries,classes],&device)}else{
-                value.reshape([batch*old_queries,classes]).select(0,indices.clone()).reshape([batch,queries,classes])*kept.clone()
+                value.reshape([batch*old_queries,classes]).select(0,indices.clone()).reshape([batch,queries,classes])
+                    .mask_fill(missing.clone().expand([batch,queries,classes]),0.0)
             }
         };
         let classes=self.byte.dims()[3];
@@ -1223,8 +1294,12 @@ impl SoftMask {
         let device=self.relation.device();
         let flags=Tensor::<1>::from_floats(keep.iter().map(|&kept|if kept {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device);
         let f3=flags.clone().reshape([batch,queries,1]);
-        Self {relation:self.relation.clone()*f3.clone(),evidence_relation:self.evidence_relation.clone()*f3.clone(),
-            evidence_canonical:self.evidence_canonical.clone().map(|p|p*f3.clone()),
+        let keep_logs=|logs:Tensor<3>| {
+            let dims=logs.dims();
+            logs.mask_fill(f3.clone().equal_elem(0.0).expand(dims),0.0)
+        };
+        Self {relation:self.relation.clone()*f3.clone(),evidence_relation:keep_logs(self.evidence_relation.clone()),
+            evidence_canonical:self.evidence_canonical.clone().map(keep_logs),
             positive_canonical:self.positive_canonical.clone().map(|p|p*f3.clone()),
             token:self.token.clone().map(|token|token*f3.clone()),
             inactive:self.inactive.clone()*f3.clone(),
@@ -1245,9 +1320,12 @@ impl SoftMask {
         let classes=self.byte.dims()[3];let width=self.token[0].dims()[2];
         let endpoint_flags=Tensor::cat((1..5).map(flags).collect(),2);
         let byte_flags=endpoint_flags.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]);
+        let choose_logs=|old:&Tensor<3>,new:&Tensor<3>,field| {
+            old.clone().mask_where(flags(field).equal_elem(1.0).expand(old.dims()),new.clone())
+        };
         Self {relation:mix(self.relation.clone(),other.relation.clone(),flags(0).expand([batch,queries,labels])),
-            evidence_relation:mix(self.evidence_relation.clone(),other.evidence_relation.clone(),flags(0).expand([batch,queries,labels])),
-            evidence_canonical:std::array::from_fn(|f|mix(self.evidence_canonical[f].clone(),other.evidence_canonical[f].clone(),flags(f+1))),
+            evidence_relation:choose_logs(&self.evidence_relation,&other.evidence_relation,0),
+            evidence_canonical:std::array::from_fn(|f|choose_logs(&self.evidence_canonical[f],&other.evidence_canonical[f],f+1)),
             positive_canonical:std::array::from_fn(|f|mix(self.positive_canonical[f].clone(),other.positive_canonical[f].clone(),flags(f+1))),
             token:std::array::from_fn(|field|mix(self.token[field].clone(),other.token[field].clone(),flags(field+1).expand([batch,queries,width]))),
             inactive:mix(self.inactive.clone(),other.inactive.clone(),endpoint_flags),
@@ -1265,8 +1343,11 @@ impl SoftMask {
         let f3=flags.clone().reshape([batch,queries,1]);
         let mix=|old:&Tensor<3>,new:&Tensor<3>|old.clone()*(f3.clone().neg()+1.0)+new.clone()*f3.clone();
         let f4=flags.reshape([batch,queries,1,1]);
-        Self {relation:mix(&self.relation,&other.relation),evidence_relation:mix(&self.evidence_relation,&other.evidence_relation),
-            evidence_canonical:std::array::from_fn(|f|mix(&self.evidence_canonical[f],&other.evidence_canonical[f])),
+        let choose_logs=|old:&Tensor<3>,new:&Tensor<3>| {
+            old.clone().mask_where(f3.clone().equal_elem(1.0).expand(old.dims()),new.clone())
+        };
+        Self {relation:mix(&self.relation,&other.relation),evidence_relation:choose_logs(&self.evidence_relation,&other.evidence_relation),
+            evidence_canonical:std::array::from_fn(|f|choose_logs(&self.evidence_canonical[f],&other.evidence_canonical[f])),
             positive_canonical:std::array::from_fn(|f|mix(&self.positive_canonical[f],&other.positive_canonical[f])),
             token:std::array::from_fn(|f|mix(&self.token[f],&other.token[f])),inactive:mix(&self.inactive,&other.inactive),
             byte:self.byte.clone()*(f4.clone().neg()+1.0)+other.byte.clone()*f4,entropy:mix(&self.entropy,&other.entropy),

@@ -29,6 +29,12 @@ use burn::tensor::activation::{sigmoid, silu, softmax, softplus};
 use dre_core::{Precision, project};
 
 const EPS: f32 = 1e-6;
+// H155: lower the numerical ridge floor for the normalized bidirectional Gram solve.
+const BIDIRECTIONAL_RIDGE_FLOOR: f32 = 1e-4;
+
+fn bidirectional_ridge(raw: Tensor<2>) -> Tensor<2> {
+    softplus(raw, 1.0) + BIDIRECTIONAL_RIDGE_FLOOR
+}
 
 /// Measured geometric invariants of a Grassmann flow pass (Zhang §6.4).
 #[derive(Debug, Clone, Copy, Default)]
@@ -131,7 +137,7 @@ impl GrassmannFlowConfig {
             // Learned geodesic step size eta_m = sigmoid(raw) in (0, 1) for Cayley Plucker retraction.
             retract_step: Initializer::Constant { value: -0.5 }
                 .init([self.heads, self.subspaces], device),
-            // Learned ridge parameter lambda_m = 0.1 + softplus(raw) for the k x k Gram delta solve.
+            // Learned part of lambda_m for the k x k Gram solve. Each flow adds its ridge floor.
             delta_ridge: Initializer::Constant { value: -2.0 }
                 .init([self.heads, self.subspaces], device),
             causal,
@@ -675,7 +681,7 @@ impl GrassmannFlow {
             .reshape([1, h, m, 1, 1])
             .expand([b, h, m, 1, 1])
             .reshape([n, m, 1, 1]);
-        let ridge = (softplus(self.delta_ridge.val(), 1.0) + 0.1)
+        let ridge = bidirectional_ridge(self.delta_ridge.val())
             .reshape([1, h, m, 1, 1])
             .expand([b, h, m, 1, 1])
             .reshape([n, m, 1, 1]);
@@ -963,6 +969,68 @@ mod tests {
         let grad = a_norm.grad(&grads).expect("gradient wrt A");
         let gnorm = grad.powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
         assert!(gnorm.is_finite() && gnorm > 0.0, "expected finite nonzero Cholesky gradient, got {gnorm}");
+    }
+
+    #[test]
+    fn h155_bidirectional_ridge_cholesky_matches_rank_one_oracle_cpu() {
+        let device = cpu_autodiff();
+        let check = |name: &str, direction: &[f32], scales: &[f32], weights: &[f32]| {
+            let (slots, rank) = (scales.len(), direction.len());
+            let raw = Tensor::<2>::full([1, 1], -16.0, &device).require_grad();
+            let ridge = bidirectional_ridge(raw.clone());
+            let lambda = f64::from(ridge.clone().into_scalar::<f32>());
+            assert!((1e-4..1.01e-4).contains(&lambda), "{name}: expected the lower ridge floor, got {lambda}");
+
+            let keys = scales.iter().flat_map(|&scale| direction.iter().map(move |&entry| scale * entry))
+                .collect::<Vec<_>>();
+            let keys = Tensor::<1>::from_floats(keys.as_slice(), &device).reshape([1, 1, slots, rank]);
+            let weights_tensor = Tensor::<1>::from_floats(weights, &device).reshape([1, 1, slots, 1]);
+            let mass = weights_tensor.clone().sum_dim(2) + 1e-4;
+            let eye = Tensor::<2>::eye(rank, &device).reshape([1, 1, rank, rank]);
+            let gram = (keys.clone() * weights_tensor).swap_dims(2, 3).matmul(keys) / mass
+                + eye.clone() * ridge.reshape([1, 1, 1, 1]);
+            let inverse = invert_spd_batched(gram.clone(), eye.clone());
+
+            // The projected covariance has one nonzero eigenvalue at most. Invert it in f64
+            // using its eigenvalue along the key direction and lambda on the orthogonal space.
+            let mass64 = weights.iter().map(|&weight| f64::from(weight)).sum::<f64>() + 1e-4;
+            let coefficient = scales.iter().zip(weights).map(|(&scale, &weight)| {
+                f64::from(weight) * f64::from(scale).powi(2)
+            }).sum::<f64>() / mass64;
+            let trace = coefficient * direction.iter().map(|&entry| f64::from(entry).powi(2)).sum::<f64>();
+            let condition = if rank == 1 { 1.0 } else { 1.0 + trace / lambda };
+            // Account for rank-wise dot products and the scalar factorization/solve rounding.
+            let tolerance = (rank as f64 + 3.0) * f64::from(f32::EPSILON) * condition;
+            let correction = coefficient / (lambda * (lambda + trace));
+            let entries = inverse.clone().inner().to_data().try_to_vec_as::<f32>().unwrap();
+            let mut squared_error = 0.0;
+            let mut squared_reference = 0.0;
+            for (row, &left) in direction.iter().enumerate() {
+                for (column, &right) in direction.iter().enumerate() {
+                    let diagonal = if row == column { lambda.recip() } else { 0.0 };
+                    let expected = diagonal - correction * f64::from(left) * f64::from(right);
+                    let actual = f64::from(entries[row * rank + column]);
+                    assert!(actual.is_finite(), "{name}: nonfinite inverse entry ({row}, {column})");
+                    squared_error += (actual - expected).powi(2);
+                    squared_reference += expected.powi(2);
+                }
+            }
+            let relative_error = (squared_error / squared_reference).sqrt();
+            let residual = (gram.matmul(inverse.clone()) - eye.clone()).abs().max().into_scalar::<f32>();
+            assert!(relative_error <= tolerance, "{name}: relative f64 oracle error {relative_error}, tolerance {tolerance}");
+            assert!(f64::from(residual) <= tolerance, "{name}: inverse residual {residual}, tolerance {tolerance}");
+
+            let gradients = (inverse * eye).sum().backward();
+            let ridge_gradient = raw.grad(&gradients).expect("ridge gradient").into_scalar::<f32>();
+            assert!(ridge_gradient.is_finite() && ridge_gradient < 0.0, "{name}: ridge gradient {ridge_gradient}");
+        };
+
+        let direction = [0.5, -0.5, 0.5, -0.5, 0.0, 0.0, 0.0, 0.0];
+        check("rank one", &[1.0], &[0.25, -0.5, 1.0], &[0.125, 0.25, 0.5]);
+        check("identical keys", &direction, &[1.0; 3], &[0.125, 0.25, 0.5]);
+        check("single slot", &direction, &[1.0], &[0.75]);
+        check("masked slots", &direction, &[1.0, 10_000.0, -0.25], &[0.5, 0.0, 0.25]);
+        check("all slots masked", &direction, &[10_000.0, -10_000.0], &[0.0; 2]);
     }
 
     #[test]
