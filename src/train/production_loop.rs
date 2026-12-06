@@ -209,14 +209,26 @@ pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleO
 pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
     production_optimizer_with_rates(config).0
 }
-/// Parameters outside the global clip: the soft-mask scalars, κ, the gate head, and H139 remask MLP.
-// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, and H139 revision parameters use separate un-decayed rates outside the neural global clip; the observed ~1e-3 clip scale drove these Adam gradients into ε's regime.
+/// Parameters outside the global `w(t)` clip: the soft-mask scalars, κ, gate head, H139 remask MLP,
+/// count head, and same-entity linker (WP-2.5: prevents dense low-t inverse-time spikes from crushing
+/// auxiliary gradients into Adam epsilon).
+// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, H139 revision, count, and linker parameters sit outside the neural global clip; the observed ~0.037 clip scale drove auxiliary Adam gradients into ε's regime.
 fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
+    struct CollectIds(Vec<ParamId>);
+    impl burn::module::ModuleVisitor for CollectIds {
+        fn visit_float<const D:usize>(&mut self,parameter:&burn::module::Param<Tensor<D>>) { self.0.push(parameter.id); }
+    }
     let gates=&model.denoiser.gate_head;
     let mut ids=model.denoiser.soft_mask_ids();
-    for layer in [&gates.transition,&gates.initial,&model.denoiser.remask_in,&model.denoiser.remask_hidden,&model.denoiser.remask_out] {
+    for layer in [&gates.transition,&gates.initial,&model.denoiser.remask_in,&model.denoiser.remask_hidden,&model.denoiser.remask_out,
+        &model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
+        &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
     }
+    ids.push(model.denoiser.count_gates.id);
+    let mut linker=CollectIds(Vec::new());
+    model.same_entity_linker.visit(&mut linker);
+    ids.extend(linker.0);
     ids
 }
 /// The circuit-first phase (plan §A3.4) trains the leaf projections by AdamW (ω takes Eq.(9));
@@ -1378,11 +1390,13 @@ mod parameter_group_tests {
         let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let remask=paths.found.iter().filter(|(path,id)|REMASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
+        let aux=paths.found.iter().filter(|(path,_)|path.starts_with("denoiser.count_")||path.starts_with("same_entity_linker.")).map(|(_,id)|*id).collect::<Vec<_>>();
         assert_eq!((soft.len(),gates.len(),remask.len()),(7,4,6),"six S1 scalars and κ; two gate layers and three H139 remask layers with biases");
+        assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
         assert!(gates.iter().all(|id|!remask.contains(id)),"no parameter is in two groups");
         let mut unclipped=unclipped_parameters(&model);unclipped.sort();
-        let mut expected=[soft.clone(),gates.clone(),remask.clone()].concat();expected.sort();
+        let mut expected=[soft.clone(),gates.clone(),remask.clone(),aux].concat();expected.sort();
         assert_eq!(unclipped,expected);
         let circuit=&model.denoiser.chain_circuit;
         let mut grads=GradientsParams::new();

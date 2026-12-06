@@ -139,12 +139,13 @@ fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:T
     update_rows(weights,positive.log(),negative.log(),logsum(reach.log(),1),alpha)
 }
 
-/// Anemone momentum buffers of the two flow channels and the number of Eq.(9) steps folded in,
+/// Anemone momentum buffers of the two flow channels and reach ρ_n (WP-2.5: synchronized EMA so
+/// ρ_n stays in phase with positive/negative flows) plus the number of Eq.(9) steps folded in,
 /// with the pending sums of the updates since the last step; saved with every bundle
 /// (`CIRCUIT_MOMENTUM_FILE`), zero for a converted model.
 #[derive(Module,Debug)]
 pub struct CircuitMomentum {
-    pub positive:FlowBuffers,pub negative:FlowBuffers,
+    pub positive:FlowBuffers,pub negative:FlowBuffers,pub reach:FlowBuffers,
     /// `[1]` Eq.(9) steps folded in, T.
     pub steps:Param<Tensor<1>>,
     pub pending:PendingFlows,
@@ -199,6 +200,7 @@ pub struct Accumulation {pub targets:usize,pub pending_targets:usize,pub step:Op
 impl CircuitMomentum {
     pub fn zeros(states:usize,device:&Device)->Self {
         Self {positive:FlowBuffers::zeros(states,device),negative:FlowBuffers::zeros(states,device),
+            reach:FlowBuffers::zeros(states,device),
             steps:constant(Tensor::zeros([1],device)),pending:PendingFlows::zeros(states,device)}
     }
     pub fn steps(&self)->u64 {
@@ -221,16 +223,19 @@ impl CircuitMomentum {
         let reach=self.pending.reach.added(&update.reach);
         if pending_targets<threshold {
             let pending=PendingFlows {positive,negative,reach,counts:constant(counts)};
-            let next=Self {positive:self.positive.clone(),negative:self.negative.clone(),steps:self.steps.clone(),pending};
+            let next=Self {positive:self.positive.clone(),negative:self.negative.clone(),reach:self.reach.clone(),
+                steps:self.steps.clone(),pending};
             return (next,Accumulation {targets:update.targets,pending_targets,step:None});
         }
         let beta=crate::config::CIRCUIT_FLOW_MOMENTUM;
         let folded_positive=self.positive.folded(&positive.divided(documents),beta);
         let folded_negative=self.negative.folded(&negative.divided(documents),beta);
+        let folded_reach=self.reach.folded(&reach.divided(documents),beta);
         let scale=1.0-beta.powi((self.steps()+1) as i32);
         let step=CircuitStep {flows:ChainFlows {positive:folded_positive.divided(scale),negative:folded_negative.divided(scale)},
-            reach:reach.divided(documents)};
-        let next=Self {positive:folded_positive,negative:folded_negative,steps:constant(self.steps.val()+1.0),
+            reach:folded_reach.divided(scale)};
+        let next=Self {positive:folded_positive,negative:folded_negative,reach:folded_reach,
+            steps:constant(self.steps.val()+1.0),
             pending:PendingFlows::zeros(states,&device)};
         (next,Accumulation {targets:update.targets,pending_targets,step:Some(step)})
     }
@@ -405,7 +410,11 @@ mod tests {
         let beta=crate::config::CIRCUIT_FLOW_MOMENTUM;
         let expected:Vec<f64>=host(first.flows.positive.initial.clone()).iter().zip(host(second.flows.positive.initial.clone()))
             .map(|(&a,b)|(beta*(1.0-beta)*a as f64+(1.0-beta)*b as f64)/(1.0-beta*beta)).collect();
-        close(&host(taken.step.expect("a step").flows.positive.initial),&expected,1e-5);
+        let taken_step=taken.step.expect("a step");
+        close(&host(taken_step.flows.positive.initial),&expected,1e-5);
+        let expected_reach:Vec<f64>=host(first.reach.initial.clone()).iter().zip(host(second.reach.initial.clone()))
+            .map(|(&a,b)|(beta*(1.0-beta)*a as f64+(1.0-beta)*b as f64)/(1.0-beta*beta)).collect();
+        close(&host(taken_step.reach.initial),&expected_reach,1e-5);
     }
 
     /// S2 Table 5's accumulation: no step below the threshold, one step at it on the per-sequence

@@ -1176,10 +1176,11 @@ fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
     assert_eq!(old_mask.input_closed, new_mask.input_closed);
     for (a, b) in [
         (&old_mask.relation, &new_mask.relation), (&old_mask.evidence_relation, &new_mask.evidence_relation),
-        (&old_mask.inactive, &new_mask.inactive), (&old_mask.evidence_inactive, &new_mask.evidence_inactive),
+        (&old_mask.inactive, &new_mask.inactive),
         (&old_mask.entropy, &new_mask.entropy),
     ].into_iter().chain(old_mask.token.iter().zip(&new_mask.token))
-        .chain(old_mask.evidence_canonical.iter().zip(&new_mask.evidence_canonical)) {
+        .chain(old_mask.evidence_canonical.iter().zip(&new_mask.evidence_canonical))
+        .chain(old_mask.positive_canonical.iter().zip(&new_mask.positive_canonical)) {
         check.close(&host(a.clone()), &host(b.clone()), "pre-opening soft-mask row");
     }
     check.close(&host(old_mask.byte.clone()), &host(new_mask.byte.clone()), "soft-mask bytes");
