@@ -677,9 +677,15 @@ impl LikelihoodOps for burn::backend::NdArray {
 }
 
 /// Each input's derivative of every document's value `[D, …]` (shared inputs: the
-/// flow perturbations, `[D, P]` with `shared`), none for the stored ω.
+/// flow perturbations, `[D, P]` with `shared`), or a zero-sized shape marker when a tracked
+/// parent (for example `byte_log_probabilities` or `byte_sums` with `require_grad`) has an exact
+/// zero derivative so Burn's autodiff still registers a zero gradient without storing any tensor
+/// on the forward tape.
 #[derive(Debug, Clone)]
-struct Derivative { per_document: Tensor<2>, shape: Vec<usize>, shared: bool }
+enum Derivative {
+    Active { per_document: Tensor<2>, shape: Vec<usize>, shared: bool },
+    Zero { shape: Vec<usize> },
+}
 
 #[derive(Debug)]
 struct LikelihoodBackward;
@@ -690,14 +696,24 @@ impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where Dis
     fn backward(self, ops: Ops<Self::State, N>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
         let weight = Tensor::<1>::from_primitive::<B>(grads.consume::<B>(&ops.node));
         let [documents] = weight.dims();
+        let device = weight.device();
         for (parent, derivative) in ops.parents.iter().zip(ops.state) {
             let (Some(node), Some(derivative)) = (parent, derivative) else { continue };
-            let gradient = if derivative.shared {
-                weight.clone().reshape([1, documents]).matmul(derivative.per_document)
-            } else {
-                derivative.per_document * weight.clone().reshape([documents, 1])
+            let grad = match derivative {
+                Derivative::Active { per_document, shape, shared } => {
+                    let gradient = if shared {
+                        weight.clone().reshape([1, documents]).matmul(per_document)
+                    } else {
+                        per_document * weight.clone().reshape([documents, 1])
+                    };
+                    B::float_reshape(primitive::<B, 2>(gradient), Shape::from(shape))
+                }
+                Derivative::Zero { shape } => {
+                    let total: usize = shape.iter().product();
+                    B::float_reshape(primitive::<B, 1>(Tensor::<1>::zeros([total], &device)), Shape::from(shape))
+                }
             };
-            grads.register::<B>(node.id, B::float_reshape(primitive::<B, 2>(gradient), Shape::from(derivative.shape)));
+            grads.register::<B>(node.id, grad);
         }
     }
 }
@@ -706,6 +722,7 @@ impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where Dis
 fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> (FloatTensor<B>, Vec<Option<Derivative>>)
     where DispatchTensor: DispatchKindConversion<B> {
     let count = inputs.len();
+    let input_shapes: Vec<Vec<usize>> = inputs.iter().map(|t| burn::backend::TensorMetadata::shape(t).to_vec()).collect();
     let call = rebuild::<B>(inputs, likelihood);
     let documents = call.documents.len();
     let mut value: Option<Tensor<1>> = None;
@@ -713,8 +730,10 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
     let mut add = |index: usize, tensor: Tensor<2>, shape: Vec<usize>, shared: bool, sign: f32| {
         let tensor = tensor * sign;
         derivatives[index] = Some(match derivatives[index].take() {
-            Some(sum) => Derivative { per_document: sum.per_document + tensor, ..sum },
-            None => Derivative { per_document: tensor, shape, shared },
+            Some(Derivative::Active { per_document, shape, shared }) => {
+                Derivative::Active { per_document: per_document + tensor, shape, shared }
+            }
+            _ => Derivative::Active { per_document: tensor, shape, shared },
         });
     };
     fn flat<const D: usize>(tensor: Tensor<D>, documents: usize) -> (Tensor<2>, Vec<usize>) {
@@ -758,6 +777,11 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         }
     }
     debug_assert!(derivatives[OMEGA..OMEGA + 2].iter().all(Option::is_none));
+    for idx in (BYTES..BYTES + 4).chain(BYTE_SUMS..BYTE_SUMS + 4) {
+        if derivatives[idx].is_none() {
+            derivatives[idx] = Some(Derivative::Zero { shape: input_shapes[idx].clone() });
+        }
+    }
     (primitive::<B, 1>(value.expect("a term")), derivatives)
 }
 

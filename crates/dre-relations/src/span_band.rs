@@ -828,4 +828,44 @@ mod tests {
             assert!((gb[i] - fd).abs() < 2e-3, "band grad[{i}] mismatch: analytic {} vs fd {fd}", gb[i]);
         }
     }
+
+    #[test]
+    #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+    fn h148_span_band_cuda_matches_ndarray_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let cpu = Device::ndarray().autodiff();
+        let gpu = dre_core::gpu_device().autodiff();
+        let (b, q, t, w) = (2usize, 16usize, 48usize, 28usize);
+
+        let raw_p = Tensor::<3>::random([b, q, t + 1], burn::tensor::Distribution::Uniform(0.05, 1.0), &cpu);
+        let p_vec = host((raw_p.clone() / raw_p.sum_dim(2)).slice([0..b, 0..q, 0..t]).inner());
+        let band_vec = host(Tensor::<3>::random([b, t, w], burn::tensor::Distribution::Normal(-0.4, 0.9), &cpu).inner());
+        let oob_vec = vec![-1.35f32];
+        let weight_vec = host(Tensor::<3>::random([b, q, t], burn::tensor::Distribution::Normal(0.0, 1.0), &cpu).inner());
+
+        let run = |dev: &Device| {
+            let p = Tensor::<3>::from_data(TensorData::new(p_vec.clone(), [b, q, t]), dev).require_grad();
+            let band = Tensor::<3>::from_data(TensorData::new(band_vec.clone(), [b, t, w]), dev).require_grad();
+            let oob = Tensor::<1>::from_data(TensorData::new(oob_vec.clone(), [1]), dev).require_grad();
+            let weight = Tensor::<3>::from_data(TensorData::new(weight_vec.clone(), [b, q, t]), dev);
+            let out = banded_span_bias(p.clone(), band.clone(), oob.clone());
+            let out_v = host(out.clone().inner());
+            let grads = (out * weight).sum().backward();
+            (
+                out_v,
+                host(p.grad(&grads).unwrap()),
+                host(band.grad(&grads).unwrap()),
+                host(oob.grad(&grads).unwrap()),
+            )
+        };
+        let (co, cp, cb, cu) = run(&cpu);
+        let (go, gp, gb, gu) = run(&gpu);
+        let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+            a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+        };
+        assert!(max_diff(&co, &go) < 1e-4, "forward max diff {}", max_diff(&co, &go));
+        assert!(max_diff(&cp, &gp) < 1e-4, "grad_start max diff {}", max_diff(&cp, &gp));
+        assert!(max_diff(&cb, &gb) < 1e-4, "grad_band max diff {}", max_diff(&cb, &gb));
+        assert!(max_diff(&cu, &gu) < 1e-4, "grad_oob max diff {}", max_diff(&cu, &gu));
+    }
 }
