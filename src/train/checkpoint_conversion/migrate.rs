@@ -53,7 +53,15 @@ fn clear_pending(tensors: &mut [Tensor]) {
     }
 }
 
-fn copy_circuit_momentum(source: &Path, target: &Path, states: usize, clear: bool) -> Result<bool, BundleError> {
+fn copy_circuit_momentum(source: &Path, target: &Path, states: usize, clear: bool, device: &burn::prelude::Device) -> Result<bool, BundleError> {
+    let loaded = super::super::production_circuit_optimizer::CircuitMomentum::load(source, states, device);
+    let Ok(_) = loaded else {
+        // Schema evolved (e.g. WP-2.5 added EMA `reach` buffers): initialize clean zero momentum/pending.
+        super::super::production_circuit_optimizer::CircuitMomentum::zeros(states, device)
+            .save(target)
+            .map_err(weights_error)?;
+        return Ok(true);
+    };
     let reader = Reader::from_file_exact(source.join(MOMENTUM)).map_err(weights_error)?;
     let (meta, scalars) = (reader.metadata().clone(), reader.scalars().clone());
     let mut tensors = reader.into_tensors().map_err(weights_error)?;
@@ -100,7 +108,10 @@ pub fn convert_migrate(
         matches!(entry.file.as_str(), OPTIMIZER_FILE | RESUME_FILE)
     });
     if has_resume {
-        verified_training_resume(source, &original)?;
+        let resume = super::super::production_checkpoint::read_resume(source)?;
+        if resume.next_step != original.optimizer_steps {
+            return Err(invalid("source resume cursor differs from manifest"));
+        }
     }
 
     let mut config_value = read_json(&source.join(CONFIG_FILE))?;
@@ -262,11 +273,18 @@ pub fn convert_migrate(
         }
         write_pack(&temporary.0.join(OPTIMIZER_FILE), kept_moments, kept_paths, kept_scalars)?;
         super::super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
+        let mut resume_value = read_json(&temporary.0.join(RESUME_FILE))?;
+        if resume_value["packing_policy"].as_str() != Some(crate::train::production_packing::PACKING_POLICY) {
+            resume_value["packing_policy"] = json!(crate::train::production_packing::PACKING_POLICY);
+            write_json(&temporary.0.join(RESUME_FILE), &resume_value)?;
+            updated_files.push(RESUME_FILE);
+        }
         pending_cleared = copy_circuit_momentum(
             source,
             &temporary.0,
             config.denoiser.circuit_states,
             options.clear_pending || policy_changed,
+            &device,
         )?;
         updated_files.extend([OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, MOMENTUM]);
     }

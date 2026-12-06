@@ -402,10 +402,10 @@ pub(crate) fn validate_native_optimizer_inventory(
     Ok(())
 }
 
-pub(crate) const CIRCUIT_FLOW_PREFIXES:[&str;5]=["positive","negative","pending.positive","pending.negative","pending.reach"];
+pub(crate) const CIRCUIT_FLOW_PREFIXES:[&str;6]=["positive","negative","reach","pending.positive","pending.negative","pending.reach"];
 
-/// The persisted v15 CircuitMomentum register ABI: ten ρ/W buffers plus two counters.
-/// Native loading never accepts historical stop channels, unknown registers or partial packs.
+/// The persisted CircuitMomentum register ABI: twelve ρ/W buffers (including EMA `reach`, WP-2.5)
+/// plus two counters. Native loading never accepts historical stop channels, unknown registers or partial packs.
 pub(crate) fn validate_native_circuit_momentum(tensors:&[burn::store::burn_pack::Tensor],states:usize)->Result<(),BundleError> {
     use std::collections::BTreeSet;
     use burn::store::bridge;
