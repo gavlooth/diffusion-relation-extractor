@@ -11,7 +11,8 @@ pub mod hola;
 pub mod hola_ops;
 #[cfg(any(test, feature = "cpu-oracle"))]
 mod hola_cpu;
-pub mod hola_reference;
+#[cfg(test)]
+mod hola_reference;
 pub use layer::{BidirKronHola, BidirKronHolaConfig};
 #[cfg(test)]
 mod kron_reference;

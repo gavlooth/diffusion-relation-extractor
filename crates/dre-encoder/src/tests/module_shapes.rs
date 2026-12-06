@@ -207,7 +207,7 @@ fn a5_growth_mixed_operator_shapes_match_every_parameter() {
     let encoder = config.init(&device).unwrap();
     let mut expected = Expected::default();
     expected.embedding("embedding", &config.embedding);
-    expected.stream_init("stream_init", 512);
+    expected.stream_init("stream_init", config.backbone.d_model);
     expected.backbone("backbone", &config.backbone);
     expected.check("A5 encoder", &encoder);
     for (module, count) in [("LocalAttention", 1), ("LocalGlobalRelayAttention", 4), ("Lngram", 3), ("BidirKronHola", 5), ("SwiGluStage", 4), ("OhcStage", 20)] {
@@ -233,7 +233,7 @@ fn module_shapes_full_encoder_non_default_config() {
     let counts = encoder.parameter_counts();
     assert_eq!(counts.total(), encoder.num_params());
     assert_eq!(counts.token_table, 4099 * 40);
-    assert_eq!(counts.operator_total(OperatorKind::SwiGlu), 3 * 3 * 512 * 96);
+    assert_eq!(counts.operator_total(OperatorKind::SwiGlu), 3 * 3 * config.backbone.d_model * 96);
     print!("{counts}");
 
     // Only the token table has a vocabulary-sized axis (no output head over the vocabulary, spec §15.2).
@@ -247,8 +247,8 @@ fn module_shapes_full_encoder_non_default_config() {
     let tokens = 37;
     let layout = layout(vec![vec![20, 17], vec![30]], tokens, &device);
     let output = encoder.forward(&random_ids(&mut rng, 2, tokens, 4099, &device), &layout);
-    assert_eq!(output.h_early.dims(), [2, tokens, 512]);
-    assert_eq!(output.h_final.dims(), [2, tokens, 512]);
+    assert_eq!(output.h_early.dims(), [2, tokens, config.backbone.d_model]);
+    assert_eq!(output.h_final.dims(), [2, tokens, config.backbone.d_model]);
     assert!(host(output.h_final).iter().all(|v| v.is_finite()));
 }
 

@@ -62,9 +62,14 @@ fn relay_forward_kernel<F: Float, I: Int>(
         end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
     }
     let qbase = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
+    let mut q_vec = Array::<f32>::new(64usize);
     let mut accum = Array::<f32>::new(64usize);
     let mut d = 0usize;
-    while d < 64usize { accum[d] = f32::cast_from(0.0_f32); d += 1usize; }
+    while d < 64usize {
+        accum[d] = f32::cast_from(0.0_f32);
+        q_vec[d] = if valid { f32::cast_from(q[qbase + d * q.stride(3)]) } else { f32::cast_from(0.0_f32) };
+        d += 1usize;
+    }
     // The first eligible score initializes the maximum, even below any finite sentinel.
     let mut maximum = f32::cast_from(0.0_f32);
     let mut total = f32::cast_from(0.0_f32);
@@ -77,16 +82,16 @@ fn relay_forward_kernel<F: Float, I: Int>(
                 let kb = b * k.stride(0) + head * k.stride(1) + key * k.stride(2);
                 let mut dot = f32::cast_from(0.0_f32);
                 d = 0usize;
-                while d < 64usize { dot += f32::cast_from(q[qbase + d * q.stride(3)]) * f32::cast_from(k[kb + d * k.stride(3)]); d += 1usize; }
+                while d < 64usize { dot += q_vec[d] * f32::cast_from(k[kb + d * k.stride(3)]); d += 1usize; }
                 let score = dot * f32::cast_from(0.125_f32);
                 let next = if total == f32::cast_from(0.0_f32) || score > maximum { score } else { maximum };
                 let alpha = if total == f32::cast_from(0.0_f32) { f32::cast_from(0.0_f32) } else { (maximum - next).exp() };
                 let p = (score - next).exp();
                 total = total * alpha + p;
+                let vb_base = b * v.stride(0) + head * v.stride(1) + key * v.stride(2);
                 d = 0usize;
                 while d < 64usize {
-                    let vb = b * v.stride(0) + head * v.stride(1) + key * v.stride(2) + d * v.stride(3);
-                    accum[d] = accum[d] * alpha + p * f32::cast_from(v[vb]);
+                    accum[d] = accum[d] * alpha + p * f32::cast_from(v[vb_base + d * v.stride(3)]);
                     d += 1usize;
                 }
                 maximum = next;
@@ -99,7 +104,7 @@ fn relay_forward_kernel<F: Float, I: Int>(
             let vb = doc * rv.stride(0) + head * rv.stride(1) + slot * rv.stride(2);
             let mut dot = f32::cast_from(0.0_f32);
             d = 0usize;
-            while d < 64usize { dot += f32::cast_from(q[qbase + d * q.stride(3)]) * f32::cast_from(rk[kb + d * rk.stride(3)]); d += 1usize; }
+            while d < 64usize { dot += q_vec[d] * f32::cast_from(rk[kb + d * rk.stride(3)]); d += 1usize; }
             let score = dot * f32::cast_from(0.125_f32);
             let next = if total == f32::cast_from(0.0_f32) || score > maximum { score } else { maximum };
             let alpha = if total == f32::cast_from(0.0_f32) { f32::cast_from(0.0_f32) } else { (maximum - next).exp() };
@@ -141,14 +146,25 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
         let row = (b * heads + head) * tokens + query; let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2); let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
         let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
         let correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
-        let mut accum = Array::<f32>::new(64usize); let mut d = 0usize; while d < 64usize { accum[d] = f32::cast_from(0.0_f32); d += 1usize; }
+        let norm_max = normalization[normalization_offset];
+        let norm_total = normalization[normalization_offset + normalization.stride(3)];
+        let mut q_vec = Array::<f32>::new(64usize);
+        let mut g_vec = Array::<f32>::new(64usize);
+        let mut accum = Array::<f32>::new(64usize);
+        let mut d = 0usize;
+        while d < 64usize {
+            accum[d] = f32::cast_from(0.0_f32);
+            q_vec[d] = f32::cast_from(q[qo + d * q.stride(3)]);
+            g_vec[d] = f32::cast_from(grad[go + d * grad.stride(3)]);
+            d += 1usize;
+        }
         if end >= start {
             let lo = if query > LOCAL_ATTENTION_RADIUS { query - LOCAL_ATTENTION_RADIUS } else { 0usize }; let hi = if query + LOCAL_ATTENTION_RADIUS < tokens { query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize }; let mut key = lo;
             while key <= hi {
                 if I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end {
                     let kb = b * k.stride(0) + head * k.stride(1) + key * k.stride(2); let vb = b * v.stride(0) + head * v.stride(1) + key * v.stride(2); let mut dot = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32); d = 0usize;
-                    while d < 64usize { dot += f32::cast_from(q[qo + d * q.stride(3)]) * f32::cast_from(k[kb + d * k.stride(3)]); gv += f32::cast_from(grad[go + d * grad.stride(3)]) * f32::cast_from(v[vb + d * v.stride(3)]); d += 1usize; }
-                    let p = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)]; let ds = p * (gv - correction) * f32::cast_from(0.125_f32); d = 0usize;
+                    while d < 64usize { dot += q_vec[d] * f32::cast_from(k[kb + d * k.stride(3)]); gv += g_vec[d] * f32::cast_from(v[vb + d * v.stride(3)]); d += 1usize; }
+                    let p = (dot * f32::cast_from(0.125_f32) - norm_max).exp() / norm_total; let ds = p * (gv - correction) * f32::cast_from(0.125_f32); d = 0usize;
                     while d < 64usize { accum[d] += ds * f32::cast_from(k[kb + d * k.stride(3)]); d += 1usize; }
                 }
                 key += 1usize;
@@ -156,8 +172,8 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
             let mut slot = 0usize;
             while slot < 16usize {
                 let kb = doc * rk.stride(0) + head * rk.stride(1) + slot * rk.stride(2); let vb = doc * rv.stride(0) + head * rv.stride(1) + slot * rv.stride(2); let mut dot = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32); d = 0usize;
-                while d < 64usize { dot += f32::cast_from(q[qo + d * q.stride(3)]) * f32::cast_from(rk[kb + d * rk.stride(3)]); gv += f32::cast_from(grad[go + d * grad.stride(3)]) * f32::cast_from(rv[vb + d * rv.stride(3)]); d += 1usize; }
-                let p = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)]; let ds = p * (gv - correction) * f32::cast_from(0.125_f32); d = 0usize;
+                while d < 64usize { dot += q_vec[d] * f32::cast_from(rk[kb + d * rk.stride(3)]); gv += g_vec[d] * f32::cast_from(rv[vb + d * rv.stride(3)]); d += 1usize; }
+                let p = (dot * f32::cast_from(0.125_f32) - norm_max).exp() / norm_total; let ds = p * (gv - correction) * f32::cast_from(0.125_f32); d = 0usize;
                 while d < 64usize { accum[d] += ds * f32::cast_from(rk[kb + d * rk.stride(3)]); d += 1usize; }
                 slot += 1usize;
             }
@@ -180,26 +196,46 @@ fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, delta: &Cu
     let mut dv0 = f32::cast_from(0.0_f32); let mut dv1 = f32::cast_from(0.0_f32);
     let kb = document * rk.stride(0) + head * rk.stride(1) + slot * rk.stride(2);
     let vb = document * rv.stride(0) + head * rv.stride(1) + slot * rv.stride(2);
+    // Hold this relay slot's 64-dim K and V in registers across the 32 lanes (2 dims/lane)
+    // and reduce dot/gv cooperatively across lanes instead of 32x redundant global scans.
+    let rk0 = f32::cast_from(rk[kb + lane * rk.stride(3)]);
+    let rk1 = f32::cast_from(rk[kb + (lane + 32usize) * rk.stride(3)]);
+    let rv0 = f32::cast_from(rv[vb + lane * rv.stride(3)]);
+    let rv1 = f32::cast_from(rv[vb + (lane + 32usize) * rv.stride(3)]);
+    let mut shared_dot = Shared::<[f32]>::new_slice(32usize);
+    let mut shared_gv = Shared::<[f32]>::new_slice(32usize);
     let mut query = start;
     while query <= end {
         if query < tokens {
             let qbase = row * q.stride(0) + head * q.stride(1) + query * q.stride(2);
             let normalization_offset = row * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
             let grad_base = row * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
-            let mut dot = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32);
-            let correction = delta[row * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
-            let mut d = 0usize;
-            while d < 64usize {
-                dot += f32::cast_from(q[qbase + d * q.stride(3)]) * f32::cast_from(rk[kb + d * rk.stride(3)]);
-                gv += f32::cast_from(grad[grad_base + d * grad.stride(3)]) * f32::cast_from(rv[vb + d * rv.stride(3)]);
-                d += 1usize;
+            let q0 = f32::cast_from(q[qbase + lane * q.stride(3)]);
+            let q1 = f32::cast_from(q[qbase + (lane + 32usize) * q.stride(3)]);
+            let g0 = f32::cast_from(grad[grad_base + lane * grad.stride(3)]);
+            let g1 = f32::cast_from(grad[grad_base + (lane + 32usize) * grad.stride(3)]);
+            shared_dot[lane] = q0 * rk0 + q1 * rk1;
+            shared_gv[lane] = g0 * rv0 + g1 * rv1;
+            sync_cube();
+            let mut stride: usize = 16usize.runtime();
+            while stride > 0usize {
+                if lane < stride {
+                    shared_dot[lane] = shared_dot[lane] + shared_dot[lane + stride];
+                    shared_gv[lane] = shared_gv[lane] + shared_gv[lane + stride];
+                }
+                sync_cube();
+                stride /= 2usize;
             }
+            let dot = shared_dot[0usize];
+            let gv = shared_gv[0usize];
+            let correction = delta[row * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
             let p = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
             let ds = p * (gv - correction) * f32::cast_from(0.125_f32);
-            dk0 += ds * f32::cast_from(q[qbase + lane * q.stride(3)]);
-            dk1 += ds * f32::cast_from(q[qbase + (lane + 32usize) * q.stride(3)]);
-            dv0 += p * f32::cast_from(grad[grad_base + lane * grad.stride(3)]);
-            dv1 += p * f32::cast_from(grad[grad_base + (lane + 32usize) * grad.stride(3)]);
+            dk0 += ds * q0;
+            dk1 += ds * q1;
+            dv0 += p * g0;
+            dv1 += p * g1;
+            sync_cube();
         }
         query += 1usize;
     }

@@ -389,22 +389,34 @@ fn key_value_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &
     if b >= q.shape(0) { terminate!(); }
     let mut key_gradient = 0.0f32;
     let mut value_gradient = 0.0f32;
-    let mut pair = Shared::<[f32]>::new_slice(2usize);
+    let mut shared_qk = Shared::<[f32]>::new_slice(V);
+    let mut shared_uv = Shared::<[f32]>::new_slice(V);
     if active(map, b, s) {
+        let mut k_s: f32 = f32::new(0.0f32);
+        if lane < K { k_s = k[ix(k, b, s, h, lane)]; }
+        let v_s = v[ix(v, b, s, h, lane)];
         let end = expiry[b * expiry.stride(0) + s * expiry.stride(1) + h * expiry.stride(2)] as usize;
         let mut t = s;
         while t < end {
-            if lane == 0 {
-                let probability = f32::exp(logit(q, k, b, t, s, h) - stats[ix(stats, b, t, h, 0)]) * stats[ix(stats, b, t, h, 1)];
-                let mut dot = 0.0f32;
-                let mut j = 0usize;
-                while j < V { dot += upstream[ix(upstream, b, t, h, j)] * v[ix(v, b, s, h, j)]; j += 1; }
-                pair[0] = probability;
-                pair[1] = probability * (dot - auxiliary[ix(auxiliary, b, t, h, 0)]) * SCALE;
-            }
+            let mut q_t: f32 = f32::new(0.0f32);
+            if lane < K { q_t = q[ix(q, b, t, h, lane)]; }
+            let u_t = upstream[ix(upstream, b, t, h, lane)];
+            shared_qk[lane] = q_t * k_s;
+            shared_uv[lane] = u_t * v_s;
             sync_cube();
-            if lane < K { key_gradient += pair[1] * q[ix(q, b, t, h, lane)]; }
-            value_gradient += pair[0] * upstream[ix(upstream, b, t, h, lane)];
+            let mut stride: usize = (V / 2).runtime();
+            while stride > 0 {
+                if lane < stride {
+                    shared_qk[lane] = shared_qk[lane] + shared_qk[lane + stride];
+                    shared_uv[lane] = shared_uv[lane] + shared_uv[lane + stride];
+                }
+                sync_cube();
+                stride /= 2;
+            }
+            let probability = f32::exp(shared_qk[0usize] * SCALE - stats[ix(stats, b, t, h, 0)]) * stats[ix(stats, b, t, h, 1)];
+            let ds = probability * (shared_uv[0usize] - auxiliary[ix(auxiliary, b, t, h, 0)]) * SCALE;
+            if lane < K { key_gradient += ds * q_t; }
+            value_gradient += probability * u_t;
             sync_cube();
             t += 1;
         }

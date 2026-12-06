@@ -328,8 +328,7 @@ pub struct BackboneStage {
 }
 
 impl BackboneStage {
-    fn forward(&self, streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
-        let streams = mask_source_streams(streams, layout);
+    fn forward_masked(&self, streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
         let output = self.ohc.forward(streams, |u| mask_source_work(self.operator.forward(u, layout), layout));
         mask_source_streams(output, layout)
     }
@@ -341,10 +340,18 @@ impl BackboneStage {
         relays: Tensor<4>,
         layout: &BatchLayout,
     ) -> (Tensor<4>, Tensor<4>) {
-        let relays = mask_relay_streams(relays, layout);
+        self.forward_with_relays_masked(mask_source_streams(streams, layout), mask_relay_streams(relays, layout), layout)
+    }
+
+    fn forward_with_relays_masked(
+        &self,
+        streams: Tensor<4>,
+        relays: Tensor<4>,
+        layout: &BatchLayout,
+    ) -> (Tensor<4>, Tensor<4>) {
         match &self.operator {
             StageOperator::LocalGlobalRelaySparse(operator) => {
-                let source_read = self.ohc.read(mask_source_streams(streams, layout));
+                let source_read = self.ohc.read(streams);
                 let relay_read = self.ohc.read(relays.clone());
                 let (source_result, relay_result) =
                     operator.forward(source_read.work.clone(), relay_read.work.clone(), layout);
@@ -362,7 +369,7 @@ impl BackboneStage {
                 };
                 (mask_source_streams(self.ohc.write(source_read, source_result), layout), relays)
             }
-            _ => (self.forward(streams, layout), relays),
+            _ => (self.forward_masked(streams, layout), relays),
         }
     }
 }
@@ -418,15 +425,16 @@ impl Backbone15 {
         layout: &BatchLayout,
         mut observe: impl FnMut(usize, &Tensor<4>),
     ) -> BackboneOutput {
+        streams = mask_source_streams(streams, layout);
         relays = mask_relay_streams(relays, layout);
         let mut h_early = None;
         for (index, stage) in self.stages.iter().enumerate() {
-            (streams, relays) = stage.forward_with_relays(streams, relays, layout);
+            (streams, relays) = stage.forward_with_relays_masked(streams, relays, layout);
             let number = index + 1;
             observe(number, &streams);
             if number == EARLY_BANK_STAGE {
                 h_early = Some(mask_source_work(
-                    self.early_readout.readout(mask_source_streams(streams.clone(), layout)), layout,
+                    self.early_readout.readout(streams.clone()), layout,
                 ));
             }
         }
@@ -434,7 +442,7 @@ impl Backbone15 {
         BackboneOutput {
             h_early: h_early.expect("the early bank stage is inside the backbone"),
             h_final: mask_source_work(
-                self.final_readout.readout(mask_source_streams(streams, layout)), layout,
+                self.final_readout.readout(streams), layout,
             ),
             relays_final: relays,
         }

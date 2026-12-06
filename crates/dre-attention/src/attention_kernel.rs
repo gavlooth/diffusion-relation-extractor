@@ -136,9 +136,15 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
     let window_lo = if query_base > LOCAL_ATTENTION_RADIUS { query_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
     let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
     let window_hi = if last_query + LOCAL_ATTENTION_RADIUS < tokens { last_query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
+    let mut q_vec = Array::<f32>::new(64usize);
     let mut acc = Array::<f32>::new(64usize);
+    let query_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
     let mut dim = 0usize;
-    while dim < 64usize { acc[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
+    while dim < 64usize {
+        acc[dim] = f32::cast_from(0.0_f32);
+        q_vec[dim] = if query_valid { f32::cast_from(q[query_offset + dim * q.stride(3)]) } else { f32::cast_from(0.0_f32) };
+        dim += 1usize;
+    }
     // The first eligible score initializes the maximum; no finite score floor is valid.
     let mut maximum = f32::cast_from(0.0_f32);
     let mut total = f32::cast_from(0.0_f32);
@@ -164,10 +170,9 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
         while tile_key < 32usize {
             let key = key_base + tile_key;
             if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= key {
-                let query_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
                 let mut dot = f32::cast_from(0.0_f32);
                 dim = 0usize;
-                while dim < 64usize { dot += f32::cast_from(q[query_offset + dim * q.stride(3)]) * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
+                while dim < 64usize { dot += q_vec[dim] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
                 let score = dot * f32::cast_from(0.125_f32);
                 let next_max = if total == f32::cast_from(0.0_f32) || score > maximum { score } else { maximum };
                 let alpha = if total == f32::cast_from(0.0_f32) { f32::cast_from(0.0_f32) } else { (maximum - next_max).exp() };
@@ -248,14 +253,33 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
     let row = (b * heads + head) * tokens + query;
     let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
     let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
+    let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
     let mut correction = f32::cast_from(0.0_f32);
-    if query_valid { correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)]; }
-    let mut dim = 0usize;
+    let mut norm_max = f32::cast_from(0.0_f32);
+    let mut norm_total = f32::cast_from(1.0_f32);
+    if query_valid {
+        correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
+        norm_max = normalization[normalization_offset];
+        norm_total = normalization[normalization_offset + normalization.stride(3)];
+    }
     let window_lo = if query_base > LOCAL_ATTENTION_RADIUS { query_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
     let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
     let window_hi = if last_query + LOCAL_ATTENTION_RADIUS < tokens { last_query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
+    let mut q_vec = Array::<f32>::new(64usize);
+    let mut g_vec = Array::<f32>::new(64usize);
     let mut accum = Array::<f32>::new(64usize);
-    dim = 0usize; while dim < 64usize { accum[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
+    let mut dim = 0usize;
+    while dim < 64usize {
+        accum[dim] = f32::cast_from(0.0_f32);
+        if query_valid {
+            q_vec[dim] = f32::cast_from(q[qo + dim * q.stride(3)]);
+            g_vec[dim] = f32::cast_from(grad[go + dim * grad.stride(3)]);
+        } else {
+            q_vec[dim] = f32::cast_from(0.0_f32);
+            g_vec[dim] = f32::cast_from(0.0_f32);
+        }
+        dim += 1usize;
+    }
     let mut key_base = window_lo;
     while key_base <= window_hi {
         let mut load = UNIT_POS_X as usize;
@@ -273,12 +297,11 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
         while tile_key < 32usize {
             let key = key_base + tile_key;
             if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= key {
-                let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
                 let mut dot = f32::cast_from(0.0_f32); dim = 0usize;
-                while dim < 64usize { dot += f32::cast_from(q[qo + dim * q.stride(3)]) * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
-                let probability = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
+                while dim < 64usize { dot += q_vec[dim] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
+                let probability = (dot * f32::cast_from(0.125_f32) - norm_max).exp() / norm_total;
                 let mut dv = f32::cast_from(0.0_f32); dim = 0usize;
-                while dim < 64usize { dv += f32::cast_from(grad[go + dim * grad.stride(3)]) * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
+                while dim < 64usize { dv += g_vec[dim] * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
                 let ds = probability * (dv - correction) * f32::cast_from(0.125_f32);
                 dim = 0usize;
                 while dim < 64usize { accum[dim] += ds * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
