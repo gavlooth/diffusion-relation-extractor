@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn h160_head_hidden_start_offsets_use_the_warm_start_scale_and_reveal_flag_cpu() {
-        let device=Device::ndarray();
+        let device=Device::cpu();
         let layout=dre_core::DocumentLayout::one_document_per_row(&[1],1);
         let plan=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
         let context=SourcePointerContext::new(&plan,float(vec![1.0,0.3],[1,1,2],&device),

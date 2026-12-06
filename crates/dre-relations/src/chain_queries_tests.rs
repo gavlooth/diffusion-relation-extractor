@@ -249,7 +249,7 @@ fn h149_typed_edges_drive_queries_and_backward_draws_cpu() {
 #[test]
 fn h152_circuit_queries_preserve_compact_role_pairs_cpu() {
     let mut call=documents(&[3,2],3,4,4,&device());
-    call.endpoint_layout=Some(crate::chain_endpoints::EndpointLayout::new(9,vec![(1,3),(5,3)]));
+    call.endpoint_layout=Some(crate::chain_circuit::endpoints::EndpointLayout::new(9,vec![(1,3),(5,3)]));
     let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2)];
     let allowed=vec![[point(5,0),point(5,0)],[point(6,0),point(7,0)]];
     condition[0].fields[1][RELATION]=FieldEvidence::Values(vec![1]);

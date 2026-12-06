@@ -330,7 +330,7 @@ impl TripletDenoiserConfig {
                 let new_width=h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD;
                 let mut layer=LinearConfig::new(old_width,2*h).init(device);
                 let extra=Tensor::zeros([new_width-old_width,2*h],device);
-                layer.weight=layer.weight.map(|weight|Tensor::cat(vec![weight,extra],0)).set_require_grad(true);
+                layer.weight=layer.weight.map(|weight|Tensor::cat(vec![weight.detach(),extra],0).detach()).set_require_grad(true);
                 layer
             },
             remask_hidden:LinearConfig::new(2*h,2*h).init(device),

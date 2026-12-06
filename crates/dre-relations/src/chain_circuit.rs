@@ -20,7 +20,7 @@ use crate::pointer::PointerEndpoint;
 use crate::pointer::SourcePointerContext;
 
 #[path = "chain_endpoints.rs"]
-mod endpoints;
+pub(crate) mod endpoints;
 use endpoints::EndpointLayout;
 
 // Simplification R12 (task adaptation): the joint is represented as five fields per slot (relation plus four source-pointer endpoints), not as a token-sequence language-model state space.

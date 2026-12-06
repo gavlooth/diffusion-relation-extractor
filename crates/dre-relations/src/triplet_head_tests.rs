@@ -1047,7 +1047,7 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
 
 #[test]
 fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
-    let device=Device::ndarray();
+    let device=Device::cpu();
     device.seed(160);
     let Fixture{mut head,plan,cache,context,reference,relations,..}=fixture(&device);
     let output=values(&head.count_output.weight.val());
@@ -1100,7 +1100,7 @@ fn h154_features_runner_up_excludes_the_held_canonical_value_cpu() {
 
 #[test]
 fn h154_features_held_endpoint_margin_sums_boundary_aliases_cpu() {
-    let device=Device::ndarray();
+    let device=Device::cpu();
     device.seed(154);
     let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
     let step=|state:&MaskedState|head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,

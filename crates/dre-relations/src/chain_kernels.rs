@@ -1403,17 +1403,17 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
             None=>(Tensor::zeros([documents,states],&device),Tensor::zeros([documents],&device)),
         });
         empty_beta.push((output_b.clone(),output_s.clone()));
-        if let Some(sweep)=sweep.as_mut() {
-            let after=weigh(at_relation.0.clone(),at_relation.1.clone(),inputs.empty(slot));
-            sweep.empty.push(sweep.posterior(&after,&output_b,&output_s,None));
-        }
         let padding=inputs.padding(slot);
         let output = (output_b.clone().mask_fill(padding.clone().expand([documents,states]),f32::NEG_INFINITY),output_s.clone());
+        if let Some(sweep)=sweep.as_mut() {
+            let after=weigh(at_relation.0.clone(),at_relation.1.clone(),inputs.empty(slot));
+            sweep.empty.push(sweep.posterior(&after,&output.0,&output.1,None));
+        }
         let programmed = program.map(|program| program_adjoint(sweep.as_mut(), slot, program, at_relation,
             &current, output.0.clone(), output.1.clone()));
         let (mut b, mut s) = match plain.as_ref() {
             Some(layout) => {
-                let (x, scale) = plain_slot_adjoint(sweep.as_mut(), inputs, slot, layout, &current, alpha, output);
+                let (x, scale) = plain_slot_adjoint(sweep.as_mut(), inputs, slot, layout, &current, alpha, output.clone());
                 match programmed {
                     Some((y, other_scale)) => (layout.write_documents(y, x), layout.write_documents(other_scale, scale)),
                     None => (x, scale),
@@ -1421,7 +1421,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
             }
             None => programmed.expect("program documents"),
         };
-        (b,s)=add_messages((b,s),weigh(output_b.clone(),output_s.clone(),inputs.empty(slot)));
+        (b,s)=add_messages((b,s),weigh(output.0,output.1,inputs.empty(slot)));
         if slot > 0 {
             (b, s) = match sweep.as_mut() {
                 Some(sweep) if sweep.records_transfers() => sweep.transfer(0,current.at(0), &own, None, &forward.entry[slot], b, s),
