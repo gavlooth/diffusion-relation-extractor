@@ -172,11 +172,10 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     Ok(report)
 }
 
-mod objective;
-pub use objective::convert_objective;
+mod migrate;
+pub use migrate::{MIGRATION_REPORT_FILE, MigrateOptions, convert_migrate};
 mod schedule;
-pub use schedule::{SCHEDULE_CONVERSION_FILE,convert_schedule};
-pub(crate) use objective::{H120_PLACEMENT_POLICY, KILLED_H123_REVERSE_POLICY, KILLED_H124_REVERSE_POLICY, MATCHED_PLACEMENT_POLICY};
+pub use schedule::{SCHEDULE_CONVERSION_FILE, convert_schedule};
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]
 pub(crate) mod tests;

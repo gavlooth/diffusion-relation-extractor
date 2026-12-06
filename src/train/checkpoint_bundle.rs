@@ -540,24 +540,9 @@ fn load_native_weights<M: Module>(model: &mut M, path: &Path) -> Result<(), Bund
     Ok(())
 }
 
-/// Load only the current architecture and explicit policy identity. An older form is refused with
-/// the conversion that reads it named.
+/// Load only the current architecture and explicit policy identity.
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
-    let conversion = match manifest.ablation_switches.get("model").map(String::as_str) {
-        Some(crate::config::TRIPLET_MODEL) if matches!(
-            manifest.ablation_switches.get("reverse_policy").map(String::as_str),
-            Some(super::checkpoint_conversion::KILLED_H123_REVERSE_POLICY | super::checkpoint_conversion::KILLED_H124_REVERSE_POLICY)
-        ) =>
-            Some("killed H123/H124 reverse policy: H123 and H124 were killed in Tier 2 and are not supported loadable or convertible bundles; convert the clean pre-H120/H120 checkpoint with convert_bundle objective instead"),
-        Some(crate::config::TRIPLET_MODEL) if matches!(
-            manifest.ablation_switches.get("completion_policy").map(String::as_str),
-            Some(super::checkpoint_conversion::MATCHED_PLACEMENT_POLICY | super::checkpoint_conversion::H120_PLACEMENT_POLICY)
-        ) =>
-            Some("superseded pre-H125 objective policy: convert with convert_bundle objective SOURCE NEW_DIR MANIFEST_SHA256"),
-        _ => None,
-    };
-    if let Some(conversion) = conversion { return Err(BundleError::Format(conversion.into())); }
     let config = bundle_config_value(dir)?;
     read_native(dir, device, manifest, config)
 }
