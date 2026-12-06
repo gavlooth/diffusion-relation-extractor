@@ -45,7 +45,7 @@ pub struct FieldReference {
     maximum: usize,
 }
 impl FieldReference {
-    /// Keep the symmetric, nonempty document-local source graph unchanged.
+    /// Connect each slot to the other slots of its document.
     pub fn new(plan: &SlotPlan, context: &SourcePointerContext) -> Result<Self, String> {
         let batch=plan.batch(); let queries=plan.slots_per_row();
         let width=context.none+1; let classes=context.byte_classes; let device=context.values.device();
@@ -107,24 +107,36 @@ impl FieldReference {
                 if let Some(last)=ranges.last_mut().filter(|last|last.end==query) { last.end=query+1; }
                 else { ranges.push(query..query+1); }
             }
-            ranges
+            ranges.into_iter().map(|ranges| {
+                let count=ranges.iter().map(|range|range.len()).sum::<usize>();
+                (ranges,count)
+            }).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
-        let document_edges=query_ranges.iter().flatten().map(|ranges| {
-            let count=ranges.iter().map(|range|range.len()).sum::<usize>(); count*count
+        let document_edges=query_ranges.iter().flatten().map(|(_,count)| {
+            *count*count.saturating_sub(1).max(1)
         }).sum::<usize>();
         let padding_edges=batch*queries-plan.slot_count(); let edge_count=document_edges+padding_edges;
         let mut offsets=Vec::with_capacity(batch*queries+1); let mut edges=Vec::with_capacity(edge_count); offsets.push(0);
         let hidden=context.values.dims()[2]; let mut positions=vec![0.0;batch*queries*hidden];
         for row in 0..batch { for query in 0..queries {
+            let own=(row*queries+query) as i32;
             if let Some(slot)=plan.slot(row,query) {
                 for (channel,value) in position_features(slot.logical_id,hidden).enumerate() { positions[(row*queries+query)*hidden+channel]=value; }
-                edges.extend(query_ranges[row][slot.document].iter().flat_map(|range|range.clone()).map(|other|(row*queries+other) as i32));
-            } else { edges.push((row*queries+query) as i32); }
+                let (ranges,count)=&query_ranges[row][slot.document];
+                if *count==1 { edges.push(own); }
+                else {
+                    for range in ranges {
+                        edges.extend((range.start..range.end.min(query))
+                            .chain(range.start.max(query+1)..range.end)
+                            .map(|other|(row*queries+other) as i32));
+                    }
+                }
+            } else { edges.push(own); }
             offsets.push(edges.len() as i32);
         }}
         drop(host_phase);
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
-        // Complete-document rows and private self edges: a symmetric graph.
+        // Other-slot edges are symmetric. A private self edge marks an own-only row.
         let (graph_offsets,graph_edges)=(int(offsets,[batch*queries+1],&device),int(edges,[edge_count],&device));
         Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),row_documents:Arc::new(rows),owners:Arc::new(owners),
             positions:float(positions,[batch,queries,hidden],&device),graph_offsets,graph_edges,

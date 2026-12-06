@@ -70,10 +70,12 @@ pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>
 
 #[cfg(any(test, feature = "cpu-oracle"))]
 pub(crate) fn burn_source_oracle(
-    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, relay_k: Tensor<4>, relay_v: Tensor<4>, layout: &BatchLayout,
+    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, cross_q: Tensor<4>, relay_k: Tensor<4>, relay_v: Tensor<4>, layout: &BatchLayout,
 ) -> Tensor<4> {
     let [batch, heads, tokens, width] = q.dims();
+    let dtype = q.dtype();
     let mut output = Tensor::zeros([batch, heads, tokens, width], &q.device());
+    let scale = (width as f32).sqrt().recip();
     let mut document_index = 0usize;
     for (row, documents) in layout.host.documents_per_row().iter().enumerate() {
         let mut start = 0usize;
@@ -85,17 +87,23 @@ pub(crate) fn burn_source_oracle(
             let global_v = relay_v.clone().slice([document_index..document_index + 1, 0..heads, 0..16, 0..width]);
             let mut rows = Vec::with_capacity(length);
             for token in 0..length {
-                let query = q.clone().slice([row..row + 1, 0..heads, start + token..start + token + 1, 0..width]);
+                let query_range = [row..row + 1, 0..heads, start + token..start + token + 1, 0..width];
+                let query = q.clone().slice(query_range.clone()).cast(burn::tensor::DType::F32);
+                let cross_query = cross_q.clone().slice(query_range).cast(burn::tensor::DType::F32);
                 let lo = token.saturating_sub(LOCAL_ATTENTION_RADIUS);
                 let hi = (token + LOCAL_ATTENTION_RADIUS + 1).min(length);
                 let local_k = source_k.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
                 let local_v = source_v.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
-                rows.push(burn::tensor::module::attention(query, Tensor::cat(vec![local_k, global_k.clone()], 2), Tensor::cat(vec![local_v, global_v.clone()], 2), None, None, burn::tensor::ops::AttentionModuleOptions::default()));
+                let local_scores = query.matmul(local_k.cast(burn::tensor::DType::F32).transpose());
+                let relay_scores = cross_query.matmul(global_k.clone().cast(burn::tensor::DType::F32).transpose());
+                let probabilities = burn::tensor::activation::softmax(Tensor::cat(vec![local_scores, relay_scores], 3) * scale, 3);
+                let values = Tensor::cat(vec![local_v, global_v.clone()], 2).cast(burn::tensor::DType::F32);
+                rows.push(probabilities.matmul(values));
             }
             output = output.slice_assign([row..row + 1, 0..heads, start..end, 0..width], Tensor::cat(rows, 2));
             document_index += 1;
             start = end;
         }
     }
-    output.mask_fill(layout.valid.clone().equal_elem(0.0).reshape([batch, 1, tokens, 1]), 0.0)
+    output.mask_fill(layout.valid.clone().equal_elem(0.0).reshape([batch, 1, tokens, 1]), 0.0).cast(dtype)
 }

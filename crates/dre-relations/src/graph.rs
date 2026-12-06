@@ -6,20 +6,20 @@
 //! â  = a' + W_2 · SiLU(W_1 · RMSNorm(a'))                             W_1: [h, d_graph], W_2: [d_graph, h]
 //! ```
 //!
-//! `N(i)` contains every real slot of the same document exactly once, including self.
-//! Physical padding has a private self edge; endpoint values do not determine connectivity.
+//! `N(i)` contains every other real slot of the same document exactly once.
+//! Singleton and padding slots use their own value directly. Endpoint values do not determine connectivity.
 //! Fused CSR attention costs `O(edges · h)` without expanding keys/values to `[slots,degree,h]`.
 //! Backward retains projected Q/K/V, output and separate FP32 maximum/shifted-total statistics
 //! (`O(slots · heads)`), reconstructing `exp(score - maximum) / total` without score clipping.
-//! There is no neighbor cap or dropped same-document slot edge.
+//! There is no neighbor cap.
 
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{sigmoid, silu};
 use dre_core::{Precision, project};
 
-use crate::read::{exact_read, merge_heads, split_heads};
-use crate::graph_attention::entity_graph_attention;
+use crate::read::split_heads;
+use crate::graph_attention::{dense_graph_attention, entity_graph_attention};
 use crate::plan::SlotTensors;
 
 #[derive(Config, Debug)]
@@ -77,11 +77,12 @@ pub struct GraphMixer {
 }
 
 impl GraphMixer {
-    /// `x: [B, M, h]`; the field reference supplies complete-document/private-padding CSR edges.
+    /// `x: [B, M, h]`; the field reference supplies other-slot rows and private self edges.
     pub fn forward(&self, x: Tensor<3>, slots: &SlotTensors) -> Tensor<3> {
         let _profile = dre_core::profile::component("graph_attention_update", || x.device());
         let [b, m, h] = x.dims();
         let n = b * m;
+        if n == 0 { return x; }
         let profile = dre_core::profile::exp004("graph_attention_update", &x)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));
         let projection_profile = dre_core::profile::exp004("graph_qkv_projection", &x)
@@ -90,13 +91,12 @@ impl GraphMixer {
         let q = project(&self.query, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
         let k = project(&self.key, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
         let v = project(&self.value, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
-        let gate = sigmoid(project(&self.gate, normed, self.mixed)).reshape([b, m, self.heads, 1]);
+        let gate = project(&self.gate, normed, self.mixed).reshape([n, self.heads, 1]);
         if let Some(profile) = projection_profile { profile.finish_many([&q, &k, &v]); }
         let attention_profile = dre_core::profile::exp004("graph_csr_attention", &q)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));
-        let own = v.clone().reshape([b, m, self.heads, self.head_dim]);
-        let attended = entity_graph_attention(q, k, v, slots).reshape([b, m, self.heads, self.head_dim]);
-        let message = (own.clone() + (attended - own) * gate).reshape([b, m, self.heads * self.head_dim]);
+        let (attended, own_only) = entity_graph_attention(q, k, v.clone(), slots);
+        let message = mix_with_own(v, attended, gate, own_only).reshape([b, m, self.heads * self.head_dim]);
         if let Some(profile) = attention_profile { profile.finish(&message); }
         let update_profile = dre_core::profile::exp004("graph_output_update", &message)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));
@@ -109,18 +109,59 @@ impl GraphMixer {
     /// Dense masked version (`[B, M, M]` neighbor matrix, `true` = neighbor). A small-`M` test oracle only.
     pub fn forward_dense(&self, x: Tensor<3>, adjacency: Tensor<3, Bool>) -> Tensor<3> {
         let [b, m, _] = x.dims();
+        if b * m == 0 { return x; }
         let normed = self.norm.forward(x.clone());
         let q = split_heads(project(&self.query, normed.clone(), self.mixed), self.heads);
         let k = split_heads(project(&self.key, normed.clone(), self.mixed), self.heads);
         let v = split_heads(project(&self.value, normed.clone(), self.mixed), self.heads);
-        let gate = sigmoid(project(&self.gate, normed, self.mixed)).reshape([b, m, self.heads, 1]).swap_dims(1, 2);
-        let attended = exact_read(q, k, v.clone(), adjacency.bool_not());
-        let message = merge_heads(v.clone() + (attended - v) * gate);
+        let gate = project(&self.gate, normed, self.mixed).reshape([b * m, self.heads, 1]);
+        let diagonal = Tensor::<2>::eye(m, &x.device()).equal_elem(1.0).reshape([1, m, m]).expand([b, m, m]);
+        let neighbors = adjacency.bool_and(diagonal.clone().bool_not());
+        let no_neighbors = neighbors.clone().any_dim(2).bool_not();
+        let outside = neighbors.bool_or(diagonal.bool_and(no_neighbors.clone().expand([b, m, m]))).bool_not();
+        let own_only = no_neighbors.reshape([b, m]);
+        let attended = dense_graph_attention(q, k, v.clone(), outside, own_only.clone());
+        let flatten = |values: Tensor<4>| values.swap_dims(1, 2).reshape([b * m, self.heads, self.head_dim]);
+        let message = mix_with_own(flatten(v), flatten(attended), gate, own_only)
+            .reshape([b, m, self.heads * self.head_dim]);
         self.update(x + project(&self.output, message, self.mixed))
     }
 
     fn update(&self, x: Tensor<3>) -> Tensor<3> {
         let hidden = silu(project(&self.update_in, self.update_norm.forward(x.clone()), self.mixed));
         x + project(&self.update_out, hidden, self.mixed)
+    }
+}
+
+fn mix_with_own(own: Tensor<3>, attended: Tensor<3>, gate: Tensor<3>, own_only: Tensor<2, Bool>) -> Tensor<3> {
+    let [slots, heads, width] = own.dims();
+    let own_only = own_only.reshape([slots, 1, 1]);
+    let gate = sigmoid(gate.mask_fill(own_only.clone().expand([slots, heads, 1]), 0.0));
+    let skip = own_only.expand([slots, heads, width]);
+    let mixed_own = own.clone().mask_fill(skip.clone(), 0.0);
+    let mixed = mixed_own.clone() + (attended.mask_fill(skip.clone(), 0.0) - mixed_own) * gate;
+    mixed.mask_where(skip, own)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h151_off_diagonal_own_mix_has_exact_value_and_gradient_cpu() {
+        let device = Device::ndarray().autodiff();
+        let tensor = |values: Vec<f32>| Tensor::<3>::from_data(TensorData::new(values, [2, 1, 1]), &device).require_grad();
+        let own = tensor(vec![-0.0, 2.0]);
+        let attended = tensor(vec![f32::NAN, 6.0]);
+        let gate = tensor(vec![f32::NAN, 0.0]);
+        let own_only = crate::plan::boolean(vec![true, false], [1, 2], &device);
+        let mixed = mix_with_own(own.clone(), attended.clone(), gate.clone(), own_only);
+        let values = mixed.to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(values[0].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(values[1], 4.0);
+        let gradients = mixed.sum().backward();
+        for (tensor, expected) in [(own, [1.0, 0.5]), (attended, [0.0, 0.5]), (gate, [0.0, 1.0])] {
+            assert_eq!(tensor.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), expected);
+        }
     }
 }

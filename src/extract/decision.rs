@@ -35,6 +35,14 @@ impl SizeJoint {
     }
     /// P(i ∈ Y): the fact's trajectory frequency.
     pub(super) fn probability(&self,fact:usize)->f64 {self.joint[fact].iter().sum()}
+    /// Equal expected-F1 contributions prefer a higher marginal, then canonical fact order.
+    pub(super) fn tie_ranks(&self)->Vec<usize> {
+        let mut order=self.joint.iter().enumerate().map(|(i,row)|(i,row.iter().sum::<f64>())).collect::<Vec<_>>();
+        order.sort_by(|(a,p),(b,q)|q.total_cmp(p).then(a.cmp(b)));
+        let mut ranks=vec![0;order.len()];
+        for (rank,(fact,_)) in order.into_iter().enumerate() {ranks[fact]=rank;}
+        ranks
+    }
     /// f_ik = Σ_s p_is / (s + k), k ≥ 1.
     pub(super) fn column(&self,fact:usize,size:usize)->f64 {
         self.joint[fact].iter().enumerate().skip(1).map(|(s,p)|p/(s+size) as f64).sum()
@@ -47,17 +55,18 @@ impl SizeJoint {
     }
 }
 
-/// GFM restricted to the facts in `allowed`; ties keep the smaller output, then the lower indices.
+/// GFM restricted to the facts in `allowed`; an exact utility tie keeps the smaller output.
 // Simplification X15 (paper rule/task adaptation): GFM is exact for the finite empirical trajectory law, not an analytic integration over the model's full document distribution.
 pub(super) fn decide(law:&SizeJoint,allowed:&[bool])->Decision {
     // A fact no sample holds has f_ik = 0 for every k: it never raises E[F1], so it is never chosen.
     let pool=(0..law.joint.len()).filter(|&fact|allowed[fact]&&law.probability(fact)>0.0).collect::<Vec<_>>();
+    let ranks=law.tie_ranks();
     let mut best=Decision {chosen:Vec::new(),expected_f1:law.empty};
     let mut column=Vec::with_capacity(pool.len());
     for size in 1..=pool.len() {
         column.clear();
         column.extend(pool.iter().map(|&fact|(law.column(fact,size),fact)));
-        column.sort_by(|a,b|b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        column.sort_by(|a,b|b.0.total_cmp(&a.0).then(ranks[a.1].cmp(&ranks[b.1])));
         let value=2.0*column[..size].iter().map(|(f,_)|f).sum::<f64>();
         if value>best.expected_f1 {
             let mut chosen=column[..size].iter().map(|&(_,fact)|fact).collect::<Vec<_>>();

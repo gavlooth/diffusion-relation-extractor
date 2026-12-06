@@ -3,8 +3,8 @@
 //! feasible subset of that output under the same law: for every size j the subset of size j
 //! maximising Σ f_ij (E[F1] = 2 Σ_{i∈S} f_{i,|S|}), with feasible subsets per component and
 //! components combined exactly by size; the best size wins. Components join facts sharing an
-//! entity key and are assumed to hold every interaction of the rules; every rule only forbids, so
-//! a subset of a feasible set is feasible.
+//! entity key and hold every interaction of the rules. Proposed entities share one component:
+//! removing a fact can change the induced clusters and invalidate an otherwise feasible subset.
 use std::collections::BTreeMap;
 use dre_relations::factor_constraints::{ComponentReport,ComponentStatus,SolverLimits};
 use super::{ExtractError,decision::{Decision,SizeJoint,decide}};
@@ -40,9 +40,10 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     // Feasible families per component: every feasible subset when the component is small enough,
     // else the subsets of one greedily grown feasible set (added in order of f at the decided size).
     let size=decision.chosen.len();
+    let ranks=law.tie_ranks();
     let mut reports=Vec::new();let mut families=Vec::new();let mut remaining=limits.max_total_assignments;
     for mut facts in components(&decision.chosen,keys) {
-        facts.sort_by(|&a,&b|law.column(b,size).total_cmp(&law.column(a,size)).then(a.cmp(&b)));
+        facts.sort_by(|&a,&b|law.column(b,size).total_cmp(&law.column(a,size)).then(ranks[a].cmp(&ranks[b])));
         let count=u32::try_from(facts.len()).ok().and_then(|len|1usize.checked_shl(len));
         // Simplification X05 (operational limit): when exact subset enumeration exceeds solver budgets, only prefixes of one greedy feasible set are searched; reports mark this fallback, so constrained expected-F1 optimality is no longer guaranteed.
         let exact=if facts.len()<=limits.max_component_slots {count.filter(|&count|count<=limits.max_assignments&&count<=remaining)} else {None};
@@ -64,8 +65,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
                 if !feasible(&grown)? {grown.pop();}
             }
             remaining-=assignments;
-            // Past the limits only the prefixes of the grown set (in f order at the decided size)
-            // compete; the status says the component was not solved exactly.
+            // Only tested feasible prefixes compete. Other subsets can have different clusters.
             family.extend((0..=grown.len()).map(|length|grown[..length].to_vec()));
             ComponentStatus::FallbackSizeLimit
         };
@@ -74,7 +74,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     }
     let mut best=(law.empty,Vec::new());
     for target in 1..=size {
-        if let Some((value,members))=best_by_size(law,&families,target) {
+        if let Some((value,members))=best_by_size(law,&families,target,&ranks) {
             let value=2.0*value;
             if value>best.0 {best=(value,members);}
         }
@@ -101,7 +101,7 @@ fn components(facts:&[usize],keys:&[Vec<usize>])->Vec<Vec<usize>> {
 
 /// The largest Σ_{i∈S} f_{i,target} over unions S of one feasible subset per component with
 /// |S| = target (a knapsack over components by size), with its members.
-fn best_by_size(law:&SizeJoint,families:&[Vec<Vec<usize>>],target:usize)->Option<(f64,Vec<usize>)> {
+fn best_by_size(law:&SizeJoint,families:&[Vec<Vec<usize>>],target:usize,ranks:&[usize])->Option<(f64,Vec<usize>)> {
     // table[t] = best (value, members) of total size t over the components seen so far.
     let mut table:Vec<Option<(f64,Vec<usize>)>>=vec![None;target+1];
     table[0]=Some((0.0,Vec::new()));
@@ -113,8 +113,12 @@ fn best_by_size(law:&SizeJoint,families:&[Vec<Vec<usize>>],target:usize)->Option
                 let size=total+subset.len();
                 if size>target {continue;}
                 let gain=value+subset.iter().map(|&i|law.column(i,target)).sum::<f64>();
-                if next[size].as_ref().is_none_or(|(old,_)|gain>*old) {
-                    let mut joined=members.clone();joined.extend(subset);next[size]=Some((gain,joined));
+                if next[size].as_ref().is_some_and(|(old,_)|gain<*old) {continue;}
+                let mut joined=members.clone();joined.extend(subset);
+                joined.sort_unstable_by_key(|&i|ranks[i]);
+                if next[size].as_ref().is_none_or(|(old,existing)|gain>*old
+                    ||joined.iter().map(|&i|ranks[i]).cmp(existing.iter().map(|&i|ranks[i])).is_lt()) {
+                    next[size]=Some((gain,joined));
                 }
             }
         }

@@ -165,16 +165,18 @@ fn stored_levels_give_the_forward_law_on_mixed_grids() {
 fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
     let mut rng=StdRng::seed_from_u64(4);
     let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    state.append_births(&plan(0,1,1.0,0.5),&mut rng).unwrap();
-    state.reveal_levels[0]=[0.9;CHAIN_FIELDS];
-    for f in 2..CHAIN_FIELDS {state.reveal(at(0,f),FieldValue::Value(1)).unwrap();}
-    let step=plan(1,0,0.5,0.25);
-    let mut law=Law::new(vec![[1;5]]);
-    law.delta.insert(at(0,0),0.9);law.delta.insert(at(0,1),0.8);
+    state.append_births(&plan(0,2,1.0,0.5),&mut rng).unwrap();
+    for slot in 0..2 {
+        state.reveal_levels[slot]=[0.9;CHAIN_FIELDS];
+        for field in 1..CHAIN_FIELDS {state.reveal(at(slot,field),FieldValue::Value(1)).unwrap();}
+    }
+    let step=plan(2,0,0.5,0.25);
+    let mut law=Law::new(vec![[1;5];2]);
+    law.delta.insert(at(0,0),0.9);law.delta.insert(at(1,0),0.8);
     let report=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
-    assert_eq!((report.candidates,report.deferred,report.committed.clone()),(2,1,vec![(at(0,1),FieldValue::Value(1))]),"one fallback commits");
+    assert_eq!((report.candidates,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"one fallback commits");
     assert_eq!(state.value(at(0,0)),None);
-    let next=plan(1,0,0.25,0.125);
+    let next=plan(2,0,0.25,0.125);
     let report=reverse_call(&mut state,&mut law,&next,0.05).unwrap();
     assert_eq!(report.due,1);
     assert!(law.marked.contains(&at(0,0)),"the deferred field is a candidate again");

@@ -45,8 +45,9 @@ fn check(include_relays: bool) {
     let rk = make(documents*heads*16*64, 4);
     let rv = make(rk.len(), 5);
     let upstream = make(q.len(), 6);
+    let cross_q = make(q.len(), 7);
     let mut output = vec![0.0; q.len()];
-    let mut gradients = [vec![0.0; q.len()], vec![0.0; q.len()], vec![0.0; q.len()], vec![0.0; rk.len()], vec![0.0; rk.len()]];
+    let mut gradients = [vec![0.0; q.len()], vec![0.0; q.len()], vec![0.0; q.len()], vec![0.0; rk.len()], vec![0.0; rk.len()], vec![0.0; q.len()]];
     for head in 0..heads {
         for (document, start, length) in [(0, 0, 2), (1, 2, 4)] {
             for token in start..start+length {
@@ -54,8 +55,9 @@ fn check(include_relays: bool) {
                 let keys = (start..start+length).map(|t| (false, (head*tokens+t)*64))
                     .chain((0..if include_relays { 16 } else { 0 }).map(|s| (true, ((document*heads+head)*16+s)*64))).collect::<Vec<_>>();
                 let scores = keys.iter().map(|&(relay, base)| {
+                    let query = if relay { &cross_q } else { &q };
                     let key = if relay { &rk } else { &k };
-                    (0..64).map(|d| q[qb+d]*key[base+d]).sum::<f64>()/8.0
+                    (0..64).map(|d| query[qb+d]*key[base+d]).sum::<f64>()/8.0
                 }).collect::<Vec<_>>();
                 let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let exp = scores.iter().map(|s| (s-max).exp()).collect::<Vec<_>>();
@@ -66,12 +68,13 @@ fn check(include_relays: bool) {
                 }
                 let correction = (0..64).map(|d| upstream[qb+d]*output[qb+d]).sum::<f64>();
                 for (&(relay, base), &weight) in keys.iter().zip(&exp) {
+                    let query = if relay { &cross_q } else { &q };
                     let key = if relay { &rk } else { &k };
                     let value = if relay { &rv } else { &v };
                     let ds = weight/sum*((0..64).map(|d| upstream[qb+d]*value[base+d]).sum::<f64>()-correction)/8.0;
                     for d in 0..64 {
-                        gradients[0][qb+d] += ds*key[base+d];
-                        gradients[if relay { 3 } else { 1 }][base+d] += ds*q[qb+d];
+                        gradients[if relay { 5 } else { 0 }][qb+d] += ds*key[base+d];
+                        gradients[if relay { 3 } else { 1 }][base+d] += ds*query[qb+d];
                         gradients[if relay { 4 } else { 2 }][base+d] += weight/sum*upstream[qb+d];
                     }
                 }
@@ -79,16 +82,16 @@ fn check(include_relays: bool) {
         }
     }
     let upload = |data: &[f64], shape| Tensor::<4>::from_data(TensorData::new(data.iter().map(|x| *x as f32).collect::<Vec<_>>(), shape), &device).require_grad();
-    let inputs = [upload(&q, [1, heads, tokens, 64]), upload(&k, [1, heads, tokens, 64]), upload(&v, [1, heads, tokens, 64]), upload(&rk, [documents, heads, 16, 64]), upload(&rv, [documents, heads, 16, 64])];
+    let inputs = [upload(&q, [1, heads, tokens, 64]), upload(&k, [1, heads, tokens, 64]), upload(&v, [1, heads, tokens, 64]), upload(&rk, [documents, heads, 16, 64]), upload(&rv, [documents, heads, 16, 64]), upload(&cross_q, [1, heads, tokens, 64])];
     let (actual, normalization) = if include_relays {
-        super::relay_attention_kernel::run_relay_windowed_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), inputs[3].clone().cast(DType::BF16), inputs[4].clone().cast(DType::BF16), &layout)
+        super::relay_attention_kernel::run_relay_windowed_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), inputs[5].clone().cast(DType::BF16), inputs[3].clone().cast(DType::BF16), inputs[4].clone().cast(DType::BF16), &layout)
     } else {
         super::attention_kernel::run_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), &layout)
     };
     assert_eq!(normalization.dtype(), DType::F32);
     compare("output", actual.clone(), &output);
     let grads = (actual.cast(DType::F32)*upload(&upstream, [1, heads, tokens, 64])).sum().backward();
-    for (index, (input, expected)) in inputs.into_iter().zip(&gradients).take(if include_relays { 5 } else { 3 }).enumerate() {
+    for (index, (input, expected)) in inputs.into_iter().zip(&gradients).take(if include_relays { 6 } else { 3 }).enumerate() {
         compare(&format!("gradient_{index}"), input.grad(&grads).unwrap(), expected);
     }
 }

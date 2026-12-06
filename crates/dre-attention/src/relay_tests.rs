@@ -22,7 +22,7 @@ fn relay_attention_extreme_negative_single_effective_key_is_exact() {
     let rk = Tensor::<4>::full([1, 1, 16, 64], -2e16, &device).require_grad();
     let rv = Tensor::<4>::full([1, 1, 16, 64], 23.0, &device).require_grad();
     let (output, normalization) = crate::relay_attention_kernel::run_relay_windowed_attention(
-        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+        q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout,
     );
     let normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
     assert!(normalization[0].is_finite() && normalization[0] < -1e30);
@@ -61,10 +61,10 @@ fn relay_attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
         let rk = Tensor::<4>::full([1, 1, 16, 64], -1e16, &device).require_grad();
         let rv = Tensor::<4>::zeros([1, 1, 16, 64], &device).require_grad();
         let output = if oracle {
-            burn_source_oracle(q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout)
+            burn_source_oracle(q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout)
         } else {
             let (output, normalization) = crate::relay_attention_kernel::run_relay_windowed_attention(
-                q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+                q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout,
             );
             for row in normalization.into_data().try_to_vec::<f32>().unwrap().chunks_exact(2) {
                 assert!(row[0].is_finite() && row[0] < -1e30);
@@ -118,8 +118,8 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
     let v_dense = tensor(make(tokens * 64, 3), [1, 1, tokens, 64]);
     let rk_dense = tensor(make(documents * 16 * 64, 4), [documents, 1, 16, 64]);
     let rv_dense = tensor(make(documents * 16 * 64, 5), [documents, 1, 16, 64]);
-    let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), relay_k.clone(), relay_v.clone(), &layout);
-    let oracle = burn_source_oracle(q_oracle.clone(), k_oracle.clone(), v_oracle.clone(), rk_oracle.clone(), rv_oracle.clone(), &layout);
+    let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), q.clone(), relay_k.clone(), relay_v.clone(), &layout);
+    let oracle = burn_source_oracle(q_oracle.clone(), k_oracle.clone(), v_oracle.clone(), q_oracle.clone(), rk_oracle.clone(), rv_oracle.clone(), &layout);
     let dense_k = Tensor::cat(vec![k_dense.clone(), rk_dense.clone().reshape([1, 1, documents * 16, 64])], 2);
     let dense_v = Tensor::cat(vec![v_dense.clone(), rv_dense.clone().reshape([1, 1, documents * 16, 64])], 2);
     let query_docs = [0i32, 0, 1, 1, 1, -1];
@@ -175,7 +175,7 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
     let v = Tensor::<4>::from_data(TensorData::new(make(long * 64, 23), [1, 1, long, 64]), &device);
     let rk = Tensor::<4>::from_data(TensorData::new(make(16 * 64, 24), [1, 1, 16, 64]), &device);
     let rv = Tensor::<4>::from_data(TensorData::new(make(16 * 64, 25), [1, 1, 16, 64]), &device);
-    let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout);
+    let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout);
     let dense_k = Tensor::cat(vec![k, rk], 2);
     let dense_v = Tensor::cat(vec![v, rv], 2);
     let mask_data: Vec<bool> = (0..long).flat_map(|query| (0..long + 16).map(move |key| key < long && query.abs_diff(key) > crate::LOCAL_ATTENTION_RADIUS)).collect();
@@ -218,9 +218,9 @@ fn relay_backward_matches_mult_head_transposed_layout_oracle() {
         TensorData::new(make(tokens * heads * 64, 17), [1, tokens, heads, 64]), &device,
     ).swap_dims(1, 2);
     let (actual, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
-        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+        q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout,
     );
-    let expected = burn_source_oracle(q_ref.clone(), k_ref.clone(), v_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout);
+    let expected = burn_source_oracle(q_ref.clone(), k_ref.clone(), v_ref.clone(), q_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout);
     let actual_grads = (actual * upstream.clone()).sum().backward();
     let expected_grads = (expected * upstream).sum().backward();
     device.sync().unwrap();
@@ -275,10 +275,10 @@ fn relay_backward_512_documents_matches_oracle_through_last_gradient() {
         &device,
     );
     let (actual, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
-        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+        q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout,
     );
     let expected = burn_source_oracle(
-        q_ref.clone(), k_ref.clone(), v_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout,
+        q_ref.clone(), k_ref.clone(), v_ref.clone(), q_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout,
     );
     let actual_grads = (actual * upstream.clone()).sum().backward();
     let expected_grads = (expected * upstream).sum().backward();
@@ -410,11 +410,11 @@ fn hybrid_source_attention_forced_split_matches_forward_and_backward_oracle() {
         &device,
     );
     let expected = burn_source_oracle(
-        q_ref.clone(), k_ref.clone(), v_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout,
+        q_ref.clone(), k_ref.clone(), v_ref.clone(), q_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout,
     );
     let dispatch = crate::attention_kernel::TestDispatchLimitGuard::new(2);
     let (actual, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
-        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+        q.clone(), k.clone(), v.clone(), q.clone(), rk.clone(), rv.clone(), &layout,
     );
     let actual_grads = (actual.clone() * upstream.clone()).sum().backward();
     let expected_grads = (expected.clone() * upstream).sum().backward();
@@ -462,11 +462,11 @@ fn source_attention_buffers(device: &Device, lengths: &[Vec<usize>], [batch, tok
     let (output, normalization) = match (relay, kernel) {
         (false, true) => { let (o, n) = crate::attention_kernel::run_attention(view(&q), view(&k), view(&v), &layout); (o, Some(n)) }
         (true, true) => {
-            let (o, n) = crate::relay_attention_kernel::run_relay_windowed_attention(view(&q), view(&k), view(&v), rk.clone(), rv.clone(), &layout);
+            let (o, n) = crate::relay_attention_kernel::run_relay_windowed_attention(view(&q), view(&k), view(&v), view(&q), rk.clone(), rv.clone(), &layout);
             (o, Some(n))
         }
         (false, false) => (crate::oracle::oracle_windowed_attention(view(&q), view(&k), view(&v), &layout), None),
-        (true, false) => (burn_source_oracle(view(&q), view(&k), view(&v), rk.clone(), rv.clone(), &layout), None),
+        (true, false) => (burn_source_oracle(view(&q), view(&k), view(&v), view(&q), rk.clone(), rv.clone(), &layout), None),
     };
     let upstream = Tensor::<4>::from_data(TensorData::new(data[5].clone(), [batch, heads, tokens, 64]), device);
     let grads = (output.clone() * upstream).sum().backward();

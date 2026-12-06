@@ -86,18 +86,19 @@ fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
     }
 }
 
-/// H070's label-free transition from the frozen pre-opening state and four keyed count draws, with
+/// The label-free transition from the frozen pre-opening state and its normalized count law, with
 /// H113's end: c* opens; with c* = 0 the call is the last one (next level 0) when every hidden
 /// field's stored reveal level is at or above t/2 (`lowest_hidden`, the row's smallest; `None`
 /// when no field is hidden), i.e. when the halved level would make every hidden field due, the
 /// forward process's own end; otherwise Continue at t/2. The comparison is the due rule's (r >= t').
+/// `_count_draws` is retained for existing callers while their tests are integrated.
 pub fn opening_decision(
     law: &MissingCountLaw,
     n_hat: usize,
     existing_slots: usize,
     max_slots: usize,
     level: f64,
-    four_count_draws: [usize; 4],
+    _count_draws: [usize; 4],
     lowest_hidden: Option<f64>,
 ) -> Result<OpeningDecision, String> {
     if existing_slots > max_slots || n_hat > existing_slots {
@@ -118,18 +119,15 @@ pub fn opening_decision(
     {
         return Err("count law is not normalized".into());
     }
-    if four_count_draws.iter().any(|&m| m >= law.probabilities.len()) {
-        return Err("count draw is outside legal support".into());
-    }
     let expected_missing = law.expected_missing();
-    // Simplification R08 (design choice): the F1-optimal list-size objective is estimated from four supplied count draws, not integrated exactly over the count law.
     let expected_f1 = (0..=remaining)
         .map(|list_size| {
-            four_count_draws.iter().map(|&missing| list_f1(n_hat, list_size, missing)).sum::<f64>() / 4.0
+            law.probabilities.iter().enumerate()
+                .map(|(missing, &probability)| probability * list_f1(n_hat, list_size, missing))
+                .sum::<f64>()
         })
         .fold(0.0, f64::max);
-    // Simplification R25 (design choice): c* is the reverse count cutoff where the descending
-    // missing-count tail first exceeds F*/2; F* is separately estimated from four supplied draws (R08).
+    // Simplification R25 (design choice): c* is the largest missing count whose tail exceeds F*/2.
     let mut tail_cut = 0;
     let mut tail = 0.0;
     for missing in (1..law.probabilities.len()).rev() {
@@ -140,17 +138,13 @@ pub fn opening_decision(
     }
     // Simplification R26 (design choice): when c* > 0 and μ > n_hat + 1, openings advance by
     // t(1 - openings/μ); otherwise the continuing clock halves (or naturally stops). Heuristic, not exact reverse time.
-    // Simplification R11 (design choice): the reverse opening count is a deterministic rounded heuristic (n_hat + 1 or the tail cut), not a draw from the exact missing-count law.
+    // Simplification R11 (design choice): use the tail cut, limited in the high-mean case by n_hat + 1.
     let (openings, next_level, kind) = if tail_cut > 0 {
-        let openings = if expected_missing > n_hat as f64 + 1.0 {
-            n_hat.saturating_add(1).min(remaining)
+        let (openings, next) = if expected_missing > n_hat as f64 + 1.0 {
+            let openings = n_hat.saturating_add(1).min(tail_cut);
+            (openings, level * (1.0 - openings as f64 / expected_missing))
         } else {
-            tail_cut.min(remaining)
-        };
-        let next = if expected_missing > n_hat as f64 + 1.0 {
-            level * (1.0 - openings as f64 / expected_missing)
-        } else {
-            level / 2.0
+            (tail_cut, level / 2.0)
         };
         (openings, next, OpeningKind::Open)
     } else if lowest_hidden.is_none_or(|r| r >= level / 2.0) {
@@ -464,6 +458,32 @@ mod tests {
         assert_eq!(terminal.next_level, 0.0);
     }
 
+    #[test]
+    fn h158_opening_maximizes_f1_over_the_exact_normalized_count_law() {
+        let logs = [f64::NEG_INFINITY, 0.55_f64.ln(), f64::NEG_INFINITY, 0.45_f64.ln()];
+        let law = MissingCountLaw::from_log_masses(&logs, 0, 3, None).unwrap();
+        let decision = opening_decision(&law, 0, 0, 3, 1.0, [1; 4], None).unwrap();
+        assert_eq!(decision, opening_decision(&law, 0, 0, 3, 1.0, [3; 4], None).unwrap());
+
+        assert!((decision.expected_f1 - 0.775).abs() < 1e-12);
+        assert_eq!(decision.tail_cut, 3);
+        assert_eq!(decision.openings, 1);
+    }
+
+    #[test]
+    fn h158_opening_clamps_to_the_tail_cut_before_advancing_high_mean_time() {
+        let mut logs = [f64::NEG_INFINITY; 31];
+        logs[0] = 0.30_f64.ln();
+        logs[1] = 0.50_f64.ln();
+        logs[30] = 0.20_f64.ln();
+        let law = MissingCountLaw::from_log_masses(&logs, 0, 30, None).unwrap();
+        let decision = opening_decision(&law, 4, 4, 34, 0.8, [0; 4], None).unwrap();
+
+        assert!((decision.expected_missing - 6.5).abs() < 1e-12);
+        assert_eq!((decision.kind, decision.tail_cut, decision.openings), (OpeningKind::Open, 1, 1));
+        assert!((decision.next_level - 0.8 * (1.0 - 1.0 / 6.5)).abs() < 1e-12);
+    }
+
     /// H113 tests[0]: the schedule stop fires exactly when c* = 0 and every hidden field's reveal
     /// level is at or above t/2 (equality included, the due rule's comparison), or no field is
     /// hidden; c* > 0 opens whatever the levels (a recurrent positive cut keeps opening); a full
@@ -475,7 +495,7 @@ mod tests {
         let full = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
         let level = 0.5;
         let decide = |law: &MissingCountLaw, slots: usize, max: usize, lowest: Option<f64>|
-            opening_decision(law, 0, slots, max, level, [law.probabilities().len() - 1; 4], lowest).unwrap();
+            opening_decision(law, 0, slots, max, level, [0; 4], lowest).unwrap();
         for lowest in [None, Some(level / 2.0), Some(level / 2.0 + 1e-12), Some(0.9)] {
             let stop = decide(&none, 0, 1, lowest);
             assert_eq!((stop.kind, stop.openings, stop.next_level), (OpeningKind::NaturalStop, 0, 0.0), "{lowest:?}: the last call");
@@ -613,10 +633,6 @@ mod tests {
             (3.902932442306804,26.381541954832283),(3.90293244230677,23.941558251289553),(3.902932442306804,25.86370484375086),
             (3.902932442306804,36.78121501423811),(3.902932442306787,23.909971121483164),(3.902932442306804,29.42544098641223),
             (3.902932442306804,39.79782119741902)];
-        let draws=|law:&MissingCountLaw|[0.125,0.375,0.625,0.875].map(|uniform|{
-            let mut cumulative=0.0;
-            law.probabilities().iter().position(|&p|{cumulative+=p;uniform<cumulative}).unwrap_or(law.probabilities().len()-1)
-        });
         // An upper bound on ln P(m > remaining | n, t) (above).
         let log_cut=|prior:&CountPrior,filled:f64,level:f64,remaining:usize|{
             let (shape,ratio)=(prior.dispersion+filled,level*prior.ratio());
@@ -636,7 +652,7 @@ mod tests {
                 let n_hat=filled.round() as usize;
                 let law=MissingCountLaw::from_log_masses(&prior.missing_log_weights(filled,level,remaining).unwrap(),0,remaining,None).unwrap();
                 // A hidden field not yet due keeps the rollout going: this check reads only the cut.
-                let decision=opening_decision(&law,n_hat,slots,canvas,level,draws(&law),Some(f64::MIN_POSITIVE)).unwrap();
+                let decision=opening_decision(&law,n_hat,slots,canvas,level,[0;4],Some(f64::MIN_POSITIVE)).unwrap();
                 beyond=beyond.max(log_cut(prior,filled,level,remaining));
                 if decision.expected_missing>n_hat as f64+1.0 {
                     truncated=truncated.max((filled+decision.expected_missing-prior.mean).abs());
