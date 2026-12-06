@@ -144,7 +144,7 @@ async function score() {
   const candidateSpec = {...specification.candidate};
   let warmSourceSpec;
   if (specification.replay_receipt) {
-    const replay = await read(specification.replay_receipt);
+    const replay = await admitDeployment();
     candidateSpec.step = replay.source_step + specification.updates;
     const warmSummary = join(specification.control.run, 'validation', String(replay.source_step), 'summary.json');
     if (await Bun.file(warmSummary).exists() && (await read(warmSummary)).complete) {

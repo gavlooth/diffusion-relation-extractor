@@ -56,9 +56,18 @@ export function shouldSkipTest(test, killed) {
 async function survivingDecision(test, index) {
   if (!test.prerequisites.includes(index)) fail(`Model reference test ${index} must be a registered prerequisite`);
   if (!test.entry_commit || !test.entry_sha256) fail('Prerequisite checks require committed entry provenance');
-  const decision = await readJSON(join(dirname(test.directory), `test-${index}`, 'decision.json'));
+  const previous = join(dirname(test.directory), `test-${index}`);
+  const decisionPath = join(previous, 'decision.json');
+  const decision = await readJSON(decisionPath);
   if (decision.id !== test.id || decision.test_index !== index || decision.verdict !== 'SURVIVES'
     || decision.entry_commit !== test.entry_commit || decision.entry_sha256 !== test.entry_sha256) fail(`Prerequisite test ${index} did not survive under this committed entry`);
+  if (test.dedicated) {
+    const timing = await readJSON(join(previous, 'decide.timing.json'));
+    if (timing.code !== 0 || timing.killed || await fileHash(decisionPath) !== await fileHash(join(previous, 'decide.stdout.log'))) {
+      fail(`Prerequisite test ${index} dedicated command result changed or failed`);
+    }
+    return decision;
+  }
   for (const arm of ['control', 'treatment']) {
     const inventory = decision.report_inventory?.[arm], path = decision.reports?.[arm];
     if (!inventory || typeof path !== 'string' || !isAbsolute(path) || inventory.sha256 !== await fileHash(path)) fail(`Prerequisite test ${index} ${arm} report identity changed or is missing`);

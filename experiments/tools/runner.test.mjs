@@ -359,6 +359,20 @@ describe('registered tier4 and persistent prerequisite survival', () => {
     const { selected } = await previousResult();
     await expect(requirePrerequisiteSurvival(selected)).resolves.toBeUndefined();
   });
+  test('verifies a dedicated prerequisite by its successful command output', async () => {
+    const { selected, decision, path } = await previousResult();
+    delete decision.reports;
+    delete decision.report_inventory;
+    await Bun.write(path, JSON.stringify(decision));
+    const previous = dirname(path);
+    const output = join(previous, 'decide.stdout.log');
+    await Bun.write(output, JSON.stringify(decision));
+    await Bun.write(join(previous, 'decide.timing.json'), JSON.stringify({ code: 0, killed: false }));
+    const dedicated = { ...selected, dedicated: true };
+    await expect(requirePrerequisiteSurvival(dedicated)).resolves.toBeUndefined();
+    await Bun.write(output, '{}');
+    await expect(requirePrerequisiteSurvival(dedicated)).rejects.toThrow('dedicated command result changed');
+  });
   test('rejects a kill, wrong entry, wrong test, stale commit or revised criteria across batches', async () => {
     for (const mutate of [value => value.verdict = 'KILLED', value => value.id = 'H999-other',
       value => value.test_index = 3, value => value.entry_commit = 'old-commit', value => value.entry_sha256 = 'old-criteria']) {
