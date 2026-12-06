@@ -42,7 +42,7 @@ impl Fixture {
     fn run(&self,state:&MaskedState)->NetworkOutputs {
         let device=self.context.values.device();
         self.head.outputs(&self.plan,&self.plan.tensors(&device),&self.cache,&self.context,&self.relations,&self.domains,
-            state,&self.reference).unwrap()
+            state,&self.reference,None).unwrap()
     }
     /// Exact-looking marginals of a toy call: relation masses joint with "the slot holds a fact",
     /// endpoint masses over the source width, and P(EMPTY); each field's full law sums to one.
@@ -86,7 +86,7 @@ fn content_changes_reuses_canonical_marginals_cpu() {
     hidden.reveal(0,0,0).unwrap();
     let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
-        &domains,&hidden,&reference,1.0,&prior,false).unwrap();
+        &domains,&hidden,&reference,1.0,&prior,false).unwrap().0;
     let marginals=step.own_canonical_marginals(&hidden,&reference).unwrap();
     let expected=step.content_changes(&hidden).unwrap();
     assert!(expected[0]>0.0);
@@ -139,7 +139,7 @@ fn prepared_extraction_source_matches_fresh_tables_and_count_pools_cpu() {
         let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
         let slots=plan.tensors(&device);
         let run=|cache:&TripletSourceCache|head.step_with_count_inputs(&plan,&slots,cache,&context,&relations,
-            &domains,&state,&reference,temperature,&priors,false).unwrap();
+            &domains,&state,&reference,temperature,&priors,false).unwrap().0;
         let fresh=run(&cache);
         let cached=run(&prepared);
         assert_eq!(fresh.call.documents(),cached.call.documents());
@@ -236,21 +236,23 @@ fn remask_logits_start_near_zero_and_reuse_the_preopening_posterior_cpu() {
     let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture;
     let slots=plan.tensors(&device);
     let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
-    let first=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
+    let first=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap().0;
     assert!(first.remask_logits.is_none());
     let marginals=first.own_canonical_marginals(&hidden,&reference).unwrap();
     hidden.record_call(&first,&marginals,&[],&[0]);
     hidden.reveal(1,0,0).unwrap();
-    let revised=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
+    let (revised,pass)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
     let logits=revised.remask_logits.as_ref().unwrap();
     assert_eq!(logits.dims(),[1,2,CHAIN_FIELDS]);
     assert!(values(logits).iter().all(|&logit|logit.is_finite()&&logit.abs()<0.1));
     let evidence=hidden.to_chain_evidence(revised.call.documents());
-    let pass=revised.call.condition_pass(&evidence);
+    let pass=pass.unwrap();
     let held=hidden.held_rows(&revised);
     let scores=revised.call.held_log_probabilities(&pass,&held).unwrap();
     assert_eq!(scores[0][0],[None;CHAIN_FIELDS]);
     assert!(scores[0][1][0].is_some_and(|score|score.is_finite()&&score<=0.0));
+    let pair=held_margin_pairs(&revised,&hidden,&pass,&held,Some(&[1])).unwrap()[CHAIN_FIELDS].unwrap();
+    assert!((f64::from(pair.0)-scores[0][1][0].unwrap()).abs()<1e-5);
     let from_step=revised.own_canonical_marginals(&hidden,&reference).unwrap();
     let kept=revised.own_posterior.as_ref().expect("pre-opening posterior");
     assert_eq!(kept.evidence(),evidence.as_slice());
@@ -311,7 +313,7 @@ fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
                 &state,&reference,1.0,&priors,&selected)
         } else {
             head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,1.0,&priors,true)
-        }.unwrap();
+        }.unwrap().0;
         let logits = pre.remask_logits.unwrap();
         assert_eq!(logits.dims(),[2,3,CHAIN_FIELDS]);
         let logits_host = values(&logits);
@@ -512,7 +514,7 @@ fn graph_messages_respect_documents(device:&Device) {
         None,None,None,None],&reference,&domains).unwrap();
     let definitions=float(vec![1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],[3,4],device);
     let slots=plan.tensors(device);
-    let run=|state:&MaskedState|head.outputs(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference).unwrap();
+    let run=|state:&MaskedState|head.outputs(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
     let a=values(&run(&hidden).hidden);let b=values(&run(&changed).hidden);
     assert!(a[4..8].iter().zip(&b[4..8]).any(|(a,b)|(a-b).abs()>1e-6),"a slot reads another slot of its document");
     close_named("document boundaries hold",&a[8..],&b[8..],5e-6);
@@ -734,7 +736,7 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
-    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior],false).unwrap();
+    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior],false).unwrap().0;
     assert_eq!(step.hidden.dims(),[1,0,2]);
     assert_eq!(step.call.documents().len(),1);
     assert!(step.call.documents()[0].slots.is_empty());
@@ -779,13 +781,13 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let output_weights=vec![0.0;512*COUNT_LATENT];
     head.count_output=linear(512,COUNT_LATENT,output_weights.clone(),&device);
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&prior),false).unwrap();
+        1.0,std::slice::from_ref(&prior),false).unwrap().0;
     let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
     head.count_output=linear(512,COUNT_LATENT,output_weights,&device);
     head.count_output.bias=Some(Param::from_tensor(float((0..COUNT_LATENT).map(|k|if k==0 {-100.0} else {0.0}).collect(),[COUNT_LATENT],&device)));
     let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&prior),false).unwrap();
+        1.0,std::slice::from_ref(&prior),false).unwrap().0;
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
     let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
     let prior_log=prior.prior.missing_log_weights(0.0,1.0,2).unwrap();
@@ -801,7 +803,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     // The ceiling bounds the support only: the same counts read the same residual.
     let wider=CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap();
     let wide=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&wider),false).unwrap();
+        1.0,std::slice::from_ref(&wider),false).unwrap().0;
     let wide_log=wide.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
     assert_eq!(wide_log.len(),5);
@@ -810,12 +812,11 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
 }
 
 #[test]
-fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
+fn wave4b_soft_mask_remaps_log_laws_and_hides_newborns(){
     let device=Device::ndarray();
     let t=|columns:usize|float((1..=4*columns).map(|x|x as f32).collect(),[2,2,columns],&device);
     let mask=SoftMask {relation:t(3),evidence_relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),
         byte:t(8).reshape([2,2,4,2]),evidence_canonical:std::array::from_fn(|_|t(3)),
-        positive_canonical:std::array::from_fn(|_|t(3)),
         entropy:t(5),present:Arc::new(vec![true,true,true,false]),input_closed:true};
     let remapped=mask.remap(&[vec![Some(1),None,Some(0)],vec![None,Some(0),None]]);
     assert_eq!(&*remapped.present,&[true,false,true,false,true,false]);assert!(remapped.input_closed);
@@ -823,8 +824,7 @@ fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
         (mask.entropy,remapped.entropy),
         (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8]))].into_iter()
         .chain(mask.token.into_iter().zip(remapped.token))
-        .chain(mask.evidence_canonical.into_iter().zip(remapped.evidence_canonical))
-        .chain(mask.positive_canonical.into_iter().zip(remapped.positive_canonical)){
+        .chain(mask.evidence_canonical.into_iter().zip(remapped.evidence_canonical)){
         let width=old.dims()[2];let old=values(&old);let new=values(&new);
         for (owner,source) in [Some(1),None,Some(0),None,Some(2),None].into_iter().enumerate(){
             let actual=&new[owner*width..(owner+1)*width];
@@ -864,7 +864,7 @@ fn h146_soft_evidence_renyi_centering_and_zero_floor_ndarray() {
 
     let factors=soft_evidence_factors(&mask,&fixture.reference,&fixture.domains,&revealed,
         Tensor::ones([1,2,5],&device)*0.8,float(vec![1.2,2.5],[2],&device),NO_RELATION).unwrap();
-    let pos=values(&mask.positive_canonical[0]);
+    let pos=values(&mask.evidence_canonical[0].clone().exp());
     let support=fixture.reference.maximum_support();
     let endpoint=values(&factors.endpoints.canonical[0]);
     for slot in 0..2 {
@@ -942,7 +942,7 @@ fn h156_zero_alpha_is_neutral_with_nonuniform_gradients_cpu() {
     assert!(values(&factors.relation).iter().all(|&value|value==0.0));
     assert!(factors.endpoints.canonical.iter().all(|field|values(field).iter().all(|&value|value==0.0)));
     let width=fixture.reference.maximum_support();
-    let probabilities=values(&mask.positive_canonical[0]);
+    let probabilities=values(&mask.evidence_canonical[0].clone().exp());
     let (best,&mass)=probabilities[..width].iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).unwrap();
     let mean_log=probabilities[..width].iter().copied().filter(|&p|p>0.0)
         .map(|p|f64::from(p)*f64::from(p).ln()).sum::<f64>();
@@ -1006,12 +1006,16 @@ fn h156_extreme_relation_tail_and_legal_zero_stay_recoverable_cpu() {
         }
         assert_eq!(seen,[true,true]);
     }
-    mask.evidence_relation=float(vec![half,-1e38,-2.0,half,inf].repeat(2),[1,2,5],&device);
-    assert!(soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda.clone(),
-        Tensor::ones([2],&device)*9.0,3).is_err());
-    mask.evidence_relation=Tensor::full([1,2,5],inf,&device);
-    assert!(soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda,
-        Tensor::ones([2],&device),3).is_err());
+    for (logs,strength) in [(float(vec![half,-1e38,-2.0,half,inf].repeat(2),[1,2,5],&device),9.0),
+        (Tensor::full([1,2,5],inf,&device),1.0)] {
+        mask.evidence_relation=logs;
+        let factors=soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda.clone(),
+            Tensor::ones([2],&device)*strength,3).unwrap();
+        for row in values(&factors.relation).chunks_exact(5) {
+            assert!(row[..4].iter().all(|value|value.is_nan()));
+            assert_eq!(row[4],0.0);
+        }
+    }
 }
 
 impl Fixture {
@@ -1108,7 +1112,7 @@ fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let priors=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
-        &domains,&state,&reference,1.0,&priors,false).unwrap();
+        &domains,&state,&reference,1.0,&priors,false).unwrap().0;
     let mut inputs=head.count_law_inputs(&plan,&context,&step,&state,&priors).unwrap();
     let recorded=inputs.remove(0);
     let end=recorded.pooled.dims()[1];
@@ -1130,6 +1134,67 @@ fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
     let laws=values(&head.count_log_probabilities(&batch,&device));
     let width=batch[0].prior_log_masses.len();
     assert_eq!(laws[..width],laws[width..]);
+}
+
+#[test]
+fn wave4b_call_zero_uses_the_document_relation_domain_size_cpu() {
+    let device=Device::cpu();
+    let Fixture{head,cache,context,relations,..}=fixture(&device);
+    let layout=DocumentLayout::one_document_per_row(&[2],2);
+    let plan=SlotPlan::queries(&layout,&[vec![0]]).unwrap();
+    let context=context.with_plan(&plan).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let slots=plan.tensors(&device);
+    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let first=(0..LABELS).find(|&label|label!=NO_RELATION).unwrap();
+    let capture=|allowed|{
+        let domains=RelationDomains::new(&plan,&[(0,0,allowed)],LABELS,NO_RELATION,&device).unwrap();
+        let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+        let (step,_)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,
+            &state,&reference,1.0,&prior,false).unwrap();
+        let inputs=head.count_law_inputs(&plan,&context,&step,&state,&prior).unwrap();
+        values(&inputs[0].pooled)
+    };
+    let narrow=capture(vec![NO_RELATION,first]);
+    let wide=capture((0..LABELS).collect());
+    let domain_index=2*COUNT_POOL_HEADS*head.hidden+1;
+    assert_eq!(narrow[domain_index],1.0/(LABELS-1) as f32);
+    assert_eq!(wide[domain_index],1.0);
+    assert_eq!(narrow[..domain_index],wide[..domain_index]);
+    assert_eq!(narrow[domain_index+1..],wide[domain_index+1..]);
+}
+
+#[test]
+fn wave4b_count_reset_reinitializes_output_with_existing_parameter_ids_cpu() {
+    let device=Device::cpu();
+    device.seed(41);
+    let Fixture{mut head,..}=fixture(&device);
+    let weight_id=head.count_output.weight.id;
+    let bias_id=head.count_output.bias.as_ref().unwrap().id;
+    head.count_output.weight=head.count_output.weight.clone().map(|weight|weight.zeros_like());
+    head.reset_count_network(&device);
+    assert_eq!(head.count_output.weight.id,weight_id);
+    assert_eq!(head.count_output.bias.as_ref().unwrap().id,bias_id);
+    assert!(values(&head.count_output.weight.val()).iter().any(|&value|value!=0.0));
+    assert!(values(&head.count_output.bias.as_ref().unwrap().val()).iter().all(|&value|value==0.0));
+}
+
+#[test]
+fn wave4b_preopening_predictions_are_plain_and_count_features_remain_attached_cpu() {
+    let device=Device::cpu().autodiff();
+    let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=fixture(&device);
+    let slots=plan.tensors(&device);
+    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let (pre,pass)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,false).unwrap();
+    let attached=head.step(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    assert!(pre.hidden.device().is_autodiff());
+    assert!(!pre.heads.relation_log_potential.device().is_autodiff());
+    assert!(attached.heads.relation_log_potential.device().is_autodiff());
+    assert!(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.device().is_autodiff());
+    assert_eq!(values(&pre.heads.relation_log_potential),values(&attached.heads.relation_log_potential));
+    let actual=pass.unwrap().canonical_marginals(&reference).unwrap();
+    let expected=attached.own_canonical_marginals(&hidden,&reference).unwrap();
+    close_named("detached pre-opening relation law",&values(&actual.log_relation),&values(&expected.log_relation),1e-6);
 }
 
 #[test]
@@ -1157,7 +1222,7 @@ fn h154_features_held_endpoint_margin_sums_boundary_aliases_cpu() {
     let next=step(&hidden);
     let held=hidden.held_rows(&next);
     let pass=next.call.condition_pass(&hidden.to_chain_evidence(next.call.documents()));
-    let features=held_runner_up_features(&next,&hidden,&pass,&held,Some(&[1])).unwrap();
+    let features=held_margin_pairs(&next,&hidden,&pass,&held,Some(&[1])).unwrap();
     let (_,law)=pass.left_out_canonical_marginals(&held.held,&held,&reference).unwrap().remove(0);
     let [_,_,tokens,classes]=law.log_aliases[0].dims();
     let aliases=values(&law.log_aliases[0]);
@@ -1168,8 +1233,9 @@ fn h154_features_held_endpoint_margin_sums_boundary_aliases_cpu() {
     let runner_up=canonical[width..].iter().enumerate().filter(|(index,_)|*index!=boundary)
         .map(|(_,value)|*value).fold(f32::NEG_INFINITY,f32::max);
     let expected=held_log_margin(mass.ln() as f32,runner_up).unwrap();
-    close_named("canonical held margin",&features[CHAIN_FIELDS+1..CHAIN_FIELDS+2],&[expected],1e-6);
-    assert!(features.iter().enumerate().all(|(index,&value)|index==CHAIN_FIELDS+1||value==0.0));
+    let (held,other)=features[CHAIN_FIELDS+1].unwrap();
+    close_named("canonical held margin",&[held_log_margin(held,other).unwrap()],&[expected],1e-6);
+    assert!(features.iter().enumerate().all(|(index,value)|index==CHAIN_FIELDS+1||value.is_none()));
 }
 
 #[test]

@@ -86,9 +86,9 @@ fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
     }
 }
 
-/// The label-free transition from the frozen pre-opening state and its normalized count law, with
+/// The label-free transition from the frozen pre-opening state and its normalized count law.
 /// With no openings, stop when the halved level makes every remaining hidden field due.
-/// Otherwise halve the level, or advance to the lowest hidden reveal level if none is due
+/// Otherwise halve the level, or advance to the highest hidden reveal level if none is due
 /// after halving. `hidden_reveal_levels` gives the minimum and maximum, or `None` if no
 /// eligible field remains hidden.
 pub fn opening_decision(
@@ -135,12 +135,12 @@ pub fn opening_decision(
         }
     }
     // Simplification R26 (design choice): when c* > 0 and μ > n_hat + 1, openings advance by
-    // t(1 - openings/μ). Other calls halve, reach the next eligible reveal range, or stop.
+    // t(1 - openings/μ), with at most a halving. Other calls halve, reach the next reveal, or stop.
     // Simplification R11 (design choice): use the tail cut, limited in the high-mean case by n_hat + 1.
     let (openings, next_level, kind) = if tail_cut > 0 {
         let (openings, next) = if expected_missing > n_hat as f64 + 1.0 {
             let openings = n_hat.saturating_add(1).min(tail_cut);
-            (openings, level * (1.0 - openings as f64 / expected_missing))
+            (openings, (level * (1.0 - openings as f64 / expected_missing)).max(level / 2.0))
         } else {
             (tail_cut, level / 2.0)
         };
@@ -150,7 +150,7 @@ pub fn opening_decision(
         match hidden_reveal_levels {
             None => (0, 0.0, OpeningKind::NaturalStop),
             Some((min, _)) if min >= half => (0, 0.0, OpeningKind::NaturalStop),
-            Some((min, max)) if max < half => (0, min, OpeningKind::Continue),
+            Some((_, max)) if max < half => (0, max, OpeningKind::Continue),
             Some(_) => (0, half, OpeningKind::Continue),
         }
     };
@@ -517,12 +517,12 @@ mod tests {
     }
 
     #[test]
-    fn h158_due_zero_snaps_to_minimum_only_when_no_hidden_field_is_due() {
+    fn h158_due_zero_snaps_to_the_next_hidden_field() {
         let none = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
         let level = 0.8;
         let decide = |hidden| opening_decision(&none, 0, 1, 1, level, hidden).unwrap();
         let snap = decide(Some((0.1, 0.2)));
-        assert_eq!((snap.kind, snap.openings, snap.next_level), (OpeningKind::Continue, 0, 0.1));
+        assert_eq!((snap.kind, snap.openings, snap.next_level), (OpeningKind::Continue, 0, 0.2));
         assert_eq!(decide(Some((0.1, 0.4))).next_level, 0.4);
         assert_eq!(decide(Some((0.1, 0.6))).next_level, 0.4);
         assert_eq!(decide(Some((0.4, 0.6))).kind, OpeningKind::NaturalStop);
@@ -530,6 +530,28 @@ mod tests {
         let capped = slot_birth_plan(1, level, &snap).unwrap().at_call_cap(&snap);
         assert_eq!(capped.next_level, 0.0);
         assert!(capped.cap_terminal);
+    }
+
+    #[test]
+    fn wave4b_opening_clock_halves_at_a_mean_just_over_the_opening_count() {
+        let epsilon = 1e-10_f64;
+        let law = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, (-epsilon).ln_1p(), epsilon.ln()],
+            0, 2, None).unwrap();
+        let level = 0.5;
+        let decision = opening_decision(&law, 0, 0, 2, level, None).unwrap();
+        assert!(decision.expected_missing > 1.0);
+        assert_eq!((decision.openings, decision.next_level), (1, level/2.0));
+        assert_eq!(slot_birth_plan(0, level, &decision).unwrap().next_level, level/2.0);
+    }
+
+    #[test]
+    fn wave4b_zero_due_snap_opens_only_the_highest_reveal_level() {
+        let law = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
+        let reveals = [0.07, 0.13, 0.21];
+        let decision = opening_decision(&law, 0, 1, 1, 0.6, Some((reveals[0], reveals[2]))).unwrap();
+        assert_eq!(decision.kind, OpeningKind::Continue);
+        let due: Vec<_> = reveals.into_iter().filter(|&level| level >= decision.next_level).collect();
+        assert_eq!(due, [0.21]);
     }
 
     #[test]

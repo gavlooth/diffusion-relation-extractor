@@ -57,8 +57,11 @@ pub fn tokens_to_raw(tokens: &[TokenOffsets], span: TokenSpan) -> ByteSpan {
     assert!(!span.is_empty() && span.end <= tokens.len(), "token span {span:?} outside {} tokens", tokens.len());
     let start = tokens[span.start].raw.start();
     let mut end = tokens[span.end - 1].raw.end();
-    if tokens[span.end - 1].raw.is_empty()
-        && let Some(owner) = tokens[span.end..].iter().find(|token| !token.raw.is_empty())
+    if tokens[span.end - 1].kind == dre_text::PieceKind::Byte
+        && tokens[span.end - 1].raw.is_empty()
+        && let Some(owner) = tokens[span.end..].iter()
+            .take_while(|token| token.kind == dre_text::PieceKind::Byte && token.raw.start() == end)
+            .find(|token| !token.raw.is_empty())
     {
         end = owner.raw.end();
     }

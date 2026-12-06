@@ -175,19 +175,28 @@ fn h154_prepass_revises_without_due_fields_and_keeps_reveal_levels() {
 }
 
 #[test]
-fn h154_prepass_terminal_and_cap_calls_skip_revision() {
+fn wave4b_natural_stop_reopens_predictions_and_respects_the_call_cap() {
     let (a,b)=(at(0,0),at(1,0));
-    for cap_terminal in [false,true] {
+    for at_call_cap in [false,true] {
         let mut state=fixture(2,&[(a,1)],&[b]);
-        let births=SlotBirthPlan{cap_terminal,terminal:!cap_terminal,..plan(2,0.0)};
-        let revisions=state.plan_revisions(&births,|_|panic!("terminal revision logit")).unwrap();
+        let mut births=SlotBirthPlan{kind:OpeningKind::NaturalStop,terminal:true,..plan(2,0.0)};
+        let revisions=state.plan_revisions(&births,|field|{assert_eq!(field,a);1.0}).unwrap();
+        assert_eq!(revisions.remasked,[a]);
+        state.apply_revisions(&revisions);
+        continue_after_revisions(&mut births,&revisions,at_call_cap);
+        assert!(!births.terminal);
+        assert_eq!(births.cap_terminal,at_call_cap);
+        assert_eq!(births.next_level,if at_call_cap {0.0} else {births.birth_level/2.0});
+        if !at_call_cap {assert_eq!(births.kind,OpeningKind::Continue);continue;}
         let mut law=Law::new(2,&[],Delta::Scripted(BTreeMap::new()));
+        law.facts[0][RELATION]=2;
         law.facts[1][RELATION]=2;
         let report=reverse_call(&mut state,&mut law,&births,TAU,revisions).unwrap();
-        assert_eq!(report.committed,[(b,FieldValue::Value(2))]);
-        assert!(report.remasked.is_empty());
+        assert!(report.committed.contains(&(a,FieldValue::Value(2))));
+        assert!(report.committed.contains(&(b,FieldValue::Value(2))));
+        assert_eq!(report.remasked,[a]);
         assert_eq!(law.seen.len(),1);
-        assert_eq!(state.value(a),Some(FieldValue::Value(1)));
+        assert_eq!(state.value(a),Some(FieldValue::Value(2)));
     }
 }
 

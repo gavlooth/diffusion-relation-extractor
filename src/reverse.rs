@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap,BTreeSet};
 use rand::Rng;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
-use dre_relations::slot_born::SlotBirthPlan;
+use dre_relations::slot_born::{OpeningKind,SlotBirthPlan};
 
 pub(crate) fn reveal_level_range(levels:impl Iterator<Item=f64>)->Option<(f64,f64)> {
     levels.map(|level|(level,level)).reduce(|(min,max),(level,_)|(min.min(level),max.max(level)))
@@ -140,7 +140,7 @@ impl TrajectoryState {
 
     pub(crate) fn has_predictions(&self)->bool { !self.revealed.is_empty() }
 
-    /// H139 reads existing predictions on a continuing call, before births.
+    /// H139 reads existing predictions before births and before deciding to stop.
     /// A predicted EMPTY relation can reopen. Supplied fields stay fixed.
     pub(crate) fn plan_revisions(&self,births:&SlotBirthPlan,
         mut logit_of:impl FnMut(FieldRef)->f64)->Result<CallReport,String>{
@@ -148,7 +148,6 @@ impl TrajectoryState {
             return Err("revision plan does not match the pre-opening slots".into());
         }
         let mut report=CallReport::default();
-        if births.next_level==0.0 {return Ok(report);}
         for (&field,&value) in &self.revealed {
             let logit=logit_of(field);
             if !logit.is_finite() {return Err("nonfinite held revision logit".into());}
@@ -171,6 +170,19 @@ impl TrajectoryState {
             let value=self.revealed.remove(&field).expect("planned revision of a held prediction");
             self.remasked_values.insert(field,value);
         }
+    }
+}
+
+pub(crate) fn continue_after_revisions(births:&mut SlotBirthPlan,report:&CallReport,at_call_cap:bool) {
+    if !births.terminal || report.remasked.is_empty() {return;}
+    let next=births.birth_level/2.0;
+    if at_call_cap {
+        births.terminal=false;
+        births.cap_terminal=true;
+    }else if next>0.0 {
+        births.kind=OpeningKind::Continue;
+        births.next_level=next;
+        births.terminal=false;
     }
 }
 

@@ -1,6 +1,6 @@
 //! Soft-masked annotation state on canonical source-boundary supports (plan §A2, §A4) and its
 //! chain evidence.
-use std::{collections::{BTreeMap,HashMap}, sync::Arc};
+use std::{cell::RefCell,collections::{BTreeMap,HashMap}, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,EndpointLogFactors,FieldEvidence,HeldRows};
@@ -24,6 +24,46 @@ struct DocumentReference {
     canonical: Tensor<1, Int>,
     addresses: Tensor<1, Int>, // token * classes + byte, in canonical alias order
 }
+struct SlotPositions {
+    hidden: usize,
+    rows: BTreeMap<usize, i32>,
+    features: Tensor<2>,
+}
+
+thread_local! {
+    static SLOT_POSITIONS: RefCell<Option<SlotPositions>> = const { RefCell::new(None) };
+}
+
+fn slot_positions(owners:&[Option<Slot>],batch:usize,queries:usize,hidden:usize,device:&Device)->Tensor<3> {
+    if queries==0 {return Tensor::zeros([batch,queries,hidden],device);}
+    let plain=device.clone().without_autodiff();
+    let mut ids=owners.iter().flatten().map(|slot|slot.logical_id).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    let positions=SLOT_POSITIONS.with(|cache|{
+        let fresh=||SlotPositions{hidden,rows:BTreeMap::new(),features:Tensor::zeros([1,hidden],&plain)};
+        let mut cache=cache.borrow_mut();
+        let cache=cache.get_or_insert_with(fresh);
+        if cache.hidden!=hidden||cache.features.device()!=plain {*cache=fresh();}
+        let mut missing=ids.iter().copied().filter(|id|!cache.rows.contains_key(id)).collect::<Vec<_>>();
+        // Reuse the current table while logical IDs grow. Replace it when different IDs
+        // would retain more unused rows than the current call can use.
+        if !missing.is_empty()&&cache.rows.len()+missing.len()>2*ids.len() {
+            *cache=fresh();
+            missing=ids;
+        }
+        if !missing.is_empty() {
+            let first=cache.rows.len()+1;
+            cache.rows.extend(missing.iter().enumerate().map(|(i,&id)|(id,(first+i) as i32)));
+            let features=missing.iter().flat_map(|&id|position_features(id,hidden)).collect::<Vec<_>>();
+            cache.features=Tensor::cat(vec![cache.features.clone(),float(features,[missing.len(),hidden],&plain)],0);
+        }
+        let at=int(owners.iter().map(|slot|slot.map_or(0,|slot|cache.rows[&slot.logical_id])).collect(),[owners.len()],&plain);
+        cache.features.clone().select(0,at).reshape([batch,queries,hidden])
+    });
+    if device.is_autodiff(){positions.autodiff()}else{positions}
+}
+
 /// Supports and reverse aliases are immutable and shared across trajectory states.
 /// Endpoints are sorted unique raw boundaries, positive NONE, then inactive.
 #[derive(Debug, Clone)]
@@ -37,6 +77,7 @@ pub struct FieldReference {
     graph_offsets: Tensor<1, Int>,
     graph_edges: Tensor<1, Int>,
     legal: Tensor<3, Bool>,
+    inactive_indices: Tensor<3, Int>,
     counts: Tensor<3>,
     batch: usize,
     queries: usize,
@@ -117,11 +158,10 @@ impl FieldReference {
         }).sum::<usize>();
         let padding_edges=batch*queries-plan.slot_count(); let edge_count=document_edges+padding_edges;
         let mut offsets=Vec::with_capacity(batch*queries+1); let mut edges=Vec::with_capacity(edge_count); offsets.push(0);
-        let hidden=context.values.dims()[2]; let mut positions=vec![0.0;batch*queries*hidden];
+        let hidden=context.values.dims()[2];
         for row in 0..batch { for query in 0..queries {
             let own=(row*queries+query) as i32;
             if let Some(slot)=plan.slot(row,query) {
-                for (channel,value) in position_features(slot.logical_id,hidden).enumerate() { positions[(row*queries+query)*hidden+channel]=value; }
                 let (ranges,count)=&query_ranges[row][slot.document];
                 if *count==1 { edges.push(own); }
                 else {
@@ -138,12 +178,19 @@ impl FieldReference {
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
         // Other-slot edges are symmetric. A private self edge marks an own-only row.
         let (graph_offsets,graph_edges)=(int(offsets,[batch*queries+1],&device),int(edges,[edge_count],&device));
+        let positions=slot_positions(&owners,batch,queries,hidden,&device);
+        let inactive_indices=int(owner_documents.iter().map(|&document|
+            (documents[document].aliases.len()-1) as i32).collect(),[batch,queries,1],&device);
         Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),row_documents:Arc::new(rows),owners:Arc::new(owners),
-            positions:float(positions,[batch,queries,hidden],&device),graph_offsets,graph_edges,
+            positions,graph_offsets,graph_edges,inactive_indices,
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
             batch,queries,width,classes,maximum })
     }
     pub fn positions(&self)->Tensor<3> { self.positions.clone() }
+    pub(crate) fn inactive_indices(&self,device:&Device)->Tensor<3,Int> {
+        let indices=self.inactive_indices.clone().inner();
+        if device.is_autodiff(){indices.autodiff()}else{indices}
+    }
     pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();
         result.positions=convert3(self.positions.clone(),autodiff);
@@ -261,10 +308,14 @@ struct StateRowTransfer<'a> {
     count: usize,
 }
 
+#[derive(Clone, Copy)]
+enum RowColumns { Features, SourceWithNone }
+
 fn transfer_state_tensor<const D: usize>(
     transfers: &[StateRowTransfer<'_>],
     dims: [usize; D],
     device: &Device,
+    layout: RowColumns,
     field: impl Fn(&MaskedState) -> Option<&Tensor<D>>,
 ) -> Option<Tensor<D>> {
     let columns = dims[2..].iter().product();
@@ -276,14 +327,20 @@ fn transfer_state_tensor<const D: usize>(
         let old_columns = tensor.dims()[2..].iter().product();
         let picked = tensor.clone().inner().reshape([transfer.state.owners(), old_columns])
             .select(0, transfer.source.clone());
-        // Canonical endpoint axes have the widest support of the current set of documents.
-        let picked = match old_columns.cmp(&columns) {
-            std::cmp::Ordering::Less => {
-                let padding = Tensor::zeros([transfer.count, columns - old_columns], (&plain, picked.dtype()));
-                Tensor::cat(vec![picked, padding], 1)
+        let picked = if columns == old_columns {
+            picked
+        } else {
+            // Source-token rows retain their trailing NONE when the physical width changes.
+            // Canonical features simply use the widest support of the selected documents.
+            let none = matches!(layout, RowColumns::SourceWithNone).then(||
+                picked.clone().narrow(1, old_columns - 1, 1));
+            let special = usize::from(none.is_some());
+            let mut pieces = vec![picked.clone().narrow(1, 0, old_columns.min(columns) - special)];
+            if old_columns < columns {
+                pieces.push(Tensor::zeros([transfer.count, columns - old_columns], (&plain, picked.dtype())));
             }
-            std::cmp::Ordering::Greater => picked.narrow(1, 0, columns),
-            std::cmp::Ordering::Equal => picked,
+            pieces.extend(none);
+            Tensor::cat(pieces, 1)
         };
         values.push(picked);
         indices.push(transfer.target.clone());
@@ -383,8 +440,8 @@ impl MaskedState {
         let mut transfers = Vec::with_capacity(inputs.len());
         for &(state, rows) in inputs {
             let old = &state.reference;
-            if (old.width, old.classes, state.labels, state.no_relation) != (reference.width, reference.classes, labels, no_relation) {
-                return Err("document rows must share the source token, byte and relation axes".into());
+            if (old.classes, state.labels, state.no_relation) != (reference.classes, labels, no_relation) {
+                return Err("document rows must share the byte and relation axes".into());
             }
             let (mut source, mut target) = (Vec::new(), Vec::new());
             for &(from, to) in rows {
@@ -394,12 +451,18 @@ impl MaskedState {
                 let old_docs = &old.row_documents[from];
                 let new_docs = &reference.row_documents[to];
                 let same_support = old_docs.len() == new_docs.len() && old_docs.iter().zip(new_docs).all(|(&a, &b)| {
-                    old.documents[a].boundaries == reference.documents[b].boundaries
-                        && old.documents[a].aliases == reference.documents[b].aliases
+                    let old=&old.documents[a];let new=&reference.documents[b];
+                    old.boundaries == new.boundaries
+                        && old.aliases[..old.boundaries.len()] == new.aliases[..new.boundaries.len()]
                 });
                 if !same_support { return Err("document row changed its endpoint supports".into()); }
                 for (&a, &b) in old_docs.iter().zip(new_docs) {
-                    next.mention_aliases[b] = state.mention_aliases[a].clone();
+                    next.mention_aliases[b] = state.mention_aliases[a].clone().map(|mut mentions| {
+                        for point in mentions.iter_mut().flatten() {
+                            if point.token == old.width - 1 { point.token = reference.width - 1; }
+                        }
+                        mentions
+                    });
                 }
                 let first = from * old.queries;
                 let old_slots = &old.owners[first..first + old.queries];
@@ -427,40 +490,39 @@ impl MaskedState {
             }
         }
         let held = |channels, field: fn(&Self) -> Option<&Tensor<3>>| {
-            transfer_state_tensor(&transfers, [batch, queries, channels], &device, field)
+            transfer_state_tensor(&transfers, [batch, queries, channels], &device, RowColumns::Features, field)
         };
         next.held_relation = held(labels, |state| state.held_relation.as_ref());
-        let fields = |channels, field: fn(&Self) -> Option<&[Tensor<3>; 4]>| {
+        let fields = |channels, layout, field: fn(&Self) -> Option<&[Tensor<3>; 4]>| {
             // Both the held and the resulting layouts have all four endpoint laws together.
-            transfer_state_tensor(&transfers, [batch, queries, channels], &device, |state| field(state).map(|p| &p[0]))
+            transfer_state_tensor(&transfers, [batch, queries, channels], &device, layout, |state| field(state).map(|p| &p[0]))
                 .map(|first| {
-                    let at = |i| transfer_state_tensor(&transfers, [batch, queries, channels], &device,
+                    let at = |i| transfer_state_tensor(&transfers, [batch, queries, channels], &device, layout,
                         |state| field(state).map(|p| &p[i])).expect("the four held endpoint laws have the same owners");
                     [first, at(1), at(2), at(3)]
                 })
         };
-        next.held_endpoints = fields(reference.width, |state| state.held_endpoints.as_ref());
-        next.held_byte_queries = fields(reference.classes, |state| state.held_byte_queries.as_ref());
-        next.held_byte_sums = fields(reference.width, |state| state.held_byte_sums.as_ref());
+        next.held_endpoints = fields(reference.width, RowColumns::SourceWithNone, |state| state.held_endpoints.as_ref());
+        next.held_byte_queries = fields(reference.classes, RowColumns::Features, |state| state.held_byte_queries.as_ref());
+        next.held_byte_sums = fields(reference.width, RowColumns::SourceWithNone, |state| state.held_byte_sums.as_ref());
         if let Some(first) = transfers.iter().find_map(|part| part.state.soft_mask.as_ref()) {
             if transfers.iter().filter_map(|part| part.state.soft_mask.as_ref())
                 .any(|mask| mask.input_closed != first.input_closed)
             {
                 return Err("document rows have different soft input settings".into());
             }
-            let soft = |channels, field: &dyn Fn(&SoftMask) -> &Tensor<3>| {
-                transfer_state_tensor(&transfers, [batch, queries, channels], &device,
+            let soft = |channels, layout, field: &dyn Fn(&SoftMask) -> &Tensor<3>| {
+                transfer_state_tensor(&transfers, [batch, queries, channels], &device, layout,
                     |state| state.soft_mask.as_ref().map(field)).expect("a transferred soft mask")
             };
             next.soft_mask = Some(SoftMask {
-                relation: soft(labels, &|mask| &mask.relation),
-                evidence_relation: soft(labels, &|mask| &mask.evidence_relation),
-                evidence_canonical: std::array::from_fn(|i| soft(reference.maximum, &|mask| &mask.evidence_canonical[i])),
-                positive_canonical: std::array::from_fn(|i| soft(reference.maximum, &|mask| &mask.positive_canonical[i])),
-                token: std::array::from_fn(|i| soft(reference.width, &|mask| &mask.token[i])),
-                inactive: soft(4, &|mask| &mask.inactive),
-                entropy: soft(5, &|mask| &mask.entropy),
-                byte: transfer_state_tensor(&transfers, [batch, queries, 4, reference.classes], &device,
+                relation: soft(labels, RowColumns::Features, &|mask| &mask.relation),
+                evidence_relation: soft(labels, RowColumns::Features, &|mask| &mask.evidence_relation),
+                evidence_canonical: std::array::from_fn(|i| soft(reference.maximum, RowColumns::Features, &|mask| &mask.evidence_canonical[i])),
+                token: std::array::from_fn(|i| soft(reference.width, RowColumns::SourceWithNone, &|mask| &mask.token[i])),
+                inactive: soft(4, RowColumns::Features, &|mask| &mask.inactive),
+                entropy: soft(5, RowColumns::Features, &|mask| &mask.entropy),
+                byte: transfer_state_tensor(&transfers, [batch, queries, 4, reference.classes], &device, RowColumns::Features,
                     |state| state.soft_mask.as_ref().map(|mask| &mask.byte)).expect("a transferred soft mask"),
                 present: Arc::new(present),
                 input_closed: first.input_closed,
@@ -486,9 +548,10 @@ impl MaskedState {
     }
     pub fn owners(&self)->usize { self.revealed.len() }
     pub fn reference(&self)->&FieldReference { &self.reference }
+    pub fn allows_relation(&self,owner:usize,label:usize)->bool { self.relation_supports[owner].contains(&label) }
     /// Canonical values of a whole assignment; EMPTY maps every endpoint to ⊥.
     pub fn canonical_assignment(&self,owner:usize,assignment:&FieldAssignment)->Result<[usize;5],String> {
-        if !self.relation_supports[owner].contains(&assignment.relation) { return Err("relation outside legal support".into()); }
+        if !self.allows_relation(owner,assignment.relation) { return Err("relation outside legal support".into()); }
         let mut values=[self.reference.inactive_index(owner);5];values[0]=assignment.relation;
         if assignment.relation!=self.no_relation {
             for field in 0..4 { values[field+1]=self.reference.canonical_index(owner,assignment.endpoints[field]).ok_or("endpoint outside legal source aliases")?; }
@@ -767,7 +830,7 @@ fn byte_query(step:&TripletStep,field:usize)->Tensor<3> {
 /// Sum disagreement probabilities on full, mutually exclusive canonical outcomes.
 /// Every hard observation is a point mass (exactly zero disagreement); padding isn't a draw.
 /// Per owner, read once; summed per chain document on the host.
-fn content_changes(state:&MaskedState,documents:&[crate::chain_circuit::ChainDocument],relation:Tensor<3>,endpoints:[Tensor<3>;4])->Result<Vec<f64>,String> {
+fn content_change_rows(state:&MaskedState,relation:Tensor<3>,endpoints:[Tensor<3>;4])->Result<Tensor<2>,String> {
     let r=state.reference();
     if relation.dims()!=[r.batch,r.queries,state.labels]
         || endpoints.iter().any(|p|p.dims()!=[r.batch,r.queries,r.maximum]) {
@@ -777,12 +840,8 @@ fn content_changes(state:&MaskedState,documents:&[crate::chain_circuit::ChainDoc
     let excluded=boolean((0..state.owners()).flat_map(|i|std::array::from_fn::<_,5,_>(|field|
         state.value(i,field).is_some()||r.owners[i].is_none())).collect(),[r.batch,r.queries,5],&device);
     let collisions=std::iter::once(relation).chain(endpoints).map(|p|p.inner().square().sum_dim(2)).collect();
-    let changes=(Tensor::cat(collisions,2).neg()+1.0).clamp_min(0.0).mask_fill(excluded.inner(),0.0).sum_dim(2);
-    let owners=changes.into_data().try_to_vec_as::<f64>().map_err(|e|format!("cannot read content change: {e}"))?;
-    documents.iter().map(|document|{
-        let total=document.slots.iter().map(|&slot|owners[document.row*r.queries+slot]).sum::<f64>();
-        if total.is_finite() {Ok(total)} else {Err("nonfinite content-change expectation".into())}
-    }).collect()
+    Ok((Tensor::cat(collisions,2).neg()+1.0).clamp_min(0.0).mask_fill(excluded.inner(),0.0)
+        .sum_dim(2).reshape([r.batch,r.queries]))
 }
 
 impl TripletStep {
@@ -800,7 +859,17 @@ impl TripletStep {
     pub fn content_changes_from_marginals(&self,state:&MaskedState,laws:&CanonicalFieldMarginals)->Result<Vec<f64>,String> {
         let documents=self.call.documents();
         if documents.iter().all(|document|document.slots.is_empty()) {return Ok(vec![0.0;documents.len()]);}
-        content_changes(state,documents,laws.log_relation.clone().exp(),laws.log_endpoints.clone().map(Tensor::exp))
+        let changes=self.content_change_rows_from_marginals(state,laws)?;
+        let owners=changes.into_data().try_to_vec_as::<f64>().map_err(|e|format!("cannot read content change: {e}"))?;
+        documents.iter().map(|document|{
+            let total=document.slots.iter().map(|&slot|owners[document.row*state.reference.queries+slot]).sum::<f64>();
+            if total.is_finite() {Ok(total)} else {Err("nonfinite content-change expectation".into())}
+        }).collect()
+    }
+
+    /// Canonical field changes per physical slot `[B,Q]`, on the plain device.
+    pub fn content_change_rows_from_marginals(&self,state:&MaskedState,laws:&CanonicalFieldMarginals)->Result<Tensor<2>,String> {
+        content_change_rows(state,laws.log_relation.clone().exp(),laws.log_endpoints.clone().map(Tensor::exp))
     }
 }
 
@@ -826,6 +895,56 @@ mod tests {
         (plan,domains,reference,vec![a,b,c,None],context)
     }
     fn values<const D:usize>(value:Tensor<D>)->Vec<f32> {value.inner().to_data().try_to_vec_as::<f32>().unwrap()}
+
+    #[test]
+    fn wave4b_slot_positions_follow_logical_ids_and_zero_padding_cpu() {
+        let device=Device::cpu();
+        let slot=|logical_id|Some(Slot{row:0,document:0,logical_id});
+        for owners in [[slot(5),None,slot(0)],[slot(0),slot(5),slot(20)],[None,slot(20),slot(0)]] {
+            let expected=owners.iter().flat_map(|owner|owner.map_or_else(||vec![0.0;4],
+                |slot|position_features(slot.logical_id,4).collect())).collect::<Vec<_>>();
+            assert_eq!(values(slot_positions(&owners,1,3,4,&device)),expected);
+        }
+    }
+
+    #[test]
+    fn wave4b_compacted_state_moves_the_none_column_and_keeps_canonical_support_cpu() {
+        let device=Device::cpu();
+        let (plan,domains,reference,assignments,context)=fixture(&device);
+        let mut state=MaskedState::revealed(&plan,&domains,&reference,5,4,&assignments,
+            &[[false;5],[false;5],[true;5],[false;5]]).unwrap();
+        let old_none=PointerEndpoint{token:context.none,byte_offset:0};
+        let start=PointerEndpoint{token:0,byte_offset:0};
+        state.mention_aliases[1]=Some(vec![[start,old_none]]);
+        let token=float(vec![0.,0.,0.,0.,0.,0.,0.4,0.,0.6,0.,0.,0.],[2,2,3],&device);
+        state.held_endpoints=Some(std::array::from_fn(|_|token.clone()));
+        state.held_byte_sums=Some(std::array::from_fn(|_|token.clone()));
+        state.set_soft_mask(SoftMask {
+            relation:Tensor::zeros([2,2,5],&device),evidence_relation:Tensor::zeros([2,2,5],&device),
+            evidence_canonical:std::array::from_fn(|_|Tensor::zeros([2,2,reference.maximum_support()],&device)),
+            token:std::array::from_fn(|_|token.clone()),
+            inactive:Tensor::zeros([2,2,4],&device),byte:Tensor::zeros([2,2,4,context.byte_classes],&device),
+            entropy:Tensor::zeros([2,2,5],&device),present:Arc::new(vec![true,true,true,false]),input_closed:false,
+        });
+        let layout=DocumentLayout::one_document_per_row(&[1],1);
+        let small=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+        let compact=SourcePointerContext::new_padded(&small,Tensor::zeros([1,1,1],&device),
+            &[SourcePointerDocument{row:0,document:0,first_token:0,text:"é",token_offsets:&[(0,2)]}],
+            Tensor::zeros([1],&device),context.byte_classes).unwrap();
+        let small_ref=FieldReference::new(&small,&compact).unwrap();
+        let small_domains=RelationDomains::new(&small,&[(0,0,vec![1,4])],5,4,&device).unwrap();
+        let moved=MaskedState::from_document_rows(&small,&small_domains,&small_ref,5,4,&[(&state,&[(1,0)])]).unwrap();
+        assert_eq!(moved.owner_conditioning(0),state.owner_conditioning(2));
+        assert_eq!(moved.mention_aliases[0],Some(vec![[start,PointerEndpoint{token:compact.none,byte_offset:0}]]));
+        for token in [&moved.held_endpoints.as_ref().unwrap()[0],&moved.held_byte_sums.as_ref().unwrap()[0],
+            &moved.soft_mask().unwrap().token[0]] {
+            assert_eq!(values(token.clone()),[0.4,0.6]);
+        }
+        let round_trip=MaskedState::from_document_rows(&plan,&domains,&reference,5,4,&[(&moved,&[(0,1)])]).unwrap();
+        assert_eq!(round_trip.owner_conditioning(2),state.owner_conditioning(2));
+        assert_eq!(round_trip.mention_aliases[1],state.mention_aliases[1]);
+        assert_eq!(values(round_trip.soft_mask().unwrap().token[0].clone()),values(token));
+    }
 
     #[test]
     fn canonical_support_deduplicates_aliases_and_keeps_none_inactive_distinct() {
@@ -970,8 +1089,6 @@ mod tests {
             if field==0 {rows[0]=0.5;rows[1]=0.5;}
             float(rows,[2,2,5],&device)
         });
-        let documents=[crate::chain_circuit::ChainDocument{row:0,source_document:0,slots:vec![0,1]},
-            crate::chain_circuit::ChainDocument{row:1,source_document:0,slots:vec![0]}];
-        assert_eq!(content_changes(&state,&documents,relation,endpoints).unwrap(),vec![2.5,0.0]);
+        assert_eq!(values(content_change_rows(&state,relation,endpoints).unwrap()),[0.0,2.5,0.0,0.0]);
     }
 }

@@ -26,10 +26,9 @@ impl Random {
 
 fn members(mask:u32)->Vec<usize> {(0..32).filter(|bit|mask>>bit&1==1).collect()}
 
-/// With forbidden pairs inside components the choice equals brute force over the feasible
-/// subsets of the unconstrained output, and a feasible output is kept whole.
+/// With forbidden pairs inside components the choice equals brute force over the legal pool.
 #[test]
-fn constrained_choice_matches_brute_force_over_subsets_of_the_decision() {
+fn wave4b_constrained_choice_matches_brute_force_over_the_pool() {
     let mut random=Random(21);
     let limits=SolverLimits{max_component_slots:10,max_assignments:1<<12,max_total_assignments:1<<16};
     for case in 0..300 {
@@ -44,14 +43,29 @@ fn constrained_choice_matches_brute_force_over_subsets_of_the_decision() {
         };
         let legal=vec![true;facts];
         let selection=select(&law,&legal,&keys,limits,feasible).unwrap();
-        let decided=selection.decision.chosen.iter().map(|&i|1u32<<i).sum::<u32>();
-        let best=(0..=decided).filter(|&h|h&!decided==0&&feasible(&members(h)).unwrap())
+        let best=(0..1u32<<facts).filter(|&h|feasible(&members(h)).unwrap())
             .map(|h|law.expected_f1(&members(h))).fold(f64::NEG_INFINITY,f64::max);
         let chosen=(0..facts).filter(|&i|selection.chosen[i]).collect::<Vec<_>>();
         assert!(feasible(&chosen).unwrap());
         assert!((law.expected_f1(&chosen)-best).abs()<1e-12,"case {case}: {} against {best}",law.expected_f1(&chosen));
         if feasible(&selection.decision.chosen).unwrap() {assert_eq!(chosen,selection.decision.chosen);}
     }
+}
+
+#[test]
+fn wave4b_constraint_repair_substitutes_a_candidate_outside_the_initial_choice() {
+    let law = SizeJoint::from_scored_samples(&[
+        vec![(0, 1.0), (1, 0.9)],
+        vec![(0, 1.0), (1, 0.9)],
+        vec![(0, 0.6), (2, 0.8)],
+        vec![(0, 0.6), (2, 0.8)],
+    ], 3);
+    let selected = select(&law, &[true; 3], &[vec![0], vec![0], vec![0]], SolverLimits::default(), |facts| {
+        Ok(!(facts.contains(&0) && facts.contains(&1)))
+    }).unwrap();
+    assert_eq!(selected.decision.chosen, [0, 1]);
+    assert_eq!(selected.chosen, [true, false, true]);
+    assert_eq!(selected.repaired, [false, true, false]);
 }
 
 /// The global ceiling includes greedy fallback work, not only exact enumeration.

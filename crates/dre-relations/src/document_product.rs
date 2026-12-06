@@ -36,12 +36,33 @@ pub(crate) struct PreparedDocumentSource<'a> {
 impl PreparedDocumentSource<'_> {
     pub fn scores(&self,query:Tensor<3>)->Tensor<3> {self.layout.product(query,self,SCORE)}
     pub fn expected(&self,weights:Tensor<3>)->Tensor<3> {self.layout.product(weights,self,EXPECT)}
+    pub fn without_autodiff(&self)->PreparedDocumentSource<'_> {
+        PreparedDocumentSource {layout:self.layout,original:self.original.clone().inner(),packed:self.packed.clone().inner()}
+    }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave4b_document_products_group_slots_by_query_capacity_cpu() {
+        let device=Device::cpu();
+        let full=Arc::new(vec![Some(0);33]);
+        let sparse=Arc::new(std::iter::once(Some(0)).chain(std::iter::repeat_n(None,32)).collect());
+        let ranges=Arc::new(vec![(0,3)]);
+        let products=DocumentProducts::new(&[full,sparse],&[ranges.clone(),ranges],4,&device);
+        let capacities=products.spec.buckets.iter().map(|bucket|
+            (bucket.groups,bucket.queries,bucket.tokens)).collect::<Vec<_>>();
+        assert_eq!(capacities,[(1,16,16),(1,32,16),(1,64,16)]);
+    }
+}
+
 impl DocumentProducts {
     pub(crate) fn new(documents: &[Arc<Vec<Option<usize>>>], ranges: &[Arc<Vec<(usize, usize)>>], none: usize, device: &Device) -> Self {
         let queries = documents.first().map_or(0, |row| row.len());
         // Per-bucket groups are host layout metadata, not neural computations.
-        let mut groups: BTreeMap<usize, Vec<(usize, Vec<i32>, Vec<i32>)>> = BTreeMap::new();
+        let mut groups: BTreeMap<(usize,usize), Vec<(usize, Vec<i32>, Vec<i32>)>> = BTreeMap::new();
         let maximum = (none + 1).max(1).div_ceil(16) * 16;
         for (row, docs) in documents.iter().enumerate() {
             assert_eq!(docs.len(), queries);
@@ -58,13 +79,13 @@ impl DocumentProducts {
                 } else { vec![] };
                 positions.push(i32::try_from(none).expect("NONE fits i32"));
                 let capacity = positions.len().max(16).next_power_of_two().min(maximum);
-                groups.entry(capacity).or_default().push((row, ids, positions));
+                let query_capacity = ids.len().max(16).next_power_of_two();
+                groups.entry((capacity,query_capacity)).or_default().push((row, ids, positions));
             }
         }
         let mut q_map = Vec::new(); let mut t_map = Vec::new(); let mut row_map = Vec::new(); let mut buckets = Vec::new();
         let mut source_rows=Vec::new();
-        for (tokens, groups) in groups {
-            let q_count = groups.iter().map(|(_, q, _)| q.len()).max().unwrap().max(16).next_power_of_two();
+        for ((tokens,q_count), groups) in groups {
             let bucket = Bucket { groups: groups.len(), queries: q_count, tokens, q_offset: q_map.len(), t_offset: t_map.len(), row_offset: row_map.len() };
             for (row, q, t) in groups {
                 row_map.push(i32::try_from(row).expect("source row fits i32"));
