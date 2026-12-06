@@ -8,6 +8,8 @@ use burn::prelude::*;
 pub const STAGE_COUNT: usize = 15;
 /// Number of blocks after the explicit A4-to-A5 growth.
 pub const A5_BLOCK_COUNT: usize = 20;
+/// The last hybrid in A5 updates the sidecar used by the head.
+pub(crate) const A5_FINAL_RELAY_BLOCK: usize = A5_BLOCK_COUNT - 2;
 /// Zero-based destination of each original A4 block.
 pub const A4_TO_A5_BLOCKS: [usize; STAGE_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16];
 /// Number of Lngram stages (spec §0 `L_N`).
@@ -77,7 +79,7 @@ pub fn spec_schedule() -> Vec<OperatorKind> {
     vec![L, W, N, K, F, H, W, N, K, F, H, W, N, K, F]
 }
 
-/// A5: `L W N K F | H W N K F | K H | H W N K F | K H F_2048`.
+/// A5: `L W N K F | H W N K F | K H | H W N K F | K H F_3072`.
 pub fn a5_schedule() -> Vec<OperatorKind> {
     use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
     vec![L, W, N, K, F, H, W, N, K, F, K, H, H, W, N, K, F, K, H, F]

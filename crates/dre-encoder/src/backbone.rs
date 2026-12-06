@@ -9,10 +9,12 @@
 //! ```
 //!
 //! The early bank is read out after block 5, and the final bank after the last block.
+//! The last A5 hybrid adds its relay update to the incoming sidecar, which the head reads directly.
 //!
 //! Padding is selected away before every oHC read/readout and before writing operator branches.
 //! This is a forward and adjoint contract: arithmetic `NaN * 0` masking after a projection is too late.
 
+use burn::module::{ModuleMapper, Param};
 use burn::prelude::*;
 use dre_attention::{LocalAttention, LocalAttentionConfig, LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
 use dre_core::BatchLayout;
@@ -22,7 +24,7 @@ use dre_ohc::{OhcReadout, OhcReadoutConfig, OhcStage, OhcStageConfig, RelayStrea
 use dre_wavelet::{WaveletDyn, WaveletDynConfig};
 
 use crate::encoder::EncoderConfigError;
-use crate::schedule::{A5_BLOCK_COUNT, A4_TO_A5_BLOCKS, OperatorKind, STAGE_COUNT, Schedule, a5_schedule, spec_schedule};
+use crate::schedule::{A5_BLOCK_COUNT, A5_FINAL_RELAY_BLOCK, A4_TO_A5_BLOCKS, OperatorKind, STAGE_COUNT, Schedule, a5_schedule, spec_schedule};
 use crate::swiglu::{SwiGluStage, SwiGluStageConfig};
 
 /// Stage after which `H_early` is read out (spec §4, §13 `cache_early_bank_at_stage`).
@@ -120,6 +122,43 @@ impl BlockOperatorConfig {
     }
 }
 
+/// Start the final A5 relay update at zero while keeping both projections trainable.
+fn zero_relay_output(operator: LocalGlobalRelayAttention) -> LocalGlobalRelayAttention {
+    #[derive(Default)]
+    struct ZeroRelayOutput {
+        in_output: bool,
+        zeroed: usize,
+    }
+
+    impl ModuleMapper for ZeroRelayOutput {
+        fn enter_module(&mut self, name: &str, _: &str) {
+            if name == "relay_output" {
+                self.in_output = true;
+            }
+        }
+
+        fn exit_module(&mut self, name: &str, _: &str) {
+            if name == "relay_output" {
+                self.in_output = false;
+            }
+        }
+
+        fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+            if self.in_output {
+                self.zeroed += 1;
+                param.map(|value| value.zeros_like()).set_require_grad(true)
+            } else {
+                param
+            }
+        }
+    }
+
+    let mut mapper = ZeroRelayOutput::default();
+    let operator = operator.map(&mut mapper);
+    assert_eq!(mapper.zeroed, 2, "last A5 relay projection has a weight and bias");
+    operator
+}
+
 #[derive(Config, Debug)]
 pub struct Backbone15Config {
     #[config(default = "dre_core::Precision::Fp32")]
@@ -202,19 +241,23 @@ impl Backbone15Config {
     pub fn init(&self, device: &Device) -> Result<Backbone15, EncoderConfigError> {
         self.validate()?;
         let blocks = self.operator_configs()?;
-        let terminal_hybrid = blocks.iter().rposition(|config|
-            matches!(config, BlockOperatorConfig::LocalGlobalRelaySparse(_)));
+        let a5 = self.schedule.len() == A5_BLOCK_COUNT;
+        let source_only_relay = (!a5).then(|| blocks.iter().rposition(|config|
+            matches!(config, BlockOperatorConfig::LocalGlobalRelaySparse(_)))).flatten();
         let stages = blocks.into_iter().enumerate().map(|(index, config)| {
             // Preserve wrapper-before-operator initialization order.
             let ohc = self.ohc.clone().with_precision(dre_core::Precision::Fp32).init(device);
             let operator = match &config {
-                BlockOperatorConfig::LocalGlobalRelaySparse(relay) if Some(index) == terminal_hybrid =>
+                BlockOperatorConfig::LocalGlobalRelaySparse(relay) if Some(index) == source_only_relay =>
                     StageOperator::LocalGlobalRelaySparse(relay.clone().with_precision(self.precision).init_source_only(device)),
+                BlockOperatorConfig::LocalGlobalRelaySparse(relay) if a5 && index == A5_FINAL_RELAY_BLOCK =>
+                    StageOperator::LocalGlobalRelaySparse(zero_relay_output(relay.clone().with_precision(self.precision).init(device))),
                 _ => config.init(self.precision, self.schedule.len(), device),
             };
             BackboneStage {
                 ohc,
                 operator,
+                add_to_incoming_relays: a5 && index == A5_FINAL_RELAY_BLOCK,
             }
         }).collect();
         Ok(Backbone15 {
@@ -324,6 +367,7 @@ impl StageOperator {
 pub struct BackboneStage {
     pub ohc: OhcStage,
     pub operator: StageOperator,
+    pub(crate) add_to_incoming_relays: bool,
 }
 
 impl BackboneStage {
@@ -361,9 +405,18 @@ impl BackboneStage {
                         let relay_result = relay_result.mask_fill(
                             layout.document_valid.clone().equal_elem(0.0).expand(relay_shape), 0.0,
                         );
-                        mask_relay_streams(self.ohc.write(relay_read, relay_result), layout)
+                        let updated = if self.add_to_incoming_relays {
+                            // The old final hybrid returned the incoming sidecar. Retain it and
+                            // add only the learned write so a zero output is a neutral lift.
+                            let write = relay_read.write_weights.unsqueeze_dim::<4>(3)
+                                * self.ohc.write_scale.val().unsqueeze::<4>();
+                            relays.cast(burn::tensor::DType::F32) + write * relay_result.unsqueeze_dim::<4>(2)
+                        } else {
+                            self.ohc.write(relay_read, relay_result)
+                        };
+                        mask_relay_streams(updated, layout)
                     }
-                    // No later hybrid consumes another relay update: keep its input sidecar.
+                    // The last A4 hybrid keeps its incoming sidecar.
                     None => relays,
                 };
                 (mask_source_streams(self.ohc.write(source_read, source_result), layout), relays)
@@ -380,7 +433,7 @@ pub struct BackboneOutput {
     pub h_early: Tensor<3>,
     /// Readout after the last block (15 for A4, 20 for A5).
     pub h_final: Tensor<3>,
-    /// Last task-consumed relay state `[documents,16,4,d]`; terminal hybrid attention leaves it unchanged.
+    /// Last task-consumed relay state `[documents,16,4,d]`.
     pub relays_final: Tensor<4>,
 }
 
@@ -445,5 +498,129 @@ impl Backbone15 {
             ),
             relays_final: relays,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::module::ModuleVisitor;
+    use burn::tensor::Gradients;
+    use dre_core::DocumentLayout;
+
+    fn host<const D: usize>(value: Tensor<D>) -> Vec<f32> {
+        value.into_data().try_into_vec().unwrap()
+    }
+
+    #[test]
+    fn h159_final_block_relay_starts_neutral_and_keeps_output_gradients_cpu() {
+        let device = Device::ndarray().autodiff();
+        device.seed(159);
+        let layout = BatchLayout::new(
+            DocumentLayout::packed(vec![vec![2, 1]], 4).with_document_padding(3),
+            &device,
+        );
+        let config = LocalGlobalRelayAttentionConfig::new()
+            .with_d(4)
+            .with_heads(1)
+            .with_head_dim(4);
+        let operator = zero_relay_output(config.init(&device));
+        let base = BackboneStage {
+            ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+            operator: StageOperator::LocalGlobalRelaySparse(operator.clone().into_source_only()),
+            add_to_incoming_relays: false,
+        };
+        let upgraded = BackboneStage {
+            ohc: base.ohc.clone(),
+            operator: StageOperator::LocalGlobalRelaySparse(operator),
+            add_to_incoming_relays: true,
+        };
+        let input = |shape: [usize; 4]| {
+            Tensor::from_data(
+                TensorData::new(
+                    (0..shape.iter().product())
+                        .map(|index| (index as f32 * 0.13).cos())
+                        .collect::<Vec<_>>(),
+                    shape,
+                ),
+                &device,
+            )
+        };
+        let source = input([1, 4, 4, 4]);
+        let relays = input([3, 16, 4, 4]);
+        let (old_source, old_relays) = base.forward_with_relays(source.clone(), relays.clone(), &layout);
+        let (source, relays) = upgraded.forward_with_relays(source, relays, &layout);
+        assert_eq!(host(source), host(old_source));
+        assert_eq!(host(relays.clone()), host(old_relays));
+
+        struct RelayOutputGradients<'a> {
+            gradients: &'a Gradients,
+            in_output: bool,
+            seen: usize,
+        }
+
+        impl ModuleVisitor for RelayOutputGradients<'_> {
+            fn enter_module(&mut self, name: &str, _: &str) {
+                if name == "relay_output" {
+                    self.in_output = true;
+                }
+            }
+
+            fn exit_module(&mut self, name: &str, _: &str) {
+                if name == "relay_output" {
+                    self.in_output = false;
+                }
+            }
+
+            fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+                if self.in_output {
+                    assert!(host(param.val()).iter().all(|&value| value == 0.0));
+                    let gradient = host(param.grad(self.gradients).expect("relay output gradient"));
+                    assert!(gradient.iter().all(|value| value.is_finite()));
+                    assert!(gradient.iter().any(|&value| value != 0.0));
+                    self.seen += 1;
+                }
+            }
+        }
+
+        let gradients = relays.sum().backward();
+        let mut visitor = RelayOutputGradients { gradients: &gradients, in_output: false, seen: 0 };
+        upgraded.operator.visit(&mut visitor);
+        assert_eq!(visitor.seen, 2);
+    }
+
+    #[test]
+    fn h159_final_block_relay_learned_write_reads_its_own_document_cpu() {
+        let device = Device::ndarray();
+        device.seed(160);
+        let layout = BatchLayout::new(
+            DocumentLayout::packed(vec![vec![2, 1]], 4).with_document_padding(3),
+            &device,
+        );
+        let block = BackboneStage {
+            ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+            operator: StageOperator::LocalGlobalRelaySparse(
+                LocalGlobalRelayAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4).init(&device),
+            ),
+            add_to_incoming_relays: true,
+        };
+        let source = Tensor::ones([1, 4, 4, 4], &device);
+        let changed = source.clone().slice_assign([0..1, 1..2], Tensor::full([1, 1, 4, 4], -2.0, &device));
+        let relays = Tensor::ones([3, 16, 4, 4], &device);
+        let before = host(block.forward_with_relays(source, relays.clone(), &layout).1);
+        let after = host(block.forward_with_relays(changed, relays, &layout).1);
+        let per_document = 16 * 4 * 4;
+        assert_ne!(before[..per_document], after[..per_document]);
+        assert_eq!(before[per_document..], after[per_document..]);
+        assert!(after[2 * per_document..].iter().all(|&value| value == 0.0));
+    }
+
+    #[test]
+    fn h159_final_block_relay_schedule_keeps_the_following_source_block_cpu() {
+        let kinds = a5_schedule();
+        assert_eq!(kinds.len(), A5_BLOCK_COUNT);
+        assert_eq!(A5_FINAL_RELAY_BLOCK, 18);
+        assert_eq!(kinds[A5_FINAL_RELAY_BLOCK], OperatorKind::LocalGlobalRelaySparse);
+        assert_eq!(kinds[A5_FINAL_RELAY_BLOCK + 1], OperatorKind::SwiGlu);
     }
 }

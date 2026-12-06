@@ -327,7 +327,7 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
         }
     }
 
-    // Context-aware readout: α_n = σ(RMSNorm(u)·RMSNorm(W_K e_n + b_K) / √d), V = Σ_n α_n (W_V e_n + b_V).
+    // Sum the context-gated readouts over full orders before document-local smoothing.
     let mut readout: Vec<Option<Vec<Var>>> = vec![None; positions];
     for p in 0..positions {
         if !valid[p] {
@@ -335,7 +335,10 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
         }
         let query = tape.rms_norm(u_of(p), &leaves.query_gamma, model.epsilon);
         let mut sum: Option<Vec<Var>> = None;
-        for order_memory in &memory {
+        for (order_memory, &order) in memory.iter().zip(&model.orders) {
+            if !full(p, order) {
+                continue;
+            }
             let key = tape.linear(&order_memory[p], &leaves.key_weight, &leaves.key_bias);
             let value = tape.linear(&order_memory[p], &leaves.value_weight, &leaves.value_bias);
             let key = tape.rms_norm(&key, &leaves.key_gamma, model.epsilon);
@@ -348,7 +351,8 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
                 Some(previous) => previous.iter().zip(&gated).map(|(&a, &b)| tape.add(a, b)).collect(),
             });
         }
-        readout[p] = sum;
+        // A valid prefix still participates in smoothing, even without an order to read.
+        readout[p] = Some(sum.unwrap_or_else(|| vec![tape.leaf(0.0); d]));
     }
 
     // Smoothing: Y = V + SiLU(Σ_k w_k ⊙ RMSNorm(V)[t + o_k]) with taps outside the document reading zero.

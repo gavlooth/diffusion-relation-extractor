@@ -13,12 +13,44 @@ use crate::config::{ConfigError,RelationExtractorConfig};
 
 /// Initial definition RMS before the retained projection, matching the v18 input scale.
 pub(crate) const RELATION_DEFINITION_GAIN_INITIAL:f32=0.02;
+// H159 uses four independently scored, disjoint slices of the definition values.
+pub(crate) const RELATION_DEFINITION_HEADS: usize = 4;
+
+#[derive(Module, Debug)]
+pub struct EncoderBankProjection {
+    early: Linear,
+    final_bank: Linear,
+}
+
+impl EncoderBankProjection {
+    fn new(encoder_width: usize, hidden: usize, device: &Device) -> Self {
+        let project = || {
+            LinearConfig::new(encoder_width - hidden, hidden)
+                .with_bias(false)
+                .init(device)
+        };
+        Self { early: project(), final_bank: project() }
+    }
+
+    fn forward(&self, raw: EncoderOutput) -> EncoderOutput {
+        let project = |bank: Tensor<3>, map: &Linear| {
+            let [added, hidden] = map.weight.dims();
+            assert_eq!(bank.dims()[2], hidden + added, "encoder bank width");
+            bank.clone().narrow(2, 0, hidden) + map.forward(bank.narrow(2, hidden, added))
+        };
+        EncoderOutput {
+            h_early: project(raw.h_early, &self.early),
+            h_final: project(raw.h_final, &self.final_bank),
+            relays_final: raw.relays_final,
+        }
+    }
+}
 
 #[derive(Module,Debug)]
 pub struct RelationExtractor {
     pub encoder:Encoder,
-    /// Shared residual map from the added encoder channels into the unchanged head banks.
-    pub encoder_bank_projection:Linear,
+    /// Independent residual maps from the added encoder channels into each head bank.
+    pub encoder_bank_projection:EncoderBankProjection,
     /// Learned token attention pooling + affine RmsNorm for relation definitions (replaces flat mean + *0.02).
     pub relation_definition_pool:Linear,
     pub relation_definition_norm:RmsNorm,
@@ -53,9 +85,8 @@ impl RelationExtractorConfig {
         let definition_norm=RmsNormConfig::new(self.denoiser.hidden);
         Ok(RelationExtractor {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
-            encoder_bank_projection:LinearConfig::new(self.encoder.embedding.d_model-self.denoiser.hidden,self.denoiser.hidden)
-                .with_bias(false).init(device),
-            relation_definition_pool:LinearConfig::new(self.denoiser.hidden,1).init(device),
+            encoder_bank_projection:EncoderBankProjection::new(self.encoder.embedding.d_model,self.denoiser.hidden,device),
+            relation_definition_pool:LinearConfig::new(self.denoiser.hidden,RELATION_DEFINITION_HEADS).init(device),
             relation_definition_norm:RmsNorm {
                 gamma:Initializer::Constant{value:f64::from(RELATION_DEFINITION_GAIN_INITIAL)}
                     .init([definition_norm.d_model],device),
@@ -88,13 +119,7 @@ impl RelationExtractor {
     }
     /// Map both raw encoder banks before source consumers or definition pooling; relays stay raw.
     pub fn encode(&self,input_ids:&Tensor<2,Int>,layout:&BatchLayout)->EncoderOutput {
-        let raw=self.encoder.forward(input_ids,layout);
-        let [added,hidden]=self.encoder_bank_projection.weight.dims();
-        let map=|bank:Tensor<3>|{
-            assert_eq!(bank.dims()[2],hidden+added,"encoder bank width must match the residual head map");
-            bank.clone().narrow(2,0,hidden)+self.encoder_bank_projection.forward(bank.narrow(2,hidden,added))
-        };
-        EncoderOutput {h_early:map(raw.h_early),h_final:map(raw.h_final),relays_final:raw.relays_final}
+        self.encoder_bank_projection.forward(self.encoder.forward(input_ids,layout))
     }
     /// Prepare the ordered definition inventory independently of encoder values. The encoder
     /// contains no random operation, so one pass serves a whole update (`UpdateRelations`).
@@ -149,32 +174,14 @@ impl RelationExtractor {
         let gather_invalid=Tensor::<2,Bool>::from_bool(TensorData::new(gather_invalid,[inventory,longest]),device);
         Ok(PreparedRelationInventory {input,layout,owners,gather_indices,gather_invalid,count:inventory,longest})
     }
-    /// Run only the source encoder backbone on the prepared relation definitions (`h_final [rows, tokens, hidden]`).
-    /// When `freeze_encoder == true`, callers can cache this detached tensor once per run.
+    /// Encode the definitions through the final bank projection (`[rows,tokens,hidden]`).
+    /// When the encoder and bank maps are frozen, callers can cache this detached tensor once per run.
     pub fn encode_relation_backbone(&self,inventory:&PreparedRelationInventory)->Tensor<3> {
         self.encode(&inventory.input,&inventory.layout).h_final
     }
     /// Learned per-definition max-shifted attention pooling, RmsNorm and projection over backbone `h_final`.
     pub fn pool_relation_definitions(&self,h_final:Tensor<3>,inventory:&PreparedRelationInventory)->Tensor<2> {
-        let [rows,tokens,hidden]=h_final.dims();
-        let count=inventory.count;
-        let device=&h_final.device();
-        let flat_h=h_final.reshape([rows*tokens,hidden]);
-        let invalid=inventory.layout.valid.clone().reshape([rows*tokens]).lower_elem(0.5);
-        let scores=self.relation_definition_pool.forward(flat_h.clone()).reshape([rows*tokens]);
-        // Exact per-definition max-shifted softmax: invariant under arbitrary constant score shifts,
-        // no hard clamp, and zero NaN backward on padded positions.
-        let def_max=scores.clone().select(0,inventory.gather_indices.clone())
-            .reshape([count,inventory.longest])
-            .mask_fill(inventory.gather_invalid.clone(),f32::NEG_INFINITY)
-            .max_dim(1).squeeze_dim::<1>(1);
-        let shifted=(scores-def_max.select(0,inventory.owners.clone())).mask_fill(invalid.clone(),0.0);
-        let weights=shifted.exp().mask_fill(invalid,0.0);
-        let weight_sums=Tensor::<1>::zeros([count],device)
-            .select_assign(0,inventory.owners.clone(),weights.clone(),IndexingUpdateOp::Add).clamp_min(1e-12);
-        let norm_weights=(weights/weight_sums.select(0,inventory.owners.clone())).reshape([rows*tokens,1]);
-        let pooled=Tensor::<2>::zeros([count,hidden],device)
-            .select_assign(0,inventory.owners.clone(),flat_h*norm_weights,IndexingUpdateOp::Add);
+        let pooled = pool_definition_tokens(h_final, inventory, &self.relation_definition_pool);
         self.relation_definition_projection.forward(self.relation_definition_norm.forward(pooled))
     }
     /// The definitions through the encoder, learned attention-pooled per definition, RmsNormed and projected.
@@ -202,9 +209,150 @@ impl RelationExtractor {
     }
 }
 
+fn pool_definition_tokens(
+    h_final: Tensor<3>,
+    inventory: &PreparedRelationInventory,
+    pool: &Linear,
+) -> Tensor<2> {
+    let [rows, tokens, hidden] = h_final.dims();
+    let count = inventory.count;
+    let longest = inventory.longest;
+    let heads = RELATION_DEFINITION_HEADS;
+    let positions = rows * tokens;
+    let device = h_final.device();
+    assert_eq!(hidden % heads, 0, "definition values must split evenly across pooling heads");
+    let invalid = inventory.layout.valid.clone().reshape([positions, 1]).lower_elem(0.5);
+    // Exclude padding before the score projection and the weighted values.
+    let values = h_final.reshape([positions, hidden]).mask_fill(invalid.clone().expand([positions, hidden]), 0.0);
+    let scores = pool.forward(values.clone());
+    let def_max = scores.clone().select(0, inventory.gather_indices.clone())
+        .reshape([count, longest, heads])
+        .mask_fill(inventory.gather_invalid.clone().reshape([count, longest, 1]).expand([count, longest, heads]),
+            f32::NEG_INFINITY)
+        .max_dim(1).squeeze_dim::<2>(1);
+    let invalid = invalid.expand([positions, heads]);
+    let shifted = (scores - def_max.select(0, inventory.owners.clone())).mask_fill(invalid.clone(), 0.0);
+    let weights = shifted.exp().mask_fill(invalid, 0.0);
+    // Every prepared definition has at least one valid token at its maximum.
+    let weight_sums = Tensor::<2>::zeros([count, heads], &device)
+        .select_assign(0, inventory.owners.clone(), weights.clone(), IndexingUpdateOp::Add);
+    let normalized = (weights / weight_sums.select(0, inventory.owners.clone())).reshape([positions, heads, 1]);
+    let weighted = (values.reshape([positions, heads, hidden / heads]) * normalized).reshape([positions, hidden]);
+    Tensor::<2>::zeros([count, hidden], &device)
+        .select_assign(0, inventory.owners.clone(), weighted, IndexingUpdateOp::Add)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h159_bridge_banks_keep_the_residual_lift_and_independent_gradients_cpu() {
+        let device = Device::ndarray().autodiff();
+        let mut projection = EncoderBankProjection::new(6, 4, &device);
+        let old_weight = vec![0.25f32, -0.5, 1.0, 0.0, 0.5, 0.25, -1.0, 2.0];
+        let copy = || Param::from_tensor(Tensor::from_data(TensorData::new(old_weight.clone(), [2, 4]), &device));
+        projection.early.weight = copy();
+        projection.final_bank.weight = copy();
+        assert_ne!(projection.early.weight.id, projection.final_bank.weight.id);
+        assert!(projection.early.bias.is_none() && projection.final_bank.bias.is_none());
+
+        let output = projection.forward(EncoderOutput {
+            h_early: Tensor::from_data([[[1.0f32, 2.0, -3.0, 4.0, 0.5, -1.0]]], &device),
+            h_final: Tensor::from_data([[[4.0f32, 3.0, 2.0, 1.0, -1.0, 2.0]]], &device),
+            relays_final: Tensor::ones([1, 1, 4, 6], &device),
+        });
+        assert_eq!(output.h_early.to_data().to_vec::<f32>().unwrap(), vec![0.625, 1.5, -1.5, 2.0]);
+        assert_eq!(output.h_final.to_data().to_vec::<f32>().unwrap(), vec![4.75, 4.0, -1.0, 5.0]);
+        assert_eq!(output.relays_final.into_data().to_vec::<f32>().unwrap(), vec![1.0; 24]);
+        let gradients = (output.h_early.sum() + output.h_final.sum() * 3.0).backward();
+        let early = projection.early.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap();
+        let final_bank = projection.final_bank.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap();
+        assert_eq!(early, [vec![0.5; 4], vec![-1.0; 4]].concat());
+        assert_eq!(final_bank, [vec![-3.0; 4], vec![6.0; 4]].concat());
+
+        let frozen = projection.set_require_grad(false);
+        assert!(!frozen.early.weight.val().is_require_grad());
+        assert!(!frozen.final_bank.weight.val().is_require_grad());
+    }
+
+    fn test_definition_inventory(device: &Device) -> PreparedRelationInventory {
+        PreparedRelationInventory {
+            input: Tensor::<2, Int>::zeros([1, 6], device),
+            layout: BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2, 3]], 6), device),
+            owners: Tensor::<1, Int>::from_data([0i32, 0, 1, 1, 1, 0], device),
+            gather_indices: Tensor::<1, Int>::from_data([0i32, 1, 0, 2, 3, 4], device),
+            gather_invalid: Tensor::<2, Bool>::from_bool(
+                TensorData::new(vec![false, false, true, false, false, false], [2, 3]),
+                device,
+            ),
+            count: 2,
+            longest: 3,
+        }
+    }
+
+    #[test]
+    fn h159_bridge_definition_heads_keep_warm_pooling_and_learn_separately_cpu() {
+        let device = Device::ndarray().autodiff();
+        let inventory = test_definition_inventory(&device);
+        let values = (0..40).map(|index| ((index * 11 % 23) as f32 - 11.0) * 0.125)
+            .chain([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN].repeat(2))
+            .collect::<Vec<_>>();
+        let input = || Tensor::<3>::from_data(TensorData::new(values.clone(), [1, 6, 8]), &device).require_grad();
+        let old = [0.25f32, -0.25, 0.5, -0.125, 0.0, 0.125, -0.375, 0.25];
+        let warm = old.into_iter().flat_map(|score| [score; 4]).collect::<Vec<_>>();
+        let distinct = (0..32).map(|index| if index / 4 == (index % 4) * 2 { 1.0f32 } else { 0.0 })
+            .collect::<Vec<_>>();
+        let make_pool = |weight: &[f32]| Linear {
+            weight: Param::from_tensor(Tensor::from_data(TensorData::new(weight.to_vec(), [8, 4]), &device)),
+            bias: Some(Param::from_tensor(Tensor::from_data([0.75f32; 4], &device))),
+        };
+        let expected = |score: &dyn Fn(usize, usize) -> f64| {
+            let mut output = Vec::new();
+            for tokens in [0..2, 2..5] {
+                for channel in 0..8 {
+                    let head = channel / 2;
+                    let weights = tokens.clone().map(|token| score(token, head).exp()).collect::<Vec<_>>();
+                    let total: f64 = weights.iter().sum();
+                    let sum: f64 = tokens.clone().zip(weights)
+                        .map(|(token, weight)| f64::from(values[token * 8 + channel]) * weight)
+                        .sum();
+                    output.push(sum / total);
+                }
+            }
+            output
+        };
+        let assert_close = |pooled: &Tensor<2>, reference: &[f64]| {
+            let actual = pooled.to_data().to_vec::<f32>().unwrap();
+            assert_eq!(actual.len(), reference.len());
+            for (value, &reference) in actual.iter().zip(reference) {
+                assert!((f64::from(*value) - reference).abs() < 1e-6);
+            }
+        };
+        let warm_reference = expected(&|token, _| (0..8).map(|axis| {
+            f64::from(values[token * 8 + axis]) * f64::from(old[axis])
+        }).sum());
+        let warm_output = pool_definition_tokens(input(), &inventory, &make_pool(&warm));
+        assert_close(&warm_output, &warm_reference);
+
+        let live_input = input();
+        let pool = make_pool(&distinct);
+        let output = pool_definition_tokens(live_input.clone(), &inventory, &pool);
+        let distinct_reference = expected(&|token, head| f64::from(values[token * 8 + head * 2]));
+        assert_close(&output, &distinct_reference);
+        assert!(warm_reference.iter().zip(&distinct_reference).any(|(a, b)| (a - b).abs() > 0.01));
+
+        let gradients = output.sum().backward();
+        let input_gradient = live_input.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap();
+        assert!(input_gradient[..40].iter().all(|value| value.is_finite()));
+        assert_eq!(&input_gradient[40..], &[0.0; 8]);
+        let score_gradient = pool.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap();
+        for head in 0..4 {
+            let column = (0..8).map(|axis| score_gradient[axis * 4 + head]).collect::<Vec<_>>();
+            assert!(column.iter().all(|value| value.is_finite()));
+            assert!(column.iter().any(|&value| value != 0.0));
+        }
+    }
 
     #[test]
     fn relation_definitions_start_at_the_retained_projection_scale_cpu() {
@@ -255,14 +403,7 @@ mod tests {
         let device=Device::ndarray().autodiff();
         let mut model=config.init(&device).unwrap();
         let hidden=config.denoiser.hidden;
-        let layout=BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2,3]],6),&device);
-        let owners=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,0,1,1,1,0],[6]),&device);
-        let gather_indices=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,1,0,2,3,4],[6]),&device);
-        let gather_invalid=Tensor::<2,Bool>::from_bool(TensorData::new(vec![false,false,true,false,false,false],[2,3]),&device);
-        let inventory=PreparedRelationInventory {
-            input:Tensor::<2,Int>::zeros([1,6],&device),
-            layout,owners,gather_indices,gather_invalid,count:2,longest:3,
-        };
+        let inventory=test_definition_inventory(&device);
         let h=Tensor::<3>::random([1,6,hidden],burn::tensor::Distribution::Normal(0.0,1.0),&device).detach();
         let base=model.pool_relation_definitions(h.clone(),&inventory);
         // Shift relation_definition_pool bias by +100.0: exact max-shifted softmax must be invariant.

@@ -68,9 +68,9 @@ impl Expected {
         self.rms_norm(&format!("{prefix}.norm"), d);
     }
 
-    fn relay_attention(&mut self, prefix: &str, d: usize, terminal: bool) {
+    fn relay_attention(&mut self, prefix: &str, d: usize, source_only: bool) {
         for projection in ["source_query", "source_key", "source_value", "source_output", "relay_query", "relay_key", "relay_value", "relay_output"] {
-            if terminal && matches!(projection, "relay_query" | "relay_output") { continue; }
+            if source_only && matches!(projection, "relay_query" | "relay_output") { continue; }
             self.linear(&format!("{prefix}.{projection}"), d, d, true);
         }
     }
@@ -143,13 +143,14 @@ impl Expected {
 
     fn backbone(&mut self, prefix: &str, config: &Backbone15Config) {
         let terminal_hybrid = config.schedule.iter().rposition(|kind| *kind == OperatorKind::LocalGlobalRelaySparse);
+        let a4 = config.schedule.len() == crate::STAGE_COUNT;
         for (index, block) in config.operator_configs().unwrap().iter().enumerate() {
             let stage = format!("{prefix}.stages.{index}");
             self.ohc_stage(&format!("{stage}.ohc"), config.d_model);
             let operator = format!("{stage}.operator");
             match block {
                 BlockOperatorConfig::LocalAttention(config) => self.local_attention(&format!("{operator}.LocalAttention"), config),
-                BlockOperatorConfig::LocalGlobalRelaySparse(config) => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d, Some(index) == terminal_hybrid),
+                BlockOperatorConfig::LocalGlobalRelaySparse(config) => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d, a4 && Some(index) == terminal_hybrid),
                 BlockOperatorConfig::Wavelet(config) => self.wavelet(&format!("{operator}.Wavelet"), config),
                 BlockOperatorConfig::Lngram(config) => self.lngram(&format!("{operator}.Lngram"), config),
                 BlockOperatorConfig::KronHolaBidir(config) => self.kron_hola(&format!("{operator}.KronHolaBidir"), config),

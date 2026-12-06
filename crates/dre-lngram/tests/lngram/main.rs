@@ -1,5 +1,5 @@
-//! `lngram` acceptance tests (PLAN §7, spec §3.3 / §11.5), run on the ndarray CPU backend. The two oracle comparisons
-//! have `_cuda` twins that repeat them on the Spark GPU, including the BF16 gate.
+//! `lngram` acceptance tests (PLAN §7, spec §3.3 / §11.5). End-to-end routing uses CubeCL CPU.
+//! The two oracle comparisons have `_cuda` twins for Spark, including the BF16 gate.
 
 mod oracle;
 
@@ -45,7 +45,7 @@ impl Rng {
 }
 
 fn cpu() -> Device {
-    Device::ndarray().autodiff()
+    Device::new(cubecl::Device::cpu().expect("Lngram routing tests require --features burn/cpu")).autodiff()
 }
 
 fn tensor<const D: usize>(values: &[f64], shape: [usize; D], device: &Device) -> Tensor<D> {
@@ -347,7 +347,7 @@ fn run_oracle_comparison(surrogate: Surrogate, device: Device, precision: dre_co
 /// Positions before the first full n-gram of each packed document and padding get no row.
 #[test]
 fn lngram_address_space_round_trip() {
-    let device = Device::ndarray();
+    let device = cpu().without_autodiff();
     let (routes, bits) = (64usize, 4usize);
     let alphabet = 1i64 << bits;
     let d = routes * bits;
@@ -467,6 +467,7 @@ fn lngram_packed_rows_equal_separate_documents() {
     for surrogate in [SurrogateGradient::OneBit, SurrogateGradient::LocalExpectation] {
         let mut rng = Rng(11);
         let mut lngram = LngramConfig::new()
+            .with_d_model(d)
             .with_surrogate(surrogate)
             .with_table_initializer(Initializer::Normal { mean: 0.0, std: 1.0 })
             .init(&device);
@@ -638,15 +639,26 @@ fn cpu_lngram_pass(module:&Lngram,layout:&BatchLayout,values:&[f64],device:&Devi
     }
     let input=tensor(values,[layout.host.batch(),layout.host.tokens(),4],device).require_grad();
     let output=module.forward(input.clone(),layout);
-    let gradients=output.clone().square().sum().backward();
+    // A unit output adjoint also checks the backward path when the readout is zero.
+    let gradients=output.clone().sum().backward();
     let mut parameters=ParameterGradients {gradients:&gradients,values:Vec::new()};
     module.visit(&mut parameters);
     (host(&output),host(&input.grad(&gradients).expect("input gradient")),parameters.values)
 }
 
+fn check_f32_parity(actual: &[f64], expected: &[f64]) {
+    assert_eq!(actual.len(), expected.len());
+    for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1e-6 * (1.0 + expected.abs()),
+            "value at {index}: {actual} vs {expected}",
+        );
+    }
+}
+
 #[test]
 fn exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu() {
-    let device=Device::ndarray().autodiff();device.seed(2731);
+    let device=cpu();device.seed(2731);
     for surrogate in [SurrogateGradient::OneBit,SurrogateGradient::LocalExpectation] {
         let module=cpu_padding_lngram(&device,surrogate,vec![2,3]);
         for documents in [vec![vec![3,2],vec![2],vec![],vec![]],vec![vec![];4]] {
@@ -661,7 +673,13 @@ fn exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu() {
             } else {value}).collect::<Vec<_>>();
             let expected=cpu_lngram_pass(&module,&layout,&clean,&device);
             let actual=cpu_lngram_pass(&module,&layout,&dirty,&device);
-            assert_eq!(actual,expected,"dirty inactive inputs changed the {surrogate:?} graph");
+            assert_eq!(actual.0,expected.0,"dirty inactive inputs changed the {surrogate:?} readout");
+            check_f32_parity(&actual.1,&expected.1);
+            assert_eq!(actual.2.len(),expected.2.len());
+            for ((actual_id,actual),(expected_id,expected)) in actual.2.iter().zip(&expected.2) {
+                assert_eq!(actual_id,expected_id);
+                check_f32_parity(actual,expected);
+            }
             assert!(actual.0.iter().chain(&actual.1).all(|value|value.is_finite()));
             for (_,gradient) in &actual.2 {assert!(gradient.iter().all(|value|value.is_finite()));}
             for (position,&active) in valid.iter().enumerate() {
@@ -681,32 +699,59 @@ fn exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu() {
 
 #[test]
 fn exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_arithmetic_cpu() {
-    let device=Device::ndarray().autodiff();device.seed(2732);
+    let device=cpu();device.seed(2732);
     let host_layout=DocumentLayout::packed(vec![vec![1,2],vec![2],vec![],vec![]],5).with_document_padding(4);
-    let valid=host_layout.document_metadata_host().source_valid;
+    let metadata=host_layout.document_metadata_host();
+    let position_ids=metadata.position_ids;
+    let valid=metadata.source_valid;
     let layout=BatchLayout::new(host_layout,&device);
     let clean=(0..4*5*4).map(|index|if valid[index/4]==0.0 {0.0}
         else {(index%13) as f64*0.1+0.1}).collect::<Vec<_>>();
     let dirty=clean.iter().enumerate().map(|(index,&value)|
         if valid[index/4]==0.0 {f64::NAN} else {value}).collect::<Vec<_>>();
     for surrogate in [SurrogateGradient::OneBit,SurrogateGradient::LocalExpectation] {
-        let clean_module=cpu_padding_lngram(&device,surrogate,vec![3]);
-        let mut dirty_module=clean_module.clone();
-        for table in &mut dirty_module.tables {
+        for orders in [vec![3],vec![2,3]] {
+            let has_bigram=orders.contains(&2);
+            let mut clean_module=cpu_padding_lngram(&device,surrogate,orders);
+            clean_module.smoothing=None;
+            let mut dirty_module=clean_module.clone();
+            let table=dirty_module.tables.last_mut().unwrap();
             table.weight=Param::from_tensor(Tensor::<2>::full(table.weight.dims(),f32::NAN,&device));
-        }
-        let expected=cpu_lngram_pass(&clean_module,&layout,&clean,&device);
-        let actual=cpu_lngram_pass(&dirty_module,&layout,&dirty,&device);
-        assert_eq!(actual.0,expected.0,"projection biases at real short-document positions must be preserved");
-        assert_eq!(actual.1,expected.1);
-        assert!(actual.0.iter().any(|&value|value!=0.0));
-        for ((_,actual),(_,expected)) in actual.2.iter().zip(&expected.2) {
-            assert!(actual.iter().all(|value|value.is_finite()));
-            assert_eq!(actual,expected,"inactive lookup values changed a real parameter gradient");
-        }
-        for table in &dirty_module.tables {
-            let gradient=&actual.2.iter().find(|(id,_)|*id==table.weight.id.val()).unwrap().1;
+            let trigram_id=table.weight.id.val();
+            let expected=cpu_lngram_pass(&clean_module,&layout,&clean,&device);
+            let actual=cpu_lngram_pass(&dirty_module,&layout,&dirty,&device);
+            assert_eq!(actual.0,expected.0);
+            check_f32_parity(&actual.1,&expected.1);
+            for (position,(&active,&local)) in valid.iter().zip(&position_ids).enumerate() {
+                let values=&actual.0[position*4..(position+1)*4];
+                if has_bigram && active!=0.0 && local==1 {
+                    assert!(values.iter().any(|&value|value!=0.0),"the second token can read its bigram");
+                }else{
+                    assert!(values.iter().all(|&value|value==0.0),"missing orders contribute no projection bias");
+                }
+            }
+            assert_eq!(actual.2.len(),expected.2.len());
+            for ((_,actual),(_,expected)) in actual.2.iter().zip(&expected.2) {
+                check_f32_parity(actual,expected);
+                if !has_bigram {
+                    assert!(actual.iter().all(|&value|value==0.0),"no order is present");
+                }
+            }
+            let gradient=&actual.2.iter().find(|(id,_)|*id==trigram_id).unwrap().1;
             assert!(gradient.iter().all(|&value|value==0.0),"an incomplete n-gram must not train any table row");
+            if has_bigram {
+                let mut bigram_only=clean_module;
+                bigram_only.orders.truncate(1);
+                bigram_only.tables.truncate(1);
+                let baseline=cpu_lngram_pass(&bigram_only,&layout,&clean,&device);
+                check_f32_parity(&actual.0,&baseline.0);
+                check_f32_parity(&actual.1,&baseline.1);
+                let bigram_id=dirty_module.tables[0].weight.id.val();
+                let gradient=&actual.2.iter().find(|(id,_)|*id==bigram_id).unwrap().1;
+                assert!(gradient.iter().any(|&value|value!=0.0),"a complete bigram trains its table row");
+            }else{
+                assert!(actual.1.iter().all(|&value|value==0.0),"no order reads the input");
+            }
         }
     }
 }
