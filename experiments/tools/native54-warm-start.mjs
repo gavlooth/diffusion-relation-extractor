@@ -14,6 +14,35 @@ const sum = values => values.reduce((total, value) => total + value, 0);
 const requireThat = (condition, message) => { if (!condition) throw new Error(message); };
 const ratio = (numerator, denominator) => denominator ? numerator / denominator : 0;
 
+async function verifyPhysicalTokenBudget(replay, targetManifest) {
+  const adjustment = replay.packing_adjustment;
+  if (!adjustment) return;
+  const loadResume = path => readFile(join(path, 'resume.json'), 'utf8');
+  const [originalManifest, originalResume, importedResume] = await Promise.all([
+    readFile(join(adjustment.original, 'manifest.json'), 'utf8'), loadResume(adjustment.original), loadResume(replay.target)
+  ]);
+  const oldBudget = adjustment.original_budget;
+  const budget = adjustment.physical_token_budget;
+  const oldField = `"max_padded_tokens": ${oldBudget},`;
+  const nextField = `"max_padded_tokens": ${budget},`;
+  const originalHash = hash(originalResume);
+  const importedHash = hash(importedResume);
+  const original = JSON.parse(originalResume);
+  requireThat(Number.isSafeInteger(budget) && budget > 0 && budget < oldBudget &&
+    original.packing.max_padded_tokens === oldBudget && original.recorded_options.max_padded_tokens === oldBudget &&
+    originalResume.split(oldField).length === 3 && importedResume === originalResume.replaceAll(oldField, nextField) &&
+    originalManifest.split(originalHash).length === 2 &&
+    targetManifest.toString('utf8') === originalManifest.replace(originalHash, importedHash) &&
+    adjustment.imported === replay.target && adjustment.original_manifest_sha256 === hash(originalManifest) &&
+    adjustment.imported_manifest_sha256 === replay.target_manifest_sha256 &&
+    adjustment.original_resume_sha256 === originalHash && adjustment.imported_resume_sha256 === importedHash,
+    'Physical packing import changed other saved state');
+  for (const row of replay.rows) {
+    requireThat(row.max_padded_tokens === budget && (await read(row.options)).max_padded_tokens === budget,
+      'Physical packing import and replay options differ');
+  }
+}
+
 async function admitDeployment() {
   const replay = await read(specification.replay_receipt);
   const conversion = await read(replay.conversion_receipt);
@@ -25,6 +54,7 @@ async function admitDeployment() {
     replay.trainer_sha256 === hash(trainer) && replay.source_manifest_sha256 === hash(source) &&
     replay.target_manifest_sha256 === hash(target), 'Deployment artifact identity differs');
   requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256, 'Conversion source differs');
+  await verifyPhysicalTokenBudget(replay, target);
   if (specification.conversion_format === 'dre-v22-warm-start-1') {
     const bytes = await readFile(replay.verification_receipt);
     const verified = JSON.parse(bytes);
