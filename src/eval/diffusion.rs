@@ -52,6 +52,8 @@ pub(super) struct OutputStep {
     /// Legal pooled facts of the readout, and the facts of the call's joint draws summed over
     /// trajectories (`StepStatistics::drawn_facts`).
     pub pooled_facts:u64,pub drawn_facts:u64,
+    /// Non-EMPTY facts in the draws pooled at the readout, including stopped trajectories.
+    pub pooled_drawn_facts:u64,
     /// The expected-F1 decision summed over documents: chosen output size (before document
     /// constraints), its expected F1 under the pooled documents, and the realised judged-only F1 of
     /// the call's output (1 for an empty output on a document without gold triples).
@@ -90,7 +92,7 @@ impl OutputStep {
             cost_matched_assigned,cost_matched_log_p_sum,
             reveal_targets,wrong_soft_relation_inputs,recovered_soft_relation_inputs,
             matched_volume_documents,matched_volume_facts,matched_volume_true_positives,
-            pooled_facts,drawn_facts,chosen_size_sum,expected_f1_sum,realised_f1_sum);
+            pooled_facts,drawn_facts,pooled_drawn_facts,chosen_size_sum,expected_f1_sum,realised_f1_sum);
         for (a,b) in self.counts.iter_mut().zip(other.counts){*a+=b;}
         for (a,b) in self.exhaustive_counts.iter_mut().zip(other.exhaustive_counts){*a+=b;}
         for (a,b) in self.calibration.iter_mut().zip(&other.calibration){a.add(b);}
@@ -140,7 +142,7 @@ impl OutputStep {
             "emitted_facts_per_document":self.emitted_slots as f64/documents,
             "distinct_raw_facts_per_document":self.distinct_raw_facts as f64/documents,
             "judged_emitted_facts":self.right_slots+self.wrong_slots+self.mixed_slots,"unjudged_emitted_facts":self.unjudged_slots,
-            "pooled_facts_per_drawn_fact":(self.drawn_facts>0).then(||self.pooled_facts as f64/self.drawn_facts as f64),
+            "pooled_facts_per_drawn_fact":(self.pooled_drawn_facts>0).then(||self.pooled_facts as f64/self.pooled_drawn_facts as f64),
             "chosen_size_per_document":self.chosen_size_sum as f64/documents,
             "expected_f1_per_document":self.expected_f1_sum/documents,"realised_f1_per_document":self.realised_f1_sum/documents,
             "calibration":calibration});
@@ -221,6 +223,7 @@ impl DiffusionDocument {
                 distinct_predicted_entity_facts:distinct,duplicate_entity_facts:readout.predictions.len() as u64-distinct,
                 slots:statistics.map_or(0,|s|s.preopening_slots+s.openings),
                 pooled_facts:readout.facts.len() as u64,drawn_facts:statistics.map_or(0,|row|row.drawn_facts),
+                pooled_drawn_facts:statistics.and_then(|row|row.pooled_drawn_facts).unwrap_or(0),
                 chosen_size_sum:readout.chosen_size as u64,expected_f1_sum:readout.expected_f1,..Default::default()};
             let mut rows=Vec::new();
             let mut raw=BTreeMap::<_,(f64,BTreeSet<[usize;3]>)>::new();let mut predicted=BTreeSet::new();
@@ -520,6 +523,15 @@ pub(crate) fn document_reports(example:&ProductionExample,extraction:&Extraction
 mod tests{
     use super::*;
     use crate::train::production_loop::gold_likelihood::GoldCall;
+    #[test]
+    fn pooled_fact_ratio_includes_draws_of_stopped_trajectories_cpu(){
+        let active=OutputStep{pooled_facts:3,drawn_facts:1,pooled_drawn_facts:4,..Default::default()};
+        assert_eq!(active.report()["pooled_facts_per_drawn_fact"],json!(0.75));
+        let mut total=active.clone();
+        total.add(&OutputStep{pooled_facts:1,drawn_facts:1,pooled_drawn_facts:1,..Default::default()});
+        assert_eq!(total.report()["pooled_facts_per_drawn_fact"],json!(0.8));
+        assert!(OutputStep::default().report()["pooled_facts_per_drawn_fact"].is_null());
+    }
     #[test]
     fn decision_and_calibration_are_reported_per_step_and_source_cpu(){
         let mut first=OutputStep{step:1,documents:1,chosen_size_sum:3,expected_f1_sum:0.4,realised_f1_sum:0.5,..Default::default()};

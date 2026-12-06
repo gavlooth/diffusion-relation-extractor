@@ -112,9 +112,10 @@ fn native_momentum_registers_match_current_optimizer_and_reject_stopped_or_parti
     use burn::store::ModuleSnapshot;
     let momentum=CircuitMomentum::zeros(2,&Device::ndarray());
     let registers=momentum.collect(None,None,false);
+    assert_eq!(registers.len(),14);
     let names=registers.iter().map(|tensor|tensor.name.as_str()).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(names,std::collections::BTreeSet::from([
-        "positive.initial","positive.transition","negative.initial","negative.transition","steps",
+        "positive.initial","positive.transition","negative.initial","negative.transition","reach.initial","reach.transition","steps",
         "pending.positive.initial","pending.positive.transition","pending.negative.initial","pending.negative.transition",
         "pending.reach.initial","pending.reach.transition","pending.counts"]));
     validate_native_circuit_momentum(&registers,2).unwrap();

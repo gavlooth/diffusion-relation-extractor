@@ -196,18 +196,18 @@ impl RecoveryJournal {
         File::open(parent).and_then(|directory| directory.sync_all()).map_err(|error| error.to_string())
     }
 
-    fn record(&mut self, active: &ActiveBatch, reason: &str) -> serde_json::Value {
+    fn record(&mut self, active: &ActiveBatch, reason: &str) -> (serde_json::Value, i32) {
         if let Some(document) = &active.single_document {
             // AGENTS.md Cost before build (2026-12-04): never permanently drop a document on OOM;
             // emit diagnostics and halt cleanly so the defect is fixed before training resumes.
-            serde_json::json!({"kind":"oom_halt","action":"halt_irreducible_document",
-                "step":active.step,"batch_hash":active.hash,"document_hash":document,"reason":reason})
+            (serde_json::json!({"kind":"oom_halt","action":"halt_irreducible_document",
+                "step":active.step,"batch_hash":active.hash,"document_hash":document,"reason":reason}), UNRECORDED_EXIT)
         } else {
             let limit = (active.documents / 2).max(1);
             self.batches.insert(active.hash.clone(), BatchRecovery {step:active.step,max_documents:limit,reason:reason.into()});
-            serde_json::json!({"kind":"oom_recovery","action":"split_logical_batch_on_replay",
+            (serde_json::json!({"kind":"oom_recovery","action":"split_logical_batch_on_replay",
                 "step":active.step,"batch_hash":active.hash,"failed_microbatch_documents":active.documents,
-                "recovery_max_documents":limit,"reason":reason})
+                "recovery_max_documents":limit,"reason":reason}), RECOVERABLE_EXIT)
         }
     }
 }
@@ -354,14 +354,14 @@ static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
         };
         // Persist host-only replay metadata and exit before unwinding or reusing device state.
         let mut journal = context.journal.lock();
-        let event = journal.record(active, &message);
+        let (event, exit_code) = journal.record(active, &message);
         if let Err(error) = journal.write(&context.path) {
             eprintln!("Cannot persist allocation recovery: {error}");
             std::process::exit(UNRECORDED_EXIT);
         }
         eprintln!("{event}");
         // Only host journal I/O has run since the fault; abandon all device state.
-        std::process::exit(RECOVERABLE_EXIT);
+        std::process::exit(exit_code);
     }));
 });
 
@@ -625,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn fatal_refusal_persists_retry_then_single_document_exclusion() {
+    fn allocation_refusal_retries_split_then_halts_single_document() {
         let root = std::env::temp_dir().join(format!("dre-oom-recovery-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join(JOURNAL_FILE);
@@ -635,7 +635,11 @@ mod tests {
                 .env("DRE_RECOVERY_TEST_JOURNAL", &path);
             if singleton { command.env("DRE_RECOVERY_TEST_SINGLETON","1"); }
             let output = command.output().unwrap();
-            assert_eq!(output.status.code(), Some(RECOVERABLE_EXIT), "{}", String::from_utf8_lossy(&output.stderr));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let (exit, event) = if singleton { (UNRECORDED_EXIT, "oom_halt") } else { (RECOVERABLE_EXIT, "oom_recovery") };
+            assert_eq!(output.status.code(), Some(exit), "{stderr}");
+            assert!(stderr.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .any(|value| value["kind"] == event), "{stderr}");
         };
         execute(false);
         assert_eq!(RecoveryJournal::read(Some(&path)).unwrap().batches["batch"].max_documents, 4);

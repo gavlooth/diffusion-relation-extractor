@@ -92,6 +92,9 @@ pub struct StepStatistics {
     pub candidate_sum:f64,
     /// The drawn fact count of the call's joint draws, summed.
     pub drawn_facts:u64,
+    /// Non-EMPTY facts in all draws available to the readout, including stopped trajectories.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub pooled_drawn_facts:Option<u64>,
     /// Hidden fields with a positive drawn value; the largest c among them and among the hidden ∅
     /// fields, with sums and counts across calls.
     pub positive_hidden:u64,pub best_positive_sum:f64,pub best_positive_calls:u64,
@@ -137,6 +140,7 @@ impl StepStatistics {
         self.kept_fields+=other.kept_fields;self.kept_remask_logit_sum+=other.kept_remask_logit_sum;
         self.remasked_logit_sum+=other.remasked_logit_sum;
         self.candidate_sum+=other.candidate_sum;self.drawn_facts+=other.drawn_facts;self.soft_mask.add(&other.soft_mask);
+        if let Some(draws)=other.pooled_drawn_facts {*self.pooled_drawn_facts.get_or_insert(0)+=draws;}
         self.positive_hidden+=other.positive_hidden;
         self.best_positive_sum+=other.best_positive_sum;self.best_positive_calls+=other.best_positive_calls;
         self.best_empty_sum+=other.best_empty_sum;self.best_empty_calls+=other.best_empty_calls;

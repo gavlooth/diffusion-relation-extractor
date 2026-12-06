@@ -23,7 +23,7 @@ use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use dre_relations::count_features::{COUNT_GROUPS, COUNT_SCALARS, COUNT_SCALAR_GROUPS, StateMeasures};
-use dre_relations::triplet_head::{COUNT_POOLED_WIDTH, CountLawInput};
+use dre_relations::triplet_head::{COUNT_POOLED_WIDTH, CountLawInput, TripletDenoiser};
 use dre_text::source::{sha256, sha256_hex};
 use crate::RelationExtractor;
 use crate::data::Record;
@@ -267,17 +267,26 @@ pub(crate) fn mean_nll(model: &RelationExtractor, states: &[&CountState], device
     laws.iter().zip(states).map(|(law, state)| -law[state.target.expect("fitted states have targets")]).sum::<f64>() / states.len().max(1) as f64
 }
 
-/// Fits the count network of `model` (pooled projections, three layers and group gates, on the
-/// autodiff `device`) on `fit`, stopping on `stopping`, from the network's initial values under
-/// `seed` (zero pooled projections and output: the prior), reducing the rate on plateau; returns the
-/// model with the best pass's network and one line per pass.
+fn reset_fit_network(denoiser: &mut TripletDenoiser, device: &Device) {
+    // The recorded inputs were already pooled. Keep the attention poolers that produced them
+    // and use the shared initializer to preserve the seeded downstream initialization.
+    let document_pool = denoiser.count_doc_pool.clone();
+    let slot_pool = denoiser.count_slot_pool.clone();
+    denoiser.reset_count_network(device);
+    denoiser.count_doc_pool = document_pool;
+    denoiser.count_slot_pool = slot_pool;
+}
+
+/// Fits the downstream count network on recorded pooled inputs, with stopping on `stopping`.
+/// The seeded reset starts at the prior and the rate falls on plateaus. Returns the model with
+/// the best pass's network and one line per pass.
 // Simplification T12 (design choice): this offline fit resets only the count residual to its zero-output prior and fits it on recorded rollout states, optimizing count NLL alone rather than the full production objective.
 pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &[&CountState], seed: u64, device: &Device,
     mut report: impl FnMut(Value) -> Result<(), String>) -> Result<(RelationExtractor, Vec<Value>), String> {
     if fit.is_empty() || stopping.is_empty() { return Err("the count fit needs fit and stopping states".into()); }
     if fit.iter().chain(stopping).any(|state| state.target.is_none()) { return Err("the count fit reads only states with a count target".into()); }
     device.seed(seed);
-    model.denoiser.reset_count_network(device);
+    reset_fit_network(&mut model.denoiser, device);
     let mut optimizer = AdamWConfig::new().with_weight_decay(WEIGHT_DECAY).init();
     let started = Instant::now();
     let layers = |model: &RelationExtractor| { let d = &model.denoiser; (d.count_document.clone(), d.count_slot.clone(),
@@ -558,7 +567,7 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             append(&mut log, &json!({"kind": "fit_start", "bundle": source, "fit_states": fit_part.len(), "stopping_states": stopping_part.len(),
                 "seed": seed, "learning_rate": LEARNING_RATE, "rate_factor": RATE_FACTOR, "rate_reductions": RATE_REDUCTIONS, "weight_decay": WEIGHT_DECAY,
                 "pooled_dropout": POOLED_DROPOUT, "pooled_projection_width": COUNT_POOLED_WIDTH, "batch": BATCH,
-                "patience": PATIENCE, "start": "fresh count network under the seed (zero pooled projections, output and gates)"}))?;
+                "patience": PATIENCE, "start": "preserved attention poolers with seeded downstream reset and zero count output"}))?;
             let (model, passes) = fit(bundle.model, &fit_part, &stopping_part, seed, &device, |line| { eprintln!("{line}"); append(&mut log, &line) })?;
             let target = path("--out")?;
             super::checkpoint_bundle::write_weights_copy(&source, &target, &model).map_err(|e| e.to_string())?;

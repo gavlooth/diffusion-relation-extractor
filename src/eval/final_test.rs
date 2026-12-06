@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::extract::{ExtractionMode, Extractor};
 use crate::train::checkpoint_bundle::{MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE, checksum};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_test};
-use super::modes::{Options, DocumentScore, aggregate, slices, score, document_map, extract_batch, extraction_batches};
+use super::modes::{Options, DocumentScore, aggregate, slices, score, document_map, extract_batch, extraction_batches, ordered_batch_results};
 use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 
 fn evaluate_document(extractor:&Extractor,example:&ProductionExample,provided:bool,
@@ -30,11 +30,13 @@ fn evaluate_examples(extractor:&Extractor,relations:&burn::prelude::Tensor<2>,po
     ->Result<Vec<(DocumentScore,Option<DocumentGoldLikelihood>)>,String>{
     let mode=if provided{ExtractionMode::ProvidedEntities}else{ExtractionMode::ProposedEntities};
     let batches=extraction_batches(examples,extractor.config.guidance.readout_trajectories,options.max_padded_tokens);
-    Ok(document_map(pool,&batches,options.threads,&|range:&std::ops::Range<usize>|{
+    let results=document_map(pool,&batches,options.threads,&|range:&std::ops::Range<usize>|{
         let batch=&examples[range.clone()];
-        extract_batch(extractor,relations,batch,mode,true,&|example|options.limits(budgets,example)).into_iter().zip(batch)
-            .map(|(result,example)|evaluate_document(extractor,example,provided,result)).collect::<Result<Vec<_>,String>>()
-    })?.into_iter().flatten().collect())
+        let results=extract_batch(extractor,relations,batch,mode,true,&|example|options.limits(budgets,example)).into_iter().zip(batch)
+            .map(|(result,example)|evaluate_document(extractor,example,provided,result)).collect::<Result<Vec<_>,String>>()?;
+        Ok((range.start,results))
+    })?;
+    Ok(ordered_batch_results(results))
 }
 
 /// No fitting, alternate policies, or metric-dependent decisions exist on this path.

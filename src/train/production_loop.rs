@@ -20,7 +20,7 @@ use super::checkpoint_bundle::{MANIFEST_FILE,TOKENIZER_CONFIG_FILE,TokenizerFile
 use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
 use super::production_gradient::{clip_neural_gradients,retain_gradients};
-use super::production_circuit_optimizer::{accumulate_flows,prepare_circuit_update,CircuitMomentum};
+use super::production_circuit_optimizer::{merge_validated_flows,prepare_circuit_update,CircuitMomentum};
 use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot};
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_query_microbatches};
 pub use source_training::checked_training_negatives::CheckedTrainingNegativeInput;
@@ -139,6 +139,17 @@ pub fn prepare_production_data(options:&ProductionOptions)->Result<Value,String>
 }
 fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{
     profile::host_readback("production.float",||tensor.into_data().try_to_vec_as::<f32>().expect("float tensor"))
+}
+fn head_diagnostics(model:&RelationExtractor)->([Option<Vec<f32>>;2],Vec<f32>) {
+    let biases=[&model.denoiser.graph.gate.bias,&model.denoiser.graph_final.gate.bias]
+        .map(|bias|bias.as_ref().map(|b|burn::tensor::activation::sigmoid(b.val().inner())));
+    let lengths=biases.each_ref().map(|bias|bias.as_ref().map(|b|b.dims()[0]));
+    let values=biases.into_iter().flatten().chain(
+        model.mention_head.endpoint_prior_strengths().into_iter().map(|value|value.inner())
+    ).collect();
+    let mut values=host(Tensor::cat(values,0)).into_iter();
+    let biases=lengths.map(|length|length.map(|length|values.by_ref().take(length).collect()));
+    (biases,values.collect())
 }
 pub(crate) fn seed(base:u64,step:usize,micro:usize)->u64 {
     let mut x=base^(step as u64).wrapping_mul(0x9e3779b97f4a7c15)^(micro as u64).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -642,12 +653,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let bundled_tokenizer=latest.join(TOKENIZER_CONFIG_FILE);
     state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
+    let mut circuit_steps=momentum.steps();
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"slot_memory_ceiling":max_slots,
         "loaded_checked_negative_assertions":checked_negative_count,"phase":config.train.phase,"phase_transition":phase_transition,
         "schedule_start":config.train.optimizer.schedule_start,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
-            "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"circuit_steps":momentum.steps(),"step_rows":crate::config::CIRCUIT_STEP,
+            "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"circuit_steps":circuit_steps,"step_rows":crate::config::CIRCUIT_STEP,
             "accumulation_target_variables":crate::config::CIRCUIT_ACCUMULATION,
             "flow_normalization":"per-sequence averages over the updates since the last step: sum of w(t_d) F_d / D, reach sum of rho_d / D; physical microbatches summed"},
         "parameter_groups":{"network":"AdamW, schedule, weight decay, global clip","soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
@@ -733,11 +745,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                             "logical_documents":physical.placement.iter().map(Vec::len).sum::<usize>(),
                             "shape":{"batch":physical.placement.len(),"tokens":physical.tokens,"queries":physical.slots_per_row}}))?;
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
-                        accumulate_denoising_metrics(&mut denoising_values,&host(objective.denoising_metrics.inner()));
+                        accumulate_denoising_metrics(&mut denoising_values,&objective.denoising_metrics);
                         if let Some(flows)=objective.circuit_flows.take(){
-                            if let Err(error)=accumulate_flows(&mut circuit_flows,flows,model.denoiser.chain_circuit.states()){
-                                objective_failure=Some(error);recovery.leave();break;
-                            }
+                            merge_validated_flows(&mut circuit_flows,flows);
                         }
                         relations.add(objective.relation_gradient.take());
                         if let Some(grads)=objective.gradients.take(){
@@ -794,7 +804,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                     let report=json!({"targets":taken.targets,"documents":flows.documents,"pending_targets":taken.pending_targets,
                         "threshold":accumulation,"step_taken":taken.step.is_some()});
                     taken.step.as_ref().map(|step|prepare_circuit_update(&model.denoiser.chain_circuit,step,circuit_step)).transpose()
-                        .map(|update|(update,next,report))
+                        .map(|update|(update,(next,taken.completed_steps),report))
                 }).transpose();
                 match prepared {
                     Ok(Some((update,next,report)))=>break(grads,update,Some(next),report,norm,group_norms,loss,denoising_values,tokens,slots),
@@ -835,7 +845,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             model=optimizer.step(rate,model,grads);
             if let Some(update)=circuit_update {model=update.apply(model);}
             recovery.finish_optimizer(&model);}
-        if let Some(next)=next_momentum {momentum=next;}
+        if let Some((next,steps))=next_momentum {momentum=next;circuit_steps=steps;}
         // Return unused backing pages; model parameters and Adam moments remain live.
         device.memory_cleanup();
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
@@ -845,24 +855,22 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let update_seconds=step_started.elapsed().as_secs_f64();
         let cuda_memory=super::production_memory::cuda_memory_snapshot();
         let clip=config.train.optimizer.gradient_clip_norm;
+        let memory=memory_snapshot();
+        let (graph_gate_bias,endpoint_prior_strengths)=head_diagnostics(&model);
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"phase":config.train.phase,"loss":loss,"gradient_norm":norm,
             "gradient_group_norms":group_norms,"clip_scale":super::production_gradient::clip_scale(norm,clip),
             "learning_rate":rate,"soft_mask_learning_rate":group_rates[SOFT_MASK_GROUP],"gate_learning_rate":group_rates[GATE_GROUP],
-            "circuit_step":circuit_step,"circuit_accumulation":circuit_report,"circuit_steps":momentum.steps(),
+            "circuit_step":circuit_step,"circuit_accumulation":circuit_report,"circuit_steps":circuit_steps,
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
             "microbatch_shapes":plans.iter().map(|physical|json!({"rows":physical.placement.len(),"tokens":physical.tokens,
                 "queries":physical.slots_per_row,"documents":physical.placement.iter().map(Vec::len).sum::<usize>()})).collect::<Vec<_>>(),
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
-            "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
-            "graph_gate_bias":[
-                model.denoiser.graph.gate.bias.as_ref().map(|b|host(burn::tensor::activation::sigmoid(b.val().inner()))),
-                model.denoiser.graph_final.gate.bias.as_ref().map(|b|host(burn::tensor::activation::sigmoid(b.val().inner()))),
-            ],
+            "denoising":denoising_report(&denoising_values),"memory":memory,"cuda_memory":cuda_memory,
+            "graph_gate_bias":graph_gate_bias,
             "phase_timing":update_timing,
-            "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
-                .into_iter().map(|value|value.inner()).collect(),0))}))?;
+            "h2_endpoint_prior_strengths":endpoint_prior_strengths}))?;
         let last=!options.train_indefinitely&&state.next_step==state.total_steps;
         let Some(validate)=post_update_validation(STOP.load(Ordering::Relaxed),options.throughput_only,last,state.next_step,options.eval_interval)else{break;};
         if validate{
@@ -972,7 +980,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let relations=model.pool_relation_definitions(cached_relation_h,&relation_inventory);
         let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relations,&device,false)?;
         let loss=f64::from(host(objective.total.inner())[0]);
-        let values=host(objective.denoising_metrics.inner());
+        let values=objective.denoising_metrics;
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
         let gradients=objective.gradients.take().ok_or("profiling objective produced no gradients")?;
         let gradient_norm={let _phase=profile::phase("profile.gradient_norm",||device.clone());

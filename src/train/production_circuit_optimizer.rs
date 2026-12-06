@@ -39,13 +39,12 @@ fn invalid_set(set:&FlowSet)->Tensor<1,Bool> {
 }
 
 /// Expected edge counts must be finite and nonnegative.
-pub fn validate_flows(sets:&[&FlowSet],states:usize)->Result<(),String> {
+fn invalid_flows(flows:&ChainFlows,reach:&FlowSet,states:usize)->Result<Tensor<1,Bool>,String> {
+    let sets=[&flows.positive,&flows.negative,reach];
     if !sets.iter().all(|set|set.initial.dims()==[states]&&set.transition.dims()==[states,states]) {
         return Err("invalid chain flow shapes".into());
     }
-    let invalid=sets.iter().map(|set|invalid_set(set)).reduce(|a,b|a.bool_or(b)).expect("a flow set");
-    if any(invalid) {return Err("non-finite or negative chain flow".into());}
-    Ok(())
+    Ok(invalid_set(&flows.positive).bool_or(invalid_set(&flows.negative)).bool_or(invalid_set(reach)))
 }
 
 fn add_set(left:FlowSet,right:FlowSet)->FlowSet {
@@ -68,9 +67,8 @@ impl UpdateFlows {
     }
 }
 
-/// Flows, reach and counts of physical microbatches add, without a further average.
-pub fn accumulate_flows(total:&mut Option<UpdateFlows>,next:UpdateFlows,states:usize)->Result<(),String> {
-    validate_flows(&[&next.flows.positive,&next.flows.negative,&next.reach],states)?;
+/// Flows, reach and counts add without a further average.
+fn add_flows(total:&mut Option<UpdateFlows>,next:UpdateFlows) {
     *total=Some(match total.take() {
         Some(previous)=>UpdateFlows {
             flows:ChainFlows {positive:add_set(previous.flows.positive,next.flows.positive),
@@ -79,7 +77,34 @@ pub fn accumulate_flows(total:&mut Option<UpdateFlows>,next:UpdateFlows,states:u
             targets:previous.targets+next.targets},
         None=>next,
     });
-    Ok(())
+}
+
+/// Check each draw's flows and their microbatch sum in one download. Invalid draws must
+/// still be detected when adding them would hide the error.
+pub(super) fn sum_microbatch_flows(
+    draws:impl IntoIterator<Item=UpdateFlows>,states:usize,
+)->Result<Option<UpdateFlows>,String> {
+    let mut total=None;
+    let mut invalid:Option<Tensor<1,Bool>>=None;
+    let mut summed=false;
+    for next in draws {
+        let next_invalid=invalid_flows(&next.flows,&next.reach,states)?;
+        invalid=Some(match invalid {Some(previous)=>previous.bool_or(next_invalid),None=>next_invalid});
+        summed|=total.is_some();
+        add_flows(&mut total,next);
+    }
+    if let (Some(mut invalid),Some(total))=(invalid,total.as_ref()) {
+        if summed {
+            invalid=invalid.bool_or(invalid_flows(&total.flows,&total.reach,states)?);
+        }
+        if any(invalid) {return Err("non-finite or negative chain flow".into());}
+    }
+    Ok(total)
+}
+
+/// Merge one microbatch already checked by `sum_microbatch_flows`.
+pub(super) fn merge_validated_flows(total:&mut Option<UpdateFlows>,next:UpdateFlows) {
+    add_flows(total,next);
 }
 
 fn logadd<const D:usize>(left:Tensor<D>,right:Tensor<D>)->Tensor<D> {
@@ -112,8 +137,8 @@ fn least_log_weight()->f32 {f64::from(f32::from_bits(1)).ln() as f32}
 /// unchanged; unreachable nodes are also left unchanged": a row whose reach is 0 in f32 (every way in
 /// below about e^-103) keeps its weights bit for bit, even where the momentum or a document's evidence
 /// gives it flow. Updated children keep at least `least_log_weight`, or their own log weight below it.
-fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
-    if alpha==0.0{return Ok(weights);}
+fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Tensor<2> {
+    if alpha==0.0{return weights;}
     let dims=weights.dims();
     let no_weight=weights.clone().equal_elem(f32::NEG_INFINITY);
     let has_flow=positive.clone().equal_elem(f32::NEG_INFINITY).bool_not()
@@ -128,14 +153,12 @@ fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Ten
     let normalized=proposal.clone()-logsum(proposal,1);
     let floored=normalized.max_pair(weights.clone().clamp_max(least_log_weight()));
     let unchanged=has_flow.any_dim(1).bool_not().bool_or(unreachable).expand(dims);
-    let updated=floored.mask_where(unchanged,weights);
-    if any(invalid_log(&updated)){return Err("non-finite chain Eq.(9) update".into());}
-    Ok(updated)
+    floored.mask_where(unchanged,weights)
 }
 
 /// Eq.(27) on the rows of one node family: log weights `[n,c]`, linear flows `[n,c]` and linear
 /// reach `[n,c]`, whose row sum is ρ_n.
-fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
+fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Tensor<2> {
     update_rows(weights,positive.log(),negative.log(),logsum(reach.log(),1),alpha)
 }
 
@@ -196,7 +219,9 @@ impl<const D:usize> InnerValue for Tensor<D> {
 pub struct CircuitStep {pub flows:ChainFlows,pub reach:FlowSet}
 /// What one update did: its target variables, the pending target variables with it, and the
 /// step they took once they reached the threshold.
-pub struct Accumulation {pub targets:usize,pub pending_targets:usize,pub step:Option<CircuitStep>}
+pub struct Accumulation {
+    pub targets:usize,pub pending_targets:usize,pub completed_steps:u64,pub step:Option<CircuitStep>,
+}
 impl CircuitMomentum {
     pub fn zeros(states:usize,device:&Device)->Self {
         Self {positive:FlowBuffers::zeros(states,device),negative:FlowBuffers::zeros(states,device),
@@ -215,9 +240,14 @@ impl CircuitMomentum {
         let device=self.steps.val().device();
         let states=self.positive.initial.dims()[0];
         let counts=self.pending.counts.val()+Tensor::<1>::from_floats([update.documents as f32,update.targets as f32],&device);
-        let host=dre_core::profile::host_readback("circuit_momentum.pending",
-            ||counts.clone().into_data().to_vec::<f32>().expect("f32 counts"));
+        let steps=self.steps.val();
+        let next_steps=steps.clone()+1.0;
+        let host=dre_core::profile::host_readback("circuit_momentum.counts",||{
+            Tensor::cat(vec![counts.clone(),steps,next_steps.clone()],0).into_data().to_vec::<f32>()
+                .expect("f32 circuit counts")
+        });
         let (documents,pending_targets)=(f64::from(host[0]),host[1] as usize);
+        let completed_steps=host[2] as u64;
         let positive=self.pending.positive.added(&update.flows.positive);
         let negative=self.pending.negative.added(&update.flows.negative);
         let reach=self.pending.reach.added(&update.reach);
@@ -225,19 +255,19 @@ impl CircuitMomentum {
             let pending=PendingFlows {positive,negative,reach,counts:constant(counts)};
             let next=Self {positive:self.positive.clone(),negative:self.negative.clone(),reach:self.reach.clone(),
                 steps:self.steps.clone(),pending};
-            return (next,Accumulation {targets:update.targets,pending_targets,step:None});
+            return (next,Accumulation {targets:update.targets,pending_targets,completed_steps,step:None});
         }
         let beta=crate::config::CIRCUIT_FLOW_MOMENTUM;
         let folded_positive=self.positive.folded(&positive.divided(documents),beta);
         let folded_negative=self.negative.folded(&negative.divided(documents),beta);
         let folded_reach=self.reach.folded(&reach.divided(documents),beta);
-        let scale=1.0-beta.powi((self.steps()+1) as i32);
+        let scale=1.0-beta.powi((completed_steps+1) as i32);
         let step=CircuitStep {flows:ChainFlows {positive:folded_positive.divided(scale),negative:folded_negative.divided(scale)},
             reach:folded_reach.divided(scale)};
         let next=Self {positive:folded_positive,negative:folded_negative,reach:folded_reach,
-            steps:constant(self.steps.val()+1.0),
+            steps:constant(next_steps),
             pending:PendingFlows::zeros(states,&device)};
-        (next,Accumulation {targets:update.targets,pending_targets,step:Some(step)})
+        (next,Accumulation {targets:update.targets,pending_targets,completed_steps:host[3] as u64,step:Some(step)})
     }
     pub fn save(&self,directory:&Path)->Result<(),String> {
         let mut store=BurnpackStore::from_file(directory.join(CIRCUIT_MOMENTUM_FILE)).overwrite(true);
@@ -287,16 +317,25 @@ impl CircuitUpdate {
 pub fn prepare_circuit_update(circuit:&ChainCircuit,step:&CircuitStep,alpha:f64)->Result<CircuitUpdate,String> {
     if !alpha.is_finite()||alpha<0.0{return Err("invalid Eq.(9) step".into());}
     let states=circuit.states();
-    validate_flows(&[&step.flows.positive,&step.flows.negative,&step.reach],states)?;
+    let flow_error=invalid_flows(&step.flows,&step.reach,states)?;
     let initial=circuit.initial.val().inner();let transition=circuit.transition.val().inner();
-    if any(invalid_log(&initial).bool_or(invalid_log(&transition))) {
+    let weight_error=invalid_log(&initial).bool_or(invalid_log(&transition));
+    let errors=dre_core::profile::host_readback("circuit_optimizer.inputs",||{
+        Tensor::cat(vec![flow_error,weight_error],0).into_data().try_to_vec_as::<bool>()
+            .expect("circuit input validity")
+    });
+    if errors[0] {return Err("non-finite or negative chain flow".into());}
+    if errors[1] {
         return Err("non-finite intrinsic chain weights".into());
     }
     let (p,n,r)=(&step.flows.positive,&step.flows.negative,&step.reach);
     let row=|value:Tensor<1>|{let width=value.dims()[0];value.inner_value().reshape([1,width])};
-    let initial=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),row(r.initial.clone()),alpha)?;
+    let initial=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),row(r.initial.clone()),alpha);
     let transition=update_family(transition,p.transition.clone().inner_value(),n.transition.clone().inner_value(),
-        r.transition.clone().inner_value(),alpha)?;
+        r.transition.clone().inner_value(),alpha);
+    if alpha!=0.0&&any(invalid_log(&initial).bool_or(invalid_log(&transition))) {
+        return Err("non-finite chain Eq.(9) update".into());
+    }
     Ok(CircuitUpdate {initial:initial.reshape([states]),transition})
 }
 
@@ -330,7 +369,7 @@ mod tests {
         let expected:Vec<_>=(0..3).map(|i|weights[i]*(weights[i]*rho+ALPHA*plus[i])/(weights[i]*rho+ALPHA*minus[i])).collect();
         let sum:f64=expected.iter().sum();
         let actual=update_family(tensor(&weights.map(|w|w.ln() as f32),[1,3]),tensor(&plus.map(|x|x as f32),[1,3]),
-            tensor(&minus.map(|x|x as f32),[1,3]),tensor(&reach.map(|x|x as f32),[1,3]),ALPHA).unwrap();
+            tensor(&minus.map(|x|x as f32),[1,3]),tensor(&reach.map(|x|x as f32),[1,3]),ALPHA);
         close(&host(actual),&expected.iter().map(|w|(w/sum).ln()).collect::<Vec<_>>(),2e-6);
     }
 
@@ -338,7 +377,7 @@ mod tests {
     fn alpha_zero_and_zero_flow_are_bit_exact_noops_cpu(){
         let values=[-1000.0f32,-0.0];let weights=tensor(&values,[1,2]);let zero=flow(&[0.0,0.0]);
         for (alpha,plus,minus) in [(0.0,flow(&[1.0,2.0]),flow(&[2.0,1.0])),(ALPHA,zero.clone(),zero)] {
-            let actual=host(update_rows(weights.clone(),plus,minus,tensor(&[0.0],[1,1]),alpha).unwrap());
+            let actual=host(update_rows(weights.clone(),plus,minus,tensor(&[0.0],[1,1]),alpha));
             assert_eq!(actual.iter().map(|x|x.to_bits()).collect::<Vec<_>>(),values.map(f32::to_bits));
         }
     }
@@ -346,9 +385,9 @@ mod tests {
     #[test]
     fn unreachable_rows_without_flow_and_zero_weights_stay_exact_cpu(){
         let values=[-0.0f32,-1000.0];let weights=tensor(&values,[1,2]);let reach=tensor(&[f32::NEG_INFINITY],[1,1]);
-        let unchanged=update_rows(weights,flow(&[0.0,0.0]),flow(&[0.0,0.0]),reach,ALPHA).unwrap();
+        let unchanged=update_rows(weights,flow(&[0.0,0.0]),flow(&[0.0,0.0]),reach,ALPHA);
         assert_eq!(host(unchanged).iter().map(|x|x.to_bits()).collect::<Vec<_>>(),values.map(f32::to_bits));
-        let zero=update_rows(tensor(&[0.0,f32::NEG_INFINITY],[1,2]),flow(&[0.5,0.2]),flow(&[0.4,0.1]),tensor(&[0.0],[1,1]),ALPHA).unwrap();
+        let zero=update_rows(tensor(&[0.0,f32::NEG_INFINITY],[1,2]),flow(&[0.5,0.2]),flow(&[0.4,0.1]),tensor(&[0.0],[1,1]),ALPHA);
         assert_eq!(host(zero),vec![0.0,f32::NEG_INFINITY]);
     }
 
@@ -368,7 +407,7 @@ mod tests {
         let transition=tensor(&[0.2f32.ln(),0.3f32.ln(),0.5f32.ln()],[1,3]);
         let binary=tensor(&[0.3f32.ln(),0.7f32.ln()],[1,2]);
         for (weights,plus,minus) in [(transition,flow(&[0.5,0.0,0.0]),flow(&[0.0,0.3,0.0])),(binary,flow(&[0.0,0.4]),flow(&[0.6,0.2]))] {
-            let actual=update_rows(weights.clone(),plus,minus,unreachable.clone(),ALPHA).unwrap();
+            let actual=update_rows(weights.clone(),plus,minus,unreachable.clone(),ALPHA);
             assert_eq!(host(actual).iter().map(|x|x.to_bits()).collect::<Vec<_>>(),host(weights).iter().map(|x|x.to_bits()).collect::<Vec<_>>());
         }
     }
@@ -384,7 +423,7 @@ mod tests {
         let (flow_plus,flow_minus)=(flow(&plus.map(|x|x as f32)),flow(&minus.map(|x|x as f32)));
         let mut weights=tensor(&[0.4f32.ln(),0.6f32.ln(),-500.0,f32::NEG_INFINITY],[1,4]);
         for step in 0..200 {
-            weights=update_rows(weights,flow_plus.clone(),flow_minus.clone(),reach.clone(),ALPHA).unwrap();
+            weights=update_rows(weights,flow_plus.clone(),flow_minus.clone(),reach.clone(),ALPHA);
             let w=host(weights.clone());
             if step==0 {close(&w[..2],&rule(&[0.4,0.6],&plus[..2],&minus[..2],rho),1e-3);}
             assert!(w[..3].iter().all(|x|x.is_finite())&&w[3]==f32::NEG_INFINITY,"step {step}: {w:?}");
@@ -422,12 +461,19 @@ mod tests {
     /// gives the same step bit for bit.
     #[test]
     fn accumulation_steps_at_the_threshold_and_survives_a_stop_and_resume_cpu(){
+        use dre_core::profile::host_readback_counts;
         let device=Device::ndarray();
         let (first,second)=(update(1.0,2.0,2,6),update(3.0,1.0,3,5));
+        let before=host_readback_counts();
         let (held,taken)=CircuitMomentum::zeros(2,&device).accumulate(&first,10);
+        assert_eq!(host_readback_counts().since(before).calls,1);
         assert!(taken.step.is_none());assert_eq!((taken.targets,taken.pending_targets,held.steps()),(6,6,0));
+        assert_eq!(taken.completed_steps,held.steps());
+        let before=host_readback_counts();
         let (after,taken)=held.accumulate(&second,10);
+        assert_eq!(host_readback_counts().since(before).calls,1);
         assert_eq!((taken.targets,taken.pending_targets,after.steps()),(5,11,1));
+        assert_eq!(taken.completed_steps,after.steps());
         let step=taken.step.expect("a step at the threshold");
         let average=|a:Tensor<1>,b:Tensor<1>|host(a+b).iter().map(|&x|f64::from(x)/5.0).collect::<Vec<_>>();
         close(&host(step.flows.positive.initial.clone()),&average(first.flows.positive.initial.clone(),second.flows.positive.initial.clone()),1e-6);
@@ -441,10 +487,49 @@ mod tests {
         let resumed=CircuitMomentum::load(&directory,2,&device).unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
         let (resumed_after,resumed_taken)=resumed.accumulate(&second,10);
+        assert_eq!(resumed_taken.completed_steps,resumed_after.steps());
         let resumed_step=resumed_taken.step.expect("the same step after a resume");
         for (a,b) in [(&step.flows.positive,&resumed_step.flows.positive),(&step.flows.negative,&resumed_step.flows.negative),
             (&step.reach,&resumed_step.reach)] {assert_eq!(bits(a),bits(b));}
         assert_eq!(resumed_after.steps(),1);
+    }
+
+    #[test]
+    fn flow_readback_checks_each_contribution_and_sum_cpu(){
+        use dre_core::profile::host_readback_counts;
+        let error="non-finite or negative chain flow";
+        let before=host_readback_counts();
+        let sum=sum_microbatch_flows([update(1.0,2.0,2,6),update(3.0,1.0,3,5)],2).unwrap().unwrap();
+        assert_eq!(host_readback_counts().since(before).calls,1);
+        assert_eq!((sum.documents,sum.targets,host(sum.flows.positive.initial)),(5,11,vec![4.0,8.0]));
+        assert_eq!(sum_microbatch_flows([update(-1.0,2.0,2,6),update(3.0,1.0,3,5)],2)
+            .err().as_deref(),Some(error));
+        let large=||{
+            let mut value=update(1.0,1.0,1,1);
+            value.flows.positive.initial=tensor(&[f32::MAX;2],[2]);
+            value
+        };
+        assert!(sum_microbatch_flows([large()],2).is_ok());
+        assert_eq!(sum_microbatch_flows([large(),large()],2).err().as_deref(),Some(error));
+    }
+
+    #[test]
+    fn chain_update_checks_flows_and_weights_before_step_cpu(){
+        use dre_core::profile::host_readback_counts;
+        let device=Device::ndarray();
+        let mut circuit=dre_relations::chain_circuit::ChainCircuitConfig::new(2).with_states(2).with_gate_groups(2).init(&device);
+        let make_step=|positive|{
+            let value=update(positive,1.0,1,1);
+            CircuitStep {flows:value.flows,reach:value.reach}
+        };
+        let before=host_readback_counts();
+        assert!(prepare_circuit_update(&circuit,&make_step(1.0),ALPHA).is_ok());
+        assert_eq!(host_readback_counts().since(before).calls,2);
+        circuit.initial=constant(tensor(&[f32::NAN,0.0],[2]));
+        assert_eq!(prepare_circuit_update(&circuit,&make_step(-1.0),ALPHA).err().as_deref(),
+            Some("non-finite or negative chain flow"));
+        assert_eq!(prepare_circuit_update(&circuit,&make_step(1.0),ALPHA).err().as_deref(),
+            Some("non-finite intrinsic chain weights"));
     }
 
     /// At the change from circuit-first to joint the pending flows, the momentum and T are dropped;
