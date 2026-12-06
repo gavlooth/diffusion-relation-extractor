@@ -166,7 +166,8 @@ impl GrassmannLm {
             .with_heads(heads)
             .with_subspaces(subspaces)
             .with_rank(rank)
-            .with_chunk_size(chunk_size);
+            .with_chunk_size(chunk_size)
+            .with_causal(true);
         Self {
             tok_emb: EmbeddingConfig::new(vocab, hidden).init(device),
             pos_emb: EmbeddingConfig::new(max_len, hidden).init(device),
@@ -530,6 +531,7 @@ fn run_scaling_benchmark(device: &Device) {
         .with_subspaces(8)
         .with_rank(8)
         .with_chunk_size(64)
+        .with_causal(true)
         .init(device);
 
     for &seq_len in &[256usize, 512, 1024, 2048, 4096] {

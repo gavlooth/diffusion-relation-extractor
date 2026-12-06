@@ -65,6 +65,10 @@ pub struct GrassmannFlowConfig {
     /// Arithmetic precision for dense projections (manifold math always stays FP32).
     #[config(default = "Precision::Fp32")]
     pub precision: Precision,
+    /// Include causal-only local Plucker / decay / chordal parameters (524,868 params at width 512).
+    /// Bidirectional `GrassmannFlow` leaves this `false` so zero dead parameters are allocated (H147).
+    #[config(default = false)]
+    pub causal: bool,
 }
 
 impl GrassmannFlowConfig {
@@ -91,6 +95,19 @@ impl GrassmannFlowConfig {
             LinearConfig::new(3 * self.hidden, self.hidden).init(device)
         };
 
+        let causal = self.causal.then(|| CausalPluckerParams {
+            // Local Plucker 2-plane projection ([dot, wedge, prev_shift]: 2D -> D).
+            local_plucker_proj: LinearConfig::new(2 * self.hidden, self.hidden)
+                .with_initializer(Initializer::Normal { mean: 0.0, std: 0.02 })
+                .init(device),
+            // Learned retention decay gamma_m = sigmoid(raw) in (0, 1) for value subspace V^{(m)}.
+            value_decay: Initializer::Constant { value: 3.0 }
+                .init([self.heads, self.subspaces], device),
+            // Per-head mixing gate between cross-chunk Grassmann flow and intra-chunk Gr(1, r) chordal kernel.
+            local_chordal_gate: Initializer::Constant { value: 0.0 }
+                .init([self.heads], device),
+        });
+
         GrassmannFlow {
             norm: RmsNormConfig::new(self.hidden).init(device),
             query_proj: LinearConfig::new(self.hidden, self.hidden).init(device),
@@ -100,10 +117,6 @@ impl GrassmannFlowConfig {
             // so irrelevant/distractor tokens let the Grassmann subspaces coast without overwriting bindings.
             write_gate: LinearConfig::new(self.hidden, self.heads)
                 .with_initializer(Initializer::Zeros)
-                .init(device),
-            // Local Plucker 2-plane projection ([dot, wedge, prev_shift]: 2D -> D).
-            local_plucker_proj: LinearConfig::new(2 * self.hidden, self.hidden)
-                .with_initializer(Initializer::Normal { mean: 0.0, std: 0.02 })
                 .init(device),
             // Learned skew-symmetric generator S_0 in R^{H x r x r}; Cayley(S_0 - S_0^T) gives
             // an exact SO(r) frame partitioned into M mutually orthogonal k-subspaces.
@@ -118,15 +131,10 @@ impl GrassmannFlowConfig {
             // Learned geodesic step size eta_m = sigmoid(raw) in (0, 1) for Cayley Plucker retraction.
             retract_step: Initializer::Constant { value: -0.5 }
                 .init([self.heads, self.subspaces], device),
-            // Learned retention decay gamma_m = sigmoid(raw) in (0, 1) for value subspace V^{(m)}.
-            value_decay: Initializer::Constant { value: 3.0 }
-                .init([self.heads, self.subspaces], device),
             // Learned ridge parameter lambda_m = 0.1 + softplus(raw) for the k x k Gram delta solve.
             delta_ridge: Initializer::Constant { value: -2.0 }
                 .init([self.heads, self.subspaces], device),
-            // Per-head mixing gate between cross-chunk Grassmann flow and intra-chunk Gr(1, r) chordal kernel.
-            local_chordal_gate: Initializer::Constant { value: 0.0 }
-                .init([self.heads], device),
+            causal,
             // Output readout combining [z_parallel, z_orthogonal, y_subspace] (3D -> D).
             output,
             heads: self.heads,
@@ -139,6 +147,14 @@ impl GrassmannFlowConfig {
     }
 }
 
+/// Causal-only parameters omitted from bidirectional `GrassmannFlow` (H147).
+#[derive(Module, Debug)]
+pub struct CausalPluckerParams {
+    pub local_plucker_proj: Linear,
+    pub value_decay: Param<Tensor<2>>,
+    pub local_chordal_gate: Param<Tensor<1>>,
+}
+
 #[derive(Module, Debug)]
 pub struct GrassmannFlow {
     pub norm: RmsNorm,
@@ -146,14 +162,12 @@ pub struct GrassmannFlow {
     pub key_proj: Linear,
     pub value_proj: Linear,
     pub write_gate: Linear,
-    pub local_plucker_proj: Linear,
     pub init_skew: Param<Tensor<3>>,
     pub subspace_temp: Param<Tensor<2>>,
     pub subspace_bias: Param<Tensor<2>>,
     pub retract_step: Param<Tensor<2>>,
-    pub value_decay: Param<Tensor<2>>,
     pub delta_ridge: Param<Tensor<2>>,
-    pub local_chordal_gate: Param<Tensor<1>>,
+    pub causal: Option<CausalPluckerParams>,
     pub output: Linear,
     heads: usize,
     head_dim: usize,
@@ -176,23 +190,48 @@ fn invert_identity_plus_small_spd<const D: usize>(e: Tensor<D>, eye: Tensor<D>) 
     x
 }
 
-/// Fast, exact inverse of a batched SPD matrix `A: [N, M, k, k]` (`A = K + lambda I_k`)
-/// via Jacobi-preconditioned Newton-Schulz (6 iterations; converges to `< 1e-5` cleanly).
+/// Exact batched inverse of SPD matrix `A: [N, M, k, k]` (`A = L L^T`) via vectorized
+/// column-by-column Cholesky factorization + row-by-row lower-triangular forward substitution
+/// (`A^{-1} = L^{-T} L^{-1}`, H147). Autodiff-safe on NdArray and CUDA, exact to FP32 machine
+/// precision even at high condition numbers (`kappa = 1e4`).
 fn invert_spd_batched(a: Tensor<4>, eye: Tensor<4>) -> Tensor<4> {
-    // Jacobi symmetric preconditioning: D^{-1/2} A D^{-1/2} has unit diagonal (trace == k).
-    let diag = (a.clone() * eye.clone()).sum_dim(3) + EPS; // [N, M, k, 1]
-    let inv_sqrt_col = diag.clone().sqrt().recip(); // [N, M, k, 1]
-    let inv_sqrt_row = inv_sqrt_col.clone().swap_dims(2, 3); // [N, M, 1, k]
-    let b_mat = (a * inv_sqrt_col.clone()) * inv_sqrt_row.clone(); // unit-diagonal SPD
-    let scale = (b_mat.clone().powf_scalar(2.0).sum_dim(3).sum_dim(2) + EPS).sqrt(); // [N, M, 1, 1]
-    let b_norm = b_mat / scale.clone();
-    let two_eye = eye.clone() * 2.0;
-    let mut x = eye; // 0 <= I - B_norm < I unconditionally
-    for _ in 0..6 {
-        let bx = b_norm.clone().matmul(x.clone());
-        x = x.matmul(two_eye.clone() - bx);
+    let [n, m, k, _] = a.dims();
+    let device = a.device();
+    // 1. Vectorized Cholesky A = L L^T (k steps).
+    let mut rem = a;
+    let mut cols: Vec<Tensor<4>> = Vec::with_capacity(k);
+    for j in 0..k {
+        let rem_k = k - j;
+        let l_jj = rem.clone().slice([0..n, 0..m, 0..1, 0..1]).clamp_min(1e-12).sqrt();
+        let col = if j + 1 < k {
+            let sub = rem.clone().slice([0..n, 0..m, 1..rem_k, 0..1]) / l_jj.clone();
+            let trail = rem.slice([0..n, 0..m, 1..rem_k, 1..rem_k])
+                - sub.clone().matmul(sub.clone().swap_dims(2, 3));
+            rem = trail;
+            if j == 0 {
+                Tensor::cat(vec![l_jj, sub], 2)
+            } else {
+                Tensor::cat(vec![Tensor::zeros([n, m, j, 1], &device), l_jj, sub], 2)
+            }
+        } else if j == 0 {
+            l_jj
+        } else {
+            Tensor::cat(vec![Tensor::zeros([n, m, j, 1], &device), l_jj], 2)
+        };
+        cols.push(col);
     }
-    ((x / scale) * inv_sqrt_col) * inv_sqrt_row
+    let l = Tensor::cat(cols, 3); // [N, M, k, k]
+
+    // 2. Forward substitution L X = I_k row-by-row (k steps) -> X = L^{-1}.
+    let mut x = eye.clone().slice([0..n, 0..m, 0..1, 0..k]) / l.clone().slice([0..n, 0..m, 0..1, 0..1]);
+    for i in 1..k {
+        let l_prev = l.clone().slice([0..n, 0..m, i..i + 1, 0..i]);
+        let l_ii = l.clone().slice([0..n, 0..m, i..i + 1, i..i + 1]);
+        let e_i = eye.clone().slice([0..n, 0..m, i..i + 1, 0..k]);
+        let x_i = (e_i - l_prev.matmul(x.clone())) / l_ii;
+        x = Tensor::cat(vec![x, x_i], 2);
+    }
+    x.clone().swap_dims(2, 3).matmul(x)
 }
 
 /// Exact closed-form Woodbury-Cayley retraction on `Gr(k, r)`.
@@ -309,7 +348,8 @@ impl GrassmannFlow {
         let dot = a.clone() * c.clone() + b_coord.clone() * d_coord.clone();
         let wedge = a * d_coord - b_coord * c;
         let geom = Tensor::cat(vec![dot, wedge, prev], 2);
-        z + project(&self.local_plucker_proj, geom, self.mixed)
+        let causal = self.causal.as_ref().expect("forward_causal requires GrassmannFlowConfig::with_causal(true)");
+        z + project(&causal.local_plucker_proj, geom, self.mixed)
     }
 
     /// Causal chunked Multi-Subspace Grassmann Flow (`O(L)` time & memory, zero host syncs).
@@ -383,7 +423,8 @@ impl GrassmannFlow {
             .reshape([1, h, m, 1, 1])
             .expand([b, h, m, 1, 1])
             .reshape([n, m, 1, 1]);
-        let gamma = sigmoid(self.value_decay.val())
+        let causal = self.causal.as_ref().expect("forward_causal requires GrassmannFlowConfig::with_causal(true)");
+        let gamma = sigmoid(causal.value_decay.val())
             .reshape([1, h, m, 1, 1])
             .expand([b, h, m, 1, 1])
             .reshape([n, m, 1, 1]);
@@ -391,7 +432,7 @@ impl GrassmannFlow {
             .reshape([1, h, m, 1, 1])
             .expand([b, h, m, 1, 1])
             .reshape([n, m, 1, 1]);
-        let local_gate = sigmoid(self.local_chordal_gate.val())
+        let local_gate = sigmoid(causal.local_chordal_gate.val())
             .reshape([1, h, 1, 1])
             .expand([b, h, 1, 1])
             .reshape([n, 1, 1]);
@@ -619,7 +660,8 @@ impl GrassmannFlow {
             .expand([b, h, m, r, k])
             .reshape([n, m, r, k]);
 
-        let temp = softplus(self.subspace_temp.val(), 1.0)
+        let m_scale = m as f32;
+        let temp = (softplus(self.subspace_temp.val(), 1.0) * m_scale)
             .reshape([1, h, 1, m])
             .expand([b, h, 1, m])
             .reshape([n, 1, m]);
@@ -648,41 +690,52 @@ impl GrassmannFlow {
         let cos2_0 = coords0.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3);
         let pi0 = softmax(cos2_0 * temp.clone() + bias.clone(), 2) * alpha_all.clone();
 
-        let c_m0 = coords0.clone().swap_dims(1, 2); // [N, M, L, k]
-        let pi_m0 = pi0.clone().swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, L, 1]
-        let z_m0 = pi_m0.clone().sum_dim(2) + 1.0;
-        // Algebraic form avoids materializing [N, M, L, r]:
-        // sum_t pi_t (k_t - U c_t) c_t^T = K^T (pi * C) - U ((C * pi)^T C).
+        let z_m0 = pi0.clone().sum_dim(1).swap_dims(1, 2).unsqueeze_dim::<4>(3) + 1.0; // [N, M, 1, 1]
+        // Factored contraction avoids [N, M, L, r]; cayley_retract projects horizontally (U_0^T Delta = 0).
         let weighted_c0 = (coords0 * pi0.unsqueeze_dim::<4>(3)).reshape([n, l, m * k]);
-        let k_term = k_hat.clone().swap_dims(1, 2).matmul(weighted_c0).reshape([n, r, m, k]).swap_dims(1, 2);
-        let gram_c0 = (c_m0.clone() * pi_m0).swap_dims(2, 3).matmul(c_m0);
-        let delta_u = (k_term - u0.clone().matmul(gram_c0)) / z_m0;
+        let delta_u = k_hat.clone().swap_dims(1, 2).matmul(weighted_c0).reshape([n, r, m, k]).swap_dims(1, 2) / z_m0;
         let u1 = cayley_retract(u0, delta_u, eta);
 
-        // --- Geodesic Flow Step 2: fit V_1 via k_hat on U_1, then read out via q_hat ---
+        // --- Geodesic Flow Step 2: fit V_1 via z_m1-normalized exact Cholesky solve, then LOO readout ---
         let u1_flat = u1.clone().swap_dims(1, 2).reshape([n, r, m * k]);
         let k_coords1 = k_hat.matmul(u1_flat.clone()).reshape([n, l, m, k]);
         let k_cos2_1 = k_coords1.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3);
         let pi_k1 = softmax(k_cos2_1 * temp.clone() + bias.clone(), 2) * alpha_all;
 
+        let z_m1 = pi_k1.clone().sum_dim(1).swap_dims(1, 2).unsqueeze_dim::<4>(3) + 1e-4; // [N, M, 1, 1]
         let c_m1 = k_coords1.clone().swap_dims(1, 2); // [N, M, L, k]
         let pi_m1 = pi_k1.clone().swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, L, 1]
-        let weighted_c1 = (k_coords1 * pi_k1.unsqueeze_dim::<4>(3)).reshape([n, l, m * k]);
-        let rhs = v_all.swap_dims(1, 2).matmul(weighted_c1).reshape([n, r, m, k]).swap_dims(1, 2); // [N, M, r, k]
-        let gram_k = (c_m1.clone() * pi_m1).swap_dims(2, 3).matmul(c_m1) + eye_k.clone() * ridge;
-        let v1 = rhs.matmul(invert_spd_batched(gram_k, eye_k)); // [N, M, r, k]
+        let weighted_c1 = (k_coords1.clone() * pi_k1.unsqueeze_dim::<4>(3)).reshape([n, l, m * k]);
+        let rhs = v_all.clone().swap_dims(1, 2).matmul(weighted_c1).reshape([n, r, m, k]).swap_dims(1, 2) / z_m1.clone(); // [N, M, r, k]
+        let gram_k = (c_m1.clone() * pi_m1.clone()).swap_dims(2, 3).matmul(c_m1.clone()) / z_m1.clone() + eye_k.clone() * ridge;
+        let gram_inv = invert_spd_batched(gram_k, eye_k); // [N, M, k, k]
+        let v1 = rhs.matmul(gram_inv.clone()); // [N, M, r, k]
 
-        // Per-slot readouts via q_hat: agreement z_parallel, orthogonal novelty z_orth, bound value y_sub.
+        // Per-slot readouts via q_hat: agreement z_parallel, orthogonal novelty z_orth,
+        // and exact Sherman-Morrison Leave-One-Out bound value y_sub (H147, zero 4D tensors).
         let q_coords1 = q_hat.clone().matmul(u1_flat.clone()).reshape([n, l, m, k]);
         let q_cos2_1 = q_coords1.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3);
         let pi_q1 = softmax(q_cos2_1.clone() * temp + bias, 2) * mask_f.clone();
         let cos2_for_inv = record_invariants.then(|| (pi_q1.clone() * q_cos2_1).sum());
 
-        let w_coords = (q_coords1 * pi_q1.unsqueeze_dim::<4>(3)).reshape([n, l, m * k]);
-        let z_par = w_coords.clone().matmul(u1_flat.swap_dims(1, 2)); // [N, L, r]
+        let pi_q4 = pi_q1.unsqueeze_dim::<4>(3); // [N, L, M, 1]
+        let w_coords = (q_coords1.clone() * pi_q4.clone()).reshape([n, l, m * k]);
+        let z_par = w_coords.matmul(u1_flat.swap_dims(1, 2)); // [N, L, r]
         let z_orth = (q_hat - z_par.clone()) * mask_f.clone(); // [N, L, r]
+
+        // Exact Sherman-Morrison LOO with frozen z_m1:
+        // y_sub_loo(t) = sum_m pi_{q,t,m} [ V_m (p_{t,m} + alpha_{t,m} c_{t,m}) - alpha_{t,m} v_t ]
+        let w_m = pi_m1 / z_m1; // [N, M, L, 1]
+        let u_m = c_m1.clone().matmul(gram_inv); // [N, M, L, k]
+        let cu = (c_m1 * u_m.clone()).sum_dim(3); // [N, M, L, 1]
+        let d_m = ((w_m.clone() * cu).neg() + 1.0).clamp_min(1e-5); // [N, M, L, 1]
+        let q_m1 = q_coords1.clone().swap_dims(1, 2); // [N, M, L, k]
+        let up = (u_m * q_m1).sum_dim(3); // [N, M, L, 1]
+        let alpha_m = ((w_m * up) / d_m).swap_dims(1, 2); // [N, L, M, 1]
+        let loo_coords = ((q_coords1 + k_coords1 * alpha_m.clone()) * pi_q4.clone()).reshape([n, l, m * k]);
+        let self_coeff = (pi_q4 * alpha_m).sum_dim(2).squeeze_dim::<3>(2); // [N, L, 1]
         let v1_flat_t = v1.swap_dims(1, 2).reshape([n, r, m * k]).swap_dims(1, 2);
-        let y_sub = w_coords.matmul(v1_flat_t); // [N, L, r]
+        let y_sub = (loo_coords.matmul(v1_flat_t) - v_all * self_coeff) * mask_f.clone(); // [N, L, r]
 
         let z_par_out = z_par.reshape([b, h, l, r]).swap_dims(1, 2).reshape([b, l, d]);
         let z_orth_out = z_orth.reshape([b, h, l, r]).swap_dims(1, 2).reshape([b, l, d]);
@@ -787,6 +840,7 @@ mod tests {
             .with_subspaces(4)
             .with_rank(8)
             .with_chunk_size(8)
+            .with_causal(true)
             .init(&device);
         let x1 = Tensor::<3>::random([2, 20, 64], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
         // Perturb only tokens at positions >= 11 (crossing a chunk boundary at 8 and 16).
@@ -882,5 +936,122 @@ mod tests {
         let skew_grad = active.init_skew.grad(&grads).expect("bidir init_skew gradient");
         let grad_norm = skew_grad.powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
         assert!(grad_norm.is_finite() && grad_norm > 0.0, "expected finite nonzero bidir grad, got {grad_norm}");
+    }
+
+    #[test]
+    fn h147_cholesky_inverse_exact_at_high_condition_number_and_differentiable() {
+        let device = cpu_autodiff();
+        let eye = Tensor::<2>::eye(8, &device).reshape([1, 1, 8, 8]).expand([2, 3, 8, 8]);
+        // 1. Realistic correlated unit-key Gram regime (||c|| <= 1, ridge = 0.1): FP32 Cholesky hits < 1e-5 residual.
+        let r_raw = Tensor::<4>::random([2, 3, 8, 2], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
+        let r_norm = r_raw.clone() / (r_raw.powf_scalar(2.0).sum_dim(2) + 1e-6).sqrt();
+        let a_norm = (r_norm.clone().matmul(r_norm.swap_dims(2, 3)) + eye.clone() * 0.1).detach().require_grad();
+        let inv_norm = invert_spd_batched(a_norm.clone(), eye.clone());
+        let resid_norm = (a_norm.clone().matmul(inv_norm.clone()) - eye.clone())
+            .powf_scalar(2.0).sum_dim(3).sum_dim(2).sqrt().max().into_scalar::<f32>();
+        assert!(resid_norm < 1e-5, "Cholesky inverse residual too high on correlated Gram: {resid_norm}");
+
+        // 2. Extreme ill-conditioned stress (kappa ~ 3e4): stays at IEEE-754 FP32 limit (kappa * eps ~ 5e-3).
+        let r = Tensor::<4>::random([2, 3, 8, 2], burn::tensor::Distribution::Normal(0.0, 10.0), &device);
+        let a = (r.clone().matmul(r.swap_dims(2, 3)) + eye.clone() * 0.05).detach().require_grad();
+        let a_inv = invert_spd_batched(a.clone(), eye.clone());
+        let resid = (a.clone().matmul(a_inv.clone()) - eye)
+            .powf_scalar(2.0).sum_dim(3).sum_dim(2).sqrt().max().into_scalar::<f32>();
+        assert!(resid < 1e-2, "Cholesky inverse exceeded FP32 kappa*eps bound at kappa~3e4: {resid}");
+
+        let grads = inv_norm.powf_scalar(2.0).sum().backward();
+        let grad = a_norm.grad(&grads).expect("gradient wrt A");
+        let gnorm = grad.powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
+        assert!(gnorm.is_finite() && gnorm > 0.0, "expected finite nonzero Cholesky gradient, got {gnorm}");
+    }
+
+    #[test]
+    fn h147_sherman_morrison_loo_matches_direct_deletion_and_zeroes_single_slot_echo() {
+        let device = Device::ndarray();
+        let (n, m, l, k, r) = (2usize, 3usize, 5usize, 4usize, 6usize);
+        let c_m = Tensor::<4>::random([n, m, l, k], burn::tensor::Distribution::Normal(0.0, 0.5), &device);
+        let q_m = Tensor::<4>::random([n, m, l, k], burn::tensor::Distribution::Normal(0.0, 0.5), &device);
+        let pi_m = sigmoid(Tensor::<4>::random([n, m, l, 1], burn::tensor::Distribution::Normal(0.0, 1.0), &device));
+        let pi_q = softmax(Tensor::<3>::random([n, l, m], burn::tensor::Distribution::Normal(0.0, 1.0), &device), 2);
+        let v_all = Tensor::<3>::random([n, l, r], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
+        let ridge = Tensor::<4>::full([n, m, 1, 1], 0.25, &device);
+        let eye_k = Tensor::<2>::eye(k, &device).reshape([1, 1, k, k]).expand([n, m, k, k]);
+        let z_m = pi_m.clone().sum_dim(2) + 1e-4; // [N, M, 1, 1]
+
+        // Vectorized Sherman-Morrison LOO.
+        let k_coords = c_m.clone().swap_dims(1, 2); // [N, L, M, k]
+        let q_coords = q_m.clone().swap_dims(1, 2); // [N, L, M, k]
+        let pi_k = pi_m.clone().swap_dims(1, 2); // [N, L, M, 1]
+        let wc = (k_coords.clone() * pi_k).reshape([n, l, m * k]);
+        let rhs = v_all.clone().swap_dims(1, 2).matmul(wc).reshape([n, r, m, k]).swap_dims(1, 2) / z_m.clone();
+        let gram = (c_m.clone() * pi_m.clone()).swap_dims(2, 3).matmul(c_m.clone()) / z_m.clone() + eye_k.clone() * ridge.clone();
+        let gram_inv = invert_spd_batched(gram, eye_k.clone());
+        let v1 = rhs.matmul(gram_inv.clone());
+        let w_m = pi_m.clone() / z_m.clone();
+        let u_m = c_m.clone().matmul(gram_inv);
+        let cu = (c_m.clone() * u_m.clone()).sum_dim(3);
+        let d_m = ((w_m.clone() * cu).neg() + 1.0).clamp_min(1e-5);
+        let up = (u_m * q_m.clone()).sum_dim(3);
+        let alpha_m = ((w_m * up) / d_m).swap_dims(1, 2);
+        let pi_q4 = pi_q.unsqueeze_dim::<4>(3);
+        let loo_coords = ((q_coords.clone() + k_coords * alpha_m.clone()) * pi_q4.clone()).reshape([n, l, m * k]);
+        let self_coeff = (pi_q4.clone() * alpha_m).sum_dim(2).squeeze_dim::<3>(2);
+        let v1_flat_t = v1.swap_dims(1, 2).reshape([n, r, m * k]).swap_dims(1, 2);
+        let y_loo = loo_coords.matmul(v1_flat_t) - v_all.clone() * self_coeff;
+
+        // Direct deletion reference for each slot t with shared z_m, q_m held fixed.
+        let mut max_err = 0.0f32;
+        for t in 0..l {
+            let mut keep_data = vec![1.0f32; l];
+            keep_data[t] = 0.0;
+            let keep = Tensor::<1>::from_floats(keep_data.as_slice(), &device).reshape([1, 1, l, 1]);
+            let pi_minus = pi_m.clone() * keep;
+            let pi_minus_l = pi_minus.clone().swap_dims(1, 2);
+            let wc_minus = (c_m.clone().swap_dims(1, 2) * pi_minus_l).reshape([n, l, m * k]);
+            let rhs_minus = v_all.clone().swap_dims(1, 2).matmul(wc_minus).reshape([n, r, m, k]).swap_dims(1, 2) / z_m.clone();
+            let gram_minus = (c_m.clone() * pi_minus).swap_dims(2, 3).matmul(c_m.clone()) / z_m.clone() + eye_k.clone() * ridge.clone();
+            let v_minus = rhs_minus.matmul(invert_spd_batched(gram_minus, eye_k.clone()));
+            let q_t = (q_coords.clone().slice([0..n, t..t + 1, 0..m, 0..k]) * pi_q4.clone().slice([0..n, t..t + 1, 0..m, 0..1])).reshape([n, 1, m * k]);
+            let v_minus_t = v_minus.swap_dims(1, 2).reshape([n, r, m * k]).swap_dims(1, 2);
+            let expected_t = q_t.matmul(v_minus_t);
+            let actual_t = y_loo.clone().slice([0..n, t..t + 1, 0..r]);
+            let err = (actual_t - expected_t).abs().max().into_scalar::<f32>();
+            max_err = max_err.max(err);
+        }
+        assert!(max_err < 1e-5, "Sherman-Morrison LOO diverged from direct deletion: {max_err}");
+
+        // Single-slot (L=1) exact zero self-echo check.
+        let c1 = c_m.slice([0..1, 0..m, 0..1, 0..k]);
+        let pi1 = Tensor::<4>::ones([1, m, 1, 1], &device);
+        let z1 = pi1.clone().sum_dim(2) + 1e-4;
+        let v1_in = v_all.slice([0..1, 0..1, 0..r]);
+        let eye1 = Tensor::<2>::eye(k, &device).reshape([1, 1, k, k]).expand([1, m, k, k]);
+        let ridge1 = Tensor::<4>::full([1, m, 1, 1], 0.25, &device);
+        let rhs1 = v1_in.clone().swap_dims(1, 2).matmul(c1.clone().swap_dims(1, 2).reshape([1, 1, m * k])).reshape([1, r, m, k]).swap_dims(1, 2) / z1.clone();
+        let g1 = (c1.clone() * pi1.clone()).swap_dims(2, 3).matmul(c1.clone()) / z1.clone() + eye1.clone() * ridge1;
+        let g1_inv = invert_spd_batched(g1, eye1);
+        let vm1 = rhs1.matmul(g1_inv.clone());
+        let w1 = pi1 / z1;
+        let u1 = c1.clone().matmul(g1_inv);
+        let cu1 = (c1.clone() * u1.clone()).sum_dim(3);
+        let d1 = ((w1.clone() * cu1).neg() + 1.0).clamp_min(1e-5);
+        let up1 = (u1 * c1.clone()).sum_dim(3);
+        let a1 = ((w1 * up1) / d1).swap_dims(1, 2);
+        let pi_q1 = Tensor::<4>::full([1, 1, m, 1], 1.0 / m as f32, &device);
+        let lc1 = ((c1.clone().swap_dims(1, 2) + c1.swap_dims(1, 2) * a1.clone()) * pi_q1.clone()).reshape([1, 1, m * k]);
+        let sc1 = (pi_q1 * a1).sum_dim(2).squeeze_dim::<3>(2);
+        let y1 = lc1.matmul(vm1.swap_dims(1, 2).reshape([1, r, m * k]).swap_dims(1, 2)) - v1_in * sc1;
+        let self_echo = y1.abs().max().into_scalar::<f32>();
+        assert!(self_echo < 1e-5, "single-slot LOO must have zero self-echo, got {self_echo}");
+    }
+
+    #[test]
+    fn h147_bidirectional_omits_dead_causal_parameters() {
+        let device = Device::ndarray();
+        let bidir = GrassmannFlowConfig::new().init(&device);
+        let causal = GrassmannFlowConfig::new().with_causal(true).init(&device);
+        assert!(bidir.causal.is_none());
+        assert!(causal.causal.is_some());
+        assert_eq!(causal.num_params() - bidir.num_params(), 524_868);
     }
 }
