@@ -863,6 +863,28 @@ fn copy_circuit_momentum(
     Ok(CircuitMomentumTransfer::Copied)
 }
 
+fn strip_retired_encoder_depth(config: &mut Value) -> Vec<String> {
+    let Some(backbone) = config.pointer_mut("/encoder/backbone") else { return Vec::new(); };
+    let mut removed = Vec::new();
+    let mut strip = |operator: Option<&mut Value>, path: &str| {
+        if let Some(fields) = operator.and_then(Value::as_object_mut)
+            && fields.remove("encoder_depth").is_some()
+        {
+            removed.push(format!("{path}/encoder_depth"));
+        }
+    };
+    // The old depth only changed the fresh Kron/HOLA output initializer.
+    strip(backbone.get_mut("kron_hola"), "/encoder/backbone/kron_hola");
+    if let Some(blocks) = backbone.get_mut("block_configs").and_then(Value::as_array_mut) {
+        for (index, block) in blocks.iter_mut().enumerate() {
+            if let Some(operator) = block.get_mut("KronHolaBidir") {
+                strip(Some(operator), &format!("/encoder/backbone/block_configs/{index}/KronHolaBidir"));
+            }
+        }
+    }
+    removed
+}
+
 fn migrate_lngram_dilation(config: &mut Value) -> bool {
     let Some(backbone) = config.pointer_mut("/encoder/backbone") else { return false; };
     let replace_stock_dilation = |lngram: Option<&mut Value>| {
@@ -903,6 +925,23 @@ fn refresh_current_policies(config: &mut Value) {
     }
 }
 
+fn migrate_config(
+    mut value: Value, legacy: bool, patch: Option<&Value>,
+) -> Result<(RelationExtractorConfig, Value), BundleError> {
+    let retired_config_keys = if legacy { strip_retired_encoder_depth(&mut value) } else { Vec::new() };
+    let report = json!({
+        "retired_config_keys_removed": retired_config_keys,
+        "lngram_dilation_changed": legacy && migrate_lngram_dilation(&mut value),
+        "span_prior_precision_added": legacy && migrate_span_prior_precision(&mut value),
+    });
+    if let Some(patch) = patch {
+        merge_json(&mut value, patch);
+    }
+    refresh_current_policies(&mut value);
+    let config = RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
+    Ok((config, report))
+}
+
 pub fn convert_migrate(
     source: &Path,
     target: &Path,
@@ -932,15 +971,9 @@ pub fn convert_migrate(
         .map(|t| (t.name.clone(), t))
         .collect();
     let legacy_source = source_by_name.get(TRANSITION).is_some_and(|t| t.shape.len() == 2);
-    let mut config_value = read_json(&source.join(CONFIG_FILE))?;
-    let lngram_dilation_changed = legacy_source && migrate_lngram_dilation(&mut config_value);
-    let span_prior_precision_added = legacy_source && migrate_span_prior_precision(&mut config_value);
-    if let Some(patch) = &options.config_patch {
-        merge_json(&mut config_value, patch);
-    }
-    refresh_current_policies(&mut config_value);
-    let config = RelationExtractorConfig::from_bundle_value(config_value).map_err(BundleError::Config)?;
-    config.validate().map_err(|e| BundleError::Config(e.to_string()))?;
+    let (config, config_report) = migrate_config(
+        read_json(&source.join(CONFIG_FILE))?, legacy_source, options.config_patch.as_ref(),
+    )?;
 
     let mut manifest = original.clone();
     let mut policy_changed = false;
@@ -1193,7 +1226,7 @@ pub fn convert_migrate(
         "source_param_id": parameter.param_id,
         "adam_state_removed": parameter.param_id.is_some_and(|id| retired_span_adam.contains(&id)),
     })).collect::<Vec<_>>();
-    let report = json!({
+    let mut report = json!({
         "source_manifest_sha256": hash,
         "optimizer_steps": manifest.optimizer_steps,
         "copied_tensors": copied_names.len(),
@@ -1211,8 +1244,6 @@ pub fn convert_migrate(
         } else { "copy_five_edges" },
         "folded_source_query_into_step_bias": folded_source_query,
         "relay_mixer_transfers": relay_mapped,
-        "lngram_dilation_changed": lngram_dilation_changed,
-        "span_prior_precision_added": span_prior_precision_added,
         "h149_new_circuit_tensors": h149_initialized,
         "relay_norm_gain_initialized_to_one": added_names.iter().any(|name| name == RELAY_NORM),
         "definition_score_bias_dropped": dropped_names.iter().any(|name| name == RETIRED_DEFINITION_BIAS),
@@ -1223,6 +1254,7 @@ pub fn convert_migrate(
         "head_retired_span_projection": retired_span_receipt,
         "span_strength_clamps": span_strength_clamps,
     });
+    merge_json(&mut report, &config_report);
     write_json(&temporary.0.join(MIGRATION_REPORT_FILE), &report)?;
     update_files(&temporary.0, &mut manifest, &updated_files)?;
     write_json(&temporary.0.join(MANIFEST_FILE), &manifest)?;
@@ -2123,6 +2155,43 @@ mod tests {
         assert_eq!(copy_circuit_momentum(&cleared.0, &copied_clear.0, S, false, true, &device).unwrap(),
             CircuitMomentumTransfer::Copied);
         assert_eq!(checksum(&cleared.0.join(MOMENTUM)).unwrap(), checksum(&copied_clear.0.join(MOMENTUM)).unwrap());
+    }
+
+    #[test]
+    fn wave5_migrate_strips_retired_encoder_depth_keys_cpu() {
+        const RETIRED_PATHS: [&str; 6] = [
+            "/encoder/backbone/kron_hola/encoder_depth",
+            "/encoder/backbone/block_configs/3/KronHolaBidir/encoder_depth",
+            "/encoder/backbone/block_configs/8/KronHolaBidir/encoder_depth",
+            "/encoder/backbone/block_configs/10/KronHolaBidir/encoder_depth",
+            "/encoder/backbone/block_configs/15/KronHolaBidir/encoder_depth",
+            "/encoder/backbone/block_configs/17/KronHolaBidir/encoder_depth",
+        ];
+        let current = serde_json::to_value(RelationExtractorConfig::for_tokenizer(
+            crate::config::TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
+            crate::config::OntologyConfig::synthetic(),
+        )).unwrap();
+        let (_, native_report) = migrate_config(current.clone(), false, None).unwrap();
+        assert_eq!(native_report["retired_config_keys_removed"], json!([]));
+
+        let mut legacy = current.clone();
+        for path in RETIRED_PATHS {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            legacy.pointer_mut(parent).unwrap()[key] = json!(20);
+        }
+        let error = migrate_config(legacy.clone(), false, None).unwrap_err();
+        assert!(matches!(error, BundleError::Config(message) if message.contains("undeclared fields")));
+
+        legacy["span_prior"].as_object_mut().unwrap().remove("precision");
+        let (converted, report) = migrate_config(legacy.clone(), true, None).unwrap();
+        assert_eq!(report["retired_config_keys_removed"], json!(RETIRED_PATHS));
+        assert_eq!(report["span_prior_precision_added"], json!(true));
+        assert_eq!(report["lngram_dilation_changed"], json!(false));
+        assert_eq!(serde_json::to_value(converted).unwrap(), current);
+
+        legacy["encoder"]["backbone"]["lngram"]["encoder_depth"] = json!(20);
+        let error = migrate_config(legacy, true, None).unwrap_err();
+        assert!(matches!(error, BundleError::Config(message) if message.contains("undeclared fields")));
     }
 
     #[test]
