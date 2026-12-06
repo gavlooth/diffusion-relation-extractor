@@ -33,8 +33,8 @@ fn forward_kernel(
     valid: &View<f32>,
     reset: &View<f32>,
     packed: &mut View<f32>,
-    checkpoint: ComptimeOption<&mut View<f32>>,
-    auxiliary: ComptimeOption<&mut View<f32>>,
+    mut checkpoint: ComptimeOption<&mut View<f32>>,
+    mut auxiliary: ComptimeOption<&mut View<f32>>,
     #[comptime] chunk: usize,
 ) {
     let j = UNIT_POS as usize;
@@ -59,7 +59,7 @@ fn forward_kernel(
     let mut t = 0usize;
     while t < time {
         #[comptime]
-        if let ComptimeOption::Some(checkpoint) = checkpoint.clone() {
+        if let ComptimeOption::Some(checkpoint) = checkpoint.as_mut() {
             if t % chunk == 0 {
                 let stride = checkpoint.stride(0);
                 i = 0;
@@ -123,7 +123,7 @@ fn forward_kernel(
         packed[(token * V + j) * packed_stride] = output / f32::sqrt(K as f32);
         if j == 0 {
             #[comptime]
-            if let ComptimeOption::Some(auxiliary) = auxiliary.clone() {
+            if let ComptimeOption::Some(auxiliary) = auxiliary.as_mut() {
                 let stride = auxiliary.stride(0);
                 auxiliary[(token * 4) * stride] = correction;
                 auxiliary[(token * 4 + 1) * stride] = p;
