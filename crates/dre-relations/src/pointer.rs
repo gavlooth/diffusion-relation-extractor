@@ -384,10 +384,12 @@ impl PointerHead {
 
     /// Token potentials and conditional-byte queries; token draws choose byte support later.
     /// `start_embeddings`: `[s0, o0]` (`[B, M, H]`) from the current masked state; `start_revealed`:
-    /// `[r_s0, r_o0]` (`[B, M, 1]`). Revealed starts enter the end MLP directly; hidden starts use
-    /// the network's expected start embedding.
+    /// `[r_s0, r_o0]` (`[B, M, 1]`). `token_priors`: optional `[s0, s1, o0, o1]` SpanPrior token
+    /// biases (`[B, T+1]`), applied BEFORE computing `expected_*_start` (H148) so PointerHead and
+    /// `span_band` condition on the exact same start distribution.
     pub(crate) fn features(&self, hidden: Tensor<3>, context: &SourcePointerContext,
-        range: std::ops::Range<usize>, start_embeddings: [Tensor<3>; 2], start_revealed: [Tensor<3>; 2]) -> PointerFeatures {
+        range: std::ops::Range<usize>, start_embeddings: [Tensor<3>; 2], start_revealed: [Tensor<3>; 2],
+        token_priors: Option<&[Tensor<2>; POINTER_FIELDS]>) -> PointerFeatures {
         let [b, m, h] = hidden.dims();
         debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.outside.dims()[1]);
         debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
@@ -400,22 +402,27 @@ impl PointerHead {
         let outside = context.outside.clone().slice([0..b, range.clone()]);
         let query_missing=context.query_missing.clone().slice([0..b,range]);
         let hidden=hidden.mask_fill(query_missing.clone(),0.0);
-        let score = |head: &Linear, query: Tensor<3>| (products.scores(head.forward(query), context.values.clone()) / (h as f64).sqrt())
-            .mask_fill(outside.clone(), f32::NEG_INFINITY);
-        let subject_start = score(&self.subject_start_query, hidden.clone());
+        let score = |head: &Linear, query: Tensor<3>, field: usize| {
+            let mut logits = products.scores(head.forward(query), context.values.clone()) / (h as f64).sqrt();
+            if let Some(priors) = token_priors {
+                logits = logits + priors[field].clone().unsqueeze_dim::<3>(1);
+            }
+            logits.mask_fill(outside.clone(), f32::NEG_INFINITY)
+        };
+        let subject_start = score(&self.subject_start_query, hidden.clone(), SUBJECT_START);
         let expected_subject_start = products.expected(softmax(subject_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
         let effective_subject_start = start_embeddings[0].clone() * start_revealed[0].clone()
             + expected_subject_start * (start_revealed[0].clone().neg() + 1.0);
         let subject_end_hidden = (hidden.clone() + self.subject_end_out.forward(gelu(self.subject_end_in.forward(
             Tensor::cat(vec![hidden.clone(), effective_subject_start, start_revealed[0].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
-        let subject_end = score(&self.subject_end_query, subject_end_hidden.clone());
-        let object_start = score(&self.object_start_query, hidden.clone());
+        let subject_end = score(&self.subject_end_query, subject_end_hidden.clone(), SUBJECT_END);
+        let object_start = score(&self.object_start_query, hidden.clone(), OBJECT_START);
         let expected_object_start = products.expected(softmax(object_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
         let effective_object_start = start_embeddings[1].clone() * start_revealed[1].clone()
             + expected_object_start * (start_revealed[1].clone().neg() + 1.0);
         let object_end_hidden = (hidden.clone() + self.object_end_out.forward(gelu(self.object_end_in.forward(
             Tensor::cat(vec![hidden.clone(), effective_object_start, start_revealed[1].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
-        let object_end = score(&self.object_end_query, object_end_hidden.clone());
+        let object_end = score(&self.object_end_query, object_end_hidden.clone(), OBJECT_END);
         let token = [subject_start, subject_end, object_start, object_end];
         if let Some(profile) = token_profile { profile.finish_many(token.iter()); }
         let byte_queries = [

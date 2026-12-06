@@ -165,6 +165,7 @@ impl TripletDenoiserConfig {
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             soft_evidence:Initializer::Zeros.init([2],device),
             span_pair_strength:Initializer::Zeros.init([2],device),
+            span_pair_oob:Initializer::Zeros.init([2],device),
             step_bias:Initializer::Normal {mean:0.0,std:0.02}.init([h],device),
             query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
@@ -261,6 +262,9 @@ pub struct TripletDenoiser {
     /// Learned start-conditioned end-bias strength per role (subject_end, object_end) applied to
     /// SpanPrior's banded `[B, T, max_width]` interval scores (replaces R03 unary-only priors).
     pub span_pair_strength:Param<Tensor<1>>,
+    /// H148: learned out-of-band/invalid-order fallback logit per role `[2]` inside log-space
+    /// `banded_span_bias` (initialized at 0.0 for exact neutrality when band == 0).
+    pub span_pair_oob:Param<Tensor<1>>,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,
@@ -432,16 +436,14 @@ impl TripletDenoiser {
         let after_graph=self.graph_final.forward(attended,slots).mask_fill(invalid.clone(),0.0);
         let after_grassmann=self.apply_document_grassmann_flow(after_graph,reference,false).0;
         let hidden=self.head_norm.forward(after_grassmann).mask_fill(invalid,0.0);
-        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed.clone());
-        if let Some(priors)=&cache.token_priors {
-            for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
-                .mask_fill(context.outside.clone(),f32::NEG_INFINITY);}
-        }
+        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries,start_embeddings,start_revealed.clone(),cache.token_priors.as_ref());
         if let Some(band)=&cache.span_band {
             let tokens=context.none;
             let max_width=band.dims()[2].min(tokens);
             if max_width>0 {
                 let strengths=self.span_pair_strength.val();
+                let oobs=self.span_pair_oob.val();
+                let band_slice=if band.dims()[2]==max_width {band.clone()} else {band.clone().slice([0..batch,0..tokens,0..max_width])};
                 for role in 0..2 {
                     let start_field=role*2;
                     let end_field=role*2+1;
@@ -450,12 +452,7 @@ impl TripletDenoiser {
                     let start_dist=(start_token_revealed[role].clone()*start_revealed[role].clone()
                         +predicted*(start_revealed[role].clone().neg()+1.0))
                         .slice([0..batch,0..queries,0..tokens]);
-                    let mut end_bias=start_dist.clone()*band.clone().slice([0..batch,0..tokens,0..1]).reshape([batch,1,tokens]);
-                    for w in 1..max_width {
-                        let contrib=start_dist.clone().slice([0..batch,0..queries,0..tokens-w])
-                            *band.clone().slice([0..batch,0..tokens-w,w..w+1]).reshape([batch,1,tokens-w]);
-                        end_bias=end_bias+Tensor::cat(vec![Tensor::zeros([batch,queries,w],&device),contrib],2);
-                    }
+                    let end_bias=crate::span_band::banded_span_bias(start_dist,band_slice.clone(),oobs.clone().slice([role..role+1]));
                     let scaled=end_bias*strengths.clone().slice([role..role+1]).reshape([1,1,1]);
                     let full=Tensor::cat(vec![scaled,Tensor::zeros([batch,queries,1],&device)],2);
                     pointer.token[end_field]=(pointer.token[end_field].clone()+full)

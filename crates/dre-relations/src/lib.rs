@@ -36,6 +36,7 @@ pub mod pointer;
 pub mod read;
 pub mod same_entity;
 pub mod sparse_global_attention;
+pub(crate) mod span_band;
 pub mod span_prior;
 pub mod triplet;
 pub mod triplet_head;
