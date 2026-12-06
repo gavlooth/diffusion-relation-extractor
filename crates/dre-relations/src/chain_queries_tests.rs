@@ -296,6 +296,115 @@ fn h152_circuit_left_out_keeps_the_held_end_pair_cpu() {
 }
 
 #[test]
+fn h154_reduced_margin_sizes_chunks_by_byte_laws_cpu() {
+    let per_row=|tokens|4*(tokens+1)*64*std::mem::size_of::<f32>();
+    for (tokens,rows,expected) in [(4096,2,25_171_968),(8192,1,25_168_896)] {
+        let bytes=per_row(tokens);
+        assert_eq!(held_margin_rows(bytes).unwrap(),rows);
+        assert_eq!(rows*bytes*HELD_MARGIN_ALIAS_SETS,expected);
+        assert!(expected<=HELD_MARGIN_ALIAS_BYTES);
+        assert!((rows+1)*bytes*HELD_MARGIN_ALIAS_SETS>HELD_MARGIN_ALIAS_BYTES);
+    }
+}
+
+#[test]
+fn h154_reduced_margin_matches_dense_held_laws_with_aliases_and_none_cpu() {
+    use crate::plan::SlotPlan;
+    use crate::pointer::{SourcePointerContext,SourcePointerDocument};
+    use dre_core::DocumentLayout;
+
+    let device=Device::cpu();
+    device.seed(154);
+    let layout=DocumentLayout::packed(vec![vec![2,1]],4);
+    let plan=SlotPlan::queries(&layout,&[vec![3,2]]).unwrap();
+    let context=SourcePointerContext::new(&plan,float(vec![0.2;8],[1,4,2],&device),&[
+        SourcePointerDocument{row:0,document:0,first_token:0,text:"éa",token_offsets:&[(0,2),(2,3)]},
+        SourcePointerDocument{row:0,document:1,first_token:2,text:"éb",token_offsets:&[(0,3)]},
+    ],Tensor::zeros([2],&device)).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let slots=5;
+    let tokens=context.none+1;
+    let bytes=context.byte_classes;
+    let heads=HeadOutputs{
+        relations:float(vec![0.1,0.2,0.2,0.1,0.0,0.1],[3,2],&device),no_relation:2,
+        relation_log_potential:float(vec![0.1;slots*3],[1,slots,3],&device),
+        endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,slots,tokens],&device)),
+        byte_conditionals:ByteConditionals{
+            queries:pattern([1,4,slots,bytes],0.5,0.2,&device).reshape([4,slots,bytes]),
+            source:float((0..tokens*bytes).map(|i|(i as f32*0.2).sin()).collect(),[1,tokens,bytes],&device),
+        },
+        transition_log_gates:Tensor::zeros([1,slots,2,2],&device),
+        initial_log_gates:Tensor::zeros([1,slots,2],&device),virtual_evidence:None,
+    };
+    let circuit=ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
+    let call=circuit.call(&context,&heads,1.0);
+    let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2)];
+    let shared=reference.boundary_index(0,2).unwrap();
+    assert_eq!(reference.aliases(0,shared).len(),2);
+    condition[0].fields[0][RELATION]=FieldEvidence::Values(vec![0]);
+    condition[0].fields[0][1]=FieldEvidence::EndpointValues(reference.aliases(0,shared).to_vec());
+    condition[0].fields[1][1]=FieldEvidence::EndpointValues(vec![point(context.none,0)]);
+    condition[0].fields[2][1]=FieldEvidence::Values(vec![context.none+1]);
+    condition[1].fields[0][1]=FieldEvidence::EndpointValues(vec![point(2,0)]);
+    condition[1].set_slot_endpoint_pairs(0,0,vec![[point(2,0),point(2,2)]]);
+    let mut selected=vec![vec![[None;CHAIN_FIELDS];3],vec![[None;CHAIN_FIELDS];2]];
+    selected[0][0][RELATION]=Some(0);
+    selected[0][0][1]=Some(shared);
+    selected[0][1][1]=Some(reference.none_index(1));
+    selected[0][2][1]=Some(reference.inactive_index(2));
+    selected[1][0][1]=Some(reference.boundary_index(3,0).unwrap());
+    let at=selected.iter().map(|doc|doc.iter().map(|fields|fields.map(|value|value.is_some()))
+        .collect::<Vec<_>>()).collect::<Vec<_>>();
+    // The saved byte queries differ from the current ones.
+    let held=HeldRows{
+        relation:heads.relation_log_potential.clone()*0.5,
+        endpoints:heads.endpoint_log_potential.clone(),
+        byte_queries:std::array::from_fn(|f|heads.byte_conditionals.queries.clone()
+            .narrow(0,f,1).reshape([1,slots,bytes])*1.9),
+        held:at.clone(),byte_sums:None,
+    };
+    let pass=call.condition_pass(&condition);
+    let actual=pass.held_value_and_runner_up_log_masses(&selected,&held,&reference).unwrap();
+    let dense=pass.left_out_canonical_marginals(&at,&held,&reference).unwrap();
+    for (field,law) in dense {
+        let law=if field==RELATION {law.log_relation} else {law.log_endpoints[field-1].clone()};
+        let width=law.dims()[2];
+        let logs=values(law);
+        let held_call=pass.call.held_field(&held,field);
+        for (d,document) in call.documents().iter().enumerate() {
+            for (s,&owner) in document.slots.iter().enumerate() {
+                let Some(index)=selected[d][s][field] else {
+                    assert_eq!(actual[d][s][field],None);
+                    continue;
+                };
+                let row=&logs[owner*width..(owner+1)*width];
+                let expected=[row[index],row.iter().enumerate().filter(|(i,_)|*i!=index)
+                    .map(|(_,value)|*value).fold(f32::NEG_INFINITY,f32::max)];
+                let (score,runner_up)=actual[d][s][field].unwrap();
+                near(&[score,runner_up],&expected,"canonical margin from full marginal blocks");
+                let (relation,aliases)=one_row(&pass.call,&held_call,&pass.condition,field,d,s);
+                let relation=values(relation);
+                let masses=if field==RELATION {relation.iter().map(|&mass|f64::from(mass)).collect::<Vec<_>>()} else {
+                    let aliases=values(aliases[field-1].clone());
+                    let doc_aliases=reference.document_aliases(document.row,document.source_document);
+                    doc_aliases.iter().enumerate().map(|(i,points)|if i==reference.inactive_index(owner) {
+                        f64::from(relation[heads.no_relation])
+                    } else {
+                        points.iter().map(|&point|{
+                            let point=pass.call.endpoint_layout.as_ref().unwrap().point(d,point).unwrap();
+                            f64::from(aliases[point.token*bytes+point.byte_offset])
+                        }).sum()
+                    }).collect()
+                };
+                let best=masses.iter().enumerate().filter(|(i,_)|*i!=index).map(|(_,mass)|*mass).fold(0.0,f64::max);
+                near(&[score,runner_up],&[masses[index].ln() as f32,best.ln() as f32],"whole-chain held-law oracle");
+            }
+        }
+    }
+    assert_eq!(actual[1][0][1].unwrap().1,f32::NEG_INFINITY,"singleton role-pair support");
+}
+
+#[test]
 fn h158_ordered_pair_draws_and_slot_queries_use_raw_byte_order_cpu() {
     use crate::pointer::SourceToken;
     use std::sync::Arc;

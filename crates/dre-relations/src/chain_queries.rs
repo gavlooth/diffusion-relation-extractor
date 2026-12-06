@@ -51,6 +51,19 @@ pub struct SlotQuery {pub slot:usize,pub evidence:[FieldEvidence;CHAIN_FIELDS],p
 #[derive(Clone,Debug)]
 pub struct SlotAnswers {pub log_condition:Vec<f64>,pub log_evidence:Vec<f64>,pub relation:Vec<Vec<f64>>}
 
+pub(crate) type HeldMarginLogMasses = Vec<Vec<[Option<(f32, f32)>; CHAIN_FIELDS]>>;
+
+// Limit the transient byte-law tensors of the reduced query, independently of the size of the
+// document canvas. The conditioned base call, shared state tables and sweeps already exist.
+const HELD_MARGIN_ALIAS_BYTES:usize=32*1024*1024;
+const HELD_MARGIN_ALIAS_SETS:usize=3;
+
+fn held_margin_rows(alias_bytes_per_row:usize)->Result<usize,String> {
+    let rows=HELD_MARGIN_ALIAS_BYTES/alias_bytes_per_row.saturating_mul(HELD_MARGIN_ALIAS_SETS).max(1);
+    if rows==0 {return Err("one held margin row exceeds the byte workspace".into());}
+    Ok(rows)
+}
+
 /// A posterior's log masses on the host.
 struct HostPosterior {
     log_relation: Vec<f64>,
@@ -229,6 +242,131 @@ impl ConditionPass {
         laws.into_iter().map(|(field,relation,aliases)|Ok((field,self.call.project_canonical(relation,aliases,reference)?))).collect()
     }
 
+    /// Log masses of the held value and strongest different canonical value, in chain
+    /// document/slot/field order. A requested endpoint index is a canonical raw boundary, NONE
+    /// or inactive in the physical reference. Sum all aliases of one boundary before ranking.
+    /// Unrequested fields have no answer. Impossible individual values keep negative infinity.
+    pub(crate) fn held_value_and_runner_up_log_masses(&self,
+        selected:&[Vec<[Option<usize>;CHAIN_FIELDS]>],held:&HeldRows,reference:&FieldReference)
+        ->Result<HeldMarginLogMasses,String>{
+        let base=&self.call;
+        base.check_canonical(&self.condition,reference)?;
+        if selected.len()!=base.counts.len()||selected.iter().zip(&base.counts).any(|(a,&n)|a.len()!=n) {
+            return Err("invalid held margin row selection".into());
+        }
+        let at=selected.iter().map(|doc|doc.iter().map(|fields|fields.map(|value|value.is_some())).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let mut result=base.counts.iter().map(|&slots|vec![[None;CHAIN_FIELDS];slots]).collect::<Vec<_>>();
+        if !at.iter().flatten().any(|flags|flags.iter().any(|&selected|selected)) {return Ok(result);}
+        // Account for the four picked byte laws, their posterior laws, and concurrent values
+        // in normalization and alias reduction. Consume every chunk before queuing the next.
+        let alias_bytes=base.byte_log_probabilities.iter().map(|p|
+            p.dims()[2..].iter().product::<usize>()*p.dtype().size()).sum::<usize>();
+        let alias_rows=held_margin_rows(alias_bytes)?;
+        let group_rows=self.left_out_group_rows(ChainCall::HELD_ROW_ELEMENTS).min(alias_rows);
+        self.visit_left_out_chunks(&at,held,group_rows,|field,d,slots,z,relation,aliases|{
+            let count=relation.dims()[0];
+            let device=relation.device();
+            let law=if field==RELATION {
+                relation.reshape([count,base.potentials[RELATION].dims()[2]])
+            } else {
+                let alias=aliases.into_iter().nth(field-1).expect("one law for each endpoint");
+                let [_,_,tokens,classes]=alias.dims();
+                let document=&base.documents[d];
+                let canonicals=reference.document_aliases(document.row,document.source_document);
+                let canonical_width=canonicals.len();
+                let mut addresses=Vec::new();
+                let mut canonical_indices=Vec::new();
+                for (canonical,points) in canonicals.iter().enumerate() {
+                    for &point in points {
+                        let point=match &base.endpoint_layout {Some(layout)=>layout.point(d,point),None=>Some(point)};
+                        let Some(point)=point else {continue;};
+                        if point.token>=tokens||point.byte_offset>=classes {return Err("held alias outside byte law".into());}
+                        addresses.push((point.token*classes+point.byte_offset) as i32);
+                        canonical_indices.push(canonical as i32);
+                    }
+                }
+                let entries=addresses.len();
+                let values=alias.reshape([count,tokens*classes]).select(1,int(addresses,[entries],&device));
+                let indices=int(canonical_indices,[entries],&device);
+                // Identical log-domain reduction to FieldReference::canonical_log_mass.
+                let top=crate::chain_kernels::finite_shift(Tensor::<2>::full([count,canonical_width],f32::NEG_INFINITY,&device)
+                    .select_assign(1,indices.clone(),values.clone(),IndexingUpdateOp::Max));
+                let shares=(values-top.clone().select(1,indices.clone())).exp();
+                let canonical=crate::chain_kernels::safe_log(Tensor::<2>::zeros([count,canonical_width],&device)
+                    .select_assign(1,indices,shares,IndexingUpdateOp::Add))+top;
+                let inactive=relation.slice([0..count,0..1,base.no_relation..base.no_relation+1]).reshape([count,1]);
+                canonical.slice_assign([0..count,canonical_width-1..canonical_width],inactive)
+            };
+            let width=law.dims()[1];
+            let mut values=Vec::with_capacity(count);
+            for &slot in slots {
+                let index=selected[d][slot][field].expect("selected held margin");
+                if index>=width {return Err("held value is outside the canonical replacement law".into());}
+                values.push(index as i32);
+            }
+            values.resize(count,*values.last().expect("nonempty query chunk"));
+            let index=int(values,[count,1],&device);
+            let held=law.clone().gather(1,index.clone());
+            let alternatives=law.scatter(1,index,Tensor::full([count,1],f32::NEG_INFINITY,&device),IndexingUpdateOp::Assign)
+                .max_dim(1);
+            let rows=host(Tensor::cat(vec![z.reshape([count,1]),held,alternatives],1));
+            for (&slot,values) in slots.iter().zip(rows.chunks_exact(3)) {
+                if !values[0].is_finite(){return Err("held evidence has zero mass".into());}
+                result[d][slot][field]=Some((values[1] as f32,values[2] as f32));
+            }
+            Ok(())
+        })?;
+        Ok(result)
+    }
+
+    fn left_out_group_rows(&self,group_elements:usize)->usize {
+        let base=&self.call;
+        let (_,_,states)=base.dims();
+        let byte_per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>();
+        let tables=base.tables.iter().map(|t|t.dims()[1..].iter().product::<usize>()).sum::<usize>();
+        let available=group_elements.saturating_sub(tables);
+        let edge_elements=query_edge_elements(&self.transfer,base.gates.dims()[2],states,true);
+        let gated_row=self.transfer.groups*states;
+        (available/(byte_per_row+edge_elements).max(1)).min(GATED_ELEMENTS/gated_row.max(1)).max(1)
+    }
+
+    fn visit_left_out_chunks(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,largest:usize,
+        mut visit:impl FnMut(usize,usize,&[usize],Tensor<1>,Tensor<3>,[Tensor<4>;4])->Result<(),String>)->Result<(),String>{
+        let (base,condition)=(&self.call,&self.condition);
+        if at.len()!=base.counts.len()||at.iter().zip(&base.counts).any(|(a,&n)|a.len()!=n){
+            return Err("invalid held marginal row selection".into());
+        }
+        if !at.iter().flatten().any(|flags|flags.iter().any(|&selected|selected)) {return Ok(());}
+        let start=&self.forward.relation_entry;
+        let end=self.right();
+        let bounds=|d:usize,group:&[usize]| {
+            let pick=|messages:&[(Tensor<2>,Tensor<1>)]|(
+                Tensor::cat(group.iter().map(|&slot|messages[slot].0.clone().narrow(0,d,1)).collect(),0),
+                Tensor::cat(group.iter().map(|&slot|messages[slot].1.clone().narrow(0,d,1)).collect(),0),
+            );
+            Boundary{start:pick(start),end:pick(end)}
+        };
+        for field in 0..CHAIN_FIELDS {
+            for (d,flags) in at.iter().enumerate() {
+                let requested=flags.iter().enumerate().filter_map(|(s,flags)|flags[field].then_some(s)).collect::<Vec<_>>();
+                for group in requested.chunks(1<<largest.ilog2()) {
+                    let count=group.len().next_power_of_two();
+                    let padded=group.iter().copied().chain(std::iter::repeat_n(*group.last().expect("nonempty chunk"),count-group.len()))
+                        .collect::<Vec<_>>();
+                    let lists=padded.iter().map(|&s|vec![s]).collect::<Vec<_>>();
+                    let call=base.picked_slots(d,&lists,Some((held,field)));
+                    let conditions=padded.iter().map(|&s|
+                        picked_evidence(&condition[d],vec![condition[d].fields[s].clone()],&[s])).collect::<Vec<_>>();
+                    let mut evidence=conditions.clone();
+                    for row in &mut evidence {row.fields[0][field]=FieldEvidence::Hidden;}
+                    let (z,p,a)=call.log_posteriors_between(&evidence,&conditions,Some(bounds(d,&padded)),Some(&self.transfer));
+                    visit(field,d,group,z,p,a)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Per field with requested rows, the held-row relation and alias log laws of the condition in
     /// head layout, −∞ at rows not requested.
     ///
@@ -239,65 +377,28 @@ impl ConditionPass {
     /// together as one-slot documents, at most `group_elements` byte-law elements of rows per pass.
     fn left_out_laws(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,group_elements:usize)
         ->Result<Vec<(usize,Tensor<3>,[Tensor<4>;4])>,String>{
-        let (base,condition)=(&self.call,&self.condition);
-        if at.len()!=base.counts.len()||at.iter().zip(&base.counts).any(|(a,&n)|a.len()!=n){
-            return Err("invalid held marginal row selection".into());
-        }
-        let device=base.gates.device();let (documents,slots,states)=base.dims();let r=base.potentials[0].dims()[2];
+        let base=&self.call;
+        let device=base.gates.device();let (documents,slots,_)=base.dims();let r=base.potentials[0].dims()[2];
         let fields=(0..CHAIN_FIELDS).filter(|&f|at.iter().flatten().any(|flags|flags[f])).collect::<Vec<_>>();
         let none=|columns:usize|Tensor::<2>::full([documents*slots,columns],f32::NEG_INFINITY,&device);
         let mut laws=fields.iter().map(|&field|(field,none(r),
             base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();none(t*c)})))
             .collect::<Vec<_>>();
-        if !fields.is_empty() {
-            // Slot-major [Q·D,S]: row s·D + d is document d's message at slot s.
-            let messages=|list:&[(Tensor<2>,Tensor<1>)]|(Tensor::cat(list.iter().map(|m|m.0.clone()).collect(),0),
-                Tensor::cat(list.iter().map(|m|m.1.clone()).collect(),0));
-            let start=messages(&self.forward.relation_entry);
-            let end=messages(self.right());
-            let bounds=|d:usize,group:&[usize]| {
-                let at=int(group.iter().map(|&s|(s*documents+d) as i32).collect(),[group.len()],&device);
-                Boundary{start:(start.0.clone().select(0,at.clone()),start.1.clone().select(0,at.clone())),
-                    end:(end.0.clone().select(0,at.clone()),end.1.clone().select(0,at))}
-            };
-            let byte_per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>();
-            let tables=base.tables.iter().map(|t|t.dims()[1..].iter().product::<usize>()).sum::<usize>();
-            let available=group_elements.saturating_sub(tables);
-            let edge_elements=query_edge_elements(&self.transfer,base.gates.dims()[2],states,true);
-            let per_row=byte_per_row+edge_elements;
-            let gated_row=self.transfer.groups*states;
-            let largest=(available/per_row.max(1)).min(GATED_ELEMENTS/gated_row.max(1)).max(1);
-            let mut checks=Vec::new();
-            for (field,relation,aliases) in &mut laws {
-                // All independent rows of one document read the same table.
-                // Grouping by changed field also lets each pick read that field from the held rows directly.
-                let held_call=base.held_field(held,*field);
-                for (d,flags) in at.iter().enumerate() {
-                    let requested=flags.iter().enumerate().filter_map(|(s,flags)|flags[*field].then_some(s)).collect::<Vec<_>>();
-                    for group in requested.chunks(1<<largest.ilog2()) {
-                        let count=group.len().next_power_of_two();
-                        let padded=group.iter().copied().chain(std::iter::repeat_n(*group.last().expect("nonempty chunk"),count-group.len()))
-                            .collect::<Vec<_>>();
-                        let lists=padded.iter().map(|&s|vec![s]).collect::<Vec<_>>();
-                        let call=base.picked_slots(d,&lists,Some((&held_call,*field)));
-                        let conditions=padded.iter().map(|&s|
-                            picked_evidence(&condition[d],vec![condition[d].fields[s].clone()],&[s])).collect::<Vec<_>>();
-                        let mut evidence=conditions.clone();
-                        for row in &mut evidence {row.fields[0][*field]=FieldEvidence::Hidden;}
-                        let (z,p,a)=call.log_posteriors_between(&evidence,&conditions,Some(bounds(d,&padded)),Some(&self.transfer));
-                        checks.push(z);
-                        let target=int(group.iter().map(|&s|(d*slots+s) as i32).collect(),[group.len()],&device);
-                        *relation=relation.clone().select_assign(0,target.clone(),p.reshape([count,r]).slice([0..group.len()]),IndexingUpdateOp::Assign);
-                        for (out,mass) in aliases.iter_mut().zip(a) {
-                            let [_,_,t,c]=mass.dims();
-                            *out=out.clone().select_assign(0,target.clone(),mass.reshape([count,t*c]).slice([0..group.len()]),IndexingUpdateOp::Assign);
-                        }
-                    }
-                }
+        let mut checks=Vec::new();
+        self.visit_left_out_chunks(at,held,self.left_out_group_rows(group_elements),|field,d,group,z,p,a|{
+            let (_,relation,aliases)=laws.iter_mut().find(|(f,_,_)|*f==field).expect("law for each requested field");
+            let count=p.dims()[0];
+            checks.push(z);
+            let target=int(group.iter().map(|&s|(d*slots+s) as i32).collect(),[group.len()],&device);
+            *relation=relation.clone().select_assign(0,target.clone(),p.reshape([count,r]).slice([0..group.len()]),IndexingUpdateOp::Assign);
+            for (out,mass) in aliases.iter_mut().zip(a) {
+                let [_,_,t,c]=mass.dims();
+                *out=out.clone().select_assign(0,target.clone(),mass.reshape([count,t*c]).slice([0..group.len()]),IndexingUpdateOp::Assign);
             }
-            if host(Tensor::cat(checks,0)).iter().any(|mass|!mass.is_finite()){
-                return Err("held evidence has zero mass".into());
-            }
+            Ok(())
+        })?;
+        if !checks.is_empty()&&host(Tensor::cat(checks,0)).iter().any(|mass|!mass.is_finite()){
+            return Err("held evidence has zero mass".into());
         }
         Ok(laws.into_iter().map(|(field,relation,aliases)|{
             let aliases=std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();aliases[f].clone().reshape([documents,slots,t,c])});
@@ -607,7 +708,7 @@ impl ChainCall {
     /// One source document's listed slot sets as independent chain rows.
     /// A shared table stays at batch width one. A held query reads only the
     /// changed field's potential and byte data from the held call.
-    fn picked_slots(&self,document:usize,lists:&[Vec<usize>],held:Option<(&Self,usize)>)->Self {
+    fn picked_slots(&self,document:usize,lists:&[Vec<usize>],held:Option<(&HeldRows,usize)>)->Self {
         let device=self.gates.device();
         let (_,slots,_)=self.dims();
         let n=lists.len();
@@ -617,21 +718,73 @@ impl ChainCall {
         let pick3=|t:&Tensor<3>|{let [d,q,v]=t.dims();t.clone().reshape([d*q,v]).select(0,flat.clone()).reshape([n,width,v])};
         let pick4=|t:&Tensor<4>|{let [d,q,a,b]=t.dims();t.clone().reshape([d*q,a,b]).select(0,flat.clone()).reshape([n,width,a,b])};
         let pick5=|t:&Tensor<5>|{let [d,q,e,a,b]=t.dims();t.clone().reshape([d*q,e,a,b]).select(0,flat.clone()).reshape([n,width,e,a,b])};
-        let source=|field|held.filter(|&(_,f)|f==field).map_or(self,|(call,_)|call);
+        // Select the saved query from physical owners before expanding it over token/byte
+        // classes. Forming a held call for all slots first allocates a dense alias plane.
+        let replacement=held.map(|(saved,field)| {
+            let doc=&self.documents[document];
+            let physical_owners=int(lists.iter().flat_map(|list|(0..width).map(move |k|
+                (doc.row*self.queries+doc.slots[list[k.min(list.len()-1)]]) as i32))
+                .collect(),[n*width],&device);
+            let selected=|values:&Tensor<3>|{
+                let [b,q,v]=values.dims();
+                values.clone().inner().reshape([b*q,v]).select(0,physical_owners.clone()).reshape([n,width,v])
+            };
+            if field==RELATION {
+                return (field,selected(&saved.relation)/f64::from(self.temperature),None,None);
+            }
+            let endpoint=field-1;
+            let compact=|values:Tensor<3>,fill:f32|{
+                let Some(layout)=self.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis()) else {
+                    return values;
+                };
+                let mut tokens=vec![(layout.physical-1) as i32;layout.width];
+                let mut padding=vec![true;layout.width];
+                for token in 0..layout.physical {
+                    if let Some(point)=layout.point(document,PointerEndpoint{token,byte_offset:0}) {
+                        tokens[point.token]=token as i32;
+                        padding[point.token]=false;
+                    }
+                }
+                values.select(2,int(tokens,[layout.width],&device))
+                    .mask_fill(boolean(padding,[1,1,layout.width],&device),fill)
+            };
+            let sum=self.byte_sums.as_ref().map(|_|compact(
+                selected(&saved.byte_sums.as_ref().expect("tempered held law requires byte sums")[endpoint]),0.0));
+            let mut potential=compact(selected(&saved.endpoints[endpoint]),f32::NEG_INFINITY)/f64::from(self.temperature);
+            if let Some(sum)=&sum {potential=potential+sum.clone();}
+            let aliases=self.query_source.as_ref().map(|source|{
+                let [_,tokens,classes]=source.source.dims();
+                byte_log_law(selected(&saved.byte_queries[endpoint]),
+                    source.source.clone().narrow(0,document,1).expand([n,tokens,classes]),
+                    source.outside.clone().narrow(0,document,1).expand([n,tokens,classes]))
+            });
+            if aliases.is_none() {
+                assert_eq!(self.byte_log_probabilities[endpoint].dims()[3],1,"held byte queries need source metadata");
+            }
+            (field,potential,sum,aliases)
+        });
         Self {
             documents:lists.iter().enumerate().map(|(row,list)|ChainDocument{row,source_document:self.documents[document].source_document,
                 slots:(0..list.len()).collect()}).collect(),
             counts:lists.iter().map(Vec::len).collect(),
-            potentials:std::array::from_fn(|f|pick3(&source(f).potentials[f])),
+            potentials:std::array::from_fn(|f|match &replacement {
+                Some((field,potential,..)) if *field==f=>potential.clone(),
+                _=>pick3(&self.potentials[f]),
+            }),
             tables:self.tables.each_ref().map(|t|t.clone().narrow(0,document,1)),
             gates:pick5(&self.gates),initial_gates:self.initial_gates.clone().narrow(0,document,1).expand([n,self.initial_gates.dims()[1]]),
             virtual_evidence:self.virtual_evidence.as_ref().map(|v|VirtualEvidence{values:v.values.each_ref().map(pick3),
                 byte_factors:v.byte_factors.as_ref().map(|f| f.select(std::iter::repeat_n(document,n), pick3, pick4))}),
             log_initial:self.log_initial.clone(),log_transition:self.log_transition.clone(),role_log_transitions:self.role_log_transitions.clone(),
             groups:self.groups,no_relation:self.no_relation,rows:n,queries:width,temperature:self.temperature,
-            byte_sums:self.byte_sums.as_ref().map(|_|std::array::from_fn(|f|pick3(&source(f+1).byte_sums.as_ref()
-                .expect("matching held temperature")[f]))),
-            byte_log_probabilities:std::array::from_fn(|f|pick4(&source(f+1).byte_log_probabilities[f])),
+            byte_sums:self.byte_sums.as_ref().map(|sums|std::array::from_fn(|f|match &replacement {
+                Some((field,_,Some(sum),_)) if *field==f+1=>sum.clone(),
+                _=>pick3(&sums[f]),
+            })),
+            byte_log_probabilities:std::array::from_fn(|f|match &replacement {
+                Some((field,_,_,Some(aliases))) if *field==f+1=>aliases.clone(),
+                _=>pick4(&self.byte_log_probabilities[f]),
+            }),
             query_source:None,endpoint_layout:None,
             endpoint_order:self.endpoint_order.as_ref().map(|order|order.subset(&vec![document;n])),
         }
