@@ -8,6 +8,7 @@
   "mechanism": "A5 replaces encoder operators 0, 5, 11, 12 and 18 with factored 1024-wide Grassmann layers, keeping outer width, wrappers, document boundaries and relay inventory. The slot Grassmann manifold also widens to 1024. The conversion retains every unchanged tensor, Adam record, H139 parameter, completed circuit momentum and the native cursor. It initializes six replacement operators with zero output projections and clears pending circuit flows.",
   "confounders": [
     "Initial commit 6b3468e7 did not complete admission. Relation encoding took 271.24 seconds on the facts replay before an allocator stall. The batching fix groups equal lengths with a separate document and head axis and keeps the model, per-document reductions, relay ownership, and converter unchanged.",
+    "Grouped revision cf305d99 ran out of CUDA memory on the first facts microbatch at the original 8192-token physical budget. A separate 4096-token import still stalled before the first microbatch finished. The corrected trainer rebuilds the relation-definition activations for backward after the source microbatches. This keeps the original planning budget and model while separating the two activation sets.",
     "Zero replacement outputs remove the trained v21 contributions on the five encoder branches and the previous slot residual at conversion. Preserving other parameter bytes does not preserve predictions.",
     "The H140 CPU probe measures isolated operator cost. Native GPU allocator peaks and whole-update time are determined by full optimizer replays.",
     "The archived v21 comparator used step 10598. Matching document manifests does not match rollout work. Where possible use an exact-source comparator to interpret a timing difference.",
@@ -26,7 +27,7 @@
   },
   "decision": null,
   "native54": {
-    "source_commit": "cf305d99330e199cac80054e88f42df73b1fe5fa",
+    "source_commit": "1aaecc76f873efd2a5faad9e342fdb5540318bc6",
     "conversion_format": "dre-v22-warm-start-1",
     "runtime_config_sha256": "69b1b30dc055f4200329823a6fcd1f8b4bd305767434603f44b9959a72486800",
     "replay_receipt": "/home/christos/dre-scratch/experiments/slot-born-v22/replay-results.json",
