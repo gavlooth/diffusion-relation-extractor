@@ -160,7 +160,7 @@ fn fresh_process_policy_persists_progressive_plans_without_reusing_accumulators_
                 .env("DRE_FRESH_ALLOCATION_TEST_ROOT",&output).env("DRE_FRESH_ALLOCATION_TEST_KIND",kind)
                 .output().unwrap();
             let fatal=matches!(kind,"uninitialized"|"illegal");
-            let expected_exit=if kind=="uninitialized" {101}else if fatal {UNRECORDED_EXIT}else {RECOVERABLE_EXIT};
+            let expected_exit=if kind=="uninitialized" {101}else if fatal||expected_documents==1 {UNRECORDED_EXIT}else {RECOVERABLE_EXIT};
             assert_eq!(child.status.code(),Some(expected_exit),"{kind}: {}",String::from_utf8_lossy(&child.stderr));
             assert!(!output.join("optimizer-or-save-after-fault").exists());
             assert_eq!(fs::read(output.join("latest-marker")).unwrap(),checkpoint);

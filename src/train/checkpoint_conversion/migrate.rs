@@ -54,15 +54,22 @@ fn clear_pending(tensors: &mut [Tensor]) {
 }
 
 fn copy_circuit_momentum(source: &Path, target: &Path, states: usize, clear: bool, device: &burn::prelude::Device) -> Result<bool, BundleError> {
-    let loaded = super::super::production_circuit_optimizer::CircuitMomentum::load(source, states, device);
-    let Ok(_) = loaded else {
-        // Schema evolved (e.g. WP-2.5 added EMA `reach` buffers): initialize clean zero momentum/pending.
-        super::super::production_circuit_optimizer::CircuitMomentum::zeros(states, device)
-            .save(target)
-            .map_err(weights_error)?;
-        return Ok(true);
-    };
-    let reader = Reader::from_file_exact(source.join(MOMENTUM)).map_err(weights_error)?;
+    use super::super::production_circuit_optimizer::CircuitMomentum;
+
+    let source_path = source.join(MOMENTUM);
+    match std::fs::symlink_metadata(&source_path) {
+        Ok(_) => {
+            CircuitMomentum::load(source, states, device)
+                .map_err(|error| weights_error(format!("{}: {error}", source_path.display())))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            CircuitMomentum::zeros(states, device).save(target).map_err(weights_error)?;
+            return Ok(true);
+        }
+        Err(error) => return Err(io(&source_path, error)),
+    }
+    let target_path = target.join(MOMENTUM);
+    let reader = Reader::from_file_exact(&source_path).map_err(weights_error)?;
     let (meta, scalars) = (reader.metadata().clone(), reader.scalars().clone());
     let mut tensors = reader.into_tensors().map_err(weights_error)?;
     validate_native_circuit_momentum(&tensors, states)?;
@@ -75,10 +82,10 @@ fn copy_circuit_momentum(source: &Path, target: &Path, states: usize, clear: boo
         .any(|nonzero| nonzero);
     if clear && had_pending {
         clear_pending(&mut tensors);
-        write_pack(&target.join(MOMENTUM), tensors, meta, scalars)?;
+        write_pack(&target_path, tensors, meta, scalars)?;
         return Ok(true);
     }
-    std::fs::copy(source.join(MOMENTUM), target.join(MOMENTUM)).map_err(|e| io(&target.join(MOMENTUM), e))?;
+    std::fs::copy(&source_path, &target_path).map_err(|e| io(&target_path, e))?;
     Ok(false)
 }
 
@@ -314,4 +321,29 @@ pub fn convert_migrate(
     temporary.sync()?;
     publish_new_bundle(&temporary.0, target)?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::super::production_circuit_optimizer::CircuitMomentum;
+
+    #[test]
+    fn circuit_momentum_migration_initializes_only_an_absent_file_cpu() {
+        let parent = std::env::temp_dir();
+        let source = TemporaryBundle::new(&parent).unwrap();
+        let target = TemporaryBundle::new(&parent).unwrap();
+        let device = burn::prelude::Device::ndarray();
+
+        assert!(copy_circuit_momentum(&source.0, &target.0, 2, false, &device).unwrap());
+        assert!(CircuitMomentum::load(&target.0, 2, &device).is_ok());
+
+        let corrupt = source.0.join(MOMENTUM);
+        std::fs::write(&corrupt, b"invalid momentum pack").unwrap();
+        let rejected = TemporaryBundle::new(&parent).unwrap();
+        let error = copy_circuit_momentum(&source.0, &rejected.0, 2, false, &device).unwrap_err();
+        assert!(error.to_string().contains("circuit momentum load"), "{error}");
+        assert!(!rejected.0.join(MOMENTUM).exists());
+        assert_eq!(std::fs::read(corrupt).unwrap().as_slice(), b"invalid momentum pack");
+    }
 }

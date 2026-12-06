@@ -255,6 +255,16 @@ mod budget_tests {
     }
 
     #[test]
+    fn query_reservations_change_encoder_row_placement_cpu() {
+        let limits=MicrobatchLimits {row_tokens:64,row_slots:32,max_padded_tokens:64,max_padded_slots:64,
+            length_bucket:16,max_document_tokens:64};
+        let reserved=plan(&[16,16],32,&limits);
+        let tokens_only=plan(&[16,16],0,&limits);
+        assert_eq!(reserved[0].placement,vec![vec![0],vec![1]]);
+        assert_eq!(tokens_only[0].placement,vec![vec![0,1]]);
+    }
+
+    #[test]
     fn short_document_188_replay_uses_budgets_instead_of_eight_document_splits_cpu() {
         let plans=plan(&[44;188],256,&limits());
         assert!(plans.len()<=6,"188 short documents should need at most six physical batches, got {}",plans.len());

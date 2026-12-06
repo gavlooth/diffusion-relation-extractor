@@ -512,7 +512,14 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
-    let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior],false).unwrap();
+    let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,std::slice::from_ref(&prior),true).unwrap();
+    let plain_state=state.detached_for(false);
+    let plain=head.valid().step_with_count_inputs(&plan,&plan.tensors(&device).without_autodiff(),
+        &plain_source_cache(&cache),&context.without_autodiff(),&relations.clone().inner(),&domains,
+        &plain_state,plain_state.reference(),1.0,&[prior],false).unwrap();
+    assert_eq!(host(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().inner()),
+        host(plain.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone()));
+    assert!(plain.remask_logits.is_none());
     let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,lowest_hidden:None}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
     // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with
@@ -573,6 +580,12 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let grads=GradientsParams::from_grads(count_nll.backward(),&head);
     let residual=host(grads.get::<2>(head.count_output.weight.id).expect("trusted pre-birth count reaches residual weights"));
     assert!(residual.iter().all(|v|v.is_finite()) && residual.iter().any(|&v|v!=0.0));
+    let revision=remask_loss(pre.remask_logits.unwrap(),&[[Some(true);CHAIN_FIELDS],[Some(false);CHAIN_FIELDS],[None;CHAIN_FIELDS]]);
+    let grads=revision.sum().backward();
+    assert!(pre.hidden.grad(&grads).is_none());
+    let grads=GradientsParams::from_grads(grads,&head);
+    assert!(grads.get::<2>(head.remask_out.weight.id).is_some());
+    assert!(grads.get::<2>(head.count_output.weight.id).is_none());
 }
 
 /// T09 keeps the original full target, weighting only the forward survivors' hidden
@@ -733,7 +746,7 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
                 let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &relations, &device, false).unwrap();
-                soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
+                soft[usize::from(closed)] = objective.denoising_metrics[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");
             }
@@ -798,7 +811,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
-        for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
+        for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
     let (scored,beyond)=(metrics[M::CountTargets as usize],metrics[M::CountOverflows as usize]);
@@ -857,7 +870,7 @@ fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
         let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
-        for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
+        for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(2.0,0.0));
     assert_eq!((metrics[M::LabelledFacts as usize],metrics[M::PreBirthSlots as usize],metrics[M::AssignedFacts as usize]),(4.0,2.0,2.0),
@@ -927,8 +940,8 @@ fn batched_objective_equals_each_document_alone_cpu(){
     let sum=|values:Vec<Vec<f32>>|values.into_iter().reduce(|a,b|a.iter().zip(&b).map(|(a,b)|a+b).collect()).unwrap();
     // The linker's dropout draws from the device's random stream, whose order differs between a
     // batch and its documents alone: the total without the linker term is the objective metric.
-    let metrics=host(together.denoising_metrics.clone().inner());
-    let alone_metrics=alone.iter().map(|objective|host(objective.denoising_metrics.clone().inner())).collect::<Vec<_>>();
+    let metrics=together.denoising_metrics;
+    let alone_metrics=alone.iter().map(|objective|objective.denoising_metrics).collect::<Vec<_>>();
     for (row,values) in alone_metrics.iter().enumerate() {
         let (nll,weighted,extra)=(values[M::TargetNll as usize],values[M::WeightedNll as usize],values[M::ForwardHiddenExtraNll as usize]);
         close(&[weighted],&[nll+extra],"per-document exact partition");
@@ -940,7 +953,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
     }
     let set=[M::Microbatches,M::SoftMaskScaleRelation,M::SoftMaskSteepnessRelation,M::SoftMaskCentreRelation,M::SoftMaskScaleEndpoint,
         M::SoftMaskSteepnessEndpoint,M::SoftMaskCentreEndpoint,M::SoftEvidenceRelation,M::SoftEvidenceEndpoint].map(|metric|metric as usize);
-    let summed=sum(alone_metrics.clone());
+    let summed=sum(alone_metrics.iter().map(|metrics|metrics.to_vec()).collect());
     for index in (0..JOINT_METRIC_WIDTH).filter(|&index|index!=M::LinkerLoss as usize) {
         let expected=if set.contains(&index) {alone_metrics[0][index]} else {summed[index]};
         close(&[metrics[index]],&[expected],&format!("metric {index} (alone: {:?})",alone_metrics.iter().map(|metrics|metrics[index]).collect::<Vec<_>>()));
@@ -1216,7 +1229,7 @@ fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
         _ => panic!("held byte law inventory differs"),
     }
     check.close(&host(expected.total.inner()), &host(actual.total.inner()), "total loss");
-    check.close(&host(expected.denoising_metrics.inner()), &host(actual.denoising_metrics.inner()), "denoising metrics");
+    check.close(&expected.denoising_metrics, &actual.denoising_metrics, "denoising metrics");
     check.close(&host(expected.relation_gradient.unwrap()), &host(actual.relation_gradient.unwrap()), "relation input gradient");
     // Compare the parameters of the denoiser exercised by both exposure schedules.
     let compared = check.gradients(
@@ -1261,7 +1274,7 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device,real_enco
     let mismatches=Mismatches::new(2e-5);
     for (micro,(a,b)) in reference.iter().zip(&once).enumerate() {
         mismatches.close(&host(a.total.clone().inner()),&host(b.total.clone().inner()),&format!("microbatch {micro} total"));
-        mismatches.close(&host(a.denoising_metrics.clone().inner()),&host(b.denoising_metrics.clone().inner()),&format!("microbatch {micro} metrics"));
+        mismatches.close(&a.denoising_metrics,&b.denoising_metrics,&format!("microbatch {micro} metrics"));
         assert!(a.relation_gradient.is_none(),"the reference's definitions are no leaf");
     }
     fn gradients(objective:&JointObjective)->&GradientsParams {objective.gradients.as_ref().expect("an attached objective has gradients")}
@@ -1302,8 +1315,8 @@ fn listed_documents_objective_equals_the_whole_call(device:Device){
     let (whole,listed)=(run(true),run(false));
     let mismatches=Mismatches::new(1e-5);
     mismatches.close(&host(whole.total.clone().inner()),&host(listed.total.clone().inner()),"total");
-    let metrics=host(whole.denoising_metrics.clone().inner());
-    mismatches.close(&metrics,&host(listed.denoising_metrics.clone().inner()),"metrics");
+    let metrics=whole.denoising_metrics;
+    mismatches.close(&metrics,&listed.denoising_metrics,"metrics");
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
     assert!(metrics[M::DetachedPasses as usize]>0.0,"own documents run detached exposure");
     let flows=|objective:&JointObjective|objective.circuit_flows.as_ref().map(|flows|{
@@ -1367,7 +1380,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
-        for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
+        for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
 }
@@ -1440,7 +1453,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     };
     let (plain,read)=(run(false),run(true));
     assert!(plain.count_states.is_empty());
-    let metrics=host(plain.denoising_metrics.clone().inner());
+    let metrics=plain.denoising_metrics;
     assert!(read.gradients.is_none(),"a read ends at the decision pass, before any objective");
     let states=&read.count_states;
     for (index,example) in examples.iter().enumerate() {

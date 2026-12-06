@@ -5,7 +5,7 @@
 //! only its own slot, and every unsupplied field remains revisable until the document ends.
 //! First and terminal legal readouts include pooling, constraint projection and entity linking.
 //! The source encoding is immutable; gold diagnostics never participate in decoding.
-use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path,time::Instant};
+use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path,rc::Rc,time::Instant};
 use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
@@ -24,7 +24,7 @@ use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::Token
 use crate::reverse::{CallLaw,CallReport,Condition,FieldValue,TrajectoryState,reverse_call};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
-use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
+use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldCall,GoldLikelihoodRun};
 mod steps;
 mod terminal;
 mod selection;
@@ -350,7 +350,7 @@ pub(crate) struct ExampleRequest<'a> {
     pub facts:Option<&'a [dre_relations::factor_constraints::EntityFacts]>,pub limits:ExtractionLimits,
 }
 /// A gold-measured call: its number, the batch's content step and state, and the document's row.
-type GoldStep=(usize,TripletStep,MaskedState,usize);
+type GoldStep=(usize,Rc<(TripletStep,MaskedState)>,usize);
 
 /// One document's progress through a batched extraction.
 struct DocumentRun<'a> {
@@ -916,7 +916,9 @@ impl Extractor {
         let mut active=runs.iter_mut().filter_map(|run|run.as_mut().ok()).collect::<Vec<_>>();
         if !active.is_empty() {
             if let Err(error)=self.run_batch(&mut active,relations) {
-                for run in &mut active {run.error.get_or_insert_with(||ExtractError::Output(error.clone()));}
+                for run in active.iter_mut().filter(|run| !run.done) {
+                    run.error.get_or_insert_with(|| ExtractError::Output(error.clone()));
+                }
             }
         }
         runs.into_iter().map(|run|run.and_then(|run|self.finish_document(run))).collect()
@@ -1066,9 +1068,11 @@ impl Extractor {
             let soft=soft_mask_statistics(&step,&state,&owners).map_err(|error|error.to_string())?;
             let documents=step.call.documents().to_vec();
             let mut calls=Vec::new();
+            let mut gold_frame=None;
             for run in runs.iter_mut().filter(|run|!run.done) {
                 if run.request.gold.is_some() && births[run.runs[0].row].is_some() {
-                    run.current_gold=Some((call+1,step.clone(),state.clone(),run.runs[0].row));
+                    let frame=gold_frame.get_or_insert_with(||Rc::new((step.clone(),state.clone())));
+                    run.current_gold=Some((call+1,Rc::clone(frame),run.runs[0].row));
                 }
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     if let Some(birth)=births[row.row].as_ref() {calls.push(RowCall{document:row.row,trajectory,host:&mut row.host,births:birth,rng:&mut row.rng});}
@@ -1117,9 +1121,7 @@ impl Extractor {
                 statistics.call_ms=call_started.elapsed().as_secs_f64()*1000.0;
             }
             for run in runs.iter_mut().filter(|run|!run.done) {
-                let readout_started=Instant::now();
-                if let Err(error)=self.document_readout(run,call,&frame.reference) {run.error=Some(error);run.done=true;continue;}
-                if let Some(last)=run.refinement.steps.last_mut() {last.readout_ms=readout_started.elapsed().as_secs_f64()*1000.0;}
+                if let Err(error)=self.document_readout(run,call,&frame.reference) {run.error=Some(error);run.done=true;}
             }
             if let Some(operations)=call_operations {
                 eprintln!("{}",serde_json::json!({"kind":"extract_call","call":call,"rows_active":rows_active(runs).len(),
@@ -1141,6 +1143,15 @@ impl Extractor {
         run.step_checks.push(check);
         let limits=run.request.request.limits;
         if limits.deadline.is_some_and(|deadline|Instant::now()>=deadline){run.termination=ExtractionExit::Deadline;run.done=true;return Ok(());}
+        let terminal=run.runs.iter().all(|row|row.exit.is_some());
+        let settled=run.zero_growth==Some(true)&&run.settled.is_none();
+        if run.first.is_some() && !settled && !terminal && limits.deadline.is_none() &&
+            !dre_core::profile::component_profile_enabled() {
+            if run.zero_growth==Some(false) {run.settled=None;}
+            if let Some(gold)=run.current_gold.take() {run.terminal_gold=Some(gold);}
+            return Ok(());
+        }
+        let readout_started=Instant::now();
         let documents=run.runs.iter().map(|row|row.draw.clone().expect("all trajectories completed their first content draw")).collect::<Vec<_>>();
         let queries=run.runs.iter().map(|row|row.host.slots).max().unwrap_or(0);
         let boundaries=reference.document_boundaries(reference.document_index(run.runs[0].row,0)
@@ -1152,12 +1163,17 @@ impl Extractor {
         let completed_at=Instant::now();
         if limits.deadline.is_some_and(|deadline|completed_at>=deadline){run.termination=ExtractionExit::Deadline;run.done=true;return Ok(());}
         legal.readout.completed_ms=completed_at.duration_since(run.started).as_secs_f64()*1000.0;
+        if let Some(statistics)=run.refinement.steps.last_mut() {
+            statistics.readout_ms=readout_started.elapsed().as_secs_f64()*1000.0;
+            statistics.pooled_drawn_facts=Some(documents.iter().flatten()
+                .filter(|fact|fact[RELATION]!=run.ontology.no_relation).count() as u64);
+        }
         let current_gold=run.current_gold.take();
         if run.first.is_none(){run.first=Some(legal.readout.clone());run.first_gold=current_gold.clone();}
         growth_free(&mut run.settled,run.zero_growth,||(legal.readout.clone(),current_gold.clone()));
         if current_gold.is_some(){run.terminal_gold=current_gold;}
         run.completed=Some(legal);
-        if run.runs.iter().all(|row|row.exit.is_some()) {
+        if terminal {
             run.termination=document_termination(run.runs.iter().map(|row|row.exit));
             run.done=true;
         }
@@ -1179,44 +1195,52 @@ impl Extractor {
             None=>return Err(ExtractError::NoReadout{reason:termination,refinement:Box::new(refinement),elapsed_ms}),
         };
         // Gold is consulted only after decoding/readout and outside inference timing.
-        let gold=request.gold;
-        let diagnostic_started=gold.map(|_|Instant::now());
         let mentions=supplied.as_deref();
-        let queries=std::cell::Cell::new(crate::train::production_loop::gold_likelihood::GoldQueries::default());
-        let measure=|calls:&[&Option<GoldStep>]|->Result<Option<DocumentGoldLikelihood>,ExtractError>{
-            let (Some(example),Some(Some((_,step,_,row))))=(gold,calls.first()) else {return Ok(None);};
-            let mut run=GoldLikelihoodRun::new(&self.config,example,&step.context,*row).map_err(output)?;
-            let mut measured=None;
-            for (call,step,state,row) in calls.iter().copied().flatten() {
-                if measured==Some(*call) {continue;}
-                run.measure(*call,step,state,*row,mentions).map_err(output)?;
-                measured=Some(*call);
-            }
-            self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
-            let mut total=queries.get();
-            total.calls+=run.queries.calls;total.conditioning+=run.queries.conditioning;total.slot_queries+=run.queries.slot_queries;
-            total.score_evaluations+=run.queries.score_evaluations;total.reveal_queries+=run.queries.reveal_queries;
-            queries.set(total);
-            Ok(Some(run.finish()))
-        };
-        let gold_likelihood=if gold.is_some() {
+        let gold_likelihood=if let Some(example)=request.gold {
+            let diagnostic_started=Instant::now();
             let reads=dre_core::profile::host_readback_counts();
             let profile=dre_core::profile::component("extract_gold_measurement",||self.device.clone());
             let fusion=dre_core::profile::component_profile_enabled().then(dre_core::profile::fusion_counts);
-            let mut result=measure(&[&first_gold,&terminal_gold])?
-                .ok_or_else(||output("a completed readout has its gold call".into()))?;
-            // The same gold facts placed at the growth-free call, then scored at the terminal call.
-            let settled_gold=settled.as_ref().and_then(|(_,gold)|gold.clone());
-            result.settled_calls=measure(&[&settled_gold,&terminal_gold])?.map_or_else(Vec::new,|run|run.calls);
+            let first=first_gold.as_ref().ok_or_else(||output("a completed readout has its first gold call".into()))?;
+            let terminal=terminal_gold.as_ref().ok_or_else(||output("a completed readout has its terminal gold call".into()))?;
+            let anchor=settled.as_ref().and_then(|(_,gold)|gold.as_ref());
+            let new_run=|(_,frame,row):&GoldStep| GoldLikelihoodRun::new(&self.config,example,&frame.0.context,*row).map_err(output);
+            let measure=|run:&mut GoldLikelihoodRun,(call,frame,row):&GoldStep|
+                run.measure(*call,&frame.0,&frame.1,*row,mentions).map_err(output);
+            let mut initial=new_run(first)?;
+            if first.0!=terminal.0 {measure(&mut initial,first)?;}
+            let mut shifted=if let Some(anchor)=anchor.filter(|anchor|anchor.0!=first.0) {
+                let mut run=new_run(anchor)?;
+                if anchor.0!=terminal.0 {measure(&mut run,anchor)?;}
+                Some(run)
+            } else {None};
+            let (call,frame,row)=terminal;
+            initial.measure_paired(shifted.as_mut(),*call,&frame.0,&frame.1,*row,mentions).map_err(output)?;
+            self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
+            let mut queries=initial.queries;
+            if let Some(run)=&shifted {
+                queries.calls+=run.queries.calls;
+                queries.conditioning+=run.queries.conditioning;
+                queries.slot_queries+=run.queries.slot_queries;
+                queries.score_evaluations+=run.queries.score_evaluations;
+                queries.reveal_queries+=run.queries.reveal_queries;
+            }
+            let mut result=initial.finish();
+            // The growth-free and terminal calls can share a frame and still form a pair.
+            result.settled_calls=match (anchor,shifted) {
+                (Some(_),Some(run))=>paired_gold_calls(run.finish().calls),
+                (Some(_),None)=>paired_gold_calls(result.calls.clone()),
+                (None,_)=>Vec::new(),
+            };
             drop(profile);
-            result.elapsed_ms=diagnostic_started.expect("the diagnostic clock starts before measurement").elapsed().as_secs_f64()*1000.0;
+            result.elapsed_ms=diagnostic_started.elapsed().as_secs_f64()*1000.0;
             // H099 part B: the measurement's cost per document (it runs after decoding, outside the deadline),
             // with the tensor operations the fusion server registered and the blocks it ran.
             if dre_core::profile::component_profile_enabled() {
                 let reads=dre_core::profile::host_readback_counts().since(reads);
                 let fusion=dre_core::profile::fusion_counts().since(fusion.unwrap_or_default());
                 eprintln!("{}",serde_json::json!({"kind":"gold_measurement","document":request.id,
-                    "labelled_facts":result.labelled_facts,"queries":queries.get(),"host_reads":reads.calls,
+                    "labelled_facts":result.labelled_facts,"queries":queries,"host_reads":reads.calls,
                     "host_read_seconds":reads.seconds,"operations":fusion.operations,"blocks":fusion.blocks,
                     "seconds":result.elapsed_ms/1000.0}));
             }
@@ -1310,6 +1334,11 @@ impl Extractor {
         readout.predictions=output.relations.iter().map(|fact|[fact.subject_entity_id.clone(),fact.predicate_id.clone(),fact.object_entity_id.clone()]).collect();
         Ok(LegalReadout{output,slots:reports,diagnostics,output_diagnostics,readout})
     }
+}
+
+fn paired_gold_calls(mut calls:Vec<GoldCall>)->Vec<GoldCall>{
+    if let [call]=calls.as_slice() {calls.push(call.clone());}
+    calls
 }
 
 /// Every pooled fact of a readout with its trajectory frequency and whether it was emitted.

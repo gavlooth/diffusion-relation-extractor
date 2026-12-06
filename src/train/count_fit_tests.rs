@@ -4,6 +4,7 @@
 //! that training resumes from.
 use super::*;
 use burn::store::burn_pack::Reader;
+use dre_relations::triplet_head::COUNT_POOL_HEADS;
 use rand::Rng;
 use crate::train::checkpoint_bundle::{WEIGHTS_FILE, load_bundle, write_weights_copy};
 use crate::train::production_checkpoint::OPTIMIZER_FILE as OPTIMIZER_FILE_NAME_FOR_TESTS;
@@ -48,7 +49,7 @@ fn planted_states(count: usize, hidden: usize, seed: u64) -> Vec<(CountState, Ve
         let (mut draw, mut target) = (rng.random::<f64>(), support - 1);
         for (m, log_q) in law.iter().enumerate() { draw -= log_q.exp(); if draw <= 0.0 { target = m; break; } }
         (CountState { example: 0, key: 0, own: true, call: 0, level: 0.5, slots: n_hat, n_hat, empty_mass: 0.0, max_slots: 12,
-            pooled: (0..2 * hidden).map(|_| rng.random::<f32>() - 0.5).collect(), prior_log_masses: prior, gold: n_hat + target,
+            pooled: (0..2 * COUNT_POOL_HEADS * hidden).map(|_| rng.random::<f32>() - 0.5).collect(), prior_log_masses: prior, gold: n_hat + target,
             covered: n_hat, revealed_covered: 0, target: Some(target), beyond_capacity: false,
             measures: StateMeasures::default(), change: StateMeasures::default(), scalars }, law)
     }).collect()
@@ -122,6 +123,38 @@ fn count_network_at_zero_output_is_the_prior_cpu() {
     }
 }
 
+#[test]
+fn count_fit_reset_preserves_attention_pooler_parameters_cpu() {
+    let (_, config) = fixture_config();
+    let device = Device::ndarray();
+    let mut model = config.init(&device).unwrap();
+    let denoiser = &mut model.denoiser;
+    let prepare = |layer: &mut burn::nn::Linear, value: f32| {
+        layer.weight = layer.weight.clone().map(|weight| weight * 0.0 + value);
+        layer.bias = layer.bias.take().map(|bias| bias.map(|bias| bias * 0.0 - value));
+    };
+    prepare(&mut denoiser.count_doc_pool, 0.25);
+    prepare(&mut denoiser.count_slot_pool, 0.5);
+    prepare(&mut denoiser.count_output, 1.0);
+    let snapshot = |layer: &burn::nn::Linear| {
+        let weight = layer.weight.val().into_data().try_to_vec_as::<f32>().unwrap();
+        let bias = layer.bias.as_ref().map(|param| {
+            (param.id, param.val().into_data().try_to_vec_as::<f32>().unwrap())
+        });
+        (layer.weight.id, weight, bias)
+    };
+    let document = snapshot(&denoiser.count_doc_pool);
+    let slots = snapshot(&denoiser.count_slot_pool);
+    let output_id = denoiser.count_output.weight.id;
+
+    reset_fit_network(denoiser, &device);
+
+    assert_eq!(snapshot(&denoiser.count_doc_pool), document);
+    assert_eq!(snapshot(&denoiser.count_slot_pool), slots);
+    assert_eq!(denoiser.count_output.weight.id, output_id);
+    assert!(denoiser.count_output.weight.val().into_data().iter::<f32>().all(|value| value == 0.0));
+}
+
 fn inventory() -> Value {
     let row = |index: usize, split: &str| json!({"record_sha256": format!("{index:064x}"), "text_sha256": format!("{:064x}", index + 1000),
         "source": "redocred", "language": "en", "id": format!("doc-{index}"), "split": split, "facts": []});
@@ -171,7 +204,7 @@ fn count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu() {
     let hidden = copy.config.denoiser.hidden;
     let mut rng = StdRng::seed_from_u64(4);
     let states = (0..6).map(|n_hat| CountState { example: 0, key: 0, own: true, call: 0, level: 0.5, slots: n_hat, n_hat, empty_mass: 0.0,
-        max_slots: 12, pooled: (0..2 * hidden).map(|_| rng.random::<f32>()).collect(), prior_log_masses: (0..7).map(|m| -(m as f64)).collect(),
+        max_slots: 12, pooled: (0..2 * COUNT_POOL_HEADS * hidden).map(|_| rng.random::<f32>()).collect(), prior_log_masses: (0..7).map(|m| -(m as f64)).collect(),
         gold: n_hat, covered: n_hat, revealed_covered: 0, target: Some(0), beyond_capacity: false,
         measures: StateMeasures::default(), change: StateMeasures::default(),
         scalars: (0..COUNT_SCALARS).map(|_| rng.random::<f32>()).collect() }).collect::<Vec<_>>();
@@ -187,7 +220,10 @@ fn count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu() {
     for (name, tensor) in &old {
         let same = tensor.to_bytes().unwrap()[..] == new[name].to_bytes().unwrap()[..];
         assert_eq!(tensor.param_id, new[name].param_id, "{name}");
-        assert_eq!(same, !name.starts_with("denoiser.count_"), "{name}: only the count network changes");
+        let fitted = ["count_document.", "count_slot.", "count_first.", "count_second.", "count_output."]
+            .into_iter().any(|layer| name.strip_prefix("denoiser.").is_some_and(|name| name.starts_with(layer)))
+            || name == "denoiser.count_gates";
+        assert_eq!(same, !fitted, "{name}: only the fitted layers change");
     }
     for file in [OPTIMIZER_FILE_NAME_FOR_TESTS, "resume.json", "optimizer_inventory.json"] {
         assert_eq!(std::fs::read(source.join(file)).unwrap(), std::fs::read(target.join(file)).unwrap(), "{file} is copied unchanged");
@@ -253,7 +289,7 @@ fn count_fit_law_from_written_inputs_equals_the_read_law_cpu() {
     model.denoiser.count_output.weight = model.denoiser.count_output.weight.clone().map(|weight| weight.random_like(burn::tensor::Distribution::Normal(0.0, 0.5)));
     let hidden = config.denoiser.hidden;
     let mut rng = StdRng::seed_from_u64(8);
-    let states = (0..5).map(|n_hat| CountState { n_hat, slots: n_hat + 2, pooled: (0..2 * hidden).map(|_| rng.random::<f32>() - 0.5).collect(),
+    let states = (0..5).map(|n_hat| CountState { n_hat, slots: n_hat + 2, pooled: (0..2 * COUNT_POOL_HEADS * hidden).map(|_| rng.random::<f32>() - 0.5).collect(),
         prior_log_masses: (0..9).map(|m| -0.3 * m as f64 - 0.1 * n_hat as f64).collect(), target: Some(n_hat % 3),
         scalars: (0..COUNT_SCALARS).map(|_| rng.random::<f32>() * 3.0).collect(), ..state(n_hat, false) }).collect::<Vec<_>>();
     let refs = states.iter().collect::<Vec<_>>();

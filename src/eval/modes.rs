@@ -510,7 +510,8 @@ pub(super) fn document_map<I: Sync, O: Send>(
 }
 
 /// Consecutive examples whose rows (documents × trajectories, each padded to the batch's longest
-/// document) fit `max_padded_tokens`; a document over the budget forms a batch of its own.
+/// document) fit `max_padded_tokens`. Dispatch the longest batches first without changing the
+/// padded shape seen by any document.
 pub(crate) fn extraction_batches(examples:&[ProductionExample],trajectories:usize,max_padded_tokens:usize)->Vec<std::ops::Range<usize>>{
     let mut batches=Vec::new();let (mut start,mut longest)=(0,0);
     for (index,example) in examples.iter().enumerate() {
@@ -520,7 +521,16 @@ pub(crate) fn extraction_batches(examples:&[ProductionExample],trajectories:usiz
         } else {longest=tokens;}
     }
     if start<examples.len() {batches.push(start..examples.len());}
+    batches.sort_by_key(|range| std::cmp::Reverse(
+        examples[range.clone()].iter().map(|example| example.tokenized.len()).max().unwrap_or(0)
+    ));
     batches
+}
+
+/// Restore cohort order after dispatch in token-length order.
+pub(super) fn ordered_batch_results<T>(mut results: Vec<(usize, Vec<T>)>) -> Vec<T> {
+    results.sort_unstable_by_key(|(start, _)| *start);
+    results.into_iter().flat_map(|(_, batch)| batch).collect()
 }
 
 /// Invalid supplied entity inputs are counted diagnostic skips. Backend, numerical,
@@ -545,10 +555,10 @@ pub(super) fn mode_document_map<O:Send>(pool:&rayon::ThreadPool,examples:&[Produ
         }).collect::<Result<Vec<_>,String>>()?;
         let done=finished.fetch_add(batch.len(),std::sync::atomic::Ordering::Relaxed)+batch.len();let elapsed=started.elapsed().as_secs_f64();
         eprintln!("{mode:?} {done}/{total} documents, {elapsed:.0} s elapsed, about {:.0} s remaining",elapsed/done as f64*(total-done) as f64);
-        Ok(outcomes)
+        Ok((range.start,outcomes))
     })?;
     let mut documents=Vec::with_capacity(total);let mut failures=Vec::new();
-    for outcome in outcomes.into_iter().flatten() {match outcome {Ok(document)=>documents.push(document),Err(failure)=>failures.push(failure)}}
+    for outcome in ordered_batch_results(outcomes) {match outcome {Ok(document)=>documents.push(document),Err(failure)=>failures.push(failure)}}
     Ok((documents,failures))
 }
 
@@ -1175,7 +1185,7 @@ mod tests {
             Err(ExtractError::Entity(format!("record-specific error: {}",example.record.id)))
         }else{Ok(example.record.id.clone())}).collect::<Vec<_>>();
         let pool=rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
-        for (workers,batches) in [(1,vec![0..1,1..2,2..3,3..4]),(3,vec![0..2,2..4]),(1,vec![0..4])]{
+        for (workers,batches) in [(1,vec![0..1,1..2,2..3,3..4]),(3,vec![2..4,0..2]),(1,vec![0..4])]{
             let (documents,failures)=mode_document_map(&pool,&examples,workers,ExtractionMode::ProvidedEntities,&batches,&evaluate).unwrap();
             assert_eq!(documents,vec!["good-a","good-b"]);
             assert_eq!(failures.len(),2);

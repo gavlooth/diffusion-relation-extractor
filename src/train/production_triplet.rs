@@ -9,7 +9,7 @@ use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet,CHAIN_FI
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
 use dre_relations::count_features::StateMeasures;
-use crate::train::production_circuit_optimizer::UpdateFlows;
+use crate::train::production_circuit_optimizer::{UpdateFlows,sum_microbatch_flows};
 
 #[cfg(test)]
 thread_local! {
@@ -324,6 +324,16 @@ fn exposure_cache(cache: &TripletSourceCache, rows: &[usize]) -> TripletSourceCa
         doc_offsets: (0..rows.len()).collect(),
         token_priors: cache.token_priors.as_ref().map(|fields| fields.each_ref().map(|tensor| tensor.clone().select(0, at.clone()))),
         span_band: cache.span_band.as_ref().map(|tensor| tensor.clone().select(0, at)),
+    }
+}
+
+fn plain_source_cache(cache: &TripletSourceCache) -> TripletSourceCache {
+    TripletSourceCache {
+        early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
+        relay_slots_per_document:cache.relay_slots_per_document,relay_docs_per_row:cache.relay_docs_per_row,
+        projected_relays:cache.projected_relays.clone().map(Tensor::inner),doc_offsets:cache.doc_offsets.clone(),
+        token_priors:cache.token_priors.clone().map(|p|p.map(Tensor::inner)),
+        span_band:cache.span_band.clone().map(Tensor::inner),
     }
 }
 
@@ -756,6 +766,16 @@ pub(super) fn opening_trace_record(step:usize,row:usize,key:u64,call:usize,slots
         "cf_next_level":counterfactual_plan.next_level,"cf_terminal":counterfactual_plan.terminal||counterfactual_plan.cap_terminal})
 }
 
+fn soft_parameter_metrics(model:&RelationExtractor)->Tensor<1> {
+    use dre_relations::triplet_head::{soft_evidence_strength,soft_mask_scalars};
+    let denoiser=&model.denoiser;
+    let mut values=Vec::with_capacity(7);
+    values.extend(soft_mask_scalars(&denoiser.soft_mask_relation).map(Tensor::inner));
+    values.extend(soft_mask_scalars(&denoiser.soft_mask_endpoint).map(Tensor::inner));
+    values.push(soft_evidence_strength(denoiser.soft_evidence.val()).inner());
+    Tensor::cat(values,0)
+}
+
 /// Every document of the microbatch is one row of each head, chain and circuit call (padded to
 /// the longest document): the launches of an update do not grow with its documents. Each row
 /// keeps its own exposure trajectory, slot count, decisions and stop; a row that stopped its
@@ -771,7 +791,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let device=&encoded.h_final.device();
     let denoising_phase=profile::phase("denoising_pass",||device.clone());
     let mut result=JointObjective::zero(device,tokens);
-    let mut metric=vec![0.0f32;JOINT_METRIC_WIDTH];
+    let mut metric=[0.0f32;JOINT_METRIC_WIDTH];
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
     let mut count_states:Vec<CountState>=Vec::new();
@@ -879,13 +899,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             // clock crosses its occurrence's sampled level. Never force births to fit gold.
             let detached=model.denoiser.valid();
             let mut rngs=docs.iter().map(|doc|StdRng::seed_from_u64(doc.key)).collect::<Vec<_>>();
-            let full_cache = TripletSourceCache {
-                early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
-                relay_slots_per_document:cache.relay_slots_per_document,relay_docs_per_row:cache.relay_docs_per_row,
-                projected_relays:cache.projected_relays.clone().map(|t|t.inner()),doc_offsets:cache.doc_offsets.clone(),
-                token_priors:cache.token_priors.clone().map(|p|p.map(|t|t.inner())),
-                span_band:cache.span_band.clone().map(|t|t.inner()),
-            };
+            let full_cache = plain_source_cache(&cache);
             let plain_relations=relations.clone().inner();
             let create = |originals| ExposureRows::new(originals, &layout.host, &plain, &allowed);
             let initial_rows = if compact { own_rows } else { (0..rows).collect() };
@@ -1074,8 +1088,26 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let pre_profile=dre_core::profile::component("attached_pre_opening",||device.clone());
         let before=counts.clone();
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
-        let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
-            &slots.domains,&state,&slots.reference,1.0,&priors,!read_counts)?;
+        let queries=slots.plan.slots_per_row();
+        let revision_rows=docs.iter().enumerate().map(|(row,doc)|{
+            !read_counts&&doc.own&&(row*queries..row*queries+before[row]).any(|owner|{
+                state.revealed_indices()[owner].iter().zip(&state.supplied_indices()[owner])
+                    .any(|(revealed,supplied)|revealed.is_some()&&supplied.is_none())
+            })
+        }).collect::<Vec<_>>();
+        let train_remasking=revision_rows.contains(&true);
+        // Trusted count NLL also trains the source and slot features through both poolers.
+        // Keep that graph on rows with count supervision, and keep H139's own parameter graph.
+        let plain_pre=device.is_autodiff() && !train_remasking && (read_counts||docs.iter().all(|doc|!doc.complete));
+        let plain_denoiser=plain_pre.then(||model.denoiser.valid());
+        let plain_state=plain_pre.then(||state.detached_for(false));
+        let pre=if let (Some(denoiser),Some(plain))=(&plain_denoiser,&plain_state) {
+            denoiser.step_with_count_inputs(&slots.plan,&slots.slots.without_autodiff(),&plain_source_cache(&cache),
+                &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains,plain,plain.reference(),1.0,&priors,false)?
+        }else{
+            model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
+                &slots.domains,&state,&slots.reference,1.0,&priors,train_remasking)?
+        };
         #[cfg(test)]
         if EXPOSURE_SHAPES.with(|shapes| shapes.borrow().is_some()) {
             EXPOSURE_RESULT.with(|capture| *capture.borrow_mut() = Some((state.clone(), state.held_rows(&pre))));
@@ -1086,36 +1118,35 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             lowest_hidden:if docs[row].own {trajectories[row].lowest_hidden_level()} else {forward_lowest_hidden(&docs[row].survivors)}})
             .collect::<Vec<_>>(),rng_seed)?;
         let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
-        let queries=slots.plan.slots_per_row();
         let mut duplicate_slots=Vec::with_capacity(rows);
         let mut covered=Vec::with_capacity(rows);
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
         let mut revisions=pre.remask_logits.as_ref().map(|_|vec![[None;CHAIN_FIELDS];rows*queries]);
-        let final_inputs=if read_counts{Some(model.denoiser.count_law_inputs(&slots.plan,&slots.context,&pre,&state,&priors)?)}else{None};
+        let final_inputs=if read_counts {
+            let denoiser=plain_denoiser.as_ref().unwrap_or(&model.denoiser);
+            Some(denoiser.count_law_inputs(&slots.plan,&pre.context,&pre,plain_state.as_ref().unwrap_or(&state),&priors)?)
+        } else {None};
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*queries..row*queries+before[row];
             let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners,&doc.gold)}else{[doc.survivors.len(),0,0]};
-            if let Some(revisions)=&mut revisions && doc.own {
+            if let Some(revisions)=&mut revisions && revision_rows[row] {
                 let owners=row*queries..row*queries+before[row];
-                if owners.clone().any(|owner|state.revealed_indices()[owner].iter().any(Option::is_some)) {
-                    let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,
-                        None,rng_seed,doc.key);
-                    let mut complete_keepers=vec![None;doc.gold.len()];
-                    for owner in owners.clone() {
-                        let full=state.owner_conditioning(owner);
-                        if full.iter().all(Option::is_some)&&full[0]!=Some(state.no_relation) {
-                            for (g,fact) in doc.gold.iter().enumerate() {
-                                if complete_keepers[g].is_none()&&agreeing_aliases(&state,owner,fact,&full).next().is_some() {
-                                    complete_keepers[g]=Some(owner);
-                                }
+                let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,None,rng_seed,doc.key);
+                let mut complete_keepers=vec![None;doc.gold.len()];
+                for owner in owners.clone() {
+                    let full=state.owner_conditioning(owner);
+                    if full.iter().all(Option::is_some)&&full[0]!=Some(state.no_relation) {
+                        for (g,fact) in doc.gold.iter().enumerate() {
+                            if complete_keepers[g].is_none()&&agreeing_aliases(&state,owner,fact,&full).next().is_some() {
+                                complete_keepers[g]=Some(owner);
                             }
                         }
                     }
-                    for (owner,placement) in owners.zip(placed) {
-                        revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),&doc.gold,&complete_keepers,doc.complete)?;
-                    }
+                }
+                for (owner,placement) in owners.zip(placed) {
+                    revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),&doc.gold,&complete_keepers,doc.complete)?;
                 }
             }
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
@@ -1158,10 +1189,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
-            let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
+            let pre_state=plain_state.as_ref().unwrap_or(&state);
+            let marginals=pre.own_canonical_marginals(pre_state,pre_state.reference())?;
             // Documents without the coin keep no soft mask.
-            let mask=pre.soft_mask(&marginals,&slots.reference)
+            let mask=pre.soft_mask(&marginals,pre_state.reference())
                 .kept(&(0..rows*queries).map(|owner|soft_rows.contains(&(owner/queries))).collect::<Vec<_>>());
+            let mask=if plain_pre {mask.for_device(true)} else {mask};
             #[cfg(test)]
             let mask=if CLOSED_SOFT_INPUT.with(std::cell::Cell::get){mask.with_input_closed()}else{mask};
             state=state.with_soft_mask(mask);
@@ -1184,6 +1217,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             openings[row]=births.newborn_count;
             after[row]=before[row]+births.newborn_count;
         }
+        drop(pre);
+        drop(plain_denoiser);
+        drop(plain_state);
         if after!=before {
             slots=TrainingSlots::new(&layout.host,&source,&allowed,&after,labels,no_relation)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
         }
@@ -1202,6 +1238,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut forward_extra=Tensor::<1>::zeros([rows],device);
         let mut content=Tensor::<1>::zeros([rows],device);
         let mut byte=Tensor::<1>::zeros([rows],device);
+        let mut gate_squares=None;
+        let mut soft_metrics=None;
         if after.iter().any(|&count|count>0) {
             let attached={let _component=dre_core::profile::component("attached_content_pass",||device.clone());
                 model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
@@ -1278,23 +1316,15 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
             }
             let metrics_profile=dre_core::profile::component("attached_metrics",||device.clone());
-            let revealed=host(attached.revealed.clone().inner());
-            let strength=attached.soft_mask_strength.as_ref().map(|x|host(x.clone().inner()));
-            let entropy=state.soft_mask().map(|x|host(x.entropy.clone().inner()));
-            for row in 0..rows {for slot in 0..after[row]{for field in 0..CHAIN_FIELDS{
-                let offset=(row*queries+slot)*CHAIN_FIELDS+field;
-                if revealed[offset]>0.5{metric[field_metric_index(0,field)]+=1.0;metric[M::RevealedFields as usize]+=1.0;}
-                else if let (Some(strength),Some(entropy))=(&strength,&entropy) && strength[offset]>0.0{
-                    metric[field_metric_index(1,field)]+=1.0;metric[field_metric_index(2,field)]+=strength[offset];
-                    metric[field_metric_index(3,field)]+=entropy[offset];
-                    metric[entropy_bin_metric_index(usize::from(field>0),entropy[offset])]+=1.0;
-                }
-            }}}
+            if let (Some(strength),Some(mask))=(attached.soft_mask_strength.as_ref(),state.soft_mask()) {
+                let cells=rows*queries*CHAIN_FIELDS;
+                soft_metrics=Some((strength.clone().inner().reshape([cells]),mask.entropy.clone().inner().reshape([cells])));
+            }
             // Real slots only: padded slots of shorter rows are not a document's gates.
             let gates=attached.heads.transition_log_gates.clone().inner();
             let real=Tensor::<1>::from_floats((0..rows*queries).map(|owner|if owner%queries<after[owner/queries] {1.0f32} else {0.0})
                 .collect::<Vec<_>>().as_slice(),&gates.device()).reshape([rows,queries,1,1]);
-            metric[M::TransitionGateSquares as usize]+=host((gates.powi_scalar(2)*real).sum())[0];
+            gate_squares=Some((gates.powi_scalar(2)*real).sum());
             drop(metrics_profile);
         }
         let loss_profile=dre_core::profile::component("attached_loss_linker",||device.clone());
@@ -1306,8 +1336,40 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let weighted_nll=nll.clone()+forward_extra.clone();
         // Simplification T10 (design choice): the entity linker is an auxiliary loss, separate from the diffusion joint and not multiplied by inverse-level weight.
         let linker=linker_losses_batched(model,&source,examples,&documents)?;
-        let values=host(Tensor::cat(vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
-            weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner(),revision_loss.clone().inner()],0));
+        let mut readback=vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
+            weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner(),revision_loss.clone().inner(),
+            soft_parameter_metrics(model)];
+        let has_gates=gate_squares.is_some();
+        readback.extend(gate_squares);
+        let has_soft_metrics=soft_metrics.is_some();
+        if let Some((strength,entropy))=soft_metrics {readback.extend([strength,entropy]);}
+        let values=host(Tensor::cat(readback,0));
+        metric[M::SoftMaskScaleRelation as usize..=M::SoftEvidenceEndpoint as usize]
+            .copy_from_slice(&values[8*rows..8*rows+8]);
+        if has_gates {
+            metric[M::TransitionGateSquares as usize]+=values[8*rows+8];
+            let queries=slots.plan.slots_per_row();
+            let cells=rows*queries*CHAIN_FIELDS;
+            let soft=&values[8*rows+9..];
+            for (row,&live) in after.iter().enumerate() {
+                for slot in 0..live {
+                    let owner=row*queries+slot;
+                    for (field,observed) in state.owner_conditioning(owner).iter().enumerate() {
+                        let offset=owner*CHAIN_FIELDS+field;
+                        if observed.is_some() {
+                            metric[field_metric_index(0,field)]+=1.0;
+                            metric[M::RevealedFields as usize]+=1.0;
+                        } else if has_soft_metrics && soft[offset]>0.0 {
+                            let entropy=soft[cells+offset];
+                            metric[field_metric_index(1,field)]+=1.0;
+                            metric[field_metric_index(2,field)]+=soft[offset];
+                            metric[field_metric_index(3,field)]+=entropy;
+                            metric[entropy_bin_metric_index(usize::from(field>0),entropy)]+=1.0;
+                        }
+                    }
+                }
+            }
+        }
         loss=loss+(weighted_nll+linker).sum()/normalizer;
         if has_revision_loss {loss=loss+revision_loss.sum()/revision_normalizer;}
         drop(loss_profile);
@@ -1345,22 +1407,17 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             result.slots+=after[row];
         }
+    }else{
+        metric[M::SoftMaskScaleRelation as usize..=M::SoftEvidenceEndpoint as usize]
+            .copy_from_slice(&host(soft_parameter_metrics(model)));
     }
     metric[M::Microbatches as usize]=1.0;
-    use dre_relations::triplet_head::{soft_evidence_strength,soft_mask_scalars};
-    let scalar=|p|soft_mask_scalars(p).map(|v|host(v.inner())[0]);
-    let [rs,ra,rb]=scalar(&model.denoiser.soft_mask_relation);
-    let [es,ea,eb]=scalar(&model.denoiser.soft_mask_endpoint);
-    let k=host(soft_evidence_strength(model.denoiser.soft_evidence.val()).inner());
-    for (m,v) in [(M::SoftMaskScaleRelation,rs),(M::SoftMaskSteepnessRelation,ra),(M::SoftMaskCentreRelation,rb),
-        (M::SoftMaskScaleEndpoint,es),(M::SoftMaskSteepnessEndpoint,ea),(M::SoftMaskCentreEndpoint,eb),
-        (M::SoftEvidenceRelation,k[0]),(M::SoftEvidenceEndpoint,k[1])]{metric[m as usize]=v;}
     result.total=loss.clone().detach();
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());
         let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};
         let flows_profile=dre_core::profile::component("flow_extract",||device.clone());
-        for (leaves,forward_leaves,reach,documents,targets) in flow_leaves{
+        let flows=flow_leaves.into_iter().map(|(leaves,forward_leaves,reach,documents,targets)| {
             let mut flows=leaves.extract(&grads);
             if let Some(leaves)=forward_leaves {
                 let extra=leaves.extract(&grads);
@@ -1369,9 +1426,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 flows.negative.initial=flows.negative.initial+extra.negative.initial;
                 flows.negative.transition=flows.negative.transition+extra.negative.transition;
             }
-            accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(flows,normalizer,reach,documents,targets),
-                model.denoiser.chain_circuit.states())?;
-        }
+            UpdateFlows::new(flows,normalizer,reach,documents,targets)
+        });
+        result.circuit_flows=sum_microbatch_flows(flows,model.denoiser.chain_circuit.states())?;
         drop(flows_profile);
         // The relation definitions' encoder runs its backward once per update on the summed
         // gradient of this leaf (`UpdateRelations`); a detached input has none.
@@ -1380,7 +1437,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     }
     if let Some(timer)=denoising_phase{result.denoising_wall_seconds=timer.finish().wall_seconds;}
     profile::phase_values("denoising_metrics",&metric);
-    result.denoising_metrics=Tensor::from_data(TensorData::new(metric,[JOINT_METRIC_WIDTH]),device);
+    result.denoising_metrics=metric;
     result.count_states=count_states;
     Ok(result)
 }

@@ -15,7 +15,7 @@ pub const VALIDATION_DOCUMENT_WORKERS_ENV:&str="DRE_VALIDATION_DOCUMENT_WORKERS"
 pub(crate) const SELECTION_SOURCES:[&str;2]=["redfm","redocred"];
 pub(crate) const SELECTION_SCORE_IDENTITY:&str=crate::config::SELECTION_POLICY;
 fn parse_document_workers(value:Option<&str>)->Result<usize,String>{
-    let workers=match value{Some(value)=>value.parse::<usize>().map_err(|_|format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"))?,None=>4};
+    let workers=match value{Some(value)=>value.parse::<usize>().map_err(|_|format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"))?,None=>1};
     if workers==0{return Err(format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"));}
     Ok(workers)
 }
@@ -311,9 +311,9 @@ mod tests {
         assert_eq!(aggregate_mode(Vec::new(),"policy".into(),1,Instant::now())["per_step"],json!([]));
     }
     #[test]
-    fn exp004_validation_document_worker_control_uses_serial_real_dispatch_and_reports_actual_count_cpu(){
+    fn exp004_validation_document_workers_use_serial_dispatch_and_report_actual_count_cpu(){
         use std::sync::atomic::{AtomicUsize,Ordering};
-        assert_eq!(parse_document_workers(None).unwrap(),4);
+        assert_eq!(parse_document_workers(None).unwrap(),1);
         let workers=parse_document_workers(Some("1")).unwrap();
         for invalid in ["0","-1","","invalid"]{assert!(parse_document_workers(Some(invalid)).is_err());}
         let pool=rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();

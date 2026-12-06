@@ -163,7 +163,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
 }
 
 pub(crate) struct JointObjective {
-    pub total:Tensor<1>,pub denoising_metrics:Tensor<1>,pub gradients:Option<GradientsParams>,
+    pub total:Tensor<1>,pub denoising_metrics:[f32; JOINT_METRIC_WIDTH],pub gradients:Option<GradientsParams>,
     pub circuit_flows:Option<crate::train::production_circuit_optimizer::UpdateFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
@@ -176,7 +176,7 @@ pub(crate) struct JointObjective {
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
-            denoising_metrics:Tensor::zeros([JOINT_METRIC_WIDTH],device),
+            denoising_metrics:[0.0; JOINT_METRIC_WIDTH],
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
             timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new(),relation_gradient:None}
     }
@@ -213,6 +213,8 @@ impl UpdateRelations {
 }
 pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {
     let lengths=examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>();
+    // The encoder and the unpacked query pass share these microbatch boundaries. Keep the
+    // per-document slot reservation until the query pass has its own planning and replay limits.
     let queries=vec![max_slots;examples.len()];
     plan_query_microbatches(&lengths,&queries,limits)
 }

@@ -75,7 +75,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     evidence[document]=condition;
     let positions=fact_positions(placed_facts(state,row*queries..row*queries+slots,&run.gold,&run.order,None,PLACEMENT_SEED,run.key),run.gold.len());
-    let cost_positions=fact_positions(matched_aliases(step,&evidence,document,&run.gold)?,run.gold.len());
+    let cost_positions=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,document,&run.gold)?,run.gold.len());
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
     let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
@@ -194,7 +194,7 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     for ((step,state),call) in steps.iter().zip(&calls) {
         let evidence=vec![supplied_condition(step,state,0).unwrap()];
         // The cost-matched slots are the detached one-to-one cost matching's on this frame.
-        let cost_matched=fact_positions(matched_aliases(step,&evidence,0,&gold).unwrap(),gold.len()).into_iter()
+        let cost_matched=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,0,&gold).unwrap(),gold.len()).into_iter()
             .map(|position|position.map(|(slot,_)|slot)).collect::<Vec<_>>();
         assert_eq!(call.targets.iter().map(|target|target.cost_matched.as_ref().map(|score|score.slot)).collect::<Vec<_>>(),cost_matched);
         assert!(cost_matched[0].is_some()&&cost_matched[0]!=cost_matched[1],"one slot per fact");

@@ -431,7 +431,7 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
     use crate::train::production_loop::gold_likelihood::tests::ONE_AT_A_TIME;
     let text="Alice founded Acme in Paris. Alice left Acme. Bob joined Acme in Paris.";
     let mention=|start:usize,end:usize|serde_json::json!({"start":start,"end":end,"text":&text[start..end]});
-    let record=serde_json::from_value(serde_json::json!({"id":"gold-queries","text":text,
+    let record:crate::data::Record=serde_json::from_value(serde_json::json!({"id":"gold-queries","text":text,
         "entities":[{"id":0,"mentions":[mention(0,5),mention(29,34)],"entity_type":"PER","source_id":null},
             {"id":1,"mentions":[mention(14,18),mention(40,44),mention(57,61)],"entity_type":"ORG","source_id":null},
             {"id":2,"mentions":[mention(22,27),mention(65,70)],"entity_type":"LOC","source_id":null},
@@ -448,7 +448,12 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
             "NO_RELATION".into(),vec![crate::ontology::empty_definition(),definition("redocred:founded","founded"),
                 definition("redocred:joined","joined"),definition("redocred:located","is located in")]));
     let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+    let mut longer=record.clone();
+    longer.id.push_str("-longer");
+    longer.text.push_str(" The people mentioned above later met in the city where Alice grew up.");
+    let longer=crate::train::production_data::prepare_example(longer,&tokenizer,&labels,4096).unwrap().unwrap();
     let example=crate::train::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap();
+    assert!(example.tokenized.len()<longer.tokenized.len());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
     config.guidance.dependence_threshold=1e3;
@@ -459,7 +464,10 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
     extractor.capture_diagnostics=true;
-    let request=[ExampleRequest{example:&example,provided:None,mode:ExtractionMode::ProposedEntities,facts:None,
+    // The reported document begins in a nonzero row with padding from the longer document.
+    let request=[ExampleRequest{example:&longer,provided:None,mode:ExtractionMode::ProposedEntities,facts:None,
+        limits:ExtractionLimits{max_slots:1,max_calls:1,deadline:None}},
+        ExampleRequest{example:&example,provided:None,mode:ExtractionMode::ProposedEntities,facts:None,
         limits:ExtractionLimits{max_slots:4,max_calls:6,deadline:None}}];
     STAND_IN_ENCODER.with(|cell|cell.set(true));
     let [batched,reference]=[false,true].map(|one|{
@@ -509,6 +517,19 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
     let (rows_batched,rows_reference)=(rows(batched),rows(reference));
     assert_eq!(decision_digest(&rows_batched),decision_digest(&rows_reference),"report decisions");
     assert_reports_close(&rows_batched,&rows_reference,"report");
+}
+
+#[test]
+fn settled_terminal_pair_keeps_both_roles_when_the_calls_are_the_same_cpu(){
+    let mut anchor=None;
+    growth_free(&mut anchor,Some(false),||3);
+    growth_free(&mut anchor,Some(true),||4);
+    let frame=GoldCall{call:anchor.unwrap(),slots:2,fixed_assigned:1,fixed_log_p_sum:-2.0,..Default::default()};
+    let pair=paired_gold_calls(vec![frame]);
+    assert_eq!(pair.len(),2);
+    assert_eq!((pair[0].call,pair[1].call),(4,4));
+    assert_eq!((pair[0].fixed_assigned,pair[1].fixed_assigned),(1,1));
+    assert_eq!((pair[0].fixed_log_p_sum,pair[1].fixed_log_p_sum),(-2.0,-2.0));
 }
 
 /// The soft mask a state gets in extraction equals what training's first pass gives the same
