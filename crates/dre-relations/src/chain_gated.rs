@@ -9,7 +9,7 @@ use burn::backend::{
 };
 use burn::cubecl::frontend::Tensor as View;
 use burn::cubecl::prelude::*;
-use burn::prelude::*;
+use burn::prelude::{Shape, Tensor};
 use burn::tensor::DType;
 
 use crate::chain_log_product::LogProductRight;
@@ -248,11 +248,10 @@ fn reduce_gated_kernel(
     let (groups, rows, states) = (partials.shape(0), partials.shape(1), partials.shape(2));
     let width = states / groups;
     let messages = rows * states;
-    let entries = if comptime!(record) {
-        rows * groups * groups
-    } else {
-        0usize
-    };
+    let mut entries = 0usize;
+    if comptime!(record) {
+        entries = rows * groups * groups;
+    }
     if idx >= messages + entries {
         terminate!();
     }
@@ -277,7 +276,8 @@ fn reduce_gated_kernel(
             }
             value = sum.ln() + top;
         }
-        moved[index2(moved, row, state)] = value;
+        let dst_moved = row * moved.stride(0) + state * moved.stride(1);
+        moved[dst_moved] = value;
     } else {
         // Source groups vary fastest in the launch so lanes read neighboring states in a partial.
         #[comptime]
@@ -294,7 +294,8 @@ fn reduce_gated_kernel(
                     let by_group = contribution(partials, gates, row, state, to, from, true);
                     sum += (by_group + source[index2(source, row, state)]).exp();
                 }
-                direct[index3(direct, row, from, to)] = sum;
+                let dst_direct = row * direct.stride(0) + from * direct.stride(1) + to * direct.stride(2);
+                direct[dst_direct] = sum;
             }
         }
     }
@@ -314,7 +315,7 @@ fn gate_normaliser_kernel(gates: &View<f32>, row_groups: &View<f32>, output: &mu
     let mut top = missing;
     for to in 0..groups {
         let term =
-            gates[index3(gates, row, group, to)] + row_groups[index3(row_groups, 0, state, to)];
+            gates[index3(gates, row, group, to)] + row_groups[index3(row_groups, 0usize, state, to)];
         top = f32::max(top, term);
     }
     let mut value = top;
@@ -322,12 +323,13 @@ fn gate_normaliser_kernel(gates: &View<f32>, row_groups: &View<f32>, output: &mu
         let mut sum = 0.0f32;
         for to in 0..groups {
             let term =
-                gates[index3(gates, row, group, to)] + row_groups[index3(row_groups, 0, state, to)];
+                gates[index3(gates, row, group, to)] + row_groups[index3(row_groups, 0usize, state, to)];
             sum += (term - top).exp();
         }
         value = sum.ln() + top;
     }
-    output[index2(output, row, state)] = value;
+    let dst_out = row * output.stride(0) + state * output.stride(1);
+    output[dst_out] = value;
 }
 
 #[cube(launch, address_type = "dynamic")]
@@ -355,12 +357,13 @@ fn gate_derivative_kernel(
         let state = from * width + offset;
         let n = normaliser[index2(normaliser, row, state)];
         if n != f32::cast_from(f32::NEG_INFINITY) {
-            let prior = (gate + row_groups[index3(row_groups, 0, state, to)]) - n;
+            let prior = (gate + row_groups[index3(row_groups, 0usize, state, to)]) - n;
             let mass = source[index2(source, row, state)] + moved[index2(moved, row, state)];
             indirect += (mass + prior).exp();
         }
     }
-    output[index3(output, row, from, to)] = direct[index3(direct, row, from, to)] - indirect;
+    let dst_out = row * output.stride(0) + from * output.stride(1) + to * output.stride(2);
+    output[dst_out] = direct[index3(direct, row, from, to)] - indirect;
 }
 
 fn grid(tensor: &CubeTensor, count: usize) -> CubeCount {

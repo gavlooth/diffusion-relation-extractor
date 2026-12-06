@@ -365,7 +365,7 @@ mod range_attention_tests {
                 if live(&layout, is_relay, row, token) { ((index * 13 + field * 31 + 7) as f32 * 0.019).sin() * 0.4 }
                 else { f32::NAN }
             }).collect::<Vec<_>>();
-            Tensor::from_data(TensorData::new(data, [rows, length, HEADS, WIDTH]), &device)
+            Tensor::<4>::from_data(TensorData::new(data, [rows, length, HEADS, WIDTH]), &device)
                 .swap_dims(1, 2).cast(dtype).require_grad()
         });
         let query = |index: usize| inputs[index].clone();

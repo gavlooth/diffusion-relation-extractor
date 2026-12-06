@@ -276,9 +276,12 @@ fn relay_forward_kernel<F: Float, O: Float, I: Int>(
         &mut shared_k, &mut shared_v, maximum, total, 0.0f32, read, false);
 
     if lane.query < lane.stop_query {
-        let n = offset4(normalization, lane.row, lane.head, lane.query);
+        let norm_stride = normalization.stride(3);
+        let n = lane.row * normalization.stride(0)
+            + lane.head * normalization.stride(1)
+            + lane.query * normalization.stride(2);
         normalization[n] = if lane.active { maximum } else { 0.0f32 };
-        normalization[n + normalization.stride(3)] = if lane.active { total } else { 1.0f32 };
+        normalization[n + norm_stride] = if lane.active { total } else { 1.0f32 };
         if lane.active {
             let out = ((lane.row * heads + lane.head) * queries + lane.query) * 64usize;
             dim = 0usize;
@@ -296,7 +299,7 @@ fn relay_query_backward_kernel<F: Float, G: Float, I: Int>(
     cross_q: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>,
     ids: &CubeTensorView<I>, starts: &CubeTensorView<I>, ends: &CubeTensorView<I>,
     delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<G>,
-    dq: &mut CubeTensorView<F>, d_cross_q: ComptimeOption<&mut CubeTensorView<F>>,
+    dq: &mut CubeTensorView<F>, mut d_cross_q: ComptimeOption<&mut CubeTensorView<F>>,
     #[define(F, G, I)] _types: [ElemType; 3], #[comptime] read: bool,
 ) {
     let heads = q.shape(1);
@@ -354,7 +357,7 @@ fn relay_query_backward_kernel<F: Float, G: Float, I: Int>(
                 dq[out + dim] = F::cast_from(accum[dim]);
             } else {
                 #[comptime]
-                if let ComptimeOption::Some(d_cross_q) = d_cross_q.clone() {
+                if let ComptimeOption::Some(d_cross_q) = d_cross_q.as_mut() {
                     d_cross_q[out + dim] = F::cast_from(accum[dim]);
                 }
             }

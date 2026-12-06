@@ -62,17 +62,19 @@ fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, off
     let end = u32::cast_from(offsets[slot + 1usize]) as usize;
     if private_self_edge::<I>(edges, slot, edge, end) {
         let value = slot * v.stride(0) + head * v.stride(1);
+        let out_stride = output.stride(2);
         #[unroll]
         for channel in 0..channels {
             let d = lane + channel * lane_width;
             if d < width {
-                output[ob + d * output.stride(2)] = v[value + d * v.stride(2)];
+                output[ob + d * out_stride] = v[value + d * v.stride(2)];
             }
         }
         if lane == 0 {
             let destination = slot * normalization.stride(0) + head * normalization.stride(1);
-            normalization[destination] = 0.0;
-            normalization[destination + normalization.stride(2)] = -1.0;
+            let norm_stride = normalization.stride(2);
+            normalization[destination] = 0.0f32;
+            normalization[destination + norm_stride] = -1.0f32;
         }
         terminate!();
     }
@@ -154,12 +156,13 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
     let destination = slot * dq.stride(0) + head * dq.stride(1);
     let delta_destination = slot * delta.stride(0) + head * delta.stride(1);
     if private_self_edge::<I>(edges, slot, edge, end) {
+        let dq_stride = dq.stride(2);
         #[unroll]
         for channel in 0..channels {
             let d = lane + channel * lane_width;
-            if d < width { dq[destination + d * dq.stride(2)] = 0.0; }
+            if d < width { dq[destination + d * dq_stride] = 0.0f32; }
         }
-        if lane == 0 { delta[delta_destination] = 0.0; }
+        if lane == 0 { delta[delta_destination] = 0.0f32; }
         terminate!();
     }
     let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
@@ -246,12 +249,14 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
     let value_destination = slot * dv.stride(0) + head * dv.stride(1);
     if private_self_edge::<I>(edges, slot, edge, end) {
         let upstream = slot * grad.stride(0) + head * grad.stride(1);
+        let dk_stride = dk.stride(2);
+        let dv_stride = dv.stride(2);
         #[unroll]
         for channel in 0..channels {
             let d = lane + channel * lane_width;
             if d < width {
-                dk[key_destination + d * dk.stride(2)] = 0.0;
-                dv[value_destination + d * dv.stride(2)] = grad[upstream + d * grad.stride(2)];
+                dk[key_destination + d * dk_stride] = 0.0f32;
+                dv[value_destination + d * dv_stride] = grad[upstream + d * grad.stride(2)];
             }
         }
         terminate!();
