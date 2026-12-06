@@ -2,8 +2,8 @@
 
 use burn::nn::{Linear, LinearConfig, RotaryEncoding, RotaryEncodingConfig};
 use burn::prelude::*;
-use burn::tensor::module::attention;
-use burn::tensor::ops::AttentionModuleOptions;
+#[cfg(test)]
+use burn::tensor::{module::attention, ops::AttentionModuleOptions};
 use dre_core::BatchLayout;
 
 #[derive(Config, Debug)]
@@ -106,9 +106,8 @@ impl LocalGlobalRelayAttention {
         let relay_v = dre_core::project(&self.relay_value, relays.clone(), self.mixed)
             .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
 
-        // Simplification E22 (precision adaptation): mixed hybrid attention stores source/relay QKV and
-        // output in BF16; dot products, softmax, saved normalization and backward reductions accumulate FP32.
-        // This introduces BF16 rounding, so the mixed path is not bit-equivalent to FP32.
+        // E22: mixed source queries use BF16 QKV storage and outputs, with FP32 dot products,
+        // softmax, saved normalization and backward reductions.
         let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let source_outputs = source_windowed_attention(
             window_q.cast(dtype),window_k.cast(dtype),source_v.clone().cast(dtype),
@@ -122,7 +121,14 @@ impl LocalGlobalRelayAttention {
             (Some(query), Some(output)) => {
                 let relay_q = dre_core::project(query, relays, self.mixed)
                     .mask_fill(relay_invalid.clone(), 0.0).reshape(relay_shape).swap_dims(1, 2);
-                let relay_outputs = relay_read(relay_q, source_k, source_v, relay_k, relay_v, layout);
+                let relay_outputs = relay_read(
+                    relay_q.cast(dtype),
+                    source_k.cast(dtype),
+                    source_v.cast(dtype),
+                    relay_k.cast(dtype),
+                    relay_v.cast(dtype),
+                    layout,
+                );
                 let relay_merged = relay_outputs.swap_dims(1, 2).reshape([documents, relay_count, self.d])
                     .mask_fill(relay_invalid.clone(), 0.0);
                 Some(dre_core::project(output, relay_merged, self.mixed).mask_fill(relay_invalid, 0.0))
@@ -146,6 +152,7 @@ fn source_windowed_attention(q:Tensor<4>,k:Tensor<4>,v:Tensor<4>,cross_q:Tensor<
 }
 
 /// Burn 0.22's generic flash-attention mask reader requires physical dense mask storage.
+#[cfg(test)]
 pub(crate) fn materialized_attention_mask(mask:Tensor<4,Bool>,shape:[usize;4])->Tensor<4,Bool> {
     // Flattening repeated key vectors cannot preserve the broadcast's zero strides. Cube's
     // reshape therefore copies every logical mask element once; restoring the shape is a view.
@@ -153,6 +160,7 @@ pub(crate) fn materialized_attention_mask(mask:Tensor<4,Bool>,shape:[usize;4])->
     mask.expand(shape).reshape([shape.iter().product::<usize>()]).reshape(shape)
 }
 
+#[cfg(test)]
 fn relay_outside_mask(layout:&BatchLayout,heads:usize,relays:usize,device:&Device)->Tensor<4,Bool> {
     let documents=layout.host.document_capacity();
     let keys=layout.host.tokens()+relays;
@@ -163,22 +171,250 @@ fn relay_outside_mask(layout:&BatchLayout,heads:usize,relays:usize,device:&Devic
     materialized_attention_mask(outside,shape)
 }
 
-/// The document axis is executable padding; only source positions from each real interval and its own 16 relays are keys.
-/// Simplification E16 (design choice): each intermediate relay query sees every source key of its own document
-/// and that document's 16 relay keys; the document mask excludes all foreign source rows and relay states.
-fn relay_read(query:Tensor<4>,source_k:Tensor<4>,source_v:Tensor<4>,relay_k:Tensor<4>,relay_v:Tensor<4>,layout:&BatchLayout)->Tensor<4> {
-    let [documents,heads,relays,width]=query.dims();
-    let tokens=source_k.dims()[2];
-    let keys=Tensor::cat(vec![source_k.select(0,layout.document_rows.clone()),relay_k],2);
-    let values=Tensor::cat(vec![source_v.select(0,layout.document_rows.clone()),relay_v],2);
-    let outside=relay_outside_mask(layout,heads,relays,&query.device());
-    assert_eq!(keys.dims(),[documents,heads,tokens+relays,width]);
-    attention(query,keys,values,Some(outside),None,AttentionModuleOptions::default())
+/// E16: each relay query reads its complete packed source interval and its own 16 relays.
+/// Mixed reads store the projected inputs in BF16 and keep the result and softmax in FP32.
+fn relay_read(
+    query: Tensor<4>,
+    source_k: Tensor<4>,
+    source_v: Tensor<4>,
+    relay_k: Tensor<4>,
+    relay_v: Tensor<4>,
+    layout: &BatchLayout,
+) -> Tensor<4> {
+    #[cfg(any(test, feature = "cpu-oracle"))]
+    if query.clone().inner().device() == Device::ndarray() {
+        return relay_read_ndarray(query, source_k, source_v, relay_k, relay_v, layout);
+    }
+    crate::relay_attention_kernel::run_relay_read(query, source_k, source_v, relay_k, relay_v, layout)
+}
+
+#[cfg(any(test, feature = "cpu-oracle"))]
+fn relay_read_ndarray(
+    query: Tensor<4>,
+    source_k: Tensor<4>,
+    source_v: Tensor<4>,
+    relay_k: Tensor<4>,
+    relay_v: Tensor<4>,
+    layout: &BatchLayout,
+) -> Tensor<4> {
+    use burn::tensor::{DType, activation::softmax};
+
+    let [documents, heads, relays, width] = query.dims();
+    let device = query.device();
+    let query = query.cast(DType::F32);
+    if documents == 0 {
+        return query;
+    }
+    let real = layout.host.document_count();
+    if real == 0 {
+        // Keep zero adjoints for every input of an entirely padded batch.
+        let zero = |value: Tensor<4>| {
+            let mask = Tensor::<4, Bool>::full(value.dims(), true, &device);
+            value.cast(DType::F32).mask_fill(mask, 0.0)
+        };
+        let mut output = zero(query);
+        for value in [source_k, source_v, relay_k, relay_v] {
+            output = output + zero(value).sum().reshape([1, 1, 1, 1]);
+        }
+        return output;
+    }
+
+    let [source_k, source_v, relay_k, relay_v] =
+        [source_k, source_v, relay_k, relay_v].map(|value| value.cast(DType::F32));
+    let mut reads = Vec::with_capacity(real + 1);
+    for (row, lengths) in layout.host.documents_per_row().iter().enumerate() {
+        let mut start = 0;
+        for &length in lengths {
+            let document = reads.len();
+            let stop = start + length;
+            let source = [row..row + 1, 0..heads, start..stop];
+            let keys = Tensor::cat(
+                vec![source_k.clone().slice(source.clone()), relay_k.clone().slice_dim(0, document..document + 1)],
+                2,
+            );
+            let values = Tensor::cat(
+                vec![source_v.clone().slice(source), relay_v.clone().slice_dim(0, document..document + 1)],
+                2,
+            );
+            let scores = query.clone().slice_dim(0, document..document + 1)
+                .matmul(keys.swap_dims(2, 3)).div_scalar((width as f64).sqrt());
+            reads.push(softmax(scores, 3).matmul(values));
+            start = stop;
+        }
+    }
+    if real < documents {
+        reads.push(Tensor::zeros([documents - real, heads, relays, width], &device));
+    }
+    Tensor::cat(reads, 0)
 }
 
 #[cfg(test)]
 #[path="relay_batch_tests.rs"]
 mod batch_tests;
+
+#[cfg(test)]
+mod range_attention_tests {
+    use super::*;
+    use burn::tensor::DType;
+    use dre_core::DocumentLayout;
+
+    const HEADS: usize = 2;
+    const WIDTH: usize = 64;
+    const RELAYS: usize = 16;
+
+    fn at(row: usize, head: usize, token: usize, length: usize) -> usize {
+        ((row * HEADS + head) * length + token) * WIDTH
+    }
+
+    fn dot(a: &[f64], first: usize, b: &[f64], second: usize) -> f64 {
+        (0..WIDTH).map(|dim| a[first + dim] * b[second + dim]).sum()
+    }
+
+    fn host(tensor: &Tensor<4>) -> Vec<f64> {
+        tensor.to_data().iter::<f32>().map(f64::from).collect()
+    }
+
+    fn live(layout: &DocumentLayout, relay: bool, row: usize, token: usize) -> bool {
+        if relay { row < layout.document_count() }
+        else { token < layout.documents_per_row()[row].iter().sum::<usize>() }
+    }
+
+    fn check_padding(values: &[f64], layout: &DocumentLayout, relay: bool, length: usize) {
+        for (index, &value) in values.iter().enumerate() {
+            let row = index / (HEADS * length * WIDTH);
+            let token = index / WIDTH % length;
+            if !live(layout, relay, row, token) { assert_eq!(value, 0.0); }
+        }
+    }
+
+    fn oracle(
+        layout: &DocumentLayout, values: &[Vec<f64>; 6], upstream: &[f64], read: bool,
+    ) -> (Vec<f64>, [Vec<f64>; 6]) {
+        let tokens = layout.tokens();
+        let mut output = vec![0.0; upstream.len()];
+        let mut gradients = std::array::from_fn(|field| vec![0.0; values[field].len()]);
+        let mut document = 0;
+        for (row, lengths) in layout.documents_per_row().iter().enumerate() {
+            let mut first = 0;
+            for &length in lengths {
+                let stop = first + length;
+                let queries = if read { 0..RELAYS } else { first..stop };
+                for head in 0..HEADS {
+                    for query in queries.clone() {
+                        let out = if read { at(document, head, query, RELAYS) } else { at(row, head, query, tokens) };
+                        let span = if read {
+                            first..stop
+                        } else {
+                            use crate::LOCAL_ATTENTION_RADIUS as RADIUS;
+                            first.max(query.saturating_sub(RADIUS))..stop.min(query + RADIUS + 1)
+                        };
+                        let keys = span.map(|key| (0, 1, 2, at(row, head, key, tokens)))
+                            .chain((0..RELAYS).map(|key| {
+                                (if read { 0 } else { 3 }, 4, 5, at(document, head, key, RELAYS))
+                            })).collect::<Vec<_>>();
+                        let scores = keys.iter().map(|&(q, k, _, base)| dot(&values[q], out, &values[k], base) / 8.0)
+                            .collect::<Vec<_>>();
+                        let maximum = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        let weights = scores.iter().map(|score| (score - maximum).exp()).collect::<Vec<_>>();
+                        let normalizer: f64 = weights.iter().sum();
+                        for (&(_, _, v, base), weight) in keys.iter().zip(&weights) {
+                            for dim in 0..WIDTH {
+                                output[out + dim] += weight / normalizer * values[v][base + dim];
+                            }
+                        }
+                        let correction = dot(upstream, out, &output, out);
+                        for (&(q, k, v, base), weight) in keys.iter().zip(weights) {
+                            let p = weight / normalizer;
+                            let ds = p * (dot(upstream, out, &values[v], base) - correction) / 8.0;
+                            for dim in 0..WIDTH {
+                                gradients[q][out + dim] += ds * values[k][base + dim];
+                                gradients[k][base + dim] += ds * values[q][out + dim];
+                                gradients[v][base + dim] += p * upstream[out + dim];
+                            }
+                        }
+                    }
+                }
+                first = stop;
+                document += 1;
+            }
+        }
+        (output, gradients)
+    }
+
+    fn compare(actual: &[f64], expected: &[f64], bf16: bool, label: &str) {
+        assert_eq!(actual.len(), expected.len());
+        let (absolute, relative) = if bf16 { (5e-5, 6e-3) } else { (2e-6, 5e-5) };
+        for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+            assert!((actual - expected).abs() <= absolute + relative * expected.abs(),
+                "{label}[{index}] {actual} vs {expected}");
+        }
+    }
+
+    fn packed_layout() -> DocumentLayout {
+        DocumentLayout::packed(vec![vec![1, 37, 29], vec![5, 1], vec![]], 69).with_document_padding(7)
+    }
+
+    fn check(device: Device, layout: DocumentLayout, read: bool, dtype: DType) {
+        let inputs: [Tensor<4>; 6] = std::array::from_fn(|field| {
+            let is_relay = field >= 4 || (read && field == 0);
+            let (rows, length) = if is_relay { (layout.document_capacity(), RELAYS) }
+                else { (layout.batch(), layout.tokens()) };
+            let data = (0..rows * length * HEADS * WIDTH).map(|index| {
+                let token = index / (HEADS * WIDTH) % length;
+                let row = index / (length * HEADS * WIDTH);
+                if live(&layout, is_relay, row, token) { ((index * 13 + field * 31 + 7) as f32 * 0.019).sin() * 0.4 }
+                else { f32::NAN }
+            }).collect::<Vec<_>>();
+            Tensor::from_data(TensorData::new(data, [rows, length, HEADS, WIDTH]), &device)
+                .swap_dims(1, 2).cast(dtype).require_grad()
+        });
+        let query = |index: usize| inputs[index].clone();
+        let batch_layout = BatchLayout::new(layout.clone(), &device);
+        let output = if read {
+            relay_read(query(0), query(1), query(2), query(4), query(5), &batch_layout)
+        } else {
+            source_windowed_attention(query(0), query(1), query(2), query(3), query(4), query(5), &batch_layout)
+        };
+        assert_eq!(output.dtype(), DType::F32);
+        let shape = output.dims();
+        let upstream = (0..shape.iter().product::<usize>()).map(|index| {
+            (((index * 7) % 31) as f32 - 15.0) / 31.0
+        }).collect::<Vec<_>>();
+        let expected = oracle(&layout, &inputs.each_ref().map(host), &upstream.iter().copied().map(f64::from)
+            .collect::<Vec<_>>(), read);
+        let result = host(&output);
+        compare(&result, &expected.0, false, "output");
+        check_padding(&result, &layout, read, shape[2]);
+        let grads = (output * Tensor::from_data(TensorData::new(upstream, shape), &device)).sum().backward();
+        for (field, input) in inputs.iter().enumerate() {
+            if read && field == 3 { continue; }
+            let actual = host(&input.grad(&grads).expect("attention input gradient"));
+            compare(&actual, &expected.1[field], dtype == DType::BF16, &format!("gradient {field}"));
+            check_padding(&actual, &layout, field >= 4 || (read && field == 0), input.dims()[2]);
+        }
+    }
+
+    #[test]
+    fn range_indexed_relay_read_ndarray_matches_f64() {
+        let device = Device::ndarray().autodiff();
+        check(device.clone(), packed_layout(), true, DType::F32);
+        check(device, DocumentLayout::packed(vec![vec![]], 3).with_document_padding(2), true, DType::F32);
+    }
+
+    #[cfg(feature = "cpu-kernel")]
+    #[test]
+    fn range_indexed_relay_read_cube_cpu_matches_f64() {
+        for dtype in [DType::F32, DType::BF16] {
+            check(Device::cpu().autodiff(), packed_layout(), true, dtype);
+        }
+    }
+
+    #[cfg(feature = "cpu-kernel")]
+    #[test]
+    fn tiled_relay_window_and_query_gradients_cube_cpu_match_f64() {
+        check(Device::cpu().autodiff(), packed_layout(), false, DType::F32);
+    }
+}
 
 #[cfg(test)]
 mod padding_tests {
