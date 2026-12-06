@@ -15,6 +15,7 @@ pub struct LearnedOutputMlp {
     pub second:Linear,
     pub second_norm:LayerNorm,
     pub second_dropout:Dropout,
+    mixed:bool,
 }
 impl LearnedOutputMlp {
     pub fn new(input_features:usize,device:&Device)->Self {
@@ -22,40 +23,34 @@ impl LearnedOutputMlp {
         Self {first:LinearConfig::new(input_features,LEARNED_OUTPUT_WIDTH).init(device),
             first_norm:LayerNormConfig::new(LEARNED_OUTPUT_WIDTH).init(device),first_dropout:DropoutConfig::new(0.1).init(),
             second:LinearConfig::new(LEARNED_OUTPUT_WIDTH,LEARNED_OUTPUT_WIDTH).init(device),
-            second_norm:LayerNormConfig::new(LEARNED_OUTPUT_WIDTH).init(device),second_dropout:DropoutConfig::new(0.1).init()}
+            second_norm:LayerNormConfig::new(LEARNED_OUTPUT_WIDTH).init(device),second_dropout:DropoutConfig::new(0.1).init(),mixed:false}
+    }
+    pub(crate) fn set_precision(&mut self,precision:dre_core::Precision) {
+        self.mixed=precision==dre_core::Precision::Bf16Mixed;
     }
     pub fn forward(&self,input:Tensor<2>)->Tensor<2> {
-        self.forward_from_first_linear(self.first.forward(input))
+        self.forward_from_first_linear(dre_core::project(&self.first,input,self.mixed))
     }
     /// Continue from the complete first-layer preactivation, including its bias.
     pub(crate) fn forward_from_first_linear(&self,first:Tensor<2>)->Tensor<2> {
         let hidden=self.first_dropout.forward(self.first_norm.forward(gelu(first)));
-        self.second_dropout.forward(self.second_norm.forward(gelu(self.second.forward(hidden))))
+        self.second_dropout.forward(self.second_norm.forward(gelu(dre_core::project(&self.second,hidden,self.mixed))))
     }
 }
 
 pub fn output_row_bucket(rows:usize)->usize {
-    assert!(rows<=LEARNED_OUTPUT_CHUNK);
-    rows.max(1).next_power_of_two()
+    rows.min(LEARNED_OUTPUT_CHUNK)
 }
-/// Keep the MLP and its projection on execution row buckets, then remove padding before any loss.
+/// Score the actual rows of each tile.
 pub fn output_row_logits(mlp:&LearnedOutputMlp,output:&Linear,input:Tensor<2>)->Tensor<2> {
-    let [rows,width]=input.dims();let device=input.device();let columns=output.weight.val().dims()[1];
+    let rows=input.dims()[0];let device=input.device();let columns=output.weight.val().dims()[1];
     if rows==0 {return Tensor::zeros([0,columns],&device);}
-    let score=|tile:Tensor<2>| {
-        let count=tile.dims()[0];let bucket=output_row_bucket(count);
-        debug_assert!(count>0&&count<=bucket&&bucket<=LEARNED_OUTPUT_CHUNK,"output tile rows outside execution bucket");
-        debug_assert_eq!(tile.dims()[1],width,"output tile feature width");
-        let tile=if count==bucket {tile}else{Tensor::cat(vec![tile,Tensor::zeros([bucket-count,width],&device)],0)};
-        let logits=output.forward(mlp.forward(tile));
-        debug_assert_eq!(logits.dims(),[bucket,columns],"output tile projection shape");
-        if count==bucket {logits}else{logits.slice([0..count])}
-    };
-    if rows<=LEARNED_OUTPUT_CHUNK {return score(input);}
-    let mut outputs=Vec::with_capacity(rows.div_ceil(LEARNED_OUTPUT_CHUNK));
-    for first in (0..rows).step_by(LEARNED_OUTPUT_CHUNK) {
-        let end=(first+LEARNED_OUTPUT_CHUNK).min(rows);
-        debug_assert!(first<end&&end<=rows&&end-first<=LEARNED_OUTPUT_CHUNK,"output tail slice outside source rows");
+    let score=|tile|dre_core::project(output,mlp.forward(tile),mlp.mixed);
+    let chunk=output_row_bucket(rows);
+    if rows==chunk {return score(input);}
+    let mut outputs=Vec::with_capacity(rows.div_ceil(chunk));
+    for first in (0..rows).step_by(chunk) {
+        let end=(first+chunk).min(rows);
         outputs.push(score(input.clone().slice([first..end])));
     }
     Tensor::cat(outputs,0)
@@ -195,18 +190,25 @@ mod tests {
         assert_eq!(connected_components(5,[(2,3),(1,2),(3,1)]),vec![0,1,1,1,4]);
     }
     #[test]
-    fn exp004_binary_execution_padding_preserves_values_and_input_parameter_gradients() {
-        let device=Device::ndarray().autodiff();let mut mlp=LearnedOutputMlp::new(4,&device);
-        // Disable stochastic masks only in this exact execution-padding reference.
-        mlp.first_dropout.prob=0.0;mlp.second_dropout.prob=0.0;
+    fn wave5b_learned_output_keeps_three_rows_and_mixed_gradients_cpu() {
+        let device=Device::cpu().autodiff();
+        let mut mlp=LearnedOutputMlp {
+            first:LinearConfig::new(4,4).init(&device),first_norm:LayerNormConfig::new(4).init(&device),
+            first_dropout:DropoutConfig::new(0.0).init(),second:LinearConfig::new(4,4).init(&device),
+            second_norm:LayerNormConfig::new(4).init(&device),second_dropout:DropoutConfig::new(0.0).init(),
+            mixed:false,
+        };
+        mlp.set_precision(dre_core::Precision::Bf16Mixed);
         for columns in [1,7] {
-            let output=LinearConfig::new(LEARNED_OUTPUT_WIDTH,columns).init(&device);
-            let evaluate=|padded:bool| {
-                let input=Tensor::<2>::from_data(TensorData::new((0..12).map(|index|(index as f32-4.0)/13.0).collect::<Vec<_>>(),[3,4]),&device).require_grad();
-                let logits=if padded {
+            let output=LinearConfig::new(4,columns).init(&device);
+            let evaluate=|tiled:bool| {
+                let input=Tensor::<2>::from_data(TensorData::new((0..12).map(|index|(index as f32-4.0)/13.0).collect::<Vec<_>>(),[3,4]),&device)
+                    .detach().set_require_grad(true);
+                let logits=if tiled {
                     if columns==1 {binary_output_logits(&mlp,&output,input.clone())}
                     else {output_row_logits(&mlp,&output,input.clone()).reshape([3*columns])}
-                }else{output.forward(mlp.forward(input.clone())).reshape([3*columns])};
+                }else{dre_core::project(&output,mlp.forward(input.clone()),true).reshape([3*columns])};
+                assert_eq!(logits.dtype(),DType::F32);
                 let values=host(&logits);let weight=Tensor::<1>::from_data(TensorData::new(
                     (0..3*columns).map(|index|[0.2f32,-0.3,0.7][index%3]).collect::<Vec<_>>(),[3*columns]),&device);
                 let gradients=(logits*weight).sum().backward();
@@ -219,7 +221,7 @@ mod tests {
                 assert!(actual.is_finite()&&expected.is_finite()&&(actual-expected).abs()<2e-5+2e-4*expected.abs());
             }}
         }
-        assert_eq!([0,1,3,4096].map(output_row_bucket),[1,1,4,4096]);
+        assert_eq!([0,1,3,4096,4097].map(output_row_bucket),[0,1,3,4096,4096]);
     }
     #[test]
     fn exp004_binary_bce_extreme_known_logits_and_zero_match_f64_values_and_gradients() {

@@ -1,6 +1,7 @@
 //! Production extraction validation. Selection uses human-labeled proposed-mode triples, never test data.
 //! Per-document gold likelihood preserves the standalone evaluation schema, separately from selected-output readouts.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 use burn::prelude::Device;
 use dre_text::SentencePieceTokenizer;
@@ -37,7 +38,7 @@ fn step_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<I
 
 /// `max_padded_tokens`: rows × padded tokens of one extraction batch (`modes::extraction_batches`).
 pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractorConfig,
-    examples:&[ProductionExample], tokenizer:SentencePieceTokenizer,
+    examples:&[ProductionExample], tokenizer:impl Into<Arc<SentencePieceTokenizer>>,
     device:&Device,limits:ExtractionLimits,max_padded_tokens:usize) -> Result<Value,String> {
     extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true,limits,max_padded_tokens)
 }
@@ -45,13 +46,13 @@ pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractor
 /// per-step gold curves or selection-eligible metrics, and use the same document worker control.
 #[allow(clippy::too_many_arguments)]
 pub fn extraction_diagnostics(model:&RelationExtractor,config:&RelationExtractorConfig,
-    examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
+    examples:&[ProductionExample],tokenizer:impl Into<Arc<SentencePieceTokenizer>>,selection_mode:ExtractionMode,
     device:&Device,limits:ExtractionLimits,max_padded_tokens:usize)->Result<Value,String>{
     extraction_evaluation(model,config,examples,tokenizer,selection_mode,device,false,limits,max_padded_tokens)
 }
 #[allow(clippy::too_many_arguments)]
 fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfig,
-    examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
+    examples:&[ProductionExample],tokenizer:impl Into<Arc<SentencePieceTokenizer>>,selection_mode:ExtractionMode,
     device:&Device,native_validation:bool,limits:ExtractionLimits,max_padded_tokens:usize)->Result<Value,String>{
     let step_readouts=step_readouts_for_scope(native_validation,examples.iter().map(|example|example.record.split.as_str()))?;
     let started=Instant::now();

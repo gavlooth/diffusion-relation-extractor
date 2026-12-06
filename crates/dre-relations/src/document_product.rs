@@ -56,6 +56,50 @@ mod tests {
             (bucket.groups,bucket.queries,bucket.tokens)).collect::<Vec<_>>();
         assert_eq!(capacities,[(1,16,16),(1,32,16),(1,64,16)]);
     }
+
+    #[test]
+    fn wave5b_document_buckets_preserve_packed_products_and_none_gradients_cpu() {
+        let device = Device::cpu().autodiff();
+        let products = DocumentProducts::new(
+            &[Arc::new(vec![Some(1), Some(0), Some(1)])],
+            &[Arc::new(vec![(0, 1), (2, 3)])],
+            4, &device.clone().without_autodiff(),
+        );
+        let outside = crate::plan::boolean(
+            vec![true, true, false, false, false, false, false, true, true, false, true, true, false, false, false],
+            [1, 3, 5], &device,
+        );
+        let tensor = |shape: [usize; 3], shift: usize| {
+            let size = shape.iter().product::<usize>();
+            Tensor::<3>::from_data(TensorData::new(
+                (0..size).map(|i| ((i + shift) % 9) as f32 / 8.0).collect::<Vec<_>>(), shape,
+            ), &device).require_grad()
+        };
+        let read = |t: &Tensor<3>| t.to_data().try_to_vec_as::<f32>().unwrap();
+        let run = |packed: bool| {
+            let features = tensor([1, 3, 4], 0);
+            let source = tensor([1, 5, 4], 3);
+            let weights = tensor([1, 3, 5], 5);
+            let (scores, expected) = if packed {
+                let prepared = products.prepare(source.clone());
+                (prepared.scores(features.clone()), prepared.expected(weights.clone()))
+            } else {
+                (features.clone().matmul(source.clone().swap_dims(1, 2)).mask_fill(outside.clone(), 0.0),
+                    weights.clone().mask_fill(outside.clone(), 0.0).matmul(source.clone()))
+            };
+            let values = [read(&scores), read(&expected)];
+            let gradients = (scores.square().sum() + expected.square().sum()).backward();
+            let adjoints = [features, weights, source].map(|input| read(&input.grad(&gradients).unwrap()));
+            (values, adjoints)
+        };
+        let (actual, actual_grads) = run(true);
+        let (expected, expected_grads) = run(false);
+        for (a, e) in actual.into_iter().chain(actual_grads).zip(expected.into_iter().chain(expected_grads)) {
+            for (a, e) in a.into_iter().zip(e) {
+                assert!(a.is_finite() && (a-e).abs() < 1e-6, "{a} != {e}");
+            }
+        }
+    }
 }
 
 impl DocumentProducts {

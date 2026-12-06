@@ -10,10 +10,14 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::ffi::{c_int,c_void};
 use std::fmt;
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use burn::config::Config;
+use burn::cubecl::bytes::{AccessError, AccessPolicy, AllocationController, AllocationProperty};
 use burn::module::Module;
 use burn::prelude::Device;
 use burn::store::{BurnpackStore, ModuleSnapshot};
@@ -158,6 +162,71 @@ pub fn checksum(path: &Path) -> Result<String, BundleError> {
     Ok(sha256_hex(&hash.finalize().into()))
 }
 
+/// One read-only mapping of a finished pack, shared by its hash and tensor views.
+struct PackMapping {
+    address: std::ptr::NonNull<u8>,
+    length: usize,
+}
+
+unsafe extern "C" {
+    fn mmap(address:*mut c_void,length:usize,protection:c_int,flags:c_int,fd:c_int,offset:i64)->*mut c_void;
+    fn munmap(address:*mut c_void,length:usize)->c_int;
+}
+
+impl Drop for PackMapping {
+    fn drop(&mut self) {
+        // The mapping is owned by this controller and released after the last tensor view.
+        unsafe {munmap(self.address.as_ptr().cast(),self.length);}
+    }
+}
+
+impl AllocationController for PackMapping {
+    fn alloc_align(&self)->usize {1}
+    fn property(&self)->AllocationProperty {AllocationProperty::File}
+    fn memory(&self,_policy:AccessPolicy)->Result<&[MaybeUninit<u8>],AccessError>{
+        // The completed pack is immutable while the mapping is used. Its full range is initialized.
+        Ok(unsafe {std::slice::from_raw_parts(self.address.as_ptr().cast(),self.length)})
+    }
+    unsafe fn memory_mut(&mut self,_policy:AccessPolicy)->Result<&mut [MaybeUninit<u8>],AccessError>{
+        Err(AccessError::WouldCopy)
+    }
+}
+
+/// The returned reader and its tensor views retain the mapping.
+///
+/// # Safety
+///
+/// The finished file's inode must stay immutable while the reader or a tensor view lives.
+pub(crate) unsafe fn read_written_pack(path:&Path)->Result<(String,burn::store::burn_pack::Reader),BundleError>{
+    use sha2::{Digest,Sha256};
+    let file=std::fs::File::open(path).map_err(io(path))?;
+    let metadata=file.metadata().map_err(io(path))?;
+    if !metadata.is_file() {return Err(BundleError::Weights("completed pack must be a regular file".into()));}
+    let file_length=metadata.len();
+    if file_length>burn::store::burn_pack::MAX_FILE_SIZE {
+        return Err(BundleError::Weights("completed pack exceeds the Burnpack file size limit".into()));
+    }
+    let length=usize::try_from(file_length)
+        .map_err(|error|BundleError::Weights(error.to_string()))?;
+    if length==0||length>isize::MAX as usize {
+        return Err(BundleError::Weights("invalid completed pack size".into()));
+    }
+    const PROT_READ:c_int=1;
+    const MAP_PRIVATE:c_int=2;
+    // The writer has closed the complete pack and the temporary directory owns its inode.
+    let address=unsafe {mmap(std::ptr::null_mut(),length,PROT_READ,MAP_PRIVATE,file.as_raw_fd(),0)};
+    if address as isize == -1 {return Err(io(path)(std::io::Error::last_os_error()));}
+    let Some(address)=std::ptr::NonNull::new(address.cast()) else {
+        unsafe {munmap(address,length);}
+        return Err(BundleError::Weights("pack mapped at the null address".into()));
+    };
+    // The mapping covers exactly `length` bytes of the just-written pack.
+    let bytes=unsafe {burn::tensor::Bytes::from_controller(Box::new(PackMapping{address,length}),length)};
+    let digest=sha256_hex(&Sha256::digest(&*bytes).into());
+    let reader=burn::store::burn_pack::Reader::from_bytes(bytes).map_err(|error|BundleError::Weights(error.to_string()))?;
+    Ok((digest,reader))
+}
+
 /// Writes a bundle into `dir` (created if needed; existing bundle files are replaced).
 pub fn save_bundle(
     dir: &Path,
@@ -193,8 +262,9 @@ pub(crate) fn save_bundle_with_inventory(
     let weights_path = dir.join(WEIGHTS_FILE);
     let mut store = BurnpackStore::from_file(&weights_path).overwrite(true);
     model.valid().save_into(&mut store).map_err(|error| BundleError::Weights(format!("{error:?}")))?;
-    let tensors=burn::store::burn_pack::Reader::from_file_exact(&weights_path)
-        .and_then(burn::store::burn_pack::Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+    // The writer publishes a new inode and later saves replace the path atomically.
+    let (weights_hash,reader)=unsafe {read_written_pack(&weights_path)}?;
+    let tensors=reader.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
     validate_intrinsic_weights(&tensors)?;
 
     let model_name = tokenizer.model_file_name();
@@ -206,7 +276,8 @@ pub(crate) fn save_bundle_with_inventory(
 
     let files = [CONFIG_FILE, WEIGHTS_FILE, model_name.as_str(), TOKENIZER_CONFIG_FILE]
         .into_iter()
-        .map(|file| Ok(FileChecksum { file: file.to_string(), sha256: checksum(&dir.join(file))? }))
+        .map(|file| Ok(FileChecksum { file: file.to_string(),
+            sha256:if file==WEIGHTS_FILE {weights_hash.clone()}else{checksum(&dir.join(file))?} }))
         .collect::<Result<Vec<_>, BundleError>>()?;
     let manifest = BundleManifest {
         format: BUNDLE_FORMAT.to_string(),
@@ -584,6 +655,7 @@ fn read_native(dir: &Path, device: &Device, manifest: BundleManifest, config: se
     let mut model = config.init(device).map_err(|error| BundleError::Config(error.to_string()))?;
     let weights_path = dir.join(WEIGHTS_FILE);
     load_native_weights(&mut model, &weights_path)?;
+    model.same_entity_linker.set_precision(config.denoiser.precision);
     Ok(Bundle { dir: dir.to_owned(), config, model, tokenizer, tokenizer_files, manifest, validated_resume })
 }
 
@@ -630,6 +702,30 @@ pub(crate) fn write_same_inventory(model: &RelationExtractor, source: &Path, wei
 #[cfg(test)]
 mod triplet_identity_tests {
     use super::*;
+
+    #[test]
+    fn wave5b_written_pack_inventory_and_hash_share_the_open_file_cpu() {
+        use burn::nn::{Linear,LinearConfig};
+        let device=Device::cpu();
+        let layer:Linear=LinearConfig::new(4,3).init(&device);
+        let root=std::env::temp_dir().join(format!("dre-written-pack-{}",burn::module::ParamId::new().val()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join(WEIGHTS_FILE);
+        layer.save_into(&mut BurnpackStore::from_file(&path)).unwrap();
+        let expected=checksum(&path).unwrap();
+        // The fixture only unlinks the completed inode and keeps its mapped content intact.
+        let (actual,reader)=unsafe {read_written_pack(&path)}.unwrap();
+        assert_eq!(actual,expected);
+        std::fs::remove_file(&path).unwrap();
+        let tensors=reader.into_tensors().unwrap();
+        let weight=tensors.iter().find(|tensor|tensor.name=="weight").unwrap();
+        assert_eq!(weight.param_id,Some(layer.weight.id.val()));
+        assert_eq!(weight.shape.iter().copied().collect::<Vec<_>>(),[4,3]);
+        let saved=burn::store::bridge::to_data(weight).unwrap();
+        let original=layer.weight.val().into_data();
+        assert_eq!(saved,original);
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn native_metadata_records_soft_masked_process_and_output_allocation() {
