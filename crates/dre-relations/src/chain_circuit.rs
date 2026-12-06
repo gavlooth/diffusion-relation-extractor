@@ -511,13 +511,12 @@ impl ChainCircuit {
     /// H149 logits in edge order. Edge zero uses the shared affine unchanged.
     pub fn edge_log_gates(&self, hidden: &Tensor<3>, shared: &Tensor<4>) -> Tensor<5> {
         let [rows, queries, groups, _] = shared.dims();
+        if queries == 0 {
+            return Tensor::zeros([rows, 0, CHAIN_FIELDS, groups, groups], &shared.device());
+        }
         let shared = shared.clone().unsqueeze_dim::<5>(2);
         let shape = [rows, queries, FIELD_EDGES, groups, groups];
-        let residual = if queries == 0 {
-            Tensor::zeros(shape, &hidden.device())
-        } else {
-            self.transition_gate_delta.forward(hidden.clone()).reshape(shape)
-        };
+        let residual = self.transition_gate_delta.forward(hidden.clone()).reshape(shape);
         Tensor::cat(vec![shared.clone(), shared.expand(shape) + residual], 2)
     }
 
@@ -768,7 +767,7 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
 /// asked), the condition's soft evidence, log π and the Eq. (10) normaliser `[Dd,Qm,S]`.
 /// For the relation field `normaliser` is the positive leaves' n⁺ and `empty_normaliser`
 /// the EMPTY leaf's N₁ (`relation_normalisers`).
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct FieldBank {
     pub empty:Option<usize>,
     pub potential: Tensor<3>,

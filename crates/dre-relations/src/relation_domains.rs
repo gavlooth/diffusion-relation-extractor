@@ -132,11 +132,22 @@ impl RelationDomains {
         self.labels(row, query).binary_search(&label).is_ok()
     }
 
+    pub fn without_autodiff(&self) -> Self {
+        Self {
+            excluded_table: self.excluded_table.clone().inner(),
+            query_domains: self.query_domains.clone().inner(),
+            ..self.clone()
+        }
+    }
+
     pub fn mask_logits(&self, logits: Tensor<3>) -> Tensor<3> {
         let [batch, queries, labels] = self.shape;
         assert_eq!(logits.dims(), self.shape, "relation logits do not match schema domains");
         if batch == 0 || queries == 0 { return logits; }
-        let mask = self.excluded_table.clone().select(0, self.query_domains.clone()).reshape([batch, queries, labels]);
+        let excluded = self.excluded_table.clone().inner();
+        let domains = self.query_domains.clone().inner();
+        let mask = excluded.select(0, domains).reshape([batch, queries, labels]);
+        let mask = if logits.device().is_autodiff() { mask.autodiff() } else { mask };
         logits.mask_fill(mask, f32::NEG_INFINITY)
     }
 }

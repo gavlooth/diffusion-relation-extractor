@@ -272,7 +272,8 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
     let shared=b.shape(0)==1usize;
     let table_doc=if shared {0usize} else {doc};
     // A shared right entry receives one contribution from every document.
-    let keep_document=if comptime!(left) {true} else {!shared};
+    let mut keep_document=true;
+    if comptime!(!left) {keep_document=!shared;}
     let first=if keep_document {doc} else {0usize};
     let end=if keep_document {doc+1usize} else {a.shape(0)};
     let mut rounding=0.0f32;

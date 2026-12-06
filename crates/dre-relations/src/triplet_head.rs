@@ -1237,8 +1237,9 @@ impl TripletDenoiser {
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let hidden=self.slot_hidden(&reference.slots(slots),cache,reference,query);
+        let plain_domains=predictions.map(|_|domains.without_autodiff());
         let mut heads=if let Some((model,context))=predictions {
-            model.project_heads(&cache.without_autodiff(),context,&relations.clone().inner(),domains,hidden.clone().inner(),
+            model.project_heads(&cache.without_autodiff(),context,&relations.clone().inner(),plain_domains.as_ref().unwrap(),hidden.clone().inner(),
                 &packed_source.without_autodiff(),start_embeddings.map(Tensor::inner),start_revealed.map(Tensor::inner),
                 start_token_revealed.map(Tensor::inner),no_relation)
         }else{
@@ -1247,7 +1248,7 @@ impl TripletDenoiser {
         };
         heads.virtual_evidence=match (mask,&lambda) {
             (Some(mask),Some(lambda)) if queries>0=>Some(if let Some((model,_))=predictions {
-                soft_evidence_factors(&mask.for_device(false),reference,domains,&revealed.clone().inner(),
+                soft_evidence_factors(&mask.for_device(false),reference,plain_domains.as_ref().unwrap(),&revealed.clone().inner(),
                     lambda.clone().inner(),soft_evidence_strength(model.soft_evidence.val()),no_relation)?
             }else{
                 soft_evidence_factors(mask,reference,domains,&revealed,lambda.clone(),soft_evidence_strength(self.soft_evidence.val()),no_relation)?

@@ -1295,7 +1295,7 @@ impl Sweep<'_> {
             + log_weight.clone().unsqueeze_dim::<5>(0)).exp().reshape([rows,states,destinations]);
         if let Some(weights) = &self.flow_weights {
             let right = right.swap_dims(0,1).reshape([groups,documents*depth,columns]);
-            let signed = |sign| {
+            let signed = |sign: Tensor<4>| {
                 let left = (left.clone() + sign).permute([1,2,0,3]).reshape([groups,width,documents*depth]);
                 linear(log_product(left,right.clone()),1)
             };

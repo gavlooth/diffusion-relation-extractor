@@ -1447,7 +1447,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut state=if plain_pre {state.detached_for(false)} else {state};
         let (mut pre,pass)=if let Some(denoiser)=&plain_denoiser {
             denoiser.step_with_count_inputs(&slots.plan,&slots.slots.without_autodiff(),&cache.without_autodiff(),
-                &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains,&state,state.reference(),1.0,&priors,false)?
+                &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains.without_autodiff(),&state,state.reference(),1.0,&priors,false)?
         }else{
             model.denoiser.step_with_count_inputs_for_remask_owners(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
                 &slots.domains,&state,&slots.reference,1.0,&priors,&revision_owners)?

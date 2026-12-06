@@ -193,7 +193,17 @@ impl FieldReference {
     }
     pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();
+        result.documents=Arc::new(self.documents.iter().map(|document| DocumentReference {
+            owners: convert_int(document.owners.clone(), autodiff),
+            canonical: convert_int(document.canonical.clone(), autodiff),
+            addresses: convert_int(document.addresses.clone(), autodiff),
+            ..document.clone()
+        }).collect());
         result.positions=convert3(self.positions.clone(),autodiff);
+        result.graph_offsets=convert_int(self.graph_offsets.clone(),autodiff);
+        result.graph_edges=convert_int(self.graph_edges.clone(),autodiff);
+        result.legal=convert_bool(self.legal.clone(),autodiff);
+        result.inactive_indices=convert_int(self.inactive_indices.clone(),autodiff);
         result.counts=convert3(self.counts.clone(),autodiff);
         result
     }
@@ -269,6 +279,12 @@ impl FieldReference {
 }
 fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
     if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
+}
+fn convert_int<const D:usize>(value:Tensor<D,Int>,autodiff:bool)->Tensor<D,Int> {
+    if autodiff { value.inner().autodiff() } else { value.inner() }
+}
+fn convert_bool<const D:usize>(value:Tensor<D,Bool>,autodiff:bool)->Tensor<D,Bool> {
+    if autodiff { value.inner().autodiff() } else { value.inner() }
 }
 
 /// Every field of a real slot is revealed with one canonical value or hidden (plan §A2, §A4).
