@@ -384,7 +384,7 @@ fn wavelet_layout_reuse_values_and_gradients_cuda() {
     let view = layout.without_autodiff().with_autodiff();
     let again = view.tables(dre_core::LayoutTableKey::Wavelet(shape.levels), |_, _| panic!("autodiff conversion rebuilt wavelet tables"));
     assert!(std::sync::Arc::ptr_eq(&cached, &again));
-    assert_eq!(cached.indices.len(), 3);
+    assert_eq!(cached.indices.len(), 2);
     assert!(cached.indices.iter().all(|v| !v.device().is_autodiff()));
     assert!(cached.constants.iter().all(|v| !v.device().is_autodiff()));
     assert_eq!(run(&data, &upstream), actual,

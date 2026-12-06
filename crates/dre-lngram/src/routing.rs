@@ -1,8 +1,8 @@
 //! Batched exact addresses and counterfactual probability adjoints.
 //! All table operands of the surrogate are private graph-free views. Only the
 //! probability operand participates in its VJP; the hard lookup owns table VJPs.
-//! The surrogate's value is exactly zero: it only carries the counterfactual
-//! VJP, so no forward kernel computes the counterfactual sum.
+//! The surrogate contributes a broadcast zero to the lookup. The lookup
+//! gradient and the counterfactual probability gradient are computed separately.
 use burn::backend::{Backend, AutodiffBackend, Dispatch, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -24,7 +24,18 @@ pub(super) fn addresses(symbols: &Tensor<3, TensorInt>, orders: &[usize], alphab
     if symbols.device().is_autodiff() { output.autodiff() } else { output }
 }
 
-pub(super) fn surrogate(table: Tensor<2>, local: Tensor<3, TensorInt>, symbols: &Tensor<3, TensorInt>, probabilities: &Tensor<4>, layout: &BatchLayout, order: usize, expectation: bool) -> Tensor<4> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn memory_with_surrogate(
+    memory: Tensor<4>,
+    table: Tensor<2>,
+    local: Tensor<3, TensorInt>,
+    symbols: &Tensor<3, TensorInt>,
+    probabilities: &Tensor<4>,
+    layout: &BatchLayout,
+    order: usize,
+    expectation: bool,
+    scale: f64,
+) -> Tensor<4> {
     assert_eq!(probabilities.dtype(), DType::F32);
     let bounds = layout.tables(LayoutTableKey::LngramBounds, |host, device| {
         let (start, end) = host.limits_host();
@@ -38,15 +49,36 @@ pub(super) fn surrogate(table: Tensor<2>, local: Tensor<3, TensorInt>, symbols: 
         let value = bounds.indices[i].clone().reshape([layout.host.batch(), layout.host.tokens()]);
         if probabilities.device().is_autodiff() { value.autodiff() } else { value }
     };
-    Tensor::from_dispatch(Dispatch::ngram_surrogate(probabilities.clone().into_dispatch(), table.into_dispatch(),
-        symbols.clone().cast(DType::I32).into_dispatch(), local.cast(DType::I32).into_dispatch(),
-        index(0).into_dispatch(), index(1).into_dispatch(), order, expectation))
+    Tensor::from_dispatch(Dispatch::ngram_memory_with_surrogate(
+        memory.into_dispatch(),
+        probabilities.clone().into_dispatch(),
+        table.into_dispatch(),
+        symbols.clone().cast(DType::I32).into_dispatch(),
+        local.cast(DType::I32).into_dispatch(),
+        index(0).into_dispatch(),
+        index(1).into_dispatch(),
+        order,
+        expectation,
+        scale,
+    ))
 }
 fn address_meta(symbols: &TensorSpec, orders: &TensorSpec, _alphabet: &usize) -> TensorSpec {
     TensorSpec::new(Shape::new([orders.shape[0], symbols.shape[0], symbols.shape[1], symbols.shape[2]]), DType::I32)
 }
-fn surrogate_meta(p: &TensorSpec, table: &TensorSpec, _symbols: &TensorSpec, _local: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _order: &usize, _expectation: &bool) -> TensorSpec {
-    TensorSpec::new(Shape::new([p.shape[0], p.shape[1], p.shape[2], table.shape[1]]), DType::F32)
+#[allow(clippy::too_many_arguments)]
+fn surrogate_meta(
+    memory: &TensorSpec,
+    _p: &TensorSpec,
+    _table: &TensorSpec,
+    _symbols: &TensorSpec,
+    _local: &TensorSpec,
+    _start: &TensorSpec,
+    _end: &TensorSpec,
+    _order: &usize,
+    _expectation: &bool,
+    _scale: &f64,
+) -> TensorSpec {
+    memory.clone()
 }
 fn vjp_meta(_g: &TensorSpec, p: &TensorSpec, _table: &TensorSpec, _symbols: &TensorSpec, _local: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _order: &usize, _expectation: &bool) -> TensorSpec { p.clone() }
 #[backend_extension(Cube, Autodiff, Fusion)]
@@ -54,7 +86,19 @@ trait RoutingOps: Backend {
     #[fusion(meta = address_meta)]
     fn ngram_addresses(symbols: IntTensor<Self>, orders: IntTensor<Self>, alphabet: usize) -> IntTensor<Self>;
     #[fusion(meta = surrogate_meta)]
-    fn ngram_surrogate(p: FloatTensor<Self>, table: FloatTensor<Self>, symbols: IntTensor<Self>, local: IntTensor<Self>, start: IntTensor<Self>, end: IntTensor<Self>, order: usize, expectation: bool) -> FloatTensor<Self>;
+    #[allow(clippy::too_many_arguments)]
+    fn ngram_memory_with_surrogate(
+        memory: FloatTensor<Self>,
+        p: FloatTensor<Self>,
+        table: FloatTensor<Self>,
+        symbols: IntTensor<Self>,
+        local: IntTensor<Self>,
+        start: IntTensor<Self>,
+        end: IntTensor<Self>,
+        order: usize,
+        expectation: bool,
+        scale: f64,
+    ) -> FloatTensor<Self>;
     #[fusion(meta = vjp_meta)]
     fn ngram_surrogate_vjp(g: FloatTensor<Self>, p: FloatTensor<Self>, table: FloatTensor<Self>, symbols: IntTensor<Self>, local: IntTensor<Self>, start: IntTensor<Self>, end: IntTensor<Self>, order: usize, expectation: bool) -> FloatTensor<Self>;
 }
@@ -129,10 +173,29 @@ fn vjp_kernel(g: &View<f32>, p: &View<f32>, table: &View<f32>, symbols: &View<i3
     let destination = b*out.stride(0)+source*out.stride(1)+r*out.stride(2)+bit*out.stride(3);
     out[destination] = total;
 }
+fn launch_grid(groups: usize, max_x: u32, max_y: u32) -> (u32, u32) {
+    // Use the fewest rows and shrink their width to minimize idle groups.
+    let y = groups.div_ceil(max_x as usize);
+    assert!(y > 0 && y <= max_y as usize);
+    (groups.div_ceil(y) as u32, y as u32)
+}
+
+#[cfg(test)]
+#[test]
+fn lngram_launch_grid_uses_device_width_and_limits_tail_cpu() {
+    assert_eq!(launch_grid(65_536, i32::MAX as u32, 65_535), (65_536, 1));
+    assert_eq!(launch_grid(65_536, 65_535, 65_535), (32_768, 2));
+    assert_eq!(launch_grid(65_537, 65_535, 65_535), (32_769, 2));
+}
+
 fn cubes(client: &Client, count: usize) -> CubeCount {
-    let groups = count.div_ceil(256); let (max_x,max_y,_) = client.properties().hardware.max_cube_count;
-    let x = groups.min(max_x.min(u16::MAX as u32) as usize); let y = groups.div_ceil(x);
-    assert!(y <= max_y as usize); CubeCount::Static(x as u32,y as u32,1)
+    let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
+    let (x, y) = launch_grid(count.div_ceil(256), max_x, max_y);
+    assert!(
+        count <= u32::MAX as usize && u64::from(x) * u64::from(y) <= u64::from(u32::MAX) / 256 + 1,
+        "Lngram grid exceeds 32-bit addressing"
+    );
+    CubeCount::Static(x, y, 1)
 }
 impl RoutingOps for CubeBackend {
     fn ngram_addresses(symbols: CubeTensor, orders: CubeTensor, alphabet: usize) -> CubeTensor {
@@ -142,9 +205,21 @@ impl RoutingOps for CubeBackend {
             address_kernel::launch(&client,cubes(&client,out.shape().num_elements()),CubeDim::new_1d(256),symbols.into_tensor_arg(),orders.into_tensor_arg(),out.clone().into_tensor_arg(),alphabet);
         } out
     }
-    fn ngram_surrogate(p: CubeTensor, table: CubeTensor, _symbols: CubeTensor, _local: CubeTensor, _start: CubeTensor, _end: CubeTensor, _order: usize, _expectation: bool) -> CubeTensor {
-        let s=p.shape();
-        Self::float_zeros(Shape::new([s[0],s[1],s[2],table.shape()[1]]),&p.device,DType::F32.into())
+    fn ngram_memory_with_surrogate(
+        memory: CubeTensor,
+        _p: CubeTensor,
+        _table: CubeTensor,
+        _symbols: CubeTensor,
+        _local: CubeTensor,
+        _start: CubeTensor,
+        _end: CubeTensor,
+        _order: usize,
+        _expectation: bool,
+        scale: f64,
+    ) -> CubeTensor {
+        // Keep the original addition of 0 * scale, including its signed-zero behavior.
+        let zero = Self::float_zeros(Shape::new([1, 1, 1, 1]), &memory.device, DType::F32.into());
+        Self::float_add(memory, Self::float_mul_scalar(zero, scale.into()))
     }
     fn ngram_surrogate_vjp(g: CubeTensor, p: CubeTensor, table: CubeTensor, symbols: CubeTensor, local: CubeTensor, start: CubeTensor, end: CubeTensor, order: usize, expectation: bool) -> CubeTensor {
         let out=Self::float_empty(p.shape(),&p.device,DType::F32.into());
@@ -156,23 +231,75 @@ impl RoutingOps for CubeBackend {
 }
 impl<B: Backend+RoutingOps,C: CheckpointStrategy> RoutingOps for Autodiff<B,C> {
     fn ngram_addresses(symbols: IntTensor<Self>, orders: IntTensor<Self>, alphabet: usize) -> IntTensor<Self> { B::ngram_addresses(symbols,orders,alphabet) }
-    fn ngram_surrogate(p: FloatTensor<Self>, table: FloatTensor<Self>, symbols: IntTensor<Self>, local: IntTensor<Self>, start: IntTensor<Self>, end: IntTensor<Self>, order: usize, expectation: bool) -> FloatTensor<Self> {
-        #[derive(Debug)] struct SurrogateBackward;
-        impl<B: Backend+RoutingOps> Backward<B,1> for SurrogateBackward {
-            type State=(FloatTensor<B>,FloatTensor<B>,IntTensor<B>,IntTensor<B>,IntTensor<B>,IntTensor<B>,usize,bool);
-            fn backward(self,ops: Ops<Self::State,1>,grads: &mut Gradients,_checkpointer: &mut Checkpointer) {
-                let g=grads.consume::<B>(&ops.node);
-                if let Some(parent)=&ops.parents[0] {
-                    let (p,table,symbols,local,start,end,order,expectation)=ops.state;
-                    grads.register::<B>(parent.id,B::ngram_surrogate_vjp(g,p,table,symbols,local,start,end,order,expectation));
+    fn ngram_memory_with_surrogate(
+        memory: FloatTensor<Self>,
+        p: FloatTensor<Self>,
+        table: FloatTensor<Self>,
+        symbols: IntTensor<Self>,
+        local: IntTensor<Self>,
+        start: IntTensor<Self>,
+        end: IntTensor<Self>,
+        order: usize,
+        expectation: bool,
+        scale: f64,
+    ) -> FloatTensor<Self> {
+        #[derive(Debug)]
+        struct SurrogateBackward;
+
+        impl<B: Backend + RoutingOps> Backward<B, 2> for SurrogateBackward {
+            type State = (
+                FloatTensor<B>,
+                FloatTensor<B>,
+                IntTensor<B>,
+                IntTensor<B>,
+                IntTensor<B>,
+                IntTensor<B>,
+                usize,
+                bool,
+                f64,
+            );
+
+            fn backward(
+                self,
+                ops: Ops<Self::State, 2>,
+                grads: &mut Gradients,
+                _checkpointer: &mut Checkpointer,
+            ) {
+                let gradient = grads.consume::<B>(&ops.node);
+                if let Some(parent) = &ops.parents[0] {
+                    grads.register::<B>(parent.id, gradient.clone());
+                }
+                if let Some(parent) = &ops.parents[1] {
+                    let (p, table, symbols, local, start, end, order, expectation, scale) = ops.state;
+                    let gradient = B::float_mul_scalar(gradient, scale.into());
+                    let counterfactual = B::ngram_surrogate_vjp(
+                        gradient, p, table, symbols, local, start, end, order, expectation,
+                    );
+                    grads.register::<B>(parent.id, counterfactual);
                 }
             }
         }
-        let node=p.node(); let p=p.into_primitive(); let table=table.into_primitive();
-        let output=B::ngram_surrogate(p.clone(),table.clone(),symbols.clone(),local.clone(),start.clone(),end.clone(),order,expectation);
-        match SurrogateBackward.prepare::<C>([node]).compute_bound().stateful() {
-            OpsKind::Tracked(prep)=>prep.finish((p,table,symbols,local,start,end,order,expectation),output),
-            OpsKind::UnTracked(prep)=>prep.finish(output),
+
+        let nodes = [memory.node(), p.node()];
+        let (memory, p, table) = (memory.into_primitive(), p.into_primitive(), table.into_primitive());
+        let output = B::ngram_memory_with_surrogate(
+            memory,
+            p.clone(),
+            table.clone(),
+            symbols.clone(),
+            local.clone(),
+            start.clone(),
+            end.clone(),
+            order,
+            expectation,
+            scale,
+        );
+        match SurrogateBackward.prepare::<C>(nodes).compute_bound().stateful() {
+            OpsKind::Tracked(prep) => prep.finish(
+                (p, table, symbols, local, start, end, order, expectation, scale),
+                output,
+            ),
+            OpsKind::UnTracked(prep) => prep.finish(output),
         }
     }
     fn ngram_surrogate_vjp(g: FloatTensor<Self>, p: FloatTensor<Self>, table: FloatTensor<Self>, symbols: IntTensor<Self>, local: IntTensor<Self>, start: IntTensor<Self>, end: IntTensor<Self>, order: usize, expectation: bool) -> FloatTensor<Self> {

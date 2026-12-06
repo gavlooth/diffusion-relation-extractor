@@ -19,6 +19,14 @@ use burn::prelude::Tensor;
 use burn::tensor::DType;
 use burn_cubecl::CubeBackend;
 
+fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _alpha: &TensorSpec,
+    _erase: &TensorSpec, _write: &TensorSpec, _valid: &TensorSpec,
+    _reset: &TensorSpec, _tile: &usize,
+) -> TensorSpec {
+    let [batch, time, heads, _] = q.shape.dims::<4>();
+    TensorSpec::new([batch * time * heads * 65].into(), q.dtype)
+}
+
 fn scan_meta(
     q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _alpha: &TensorSpec,
     _erase: &TensorSpec, _write: &TensorSpec, _valid: &TensorSpec,
@@ -42,6 +50,16 @@ fn backward_meta(
 
 #[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff, Fusion)]
 pub trait KronOps: Backend {
+    /// Return the packed hidden values and surprise scores.
+    #[fusion(meta = forward_meta)]
+    fn kron_forward(
+        q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
+        alpha: FloatTensor<Self>, erase: FloatTensor<Self>, write: FloatTensor<Self>,
+        valid: FloatTensor<Self>, reset: FloatTensor<Self>, tile: usize,
+    ) -> FloatTensor<Self> {
+        Self::kron_scan(q, k, v, alpha, erase, write, valid, reset, tile).0
+    }
+
     #[fusion(meta = scan_meta)]
     fn kron_scan(
         q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
@@ -62,12 +80,22 @@ pub trait KronOps: Backend {
 }
 
 impl KronOps for CubeBackend {
+    fn kron_forward(
+        q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
+        alpha: FloatTensor<Self>, erase: FloatTensor<Self>, write: FloatTensor<Self>,
+        valid: FloatTensor<Self>, reset: FloatTensor<Self>, tile: usize,
+    ) -> FloatTensor<Self> {
+        crate::kron::run_scan(q, k, v, alpha, erase, write, valid, reset, tile, false).0
+    }
+
     fn kron_scan(
         q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
         alpha: FloatTensor<Self>, erase: FloatTensor<Self>, write: FloatTensor<Self>,
         valid: FloatTensor<Self>, reset: FloatTensor<Self>, tile: usize,
     ) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
-        crate::kron::run_scan(q, k, v, alpha, erase, write, valid, reset, tile)
+        let (packed, saved) = crate::kron::run_scan(q, k, v, alpha, erase, write, valid, reset, tile, true);
+        let (checkpoint, auxiliary) = saved.expect("Kron scan requested backward data");
+        (packed, checkpoint, auxiliary)
     }
 
     fn kron_backward(
@@ -84,6 +112,20 @@ impl KronOps for CubeBackend {
 }
 
 impl<B: Backend + KronOps, C: CheckpointStrategy> KronOps for Autodiff<B, C> {
+    fn kron_forward(
+        q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
+        alpha: FloatTensor<Self>, erase: FloatTensor<Self>, write: FloatTensor<Self>,
+        valid: FloatTensor<Self>, reset: FloatTensor<Self>, tile: usize,
+    ) -> FloatTensor<Self> {
+        if [&q, &k, &v, &alpha, &erase, &write].into_iter().any(|parent| parent.is_tracked()) {
+            return Self::kron_scan(q, k, v, alpha, erase, write, valid, reset, tile).0;
+        }
+        Self::from_inner(B::kron_forward(
+            q.into_primitive(), k.into_primitive(), v.into_primitive(), alpha.into_primitive(),
+            erase.into_primitive(), write.into_primitive(), valid.into_primitive(), reset.into_primitive(), tile,
+        ))
+    }
+
     fn kron_scan(
         q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
         alpha: FloatTensor<Self>, erase: FloatTensor<Self>, write: FloatTensor<Self>,
@@ -204,7 +246,7 @@ pub fn scan(
     let score_len = batch * time * heads;
     // Slicing a shared packed node makes Burn sum both output adjoints before
     // invoking one recurrence VJP, including when only surprise is consumed.
-    let (packed, _, _) = <Dispatch as KronOps>::kron_scan(
+    let packed = <Dispatch as KronOps>::kron_forward(
         q.into_dispatch(), k.into_dispatch(), v.into_dispatch(), alpha.into_dispatch(),
         erase.into_dispatch(), write.into_dispatch(), valid.into_dispatch(),
         reset.into_dispatch(), numerical_tile,
@@ -213,5 +255,58 @@ pub fn scan(
     ScanOutput {
         hidden: packed.clone().slice([0..output_len]).reshape([batch, time, heads, 64]),
         surprise: packed.slice([output_len..output_len + score_len]).reshape([batch, time, heads, 1]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::prelude::{Device, TensorData};
+
+    fn scan_forward_bits(device: &Device, autodiff: bool, track_query: bool) -> (Vec<u32>, Vec<u32>) {
+        let device = if autodiff { device.clone().autodiff() } else { device.clone() };
+        let samples = |width: usize, offset: usize| {
+            let values = (0..21 * width)
+                .map(|index| 0.015625 * (((index * 7 + offset) % 29) as f32 - 14.0))
+                .collect::<Vec<_>>();
+            Tensor::<4>::from_data(TensorData::new(values, [1, 7, 3, width]), &device)
+        };
+        let q = samples(32, 1).set_require_grad(track_query);
+        let result = scan(
+            q.clone(), samples(32, 4), samples(64, 5),
+            Tensor::full([1, 7, 3, 32], 0.75, &device),
+            Tensor::full([1, 7, 3, 1], 0.25, &device), samples(1, 8),
+            Tensor::from_data(TensorData::new(vec![1.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0], [1, 7]), &device),
+            Tensor::from_data(TensorData::new(vec![1.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [1, 7]), &device),
+            3,
+        );
+        if track_query {
+            let gradients = result.hidden.clone().sum().backward();
+            let query_gradient = q.grad(&gradients).expect("tracked Kron query gradient");
+            let gradient = query_gradient.into_data().try_to_vec::<f32>().unwrap();
+            assert!(gradient.iter().all(|value| value.is_finite()));
+            assert!(gradient.iter().any(|value| *value != 0.0));
+        }
+        let bits = |tensor: Tensor<4>| tensor.into_data().try_to_vec::<f32>().unwrap().into_iter()
+            .map(f32::to_bits).collect();
+        (bits(result.hidden), bits(result.surprise))
+    }
+
+    fn compare_scan(device: &Device) {
+        let tracked = scan_forward_bits(device, true, true);
+        assert_eq!(scan_forward_bits(device, true, false), tracked);
+        assert_eq!(scan_forward_bits(device, false, false), tracked);
+    }
+
+    #[test]
+    fn kron_forward_matches_tracked_bits_cpu() {
+        compare_scan(&Device::ndarray());
+    }
+
+    #[test]
+    #[ignore = "requires DRE_TEST_GPU=1 on a configured GPU"]
+    fn kron_forward_matches_tracked_bits_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        compare_scan(&dre_core::gpu_device());
     }
 }
