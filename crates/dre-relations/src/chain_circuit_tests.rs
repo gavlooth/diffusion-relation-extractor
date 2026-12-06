@@ -1,15 +1,129 @@
 //! Independent f64 enumeration admission for the current slot-local EMPTY joint.
 use burn::prelude::*;
 use crate::chain_circuit::*;
-use crate::chain_oracle::{Toy,Tuple};
+use crate::chain_oracle::{RawToy,Toy,Tuple};
 use crate::plan::{float, int};
 fn device()->Device {Device::ndarray()}
 fn host<const D:usize>(x:Tensor<D>)->Vec<f64>{x.inner().into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()}
 fn close(a:f64,b:f64){assert!((a-b).abs()<3e-5,"{a} vs {b}");}
 fn values(v:&[usize])->FieldEvidence {FieldEvidence::Values(v.to_vec())}
+
+fn tree_probability(toy:&Toy,sequence:&[Tuple],leaf:impl Fn(usize,usize,usize,usize)->f64)->f64 {
+    let mut roots=toy.initial_law();
+    for (slot,tuple) in sequence.iter().enumerate() {
+        if slot>0 {
+            roots=(0..toy.states).map(|state|(0..toy.states).map(|previous|
+                roots[previous]*toy.transfer(slot,previous,state)).sum()).collect();
+        }
+        for (root,mass) in roots.iter_mut().enumerate() {
+            *mass*=leaf(slot,0,root,tuple[0]);
+            if tuple[0]==0 {continue;}
+            for start_field in [1,3] {
+                let arm=(0..toy.states).map(|start| {
+                    let end=(0..toy.states).map(|end|toy.transfer(slot,start,end)
+                        *leaf(slot,start_field+1,end,tuple[start_field+1])).sum::<f64>();
+                    toy.transfer(slot,root,start)*leaf(slot,start_field,start,tuple[start_field])*end
+                }).sum::<f64>();
+                *mass*=arm;
+            }
+        }
+    }
+    roots.into_iter().sum()
+}
+
+impl Toy {
+    pub(crate) fn tree_probability(&self,sequence:&[Tuple])->f64 {
+        tree_probability(self,sequence,|slot,field,state,value|self.leaf(slot,field,state,value))
+    }
+
+    pub(crate) fn tree_log_mass(&self,evidence:&ChainEvidence,condition:&ChainEvidence)->f64 {
+        self.sequences().into_iter().filter(|sequence|Self::contains(evidence,sequence))
+            .map(|sequence|self.tree_probability(&sequence)*self.soft_weight(&sequence,condition)).sum::<f64>().ln()
+    }
+}
+
+impl RawToy {
+    pub(crate) fn tree_probability(&self,tuple:&Tuple)->f64 {
+        tree_probability(&self.toy,&[*tuple],|_,field,state,value| {
+            if field==0 {return self.toy.leaf(0,0,state,value);}
+            let logits=self.byte_logits[field-1];
+            let byte_norm=logits.iter().map(|value|value.exp()).sum::<f64>().ln();
+            let score=|point| {
+                let endpoint=Self::point(point);
+                let log_byte=if point==3 {0.0} else {logits[point]-byte_norm};
+                ((self.toy.potential[field][0][endpoint.token]+log_byte)/self.temperature
+                    +self.toy.table[field][endpoint.token][state]).exp()
+            };
+            score(value)/(0..4).map(score).sum::<f64>()
+        })
+    }
+
+    fn tree_soft_weight(&self,tuple:&Tuple,condition:&ChainEvidence)->f64 {
+        let Some(values)=self.toy.virtual_values.as_ref() else {return 1.0;};
+        (0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden)
+            .map(|field|if field==0 {values[0][0][tuple[0]]} else if tuple[0]==0 {0.0}
+                else {values[field][0][Self::point(tuple[field]).token]+self.byte_soft[field-1][tuple[field]]})
+            .sum::<f64>().exp()
+    }
+
+    pub(crate) fn tree_mass(&self,event:&ChainEvidence,condition:&ChainEvidence)->f64 {
+        self.tuples().iter().filter(|tuple|Self::contains(event,tuple))
+            .map(|tuple|self.tree_probability(tuple)*self.tree_soft_weight(tuple,condition)).sum()
+    }
+
+    pub(crate) fn tree_law(&self,condition:&ChainEvidence)->Vec<(Tuple,f64)> {
+        let total=self.tree_mass(condition,condition);
+        self.tuples().into_iter().filter(|tuple|Self::contains(condition,tuple)).map(|tuple| {
+            let probability=self.tree_probability(&tuple)*self.tree_soft_weight(&tuple,condition)/total;
+            (tuple,probability)
+        }).collect()
+    }
+}
+
+#[test]
+fn wave5a_tree_marginals_reopened_field_and_ffbs_match_scalar_cpu() {
+    let toy = Toy::random(5003, 2, 8, 2, 3, 1, false);
+    let call = toy.call(&device());
+    let hidden = ChainEvidence::hidden(2);
+    let log_z = |event: &ChainEvidence, condition: &ChainEvidence| toy.tree_log_mass(event, condition);
+    close(host(call.log_evidence(std::slice::from_ref(&hidden)))[0], 0.0);
+    let mut condition = hidden.clone();
+    condition.fields[0][RELATION] = values(&[0, 1]);
+    let pass = call.condition_pass(std::slice::from_ref(&condition));
+    let denominator = log_z(&condition, &condition);
+    let marginals = host(call.marginals(std::slice::from_ref(&condition)).relation);
+    for (slot, probabilities) in marginals.chunks(3).enumerate() {
+        for (relation, &actual) in probabilities.iter().enumerate() {
+            let mut event = condition.clone();
+            event.fields[slot][RELATION] = values(&[relation]);
+            let expected = if slot == 0 && relation == 2 { 0.0 } else { (log_z(&event, &condition) - denominator).exp() };
+            close(actual, expected);
+        }
+    }
+
+    let mut held = held(&toy);
+    held.held[0][0][RELATION] = true;
+    let scores = call.held_log_probabilities(&pass, &held).unwrap();
+    close(scores[0][0][RELATION].unwrap(), denominator - log_z(&hidden, &condition));
+    let mut target = condition.clone();
+    target.fields[1][RELATION] = values(&[0]);
+    let expected = (log_z(&target, &condition) - denominator).exp();
+    close(host(call.event_nll(&[target], std::slice::from_ref(&condition)))[0], -expected.ln());
+    let draws = 256;
+    let empty = (0..draws).filter(|&seed| {
+        let sample = call.sample(&pass, &ChainUniforms::from_seed(seed,call.documents()));
+        assert!(sample.documents[0].facts[0][RELATION] <= 1);
+        sample.documents[0].facts[1][RELATION] == 0
+    }).count();
+    let observed = empty as f64 / draws as f64;
+    let standard_error = (expected * (1.0 - expected) / draws as f64).sqrt();
+    assert!((observed - expected).abs() <= 4.0 * standard_error + 1.0 / draws as f64,
+        "FFBS EMPTY rate {observed}, scalar conditional {expected}");
+}
+
 fn conditioned(toy:&Toy,e:&ChainEvidence,c:&ChainEvidence)->Vec<(Vec<Tuple>,f64)>{
-    let z=toy.log_mass(e,c).exp();toy.sequences().into_iter().filter(|s|Toy::contains(e,s))
-        .map(|s|{let p=toy.probability(&s)*toy.soft_weight(&s,c)/z;(s,p)}).collect()
+    let z=toy.tree_log_mass(e,c).exp();toy.sequences().into_iter().filter(|s|Toy::contains(e,s))
+        .map(|s|{let p=toy.tree_probability(&s)*toy.soft_weight(&s,c)/z;(s,p)}).collect()
 }
 fn held(toy:&Toy)->HeldRows {let call=toy.call(&device());HeldRows {relation:call.potentials[0].clone(),endpoints:std::array::from_fn(|f|call.potentials[f+1].clone()),held:vec![vec![[false;5];toy.slots]],byte_sums:None,byte_queries:std::array::from_fn(|_|Tensor::zeros([1,toy.slots,1],&device()))}}
 
@@ -37,8 +151,8 @@ fn wave4a_empty_document_rows_never_read_another_documents_slot_cpu() {
     assert_eq!(call.counts,[0,1]);
     assert_eq!(host(call.initial_gates.clone()),[0.0,0.0,0.25,-0.75]);
     assert_eq!(&host(call.potentials[0].clone())[..2],&[f64::NEG_INFINITY;2]);
-    for probabilities in &call.byte_log_probabilities {
-        assert!(host(probabilities.clone().narrow(0,0,1)).iter().all(|&value|value==f64::NEG_INFINITY));
+    for field in 0..4 {
+        assert!(host(call.byte_law(field).dense().narrow(0,0,1)).iter().all(|&value|value==f64::NEG_INFINITY));
     }
     let log_evidence=host(call.log_evidence(&[ChainEvidence::hidden(0),ChainEvidence::hidden(1)]));
     assert_eq!(log_evidence[0],0.0);
@@ -75,10 +189,10 @@ fn wave4a_impossible_plain_and_program_leaves_never_form_nan_cpu() {
 fn local_empty_normalization_evidence_and_marginals_match_independent_enumeration(){
     for soft in [false,true] {
         let toy=Toy::random(971,2,4,2,3,2,soft);let call=toy.call(&device());let hidden=ChainEvidence::hidden(2);
-        close(toy.sequences().iter().map(|s|toy.probability(s)).sum(),1.0);
+        close(toy.sequences().iter().map(|s|toy.tree_probability(s)).sum(),1.0);
         let mut evidence=hidden.clone();evidence.fields[0][0]=values(&[0]);evidence.fields[1][0]=values(&[1,2]);
         for e in [hidden.clone(),evidence] {
-            close(host(call.log_evidence(&[e.clone()]))[0],toy.log_mass(&e,&e));
+            close(host(call.log_evidence(&[e.clone()]))[0],toy.tree_log_mass(&e,&e));
             let marginal=call.marginals(&[e.clone()]);let law=conditioned(&toy,&e,&e);
             let relation=host(marginal.relation);let endpoints=marginal.endpoints.map(host);let empty=host(marginal.empty);
             for slot in 0..toy.slots {
@@ -98,7 +212,7 @@ fn local_empty_normalization_evidence_and_marginals_match_independent_enumeratio
 fn positive_fact_after_interior_empty_keeps_state_context_and_is_drawable(){
     let toy=Toy::random(972,3,2,2,3,1,true);let call=toy.call(&device());let mut evidence=ChainEvidence::hidden(3);
     evidence.fields[1][0]=values(&[0]);evidence.fields[2][0]=values(&[1]);
-    let expected=toy.log_mass(&evidence,&evidence);assert!(expected.is_finite());
+    let expected=toy.tree_log_mass(&evidence,&evidence);assert!(expected.is_finite());
     close(host(call.log_evidence(&[evidence.clone()]))[0],expected);
     let law=conditioned(&toy,&evidence,&evidence);let expected_first=law.iter().filter(|(s,_)|s[0][0]==1).map(|(_,p)|p).sum::<f64>();
     let pass=call.condition_pass(&[evidence.clone()]);let mut first=0;
@@ -110,8 +224,8 @@ fn positive_fact_after_interior_empty_keeps_state_context_and_is_drawable(){
     assert!((first as f64/2048.0-expected_first).abs()<0.06);
     // Removing the interior EMPTY changes the posterior of a later fact under the same state chain.
     let mut other=evidence.clone();other.fields[1][0]=values(&[2]);
-    let a=toy.log_mass(&evidence,&evidence)-toy.log_mass(&ChainEvidence {fields:vec![std::array::from_fn(|_|FieldEvidence::Hidden);3],..evidence.clone()},&evidence);
-    assert!(a.is_finite());assert_ne!(toy.log_mass(&other,&other).to_bits(),expected.to_bits());
+    let a=toy.tree_log_mass(&evidence,&evidence)-toy.tree_log_mass(&ChainEvidence {fields:vec![std::array::from_fn(|_|FieldEvidence::Hidden);3],..evidence.clone()},&evidence);
+    assert!(a.is_finite());assert_ne!(toy.tree_log_mass(&other,&other).to_bits(),expected.to_bits());
 }
 
 #[test]
@@ -142,7 +256,7 @@ fn check_h152_alias_union(device: &Device) {
     let allowed = |tuple: &[usize; 5]| tuple[0] == 1 && [
         [0, 1, 0, 1], [0, 1, 2, 0], [0, 1, 3, 3], [2, 0, 0, 1], [2, 0, 2, 0],
     ].contains(&[tuple[1], tuple[2], tuple[3], tuple[4]]);
-    let mass = |toy: &RawToy| toy.tuples().iter().filter(|tuple| allowed(tuple)).map(|tuple| toy.probability(tuple)).sum::<f64>();
+    let mass = |toy: &RawToy| toy.tuples().iter().filter(|tuple| allowed(tuple)).map(|tuple| toy.tree_probability(tuple)).sum::<f64>();
     let (call, logits) = toy.call(&device.clone().autodiff());
     let score = call.log_evidence(std::slice::from_ref(&evidence));
     close(host(score.clone())[0], mass(&toy).ln());
@@ -219,7 +333,7 @@ fn check_h158_ordered_token_support(device: &Device) {
     let allowed = |tuple: &Tuple| tuple[0] == 0 || [(tuple[1], tuple[2]), (tuple[3], tuple[4])]
         .into_iter().all(|(start, end)| start == 2 || end == 2 || start <= end);
     let sequences = toy.sequences();
-    let mass = |toy: &Toy| sequences.iter().filter(|seq| allowed(&seq[0])).map(|seq| toy.probability(seq)).sum::<f64>();
+    let mass = |toy: &Toy| sequences.iter().filter(|seq| allowed(&seq[0])).map(|seq| toy.tree_probability(seq)).sum::<f64>();
     let score = call.log_evidence(std::slice::from_ref(&evidence));
     let expected = mass(&toy);
     close(host(score.clone())[0], expected.ln());
@@ -235,14 +349,14 @@ fn check_h158_ordered_token_support(device: &Device) {
         close(actual, (mass(&plus).ln() - mass(&minus).ln()) / (2.0 * epsilon));
     }
     let marginals = call.marginals(std::slice::from_ref(&evidence));
-    let empty = sequences.iter().filter(|seq| seq[0][0] == 0).map(|seq| toy.probability(seq)).sum::<f64>();
+    let empty = sequences.iter().filter(|seq| seq[0][0] == 0).map(|seq| toy.tree_probability(seq)).sum::<f64>();
     close(host(marginals.empty)[0], empty / expected);
     for (field, marginal) in marginals.endpoints.into_iter().enumerate() {
         let actual = host(marginal);
         close(actual.iter().sum(), 1.0);
         for (token, actual) in actual.into_iter().enumerate() {
             let token_mass = sequences.iter().filter(|seq| allowed(&seq[0]) && seq[0][field + 1] == token)
-                .map(|seq| toy.probability(seq)).sum::<f64>();
+                .map(|seq| toy.tree_probability(seq)).sum::<f64>();
             close(actual, token_mass / expected);
         }
     }
@@ -267,17 +381,17 @@ fn h158_ordered_pair_real_same_token_requires_positive_raw_width_cpu() {
     evidence.ordered_endpoints = true;
     let allowed = |tuple: &Tuple| tuple[0] == 0 || [(tuple[1], tuple[2]), (tuple[3], tuple[4])]
         .into_iter().all(|(start, end)| start == 3 || end == 3 || start < end);
-    let expected = toy.tuples().iter().filter(|tuple| allowed(tuple)).map(|tuple| toy.probability(tuple)).sum::<f64>();
+    let expected = toy.tuples().iter().filter(|tuple| allowed(tuple)).map(|tuple| toy.tree_probability(tuple)).sum::<f64>();
     close(host(call.log_evidence(std::slice::from_ref(&evidence)))[0], expected.ln());
     for tuple in [[1, 0, 1, 2, 3], [1, 1, 1, 2, 3], [1, 2, 0, 2, 3]] {
         let score = host(call.event_nll(&[RawToy::exact(tuple)], std::slice::from_ref(&evidence)))[0];
-        if allowed(&tuple) { close((-score).exp(), toy.probability(&tuple) / expected); }
+        if allowed(&tuple) { close((-score).exp(), toy.tree_probability(&tuple) / expected); }
         else { assert_eq!(score, f64::INFINITY); }
     }
 }
 
 #[test]
-fn h158_streaming_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
+fn wave5a_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
     use std::sync::Arc;
     use crate::{chain_oracle::RawToy, pointer::SourceToken};
 
@@ -306,7 +420,7 @@ fn h158_streaming_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
                 log_weight += factors[field][0][point.token] + fixture.byte_soft[field - 1][tuple[field]];
             }
         }
-        fixture.probability(tuple) * log_weight.exp()
+        fixture.tree_probability(tuple) * log_weight.exp()
     };
     let masses = |fixture: &RawToy| {
         let mut total = 0.0;
@@ -322,13 +436,13 @@ fn h158_streaming_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
         let (partition, nll) = masses(fixture);
         partition * 0.7 + nll
     };
-    let device = Device::cpu().autodiff();
+    let device = Device::ndarray().autodiff();
     let (mut call, logits, potentials) = toy.call_with_potentials(&device);
     call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(
         SourceToken { document: 0, start: 0, end: 2, valid_offsets: vec![0, 1, 2] },
     )])]), vec![(0, 0, 0)]));
     let partition = call.log_evidence(std::slice::from_ref(&condition));
-    let nll = call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition));
+    let (nll, flow_leaves) = call.event_nll_with_flows(std::slice::from_ref(&target), std::slice::from_ref(&condition));
     let (expected_partition, expected_nll) = masses(&toy);
     close(host(partition.clone())[0], expected_partition);
     close(host(nll.clone())[0], expected_nll);
@@ -340,6 +454,14 @@ fn h158_streaming_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
     assert!(subject_end[1] > 0.0 && empty > 0.0);
 
     let grads = (partition * 0.7 + nll).sum().backward();
+    let flows = flow_leaves.extract(&grads);
+    for (edge_mass, positive_mass) in [(flows.positive, 1.0), (flows.negative, 1.0 - empty)] {
+        close(host(edge_mass.initial).iter().sum(), 1.0);
+        let states = toy.toy.states;
+        for (edge, mass) in host(edge_mass.transition).chunks(states * states).enumerate() {
+            close(mass.iter().sum(), if edge == 0 { 0.0 } else { positive_mass });
+        }
+    }
     let epsilon = 1e-5;
     let derivative = |change: &dyn Fn(&mut RawToy, f64)| {
         let (mut plus, mut minus) = (toy.clone(), toy.clone());
@@ -503,7 +625,7 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
         };
         let mut call=circuit.call(&context,&heads,gamma);
         if dense {
-            let [documents,slots,tokens,bytes]=call.byte_log_probabilities[0].dims();
+            let [documents,slots,tokens,bytes]=call.byte_dims(0);
             let support=reference.maximum_support();
             let endpoint_layout=call.endpoint_layout.as_ref().unwrap();
             let dense=std::array::from_fn(|field| {
@@ -530,7 +652,7 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
         }
         let compact=call.compact_evidence(&condition);
         let conditioned=call.conditioned_bytes(&compact);
-        let mut laws=conditioned.byte_log_probabilities.map(host).to_vec();
+        let mut laws=(0..4).map(|field|host(conditioned.byte_law(field).dense())).collect::<Vec<_>>();
         laws.extend(conditioned.virtual_evidence.unwrap().values.map(host));
         let posterior=call.condition_pass(&condition).canonical_marginals(&reference).unwrap();
         laws.push(host(posterior.log_relation));
@@ -633,7 +755,7 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
             let call=circuit.call(&context,&heads,gamma);
             assert_eq!(call.tables[1].dims(),[lengths.len(),expected_width,4]);
             assert_eq!(call.potentials[1].dims(),[lengths.len(),2,expected_width]);
-            assert_eq!(call.byte_log_probabilities[0].dims(),[lengths.len(),2,expected_width,byte_classes]);
+            assert_eq!(call.byte_dims(0),[lengths.len(),2,expected_width,byte_classes]);
             let pass=call.condition_pass(&evidence);
             let posterior=pass.canonical_marginals(&reference).unwrap();
             let uniforms=ChainUniforms::from_seed(22,call.documents());
@@ -697,21 +819,21 @@ fn conditional_scores_leave_one_out_and_dependence_match_enumeration(){
     let toy=Toy::random(974,3,2,2,3,1,true);let call=toy.call(&device());let mut condition=ChainEvidence::hidden(3);
     condition.fields[1][0]=values(&[0]);let pass=call.condition_pass(&[condition.clone()]);
     let draw=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));let mut held=held(&toy);held.held[0][1][0]=true;
-    let proposal=call.proposal_log_probabilities(&pass,&draw);let held_scores=call.held_log_probabilities(&pass,&held).unwrap();let denominator=toy.log_mass(&condition,&condition);
+    let proposal=call.proposal_log_probabilities(&pass,&draw);let held_scores=call.held_log_probabilities(&pass,&held).unwrap();let denominator=toy.tree_log_mass(&condition,&condition);
     let mut candidates=Vec::new();
     for slot in 0..3 {for field in 0..5 {
         if condition.fields[slot][field]!=FieldEvidence::Hidden {continue;}
         let at=FieldRef {slot,field};candidates.push(at);let mut event=condition.clone();event.fields[slot][field]=values(&[draw.documents[0].facts[slot][field]]);
-        close(proposal[0][slot][field].unwrap(),toy.log_mass(&event,&condition)-denominator);
+        close(proposal[0][slot][field].unwrap(),toy.tree_log_mass(&event,&condition)-denominator);
     }}
     let mut rest=condition.clone();rest.fields[1][0]=FieldEvidence::Hidden;
-    close(held_scores[0][1][0].unwrap(),toy.log_mass(&condition,&condition)-toy.log_mass(&rest,&condition));
+    close(held_scores[0][1][0].unwrap(),toy.tree_log_mass(&condition,&condition)-toy.tree_log_mass(&rest,&condition));
     let delta=call.dependence(&pass,&draw,&[candidates.clone()]);let mut all=condition.clone();
     for at in &candidates {all.fields[at.slot][at.field]=values(&[draw.documents[0].facts[at.slot][at.field]]);}
     for (i,at) in candidates.iter().enumerate(){
         let mut rest=all.clone();rest.fields[at.slot][at.field]=FieldEvidence::Hidden;
         let mut alone=condition.clone();alone.fields[at.slot][at.field]=all.fields[at.slot][at.field].clone();
-        let expected=((toy.log_mass(&all,&condition)-toy.log_mass(&rest,&condition))-(toy.log_mass(&alone,&condition)-denominator)).abs();
+        let expected=((toy.tree_log_mass(&all,&condition)-toy.tree_log_mass(&rest,&condition))-(toy.tree_log_mass(&alone,&condition)-denominator)).abs();
         close(delta[0][i],expected);
     }
 }
@@ -722,17 +844,17 @@ fn intrinsic_flows_and_reach_match_independent_f64_weight_derivatives(){
     target.fields[1][0]=values(&[0]);target.fields[2][0]=values(&[1]);
     let flows=call.flows(&[target.clone()],&[hidden.clone()],&[1.0]);
     for (e,flow) in [(&target,flows.positive),(&hidden,flows.negative)] {
-        let initial=host(flow.initial);let transition=host(flow.transition);let eps=1e-5f64;
+        let initial=host(flow.initial);let transition=host(flow.transition.sum_dim(0));let eps=1e-5f64;
         for z in 0..toy.states {let mut plus=toy.clone();let mut minus=toy.clone();plus.initial[z]*=eps.exp();minus.initial[z]*=(-eps).exp();
-            close(initial[z],(plus.log_mass(e,&hidden)-minus.log_mass(e,&hidden))/(2.0*eps));
+            close(initial[z],(plus.tree_log_mass(e,&hidden)-minus.tree_log_mass(e,&hidden))/(2.0*eps));
             for to in 0..toy.states {let mut plus=toy.clone();let mut minus=toy.clone();plus.transition[z][to]*=eps.exp();minus.transition[z][to]*=(-eps).exp();
-                close(transition[z*toy.states+to],(plus.log_mass(e,&hidden)-minus.log_mass(e,&hidden))/(2.0*eps));
+                close(transition[z*toy.states+to],(plus.tree_log_mass(e,&hidden)-minus.tree_log_mass(e,&hidden))/(2.0*eps));
             }
         }
     }
     let plain=Toy::random(976,3,2,2,3,1,false);let reach=plain.call(&device()).reach(&[hidden.clone()],&[1.0]);
     close(host(reach.initial).iter().sum(),1.0);
-    let expected=plain.sequences().iter().map(|s|plain.probability(s)*(2+4*s.iter().filter(|t|t[0]!=0).count()) as f64).sum();
+    let expected=plain.sequences().iter().map(|s|plain.tree_probability(s)*(2+4*s.iter().filter(|t|t[0]!=0).count()) as f64).sum();
     close(host(reach.transition).iter().sum(),expected);
 }
 
@@ -742,7 +864,7 @@ fn neural_gradient_beyond_empty_matches_independent_enumeration(){
     target.fields[0][0]=values(&[0]);target.fields[1]=[values(&[1]),values(&[0]),values(&[1]),values(&[1]),values(&[0])];
     let mut call=toy.call(&device().autodiff());call.potentials=call.potentials.map(|t|t.require_grad());call.tables=call.tables.map(|t|t.require_grad());
     let (loss,leaves)=call.event_nll_with_flows(&[target.clone()],&[hidden.clone()]);let grads=loss.sum().backward();
-    let loss=|toy:&Toy|toy.log_mass(&hidden,&hidden)-toy.log_mass(&target,&hidden);let eps=1e-5;
+    let loss=|toy:&Toy|toy.tree_log_mass(&hidden,&hidden)-toy.tree_log_mass(&target,&hidden);let eps=1e-5;
     for field in 0..5 {
         let classes=toy.potential[field][0].len();let got=host(call.potentials[field].grad(&grads).unwrap());
         for slot in 0..2 {for value in 0..classes {let mut plus=toy.clone();let mut minus=toy.clone();plus.potential[field][slot][value]+=eps;minus.potential[field][slot][value]-=eps;
@@ -763,7 +885,7 @@ fn neural_gradient_beyond_empty_matches_independent_enumeration(){
 #[test]
 fn state_split_preserves_the_local_empty_law(){
     let toy=Toy::random(978,2,2,2,3,2,true);let split=toy.split(2);let hidden=ChainEvidence::hidden(2);
-    for sequence in toy.sequences(){close(toy.probability(&sequence),split.probability(&sequence));}
+    for sequence in toy.sequences(){close(toy.tree_probability(&sequence),split.tree_probability(&sequence));}
     close(host(toy.call(&device()).log_evidence(&[hidden.clone()]))[0],host(split.call(&device()).log_evidence(&[hidden]))[0]);
 }
 
@@ -814,10 +936,10 @@ fn empty_preserves_the_relation_latent_instead_of_resetting_context(){
     for first in [1,2] {let mut condition=hidden.clone();condition.fields[0][0]=values(&[first]);condition.fields[1][0]=values(&[0]);
         let marginal=host(call.marginals(&[condition.clone()]).relation);
         let mut event=condition.clone();event.fields[2][0]=values(&[1]);
-        let expected=(toy.log_mass(&event,&condition)-toy.log_mass(&condition,&condition)).exp();
+        let expected=(toy.tree_log_mass(&event,&condition)-toy.tree_log_mass(&condition,&condition)).exp();
         close(marginal[7],expected);probabilities.push(expected);
     }
-    close(probabilities[0]-probabilities[1],6.4*0.8f64.powi(6)/11.0);
+    close(probabilities[0]-probabilities[1],6.4*0.8f64.powi(2)/11.0);
 }
 
 #[test]
@@ -825,17 +947,17 @@ fn raw_byte_joint_scores_and_probability_sums_match_independent_enumeration() {
     use crate::chain_oracle::RawToy;
     for temperature in [1.0,0.65] {for soft in [false,true] {
         let toy=RawToy::new(temperature,soft);let (call,_)=toy.call(&device());
-        let hidden=ChainEvidence::hidden(1);let denominator=toy.mass(&hidden,&hidden);
-        close(toy.tuples().iter().map(|tuple|toy.probability(tuple)).sum(),1.0);
+        let hidden=ChainEvidence::hidden(1);let denominator=toy.tree_mass(&hidden,&hidden);
+        close(toy.tuples().iter().map(|tuple|toy.tree_probability(tuple)).sum(),1.0);
         let mut total=0.0;
         for tuple in toy.tuples() {
             let exact=RawToy::exact(tuple);
             let actual=(-host(call.event_nll(&[exact.clone()],&[hidden.clone()]))[0]).exp();
-            close(actual,toy.mass(&exact,&hidden)/denominator);total+=actual;
+            close(actual,toy.tree_mass(&exact,&hidden)/denominator);total+=actual;
         }
         close(total,1.0);
         for condition in RawToy::conditions() {
-            close(host(call.log_evidence(&[condition.clone()]))[0],toy.mass(&condition,&condition).ln());
+            close(host(call.log_evidence(&[condition.clone()]))[0],toy.tree_mass(&condition,&condition).ln());
         }
         // These endpoints share a coarse token but denote different exact events.
         let a=RawToy::exact([1,0,1,1,2]);let b=RawToy::exact([1,1,2,0,1]);
@@ -852,7 +974,7 @@ fn raw_byte_canonical_conditioned_marginals_match_independent_enumeration() {
     for temperature in [1.0,0.65,1.4] {for soft in [false,true] {
         let toy=RawToy::new(temperature,soft);let (call,_)=toy.call(&device());
         for condition in RawToy::conditions() {
-            let law=toy.law(&condition);
+            let law=toy.tree_law(&condition);
             let actual=call.canonical_field_marginals(&[condition.clone()],&reference).unwrap();
             let relation=host(actual.log_relation.exp());
             let aliases=actual.log_aliases.map(|log|host(log.exp()));
@@ -885,7 +1007,7 @@ fn raw_byte_conditional_sampling_matches_independent_enumeration() {
     use crate::chain_oracle::RawToy;
     let toy=RawToy::new(0.65,true);let (call,_)=toy.call(&device());
     for condition in RawToy::conditions() {
-        let law=toy.law(&condition);let pass=call.condition_pass(&[condition.clone()]);
+        let law=toy.tree_law(&condition);let pass=call.condition_pass(&[condition.clone()]);
         let mut histograms=[[0usize;5];5];
         for seed in 0..1024 {
             let draw=call.sample(&pass,&ChainUniforms::from_seed(seed,call.documents()));
@@ -908,7 +1030,7 @@ fn raw_byte_conditional_sampling_matches_independent_enumeration() {
             assert!(RawToy::contains(&condition,&tuple),"sample violates exact endpoint, supplied pair or checked negative: {tuple:?}");
             if seed==0 {
                 let scores=call.proposal_log_probabilities(&pass,&draw);
-                let denominator=toy.mass(&condition,&condition).ln();
+                let denominator=toy.tree_mass(&condition,&condition).ln();
                 let candidates=(0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden)
                     .map(|field|FieldRef {slot:0,field}).collect::<Vec<_>>();
                 let mut all=condition.clone();
@@ -917,15 +1039,15 @@ fn raw_byte_conditional_sampling_matches_independent_enumeration() {
                         else if tuple[0]==0 {FieldEvidence::Values(vec![2])}
                         else {FieldEvidence::EndpointValues(vec![RawToy::point(tuple[at.field])])};
                     let mut event=condition.clone();event.fields[0][at.field]=exact.clone();
-                    close(scores[0][0][at.field].unwrap(),toy.mass(&event,&condition).ln()-denominator);
+                    close(scores[0][0][at.field].unwrap(),toy.tree_mass(&event,&condition).ln()-denominator);
                     all.fields[0][at.field]=exact;
                 }
                 let dependence=call.dependence(&pass,&draw,&[candidates.clone()]);
                 for (index,at) in candidates.iter().enumerate() {
                     let mut rest=all.clone();rest.fields[0][at.field]=FieldEvidence::Hidden;
                     let mut alone=condition.clone();alone.fields[0][at.field]=all.fields[0][at.field].clone();
-                    let expected=((toy.mass(&all,&condition).ln()-toy.mass(&rest,&condition).ln())
-                        -(toy.mass(&alone,&condition).ln()-denominator)).abs();
+                    let expected=((toy.tree_mass(&all,&condition).ln()-toy.tree_mass(&rest,&condition).ln())
+                        -(toy.tree_mass(&alone,&condition).ln()-denominator)).abs();
                     close(dependence[0][index],expected);
                 }
             }

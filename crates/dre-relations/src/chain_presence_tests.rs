@@ -28,8 +28,8 @@ fn unit_empty(toy: &Toy, slot: usize, state: usize) -> f64 {
 
 /// The toy's law of whole sequences given `e`, soft evidence under `c`.
 fn law(toy: &Toy, e: &ChainEvidence, c: &ChainEvidence) -> Vec<(Vec<Tuple>, f64)> {
-    let z = toy.log_mass(e, c).exp();
-    toy.sequences().into_iter().filter(|s| Toy::contains(e, s)).map(|s| { let p = toy.probability(&s) * toy.soft_weight(&s, c) / z; (s, p) }).collect()
+    let z = toy.tree_log_mass(e, c).exp();
+    toy.sequences().into_iter().filter(|s| Toy::contains(e, s)).map(|s| { let p = toy.tree_probability(&s) * toy.soft_weight(&s, c) / z; (s, p) }).collect()
 }
 
 /// Every field's marginal of `call` under `e` against enumeration.
@@ -62,7 +62,7 @@ fn split_presence_is_normalised(device: &Device) {
     for temperature in [0.1, 0.5] { for soft in [false, true] {
         let toy = toy(1071, soft, temperature);
         let what = format!("gamma {temperature} soft {soft}");
-        near(toy.sequences().iter().map(|s| toy.probability(s)).sum(), 1.0, 1e-12, &format!("{what}: enumerated joint"));
+        near(toy.sequences().iter().map(|s| toy.tree_probability(s)).sum(), 1.0, 1e-12, &format!("{what}: enumerated joint"));
         for slot in 0..toy.slots { for state in 0..toy.states {
             near((0..toy.relations()).map(|v| toy.leaf(slot, 0, state, v)).sum(), 1.0, 1e-12, &format!("{what}: oracle leaf {slot} {state}"));
         }}
@@ -78,7 +78,7 @@ fn split_presence_is_normalised(device: &Device) {
             }}
         }
         for e in [hidden.clone(), revealed()] {
-            near(host(call.log_evidence(&[e.clone()]))[0], toy.log_mass(&e, &e), 3e-5, &format!("{what}: log evidence"));
+            near(host(call.log_evidence(&[e.clone()]))[0], toy.tree_log_mass(&e, &e), 3e-5, &format!("{what}: log evidence"));
             marginals_match(&call, &toy, &e, &what);
         }
     }}
@@ -203,7 +203,7 @@ fn gradients_match_enumeration(device: &Device, toy: &Toy, targets: &[ChainEvide
     for (target, condition) in targets.iter().zip(conditions) {
         let call = toy.call(&device.clone().autodiff());
         let got = gradients(&call, &[target.clone()], &[condition.clone()]);
-        let loss = |toy: &Toy| toy.log_mass(condition, condition) - toy.log_mass(target, condition);
+        let loss = |toy: &Toy| toy.tree_log_mass(condition, condition) - toy.tree_log_mass(target, condition);
         near(host(call.event_nll(&[target.clone()], &[condition.clone()]))[0], loss(toy), 3e-5, &format!("{what}: NLL"));
         let eps = 1e-5;
         let diff = |change: &dyn Fn(&mut Toy, f64)| { let mut p = toy.clone(); change(&mut p, eps); let mut m = toy.clone(); change(&mut m, -eps); (loss(&p) - loss(&m)) / (2.0 * eps) };
@@ -301,7 +301,7 @@ fn split_presence_on_empty_only_support(device: &Device) {
         events.push(target); conditions.push(hidden.clone());
         for (e, c) in events.iter().zip(&conditions) {
             let actual = (-host(call.event_nll(&[e.clone()], &[c.clone()]))[0]).exp();
-            near(actual, (only.log_mass(e, c) - only.log_mass(c, c)).exp(), 3e-5, &format!("EMPTY-only, soft {soft}: conditional probability"));
+            near(actual, (only.tree_log_mass(e, c) - only.tree_log_mass(c, c)).exp(), 3e-5, &format!("EMPTY-only, soft {soft}: conditional probability"));
         }
         gradients_match_enumeration(device, &only, &events, &conditions, &format!("EMPTY-only, soft {soft}"));
         // Padding: the same call as two documents, the second of one slot.
@@ -310,8 +310,8 @@ fn split_presence_on_empty_only_support(device: &Device) {
         padded.documents[1].slots = vec![0];
         let short = ChainEvidence::hidden(1);
         let evidence = host(padded.log_evidence(&[hidden.clone(), short.clone()]));
-        near(evidence[0], only.log_mass(&hidden, &hidden), 3e-5, "padded call: full document");
-        near(evidence[1], first_slot(&only).log_mass(&short, &short), 3e-5, "padded call: one-slot document");
+        near(evidence[0], only.tree_log_mass(&hidden, &hidden), 3e-5, "padded call: full document");
+        near(evidence[1], first_slot(&only).tree_log_mass(&short, &short), 3e-5, "padded call: one-slot document");
         let autodiff = only.call_repeated(&device.clone().autodiff(), 2);
         let mut autodiff = autodiff; autodiff.counts = vec![2, 1]; autodiff.documents[1].slots = vec![0];
         for (name, values) in gradients(&autodiff, &[hidden.clone(), short.clone()], &[hidden.clone(), short]) {
