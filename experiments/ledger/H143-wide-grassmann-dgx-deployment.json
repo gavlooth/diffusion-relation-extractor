@@ -1,0 +1,49 @@
+{
+  "id": "H143-wide-grassmann-dgx-deployment",
+  "created": "2026-12-06T00:19:00Z",
+  "status": "approved",
+  "pipeline": "dedicated",
+  "base": "v21 ec74b32f with the admitted default CubeCL persistent-allocation configuration",
+  "claim": "V22 can complete the two full-scan hardest-batch updates within the DGX cap and begin adapting the six replacement operators. The first matched row measures whether fixed-target refinement is less harmful at comparable judged recall.",
+  "mechanism": "A5 replaces encoder operators 0, 5, 11, 12 and 18 with factored 1024-wide Grassmann layers, keeping outer width, wrappers, document boundaries and relay inventory. The slot Grassmann manifold also widens to 1024. The conversion retains every unchanged tensor, Adam record, H139 parameter, completed circuit momentum and the native cursor. It initializes six replacement operators with zero output projections and clears pending circuit flows.",
+  "confounders": [
+    "Zero replacement outputs remove the trained v21 contributions on the five encoder branches and the previous slot residual at conversion. Preserving other parameter bytes does not preserve predictions.",
+    "The H140 CPU probe measures isolated operator cost. Native GPU allocator peaks and whole-update time are determined by full optimizer replays.",
+    "The archived v21 comparator used step 10598. Matching document manifests does not match rollout work. Where possible use an exact-source comparator to interpret a timing difference.",
+    "The first +26 row simultaneously measures six operator changes and continued shared-weight training. It is an adaptation diagnostic rather than an isolated architecture verdict.",
+    "V21 had zero H139 reopens at 10624. The early v22 row reports the eligible and reopened fields and does not infer a trained revision benefit from fewer repeats alone."
+  ],
+  "signature": [{"metric":"refinement_fixed_slot_gold_nll_increase","direction":"down","min_effect":0}],
+  "guardrails": [{"metric":"terminal_judged_recall","direction":"not_down","tolerance":0}],
+  "decision_rule": {
+    "command": "bun /home/christos/dre-scratch/experiments/slot-born-v22/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST",
+    "note": "The cost decision verifies the actual native conversion and read-back inventory, complete finite optimizer updates on both scanned workloads, and runtime identity. Compute paired intervals and terminal slot and encoder geometry and residuals after the first 26 updates. Include 10650 if that v21 validation completed. The isolated architecture verdict remains NOT_MEASURED."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "Independent deployment review found no new D1–D8 blocker. It requires separate copies for both replays, exact source and allocator pins, finite gradients and complete document inventories, explanation of added cost before launch, and disclosure that zero outputs remove existing branch contributions. H140 retains its local operator and converter scope."
+  },
+  "decision": null,
+  "native54": {
+    "source_commit": "6b3468e7d339d30b51d5d542bad1853bddd8a924",
+    "conversion_format": "dre-v22-warm-start-1",
+    "runtime_config_sha256": "69b1b30dc055f4200329823a6fcd1f8b4bd305767434603f44b9959a72486800",
+    "replay_receipt": "/home/christos/dre-scratch/experiments/slot-born-v22/replay-results.json",
+    "updates": 26,
+    "roster": [16,4,17,18,2,34,5,3,26,29,14,6],
+    "bootstrap_seed": 20261121,
+    "encoder_stages": [0,5,11,12,18],
+    "control": {"run":"/home/christos/dre-scratch/experiments/slot-born-v21","step":10624,"manifest_sha256":"7a492757f9f8762a44ec9823e3af17965ee647dfa2394b409568f2e47d721799"},
+    "additional_control_step": 10650,
+    "candidate": {"run":"/home/christos/dre-scratch/experiments/slot-born-v22"},
+    "gpu_limit_bytes": 80000000000,
+    "hardest_batches": [
+      {"documents":11,"batch_sha256":"b82fbaec915ef21d50c05d83430c37a78aedf707322a4fc91c95ccc8edc091c7","batch_hash":"91a00a59b3211ab536c24b72016bc5eccbe84d583e9b304565c4bd97367386a9"},
+      {"documents":2,"batch_sha256":"1ebf0a4ef7320b8ffcb71aeb134849ea098915018cbb8645c09b8ff24bc95831","batch_hash":"8cf07047d7345ae255a77c03decd9b40778ebe8f5ebd3c73994f564fed6e0fa7"}
+    ]
+  },
+  "tests": [
+    {"tier":1,"kind":"offline","cost_minutes":0,"command":"bun /home/christos/dre-scratch/experiments/slot-born-v22/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST","purpose":"Verify strict retained weight and optimizer read-back on the actual source, runtime pins, and admission receipts from both complete optimizer replays."},
+    {"tier":1,"kind":"offline","requires_survival":[0],"cost_minutes":0,"command":"bun /home/christos/dre-scratch/experiments/slot-born-v22/ledger/experiments/tools/native54-warm-start.mjs ENTRY TEST","purpose":"Score the complete first +26 snapshot on the fixed native54 roster, including first and last quality, remasks, repetitions, timing and GrassmannFlow readouts."}
+  ]
+}

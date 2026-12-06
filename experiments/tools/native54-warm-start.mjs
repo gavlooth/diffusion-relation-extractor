@@ -24,20 +24,36 @@ async function admitDeployment() {
   requireThat(replay.source_commit === specification.source_commit &&
     replay.trainer_sha256 === hash(trainer) && replay.source_manifest_sha256 === hash(source) &&
     replay.target_manifest_sha256 === hash(target), 'Deployment artifact identity differs');
-  requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256 &&
-    conversion.optimizer_step === replay.source_step && conversion.old_tensors_identical === 701 &&
-    conversion.grassmann_tensors_identical === 20 && conversion.new_tensors.length === 6 &&
-    conversion.zero_output_weight_and_bias, 'Checkpoint extension was not verified');
+  requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256, 'Conversion source differs');
+  if (specification.conversion_format === 'dre-v22-warm-start-1') {
+    const bytes = await readFile(replay.verification_receipt);
+    const verified = JSON.parse(bytes);
+    requireThat(hash(bytes) === replay.verification_receipt_sha256 &&
+      conversion.format === specification.conversion_format && conversion.optimizer_steps === replay.source_step &&
+      verified.preserved_model_tensors === conversion.model_tensors.retained &&
+      verified.fresh_model_tensors === conversion.model_tensors.initialized &&
+      verified.preserved_h139_tensors === 6 && verified.zero_output_parameter_tensors === 18 &&
+      verified.preserved_adam_tensors === conversion.adam_moments.retained &&
+      verified.preserved_completed_circuit_tensors === 5 && verified.zero_pending_circuit_tensors === 7 &&
+      verified.resume_bytes_identical, 'Wide Grassmann conversion was not verified');
+  } else {
+    requireThat(conversion.optimizer_step === replay.source_step && conversion.old_tensors_identical === 701 &&
+      conversion.grassmann_tensors_identical === 20 && conversion.new_tensors.length === 6 &&
+      conversion.zero_output_weight_and_bias, 'Checkpoint extension was not verified');
+  }
   requireThat(replay.rows.length === specification.hardest_batches.length, 'A hardest batch is missing');
   for (const [index, row] of replay.rows.entries()) {
     const expected = specification.hardest_batches[index];
     requireThat(hash(await readFile(row.batch)) === expected.batch_sha256 &&
       hash(await readFile(row.runtime_config)) === row.runtime_config_sha256 &&
       row.runtime_config_sha256 === replay.rows[0].runtime_config_sha256 &&
+      (!specification.runtime_config_sha256 || row.runtime_config_sha256 === specification.runtime_config_sha256) &&
       row.batch_hash === expected.batch_hash && row.expected_documents === expected.documents &&
       row.executed_documents === expected.documents && row.step === replay.source_step + 1 &&
       row.seconds > 0 && row.peak_committed_bytes > 0 && row.peak_committed_bytes <= specification.gpu_limit_bytes &&
-      Number.isFinite(row.loss) && row.ooms === 0 && row.dropped_documents === 0 && row.new_recoveries === 0,
+      Number.isFinite(row.loss) && Object.keys(row.gradient_groups ?? {}).length > 0 &&
+      Object.values(row.gradient_groups).every(Number.isFinite) &&
+      row.ooms === 0 && row.dropped_documents === 0 && row.new_recoveries === 0,
     `Incomplete admission for ${row.label}`);
   }
   return {verdict:'SURVIVES',scope:'checkpoint extension and optimizer replay admission',...replay};
@@ -102,6 +118,14 @@ async function loadArm({run, step, manifest_sha256: expectedManifest}, geometryR
     const geometry = measurement.grassmann_terminal ?? null;
     requireThat(!geometryRequired || geometry && ['ortho','chord','cos2','residual_rms','residual_max_abs'].every(key => Number.isFinite(geometry[key])),
       `Missing geometric measurements for ${measurement.index}`);
+    const encoderGeometry = measurement.encoder_grassmann ?? null;
+    if (geometryRequired && specification.encoder_stages) {
+      requireThat(encoderGeometry?.length && encoderGeometry.every(row =>
+        Number.isFinite(row.source_rms) && Number.isFinite(row.source_max_abs) &&
+        row.documents.length && row.documents.every(doc=>['ortho','chord','cos2'].every(key=>Number.isFinite(doc[key])))) &&
+        specification.encoder_stages.every(stage=>encoderGeometry.some(row=>row.stage===stage)),
+      `Missing encoder Grassmann stage measurements for ${measurement.index}`);
+    }
     const scoring = (call, readout) => ({
       counts:readout.counts, entity_duplicates:readout.duplicate_entity_facts,
       nll:Object.fromEntries(['fixed','rematched','cost_matched'].map(key=>{
@@ -116,7 +140,8 @@ async function loadArm({run, step, manifest_sha256: expectedManifest}, geometryR
     const first = scoring(measurement.gold_likelihood.calls[0], measurement.steps[0]);
     const last = scoring(measurement.gold_likelihood.calls.at(-1), measurement.steps.at(-1));
     documents.set(measurement.index, {record_sha256:measurement.record_sha256, draws, duplicateDraws,
-      first,last,remask,trajectories:revisionSteps[0].trajectories,geometry,geometry_seconds:measurement.grassmann_diagnostic_seconds ?? null,
+      first,last,remask,trajectories:revisionSteps[0].trajectories,geometry,encoder_geometry:encoderGeometry,
+      geometry_seconds:measurement.grassmann_diagnostic_seconds ?? null,
       cuda_peak_bytes:measurement.memory_before_grassmann_diagnostics?.cuda_allocator?.peak_committed_bytes ?? null});
   }
   requireThat(documents.size === specification.roster.length && specification.roster.every(index => documents.has(index)), 'Validation logs do not cover the roster');
@@ -202,9 +227,22 @@ async function score() {
     control.documents.get(index).record_sha256===warmSource.documents.get(index).record_sha256 &&
     control.documents.get(index).trajectories===warmSource.documents.get(index).trajectories),
   'The warm-source validation cohort does not match');
+  let additionalControl = null;
+  const extraStep = specification.additional_control_step;
+  if (extraStep && extraStep !== warmSource?.step) {
+    const extraSummary = join(specification.control.run, 'validation', String(extraStep), 'summary.json');
+    if (await Bun.file(extraSummary).exists() && (await read(extraSummary)).complete) {
+      const extra = await loadArm({run:specification.control.run,step:extraStep},false);
+      requireThat(roster.every(index=>control.documents.get(index).record_sha256===extra.documents.get(index).record_sha256 &&
+        control.documents.get(index).trajectories===extra.documents.get(index).trajectories),
+      'The additional validation cohort does not match');
+      additionalControl = {...summarize(extra),paired_terminal_delta:pairWith(extra)};
+    }
+  }
   return {verdict:'NOT_MEASURED',scope:'paired document comparison across training checkpoints',
     reason:'The optimizer updates also change shared weights. A same-checkpoint intervention and matched continuation are separate tests.',
-    control:summarize(control),candidate:summarize(candidate),historical,paired_terminal_delta:pairWith(control),
+    control:summarize(control),candidate:summarize(candidate),historical,additional_control:additionalControl,
+    paired_terminal_delta:pairWith(control),
     warm_source:warmSource?{...summarize(warmSource),training_manifest:warmSourceTrainingManifest,
       paired_terminal_delta:pairWith(warmSource)}:null};
 }
