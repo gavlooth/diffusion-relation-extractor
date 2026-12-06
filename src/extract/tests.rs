@@ -680,6 +680,7 @@ fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu(
         kind:OpeningKind::Continue,terminal:false,cap_terminal:false};
     let mut denoiser=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(2).with_circuit_states(1).with_gate_groups(1).init(&device);
+    denoiser.remask_out.weight=denoiser.remask_out.weight.map(|w|w.zeros_like());
     let read=|value:&Tensor<3>|value.to_data().try_to_vec_as::<f32>().unwrap();
     let mut no_action=state.clone();
     let mut no_action_host=host.clone();

@@ -68,7 +68,9 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let queries=step.hidden.dims()[1];
     let slot_owners=documents[document].slots.iter().map(|&slot|row*queries+slot).collect::<Vec<_>>();
     let slots=slot_owners.len();
-    let condition=supplied_condition(step,state,document)?;
+    let raw=state.to_chain_evidence(&documents[document..=document]).pop()
+        .ok_or("D9 circuit holds no document in the measured row")?;
+    let condition=supplied_condition(raw,state,&documents[document],queries);
     if condition.supplied_endpoint_mentions.as_deref()!=supplied_mentions {
         return Err("D9 supplied mention inventory differs from the extraction law".into());
     }
@@ -192,7 +194,9 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
     assert_eq!(on_first_slot.relation_reveal.expect("a hidden slot has its reveal curve")[0].gold_probability,
         f64::from(calls[0].first_slot_relation_law[gold[first].label]));
     for ((step,state),call) in steps.iter().zip(&calls) {
-        let evidence=vec![supplied_condition(step,state,0).unwrap()];
+        let doc=&step.call.documents()[0];
+        let raw=state.to_chain_evidence(std::slice::from_ref(doc)).pop().expect("single document");
+        let evidence=vec![supplied_condition(raw,state,doc,step.hidden.dims()[1])];
         // The cost-matched slots are the detached one-to-one cost matching's on this frame.
         let cost_matched=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,0,&gold).unwrap(),gold.len()).into_iter()
             .map(|position|position.map(|(slot,_)|slot)).collect::<Vec<_>>();

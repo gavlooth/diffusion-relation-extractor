@@ -231,7 +231,9 @@ impl GoldLikelihoodRun {
         let slots=slot_owners.len();
         // Leave predictions in the state and apply only supplied observations as hard evidence
         // in these read-only probes.
-        let condition=supplied_condition(step,state,document)?;
+        let raw=state.to_chain_evidence(chain.documents()).pop()
+            .ok_or("D9 circuit holds no document in the measured row")?;
+        let condition=supplied_condition(raw,state,&chain.documents()[0],queries);
         if condition.supplied_endpoint_mentions.as_deref()!=supplied_mentions {
             return Err("D9 supplied mention inventory differs from the extraction law".into());
         }

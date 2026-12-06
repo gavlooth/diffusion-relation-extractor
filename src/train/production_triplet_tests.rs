@@ -947,7 +947,7 @@ fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
     use dre_relations::field_state::FieldConstraint;
     use dre_relations::triplet_head::TripletDenoiserConfig;
 
-    let device=Device::ndarray().autodiff();
+    let device=Device::cpu().autodiff();
     device.seed(119);
     let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);

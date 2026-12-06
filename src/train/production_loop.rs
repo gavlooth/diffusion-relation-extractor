@@ -1411,7 +1411,8 @@ mod parameter_group_tests {
             same_entity_linker: LinkerFixture,
         }
 
-        let device = Device::ndarray();
+        let plain = Device::ndarray();
+        let device = plain.clone().autodiff();
         let parameter = |values| Param::from_tensor(Tensor::<1>::from_floats(values, &device));
         let model = AuxiliaryFixture {
             denoiser: CountFixture {
@@ -1423,7 +1424,7 @@ mod parameter_group_tests {
         let gradients = |model: &AuxiliaryFixture, values| {
             let mut result = GradientsParams::new();
             for id in [model.denoiser.count_output.id, model.denoiser.relation_head.id, model.same_entity_linker.weight.id] {
-                result.register(id, Tensor::<1>::from_floats(values, &device));
+                result.register(id, Tensor::<1>::from_floats(values, &plain));
             }
             result
         };

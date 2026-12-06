@@ -48,6 +48,7 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
 fn revision_head(device:&Device,relation_logit:f32)->TripletDenoiser {
     let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(2).with_circuit_states(1).with_gate_groups(1).init(device);
+    head.remask_out.weight=head.remask_out.weight.map(|w|w.zeros_like());
     head.remask_out.bias=Some(burn::module::Param::from_tensor(
         Tensor::from_floats([relation_logit,0.0,0.0,0.0,0.0],device)));
     head
