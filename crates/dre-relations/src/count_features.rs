@@ -8,6 +8,8 @@
 //! (P(EMPTY) < 1/2). The caller supplies the noise level, the call index and the previous pass's
 //! measures of the same row (none on a rollout's first pass and on forward-corrupted states, whose
 //! change and last-batch measures are then 0).
+use burn::prelude::*;
+use burn::tensor::IndexingUpdateOp;
 use crate::field_state::MaskedState;
 
 /// One row's measures at a pass.
@@ -103,25 +105,38 @@ pub fn count_scalars(measures:&StateMeasures,change:&StateMeasures,context:&Coun
         .map(|value|value as f32)
 }
 
+/// P(EMPTY) per physical owner and the sum of pairwise positive-label overlaps per document.
+/// Owners outside a document accumulate in a discarded row.
+pub(crate) fn count_relation_features(relation:Tensor<3>,owners:&[i32],documents:usize,no_relation:usize)
+    ->Result<(Vec<f32>,Vec<f32>),String>{
+    let [batch,queries,labels]=relation.dims();
+    let slots=batch*queries;
+    let relation=relation.inner().reshape([slots,labels]);
+    let device=relation.device();
+    let empty=relation.clone().narrow(1,no_relation,1).reshape([slots]);
+    let positive=relation.slice_assign([0..slots,no_relation..no_relation+1],Tensor::zeros([slots,1],&device));
+    let at=crate::plan::int(owners.to_vec(),[slots],&device);
+    let total=Tensor::<2>::zeros([documents+1,labels],&device).select_assign(0,at.clone(),positive.clone(),IndexingUpdateOp::Add);
+    let squares=Tensor::<2>::zeros([documents+1,1],&device).select_assign(0,at,positive.square().sum_dim(1),IndexingUpdateOp::Add);
+    let pairs=((total.square().sum_dim(1)-squares)*0.5).clamp_min(0.0).narrow(0,0,documents).reshape([documents]);
+    let mut features=Tensor::cat(vec![empty,pairs],0).into_data().try_to_vec_as::<f32>()
+        .map_err(|error|format!("cannot read pre-opening relation features: {error}"))?;
+    let collisions=features.split_off(slots);
+    Ok((features,collisions))
+}
+
 /// Additional document features, separate from the archived gated scalar inputs.
 /// The two collision terms approximate overlap of independently drawn slot marginals.
 /// Only matching observed fields support the partial-tuple term.
-pub(crate) fn count_conditioning(tokens:usize,legal_labels:usize,labels:usize,no_relation:usize,
-    observed:&[[Option<usize>;crate::chain_circuit::CHAIN_FIELDS]],relation:&[&[f32]])->[f32;COUNT_CONDITIONING_WIDTH] {
+pub(crate) fn count_conditioning(tokens:usize,legal_labels:usize,labels:usize,
+    observed:&[[Option<usize>;crate::chain_circuit::CHAIN_FIELDS]],slot_empty:&[f32],relation_collisions:f32)
+    ->[f32;COUNT_CONDITIONING_WIDTH] {
     let active_fraction=ratio(legal_labels.saturating_sub(1) as f64,labels.saturating_sub(1) as f64);
-    let mut relation_collisions=0.0;
     let mut partial_collisions=0.0;
-    let mut totals=vec![0.0;labels];
-    for (right,current) in relation.iter().enumerate() {
-        for (label,(&value,total)) in current.iter().zip(&mut totals).enumerate() {
-            if label==no_relation {continue;}
-            let value=f64::from(value);
-            relation_collisions+=value * *total;
-            *total+=value;
-        }
-        let current_present=1.0-f64::from(current[no_relation]);
+    for (right,&empty) in slot_empty.iter().enumerate() {
+        let current_present=1.0-f64::from(empty);
         if current_present<=0.0 {continue;}
-        for (other,previous) in observed[..right].iter().zip(&relation[..right]) {
+        for (other,&previous_empty) in observed[..right].iter().zip(&slot_empty[..right]) {
             let mut matching=0;
             for (known,other) in observed[right].iter().zip(other) {
                 if let (Some(a),Some(b))=(known,other) {
@@ -130,11 +145,13 @@ pub(crate) fn count_conditioning(tokens:usize,legal_labels:usize,labels:usize,no
                 }
             }
             let coverage=matching as f64/crate::chain_circuit::CHAIN_FIELDS as f64;
-            partial_collisions+=coverage*current_present*(1.0-f64::from(previous[no_relation])).max(0.0);
+            partial_collisions+=coverage*current_present*(1.0-f64::from(previous_empty)).max(0.0);
         }
     }
-    let pairs=relation.len().saturating_mul(relation.len().saturating_sub(1)) as f64/2.0;
-    [(tokens as f64).ln_1p(),active_fraction,ratio(relation_collisions,pairs),ratio(partial_collisions,pairs)]
+    let slots=slot_empty.len();
+    let pairs=slots.saturating_mul(slots.saturating_sub(1)) as f64/2.0;
+    // Distinct repeated pairs tend to grow with slots, so express them per slot.
+    [(tokens as f64).ln_1p(),active_fraction,ratio(f64::from(relation_collisions),pairs),ratio(partial_collisions,slots as f64)]
         .map(|value|value as f32)
 }
 
@@ -157,15 +174,42 @@ mod tests {
             [Some(0),Some(7),None,None,None],
             [Some(1),Some(7),None,None,None],
         ];
-        let posterior=[[0.6,0.1,0.3],[0.4,0.1,0.5],[0.0,0.8,0.2]];
-        let relation=posterior.iter().map(|row|&row[..]).collect::<Vec<_>>();
-        let measured=count_conditioning(9,2,3,2,&observed,&relation);
+        let measured=count_conditioning(9,2,3,&observed,&[0.3,0.5,0.2],0.41);
         assert_eq!(measured[0],10.0_f32.ln());
         assert_eq!(measured[1],0.5);
         assert!((measured[2]-0.41/3.0).abs()<1e-7);
         assert!((measured[3]-(2.0/5.0)*0.7*0.5/3.0).abs()<1e-7);
-        let empty=[0.0,0.0,1.0];
-        assert_eq!(count_conditioning(9,1,3,2,&observed[..2],&[&empty,&empty])[1..],[0.0;3]);
-        assert_eq!(count_conditioning(9,0,3,2,&[],&[])[1..],[0.0;3]);
+        assert_eq!(count_conditioning(9,1,3,&observed[..2],&[1.0,1.0],0.0)[1..],[0.0;3]);
+        assert_eq!(count_conditioning(9,0,3,&[],&[],0.0)[1..],[0.0;3]);
+    }
+
+    #[test]
+    fn wave4b_relation_collisions_match_pairwise_positive_overlap_cpu() {
+        let device=Device::cpu();
+        let laws=[[0.6,0.1,0.3],[0.4,0.1,0.5],[0.0,0.8,0.2],
+            [0.1,0.1,0.8],[0.3,0.3,0.4],[0.9,0.0,0.1]];
+        let owners=[0,0,0,1,1,2];
+        let tensor=crate::plan::float(laws.into_iter().flatten().collect(),[2,3,3],&device);
+        let (empty,pairs)=count_relation_features(tensor,&owners,2,2).unwrap();
+        assert_eq!(empty,laws.map(|row|row[2]));
+        for (document,&actual) in pairs.iter().enumerate() {
+            let mut expected=0.0;
+            for (right,b) in laws.iter().enumerate().filter(|(i,_)|owners[*i]==document as i32) {
+                for a in laws[..right].iter().zip(&owners[..right]).filter_map(|(a,&d)|(d==document as i32).then_some(a)) {
+                    expected+=a[0]*b[0]+a[1]*b[1];
+                }
+            }
+            assert!((actual-expected).abs()<2e-6);
+        }
+    }
+
+    #[test]
+    fn wave4b_partial_duplicate_pairs_are_scaled_per_slot() {
+        let feature=|pairs:usize| {
+            let observed=(0..pairs).flat_map(|i|[[Some(i),Some(0),None,None,None];2]).collect::<Vec<_>>();
+            count_conditioning(9,3,3,&observed,&vec![0.0;2*pairs],0.0)[3]
+        };
+        assert_eq!(feature(2),feature(16));
+        assert_eq!(feature(16),0.2);
     }
 }

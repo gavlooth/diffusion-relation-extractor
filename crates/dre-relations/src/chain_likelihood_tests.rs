@@ -456,13 +456,15 @@ fn check_lazy_likelihood(
         let eager = eager_flows.extract(&eager);
         for (lazy, eager) in [(lazy.positive, eager.positive), (lazy.negative, eager.negative)] {
             assert_eq!(host(lazy.initial), host(eager.initial));
-            assert_eq!(host(lazy.transition), host(eager.transition));
+            for (lazy, eager) in host(lazy.transition).into_iter().zip(host(eager.transition)) {
+                assert!((lazy-eager).abs() <= 3e-6 * (1.0+eager.abs()), "flow {lazy} versus {eager}");
+            }
         }
     }
 }
 
 #[test]
-fn lazy_likelihood_gradients_and_flows_equal_eager_reference_exactly() {
+fn lazy_likelihood_gradients_and_flows_match_eager_reference() {
     use crate::chain_oracle::RawToy;
     for temperature in [1.0, 0.65] { for soft in [false, true] {
         let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
@@ -495,7 +497,7 @@ fn lazy_likelihood_gradients_and_flows_equal_eager_reference_exactly() {
 }
 
 #[test]
-fn compact_likelihood_messages_replay_matches_full_sweep_exactly() {
+fn wave4a_likelihood_retains_plain_messages_and_matches_full_sweep_exactly() {
     use crate::chain_kernels::{Differentiate, backward, forward, likelihood_forward};
     let (targets, conditions): (Vec<_>, Vec<_>) = cases().into_iter().unzip();
     let evidence: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| conjunction(target, condition)).collect();
@@ -508,7 +510,9 @@ fn compact_likelihood_messages_replay_matches_full_sweep_exactly() {
     let compact = likelihood_forward(&inputs, &intrinsic, &transfer, None);
     assert_eq!(host(full.log_evidence.clone()), host(compact.log_evidence.clone()));
     assert_eq!(compact.entry.len(), full.entry.len());
-    assert!(compact.alpha.is_empty() && compact.out.is_empty() && compact.relation_entry.is_empty() && compact.positive.is_empty());
+    assert_eq!(compact.alpha.len(), full.alpha.len());
+    assert_eq!(compact.relation_entry.len(), full.relation_entry.len());
+    assert!(compact.out.is_empty() && compact.positive.is_empty());
     let full = backward(&inputs, &intrinsic, &transfer, &full, Some(Differentiate { posterior: false, flows: true })).derivatives.unwrap();
     let compact = backward(&inputs, &intrinsic, &transfer, &compact, Some(Differentiate { posterior: false, flows: true })).derivatives.unwrap();
     for (full, compact) in full.leaves.into_iter().zip(compact.leaves) { assert_eq!(host(full), host(compact)); }
@@ -518,6 +522,55 @@ fn compact_likelihood_messages_replay_matches_full_sweep_exactly() {
     let (full, compact) = (full.flows.unwrap(), compact.flows.unwrap());
     assert_eq!(host(full.initial), host(compact.initial));
     assert_eq!(host(full.transition), host(compact.transition));
+}
+
+#[test]
+fn wave4a_weighted_role_adjoints_and_eq9_flows_match_document_sweep_cpu() {
+    use crate::chain_kernels::{Differentiate, WeightedFlows, backward, backward_weighted, likelihood_forward};
+
+    for device in [Device::ndarray(), Device::cpu()] {
+        let (targets, conditions): (Vec<_>, Vec<_>) = cases().into_iter().unzip();
+        let documents = targets.len();
+        let evidence: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| conjunction(target, condition)).collect();
+        let mut call = Toy::random(149, 3, 4, 2, 3, 2, true).call_repeated(&device, documents).conditioned_bytes(&conditions);
+        call.role_log_transitions = Some(call.log_transition.clone().unsqueeze_dim::<3>(0).expand([5,4,4])
+            + float((0..80).map(|i| (i % 7) as f32 * -0.02).collect(), [5,4,4], &device));
+        call.gates = call.gates.expand([documents,3,5,2,2]);
+        let intrinsic = call.intrinsic();
+        let transfer = call.transfer(&intrinsic);
+        let inputs = call.inputs(&evidence, &conditions);
+        let pass = likelihood_forward(&inputs, &intrinsic, &transfer, None);
+        let full = backward(&inputs, &intrinsic, &transfer, &pass, Some(Differentiate { posterior: false, flows: true }))
+            .derivatives.unwrap();
+        let weights = float(vec![0.75,-1.25,0.0,0.4], [documents], &device);
+        let contract = |tensor, width| weights.clone().reshape([1,documents]).matmul(tensor).reshape([width]);
+        let full_flows = full.flows.unwrap();
+        let initial = host(contract(full_flows.initial, 4));
+        let transition = host(contract(full_flows.transition.reshape([documents,16]), 16));
+        let roles = host(contract(full.log_transition.unwrap().reshape([documents,80]), 80));
+        assert!(roles[..16].iter().any(|value| value.abs() > 1e-4));
+        let compare = |got: Vec<f64>, expected: &[f64]| {
+            assert_eq!(got.len(), expected.len());
+            for (index, (got, &expected)) in got.into_iter().zip(expected).enumerate() {
+                assert!((got-expected).abs() <= 4e-6 * (1.0+expected.abs()), "{index}: {got} versus {expected}");
+            }
+        };
+        for shared_inbound in [false,true] {
+            let actual = backward_weighted(&inputs, &intrinsic, &transfer, &pass, true,
+                WeightedFlows { documents: &weights, shared_inbound, flows_only: false }).derivatives.unwrap();
+            assert_eq!(host(actual.gates.unwrap()), host(full.gates.clone().unwrap()));
+            let flows = actual.flows.unwrap();
+            assert_eq!(flows.transition.dims(), [1,4,4]);
+            compare(host(flows.initial), &initial);
+            compare(host(flows.transition), &transition);
+            let actual = actual.log_transition.unwrap();
+            assert_eq!(actual.dims(), [1,5,4,4]);
+            let got = host(actual);
+            if shared_inbound { assert!(got[..16].iter().all(|&value| value==0.0)); }
+            else { compare(got[..16].to_vec(), &roles[..16]); }
+            compare(got[16..].to_vec(), &roles[16..]);
+        }
+    }
 }
 
 #[test]

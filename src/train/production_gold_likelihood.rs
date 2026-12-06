@@ -90,9 +90,8 @@ pub(crate) struct GoldLikelihoodRun {
     /// Circuit queries this run made (H099 part B cost profile).
     pub queries:GoldQueries,
 }
-/// Circuit queries of a gold measurement: per call the conditioning (the untempered relation
-/// marginal of the condition and the condition's untempered and decoding sweeps), one slot log
-/// evidence per alias of every scored slot, and five relation laws per relation reveal curve (the
+/// Circuit queries of a gold measurement: conditioned sweeps, slot evidence of every scored
+/// slot, and five laws per relation reveal curve (the
 /// first the conditioning marginal's, each later one a slot law). `slot_queries`: the slot log
 /// evidences and slot laws (`ChainCall::slot_queries`).
 #[derive(Debug,Clone,Copy,Default,Serialize)]
@@ -146,12 +145,12 @@ fn fact_positions(placed:Vec<Option<(usize,usize)>>,facts:usize)->Vec<Option<(us
 /// reports saved under it stay comparable (`cost_matched`). The surrogate ranks assignments only;
 /// the report scores exact joint events afterwards.
 /// `evidence`: one per chain document of the call; `document`: the one placed.
-fn matched_aliases(call:&dre_relations::chain_circuit::ChainCall,queries:usize,evidence:&[ChainEvidence],document:usize,gold:&[GoldTriplet])->Result<Vec<Option<(usize,usize)>>,String>{
+fn matched_aliases(call:&dre_relations::chain_circuit::ChainCall,queries:usize,evidence:&[ChainEvidence],document:usize,
+    gold:&[GoldTriplet],marginals:dre_relations::chain_circuit::FieldMarginals)->Result<Vec<Option<(usize,usize)>>,String>{
     let condition=evidence.get(document).ok_or("placement addresses no chain document")?;
     let slots=condition.fields.len();
     let mut placed=vec![None;slots];
     if slots==0 || gold.is_empty(){return Ok(placed);}
-    let marginals=call.marginals(evidence);
     let row=call.documents()[document].row;
     let read=|tensor:Tensor<3>|{
         let width=tensor.dims()[2];
@@ -170,18 +169,19 @@ fn matched_aliases(call:&dre_relations::chain_circuit::ChainCall,queries:usize,e
         let mut aliases=Vec::with_capacity(slots);
         let mut row=Vec::with_capacity(slots);
         for slot in 0..slots {
-            let candidate=fact.alternatives.iter().enumerate().filter(|(_,alias)|{
-                let ends=GoldTriplet::assignment(alias).endpoints;
-                condition.fields[slot].iter().zip(alias.tokens).enumerate().all(|(field,(e,v))|match e{
-                    FieldEvidence::Hidden=>true,FieldEvidence::Values(legal)=>legal.contains(&v),
-                    FieldEvidence::EndpointValues(legal)=>field>0 && legal.contains(&ends[field-1]),
-                }) && condition.supplied_endpoint_mentions.as_ref().is_none_or(|m|
-                    m.contains(&[ends[0],ends[1]]) && m.contains(&[ends[2],ends[3]]))
-            }).map(|(i,value)|{
-                let cost=fields.iter().zip(value.tokens).map(|((width,p),v)|
-                    -f64::from(p[query(slot)*width+v]).max(f64::MIN_POSITIVE).ln()).sum::<f64>();
-                (i,cost)
-            }).min_by(|a,b|a.1.total_cmp(&b.1));
+            let cost=|field:usize,value:usize|{
+                let (width,p)=&fields[field];
+                -f64::from(p[query(slot)*width+value]).max(f64::MIN_POSITIVE).ln()
+            };
+            let best_role=|role:usize|fact.roles()[role].iter().enumerate()
+                .filter(|(_,pair)|allowed_role_pair(condition,slot,role,pair)).map(|(index,pair)|{
+                    let [start,end]=ROLE_FIELDS[role];
+                    (index,cost(start,pair[0].token)+cost(end,pair[1].token))
+                }).min_by(|a,b|a.1.total_cmp(&b.1));
+            let candidate=if allows_label(&condition.fields[slot][0],fact.label) {
+                best_role(0).zip(best_role(1)).map(|((s,subject),(o,object))|
+                    (fact.alias_rank([s,o]),cost(0,fact.label)+subject+object))
+            }else{None};
             aliases.push(candidate.map(|(alias,_)|alias));row.push(candidate.map_or(impossible,|(_,cost)|cost));
         }
         best.push(aliases);costs.push(row);
@@ -190,6 +190,42 @@ fn matched_aliases(call:&dre_relations::chain_circuit::ChainCall,queries:usize,e
         placed[slot]=best[row][slot].map(|alias|(row,alias));
     }
     Ok(placed)
+}
+
+fn allows_label(evidence:&FieldEvidence,label:usize)->bool {
+    match evidence {
+        FieldEvidence::Hidden=>true,
+        FieldEvidence::Values(values)=>values.contains(&label),
+        FieldEvidence::EndpointValues(_)=>false,
+    }
+}
+
+fn allowed_role_pair(condition:&ChainEvidence,slot:usize,role:usize,pair:&EndpointPair)->bool {
+    condition.supplied_endpoint_mentions.as_ref().is_none_or(|mentions|mentions.contains(pair))
+        && condition.endpoint_pairs(slot,role).is_none_or(|pairs|pairs.contains(pair))
+        && ROLE_FIELDS[role].into_iter().zip(pair).all(|(field,&point)|endpoint_in(&condition.fields[slot][field],point))
+}
+
+/// Disjoint endpoint-support rectangles for a role. Group starts with exactly the same
+/// end support so a multi-alias single mention stays one query.
+fn diagnostic_rectangles(pairs:impl Iterator<Item=EndpointPair>)->Vec<[FieldEvidence;2]> {
+    let mut groups=BTreeMap::<PointerEndpoint,BTreeSet<PointerEndpoint>>::new();
+    for [start,end] in pairs {groups.entry(start).or_default().insert(end);}
+    let mut rectangles=BTreeMap::<BTreeSet<PointerEndpoint>,Vec<PointerEndpoint>>::new();
+    for (start,ends) in groups {rectangles.entry(ends).or_default().push(start);}
+    rectangles.into_iter().map(|(ends,starts)|
+        [FieldEvidence::EndpointValues(starts),FieldEvidence::EndpointValues(ends.into_iter().collect())]).collect()
+}
+
+fn fact_slot_queries(condition:&ChainEvidence,slot:usize,fact:&GoldTriplet)->Vec<SlotQuery> {
+    let own=&condition.fields[slot];
+    if !allows_label(&own[0],fact.label) {return Vec::new();}
+    let [subjects,objects]=[0,1].map(|role|diagnostic_rectangles(fact.roles()[role].iter().copied()
+        .filter(|pair|allowed_role_pair(condition,slot,role,pair))));
+    subjects.into_iter().flat_map(|subject|objects.iter().map(move |object|SlotQuery {
+        slot,evidence:[FieldEvidence::Values(vec![fact.label]),subject[0].clone(),subject[1].clone(),object[0].clone(),object[1].clone()],
+        condition:own.clone(),
+    })).collect()
 }
 
 impl GoldLikelihoodRun {
@@ -213,8 +249,7 @@ impl GoldLikelihoodRun {
     /// The second run carries the same gold inventory with its own first-frame placement.
     pub(crate) fn measure_paired(&mut self,settled:Option<&mut Self>,call:usize,step:&TripletStep,state:&MaskedState,
         row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
-        if settled.as_ref().is_some_and(|run|run.key!=self.key || !run.gold.iter().map(|fact|(&fact.entity_triple,&fact.alternatives))
-            .eq(self.gold.iter().map(|fact|(&fact.entity_triple,&fact.alternatives)))) {
+        if settled.as_ref().is_some_and(|run|run.key!=self.key || run.gold!=self.gold) {
             return Err("D9 paired measurements have different labelled facts".into());
         }
         #[cfg(test)]
@@ -242,17 +277,22 @@ impl GoldLikelihoodRun {
         let owners=row*queries..row*queries+slots;
         if !slot_owners.iter().copied().eq(owners.clone()) {return Err("D9 placement expects the row's slots in creation order".into());}
         let positions=fact_positions(placed_facts(state,owners,&self.gold,&self.order,None,PLACEMENT_SEED,self.key),self.gold.len());
-        let cost_positions=fact_positions(matched_aliases(&chain,queries,&evidence,0,&self.gold)?,self.gold.len());
+        let measured=slots>0 && !self.gold.is_empty();
+        let same_temperature=chain.temperature()==1.0;
+        let unit=if same_temperature {chain.clone()}else{chain.untempered()};
+        let mut unit_relation=None;
+        let cost_positions=if measured {
+            let decoding_marginals=chain.marginals(&evidence);
+            unit_relation=Some(if same_temperature {decoding_marginals.relation.clone()}else{unit.marginals(&evidence).relation});
+            fact_positions(matched_aliases(&chain,queries,&evidence,0,&self.gold,decoding_marginals)?,self.gold.len())
+        }else{vec![None;self.gold.len()]};
         let mut common=GoldCall{call,slots,decoding_temperature:chain.temperature(),revealed_fields:slot_owners.iter()
             .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
             no_relation_label:state.no_relation,..Default::default()};
-        let unit=chain.untempered();
         let (mut marginal,mut labels)=(Vec::new(),0);
         self.queries.calls+=1;
-        let measured=slots>0 && !self.gold.is_empty();
-        if measured {
-            self.queries.conditioning+=3;
-            let relation=unit.marginals(&evidence).relation;
+        if let Some(relation)=unit_relation {
+            self.queries.conditioning+=if same_temperature {2}else{4};
             labels=relation.dims()[2];
             marginal=relation.slice([row..row+1,0..slots,0..labels]).into_data().convert::<f32>()
                 .try_to_vec::<f32>().map_err(|e|e.to_string())?;
@@ -264,7 +304,7 @@ impl GoldLikelihoodRun {
             ->Result<std::ops::Range<usize>,String>{
             if let Some(range)=groups.get(&(fact_index,slot)) {return Ok(range.clone());}
             let start=queries.len();
-            for alias in &fact.alternatives {queries.push(step.assignment_query(own,slot,GoldTriplet::assignment(alias))?);}
+            queries.extend(fact_slot_queries(own,slot,fact));
             let range=start..queries.len();
             groups.insert((fact_index,slot),range.clone());
             Ok(range)
@@ -284,11 +324,13 @@ impl GoldLikelihoodRun {
                     rematched:if rematched_slot==fixed_slot {None} else {
                         rematched_slot.map(|slot|aliases(&mut unit_queries,&mut unit_groups,index,fact,slot)).transpose()?},
                     cost_matched:if cost_apart {cost_slot.map(|slot|aliases(&mut unit_queries,&mut unit_groups,index,fact,slot)).transpose()?} else {None},
-                    decoding:fixed_slot.map(|slot|aliases(&mut decoding_queries,&mut decoding_groups,index,fact,slot)).transpose()?,
+                    decoding:if same_temperature {None}else{
+                        fixed_slot.map(|slot|aliases(&mut decoding_queries,&mut decoding_groups,index,fact,slot)).transpose()?
+                    },
                     reveal:reveal.map(|(slot,alias)|{
                         std::ops::Range::clone(reveal_groups.entry((index,slot,alias)).or_insert_with(||{
                             let start=reveal_queries.len();
-                            let endpoints=GoldTriplet::assignment(&fact.alternatives[alias]).endpoints;
+                            let endpoints=fact.assignment(alias).endpoints;
                             let mut fields=own.fields[slot].clone();
                             for k in 1..5 {
                                 if matches!(own.fields[slot][k],FieldEvidence::Hidden) {fields[k]=FieldEvidence::EndpointValues(vec![endpoints[k-1]]);}
@@ -310,9 +352,13 @@ impl GoldLikelihoodRun {
             counts.reveal_queries+=5*reveal_groups.len();
             counts.slot_queries+=unit_queries.len()+decoding_queries.len()+reveal_queries.len();
             let untempered=unit.slot_queries(&evidence,0,&unit_queries,&reveal_queries);
-            let decoding=chain.slot_queries(&evidence,0,&decoding_queries,&[]);
-            denominators=[untempered.log_condition[0],decoding.log_condition[0]];
-            (unit_masses,decoding_masses,reveal_laws)=(untempered.log_evidence,decoding.log_evidence,untempered.relation);
+            denominators[0]=untempered.log_condition[0];
+            (unit_masses,reveal_laws)=(untempered.log_evidence,untempered.relation);
+            if !same_temperature {
+                let decoding=chain.slot_queries(&evidence,0,&decoding_queries,&[]);
+                denominators[1]=decoding.log_condition[0];
+                decoding_masses=decoding.log_evidence;
+            }
             if denominators.iter().any(|x|!x.is_finite()){return Err("zero or invalid diagnostic conditioning probability".into());}
         }
         let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
@@ -339,7 +385,9 @@ impl GoldLikelihoodRun {
                 let cost_matched=if cost_slot==fixed_slot {fixed.clone()} else if cost_slot==rematched_slot {rematched.clone()} else {
                     plan.cost_matched.zip(cost_slot).map(|(range,slot)|union(&unit_masses[range],denominators[0],slot)).transpose()?
                 };
-                let decoding_fixed=plan.decoding.zip(fixed_slot).map(|(range,slot)|union(&decoding_masses[range],denominators[1],slot)).transpose()?;
+                let decoding_fixed=if same_temperature {fixed.clone()}else{
+                    plan.decoding.zip(fixed_slot).map(|(range,slot)|union(&decoding_masses[range],denominators[1],slot)).transpose()?
+                };
                 if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}
                 if let Some(target)=&rematched {row_call.rematched_assigned+=1;row_call.rematched_log_p_sum+=target.log_p;}
                 if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}

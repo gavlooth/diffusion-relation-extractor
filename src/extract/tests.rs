@@ -137,6 +137,104 @@ fn terminal_output_keeps_exact_bytes_and_refuses_invalid_facts_cpu(){
     verify_grounding(&output,&source).unwrap();
 }
 
+#[test]
+fn wave4b_gfm_disjoint_trajectories_keep_the_sampled_size_and_empty_tie() {
+    let samples = (0..4).map(|row| vec![(2 * row, 0.25), (2 * row + 1, 0.25)]).collect::<Vec<_>>();
+    let law = decision::SizeJoint::from_scored_samples(&samples, 8);
+    assert_eq!(law.probability(0), 0.0625);
+    assert_eq!(decision::decide(&law, &[true; 8]).chosen, [0, 1]);
+    let samples = [vec![(0, 1.0)], vec![(1, 1.0)], vec![(2, 1.0)], vec![]];
+    let law = decision::SizeJoint::from_scored_samples(&samples, 3);
+    let best = decision::decide(&law, &[true; 3]);
+    assert_eq!(law.empty, 0.25);
+    assert_eq!(best.expected_f1, 0.25);
+    assert!(best.chosen.is_empty());
+}
+
+#[test]
+fn wave4b_linked_pool_collapses_aliases_before_counting_size() {
+    let [a, b, alias_a] = [(0, 3), (8, 11), (13, 16)];
+    let source = SourceText::new("Ada met Bob. Ada left.");
+    let labels = labels();
+    let cache = EntityLinkCache {
+        probabilities: [((a, b), 0.01), ((a, alias_a), 0.99), ((b, alias_a), 0.01)].into(),
+        ..Default::default()
+    };
+    let mentions = [a, b, alias_a];
+    let (groups, _) = Extractor::link_final(&mentions, None, &cache, false).unwrap();
+    let (pooled, law) = terminal::pool_linked(vec![
+        vec![fact(0, a, b, 1, 0.25), fact(1, alias_a, b, 1, 0.5)],
+        vec![fact(2, alias_a, b, 1, 0.25)],
+    ], &mentions, &groups, OutputDiagnostics::default());
+    assert_eq!(groups, [0, 1, 0]);
+    assert_eq!(pooled.facts.len(), 1);
+    assert_eq!(pooled.facts[0].query, 0);
+    assert_eq!(pooled.facts[0].probability, 1.0);
+    assert_eq!(law.joint, [vec![0.0, 0.375]]);
+    assert_eq!(law.max_output_size, 1);
+
+    // Terminal projection may merge representatives again after the legality trials.
+    let chosen = terminal::inventory(vec![
+        fact(0, a, b, 1, 1.0), fact(1, alias_a, b, 1, 0.5), fact(2, b, a, 1, 0.25),
+        fact(3, a, b, 2, 0.25),
+    ], OutputDiagnostics::default());
+    let (output, reports) = terminal::output("fixture", &source, &labels, &chosen,
+        &groups, &[true; 4], None).unwrap();
+    assert_eq!(output.relations.len(), 3);
+    assert_eq!(reports.iter().map(|report| report.emitted).collect::<Vec<_>>(), [true, false, true, true]);
+    assert_eq!(output.relations[0].subject_span.start(), a.0);
+    verify_grounding(&output, &source).unwrap();
+}
+
+#[test]
+fn wave4b_gfm_score_matches_untempered_canonical_tuple_probability_cpu() {
+    use dre_relations::chain_circuit::{ByteConditionals, ChainCircuitConfig, HeadOutputs};
+    use dre_relations::pointer::SourcePointerDocument;
+
+    let device = Device::cpu();
+    let layout = DocumentLayout::one_document_per_row(&[2], 2);
+    let plan = SlotPlan::queries(&layout, &[vec![1]]).unwrap();
+    let context = SourcePointerContext::new(&plan, Tensor::zeros([1, 2, 1], &device), &[
+        SourcePointerDocument { row: 0, document: 0, first_token: 0, text: "abc",
+            token_offsets: &[(0, 2), (1, 3)] },
+    ], Tensor::zeros([1], &device)).unwrap();
+    let reference = FieldReference::new(&plan, &context).unwrap();
+    let (tokens, bytes) = (context.none + 1, context.byte_classes);
+    let heads = HeadOutputs {
+        relations: Tensor::zeros([3, 1], &device),
+        no_relation: 0,
+        relation_log_potential: Tensor::from_floats([[[0.0, 2.0, -0.5]]], &device),
+        endpoint_log_potential: std::array::from_fn(|_| Tensor::zeros([1, 1, tokens], &device)),
+        byte_conditionals: ByteConditionals {
+            queries: Tensor::zeros([4, 1, bytes], &device),
+            source: Tensor::zeros([1, tokens, bytes], &device),
+        },
+        initial_log_gates: Tensor::zeros([1, 1, 1], &device),
+        transition_log_gates: Tensor::zeros([1, 1, 1, 1], &device),
+        virtual_evidence: None,
+    };
+    let circuit = ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(&device);
+    let call = circuit.call(&context, &heads, 0.4);
+    let canonical = |raw| reference.boundary_index(0, raw).unwrap();
+    let values = [[1, canonical(1), canonical(2), canonical(0), canonical(3)]];
+    let mut condition = ChainEvidence::hidden(1);
+    let aliases = |raw| reference.aliases(0, canonical(raw));
+    assert_eq!(aliases(1).len(), 2);
+    condition.supplied_endpoint_mentions = Some(vec![[aliases(1)[1], aliases(2)[0]],
+        [aliases(0)[0], aliases(3)[0]]]);
+    let mut target = ChainEvidence::hidden(1);
+    target.fields[0][RELATION] = FieldEvidence::Values(vec![1]);
+    for (field, &value) in values[0].iter().enumerate().skip(1) {
+        target.fields[0][field] = FieldEvidence::EndpointValues(reference.aliases(0, value).to_vec());
+    }
+    let expected = call.untempered().event_nll(&[target], std::slice::from_ref(&condition))
+        .neg().exp().to_data().try_to_vec_as::<f32>().unwrap()[0];
+    let actual = decision::score_draws(&call, &[condition], &[(0, &values)], &reference, 0).unwrap();
+    assert!(expected > 0.0 && expected < 1.0);
+    assert_eq!(actual[0].0, 0);
+    assert!((actual[0].1[0] - expected).abs() < 3e-6);
+}
+
 /// A tiny model of the fixture tokenizer with a small chain, one trajectory; on the GPU device
 /// (the encoder's Lngram routing is a GPU kernel).
 fn tiny_extractor()->Extractor {
@@ -407,7 +505,7 @@ fn batched_documents_equal_each_document_alone_cpu(){
 /// batch, one reaching its call cap while the others continue and one at the slot ceiling, so
 /// stopped rows sit unlisted beside listed ones. Same seeds: identical decisions (every draw), and
 /// every report row at 1e-5.
-fn listed_documents_extraction_equals_the_whole_call(device:Device){
+fn listed_documents_extraction_equals_the_whole_call(device:Device,compare_stopped_rows:bool){
     let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
@@ -432,10 +530,12 @@ fn listed_documents_extraction_equals_the_whole_call(device:Device){
     let ontologies=(0..3).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
     STAND_IN_ENCODER.with(|cell|cell.set(true));
     let run=|every:bool|{
-        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(every));
+        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(every&&!compare_stopped_rows));
+        crate::extract::KEEP_STOPPED_ROWS.with(|cell|cell.set(every&&compare_stopped_rows));
         let extractions=extractor.extract_documents(&documents,&ontologies,&relations).into_iter()
             .map(|result|result.unwrap().0).collect::<Vec<_>>();
         crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(false));
+        crate::extract::KEEP_STOPPED_ROWS.with(|cell|cell.set(false));
         extractions
     };
     let (whole,listed)=(run(true),run(false));
@@ -450,10 +550,15 @@ fn listed_documents_extraction_equals_the_whole_call(device:Device){
 }
 
 #[test]
-fn listed_documents_extraction_equals_the_whole_call_cpu(){listed_documents_extraction_equals_the_whole_call(Device::cpu());}
+fn listed_documents_extraction_equals_the_whole_call_cpu(){listed_documents_extraction_equals_the_whole_call(Device::cpu(),false);}
 
 #[test]
-fn listed_documents_extraction_equals_the_whole_call_gpu(){listed_documents_extraction_equals_the_whole_call(dre_core::gpu_device());}
+fn listed_documents_extraction_equals_the_whole_call_gpu(){listed_documents_extraction_equals_the_whole_call(dre_core::gpu_device(),false);}
+
+#[test]
+fn wave4b_compacted_trajectories_keep_the_same_draws_and_readouts_cpu(){
+    listed_documents_extraction_equals_the_whole_call(Device::cpu(),true);
+}
 
 /// H099: eval_modes' `--gold-likelihood off` changes nothing but the gold block. One labelled
 /// document on a tiny CPU model (stand-in banks), extracted in one batch with the gold measurement
@@ -666,7 +771,7 @@ fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu(
         let call=circuit.call(&context,&heads,1.0);
         TripletStep{heads,call,hidden:Tensor::zeros([1,2,2],&device),revealed:Tensor::zeros([1,2,CHAIN_FIELDS],&device),
             soft_mask_strength:None,missing_count_laws:None,own_posterior:None,remask_logits:None,
-            doc_relays:None,doc_offsets:vec![0],context:context.clone(),no_relation:0}
+            doc_relays:None,doc_offsets:vec![0],context:context.clone(),no_relation:0,document_legal_labels:vec![vec![3]]}
     };
     let pre=step([0.0,-20.0,-5.0]);
     let initial=pre.own_canonical_marginals(&state,&reference).unwrap();
@@ -686,7 +791,7 @@ fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu(
     let mut no_action_host=host.clone();
     let [report]:[CallReport;1]=apply_prepass_revisions(&denoiser,&pre,&mut no_action,&reference,&mut [
         PrepassRow{document:0,host:&mut no_action_host,births:&births}
-    ],Some(&frozen)).unwrap().try_into().unwrap();
+    ],Some(&frozen),None).unwrap().try_into().unwrap();
     assert_eq!(report.held_remask_logits,[(relation,0.0),(start,0.0)]);
     assert_eq!(host.condition(),no_action_host.condition());
     assert_eq!(no_action.revealed_indices(),state.revealed_indices());
@@ -710,7 +815,7 @@ fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu(
         Tensor::from_floats([2.0,3.0,0.0,0.0,0.0],&device)));
     let mut reports=apply_prepass_revisions(&denoiser,&pre,&mut state,&reference,&mut [
         PrepassRow{document:0,host:&mut host,births:&births}
-    ],Some(&frozen)).unwrap();
+    ],Some(&frozen),None).unwrap();
     assert_eq!(reports[0].held_remask_logits,[(relation,2.0),(start,3.0)]);
     assert_eq!(reports[0].remasked,[relation,start]);
     assert_eq!(state.supplied_indices()[1][1],Some(supplied_boundary));

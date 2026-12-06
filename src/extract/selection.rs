@@ -1,10 +1,8 @@
-//! Constrained fact choice: the exact expected-F1 output of the pooled final samples
-//! (`decision`, GFM), kept whole when the document's hard rules accept it. Otherwise the best
-//! feasible subset of that output under the same law: for every size j the subset of size j
-//! maximising Σ f_ij (E[F1] = 2 Σ_{i∈S} f_{i,|S|}), with feasible subsets per component and
-//! components combined exactly by size; the best size wins. Components join facts sharing an
-//! entity key and hold every interaction of the rules. Proposed entities share one component:
-//! removing a fact can change the induced clusters and invalidate an otherwise feasible subset.
+//! Constrained fact choice under the final circuit-supported readout law (`decision`, GFM).
+//! When the unconstrained choice is illegal, all legal candidates with positive support can
+//! substitute for an excluded fact. For every size j, combine feasible subsets per component
+//! to maximize Σ f_ij (E[F1] = 2 Σ_{i∈S} f_{i,|S|}). Components join facts sharing an entity
+//! key. Proposed entities share one component because removing a fact can change their clusters.
 use std::collections::BTreeMap;
 use dre_relations::factor_constraints::{ComponentReport,ComponentStatus,SolverLimits};
 use super::{ExtractError,decision::{Decision,SizeJoint,decide}};
@@ -40,9 +38,10 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     // Feasible families per component: every feasible subset when the component is small enough,
     // else the subsets of one greedily grown feasible set (added in order of f at the decided size).
     let size=decision.chosen.len();
+    let pool=(0..n).filter(|&i|legal[i]&&law.probability(i)>0.0).collect::<Vec<_>>();
     let ranks=law.tie_ranks();
     let mut reports=Vec::new();let mut families=Vec::new();let mut remaining=limits.max_total_assignments;
-    for mut facts in components(&decision.chosen,keys) {
+    for mut facts in components(&pool,keys) {
         facts.sort_by(|&a,&b|law.column(b,size).total_cmp(&law.column(a,size)).then(ranks[a].cmp(&ranks[b])));
         let count=u32::try_from(facts.len()).ok().and_then(|len|1usize.checked_shl(len));
         // Simplification X05 (operational limit): when exact subset enumeration exceeds solver budgets, only prefixes of one greedy feasible set are searched; reports mark this fallback, so constrained expected-F1 optimality is no longer guaranteed.
@@ -60,7 +59,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
             let budget=limits.max_assignments.min(remaining);
             let mut grown=Vec::new();
             for &i in &facts {
-                if assignments>=budget {break;}
+                if assignments>=budget || grown.len()>=law.max_output_size {break;}
                 grown.push(i);assignments+=1;
                 if !feasible(&grown)? {grown.pop();}
             }
@@ -73,7 +72,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
         families.push(family);
     }
     let mut best=(law.empty,Vec::new());
-    for target in 1..=size {
+    for target in 1..=pool.len().min(law.max_output_size) {
         if let Some((value,members))=best_by_size(law,&families,target,&ranks) {
             let value=2.0*value;
             if value>best.0 {best=(value,members);}

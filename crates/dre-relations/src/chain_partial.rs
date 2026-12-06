@@ -152,7 +152,7 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
         let table=bank.table_rows(values.iter().map(|&(d,_,value)|(d,value)));
         let normaliser = bank.normaliser.clone().reshape([documents * slots, states])
             .select(0, indices(&values.iter().map(|&(d, slot, _)| d * slots + slot).collect::<Vec<_>>(), &device));
-        parts.push(score.reshape([count, 1]).expand([count, states]) + table - normaliser);
+        parts.push(score.reshape([count, 1]).expand([count, states]) + table - finite_shift(normaliser));
     }
     if !complements.is_empty() { parts.push(complement_leaves(bank, &complements)); }
     if !points.is_empty() { parts.push(endpoint_values(bank, &points)); }
@@ -277,16 +277,44 @@ impl OrderedPair {
         // NONE is a separate positive class; neither endpoint constrains its partner.
         let all_ends = ends.iter().map(|&(point, _)| point).chain(end_none.then_some(none));
         if endpoint_matches(&self.fields[0], none) && !excluded_ends.contains_key(&none)
+            && (!ends.is_empty() || end_none)
             && !emit([vec![none], all_ends.clone().collect()]) { return false; }
         if end_none && !starts.is_empty()
             && !emit([starts.iter().map(|&(point, _)| point).collect(), vec![none]]) { return false; }
         for (start, excluded) in excluded_ends {
             if !endpoint_matches(&self.fields[0], start)
                 || start != none && !geometry.raw.contains_key(&start) { continue; }
-            let ends = all_ends.clone().filter(|&end| !excluded.contains(&end) && geometry.allows([start, end])).collect();
-            if !emit([vec![start], ends]) { return false; }
+            let ends: Vec<_> = all_ends.clone().filter(|&end| !excluded.contains(&end) && geometry.allows([start, end])).collect();
+            if !ends.is_empty() && !emit([vec![start], ends]) { return false; }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod ordered_pair_tests {
+    use super::*;
+
+    #[test]
+    fn wave4a_ordered_pair_skips_empty_end_rectangles_cpu() {
+        let device = Device::cpu();
+        let call = crate::chain_oracle::Toy::random(4402, 1, 2, 1, 2, 3, false).call(&device);
+        let start = PointerEndpoint { token: 0, byte_offset: 0 };
+        let end = PointerEndpoint { token: 1, byte_offset: 0 };
+        let none = PointerEndpoint { token: 2, byte_offset: 0 };
+        let mut pair = OrderedPair { owner: 0, document: 0, slot: 0,
+            geometry: Arc::new(OrderedEndpoints { raw: BTreeMap::from([(start, 0), (end, 1)]),
+                aliases: vec![start, end, none], strict_bytes: true, none }),
+            fields: [FieldEvidence::EndpointValues(vec![none]), FieldEvidence::EndpointValues(Vec::new())],
+            excluded: BTreeSet::new(), banks: Arc::new(call.banks(&[ChainEvidence::hidden(1)])) };
+        assert!(pair.visit(&mut |_| panic!("a NONE start has no legal end")));
+        pair.fields = [FieldEvidence::EndpointValues(vec![start]), FieldEvidence::EndpointValues(vec![end])];
+        pair.excluded.insert([start, end]);
+        assert!(pair.visit(&mut |_| panic!("the only legal end was excluded")));
+        pair.excluded.clear();
+        let mut rectangles = Vec::new();
+        assert!(pair.visit(&mut |rectangle| { rectangles.push(rectangle); true }));
+        assert_eq!(rectangles, [[vec![start], vec![end]]]);
     }
 }
 

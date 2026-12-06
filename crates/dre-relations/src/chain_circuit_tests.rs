@@ -14,6 +14,64 @@ fn conditioned(toy:&Toy,e:&ChainEvidence,c:&ChainEvidence)->Vec<(Vec<Tuple>,f64)
 fn held(toy:&Toy)->HeldRows {let call=toy.call(&device());HeldRows {relation:call.potentials[0].clone(),endpoints:std::array::from_fn(|f|call.potentials[f+1].clone()),held:vec![vec![[false;5];toy.slots]],byte_sums:None,byte_queries:std::array::from_fn(|_|Tensor::zeros([1,toy.slots,1],&device()))}}
 
 #[test]
+fn wave4a_empty_document_rows_never_read_another_documents_slot_cpu() {
+    use crate::{plan::SlotPlan, pointer::{SourcePointerContext, SourcePointerDocument}};
+    use std::sync::Arc;
+
+    let device=Device::cpu();
+    let layout=dre_core::DocumentLayout::packed(vec![vec![1,1]],2);
+    let plan=SlotPlan::queries(&layout,&[vec![0,1]]).unwrap();
+    let source=[SourcePointerDocument{row:0,document:0,first_token:0,text:"a",token_offsets:&[(0,1)]},
+        SourcePointerDocument{row:0,document:1,first_token:1,text:"b",token_offsets:&[(0,1)]}];
+    let mut context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),&source,Tensor::zeros([2],&device)).unwrap();
+    let circuit=ChainCircuitConfig::new(2).with_states(2).with_gate_groups(2).init(&device);
+    let heads=HeadOutputs {
+        relations:Tensor::zeros([2,2],&device), relation_log_potential:float(vec![0.5,-0.5],[1,1,2],&device), no_relation:0,
+        endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,1,3],&device)),
+        byte_conditionals:ByteConditionals {queries:Tensor::zeros([4,1,context.byte_classes],&device),
+            source:Tensor::zeros([1,3,context.byte_classes],&device)},
+        transition_log_gates:float(vec![-0.5,0.5,1.0,0.0],[1,1,2,2],&device),
+        initial_log_gates:float(vec![0.25,-0.75],[1,1,2],&device), virtual_evidence:None,
+    };
+    let call=circuit.call(&context,&heads,0.5);
+    assert_eq!(call.counts,[0,1]);
+    assert_eq!(host(call.initial_gates.clone()),[0.0,0.0,0.25,-0.75]);
+    assert_eq!(&host(call.potentials[0].clone())[..2],&[f64::NEG_INFINITY;2]);
+    for probabilities in &call.byte_log_probabilities {
+        assert!(host(probabilities.clone().narrow(0,0,1)).iter().all(|&value|value==f64::NEG_INFINITY));
+    }
+    let log_evidence=host(call.log_evidence(&[ChainEvidence::hidden(0),ChainEvidence::hidden(1)]));
+    assert_eq!(log_evidence[0],0.0);
+    close(log_evidence[1],0.0);
+
+    // Keep the physical head slot but remove its owner.
+    context.slot_documents=Arc::new(vec![Arc::new(vec![None])]);
+    let empty=circuit.call(&context,&heads,0.5);
+    assert_eq!(empty.dims(),(2,0,2));
+    assert_eq!(empty.gates.dims(),[2,0,1,2,2]);
+    assert_eq!(host(empty.log_evidence(&[ChainEvidence::hidden(0),ChainEvidence::hidden(0)])),[0.0,0.0]);
+}
+
+#[test]
+fn wave4a_impossible_plain_and_program_leaves_never_form_nan_cpu() {
+    let device=Device::cpu();
+    let mut call=Toy::random(4401,1,2,1,2,2,false).call(&device);
+    call.potentials[1]=Tensor::full([1,1,2],f32::NEG_INFINITY,&device);
+    let point=crate::pointer::PointerEndpoint{token:0,byte_offset:0};
+    let mut evidence=ChainEvidence::hidden(1);
+    evidence.fields[0][RELATION]=values(&[1]);
+    evidence.fields[0][1]=values(&[0]);
+    assert_eq!(host(call.log_evidence(std::slice::from_ref(&evidence)))[0],f64::NEG_INFINITY);
+    evidence.set_slot_endpoint_pairs(0,0,vec![[point,point]]);
+    assert_eq!(host(call.log_evidence(&[evidence]))[0],f64::NEG_INFINITY);
+
+    call.potentials[RELATION]=Tensor::full([1,1,2],f32::NEG_INFINITY,&device);
+    let mut empty=ChainEvidence::hidden(1);
+    empty.fields[0][RELATION]=values(&[0]);
+    assert_eq!(host(call.log_evidence(&[empty]))[0],f64::NEG_INFINITY);
+}
+
+#[test]
 fn local_empty_normalization_evidence_and_marginals_match_independent_enumeration(){
     for soft in [false,true] {
         let toy=Toy::random(971,2,4,2,3,2,soft);let call=toy.call(&device());let hidden=ChainEvidence::hidden(2);

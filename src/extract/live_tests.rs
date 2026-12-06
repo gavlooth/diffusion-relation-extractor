@@ -7,7 +7,10 @@ use dre_relations::slot_born::{CountPrior,OpeningKind};
 
 #[allow(deprecated)]
 fn frame(slots:usize)->(SlotFrame,Device){
-    let device=Device::ndarray();
+    frame_on(slots,Device::ndarray())
+}
+
+fn frame_on(slots:usize,device:Device)->(SlotFrame,Device){
     let layout=DocumentLayout::one_document_per_row(&[1],1);
     let source_plan=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
     let source=SourcePointerContext::new(&source_plan,Tensor::zeros([1,1,1],&device),&[
@@ -42,7 +45,8 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
             empty_mass:if empty {slots as f64}else{0.0},filled:if empty {0.0}else{slots as f64},
             max_slots,measures:Default::default(),log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
-        own_posterior:None,remask_logits:None,doc_relays:None,doc_offsets:vec![0],context:frame.context.clone(),no_relation:0}
+        own_posterior:None,remask_logits:None,doc_relays:None,doc_offsets:vec![0],context:frame.context.clone(),no_relation:0,
+        document_legal_labels:vec![vec![2]]}
 }
 
 fn revision_head(device:&Device,relation_logit:f32)->TripletDenoiser {
@@ -62,7 +66,48 @@ fn one_opening(step:&TripletStep,level:f64,seed:u64,key:u64,call:usize,hidden_re
 
 fn one_prepass(denoiser:&TripletDenoiser,step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     host:&mut TrajectoryState,births:&SlotBirthPlan)->Result<CallReport,String>{
-    Ok(apply_prepass_revisions(denoiser,step,state,reference,&mut [PrepassRow{document:0,host,births}],None)?.remove(0))
+    Ok(apply_prepass_revisions(denoiser,step,state,reference,&mut [PrepassRow{document:0,host,births}],None,None)?.remove(0))
+}
+
+#[test]
+fn wave4b_zero_width_normal_piece_does_not_extend_into_the_next_token() {
+    use dre_text::{PieceKind,TokenOffsets};
+    use dre_relations::TokenSpan;
+    let token=|kind,start,end|TokenOffsets{id:0,kind,normalized:ByteSpan::new(start,end).unwrap(),
+        raw:ByteSpan::new(start,end).unwrap(),raw_widened:false};
+    let empty=token(PieceKind::Normal,0,0);
+    let next=token(PieceKind::Normal,0,1);
+    let raw=crate::text::tokens_to_raw(&[empty,next],TokenSpan::new(0,1));
+    assert_eq!((raw.start(),raw.end()),(0,0));
+    let byte=token(PieceKind::Byte,0,0);
+    let owner=token(PieceKind::Byte,0,2);
+    let raw=crate::text::tokens_to_raw(&[byte,owner],TokenSpan::new(0,1));
+    assert_eq!((raw.start(),raw.end()),(0,2));
+}
+
+#[test]
+fn wave4b_h139_prepass_reopens_a_fully_revealed_natural_stop_cpu() {
+    let (frame,device)=frame_on(1,Device::cpu());
+    let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+    let mut rng=StdRng::seed_from_u64(139);
+    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
+    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,birth_level:1.0,
+        next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false},&mut rng).unwrap();
+    for (field,value) in [1,0,1,1,2].into_iter().enumerate() {
+        host.reveal(FieldRef{slot:0,field},FieldValue::Value(value)).unwrap();
+        state.reveal(0,field,value).unwrap();
+    }
+    let pre=step(&frame,&device,false,0,1);
+    let decision=one_opening(&pre,0.5,3,7,1,host.hidden_reveal_levels()).unwrap();
+    let mut births=slot_birth_plan(1,0.5,&decision).unwrap();
+    assert!(births.terminal);
+    let report=one_prepass(&revision_head(&device,2.0),&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
+    assert_eq!(report.remasked,[FieldRef{slot:0,field:RELATION}]);
+    assert_eq!(state.revealed_indices()[0][RELATION],None);
+    assert!(state.soft_mask().unwrap().present[0]);
+    continue_after_revisions(&mut births,&report,false);
+    assert_eq!(births.kind,OpeningKind::Continue);
+    assert_eq!(births.next_level,0.25);
 }
 
 fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
@@ -199,7 +244,7 @@ fn detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu(){
         openings:2,next_level:0.5,kind:OpeningKind::Open}).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
     let hidden_reveal_levels=host.hidden_reveal_levels();
-    let (lowest,_)=hidden_reveal_levels.unwrap();
+    let (lowest,highest)=hidden_reveal_levels.unwrap();
     let settled=step(&two,&device,false,0,4);
     let laws=settled.missing_count_laws.as_ref().unwrap();
     let [content_change]=settled.content_changes(&state).unwrap()[..] else {panic!("one row")};
@@ -212,6 +257,9 @@ fn detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu(){
             Some((&prior,content_change)),false,Instant::now()).unwrap();
         assert_eq!(training,extraction,"level {level}: one decision on identical clocks");
         assert_eq!(training.kind==OpeningKind::NaturalStop,stops,"level {level}, lowest {lowest}");
+        if !stops && highest<level/2.0 {
+            assert_eq!(training.next_level,highest);
+        }
     }
 }
 

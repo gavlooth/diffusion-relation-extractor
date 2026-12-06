@@ -10,18 +10,18 @@ use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
-use dre_relations::chain_circuit::{CHAIN_FIELDS,CanonicalFieldMarginals,ChainEvidence,ChainUniforms,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
+use dre_relations::chain_circuit::{CHAIN_FIELDS,CanonicalFieldMarginals,ChainEvidence,ChainUniforms,ConditionPass,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
 use dre_relations::triplet_head::{CountPriorInput,TripletDenoiser,TripletStep};
 use dre_relations::slot_born::{MissingCountLaw,SlotBirthPlan,opening_decision,slot_birth_plan};
-use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
+use dre_relations::same_entity::LinkMention;
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
 use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
-use crate::reverse::{CallLaw,CallReport,Condition,FieldValue,TrajectoryState,reverse_call};
+use crate::reverse::{CallLaw,CallReport,Condition,FieldValue,TrajectoryState,continue_after_revisions,reverse_call};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldCall,GoldLikelihoodRun};
@@ -320,12 +320,24 @@ fn raw_facts(document:&[[usize;CHAIN_FIELDS]],boundaries:&[usize],no_relation:us
 struct DocumentFrame {tokenized:TokenizedSource,offsets:Vec<(usize,usize)>,h_early:Tensor<3>,h_final:Tensor<3>,relays_final:Tensor<4>}
 /// The batch's source rows (one document per row, padded to the longest), shared by every call.
 struct BatchSource {layout:DocumentLayout,context:SourcePointerContext,cache:dre_relations::triplet_head::TripletSourceCache}
+impl BatchSource {
+    fn select_rows(&self,rows:&[usize])->Result<Self,String> {
+        if rows.iter().copied().eq(0..self.layout.batch()) {
+            return Ok(Self{layout:self.layout.clone(),context:self.context.clone(),cache:self.cache.clone()});
+        }
+        let layout=DocumentLayout::packed(rows.iter().map(|&row|self.layout.documents_per_row()[row].clone()).collect(),
+            self.layout.tokens());
+        let plan=SlotPlan::queries(&layout,&vec![vec![1];rows.len()]).map_err(|error|error.to_string())?;
+        let context=self.context.select_source_rows(rows,&plan)?;
+        Ok(Self{layout,context,cache:self.cache.select_rows(rows)})
+    }
+}
 /// A call's legal materialized slots in creation order. A zero-slot document is real, not padding.
 struct SlotFrame {plan:SlotPlan,context:SourcePointerContext,domains:RelationDomains,slots:dre_relations::SlotTensors,reference:FieldReference}
 
 struct ExtractionTrajectory {
-    host:TrajectoryState,row:usize,level:f64,key:u64,rng:StdRng,
-    draw:Option<Vec<[usize;CHAIN_FIELDS]>>,exit:Option<ExtractionExit>,
+    host:TrajectoryState,row:Option<usize>,level:f64,key:u64,rng:StdRng,
+    draw:Option<Vec<[usize;CHAIN_FIELDS]>>,draw_scores:Option<Vec<f32>>,exit:Option<ExtractionExit>,
     /// A pre-opening state had no slot left while the prior still held mass beyond the ceiling.
     capacity_reached:bool,
 }
@@ -443,12 +455,21 @@ impl Extractor {
 
 /// The log masses of every row's normalized missing-count law, in one read.
 fn count_logs(laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<Vec<f64>>,String>{
-    if laws.is_empty() {return Ok(Vec::new());}
+    Ok(count_logs_and_changes(laws,None)?.0)
+}
+
+fn count_logs_and_changes(laws:&[dre_relations::triplet_head::MissingCountDistribution],changes:Option<Tensor<2>>)
+    ->Result<(Vec<Vec<f64>>,Vec<f64>),String>{
+    if laws.is_empty() && changes.is_none() {return Ok((Vec::new(),Vec::new()));}
     let lengths=laws.iter().map(|law|law.log_probabilities.dims()[0]).collect::<Vec<_>>();
-    let values=Tensor::cat(laws.iter().map(|law|law.log_probabilities.clone().inner()).collect(),0)
-        .into_data().try_to_vec_as::<f64>().map_err(|error|format!("cannot read missing-count laws: {error}"))?;
+    let tensors=laws.iter().map(|law|law.log_probabilities.clone().inner())
+        .chain(changes.map(|values|{let count=values.shape().num_elements();values.reshape([count])}));
+    let mut values=Tensor::cat(tensors.collect(),0)
+        .into_data().try_to_vec_as::<f64>().map_err(|error|format!("cannot read missing-count laws and content change: {error}"))?;
+    let changes=values.split_off(lengths.iter().sum());
     let mut start=0;
-    Ok(lengths.into_iter().map(|length|{let values=values[start..start+length].to_vec();start+=length;values}).collect())
+    let logs=lengths.into_iter().map(|length|{let values=values[start..start+length].to_vec();start+=length;values}).collect();
+    Ok((logs,changes))
 }
 
 /// One row of `pre_openings`: its physical row (one document per row), level, count key, call and
@@ -553,6 +574,11 @@ fn growth_free<T>(anchor:&mut Option<T>,zero_growth:Option<bool>,candidate:impl 
     }
 }
 
+fn needs_readout(run:&DocumentRun<'_>,terminal:bool)->bool {
+    run.first.is_none() || run.zero_growth==Some(true)&&run.settled.is_none()
+        || terminal || run.request.request.limits.deadline.is_some() || dre_core::profile::component_profile_enabled()
+}
+
 /// Simplification X27 (task adaptation): instrumentation counts only ordered, nonempty spans;
 /// terminal output applies its stricter source-span validator, so sampled invalid spans disappear.
 /// The facts the revealed and supplied fields of `owners` already state.
@@ -580,7 +606,7 @@ pub(crate) struct PrepassRow<'a> {
 /// condition. Simultaneous revisions therefore get independent feedback; the content pass
 /// conditions its new joint on all of the surviving observations together.
 pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep,state:&mut MaskedState,
-    reference:&FieldReference,rows:&mut [PrepassRow<'_>],marginals:Option<&CanonicalFieldMarginals>)
+    reference:&FieldReference,rows:&mut [PrepassRow<'_>],marginals:Option<&CanonicalFieldMarginals>,pass:Option<&ConditionPass>)
     ->Result<Vec<CallReport>,String>{
     let documents=pre.call.documents();
     let queries=pre.hidden.dims()[1];
@@ -597,7 +623,7 @@ pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep
             return Err("revision pass differs from pre-opening slots".into());
         }
         if !document.slots.is_empty() {active.push(document.row);}
-        eligible[row.document]=revise && row.births.next_level!=0.0 && row.host.has_predictions();
+        eligible[row.document]=revise && row.host.has_predictions();
     }
     if active.is_empty() {return Ok(reports);}
     let _phase=dre_core::profile::component("preopening_soft_mask",||pre.hidden.device());
@@ -611,12 +637,17 @@ pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep
         return Ok(reports);
     }
     let evidence=state.to_chain_evidence(documents);
-    let pass=soft_mask_pass(pre,&evidence);
+    let uncached;
+    let pass=if let Some(pass)=pass {pass} else {uncached=soft_mask_pass(pre,&evidence);&uncached};
     let mut held=state.held_rows(pre);
     for (flags,&eligible) in held.held.iter_mut().zip(&eligible) {
         if !eligible {flags.fill([false;CHAIN_FIELDS]);}
     }
-    let logits=denoiser.remask_logits(pre,state,&pass,&held)?.inner()
+    let logits=match &pre.remask_logits {
+        Some(logits)=>logits.clone().inner(),
+        None=>denoiser.remask_logits(pre,state,pass,&held)?.inner(),
+    };
+    let logits=logits
         .into_data().try_to_vec_as::<f32>().map_err(|error|format!("cannot read field revision logits: {error}"))?;
     let owners=documents.iter().map(|document|document.slots.iter().map(|&slot|
         document.row*queries+slot).collect::<Vec<_>>()).collect::<Vec<_>>();
@@ -630,7 +661,7 @@ pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep
     #[cfg(test)]
     tests::CALL_SHAPE.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(&evidence,&remasked);});
     let mut feedback=pre.soft_mask(marginals,reference);
-    for (field,laws,reopened) in remasked_marginals(&pass,&remasked,&held,&owners,reference)? {
+    for (field,laws,reopened) in remasked_marginals(pass,&remasked,&held,&owners,reference)? {
         let mut replace=vec![[false;CHAIN_FIELDS];state.owners()];
         for owner in reopened {replace[owner][field]=true;}
         feedback=feedback.with_rows_of(&pre.soft_mask(&laws,reference),&replace);
@@ -656,6 +687,7 @@ thread_local! {
     /// Tests: `refinement_calls` on every document of the call, unlisted ones under hidden evidence
     /// and zero uniforms, computed and unread: the whole call the listed-document call replaced.
     pub(crate) static EVERY_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static KEEP_STOPPED_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One reverse call for every listed row at once (`reverse_call` per row, its law answered from
@@ -666,6 +698,14 @@ thread_local! {
 /// read, and stay unchanged. Outcomes in row order.
 pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     rows:&mut [RowCall<'_>],threshold:f64)->Result<Vec<(CallReport,Vec<[usize;CHAIN_FIELDS]>)>,String>{
+    Ok(refinement_calls_with_scores(step,state,reference,rows,threshold,&BTreeSet::new())?.into_iter()
+        .map(|(report,draw,_)|(report,draw)).collect())
+}
+
+type RefinedDraw=(CallReport,Vec<[usize;CHAIN_FIELDS]>,Option<Vec<f32>>);
+
+fn refinement_calls_with_scores(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
+    rows:&mut [RowCall<'_>],threshold:f64,readout_rows:&BTreeSet<usize>)->Result<Vec<RefinedDraw>,String>{
     let all=step.call.documents();
     for row in rows.iter() {
         let document=all.get(row.document).ok_or("row call addresses no chain document")?;
@@ -695,6 +735,11 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         step.call.sample(&pass,&ChainUniforms{documents:uniforms})};
     let values=at.iter().map(|&d|record_values(&sample.documents[d],&owners[d],reference,step.no_relation))
         .collect::<Result<Vec<_>,_>>()?;
+    let scored_rows=rows.iter().zip(&at).zip(&values).filter_map(|((row,&d),draw)|
+        readout_rows.contains(&row.document).then_some((d,draw.as_slice()))).collect::<Vec<_>>();
+    let mut readout_scores=if scored_rows.is_empty() {BTreeMap::new()} else {
+        decision::score_draws(&step.call,&evidence,&scored_rows,reference,step.no_relation)?.into_iter().collect()
+    };
     if dre_core::profile::component_profile_enabled() && rows.iter().any(|row|row.births.next_level==0.0) {
         terminal_slot_dump(step,&evidence,&values,&owners,rows,&at,reference)?;
     }
@@ -750,7 +795,7 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
                 FieldValue::Empty=>reference.inactive_index(owner)};
             state.reveal(owner,field.field,value)?;
         }
-        Ok((report,values))
+        Ok((report,values,readout_scores.remove(&document)))
     }).collect()
 }
 
@@ -919,7 +964,8 @@ impl Extractor {
         let runs=(0..trajectories).map(|trajectory|{
             let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
             let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
-            ExtractionTrajectory{host:host.clone(),row:0,level:1.0,key,rng:StdRng::seed_from_u64(key),draw:None,exit:None,capacity_reached:false}
+            ExtractionTrajectory{host:host.clone(),row:None,level:1.0,key,rng:StdRng::seed_from_u64(key),
+                draw:None,draw_scores:None,exit:None,capacity_reached:false}
         }).collect();
         Ok((started,source,snapshot,total_prior,tokenized,runs))
     }
@@ -985,13 +1031,14 @@ impl Extractor {
         let threshold=self.config.guidance.dependence_threshold;
         let seed=self.config.train.sampling_seed;
         // Row r holds trajectory r % trajectories of document r / trajectories.
-        let rows=runs.len()*trajectories;
+        let mut rows=runs.len()*trajectories;
         for (index,run) in runs.iter_mut().enumerate() {
-            for (trajectory,row) in run.runs.iter_mut().enumerate() {row.row=index*trajectories+trajectory;}
+            for (trajectory,row) in run.runs.iter_mut().enumerate() {row.row=Some(index*trajectories+trajectory);}
         }
         let mut source={let _phase=phase("extract_batch_source");
-            self.batch_source(&runs.iter().flat_map(|run|std::iter::repeat_n((&run.frame,run.source.as_str()),trajectories)).collect::<Vec<_>>())?};
-        let allowed=runs.iter().flat_map(|run|std::iter::repeat_n(run.ontology.allowed.clone(),trajectories)).collect::<Vec<_>>();
+            let documents=self.batch_source(&runs.iter().map(|run|(&run.frame,run.source.as_str())).collect::<Vec<_>>())?;
+            documents.select_rows(&(0..runs.len()).flat_map(|row|std::iter::repeat_n(row,trajectories)).collect::<Vec<_>>())?};
+        let mut allowed=runs.iter().flat_map(|run|std::iter::repeat_n(run.ontology.allowed.clone(),trajectories)).collect::<Vec<_>>();
         // Each call sets the rows' level and call; a row's previous call's measures carry over (H095).
         let mut priors=runs.iter().enumerate().flat_map(|(index,run)|(0..trajectories).map(move |trajectory|
             CountPriorInput::h070_document(index*trajectories+trajectory,0,run.request.request.source,run.request.request.language,
@@ -1024,9 +1071,31 @@ impl Extractor {
                     run.termination=ExtractionExit::Deadline;run.done=true;
                 }
             }
-            let rows_active=|runs:&[&mut DocumentRun<'_>]|runs.iter().filter(|run|!run.done)
-                .flat_map(|run|run.runs.iter().filter(|row|row.exit.is_none()).map(|row|row.row)).collect::<Vec<_>>();
-            if rows_active(runs).is_empty() {break;}
+            let active=runs.iter().filter(|run|!run.done).flat_map(|run|run.runs.iter()
+                .filter(|row|row.exit.is_none()).map(|row|row.row.expect("unfinished trajectory has a row"))).collect::<Vec<_>>();
+            if active.is_empty() {break;}
+            #[cfg(test)]
+            let compact=!KEEP_STOPPED_ROWS.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let compact=true;
+            if compact && active.len()!=rows {
+                let _phase=phase("extract_select_source_rows");
+                let mut new_index=vec![None;rows];
+                let pairs=active.iter().enumerate().map(|(new,&old)|{
+                    new_index[old]=Some(new);(old,new)
+                }).collect::<Vec<_>>();
+                for run in runs.iter_mut() {for row in &mut run.runs {
+                    row.row=row.row.and_then(|old|new_index[old]);
+                }}
+                rows=active.len();
+                source=source.select_rows(&active)?;
+                allowed=active.iter().map(|&row|allowed[row].clone()).collect();
+                priors=active.iter().enumerate().map(|(new,&old)|CountPriorInput{row:new,..priors[old].clone()}).collect();
+                slots=active.iter().map(|&row|slots[row]).collect();
+                frame=self.slot_frame(&source,&allowed,labels,no_relation,&slots)?;
+                state=MaskedState::from_document_rows(&frame.plan,&frame.domains,&frame.reference,labels,no_relation,&[(&state,&pairs)])?;
+                self.model.denoiser.prepare_extraction_source(&mut source.cache,&source.context,relations,&priors)?;
+            }
             let call_started=Instant::now();
             // With the component profile on: this call's fusion operation count at its start.
             let call_operations=dre_core::profile::component_profile_enabled().then(dre_core::profile::fusion_counts);
@@ -1035,18 +1104,23 @@ impl Extractor {
                 run.zero_growth=None;run.current_gold=None;
             }
             let queries=frame.plan.slots_per_row();
-            for run in runs.iter() {for row in &run.runs {priors[row.row].context.level=row.level;priors[row.row].context.call=call;}}
-            let prepass={let _phase=phase("extract_preopening_pass");
+            for run in runs.iter() {for row in &run.runs {if let Some(r)=row.row {
+                priors[r].context.level=row.level;priors[r].context.call=call;
+            }}}
+            let (prepass,prepass_condition)={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,
                     relations,&frame.domains,&state,&frame.reference,1.0,&priors,false)?};
             let preopening_marginals=prepass.call.documents().iter().any(|document|!document.slots.is_empty())
                 .then(||prepass.own_canonical_marginals(&state,&frame.reference)).transpose()?;
-            let content=match &preopening_marginals {
-                Some(marginals)=>prepass.content_changes_from_marginals(&state,marginals)?,
-                None=>prepass.content_changes(&state)?,
-            };
+            let change_rows=preopening_marginals.as_ref().map(|marginals|
+                prepass.content_change_rows_from_marginals(&state,marginals)).transpose()?;
             let laws=prepass.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
-            let logs=count_logs(laws)?;
+            let (logs,change_rows)=count_logs_and_changes(laws,change_rows)?;
+            let content=prepass.call.documents().iter().map(|document|{
+                let sum=if change_rows.is_empty() {0.0} else {document.slots.iter()
+                    .map(|&slot|change_rows[document.row*queries+slot]).sum::<f64>()};
+                if sum.is_finite() {Ok(sum)} else {Err("nonfinite content-change expectation".to_owned())}
+            }).collect::<Result<Vec<_>,_>>()?;
             let mut births=vec![None;rows];
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let limits=run.request.request.limits;
@@ -1055,7 +1129,7 @@ impl Extractor {
                 let mut traces=Vec::new();
                 let outcome=(||->Result<(),String>{
                     for (trajectory,row) in run.runs.iter_mut().enumerate().filter(|(_,row)|row.exit.is_none()) {
-                        let r=row.row;
+                        let r=row.row.expect("unfinished trajectory has a row");
                         #[cfg(test)]
                         tests::COUNT_CONTEXT.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){
                             hook(r,call,row.level,row.host.slots,priors[r].context,laws[r].measures);});
@@ -1068,21 +1142,6 @@ impl Extractor {
                         if last {birth=birth.at_call_cap(&decision);}
                         trace.executed_openings=birth.newborn_count;
                         trace.executed_next_level=birth.next_level;
-                        if dre_core::profile::component_profile_enabled() {
-                            eprintln!("{}",serde_json::json!({"kind":"extract_opening","call":call,"trajectory":trajectory,"slots":row.host.slots,
-                                "n_hat":laws[r].n_hat,"empty_mass":laws[r].empty_mass,"mu":decision.expected_missing,"c_star":decision.tail_cut,
-                                "u":content[r],"decision":format!("{:?}",decision.kind),"newborns":birth.newborn_count,"level":row.level,
-                                "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
-                                "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first(),
-                                // The maximum expected F1 over all list sizes under the count law.
-                                "f_star":decision.expected_f1,"lowest_hidden":trace.lowest_hidden,
-                                // The answer at this decision as the count network reads it (count_features):
-                                // slots with P(EMPTY) < 1/2 and their expected correct facts.
-                                "answer_slots":laws[r].measures.answer_slots,"answer_expected":laws[r].measures.answer_expected,
-                                // Every decision lists the row's fully revealed facts: a stop's lost facts
-                                // are read against the unfitted rerun's same row (H089 R3, H091 tier 3).
-                                "represented":&trace.represented_facts}));
-                        }
                         let at_capacity=trace.capacity_reached&&trace.prior_mass_beyond_capacity>0.0;
                         row.capacity_reached|=at_capacity;
                         traces.push((trace,at_capacity));
@@ -1095,30 +1154,51 @@ impl Extractor {
                 for (trace,at_capacity) in traces {statistics.capacity_reached+=u64::from(at_capacity);statistics.pressure.push(trace);}
             }
             // Inactive and failed rows keep their slots; their births are not read.
-            for run in runs.iter().filter(|run|run.done) {for row in &run.runs {births[row.row]=None;}}
+            for run in runs.iter().filter(|run|run.done) {for row in &run.runs {
+                if let Some(r)=row.row {births[r]=None;}
+            }}
             // A row that advances carries this call's measures to its next call (the trainer's rule).
             for row in (0..rows).filter(|&row|births[row].is_some()) {priors[row].context.carry(laws[row].measures);}
             let mut revisions=vec![CallReport::default();rows];
             {
                 let mut advancing=runs.iter_mut().flat_map(|run|run.runs.iter_mut()).filter_map(|row|{
-                    let document=row.row;
+                    let document=row.row?;
                     let births=births[document].as_ref()?;
                     Some(PrepassRow{document,host:&mut row.host,births})
                 }).collect::<Vec<_>>();
                 let reports=apply_prepass_revisions(&self.model.denoiser,&prepass,&mut state,&frame.reference,
-                    &mut advancing,preopening_marginals.as_ref())?;
+                    &mut advancing,preopening_marginals.as_ref(),prepass_condition.as_ref())?;
                 for (row,report) in advancing.iter().zip(reports) {revisions[row.document]=report;}
             }
-            drop(preopening_marginals);
-            drop(prepass);
             for run in runs.iter_mut() {
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
-                    let Some(birth)=&births[row.row] else {continue;};
+                    let Some(r)=row.row else {continue;};
+                    let Some(birth)=&mut births[r] else {continue;};
+                    let last=call+1==run.request.request.limits.max_calls;
+                    continue_after_revisions(birth,&revisions[r],last);
+                    if let Some(trace)=run.statistics.as_mut().and_then(|stats|stats.pressure.iter_mut()
+                        .find(|trace|trace.trajectory==trajectory)) {
+                        trace.executed_next_level=birth.next_level;
+                        if dre_core::profile::component_profile_enabled() {
+                            let law=&laws[r];
+                            eprintln!("{}",serde_json::json!({"kind":"extract_opening","call":call,"trajectory":trajectory,
+                                "slots":row.host.slots,"n_hat":law.n_hat,"empty_mass":law.empty_mass,
+                                "mu":trace.expected_missing,"c_star":trace.tail_cut,"u":trace.content_change,"decision":&trace.kind,
+                                "newborns":birth.newborn_count,"level":row.level,"next_level":birth.next_level,
+                                "terminal":birth.terminal,"cap_terminal":birth.cap_terminal,"capacity_reached":trace.capacity_reached,
+                                "p_zero":trace.probabilities.first(),"f_star":trace.expected_f1,"lowest_hidden":trace.lowest_hidden,
+                                "answer_slots":law.measures.answer_slots,"answer_expected":law.measures.answer_expected,
+                                "represented":&trace.represented_facts}));
+                        }
+                    }
                     row.host.append_births(birth,&mut row.rng)?;
-                    slots[row.row]=row.host.slots;
+                    slots[r]=row.host.slots;
                     if trajectory==0 {run.zero_growth=Some(birth.newborn_count==0);}
                 }
             }
+            drop(preopening_marginals);
+            drop(prepass_condition);
+            drop(prepass);
             if slots.iter().enumerate().any(|(row,&count)|frame.plan.rows()[row].len()!=count) {
                 let _phase=phase("extract_slot_frame");
                 frame=self.slot_frame(&source,&allowed,labels,no_relation,&slots)?;
@@ -1132,27 +1212,36 @@ impl Extractor {
             let soft=soft_mask_statistics(&step,&state,&owners).map_err(|error|error.to_string())?;
             let documents=step.call.documents().to_vec();
             let mut calls=Vec::new();
+            let mut readout_rows=BTreeSet::new();
             let mut gold_frame=None;
             for run in runs.iter_mut().filter(|run|!run.done) {
-                if run.request.gold.is_some() && births[run.runs[0].row].is_some() {
+                let terminal=run.runs.iter().all(|row|row.exit.is_some()
+                    ||row.row.and_then(|r|births[r]).is_some_and(|birth|birth.next_level==0.0));
+                let score_all=needs_readout(run,terminal);
+                if let Some(row)=run.runs[0].row.filter(|&row|run.request.gold.is_some()&&births[row].is_some()) {
                     let frame=gold_frame.get_or_insert_with(||Rc::new((step.clone(),state.clone())));
-                    run.current_gold=Some((call+1,Rc::clone(frame),run.runs[0].row));
+                    run.current_gold=Some((call+1,Rc::clone(frame),row));
                 }
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
-                    if let Some(birth)=births[row.row].as_ref() {calls.push(RowCall{document:row.row,trajectory,host:&mut row.host,
-                        births:birth,rng:&mut row.rng,revisions:std::mem::take(&mut revisions[row.row])});}
+                    let Some(r)=row.row else {continue;};
+                    if let Some(birth)=births[r].as_ref() {
+                        if score_all||birth.next_level==0.0 {readout_rows.insert(r);}
+                        calls.push(RowCall{document:r,trajectory,host:&mut row.host,births:birth,rng:&mut row.rng,
+                            revisions:std::mem::take(&mut revisions[r])});
+                    }
                 }
             }
             if documents.len()!=rows {return Err("the content call holds one document per row".into());}
             let outcomes={let _phase=phase("extract_refinement");
-                refinement_calls(&step,&mut state,&frame.reference,&mut calls,threshold)?};
+                refinement_calls_with_scores(&step,&mut state,&frame.reference,&mut calls,threshold,&readout_rows)?};
             drop(calls);
             let mut outcomes=outcomes.into_iter();
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let statistics=run.statistics.as_mut().expect("an active document has this call's statistics");
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
-                    let Some(birth)=births[row.row].as_ref() else {continue;};
-                    let (report,draw)=outcomes.next().expect("one outcome per row call");
+                    let Some(r)=row.row else {continue;};
+                    let Some(birth)=births[r].as_ref() else {continue;};
+                    let (report,draw,scores)=outcomes.next().expect("one outcome per row call");
                     if dre_core::profile::component_profile_enabled() && birth.next_level!=0.0 {
                         // Revision logits and actions, with the circuit's independently selected proposals.
                         let scored=|&(field,score):&(FieldRef,f64)|serde_json::json!([field.slot,field.field,score]);
@@ -1165,6 +1254,7 @@ impl Extractor {
                     }
                     let drawn=draw.iter().filter(|fact|fact[RELATION]!=no_relation).count();
                     row.draw=Some(draw);
+                    row.draw_scores=scores;
                     row.level=birth.next_level;
                     row.exit=trajectory_exit(birth,row.capacity_reached);
                     let existing=birth.first_newborn_id;
@@ -1173,7 +1263,7 @@ impl Extractor {
                     // Both network passes are charged; newborns occur only in pass two.
                     statistics.slot_calls+=(existing+row.host.slots) as u64;
                     statistics.add_call(&report,drawn);
-                    let soft=&soft[row.row];
+                    let soft=&soft[r];
                     statistics.soft_mask.relation.fields+=soft.relation.fields;
                     statistics.soft_mask.relation.strength_sum+=soft.relation.strength_sum;
                     statistics.soft_mask.relation.entropy_sum+=soft.relation.entropy_sum;
@@ -1189,7 +1279,7 @@ impl Extractor {
                 if let Err(error)=self.document_readout(run,call,&frame.reference) {run.error=Some(error);run.done=true;}
             }
             if let Some(operations)=call_operations {
-                eprintln!("{}",serde_json::json!({"kind":"extract_call","call":call,"rows_active":rows_active(runs).len(),
+                eprintln!("{}",serde_json::json!({"kind":"extract_call","call":call,"rows_active":active.len(),
                     "widest_slots":frame.plan.slots_per_row(),"operations":dre_core::profile::fusion_counts().since(operations).operations,
                     "seconds":call_started.elapsed().as_secs_f64()}));
             }
@@ -1209,17 +1299,19 @@ impl Extractor {
         let limits=run.request.request.limits;
         if limits.deadline.is_some_and(|deadline|Instant::now()>=deadline){run.termination=ExtractionExit::Deadline;run.done=true;return Ok(());}
         let terminal=run.runs.iter().all(|row|row.exit.is_some());
-        let settled=run.zero_growth==Some(true)&&run.settled.is_none();
-        if run.first.is_some() && !settled && !terminal && limits.deadline.is_none() &&
-            !dre_core::profile::component_profile_enabled() {
+        if !needs_readout(run,terminal) {
             if run.zero_growth==Some(false) {run.settled=None;}
             if let Some(gold)=run.current_gold.take() {run.terminal_gold=Some(gold);}
             return Ok(());
         }
         let readout_started=Instant::now();
-        let documents=run.runs.iter().map(|row|row.draw.clone().expect("all trajectories completed their first content draw")).collect::<Vec<_>>();
+        let documents=run.runs.iter().map(|row|(
+            row.draw.as_deref().expect("all trajectories completed their first content draw"),
+            row.draw_scores.as_deref().expect("all trajectories used in readout have circuit scores"),
+        )).collect::<Vec<_>>();
         let queries=run.runs.iter().map(|row|row.host.slots).max().unwrap_or(0);
-        let boundaries=reference.document_boundaries(reference.document_index(run.runs[0].row,0)
+        let row=run.runs.iter().find_map(|row|row.row).ok_or_else(||ExtractError::Output("readout needs a source row".into()))?;
+        let boundaries=reference.document_boundaries(reference.document_index(row,0)
             .ok_or_else(||ExtractError::Output("every row holds one document".into()))?);
         let mut legal={let _phase=dre_core::profile::component("extract_legal_readout",||self.device.clone());
             self.legal_readout(run.request.id,&run.source,&run.frame,boundaries,queries,&documents,run.ontology,run.request.provided,
@@ -1230,7 +1322,7 @@ impl Extractor {
         legal.readout.completed_ms=completed_at.duration_since(run.started).as_secs_f64()*1000.0;
         if let Some(statistics)=run.refinement.steps.last_mut() {
             statistics.readout_ms=readout_started.elapsed().as_secs_f64()*1000.0;
-            statistics.pooled_drawn_facts=Some(documents.iter().flatten()
+            statistics.pooled_drawn_facts=Some(documents.iter().flat_map(|(draw,_)|draw.iter())
                 .filter(|fact|fact[RELATION]!=run.ontology.no_relation).count() as u64);
         }
         let current_gold=run.current_gold.take();
@@ -1318,41 +1410,32 @@ impl Extractor {
             output_diagnostics:legal.output_diagnostics,diagnostics:legal.diagnostics,refinement,step_readouts:readouts,
             settled_readout:settled,termination,elapsed_ms},gold_likelihood))
     }
-    /// The documents of the trajectories pooled into canonical facts (provided mode: by entity,
-    /// proposed mode: by raw spans; the first occurrence gives the spans) with their trajectory
-    /// frequency, and each trajectory's sample of fact indices for the expected-F1 decision.
-    fn pool(&self,source:&SourceText,boundaries:&[usize],documents:&[Vec<[usize;CHAIN_FIELDS]>],
-        ontology:&PreparedExtractionOntology<'_>,provided:Option<&[EntityMentions]>)->Result<Pooled,ExtractError> {
-        // Simplification X04 (task adaptation): the sampled reverse law is represented by a finite empirical law over readout trajectories; duplicates collapse to set membership and the resulting frequencies are explicitly uncalibrated.
-        let entity_of:BTreeMap<(usize,usize),usize>=provided.into_iter().flatten().enumerate().flat_map(|(index,entity)|
-            entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),index))).collect();
-        let key=|span:(usize,usize)|entity_of.get(&span).map_or((usize::MAX,span.0,span.1),|&entity|(entity,0,0));
-        let mut index=BTreeMap::new();let mut facts=Vec::<FinalFact>::new();let mut counts=Vec::<usize>::new();
+    /// Link the candidate mentions before taking each trajectory's set of directed facts.
+    fn pool(&self,source:&SourceText,frame:&DocumentFrame,boundaries:&[usize],
+        documents:&[(&[[usize;CHAIN_FIELDS]],&[f32])],ontology:&PreparedExtractionOntology<'_>,
+        provided:Option<&[EntityMentions]>,link_cache:&mut EntityLinkCache)->Result<Pooled,ExtractError> {
+        let mut mentions=BTreeSet::new();
         let mut samples=Vec::with_capacity(documents.len());let mut diagnostics=OutputDiagnostics::default();
-        for document in documents {
+        for &(document,scores) in documents {
+            if document.len()!=scores.len(){return Err(ExtractError::Output("readout draws and circuit scores differ".into()));}
             let (raw,invalid)=raw_facts(document,boundaries,ontology.no_relation);
             diagnostics.boundary_no_answer+=invalid;
-            let mut sample=BTreeSet::new();
+            let mut sample=Vec::new();
             for (subject,relation,object,query) in raw {
-                let fact=FinalFact{query,subject,object,relation,probability:0.0};
+                let fact=FinalFact{query,subject,object,relation,probability:scores[query]};
                 if !terminal::valid_fact(source,&fact,&ontology.labels,&ontology.allowed,ontology.no_relation) {diagnostics.boundary_no_answer+=1;continue;}
-                // Simplification X21 (task adaptation): provided-mode mention aliases collapse to entity identity, so alternate spans of one entity-pair fact share one event and the first observed spans represent it.
-                let at=*index.entry((key(subject),relation,key(object))).or_insert_with(||{facts.push(fact);counts.push(0);facts.len()-1});
-                if sample.insert(at) {counts[at]+=1;}
+                mentions.extend([subject,object]);
+                sample.push(fact);
             }
-            samples.push(sample.into_iter().collect::<Vec<_>>());
+            samples.push(sample);
         }
-        // GFM indices follow the directed canonical fact key, independent of sample order.
-        let mut canonical=vec![0;facts.len()];
-        let facts=index.into_values().enumerate().map(|(new,old)|{
-            canonical[old]=new;
-            let mut fact=facts[old].clone();
-            fact.probability=(counts[old] as f64/documents.len() as f64) as f32;
-            fact
-        }).collect::<Vec<_>>();
-        for sample in &mut samples {for fact in sample {*fact=canonical[*fact];}}
-        let law=decision::SizeJoint::from_samples(&samples,facts.len());
-        Ok(Pooled{inventory:terminal::inventory(facts,diagnostics),law})
+        let mentions=mentions.into_iter().collect::<Vec<_>>();
+        if provided.is_none() && mentions.len()>1 {
+            self.prepare_link_cache(source,frame,&mentions,link_cache)?;
+        }
+        let (groups,_)=Self::link_final(&mentions,provided,link_cache,false)?;
+        let (inventory,law)=terminal::pool_linked(samples,&mentions,&groups,diagnostics);
+        Ok(Pooled{inventory,law})
     }
 }
 
@@ -1368,11 +1451,11 @@ impl Extractor {
     /// `boundaries`: the document's raw boundaries; `queries`: its widest trajectory's slots.
     #[allow(clippy::too_many_arguments)]
     fn legal_readout(&self,id:&str,source:&SourceText,frame:&DocumentFrame,boundaries:&[usize],queries:usize,
-        documents:&[Vec<[usize;CHAIN_FIELDS]>],ontology:&PreparedExtractionOntology<'_>,
+        documents:&[(&[[usize;CHAIN_FIELDS]],&[f32])],ontology:&PreparedExtractionOntology<'_>,
         provided:Option<&[EntityMentions]>,facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
         link_cache:&mut EntityLinkCache,call:usize)->Result<LegalReadout,ExtractError>{
-        let pooled=self.pool(source,boundaries,documents,ontology,provided)?;
-        let (selection,legal)=self.project(source,&frame.offsets,&frame.h_final,&pooled,provided,facts,&ontology.solver,link_cache)?;
+        let pooled=self.pool(source,frame,boundaries,documents,ontology,provided,link_cache)?;
+        let (selection,legal)=self.project(&pooled,provided,facts,&ontology.solver,link_cache)?;
         let mut readout=step_readout(call,&pooled,&selection,&legal,&ontology.labels);
         let emitted_facts=pooled.inventory.facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen)
             .map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
@@ -1582,11 +1665,9 @@ impl Extractor {
             refinement:extraction.refinement.report(),learned_heads:extraction.diagnostics.as_ref(),
             call_readouts:&extraction.step_readouts,termination:extraction.termination,elapsed_ms:extraction.elapsed_ms}
     }
-    /// Complete only this selected graph's missing edges. The prepared GPU unary
-    /// vectors and Unicode metadata are shared by every assignment trial.
-    fn prepare_link_cache(linker:&dre_relations::same_entity::SameEntityLinker,spans:&[(usize,usize)],indices:&BTreeMap<(usize,usize),usize>,
-        prepared:Option<&PreparedLinkMentions>,cache:&mut EntityLinkCache)->Result<(),ExtractError>{
-        let Some(prepared)=prepared else{return Ok(());};
+    /// Score only missing edges of the pooled mention graph. Identity trials read the cache.
+    fn prepare_link_cache(&self,source:&SourceText,frame:&DocumentFrame,spans:&[(usize,usize)],
+        cache:&mut EntityLinkCache)->Result<(),ExtractError>{
         let mut missing=BTreeSet::new();
         for &span in spans.iter().filter(|span|!cache.active.contains(*span)) {
             for &other in spans {
@@ -1596,8 +1677,12 @@ impl Extractor {
             }
         }
         if !missing.is_empty(){
+            let indices=spans.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
             let pairs=missing.iter().map(|&(a,b)|(indices[&a],indices[&b])).collect::<Vec<_>>();
-            let probabilities=burn::tensor::activation::sigmoid(linker.score_prepared(prepared,&pairs))
+            let input=final_link_mentions(source,&frame.offsets,spans)?;
+            let linker=&self.model.same_entity_linker;
+            let prepared=linker.prepare_mentions(frame.h_final.clone(),&input,None);
+            let probabilities=burn::tensor::activation::sigmoid(linker.score_prepared(&prepared,&pairs))
                 .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
             if probabilities.iter().any(|p|!p.is_finite()||!(0.0..=1.0).contains(p)) {
                 return Err(ExtractError::Output("nonfinite or out-of-domain learned link probability".into()));
@@ -1636,7 +1721,7 @@ impl Extractor {
     /// Unary ontology legality of every pooled fact and the output choice under the document
     /// rules (`selection::select`) over the pooled samples' size joint.
     #[allow(clippy::too_many_arguments)]
-    fn project(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,pooled:&Pooled,
+    fn project(&self,pooled:&Pooled,
         provided:Option<&[EntityMentions]>,supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
         solver:&dre_relations::factor_constraints::ConstraintSolver,link_cache:&mut EntityLinkCache)->Result<(selection::Selection,Vec<bool>),ExtractError>{
         use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits};
@@ -1663,11 +1748,6 @@ impl Extractor {
             vec![entity_keys[slot.subject],entity_keys[slot.object]]}else{vec![0]}).collect::<Vec<_>>();
         let limits=SolverLimits{max_component_slots:self.config.guidance.max_component_slots,
             max_assignments:self.config.guidance.max_assignments,max_total_assignments:self.config.guidance.max_total_assignments.unwrap_or(usize::MAX)};
-        let link_indices=inventory.mentions.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
-        let prepared=if provided.is_none()&&inventory.mentions.len()>1 {
-            let mentions=final_link_mentions(source,offsets,&inventory.mentions)?;
-            Some(self.model.same_entity_linker.prepare_mentions(features.clone(),&mentions,None))
-        }else{None};
         let active_entities=(0..2*inventory.facts.len()).map(|i|unknown(format!("mention_{i}"))).collect::<Vec<_>>();
         let provided_identity=(0..entities.len()).collect::<Vec<_>>();
         let selection=selection::select(&pooled.law,&legal,&keys,limits,|selected|{
@@ -1675,13 +1755,16 @@ impl Extractor {
             let mention_indices=mentions.iter().enumerate().map(|(local,&global)|(global,local)).collect::<BTreeMap<_,_>>();
             let spans=mentions.iter().map(|&i|inventory.mentions[i]).collect::<Vec<_>>();
             let endpoints=selected.iter().map(|&i|inventory.endpoints[i].map(|global|mention_indices[&global])).collect::<Vec<_>>();
-            Self::prepare_link_cache(&self.model.same_entity_linker,&spans,&link_indices,prepared.as_ref(),link_cache)?;
             let (groups,_)=Self::link_final(&spans,provided,link_cache,false)?;
             let identity=if provided.is_some(){provided_identity.as_slice()}else{groups.as_slice()};
             let active_slots=endpoints.iter().map(|ends|ConstraintSlot{
                 subject:if provided.is_some(){groups[ends[0]]}else{ends[0]},
                 object:if provided.is_some(){groups[ends[1]]}else{ends[1]}}).collect::<Vec<_>>();
             let labels=selected.iter().map(|&i|inventory.facts[i].relation).collect::<Vec<_>>();
+            let mut facts=BTreeSet::new();
+            if endpoints.iter().zip(&labels).any(|(ends,&label)|!facts.insert((groups[ends[0]],label,groups[ends[1]]))) {
+                return Ok(false);
+            }
             let entity_facts=if provided.is_some(){entities.as_slice()}else{&active_entities[..spans.len()]};
             solver.validate_assignments(&active_slots,entity_facts,identity,&labels).map_err(ExtractError::Output)
         })?;

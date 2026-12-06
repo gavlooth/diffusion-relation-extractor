@@ -36,33 +36,102 @@ const EXPOSURE_PURPOSE: usize = 45;
 /// S2 Table 5 inverse-mask weighting, restricted to forward-hidden survivor fields.
 const INVERSE_MASK_FLOOR: f64 = 1e-2;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct RawAlternative {
-    tokens: [usize; 5],
-    bytes: [usize; 4],
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct GoldTriplet {
     entity_triple: [usize; 3],
     label: usize,
-    alternatives: Vec<RawAlternative>,
+    subject_aliases: Vec<EndpointPair>,
+    object_aliases: Vec<EndpointPair>,
 }
+
+fn token_pair(pair: &EndpointPair) -> [usize; 2] { pair.map(|point| point.token) }
+
 impl GoldTriplet {
-    fn assignment(value:&RawAlternative)->FieldAssignment {
-        FieldAssignment { relation:value.tokens[0], endpoints:std::array::from_fn(|i|
-            PointerEndpoint{token:value.tokens[i+1],byte_offset:value.bytes[i]}) }
+    fn new(entity_triple: [usize; 3], mut subject_aliases: Vec<EndpointPair>, mut object_aliases: Vec<EndpointPair>) -> Self {
+        for aliases in [&mut subject_aliases, &mut object_aliases] {
+            aliases.sort_unstable_by_key(|pair| (token_pair(pair), pair.map(|point| point.byte_offset)));
+            aliases.dedup();
+        }
+        Self { entity_triple, label: entity_triple[2], subject_aliases, object_aliases }
+    }
+
+    fn roles(&self) -> [&[EndpointPair]; 2] { [&self.subject_aliases, &self.object_aliases] }
+
+    fn alias_count(&self) -> usize { self.subject_aliases.len() * self.object_aliases.len() }
+
+    /// Old keyed ranks compare all four tokens before any byte offset. Walk the two
+    /// token-pair groups, then index their byte-pair product directly.
+    fn alias_indices(&self, rank: usize, subjects: &[usize], objects: &[usize]) -> [usize; 2] {
+        let subject_groups = subjects.chunk_by(|&a, &b| token_pair(&self.subject_aliases[a]) == token_pair(&self.subject_aliases[b]));
+        let mut rank = rank;
+        for subjects in subject_groups {
+            let count = subjects.len() * objects.len();
+            if rank >= count { rank -= count; continue; }
+            for objects in objects.chunk_by(|&a, &b| token_pair(&self.object_aliases[a]) == token_pair(&self.object_aliases[b])) {
+                let count = subjects.len() * objects.len();
+                if rank >= count { rank -= count; continue; }
+                return [subjects[rank / objects.len()], objects[rank % objects.len()]];
+            }
+        }
+        panic!("gold alias rank outside the role product")
+    }
+
+    fn alias_rank(&self, [subject, object]: [usize; 2]) -> usize {
+        let group = |aliases: &[EndpointPair], index: usize| {
+            let key = token_pair(&aliases[index]);
+            aliases.partition_point(|pair| token_pair(pair) < key)..aliases.partition_point(|pair| token_pair(pair) <= key)
+        };
+        let subjects = group(&self.subject_aliases, subject);
+        let objects = group(&self.object_aliases, object);
+        subjects.start * self.object_aliases.len() + subjects.len() * objects.start
+            + (subject - subjects.start) * objects.len() + object - objects.start
+    }
+
+    fn assignment(&self, mut alias: usize) -> FieldAssignment {
+        for subjects in self.subject_aliases.chunk_by(|a,b| token_pair(a) == token_pair(b)) {
+            let count = subjects.len() * self.object_aliases.len();
+            if alias >= count { alias -= count; continue; }
+            for objects in self.object_aliases.chunk_by(|a,b| token_pair(a) == token_pair(b)) {
+                let count = subjects.len() * objects.len();
+                if alias >= count { alias -= count; continue; }
+                let [ss,se] = subjects[alias / objects.len()];
+                let [os,oe] = objects[alias % objects.len()];
+                return FieldAssignment { relation: self.label, endpoints: [ss,se,os,oe] };
+            }
+        }
+        panic!("gold alias rank outside the role product")
     }
     /// Canonical source span sort key (H123): minimum legal alias coordinates
     /// `(subj_start_tok, subj_start_byte, subj_end_tok, subj_end_byte, obj_start_tok, obj_start_byte,
     /// obj_end_tok, obj_end_byte, label, subject_entity, object_entity)`.
     fn source_order_key(&self) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) {
-        self.alternatives.iter().map(|a| (
-            a.tokens[1], a.bytes[0], a.tokens[2], a.bytes[1],
-            a.tokens[3], a.bytes[2], a.tokens[4], a.bytes[3],
-            self.label, self.entity_triple[0], self.entity_triple[1],
-        )).min().expect("gold triplet has at least one legal alternative")
+        let [ss,se] = self.subject_aliases.iter().min().expect("gold subject has a source span");
+        let [os,oe] = self.object_aliases.iter().min().expect("gold object has a source span");
+        (ss.token, ss.byte_offset, se.token, se.byte_offset, os.token, os.byte_offset, oe.token, oe.byte_offset,
+            self.label, self.entity_triple[0], self.entity_triple[1])
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RawAlternative { tokens: [usize; 5], bytes: [usize; 4] }
+
+#[cfg(test)]
+impl RawAlternative {
+    fn assignment(&self) -> FieldAssignment {
+        FieldAssignment{relation:self.tokens[0],endpoints:std::array::from_fn(|i|
+            PointerEndpoint{token:self.tokens[i+1],byte_offset:self.bytes[i]})}
+    }
+}
+
+#[cfg(test)]
+fn test_gold(entity_triple:[usize;3],alternatives:Vec<RawAlternative>)->GoldTriplet {
+    let pairs=|start:usize|alternatives.iter().map(|alias| {
+        assert_eq!(alias.tokens[0],entity_triple[2]);
+        let endpoints=alias.assignment().endpoints;
+        [endpoints[start],endpoints[start+1]]
+    }).collect();
+    GoldTriplet::new(entity_triple,pairs(0),pairs(2))
 }
 
 #[derive(Clone, Debug)]
@@ -100,19 +169,11 @@ fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
         let entity = |index: usize| example.record.entities.get(index)
             .ok_or_else(|| format!("gold endpoint outside entity inventory in {}", example.record.id));
         let (subjects, objects) = (entity_pairs(context, document, entity(subject_entity)?), entity_pairs(context, document, entity(object_entity)?));
-        let mut alternatives = BTreeSet::new();
-        for subject in &subjects { for object in &objects {
-            let endpoints = [subject[0], subject[1], object[0], object[1]];
-            alternatives.insert(RawAlternative {
-                tokens: [label, endpoints[0].token, endpoints[1].token, endpoints[2].token, endpoints[3].token],
-                bytes: endpoints.map(|endpoint| endpoint.byte_offset),
-            });
-        }}
-        if alternatives.is_empty() {
+        if subjects.is_empty() || objects.is_empty() {
             return Err(format!("gold triplet ({},{},{}) has no exact source representation in {}; refusing to drop a positive",
                 subject_entity, object_entity, label, example.record.id));
         }
-        gold.push(GoldTriplet { entity_triple: [subject_entity, object_entity, label], label, alternatives: alternatives.into_iter().collect() });
+        gold.push(GoldTriplet::new([subject_entity, object_entity, label], subjects.into_iter().collect(), objects.into_iter().collect()));
     }
     // H123: sort gold facts deterministically in canonical source span order so slot i owns
     // the i-th fact in source order (breaking symmetry without model-cost lock-in).
@@ -134,10 +195,9 @@ fn disjoint_absence(sets: Vec<TupleSet>, gold: &[GoldTriplet]) -> Vec<TupleSet> 
         }
     }
     for fact in gold {
-        for alias in &fact.alternatives {
-            let [ss,se,os,oe]=GoldTriplet::assignment(alias).endpoints;
-            if let Some(values)=objects.get_mut(&(fact.label,[ss,se])) {
-                values.remove(&[os,oe]);
+        for &subject in &fact.subject_aliases {
+            if let Some(values)=objects.get_mut(&(fact.label,subject)) {
+                for object in &fact.object_aliases { values.remove(object); }
             }
         }
     }
@@ -233,7 +293,7 @@ fn drawn_alias(seed:u64,key:u64,fact:usize,aliases:usize)->usize {
 fn forward_slots(gold:&[GoldTriplet],order:&[(usize,f64)],level:f64,seed:u64,key:u64)->Vec<Survivor>{
     order.iter().map_while(|&(fact,tau)|(tau>=level).then(||{
         // Simplification T02 (task adaptation): corruption draws one concrete legal mention alias.
-        let alias=drawn_alias(seed,key,fact,gold[fact].alternatives.len());
+        let alias=drawn_alias(seed,key,fact,gold[fact].alias_count());
         let uniforms:[f64;CHAIN_FIELDS]=std::array::from_fn(|field|f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE)));
         let reveal=uniforms.map(|uniform|uniform>=level/tau);
         // The keyed uniform's midpoint, as for the sampled level, keeps every reveal level positive.
@@ -268,7 +328,7 @@ impl TrainingSlots {
         let (mut assignments, mut reveal) = (vec![None; owners], vec![[false; CHAIN_FIELDS]; owners]);
         for (row, doc) in docs.iter().enumerate() {
             for (slot, survivor) in doc.survivors.iter().enumerate() {
-                assignments[row * queries + slot] = Some(GoldTriplet::assignment(&doc.gold[survivor.fact].alternatives[survivor.alias]));
+                assignments[row * queries + slot] = Some(doc.gold[survivor.fact].assignment(survivor.alias));
                 reveal[row * queries + slot] = survivor.reveal;
             }
         }
@@ -280,8 +340,8 @@ impl TrainingSlots {
     }
 }
 
-/// One document per row during detached exposure. The token and byte axes stay at the original
-/// widths so saved pointer laws and the final attached pass use the same coordinates.
+/// One document per row during detached exposure. Only padding and NONE move when the
+/// longest source retires. Byte classes and raw source boundaries keep their coordinates.
 struct ExposureRows {
     originals: Vec<usize>,
     layout: DocumentLayout,
@@ -291,13 +351,26 @@ struct ExposureRows {
 
 impl ExposureRows {
     fn new(originals: Vec<usize>, layout: &DocumentLayout, source: &SourcePointerContext,
-        allowed: &[(usize, usize, Vec<usize>)]) -> Result<Self, String> {
-        let tokens = layout.tokens();
+        allowed: &[(usize, usize, Vec<usize>)], documents: &[SourcePointerDocument<'_>]) -> Result<Self, String> {
         let full = originals.iter().copied().eq(0..layout.batch());
-        let layout = DocumentLayout::one_document_per_row(&originals.iter()
-            .map(|&row| layout.documents_per_row()[row][0]).collect::<Vec<_>>(), tokens);
+        let lengths=originals.iter().map(|&row| layout.documents_per_row()[row][0]).collect::<Vec<_>>();
+        let tokens=if full {source.none}else{lengths.iter().copied().max().expect("an exposure scope has at least one document")};
+        let layout=DocumentLayout::one_document_per_row(&lengths,tokens);
         let plan = SlotPlan::queries(&layout, &vec![vec![0]; originals.len()]).map_err(|error| error.to_string())?;
-        let source = if full { source.clone() } else { source.select_source_rows(&originals, &plan)? };
+        let source = if full { source.clone() }
+        else if tokens==source.none {source.select_source_rows(&originals,&plan)?}
+        else {
+            let device=source.h_final.device();
+            let hidden=source.h_final.dims()[2];
+            let rows=Tensor::<1,Int>::from_data(
+                TensorData::new(originals.iter().map(|&row|row as i32).collect::<Vec<_>>(),[originals.len()]),&device);
+            let features=source.h_final.clone().narrow(1,0,tokens).select(0,rows);
+            let none=source.values.clone().slice([0..1,source.none..source.none+1]).reshape([hidden]);
+            let selected=originals.iter().enumerate().map(|(row,&original)|SourcePointerDocument{
+                row,document:0,first_token:0,text:documents[original].text,token_offsets:documents[original].token_offsets,
+            }).collect::<Vec<_>>();
+            SourcePointerContext::new_padded(&plan,features,&selected,none,source.byte_classes)?
+        };
         let allowed = originals.iter().enumerate().map(|(row, &original)| (row, 0, allowed[original].2.clone())).collect();
         Ok(Self { originals, layout, source, allowed })
     }
@@ -308,34 +381,32 @@ impl ExposureRows {
     }
 }
 
-fn exposure_cache(cache: &TripletSourceCache, rows: &[usize]) -> TripletSourceCache {
-    if rows.iter().copied().eq(0..cache.doc_offsets.len()) { return cache.clone(); }
-    let device = cache.early_bank.key.device();
-    let at = Tensor::<1, Int>::from_data(
-        TensorData::new(rows.iter().map(|&row| row as i32).collect::<Vec<_>>(), [rows.len()]), &device);
-    let bank = |bank: &dre_relations::sparse_global_attention::SourceBank| dre_relations::sparse_global_attention::SourceBank {
-        key: bank.key.clone().select(0, at.clone()), value: bank.value.clone().select(0, at.clone())
-    };
-    TripletSourceCache {
-        early_bank: bank(&cache.early_bank), final_bank: bank(&cache.final_bank),
-        relay_slots_per_document: cache.relay_slots_per_document, relay_docs_per_row: cache.relay_docs_per_row,
-        projected_relays: cache.projected_relays.as_ref().map(|tensor| tensor.clone().select(0, at.clone())),
-        doc_offsets: (0..rows.len()).collect(),
-        token_priors: cache.token_priors.as_ref().map(|fields| fields.each_ref().map(|tensor| tensor.clone().select(0, at.clone()))),
-        span_band: cache.span_band.as_ref().map(|tensor| tensor.clone().select(0, at)),
-        prepared_extraction:None,
-    }
+fn compact_exposure(scope:&ExposureRows,active:&[usize],counts:&[usize],documents:&[SourcePointerDocument<'_>])->bool {
+    let rows=&scope.originals;
+    active.len()<rows.len() && ((rows.len()-active.len())*4>=rows.len()
+        || active.iter().map(|&row|counts[row]).max()<rows.iter().map(|&row|counts[row]).max()
+        || active.iter().map(|&row|documents[row].token_offsets.len()).max()<Some(scope.layout.tokens()))
 }
 
-fn plain_source_cache(cache: &TripletSourceCache) -> TripletSourceCache {
-    TripletSourceCache {
-        early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
-        relay_slots_per_document:cache.relay_slots_per_document,relay_docs_per_row:cache.relay_docs_per_row,
-        projected_relays:cache.projected_relays.clone().map(Tensor::inner),doc_offsets:cache.doc_offsets.clone(),
-        token_priors:cache.token_priors.clone().map(|p|p.map(Tensor::inner)),
-        span_band:cache.span_band.clone().map(Tensor::inner),
-        prepared_extraction:None,
+fn exposure_cache(cache: &TripletSourceCache, scope:&ExposureRows) -> TripletSourceCache {
+    let mut selected=cache.select_rows(&scope.originals);
+    let tokens=scope.layout.tokens();
+    let full_tokens=cache.early_bank.key.dims()[2];
+    if tokens<full_tokens {
+        let trim=|tensor:&mut Tensor<4>|{
+            let text=tensor.clone().narrow(2,0,tokens);
+            let relays=tensor.dims()[2]-full_tokens;
+            *tensor=if relays==0 {text} else {Tensor::cat(vec![text,tensor.clone().narrow(2,full_tokens,relays)],2)};
+        };
+        for bank in [&mut selected.early_bank,&mut selected.final_bank] {
+            trim(&mut bank.key);
+            trim(&mut bank.value);
+        }
+        selected.token_priors=selected.token_priors.map(|fields|fields.map(|tensor|
+            Tensor::cat(vec![tensor.clone().narrow(1,0,tokens),tensor.narrow(1,full_tokens,1)],1)));
+        selected.span_band=selected.span_band.map(|tensor|tensor.narrow(1,0,tokens));
     }
+    selected
 }
 
 /// `relations`: the encoded relation definitions (`UpdateRelations::leaf` in training). With
@@ -358,21 +429,30 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     Ok(result)
 }
 
-/// The aliases of `fact` that agree with `shown` at slot `owner`: their canonical values there
-/// equal every value shown (a field showing nothing agrees with any value). An alias the slot
-/// cannot hold agrees with nothing: one outside its legal support, or, where the caller supplied
-/// the document's mention pairs (extraction with given entities; training supplies none), one
-/// whose subject or object pair is not among them.
-fn agreeing_aliases<'a>(state:&'a MaskedState,owner:usize,fact:&'a GoldTriplet,shown:&'a [Option<usize>;5])->impl Iterator<Item=usize>+'a{
+/// The role alias and its canonical boundaries if the slot can hold the pair.
+fn canonical_role_aliases<'a>(state:&'a MaskedState,owner:usize,pairs:&'a [EndpointPair])
+    ->impl Iterator<Item=(usize,[usize;2])>+'a {
     let mentions=state.reference().owner_document(owner).and_then(|(row,document)|state.reference().document_index(row,document))
         .and_then(|index|state.supplied_endpoint_mentions(index));
-    fact.alternatives.iter().enumerate().filter(move |(_,alias)|{
-        let assignment=GoldTriplet::assignment(alias);
-        let ends=assignment.endpoints;
-        mentions.is_none_or(|pairs|pairs.contains(&[ends[0],ends[1]])&&pairs.contains(&[ends[2],ends[3]]))
-            &&state.canonical_assignment(owner,&assignment)
-                .is_ok_and(|canonical|canonical.iter().zip(shown).all(|(value,field)|field.is_none_or(|field|field==*value)))
-    }).map(|(index,_)|index)
+    pairs.iter().enumerate().filter_map(move |(index,pair)| {
+        if mentions.is_some_and(|mentions|!mentions.contains(pair)) {return None;}
+        let canonical=|point|state.reference().canonical_index(owner,point);
+        Some((index,[canonical(pair[0])?,canonical(pair[1])?]))
+    })
+}
+
+fn agreeing_role_aliases<'a>(state:&'a MaskedState,owner:usize,pairs:&'a [EndpointPair],shown:[Option<usize>;2])
+    ->impl Iterator<Item=usize>+'a {
+    canonical_role_aliases(state,owner,pairs)
+        .filter(move |(_,canonical)|canonical.iter().zip(shown).all(|(value,field)|field.is_none_or(|field|field==*value)))
+        .map(|(index,_)|index)
+}
+
+fn agrees_with_fact(state:&MaskedState,owner:usize,fact:&GoldTriplet,shown:&[Option<usize>;CHAIN_FIELDS])->bool {
+    state.allows_relation(owner,fact.label)
+        && shown[0].is_none_or(|label|label==fact.label)
+        && fact.roles().into_iter().zip(ROLE_FIELDS).all(|(pairs,fields)|
+            agreeing_role_aliases(state,owner,pairs,fields.map(|field|shown[field])).next().is_some())
 }
 
 /// A complete document's predicted reveals are scored against the assigned fact's canonical
@@ -388,21 +468,18 @@ fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>)
             (supplied[field].is_none()).then_some(predicted[field]).flatten().map(|value|value!=empty)
         }));
     };
-    let aliases=agreeing_aliases(state,owner,fact,supplied).map(|alias|
-        state.canonical_assignment(owner,&GoldTriplet::assignment(&fact.alternatives[alias])))
-        .collect::<Result<Vec<_>,_>>()?;
-    if aliases.is_empty() {return Err("assigned revision fact has no legal alias".into());}
+    if !agrees_with_fact(state,owner,fact,supplied) {return Err("assigned revision fact has no legal alias".into());}
     Ok(std::array::from_fn(|field|{
         let value=predicted[field].filter(|_|supplied[field].is_none())?;
-        let mut compatible=aliases.iter().filter(|alias|predicted.iter().enumerate().all(|(other,prediction)|
-            other==field||prediction.is_none_or(|prediction|prediction==alias[other]))).peekable();
-        let agrees=if compatible.peek().is_some() {compatible.any(|alias|alias[field]==value)}
-            else {aliases.iter().any(|alias|alias[field]==value)};
-        Some(!agrees)
+        let mut shown=state.owner_conditioning(owner);
+        shown[field]=None;
+        if !agrees_with_fact(state,owner,fact,&shown) {shown=*supplied;}
+        shown[field]=Some(value);
+        Some(!agrees_with_fact(state,owner,fact,&shown))
     }))
 }
 
-/// H154: score compatible final placements and complete repeats of known facts on partial rows.
+/// H154: score compatible final placements and known mistakes on partial rows.
 /// The content matcher can assign a free slot using only its supplied values. A revision label
 /// needs the final selected alias to agree with the slot's predictions too.
 fn partial_remask_targets(
@@ -410,6 +487,7 @@ fn partial_remask_targets(
     owners: std::ops::Range<usize>,
     placed: &[Option<(usize, usize)>],
     gold: &[GoldTriplet],
+    absent: &[TupleSet],
     targets: &mut [[Option<bool>; CHAIN_FIELDS]],
 ) -> Result<(), String> {
     let shown = owners
@@ -429,7 +507,7 @@ fn partial_remask_targets(
         let Some((fact, alias)) = placement else {
             continue;
         };
-        let assignment = GoldTriplet::assignment(&gold[fact].alternatives[alias]);
+        let assignment = gold[fact].assignment(alias);
         let canonical = state.canonical_assignment(owner, &assignment)?;
         if fields
             .iter()
@@ -451,10 +529,7 @@ fn partial_remask_targets(
             continue;
         }
         for (fact, witness) in gold.iter().zip(&mut witnesses) {
-            if agreeing_aliases(state, owner, fact, fields)
-                .next()
-                .is_some()
-            {
+            if agrees_with_fact(state, owner, fact, fields) {
                 repeats[slot] = true;
                 witness.get_or_insert(slot);
             }
@@ -464,18 +539,15 @@ fn partial_remask_targets(
         repeats[slot] = false;
     }
     for (slot, (owner, target)) in owners.zip(targets).enumerate() {
-        let label = if compatible[slot] {
-            Some(false)
-        } else if repeats[slot] {
-            Some(true)
-        } else {
-            None
-        };
+        let fields=&shown[slot];
+        let bad=known_partial_errors(state,owner,fields,gold,absent);
         *target = std::array::from_fn(|field| {
             if state.revealed_indices()[owner][field].is_some()
                 && state.supplied_indices()[owner][field].is_none()
             {
-                label
+                if repeats[slot] || bad[field] {Some(true)}
+                else if compatible[slot] {Some(false)}
+                else {None}
             } else {
                 None
             }
@@ -484,21 +556,79 @@ fn partial_remask_targets(
     Ok(())
 }
 
-/// Use the post-opening owners in creation order to fill the pre-opening logit's target row.
-/// The output slice covers only existing owners. Slot growth carries their observations by ID.
+/// A checked false tuple or impossible span needs revision. A boundary error requires a
+/// gold label, the opposite span, and the unchanged endpoint to identify its correction.
+fn known_partial_errors(state:&MaskedState,owner:usize,fields:&[Option<usize>;CHAIN_FIELDS],gold:&[GoldTriplet],
+    absent:&[TupleSet])->[bool;CHAIN_FIELDS] {
+    let mut errors=[false;CHAIN_FIELDS];
+    let Some(label)=fields[0].filter(|&label|label!=state.no_relation) else {return errors;};
+    let role=|role:usize|ROLE_FIELDS[role].map(|field|fields[field]);
+    let matches=|pairs:&[EndpointPair],shown:[Option<usize>;2]|shown.iter().all(Option::is_some)
+        && agreeing_role_aliases(state,owner,pairs,shown).next().is_some();
+    if absent.iter().any(|set|set.relations.contains(&label)&&matches(&set.subjects,role(0))&&matches(&set.objects,role(1))) {
+        return [true;CHAIN_FIELDS];
+    }
+    let reference=state.reference();
+    let boundaries=reference.boundaries(owner);
+    for (role_index, role_fields) in ROLE_FIELDS.into_iter().enumerate() {
+        let shown=role(role_index);
+        for (side,field) in role_fields.into_iter().enumerate() {
+            errors[field]=shown[side].is_some_and(|index|index>=reference.none_index(owner));
+        }
+        if let [Some(start),Some(end)]=shown
+            && let (Some(start),Some(end))=(boundaries.get(start),boundaries.get(end))
+            && start>=end {
+            for field in role_fields {errors[field]=true;}
+        }
+        for (side,field) in role_fields.into_iter().enumerate() {
+            if shown.iter().any(Option::is_none) || errors[field] {continue;}
+            let mut matching_boundary=shown;
+            matching_boundary[side]=None;
+            let mut anchored=false;
+            let mut correct=false;
+            for fact in gold.iter().filter(|fact|fact.label==label) {
+                let aliases=fact.roles();
+                if matches(aliases[1-role_index],role(1-role_index))
+                    && agreeing_role_aliases(state,owner,aliases[role_index],matching_boundary).next().is_some() {
+                    anchored=true;
+                    correct|=matches(aliases[role_index],shown);
+                }
+            }
+            errors[field]=anchored&&!correct;
+        }
+    }
+    errors
+}
+
+/// One-to-one pre-opening placement by maximum agreement with already revealed values.
+/// A slot may repair an imperfect fact while preserving its agreeing fields.
 fn complete_remask_targets(
     state: &MaskedState,
-    first_owner: usize,
-    placed: &[Option<(usize, usize)>],
+    owners: std::ops::Range<usize>,
     gold: &[GoldTriplet],
     targets: &mut [[Option<bool>; CHAIN_FIELDS]],
 ) -> Result<(), String> {
-    for (slot, (target, placement)) in targets.iter_mut().zip(placed).enumerate() {
-        *target = remask_targets(
-            state,
-            first_owner + slot,
-            placement.map(|(fact, _)| &gold[fact]),
-        )?;
+    let impossible = ((owners.len().min(gold.len())+1)*CHAIN_FIELDS) as f64;
+    let cost=gold.iter().map(|fact|owners.clone().map(|owner| {
+        let supplied=&state.supplied_indices()[owner];
+        if !agrees_with_fact(state,owner,fact,supplied) {return impossible;}
+        let predicted=&state.revealed_indices()[owner];
+        let relation=usize::from(predicted[0]==Some(fact.label));
+        let endpoints=fact.roles().into_iter().zip(ROLE_FIELDS).map(|(pairs,fields)|{
+            canonical_role_aliases(state,owner,pairs).filter(|(_,pair)|fields.into_iter().zip(pair)
+                .all(|(field,&value)|supplied[field].is_none_or(|supplied|supplied==value)))
+                .map(|(_,pair)|fields.into_iter().zip(pair)
+                    .filter(|&(field,value)|predicted[field]==Some(value)).count())
+                .max().expect("a supplied-compatible role alias")
+        }).sum::<usize>();
+        (CHAIN_FIELDS-relation-endpoints) as f64
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let mut placed=vec![None;owners.len()];
+    for (slot,fact) in dre_relations::triplet::match_triplet_costs(&cost,owners.len())?.matches {
+        if cost[fact][slot]<impossible {placed[slot]=Some(&gold[fact]);}
+    }
+    for ((owner,target),fact) in owners.zip(targets).zip(placed) {
+        *target=remask_targets(state,owner,fact)?;
     }
     Ok(())
 }
@@ -528,7 +658,7 @@ fn consistent_slot(state:&MaskedState,slot:usize,gold:&[GoldTriplet])->TargetSlo
     if fields[0]==Some(state.no_relation){
         return TargetSlot{born_before_decision:true,state:SlotTargetState::Empty,possible_identities:Vec::new()};
     }
-    let possible_identities=gold.iter().enumerate().filter(|(_,fact)|agreeing_aliases(state,slot,fact,&fields).next().is_some())
+    let possible_identities=gold.iter().enumerate().filter(|(_,fact)|agrees_with_fact(state,slot,fact,&fields))
         .map(|(index,_)|index).collect();
     TargetSlot{born_before_decision:true,state:SlotTargetState::Fact,possible_identities}
 }
@@ -616,7 +746,7 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
             if keeps[owner-first].is_some() {ranked.push((owner,state.owner_conditioning(owner)));holders.push(keeps[owner-first]);}
         }
     }
-    let accepts=|fact:usize,slot:usize|agreeing_aliases(state,ranked[slot].0,&gold[fact],&ranked[slot].1).next().is_some();
+    let accepts=|fact:usize,slot:usize|agrees_with_fact(state,ranked[slot].0,&gold[fact],&ranked[slot].1);
     let mut empty=holders.iter().filter(|holder|holder.is_none()).count();
     // What each fact can be placed on, built only when a fact finds no empty slot that can hold it.
     let mut wanted:Option<Vec<Vec<usize>>>=None;
@@ -643,8 +773,11 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     }
     for ((owner,values),holder) in ranked.iter().zip(&holders){
         let Some(fact)=*holder else {continue;};
-        let aliases=agreeing_aliases(state,*owner,&gold[fact],values).collect::<Vec<_>>();
-        placed[owner-first]=Some((fact,aliases[drawn_alias(seed,key,fact,aliases.len())]));
+        let triplet=&gold[fact];
+        let [subjects,objects]=[0,1].map(|role|
+            agreeing_role_aliases(state,*owner,triplet.roles()[role],ROLE_FIELDS[role].map(|field|values[field])).collect::<Vec<_>>());
+        let rank=drawn_alias(seed,key,fact,subjects.len()*objects.len());
+        placed[owner-first]=Some((fact,triplet.alias_rank(triplet.alias_indices(rank,&subjects,&objects))));
     }
     placed
 }
@@ -733,13 +866,10 @@ type EndpointPair = [PointerEndpoint; 2];
 /// A placed fact as one tuple set: its relation × every alias's subject pair × every alias's object
 /// pair (all of them name the same entity pair, so the product holds only that fact).
 fn placed_tuples(fact: &GoldTriplet) -> TupleSet {
-    let (mut subjects, mut objects) = (BTreeSet::new(), BTreeSet::new());
-    for alias in &fact.alternatives {
-        let [ss, se, os, oe] = GoldTriplet::assignment(alias).endpoints;
-        subjects.insert([ss, se]);
-        objects.insert([os, oe]);
-    }
-    TupleSet { relations: vec![fact.label], subjects: subjects.into_iter().collect(), objects: objects.into_iter().collect() }
+    let [mut subjects,mut objects]=fact.roles().map(<[EndpointPair]>::to_vec);
+    subjects.sort_unstable();
+    objects.sort_unstable();
+    TupleSet { relations: vec![fact.label], subjects, objects }
 }
 
 fn endpoint_in(evidence: &FieldEvidence, point: PointerEndpoint) -> bool {
@@ -748,6 +878,13 @@ fn endpoint_in(evidence: &FieldEvidence, point: PointerEndpoint) -> bool {
         FieldEvidence::Values(tokens) => tokens.contains(&point.token),
         FieldEvidence::EndpointValues(points) => points.contains(&point),
     }
+}
+
+/// A role with every start/end combination can use the two separate field laws.
+fn cartesian_endpoints(pairs:&[EndpointPair])->Option<[FieldEvidence;2]> {
+    let [starts,ends]=[0,1].map(|side|pairs.iter().map(|pair|pair[side]).collect::<BTreeSet<_>>());
+    (starts.len()*ends.len()==pairs.len()).then(||
+        [starts,ends].map(|points|FieldEvidence::EndpointValues(points.into_iter().collect())))
 }
 
 fn role_hidden(condition: &ChainEvidence, slot: usize, role: usize) -> [bool; 2] {
@@ -764,9 +901,10 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
     let mut joint=condition.clone();
     let (mut positive_fields,mut empties,mut excluded_slots)=(0,0,0);
     joint.absent=absent;
-    let tuples = placed.iter().flatten().map(|&(fact, _)| fact).collect::<BTreeSet<_>>().into_iter()
-        .map(|fact| (fact, placed_tuples(&gold[fact]))).collect::<BTreeMap<_, _>>();
-    let repeats = if complete { Vec::new() } else { tuples.values().cloned().collect::<Vec<_>>() };
+    let repeats = if complete { Vec::new() } else {
+        placed.iter().flatten().map(|&(fact, _)| fact).collect::<BTreeSet<_>>().into_iter()
+            .map(|fact| placed_tuples(&gold[fact])).collect::<Vec<_>>()
+    };
     let supplied = condition.supplied_endpoint_mentions.as_ref().map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
     for (slot,&placement) in placed.iter().enumerate() {
         if let Some((fact,_))=placement {
@@ -777,8 +915,7 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
                 _ => return Err(format!("gold fact {:?} has no compatible relation at slot {slot}", gold[fact].entity_triple)),
             }
             joint.fields[slot][0]=FieldEvidence::Values(vec![label]);
-            let tuple = &tuples[&fact];
-            for (role, candidates) in [&tuple.subjects, &tuple.objects].into_iter().enumerate() {
+            for (role, candidates) in gold[fact].roles().into_iter().enumerate() {
                 let fields = ROLE_FIELDS[role];
                 let retained = condition.endpoint_pairs(slot, role).map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
                 let pairs = candidates.iter().copied().filter(|pair| {
@@ -792,9 +929,9 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
                     return Err(format!("gold fact {:?} has no compatible {name} span at slot {slot}", gold[fact].entity_triple));
                 }
                 positive_fields += role_hidden(condition, slot, role).into_iter().filter(|&hidden| hidden).count();
-                if let [pair] = pairs.as_slice() {
-                    for (field, &point) in fields.into_iter().zip(pair) {
-                        joint.fields[slot][field] = FieldEvidence::EndpointValues(vec![point]);
+                if let Some(evidence)=cartesian_endpoints(&pairs) {
+                    for (field,evidence) in fields.into_iter().zip(evidence) {
+                        joint.fields[slot][field]=evidence;
                     }
                 } else {
                     joint.set_slot_endpoint_pairs(slot, role, pairs);
@@ -1084,9 +1221,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             // clock crosses its occurrence's sampled level. Never force births to fit gold.
             let detached=model.denoiser.valid();
             let mut rngs=docs.iter().map(|doc|StdRng::seed_from_u64(doc.key)).collect::<Vec<_>>();
-            let full_cache = plain_source_cache(&cache);
+            let full_cache = cache.without_autodiff();
             let plain_relations=relations.clone().inner();
-            let create = |originals| ExposureRows::new(originals, &layout.host, &plain, &allowed);
+            let create = |originals| ExposureRows::new(originals,&layout.host,&plain,&allowed,&pointer_documents);
             let initial_rows = if compact { own_rows } else { (0..rows).collect() };
             let mut scope = create(initial_rows)?;
             let mut current = scope.slots(&counts, labels, no_relation)?;
@@ -1095,7 +1232,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             } else {
                 current.forward_state(&docs, labels, no_relation)?
             };
-            let mut plain_cache = exposure_cache(&full_cache, &scope.originals);
+            let mut plain_cache = exposure_cache(&full_cache,&scope);
             let transfer = |wanted: Vec<usize>, scope: &ExposureRows, state: &MaskedState, counts: &[usize]| {
                 let pairs = wanted.iter().enumerate().map(|(to, row)|
                     (scope.originals.binary_search(row).expect("row in exposure scope"), to)).collect::<Vec<_>>();
@@ -1117,10 +1254,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
                 let active = scope.originals.iter().copied().filter(|&row| exposed[row]).collect::<Vec<_>>();
                 if active.is_empty() { break; }
-                if compact && active.len() < scope.originals.len() {
+                if compact && compact_exposure(&scope,&active,&counts,&pointer_documents) {
                     park(&scope, &state, &active, &counts, &mut finished)?;
                     (scope, current, state) = transfer(active.clone(), &scope, &state, &counts)?;
-                    plain_cache = exposure_cache(&full_cache, &scope.originals);
+                    plain_cache = exposure_cache(&full_cache,&scope);
                 }
                 let local = |row: usize| scope.originals.binary_search(&row).expect("row in exposure scope");
                 // With the component profile on: this call's synchronized start (seconds, operations).
@@ -1133,7 +1270,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     prior.row = local;
                     prior
                 }).collect::<Vec<_>>();
-                let pre = detached.step_with_count_inputs(&current.plan, &current.slots, &plain_cache,
+                let (pre, pass) = detached.step_with_count_inputs(&current.plan, &current.slots, &plain_cache,
                     &current.context, &plain_relations, &current.domains, &state, &current.reference, 1.0, &selected_priors, false)?;
                 #[cfg(test)]
                 EXPOSURE_SHAPES.with(|shapes| { if let Some(shapes) = &mut *shapes.borrow_mut() {
@@ -1182,14 +1319,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let mut births:Vec<Option<SlotBirthPlan>>=vec![None;rows];
                 for (&row,decision) in active.iter().zip(&decisions){
                     let plan=slot_birth_plan(counts[row],levels[row],decision)?;
-                    if plan.terminal||plan.cap_terminal||counts[row]+plan.newborn_count==0{exposed[row]=false;continue;}
+                    if plan.cap_terminal||counts[row]+plan.newborn_count==0{exposed[row]=false;continue;}
                     births[row]=Some(plan);
                 }
-                let advancing = active.iter().copied().filter(|&row| births[row].is_some()).collect::<Vec<_>>();
-                if advancing.is_empty() { break; }
-                // A stopped row keeps its last state and count context.
-                let laws = pre.missing_count_laws.as_ref().ok_or("exposure pass lacks count law")?;
-                for &row in &advancing { priors[row].context.carry(laws[local(row)].measures); }
                 let mut revisions=vec![crate::reverse::CallReport::default();rows];
                 {
                     let chain=pre.call.documents();
@@ -1199,16 +1331,28 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                             .ok_or("an exposure row has no pre-opening document")
                             .map(|document|PrepassRow{document,host,births}))
                     }).collect::<Result<Vec<_>,_>>()?;
-                    let reports=apply_prepass_revisions(&detached,&pre,&mut state,&current.reference,&mut pre_rows,None)?;
+                    let reports=apply_prepass_revisions(&detached,&pre,&mut state,&current.reference,&mut pre_rows,None,pass.as_ref())?;
                     for (row,report) in pre_rows.iter().zip(reports) {
                         revisions[scope.originals[chain[row.document].row]]=report;
                     }
                 }
+                for &row in &active {
+                    if let Some(plan)=&mut births[row] {
+                        crate::reverse::continue_after_revisions(plan,&revisions[row],false);
+                        if plan.terminal {births[row]=None;exposed[row]=false;}
+                    }
+                }
+                let advancing=active.iter().copied().filter(|&row|births[row].is_some()).collect::<Vec<_>>();
+                if advancing.is_empty() {break;}
+                // A stopped row keeps its last count context.
+                let laws=pre.missing_count_laws.as_ref().ok_or("exposure pass lacks count law")?;
+                for &row in &advancing {priors[row].context.carry(laws[local(row)].measures);}
                 drop(pre);
-                if compact && advancing.len() < scope.originals.len() {
+                drop(pass);
+                if compact && compact_exposure(&scope,&advancing,&counts,&pointer_documents) {
                     park(&scope, &state, &advancing, &counts, &mut finished)?;
                     (scope, current, state) = transfer(advancing.clone(), &scope, &state, &counts)?;
-                    plain_cache = exposure_cache(&full_cache, &scope.originals);
+                    plain_cache = exposure_cache(&full_cache,&scope);
                 }
                 let grew = advancing.iter().any(|&row| births[row].as_ref().is_some_and(|birth| birth.newborn_count != 0));
                 for &row in &advancing {
@@ -1261,7 +1405,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             finished.push((scope.originals, state));
         }
         let mut slots = TrainingSlots::new(&layout.host, &source, &allowed, &counts, labels, no_relation)?;
-        let mut state = if finished.is_empty() {
+        let state = if finished.is_empty() {
             slots.forward_state(&docs, labels, no_relation)?
         } else if finished.len() == 1 && finished[0].0.iter().copied().eq(0..rows) {
             // A whole unchanged row layout can cross the autodiff boundary without a state copy.
@@ -1298,16 +1442,23 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let train_remasking = !revision_owners.is_empty();
         // Trusted count NLL also trains the source and slot features through both poolers.
         // Keep that graph on rows with count supervision, and keep H139's own parameter graph.
-        let plain_pre=device.is_autodiff() && !train_remasking && (read_counts||docs.iter().all(|doc|!doc.complete));
+        let plain_pre=device.is_autodiff() && (read_counts||docs.iter().all(|doc|!doc.complete));
         let plain_denoiser=plain_pre.then(||model.denoiser.valid());
-        let plain_state=plain_pre.then(||state.detached_for(false));
-        let pre=if let (Some(denoiser),Some(plain))=(&plain_denoiser,&plain_state) {
-            denoiser.step_with_count_inputs(&slots.plan,&slots.slots.without_autodiff(),&plain_source_cache(&cache),
-                &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains,plain,plain.reference(),1.0,&priors,false)?
+        let mut state=if plain_pre {state.detached_for(false)} else {state};
+        let (mut pre,pass)=if let Some(denoiser)=&plain_denoiser {
+            denoiser.step_with_count_inputs(&slots.plan,&slots.slots.without_autodiff(),&cache.without_autodiff(),
+                &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains.without_autodiff(),&state,state.reference(),1.0,&priors,false)?
         }else{
             model.denoiser.step_with_count_inputs_for_remask_owners(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
                 &slots.domains,&state,&slots.reference,1.0,&priors,&revision_owners)?
         };
+        let revision_logits=if plain_pre && train_remasking {
+            let held=state.held_rows(&pre);
+            let pass=pass.as_ref().ok_or("remask owners have no pre-opening pass")?;
+            let logits=model.denoiser.remask_logits_for_owners(&pre,&state,pass,&held,&revision_owners)?;
+            pre.remask_logits=Some(logits.clone().inner());
+            Some(logits)
+        } else {pre.remask_logits.clone()};
         #[cfg(test)]
         if EXPOSURE_SHAPES.with(|shapes| shapes.borrow().is_some()) {
             EXPOSURE_RESULT.with(|capture| *capture.borrow_mut() = Some((state.clone(), state.held_rows(&pre))));
@@ -1323,17 +1474,26 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
-        let mut revisions=pre.remask_logits.as_ref().map(|_|vec![[None;CHAIN_FIELDS];rows*pre_queries]);
+        let mut revisions=revision_logits.as_ref().map(|_|vec![[None;CHAIN_FIELDS];rows*pre_queries]);
+        let mut absent=if read_counts {Vec::new()} else {
+            let _profile=dre_core::profile::component("attached_absent_sets",||device.clone());
+            docs.iter().enumerate().map(|(row,doc)|absent_sets(&examples[batch[row].index],config,&source,&documents[row],&doc.gold))
+                .collect::<Result<Vec<_>,_>>()?
+        };
         let final_inputs=if read_counts {
             let denoiser=plain_denoiser.as_ref().unwrap_or(&model.denoiser);
-            Some(denoiser.count_law_inputs(&slots.plan,&pre.context,&pre,plain_state.as_ref().unwrap_or(&state),&priors)?)
+            Some(denoiser.count_law_inputs(&slots.plan,&pre.context,&pre,&state,&priors)?)
         } else {None};
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*pre_queries..row*pre_queries+before[row];
             let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners.clone(),&doc.gold)}else{[doc.survivors.len(),0,0]};
-            if let Some(revisions)=&mut revisions && revision_rows[row] && !doc.complete {
-                let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,None,rng_seed,doc.key);
-                partial_remask_targets(&state,owners.clone(),&placed,&doc.gold,&mut revisions[owners])?;
+            if let Some(revisions)=&mut revisions && revision_rows[row] {
+                if doc.complete {
+                    complete_remask_targets(&state,owners.clone(),&doc.gold,&mut revisions[owners])?;
+                }else{
+                    let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,None,rng_seed,doc.key);
+                    partial_remask_targets(&state,owners.clone(),&placed,&doc.gold,&absent[row],&mut revisions[owners])?;
+                }
             }
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
             let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
@@ -1365,30 +1525,43 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             result.count_states=count_states;
             return Ok(result);
         }
-        let revision_logits=pre.remask_logits.clone();
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
-        let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
-        if !soft_rows.is_empty() {
-            let pre_state=plain_state.as_ref().unwrap_or(&state);
-            let marginals=pre.own_canonical_marginals(pre_state,pre_state.reference())?;
-            // Documents without the coin keep no soft mask.
-            let mask=pre.soft_mask(&marginals,pre_state.reference())
-                .kept(&(0..rows*pre_queries).map(|owner|soft_rows.contains(&(owner/pre_queries))).collect::<Vec<_>>());
-            let mask=if plain_pre {mask.for_device(true)} else {mask};
+        let mut birth_plans=(0..rows).map(|row|{
+            let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
+            Ok::<_,String>(if calls[row]+1==max_calls {births.at_call_cap(&decisions[row])}else{births})
+        }).collect::<Result<Vec<_>,_>>()?;
+        let mut soft_rows=(0..rows).map(|row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
+        let reference=state.reference().clone();
+        let marginals=if train_remasking || soft_rows.contains(&true) {
+            Some(pre.own_canonical_marginals(&state,&reference)?)
+        } else {None};
+        if let Some(marginals)=&marginals {
+            state.set_soft_mask_rows(pre.soft_mask(marginals,&reference),&(0..rows).filter(|&row|soft_rows[row]).collect::<Vec<_>>());
+        }
+        if train_remasking {
+            let denoiser=plain_denoiser.as_ref().unwrap_or(&model.denoiser);
+            let mut selected=trajectories.iter_mut().enumerate().zip(&birth_plans)
+                .filter_map(|((row,host),births)|revision_rows[row].then_some(PrepassRow{document:row,host,births}))
+                .collect::<Vec<_>>();
+            let reports=apply_prepass_revisions(denoiser,&pre,&mut state,&reference,&mut selected,marginals.as_ref(),pass.as_ref())?;
+            drop(selected);
+            for ((row,births),report) in birth_plans.iter_mut().enumerate().filter(|(row,_)|revision_rows[*row]).zip(&reports) {
+                crate::reverse::continue_after_revisions(births,report,calls[row]+1==max_calls);
+                soft_rows[row]|=!report.remasked.is_empty();
+            }
+        }
+        if let Some(mask)=state.soft_mask() {
+            let mask=mask.kept(&(0..rows*pre_queries).map(|owner|soft_rows[owner/pre_queries]).collect::<Vec<_>>());
             #[cfg(test)]
             let mask=if CLOSED_SOFT_INPUT.with(std::cell::Cell::get){mask.with_input_closed()}else{mask};
             state=state.with_soft_mask(mask);
-        } else if let Some(previous)=state.soft_mask(){
-            let no_feedback=previous.kept(&vec![false;rows*pre_queries]);
-            state=state.with_soft_mask(no_feedback);
         }
         let mut after=before.clone();
         let mut openings=vec![0;rows];
         for row in 0..rows{
-            let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
-            let births=if calls[row]+1==max_calls{births.at_call_cap(&decisions[row])}else{births};
+            let births=&birth_plans[row];
             let at_capacity=before[row]==max_slots&&priors[row].prior.missing_mass_beyond(laws[row].filled,levels[row],0)?>0.0;
-            match trajectory_exit(&births,at_capacity) {
+            match trajectory_exit(births,at_capacity) {
                 Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
                 Some(ExtractionExit::NaturalStop)=>metric[M::NaturalStops as usize]+=1.0,
                 Some(ExtractionExit::CallCap)=>metric[M::CallCapExits as usize]+=1.0,
@@ -1398,17 +1571,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             after[row]=before[row]+births.newborn_count;
         }
         drop(pre);
+        drop(pass);
         drop(plain_denoiser);
-        drop(plain_state);
+        if plain_pre {state=state.detached_for(true);}
         if after!=before {
             slots=TrainingSlots::new(&layout.host,&source,&allowed,&after,labels,no_relation)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
         }
         drop(mask_profile);
-        let absent_profile=dre_core::profile::component("attached_absent_sets",||device.clone());
-        let mut absent=docs.iter().enumerate().map(|(row,doc)|absent_sets(&examples[batch[row].index],config,&source,&documents[row],&doc.gold))
-            .collect::<Result<Vec<_>,_>>()?;
         let absent_count=absent.iter().map(Vec::len).collect::<Vec<_>>();
-        drop(absent_profile);
         let known_negative=(0..rows).map(|row|absent_count[row]>0&&after[row]>0).collect::<Vec<_>>();
         let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
         let mut repeat_excluded=vec![0;rows];
@@ -1437,7 +1607,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 .map(|((evidence,document),doc)|if doc.own {supplied_condition(evidence,&state,document,queries)} else {evidence})
                 .collect::<Vec<_>>();
             let mut targets=conditions.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
-            let mut forward_targets=conditions.clone();
+            let mut forward_targets=docs.iter().any(|doc|!doc.own&&!doc.survivors.is_empty()).then(||conditions.clone());
             let mut byte_targets=targets.clone();
             let mut byte_rows=vec![false;rows];
             let byte_diagnostic=cfg!(test) || dre_core::profile::component_profile_enabled();
@@ -1448,11 +1618,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let first_owner=row*queries;
                 let placed=placed_facts(&state,first_owner..first_owner+after[row],&doc.gold,&doc.order,
                     (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key);
-                if let Some(revisions)=&mut revisions && revision_rows[row] && doc.complete {
-                    let first_pre_owner=row*pre_queries;
-                    complete_remask_targets(&state,first_owner,&placed,&doc.gold,
-                        &mut revisions[first_pre_owner..first_pre_owner+before[row]])?;
-                }
                 matched[row]=placed.iter().flatten().count();
                 let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none)
                     .map_err(|error|format!("{error} in {}",examples[batch[row].index].record.id))?;
@@ -1461,8 +1626,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 if byte_diagnostic && let Some(tokens)=token_content_target(&conditions[row],&target.joint,&slots.reference,first_owner) {
                     byte_targets[row]=tokens;byte_rows[row]=true;
                 }
-                let (forward,fields)=forward_hidden_target(&conditions[row],&target.joint,doc.survivors.len());
-                forward_targets[row]=forward;forward_fields[row]=fields;
+                if !doc.own && !doc.survivors.is_empty() {
+                    let (forward,fields)=forward_hidden_target(&conditions[row],&target.joint,doc.survivors.len());
+                    forward_targets.as_mut().expect("forward survivors have targets")[row]=forward;
+                    forward_fields[row]=fields;
+                }
                 targets[row]=target.joint;
             }
             drop(targets_profile);
@@ -1472,12 +1640,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let mask=|flags:&[bool]|Tensor::<1>::from_floats(flags.iter().map(|&flag|if flag {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),device);
                 let has_forward=forward_fields.iter().any(|&fields|fields>0);
                 let (nll,leaves,forward,forward_leaves)=if has_forward {
+                    let forward_targets=forward_targets.as_ref().expect("scored forward fields have targets");
                     if device.is_autodiff(){
                         let ((nll,leaves),(forward,forward_leaves))=
-                            attached.call.paired_event_nll_with_flows(&targets,&forward_targets,&conditions);
+                            attached.call.paired_event_nll_with_flows(&targets,forward_targets,&conditions);
                         (nll,Some(leaves),Some(forward),Some(forward_leaves))
                     }else{
-                        let (nll,forward)=attached.call.paired_event_nll(&targets,&forward_targets,&conditions);
+                        let (nll,forward)=attached.call.paired_event_nll(&targets,forward_targets,&conditions);
                         (nll,None,Some(forward),None)
                     }
                 }else if device.is_autodiff(){
