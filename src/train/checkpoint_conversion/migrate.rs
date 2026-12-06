@@ -137,7 +137,6 @@ pub fn convert_migrate(
     let fresh_reader = Reader::from_file_exact(&fresh_pack).map_err(weights_error)?;
     let (fresh_meta, fresh_scalars) = (fresh_reader.metadata().clone(), fresh_reader.scalars().clone());
     let fresh_tensors = fresh_reader.into_tensors().map_err(weights_error)?;
-    let _ = std::fs::remove_file(&fresh_pack);
 
     let source_reader = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
     let source_tensors = source_reader.into_tensors().map_err(weights_error)?;
@@ -216,6 +215,7 @@ pub fn convert_migrate(
         .collect();
 
     write_pack(&temporary.0.join(WEIGHTS_FILE), merged_tensors, fresh_meta, fresh_scalars)?;
+    let _ = std::fs::remove_file(&fresh_pack);
 
     let mut updated_files = vec![CONFIG_FILE, WEIGHTS_FILE, MIGRATION_REPORT_FILE];
     let mut optimizer_kept_ids = 0usize;
