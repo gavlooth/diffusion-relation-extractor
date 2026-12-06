@@ -4,7 +4,8 @@
 //! byte-for-byte along with its `ParamId` and AdamW moments/clock; initializes any newly added,
 //! reshaped, or explicitly `--reset` parameter from a fresh target model with a non-colliding
 //! `ParamId` and omitted Adam state; drops obsolete source parameters and their optimizer entries;
-//! lifts the H159 bridge and definition-pool tensors with their Adam state; optionally clears
+//! lifts the H159 bridge and definition-pool tensors with their Adam state; explicitly transfers
+//! the widened head inputs and converts the span parameters; optionally clears
 //! unfinished `pending.*` Eq. (9) circuit flows while preserving completed circuit momentum;
 //! updates policy metadata to the current binary; and validates strictly via `load_bundle`.
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,17 +38,32 @@ const TERMINAL_RELAY: [&str; 4] = [
     "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_output.weight",
     "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_output.bias",
 ];
+const REMASK_INPUT: &str = "denoiser.remask_in.weight";
+const COUNT_INPUT: &str = "denoiser.count_first.weight";
+const SPAN_STRENGTH: &str = "denoiser.span_pair_strength";
+const SPAN_TIED_OOB: &str = "denoiser.span_pair_oob";
+const SPAN_SPLIT_OOB: [&str; 2] = ["denoiser.span_pair_oob_before", "denoiser.span_pair_oob_wide"];
+const BYTE_SOURCE: &str = "denoiser.pointer_head.byte_source.weight";
+const HIDDEN_START_BYTE_SCALE: &str = "denoiser.pointer_head.hidden_start_byte_scale";
+const SPAN_STRENGTH_FLOOR: f64 = f32::MIN_POSITIVE as f64;
+const RETIRED_SPAN_TO_BYTE: [&str; 2] = [
+    "mention_head.span_to_byte.weight",
+    "mention_head.span_to_byte.bias",
+];
 
 #[derive(Clone, Copy)]
 enum TensorTransfer {
     Copy,
     RepeatDefinitionHeads,
+    InsertZeroInputRows { offset: usize, rows: usize },
+    SplitSpanOutOfBand,
+    InvertSpanSoftplus,
 }
 
 impl TensorTransfer {
     fn check(self, source: &Tensor, target: &Tensor) -> Result<(), BundleError> {
         let shape_ok = match self {
-            Self::Copy => source.shape == target.shape,
+            Self::Copy | Self::SplitSpanOutOfBand | Self::InvertSpanSoftplus => source.shape == target.shape,
             Self::RepeatDefinitionHeads => {
                 let mut shape = target.shape.to_vec();
                 if shape.last() != Some(&RELATION_DEFINITION_HEADS) {
@@ -56,18 +72,22 @@ impl TensorTransfer {
                 *shape.last_mut().unwrap() = 1;
                 source.shape.as_slice() == shape.as_slice()
             }
+            Self::InsertZeroInputRows { offset, rows } => {
+                matches!((source.shape.as_slice(), target.shape.as_slice()), ([input, output], [widened, target_output])
+                    if offset <= *input && input.checked_add(rows) == Some(*widened) && output == target_output)
+            }
         };
         if !shape_ok || source.dtype != target.dtype || source.param_id.is_none() || target.param_id.is_none() {
-            return Err(invalid(format!("incompatible H159 transfer from {} to {}", source.name, target.name)));
+            return Err(invalid(format!("incompatible tensor transfer from {} to {}", source.name, target.name)));
         }
         Ok(())
     }
 
     fn bytes(self, source: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
-        let bytes = source.to_bytes().map_err(weights_error)?;
         match self {
-            Self::Copy => Ok(bytes),
+            Self::Copy | Self::SplitSpanOutOfBand => source.to_bytes().map_err(weights_error),
             Self::RepeatDefinitionHeads => {
+                let bytes = source.to_bytes().map_err(weights_error)?;
                 let mut expanded = Vec::with_capacity(bytes.len() * RELATION_DEFINITION_HEADS);
                 for element in bytes.chunks_exact(source.dtype.size()) {
                     for _ in 0..RELATION_DEFINITION_HEADS {
@@ -76,8 +96,113 @@ impl TensorTransfer {
                 }
                 Ok(burn::tensor::Bytes::from_bytes_vec(expanded))
             }
+            Self::InsertZeroInputRows { offset, rows } => {
+                let bytes = source.to_bytes().map_err(weights_error)?;
+                let row_bytes = source.shape[1] * source.dtype.size();
+                let prefix = offset * row_bytes;
+                let padding = rows * row_bytes;
+                let mut expanded = Vec::with_capacity(bytes.len() + padding);
+                expanded.extend_from_slice(&bytes[..prefix]);
+                expanded.resize(prefix + padding, 0);
+                expanded.extend_from_slice(&bytes[prefix..]);
+                Ok(burn::tensor::Bytes::from_bytes_vec(expanded))
+            }
+            Self::InvertSpanSoftplus => {
+                let values = span_strengths(source)?.into_iter().map(|value| {
+                    let effective = if value > 0.0 { value } else { SPAN_STRENGTH_FLOOR };
+                    effective + (-(-effective).exp_m1()).ln()
+                }).collect::<Vec<_>>();
+                Ok(TensorData::new(values, source.shape.clone()).convert_dtype(source.dtype).into_bytes())
+            }
         }
     }
+
+    fn keeps_adam(self) -> bool {
+        !matches!(self, Self::SplitSpanOutOfBand | Self::InvertSpanSoftplus)
+    }
+
+    fn head_method(self) -> Option<&'static str> {
+        match self {
+            Self::Copy | Self::RepeatDefinitionHeads => None,
+            Self::InsertZeroInputRows { .. } => Some("insert_zero_input_rows"),
+            Self::SplitSpanOutOfBand => Some("copy_tied_out_of_band"),
+            Self::InvertSpanSoftplus => Some("inverse_softplus"),
+        }
+    }
+}
+
+fn span_strengths(source: &Tensor) -> Result<Vec<f64>, BundleError> {
+    let data = bridge::to_data(source).map_err(weights_error)?;
+    let values = data.iter::<f64>().collect::<Vec<_>>();
+    if source.shape.as_slice() != [2] || values.iter().any(|value| !value.is_finite()) {
+        return Err(invalid("span pair strength needs two finite role scalars"));
+    }
+    Ok(values)
+}
+
+fn head_transfers<'a>(
+    source: &'a BTreeMap<String, Tensor>,
+    target: &[Tensor],
+    reset: &BTreeSet<&str>,
+) -> Result<BTreeMap<&'static str, (&'a Tensor, TensorTransfer)>, BundleError> {
+    let find = |name| target.iter().find(|t| t.name == name)
+        .ok_or_else(|| invalid(format!("target schema lacks head parameter {name}")));
+    let mut lifted = BTreeMap::new();
+    let mut add = |name, old, transfer: TensorTransfer| -> Result<(), BundleError> {
+        if !reset.contains(name) {
+            transfer.check(old, find(name)?)?;
+            lifted.insert(name, (old, transfer));
+        }
+        Ok(())
+    };
+    for (name, offset, rows) in [
+        (REMASK_INPUT, None, 10),
+        (COUNT_INPUT, Some(2 * dre_relations::triplet_head::COUNT_POOLED_WIDTH), 4),
+    ] {
+        if let Some(old) = source.get(name) {
+            let fresh = find(name)?;
+            if old.shape != fresh.shape || old.dtype != fresh.dtype || old.param_id.is_none() {
+                add(name, old, TensorTransfer::InsertZeroInputRows {
+                    offset: offset.unwrap_or_else(|| old.shape.first().copied().unwrap_or(0)),
+                    rows,
+                })?;
+            }
+        }
+    }
+    let old_oob = source.get(SPAN_TIED_OOB);
+    let split_count = SPAN_SPLIT_OOB.iter().filter(|&&name| source.contains_key(name)).count();
+    if split_count == 1 || (old_oob.is_some() && split_count != 0) {
+        return Err(invalid("source has an inconsistent span pair out-of-band schema"));
+    }
+    if let Some(old) = old_oob {
+        for name in SPAN_SPLIT_OOB {
+            add(name, old, TensorTransfer::SplitSpanOutOfBand)?;
+        }
+        let strength = source.get(SPAN_STRENGTH).ok_or_else(|| invalid("source lacks signed span pair strength"))?;
+        add(SPAN_STRENGTH, strength, TensorTransfer::InvertSpanSoftplus)?;
+    } else if let Some(strength) = source.get(SPAN_STRENGTH) {
+        if split_count != SPAN_SPLIT_OOB.len() {
+            return Err(invalid("source span pair strength has no out-of-band schema"));
+        }
+        if !reset.contains(SPAN_STRENGTH) {
+            TensorTransfer::Copy.check(strength, find(SPAN_STRENGTH)?)?;
+        }
+        for name in SPAN_SPLIT_OOB {
+            if !reset.contains(name) {
+                TensorTransfer::Copy.check(&source[name], find(name)?)?;
+            }
+        }
+    } else if split_count != 0 {
+        return Err(invalid("source has split out-of-band parameters but lacks span pair strength"));
+    }
+    for name in [BYTE_SOURCE, HIDDEN_START_BYTE_SCALE] {
+        if let Some(weight) = source.get(name) {
+            if !reset.contains(name) {
+                TensorTransfer::Copy.check(weight, find(name)?)?;
+            }
+        }
+    }
+    Ok(lifted)
 }
 
 struct H159Plan<'a> {
@@ -167,6 +292,46 @@ fn initial_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
     fresh.to_bytes().map_err(weights_error)
 }
 
+fn introduced_parameter_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
+    if fresh.name == BYTE_SOURCE {
+        let [input, output] = fresh.shape.as_slice() else {
+            return Err(invalid("byte source projection must be a matrix"));
+        };
+        if input != output || *input == 0 || !float_dtype(fresh.dtype) {
+            return Err(invalid("byte source projection must be square and floating point"));
+        }
+        let data = bridge::to_data(fresh).map_err(weights_error)?;
+        if data.iter::<f64>().enumerate().any(|(index, value)| {
+            value != f64::from(u8::from(index / *input == index % *output))
+        }) {
+            return Err(invalid("fresh byte source projection must start at identity"));
+        }
+    }
+    if fresh.name == HIDDEN_START_BYTE_SCALE {
+        if fresh.shape.as_slice() != [2] || !float_dtype(fresh.dtype) {
+            return Err(invalid("hidden start byte scale needs two floating-point role scalars"));
+        }
+        // A legacy checkpoint used a token-only expectation for hidden starts.
+        return Ok(burn::tensor::Bytes::from_bytes_vec(vec![0; fresh.byte_len()]));
+    }
+    initial_bytes(fresh)
+}
+
+fn copy_tensor(source: &Tensor) -> Result<Tensor, BundleError> {
+    Ok(Tensor::new(source.name.clone(), source.dtype, source.shape.to_vec(), source.param_id,
+        source.to_bytes().map_err(weights_error)?))
+}
+
+fn retired_span_projection<'a>(
+    source: &'a BTreeMap<String, Tensor>,
+    target: &BTreeSet<String>,
+) -> Vec<&'a Tensor> {
+    RETIRED_SPAN_TO_BYTE.into_iter()
+        .filter(|&name| !target.contains(name))
+        .filter_map(|name| source.get(name))
+        .collect()
+}
+
 #[derive(Default)]
 struct AdamState {
     paths: BTreeMap<String, String>,
@@ -175,8 +340,39 @@ struct AdamState {
 }
 
 impl AdamState {
+    fn copy_unchanged(&self, kept: &BTreeSet<u64>) -> Result<(Self, usize, usize), BundleError> {
+        let mut state = Self::default();
+        let mut copied = 0;
+        let mut discarded = 0;
+        for (key, value) in &self.paths {
+            match key.parse::<u64>() {
+                Ok(id) if kept.contains(&id) => {
+                    copied += 1;
+                    state.paths.insert(key.clone(), value.clone());
+                }
+                Ok(_) => discarded += 1,
+                Err(_) => {
+                    state.paths.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        for (key, value) in &self.scalars {
+            let keep = key.split_once('.').and_then(|(prefix, _)| prefix.parse::<u64>().ok())
+                .is_none_or(|id| kept.contains(&id));
+            if keep {
+                state.scalars.insert(key.clone(), *value);
+            }
+        }
+        for moment in &self.moments {
+            if moment.param_id.is_none_or(|id| kept.contains(&id)) {
+                state.moments.push(copy_tensor(moment)?);
+            }
+        }
+        Ok((state, copied, discarded))
+    }
+
     fn copy_lifted(&mut self, parameter: &LiftedParameter<'_>, source: &Self) -> Result<bool, BundleError> {
-        let old = parameter.source.param_id.expect("validated H159 source parameter");
+        let old = parameter.source.param_id.expect("validated source parameter");
         let old_key = old.to_string();
         let prefix = format!("{old}.");
         let scalars = source.scalars.iter().filter(|(key, _)| key.starts_with(&prefix));
@@ -194,6 +390,9 @@ impl AdamState {
         super::super::checkpoint_bundle::validate_optimizer_inventory(
             std::slice::from_ref(parameter.source), &moments, &paths, &scalars,
         )?;
+        if !parameter.transfer.keeps_adam() {
+            return Ok(false);
+        }
         let new_id = parameter.target_id;
         self.paths.insert(new_id.to_string(), parameter.target_name.clone());
         for (key, value) in scalars {
@@ -366,6 +565,7 @@ pub fn convert_migrate(
         == Some(crate::config::TRIPLET_MODEL);
     let h159 = H159Plan::new(&source_by_name, &fresh_tensors, native)?;
     let reset_set: BTreeSet<&str> = options.reset.iter().map(String::as_str).collect();
+    let head = head_transfers(&source_by_name, &fresh_tensors, &reset_set)?;
     let target_names: BTreeSet<String> = fresh_tensors.iter().map(|t| t.name.clone()).collect();
     for unknown in reset_set.iter().filter(|name| !target_names.contains(**name)) {
         return Err(invalid(format!("reset parameter does not exist in target model: {unknown}")));
@@ -392,15 +592,21 @@ pub fn convert_migrate(
             merged_tensors.push(Tensor::new(fresh.name, fresh.dtype, fresh.shape.to_vec(), id, bytes));
             continue;
         }
-        if let Some(&(source, transfer)) = h159.lifts.get(name.as_str()) {
+        if let Some(&(source, transfer)) = h159.lifts.get(name.as_str()).or_else(|| head.get(name.as_str())) {
+            let target_id = if transfer.head_method().is_some() && name == source.name {
+                source.param_id.expect("validated same-name head parameter")
+            } else {
+                let id = next_id;
+                next_id += 1;
+                id
+            };
             let parameter = LiftedParameter {
                 source,
                 target_name: name,
-                target_id: next_id,
+                target_id,
                 target_shape: fresh.shape.to_vec(),
                 transfer,
             };
-            next_id += 1;
             merged_tensors.push(parameter.tensor()?);
             lifted.push(parameter);
             continue;
@@ -410,9 +616,8 @@ pub fn convert_migrate(
                 if let Some(id) = src.param_id {
                     kept_param_ids.insert(id);
                 }
-                let bytes = src.to_bytes().map_err(weights_error)?;
                 copied_names.push(name);
-                merged_tensors.push(Tensor::new(src.name.clone(), src.dtype, src.shape.to_vec(), src.param_id, bytes));
+                merged_tensors.push(copy_tensor(src)?);
             }
             Some(_) => {
                 let id = fresh.param_id.map(|_| {
@@ -430,7 +635,7 @@ pub fn convert_migrate(
                     next_id += 1;
                     id
                 });
-                let bytes = initial_bytes(&fresh)?;
+                let bytes = introduced_parameter_bytes(&fresh)?;
                 added_names.push(name);
                 merged_tensors.push(Tensor::new(fresh.name, fresh.dtype, fresh.shape.to_vec(), id, bytes));
             }
@@ -441,6 +646,7 @@ pub fn convert_migrate(
         .filter(|name| !target_names.contains(name.as_str()))
         .cloned()
         .collect();
+    let retired_span = retired_span_projection(&source_by_name, &target_names);
 
     write_pack(&temporary.0.join(WEIGHTS_FILE), merged_tensors, fresh_meta, fresh_scalars)?;
     let _ = std::fs::remove_file(&fresh_pack);
@@ -450,6 +656,7 @@ pub fn convert_migrate(
     let mut optimizer_dropped_ids = 0usize;
     let mut pending_cleared = false;
     let mut lifted_adam = BTreeSet::new();
+    let mut retired_span_adam = BTreeSet::new();
 
     if has_resume {
         let opt_reader = Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
@@ -459,39 +666,18 @@ pub fn convert_migrate(
             moments: opt_reader.into_tensors().map_err(weights_error)?,
         };
 
-        let mut adam = AdamState::default();
-        for (key, value) in &source_adam.paths {
-            match key.parse::<u64>() {
-                Ok(id) if kept_param_ids.contains(&id) => {
-                    optimizer_kept_ids += 1;
-                    adam.paths.insert(key.clone(), value.clone());
-                }
-                Ok(_) => {
-                    optimizer_dropped_ids += 1;
-                }
-                Err(_) => {
-                    adam.paths.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        for (key, value) in &source_adam.scalars {
-            let keep = key
-                .split_once('.')
-                .and_then(|(prefix, _)| prefix.parse::<u64>().ok())
-                .map_or(true, |id| kept_param_ids.contains(&id));
-            if keep {
-                adam.scalars.insert(key.clone(), *value);
-            }
-        }
-        for moment in &source_adam.moments {
-            if moment.param_id.map_or(true, |id| kept_param_ids.contains(&id)) {
-                let bytes = moment.to_bytes().map_err(weights_error)?;
-                adam.moments.push(Tensor::new(moment.name.clone(), moment.dtype, moment.shape.to_vec(), moment.param_id, bytes));
-            }
-        }
+        let (mut adam, copied, discarded) = source_adam.copy_unchanged(&kept_param_ids)?;
+        optimizer_kept_ids = copied;
+        optimizer_dropped_ids = discarded;
+        retired_span_adam.extend(retired_span.iter().filter_map(|parameter| parameter.param_id)
+            .filter(|id| source_adam.paths.contains_key(&id.to_string())));
         for parameter in &lifted {
             if adam.copy_lifted(parameter, &source_adam)? {
                 lifted_adam.insert(parameter.target_id);
+                if parameter.source.param_id == Some(parameter.target_id) {
+                    optimizer_kept_ids += 1;
+                    optimizer_dropped_ids -= 1;
+                }
             }
         }
         write_pack(&temporary.0.join(OPTIMIZER_FILE), adam.moments, adam.paths, adam.scalars)?;
@@ -512,7 +698,7 @@ pub fn convert_migrate(
         updated_files.extend([OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, MOMENTUM]);
     }
 
-    let h159_mapped = lifted.iter().map(|parameter| json!({
+    let h159_mapped = lifted.iter().filter(|parameter| parameter.transfer.head_method().is_none()).map(|parameter| json!({
         "source": parameter.source.name,
         "source_param_id": parameter.source.param_id,
         "target": parameter.target_name,
@@ -522,6 +708,30 @@ pub fn convert_migrate(
     if !h159_mapped.is_empty() || h159.add_terminal_relay {
         manifest.ablation_switches.insert("encoder_bridge_upgrade".into(), "h159_untied_banks_four_definition_heads_final_relay".into());
     }
+    let head_mapped = lifted.iter().filter_map(|parameter| parameter.transfer.head_method().map(|method| json!({
+        "source": parameter.source.name,
+        "source_param_id": parameter.source.param_id,
+        "target": parameter.target_name,
+        "target_param_id": parameter.target_id,
+        "method": method,
+        "adam_state_transferred": lifted_adam.contains(&parameter.target_id),
+        "adam_state_reset": has_resume && !parameter.transfer.keeps_adam(),
+    }))).collect::<Vec<_>>();
+    let span_strength_clamps = match head.get(SPAN_STRENGTH) {
+        Some((old, TensorTransfer::InvertSpanSoftplus)) => span_strengths(old)?.into_iter().enumerate()
+            .filter(|&(_, value)| value <= 0.0)
+            .map(|(role, value)| json!({"role": role, "signed_strength": value, "positive_floor": SPAN_STRENGTH_FLOOR}))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let new_pointer_parameters = [BYTE_SOURCE, HIDDEN_START_BYTE_SCALE].into_iter()
+        .filter(|name| added_names.iter().any(|added| added.as_str() == *name))
+        .collect::<Vec<_>>();
+    let retired_span_receipt = retired_span.into_iter().map(|parameter| json!({
+        "source": parameter.name,
+        "source_param_id": parameter.param_id,
+        "adam_state_removed": parameter.param_id.is_some_and(|id| retired_span_adam.contains(&id)),
+    })).collect::<Vec<_>>();
     let report = json!({
         "source_manifest_sha256": hash,
         "optimizer_steps": manifest.optimizer_steps,
@@ -536,6 +746,10 @@ pub fn convert_migrate(
         "pending_circuit_cleared": pending_cleared,
         "h159_mapped_tensors": h159_mapped,
         "h159_new_terminal_relay_tensors": if h159.add_terminal_relay { &TERMINAL_RELAY[..] } else { &[] },
+        "head_mapped_tensors": head_mapped,
+        "head_new_pointer_tensors": new_pointer_parameters,
+        "head_retired_span_projection": retired_span_receipt,
+        "span_strength_clamps": span_strength_clamps,
     });
     write_json(&temporary.0.join(MIGRATION_REPORT_FILE), &report)?;
     update_files(&temporary.0, &mut manifest, &updated_files)?;
@@ -562,6 +776,198 @@ mod tests {
 
     fn values(tensor: &Tensor) -> Vec<f32> {
         bridge::to_data(tensor).unwrap().to_vec::<f32>().unwrap()
+    }
+
+    fn saved_adam(weights: &[&Tensor]) -> AdamState {
+        let mut state = AdamState::default();
+        for weight in weights {
+            let id = weight.param_id.unwrap();
+            state.paths.insert(id.to_string(), weight.name.clone());
+            state.scalars.insert(format!("{id}.__rank"), Scalar::from(weight.shape.len()));
+            state.scalars.insert(format!("{id}.momentum.time"), Scalar::from(19usize));
+            for (field, scale) in [("momentum.moment_1", 0.125), ("momentum.moment_2", 0.25)] {
+                let values = values(weight).into_iter().map(|value| value.abs() * scale).collect::<Vec<_>>();
+                state.moments.push(tensor(&format!("{id}.{field}"), id, &weight.shape, &values));
+            }
+        }
+        state
+    }
+
+    #[test]
+    fn h160_migrate_widened_head_inputs_preserve_logits_and_moments_cpu() {
+        use burn::prelude::{Device, Tensor as BurnTensor};
+
+        let count_prefix = 2 * dre_relations::triplet_head::COUNT_POOLED_WIDTH;
+        let old_count_inputs = count_prefix + 22;
+        let remask = tensor(REMASK_INPUT, 1, &[4, 2], &[0.25, -0.5, 0.75, 0.125, -0.0, 0.0, 0.5, 0.25]);
+        let count_values = (0..old_count_inputs * 2).map(|i| (i % 7) as f32 * 0.125).collect::<Vec<_>>();
+        let count = tensor(COUNT_INPUT, 2, &[old_count_inputs, 2], &count_values);
+        let source = [remask, count].into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
+        let target = [
+            tensor(REMASK_INPUT, 11, &[14, 2], &[0.5; 28]),
+            tensor(COUNT_INPUT, 12, &[old_count_inputs + 4, 2], &vec![0.5; (old_count_inputs + 4) * 2]),
+        ];
+        let lifts = head_transfers(&source, &target, &BTreeSet::new()).unwrap();
+        let old_adam = saved_adam(&[&source[REMASK_INPUT], &source[COUNT_INPUT]]);
+        let mut new_adam = AdamState::default();
+        let mut model = Vec::new();
+        let device = Device::ndarray();
+        let affine = |input: Vec<f32>, weight: &Tensor| {
+            let width = input.len();
+            BurnTensor::<2>::from_data(TensorData::new(input, [1, width]), &device)
+                .matmul(BurnTensor::<2>::from_data(bridge::to_data(weight).unwrap(), &device))
+                .into_data().to_vec::<f32>().unwrap()
+        };
+        for (fresh, offset, rows) in [(&target[0], 4, 10), (&target[1], count_prefix, 4)] {
+            let (old, transfer) = lifts[fresh.name.as_str()];
+            let parameter = LiftedParameter {
+                source: old, target_name: fresh.name.clone(), target_id: old.param_id.unwrap(),
+                target_shape: fresh.shape.to_vec(), transfer,
+            };
+            let lifted = parameter.tensor().unwrap();
+            let original_bytes = old.to_bytes().unwrap();
+            let widened_bytes = lifted.to_bytes().unwrap();
+            let row_bytes = 2 * std::mem::size_of::<f32>();
+            let before = offset * row_bytes;
+            let after = before + rows * row_bytes;
+            assert_eq!(widened_bytes[..before], original_bytes[..before]);
+            assert!(widened_bytes[before..after].iter().all(|&b| b == 0));
+            assert_eq!(widened_bytes[after..], original_bytes[before..]);
+            let input = (0..old.shape[0]).map(|index| (index % 5) as f32 * 0.25).collect::<Vec<_>>();
+            let mut augmented = input[..offset].to_vec();
+            augmented.extend(std::iter::repeat_n(0.75, rows));
+            augmented.extend_from_slice(&input[offset..]);
+            assert_eq!(affine(input, old), affine(augmented, &lifted));
+            assert!(new_adam.copy_lifted(&parameter, &old_adam).unwrap());
+            model.push(lifted);
+        }
+        assert_eq!(old_adam.paths, new_adam.paths);
+        assert_eq!(old_adam.scalars, new_adam.scalars);
+        for (old, new) in old_adam.moments.iter().zip(&new_adam.moments) {
+            let (offset, rows) = if old.param_id == Some(1) { (4, 10) } else { (count_prefix, 4) };
+            let old = values(old);
+            let new = values(new);
+            assert_eq!(old[..offset * 2], new[..offset * 2]);
+            assert_eq!(new[offset * 2..(offset + rows) * 2], vec![0.0f32; rows * 2]);
+            assert_eq!(old[offset * 2..], new[(offset + rows) * 2..]);
+        }
+        super::super::super::checkpoint_bundle::validate_optimizer_inventory(
+            &model, &new_adam.moments, &new_adam.paths, &new_adam.scalars,
+        ).unwrap();
+        let converted = model.into_iter().map(|tensor| (tensor.name.clone(), tensor)).collect();
+        assert!(head_transfers(&converted, &target, &BTreeSet::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn h160_migrate_span_split_copies_bits_and_strength_converts_cpu() {
+        use burn::prelude::{Device, Tensor as BurnTensor};
+
+        let source = [
+            tensor(SPAN_STRENGTH, 1, &[2], &[0.001, 25.0]),
+            tensor(SPAN_TIED_OOB, 2, &[2], &[-0.0, -0.75]),
+        ].into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
+        let fresh = [
+            tensor(SPAN_STRENGTH, 11, &[2], &[0.0; 2]),
+            tensor(SPAN_SPLIT_OOB[0], 12, &[2], &[0.0; 2]),
+            tensor(SPAN_SPLIT_OOB[1], 13, &[2], &[0.0; 2]),
+        ];
+        let lifts = head_transfers(&source, &fresh, &BTreeSet::new()).unwrap();
+        let old_adam = saved_adam(&[&source[SPAN_STRENGTH], &source[SPAN_TIED_OOB]]);
+        let mut new_adam = AdamState::default();
+        let mut model = Vec::new();
+        for target in &fresh {
+            let (source, transfer) = lifts[target.name.as_str()];
+            let parameter = LiftedParameter {
+                source, target_name: target.name.clone(), target_id: target.param_id.unwrap(),
+                target_shape: target.shape.to_vec(), transfer,
+            };
+            model.push(parameter.tensor().unwrap());
+            assert!(!new_adam.copy_lifted(&parameter, &old_adam).unwrap());
+        }
+        assert!(new_adam.paths.is_empty() && new_adam.scalars.is_empty() && new_adam.moments.is_empty());
+        for out_of_band in &model[1..] {
+            assert_eq!(&out_of_band.to_bytes().unwrap()[..], &source[SPAN_TIED_OOB].to_bytes().unwrap()[..]);
+        }
+        let device = Device::ndarray();
+        let raw = BurnTensor::<1>::from_data(bridge::to_data(&model[0]).unwrap(), &device);
+        let effective = burn::tensor::activation::softplus(raw, 1.0).into_data().to_vec::<f32>().unwrap();
+        for (actual, old) in effective.into_iter().zip(values(&source[SPAN_STRENGTH])) {
+            assert!((actual - old).abs() <= old * 1e-6);
+        }
+        let mut converted = model.into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
+        assert!(head_transfers(&converted, &fresh, &BTreeSet::new()).unwrap().is_empty());
+        converted.remove(SPAN_SPLIT_OOB[1]);
+        assert!(head_transfers(&converted, &fresh, &BTreeSet::new()).is_err());
+        let nonpositive = tensor(SPAN_STRENGTH, 1, &[2], &[-0.25, 0.0]);
+        let finite = TensorTransfer::InvertSpanSoftplus.bytes(&nonpositive).unwrap();
+        let raw = Tensor::new(SPAN_STRENGTH.into(), nonpositive.dtype, vec![2], Some(1), finite);
+        for value in values(&raw) {
+            assert!(value.is_finite() && value < 0.0);
+            assert!((f64::from(value).exp() / SPAN_STRENGTH_FLOOR - 1.0).abs() < 1e-5);
+        }
+        assert!(TensorTransfer::InvertSpanSoftplus.bytes(&tensor(SPAN_STRENGTH, 1, &[2], &[f32::NAN, 1.0])).is_err());
+    }
+
+    #[test]
+    fn h160_migrate_new_pointer_parameters_start_neutral_cpu() {
+        let identity = tensor(BYTE_SOURCE, 11, &[2, 2], &[1.0, 0.0, 0.0, 1.0]);
+        let fresh_gate = tensor(HIDDEN_START_BYTE_SCALE, 12, &[2], &[1.0, 1.0]);
+        assert_eq!(&introduced_parameter_bytes(&identity).unwrap()[..], &identity.to_bytes().unwrap()[..]);
+        assert!(introduced_parameter_bytes(&fresh_gate).unwrap().iter().all(|&b| b == 0));
+        assert_eq!(&initial_bytes(&fresh_gate).unwrap()[..], &fresh_gate.to_bytes().unwrap()[..]);
+        assert!(introduced_parameter_bytes(&tensor(BYTE_SOURCE, 11, &[2, 2], &[1.0; 4])).is_err());
+        assert!(introduced_parameter_bytes(&tensor(HIDDEN_START_BYTE_SCALE, 12, &[1], &[0.0])).is_err());
+    }
+
+    #[test]
+    fn h160_migrate_keeps_trained_grassmann_and_auxiliary_parameters_cpu() {
+        let names = [
+            "denoiser.grassmann_flow.output.weight",
+            "denoiser.count_output.weight",
+            "same_entity_linker.output.weight",
+        ];
+        let source = names.into_iter().enumerate().map(|(index, name)| {
+            (name.into(), tensor(name, index as u64 + 1, &[2, 2], &[-0.0, 0.5, 0.25, -0.75]))
+        }).collect::<BTreeMap<_, _>>();
+        let target = names.into_iter().enumerate().map(|(index, name)| {
+            tensor(name, index as u64 + 11, &[2, 2], &[0.025; 4])
+        }).collect::<Vec<_>>();
+        assert!(head_transfers(&source, &target, &BTreeSet::new()).unwrap().is_empty());
+        for fresh in &target {
+            let old = &source[&fresh.name];
+            let kept = copy_tensor(old).unwrap();
+            assert_eq!(kept.param_id, old.param_id);
+            assert_eq!(&kept.to_bytes().unwrap()[..], &old.to_bytes().unwrap()[..]);
+            assert_ne!(&kept.to_bytes().unwrap()[..], &fresh.to_bytes().unwrap()[..]);
+        }
+    }
+
+    #[test]
+    fn h160_migrate_drops_unused_span_projection_and_its_adam_state_cpu() {
+        let live_name = "mention_head.output.weight";
+        let source = [
+            tensor(RETIRED_SPAN_TO_BYTE[0], 1, &[2, 2], &[0.5; 4]),
+            tensor(RETIRED_SPAN_TO_BYTE[1], 2, &[2], &[0.25; 2]),
+            tensor(live_name, 3, &[2, 1], &[-0.0, 0.75]),
+        ].into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
+        let target = BTreeSet::from([live_name.into()]);
+        let retired = retired_span_projection(&source, &target);
+        assert_eq!(retired.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), RETIRED_SPAN_TO_BYTE);
+
+        let adam = saved_adam(&[&source[RETIRED_SPAN_TO_BYTE[0]], &source[RETIRED_SPAN_TO_BYTE[1]], &source[live_name]]);
+        let (kept, copied, discarded) = adam.copy_unchanged(&BTreeSet::from([3])).unwrap();
+        assert_eq!((copied, discarded), (1, 2));
+        assert_eq!(kept.paths.keys().cloned().collect::<Vec<_>>(), ["3"]);
+        assert_eq!(kept.scalars.len(), 2);
+        assert_eq!(kept.moments.len(), 2);
+        let before = adam.moments.iter().filter(|t| t.param_id == Some(3));
+        for (old, copied) in before.zip(&kept.moments) {
+            assert_eq!(old.name, copied.name);
+            assert_eq!(&old.to_bytes().unwrap()[..], &copied.to_bytes().unwrap()[..]);
+        }
+        super::super::super::checkpoint_bundle::validate_optimizer_inventory(
+            std::slice::from_ref(&source[live_name]), &kept.moments, &kept.paths, &kept.scalars,
+        ).unwrap();
     }
 
     #[test]

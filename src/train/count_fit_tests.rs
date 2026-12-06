@@ -115,7 +115,8 @@ fn count_network_at_zero_output_is_the_prior_cpu() {
     let (_, config) = fixture_config();
     let device = Device::cpu();
     device.seed(12);
-    let model = config.init(&device).unwrap();
+    let mut model = config.init(&device).unwrap();
+    model.denoiser.count_output.weight = model.denoiser.count_output.weight.clone().map(|weight| weight.zeros_like());
     let states = planted_states(40, config.denoiser.hidden, 4);
     let refs = states.iter().map(|(state, _)| state).collect::<Vec<_>>();
     for (law, state) in state_laws(&model, &refs, &device).iter().zip(&refs) {

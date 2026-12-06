@@ -1,5 +1,5 @@
-//! H157: marginalize the start law over the span band and the tied outside score.
-//! Start NONE participates in the outside mass. The caller adds zero bias at end NONE.
+//! H157: marginalize the start law over the span band and two outside scores.
+//! Start NONE participates in the wide mass. The caller adds zero bias at end NONE.
 
 use burn::backend::{
     Backend, TensorMetadata,
@@ -37,7 +37,11 @@ fn saved_meta(
     outside: &TensorSpec,
     legal: &TensorSpec,
 ) -> (TensorSpec, TensorSpec) {
-    (forward_meta(start, band, outside, legal), legal.clone())
+    let masses = TensorSpec::new(
+        Shape::new([legal.shape[0], legal.shape[1], legal.shape[2], 2]),
+        legal.dtype,
+    );
+    (forward_meta(start, band, outside, legal), masses)
 }
 
 fn backward_meta(
@@ -83,7 +87,8 @@ trait SpanBandOps: Backend {
 }
 
 /// Log marginal over the normalized start law `[B,Q,T+1]` and scores `[B,T,W]`.
-/// Missing starts (all −∞) read the tied outside score. Illegal ends get zero bias.
+/// `oob = [before, wide]` scores an end before its start separately from a wide span or
+/// a NONE start. Missing starts (all −∞) read the wide score. Illegal ends get zero bias.
 pub(crate) fn banded_span_bias(
     start_log_probabilities: Tensor<3>,
     band: Tensor<3>,
@@ -94,7 +99,7 @@ pub(crate) fn banded_span_bias(
     let [band_batch, band_tokens, width] = band.dims();
     assert_eq!(start_log_probabilities.dims(), [batch, slots, tokens + 1]);
     assert_eq!((band_batch, band_tokens), (batch, tokens));
-    assert_eq!(oob.dims(), [1]);
+    assert_eq!(oob.dims(), [2]);
     if batch == 0 || slots == 0 || tokens == 0 || width == 0 {
         return Tensor::zeros([batch, slots, tokens], &start_log_probabilities.device());
     }
@@ -154,6 +159,7 @@ fn scan_value(
     slot: usize,
     token: usize,
     sign: usize,
+    outside_index: usize,
     #[comptime] signed: bool,
 ) -> f32 {
     if comptime!(signed) {
@@ -163,7 +169,7 @@ fn scan_value(
             if (sign == 0usize && g > 0.0f32) || (sign == 1usize && g < 0.0f32) {
                 let value = output[index3(output, row, slot, token)];
                 if value != f32::cast_from(f32::NEG_INFINITY) {
-                    term = g.abs().ln() + (outside[0] - value);
+                    term = g.abs().ln() + (outside[outside_index * outside.stride(0)] - value);
                 }
             }
         }
@@ -207,13 +213,13 @@ fn scan_chunks(
         prefix = log_add(
             prefix,
             scan_value(
-                start, output, outside, legal, gradient, row, slot, left, sign, signed,
+                start, output, outside, legal, gradient, row, slot, left, sign, 0usize, signed,
             ),
         );
         suffix = log_add(
             suffix,
             scan_value(
-                start, output, outside, legal, gradient, row, slot, right, sign, signed,
+                start, output, outside, legal, gradient, row, slot, right, sign, 1usize, signed,
             ),
         );
         let dst_left = row * local.stride(0) + slot * local.stride(1) + left * local.stride(2) + (2usize * sign) * local.stride(3);
@@ -297,24 +303,21 @@ fn forward_kernel(
     let slot = idx / tokens % slots;
     let row = idx / (slots * tokens);
     let width = band.shape(2);
-    let mut log_mass = f32::cast_from(f32::NEG_INFINITY);
+    let mut before_mass = f32::cast_from(f32::NEG_INFINITY);
+    let mut wide_mass = f32::cast_from(f32::NEG_INFINITY);
     let mut result = 0.0f32;
     if legal[index3(legal, row, slot, end)] != 0.0f32 {
-        // After-start suffix, too-wide prefix, and positive NONE all use the same score.
-        log_mass = start[index3(start, row, slot, tokens)];
+        let none = start[index3(start, row, slot, tokens)];
+        let mut wide_tokens = f32::cast_from(f32::NEG_INFINITY);
         if end + 1usize < tokens {
-            log_mass = log_add(
-                log_mass,
-                scan_at(local, carry, row, slot, end + 1usize, 1usize, chunk_tokens),
-            );
+            before_mass = scan_at(local, carry, row, slot, end + 1usize, 1usize, chunk_tokens);
         }
         if end >= width {
-            log_mass = log_add(
-                log_mass,
-                scan_at(local, carry, row, slot, end - width, 0usize, chunk_tokens),
-            );
+            wide_tokens = scan_at(local, carry, row, slot, end - width, 0usize, chunk_tokens);
         }
-        if log_mass == f32::cast_from(f32::NEG_INFINITY)
+        wide_mass = log_add(none, wide_tokens);
+        let no_start = before_mass == f32::cast_from(f32::NEG_INFINITY)
+            && wide_mass == f32::cast_from(f32::NEG_INFINITY)
             && scan_at(
                 local,
                 carry,
@@ -323,13 +326,22 @@ fn forward_kernel(
                 tokens - 1usize,
                 0usize,
                 chunk_tokens,
-            ) == f32::cast_from(f32::NEG_INFINITY)
-        {
+            ) == f32::cast_from(f32::NEG_INFINITY);
+        if no_start {
             // A revealed inactive start has no legal alias.
-            log_mass = 0.0f32;
+            wide_mass = 0.0f32;
         }
 
-        let outside_term = log_mass + outside[0];
+        let before_score = outside[0usize];
+        let wide_score = outside[outside.stride(0)];
+        let outside_term = if no_start {
+            wide_score
+        } else if before_score == wide_score {
+            // Identical scores retain the summation order of the tied checkpoint.
+            log_add(log_add(none, before_mass), wide_tokens) + wide_score
+        } else {
+            log_add(before_mass + before_score, wide_mass + wide_score)
+        };
         let count = usize::min(end + 1usize, width);
         let mut maximum = outside_term;
         for offset in 0..count {
@@ -357,7 +369,9 @@ fn forward_kernel(
     #[comptime]
     if let ComptimeOption::Some(outside_mass) = outside_mass {
         let dst_mass = row * outside_mass.stride(0) + slot * outside_mass.stride(1) + end * outside_mass.stride(2);
-        outside_mass[dst_mass] = log_mass;
+        let dst_wide = dst_mass + outside_mass.stride(3);
+        outside_mass[dst_mass] = before_mass;
+        outside_mass[dst_wide] = wide_mass;
     }
 }
 
@@ -388,7 +402,10 @@ fn backward_start_kernel(
     if log_p != f32::cast_from(f32::NEG_INFINITY) {
         let mut positive = f32::cast_from(f32::NEG_INFINITY);
         let mut negative = f32::cast_from(f32::NEG_INFINITY);
-        if token > 0usize {
+        if token == tokens {
+            positive = scan_at(local, carry, row, slot, 0usize, 1usize, chunk_tokens);
+            negative = scan_at(local, carry, row, slot, 0usize, 3usize, chunk_tokens);
+        } else if token > 0usize {
             positive = scan_at(
                 local,
                 carry,
@@ -418,7 +435,7 @@ fn backward_start_kernel(
                 scan_at(local, carry, row, slot, token + width, 3usize, chunk_tokens),
             );
         }
-        // Add log p before exponentiating either sign. NONE reads the full preceding-end scan.
+        // Add log p before exponentiating either sign. NONE reads the full wide-score scan.
         value = signed_mass(log_p, positive, negative);
         let count = usize::min(tokens - token, width);
         for offset in 0..count {
@@ -485,22 +502,23 @@ fn backward_outside_kernel(
 ) {
     let idx = ABSOLUTE_POS as usize;
     let (rows, slots, tokens) = (output.shape(0), output.shape(1), output.shape(2));
-    if idx >= rows * slots * tokens {
+    if idx >= rows * slots * tokens * 2usize {
         terminate!();
     }
-    let end = idx % tokens;
-    let slot = idx / tokens % slots;
-    let row = idx / (slots * tokens);
-    let mass = outside_mass[index3(outside_mass, row, slot, end)];
+    let channel = idx % 2usize;
+    let end = idx / 2usize % tokens;
+    let slot = idx / (2usize * tokens) % slots;
+    let row = idx / (2usize * slots * tokens);
+    let mass = outside_mass[index4(outside_mass, row, slot, end, channel)];
     let mut value = 0.0f32;
     if mass != f32::cast_from(f32::NEG_INFINITY) {
         let g = gradient[index3(gradient, row, slot, end)];
         let z = output[index3(output, row, slot, end)];
         if g != 0.0f32 && z != f32::cast_from(f32::NEG_INFINITY) {
-            value = g * (mass + outside[0] - z).exp();
+            value = g * (mass + outside[channel * outside.stride(0)] - z).exp();
         }
     }
-    let dst_outside = row * outside_gradient.stride(0) + slot * outside_gradient.stride(1) + end * outside_gradient.stride(2);
+    let dst_outside = row * outside_gradient.stride(0) + slot * outside_gradient.stride(1) + end * outside_gradient.stride(2) + channel * outside_gradient.stride(3);
     outside_gradient[dst_outside] = value;
 }
 
@@ -564,8 +582,14 @@ fn forward_cube(
     save: bool,
 ) -> (CubeTensor, Option<CubeTensor>) {
     let output = CubeBackend::float_empty(legal.shape(), &legal.device, DType::F32.into());
-    let outside_mass =
-        save.then(|| CubeBackend::float_empty(legal.shape(), &legal.device, DType::F32.into()));
+    let [rows, slots, tokens] = legal.shape().dims();
+    let outside_mass = save.then(|| {
+        CubeBackend::float_empty(
+            Shape::new([rows, slots, tokens, 2]),
+            &legal.device,
+            DType::F32.into(),
+        )
+    });
     let (local, carry) = scan_cube(&start, &start, &outside, &legal, &start, false);
     let address = circuit_address_type([&start, &band, &outside, &legal, &local, &carry, &output])
         .max(
@@ -630,7 +654,7 @@ impl SpanBandOps for CubeBackend {
         let alloc =
             |like: &CubeTensor| Self::float_empty(like.shape(), &like.device, DType::F32.into());
         let (start_gradient, band_gradient, outside_gradient) =
-            (alloc(&start), alloc(&band), alloc(&output));
+            (alloc(&start), alloc(&band), alloc(&outside_mass));
         let client = &legal.client;
         let launch_grid = |like: &CubeTensor| grid(like, like.shape().num_elements(), 256);
         let threads = CubeDim::new_1d(256);
@@ -687,11 +711,10 @@ impl SpanBandOps for CubeBackend {
             gradient.into_tensor_arg(),
             outside_gradient.clone().into_tensor_arg(),
         );
-        (
-            start_gradient,
-            band_gradient,
-            Self::float_reshape(Self::float_sum(outside_gradient), Shape::new([1])),
-        )
+        let locations = outside_gradient.shape().num_elements() / 2;
+        let outside_gradient = Self::float_reshape(outside_gradient, Shape::new([locations, 2]));
+        let outside_gradient = Self::float_sum_dim(outside_gradient, 0);
+        (start_gradient, band_gradient, Self::float_reshape(outside_gradient, Shape::new([2])))
     }
 }
 
@@ -736,13 +759,13 @@ mod ndarray_impl {
     }
 
     // Exclusive prefix [0, i) and inclusive suffix [i, tokens) at each boundary.
-    fn scans(tokens: usize, value: impl Fn(usize) -> f32) -> (Vec<f32>, Vec<f32>) {
+    fn scans(tokens: usize, value: impl Fn(usize, usize) -> f32) -> (Vec<f32>, Vec<f32>) {
         let mut prefix = vec![f32::NEG_INFINITY; tokens + 1];
         let mut suffix = vec![f32::NEG_INFINITY; tokens + 1];
         for i in 0..tokens {
             let from_right = tokens - 1 - i;
-            prefix[i + 1] = log_add(prefix[i], value(i));
-            suffix[from_right] = log_add(suffix[from_right + 1], value(from_right));
+            prefix[i + 1] = log_add(prefix[i], value(i, 0));
+            suffix[from_right] = log_add(suffix[from_right + 1], value(from_right, 1));
         }
         (prefix, suffix)
     }
@@ -759,32 +782,43 @@ mod ndarray_impl {
         let (start, band, outside, legal) = (
             values(&start),
             values(&band),
-            values(&outside)[0],
+            values(&outside),
             values(&legal),
         );
         let mut output = vec![0.0; rows * slots * tokens];
-        let mut outside_mass = save.then(|| vec![f32::NEG_INFINITY; output.len()]);
+        let mut outside_mass = save.then(|| vec![f32::NEG_INFINITY; output.len() * 2]);
         for query in 0..rows * slots {
             let row = query / slots;
             let start = &start[query * (tokens + 1)..][..tokens + 1];
             let end_base = query * tokens;
-            let (prefix, suffix) = scans(tokens, |i| start[i]);
+            let (prefix, suffix) = scans(tokens, |i, _| start[i]);
             for end in 0..tokens {
                 if legal[end_base + end] == 0.0 {
                     continue;
                 }
                 let first = (end + 1).saturating_sub(width);
-                let mut log_mass = log_add(log_add(start[tokens], suffix[end + 1]), prefix[first]);
-                if log_mass == f32::NEG_INFINITY && prefix[tokens] == f32::NEG_INFINITY {
-                    log_mass = 0.0;
+                let before_mass = suffix[end + 1];
+                let mut wide_mass = log_add(start[tokens], prefix[first]);
+                let no_start = before_mass == f32::NEG_INFINITY
+                    && wide_mass == f32::NEG_INFINITY
+                    && prefix[tokens] == f32::NEG_INFINITY;
+                if no_start {
+                    wide_mass = 0.0;
                 }
                 if let Some(outside_mass) = &mut outside_mass {
-                    outside_mass[end_base + end] = log_mass;
+                    let at = (end_base + end) * 2;
+                    outside_mass[at..at + 2].copy_from_slice(&[before_mass, wide_mass]);
                 }
                 let term = |token: usize| {
                     start[token] + band[(row * tokens + token) * width + end - token]
                 };
-                let score = log_mass + outside;
+                let score = if no_start {
+                    outside[1]
+                } else if outside[0] == outside[1] {
+                    log_add(log_add(start[tokens], before_mass), prefix[first]) + outside[1]
+                } else {
+                    log_add(before_mass + outside[0], wide_mass + outside[1])
+                };
                 let maximum = (first..=end)
                     .rev()
                     .filter(|&token| start[token] != f32::NEG_INFINITY)
@@ -806,7 +840,7 @@ mod ndarray_impl {
         let shape = [rows, slots, tokens];
         (
             tensor(output, shape),
-            outside_mass.map(|values| tensor(values, shape)),
+            outside_mass.map(|values| tensor(values, [rows, slots, tokens, 2])),
         )
     }
 
@@ -847,42 +881,46 @@ mod ndarray_impl {
             let (start, band, outside, legal) = (
                 values(&start),
                 values(&band),
-                values(&outside)[0],
+                values(&outside),
                 values(&legal),
             );
             let (output, outside_mass, gradient) =
                 (values(&output), values(&outside_mass), values(&gradient));
             let mut start_gradient = vec![0.0; start.len()];
             let mut band_gradient = vec![0.0; band.len()];
-            let mut outside_gradient = 0.0;
+            let mut outside_gradient = vec![0.0; 2];
             for query in 0..rows * slots {
                 let row = query / slots;
                 let start_base = query * (tokens + 1);
                 let end_base = query * tokens;
                 let active_end = |i| legal[i] != 0.0 && output[i] != f32::NEG_INFINITY;
                 let scan = |sign: f32| {
-                    scans(tokens, |end| {
+                    scans(tokens, |end, outside_index| {
                         let i = end_base + end;
                         if active_end(i) && gradient[i] * sign > 0.0 {
-                            gradient[i].abs().ln() + (outside - output[i])
+                            gradient[i].abs().ln() + (outside[outside_index] - output[i])
                         } else {
                             f32::NEG_INFINITY
                         }
                     })
                 };
-                let (positive_before, positive_after) = scan(1.0);
-                let (negative_before, negative_after) = scan(-1.0);
+                let (positive_before, positive_wide) = scan(1.0);
+                let (negative_before, negative_wide) = scan(-1.0);
                 for token in 0..=tokens {
                     let p = start[start_base + token];
                     if p == f32::NEG_INFINITY {
                         continue;
                     }
                     let from = (token + width).min(tokens);
-                    let mut adjoint = signed_mass(
-                        p,
-                        log_add(positive_before[token], positive_after[from]),
-                        log_add(negative_before[token], negative_after[from]),
-                    );
+                    let (positive, negative) = if token == tokens {
+                        (positive_wide[0], negative_wide[0])
+                    } else {
+                        (
+                            log_add(positive_before[token], positive_wide[from]),
+                            log_add(negative_before[token], negative_wide[from]),
+                        )
+                    };
+                    let mut adjoint = signed_mass(p, positive, negative);
                     for end in token..from {
                         let i = end_base + end;
                         if !active_end(i) || gradient[i] == 0.0 {
@@ -897,16 +935,21 @@ mod ndarray_impl {
                 }
                 for end in 0..tokens {
                     let i = end_base + end;
-                    if active_end(i) && gradient[i] != 0.0 && outside_mass[i] != f32::NEG_INFINITY {
-                        outside_gradient +=
-                            gradient[i] * (outside_mass[i] + outside - output[i]).exp();
+                    if active_end(i) && gradient[i] != 0.0 {
+                        for outside_index in 0..2 {
+                            let mass = outside_mass[i * 2 + outside_index];
+                            if mass != f32::NEG_INFINITY {
+                                outside_gradient[outside_index] += gradient[i]
+                                    * (mass + outside[outside_index] - output[i]).exp();
+                            }
+                        }
                     }
                 }
             }
             (
                 tensor(start_gradient, [rows, slots, tokens + 1]),
                 tensor(band_gradient, [rows, tokens, width]),
-                tensor(vec![outside_gradient], [1]),
+                tensor(outside_gradient, [2]),
             )
         }
     }
@@ -1012,7 +1055,7 @@ mod tests {
         observed: Vec<f32>,
         legal: Vec<bool>,
         band: Vec<f32>,
-        oob: f32,
+        oob: [f32; 2],
         upstream: Vec<f32>,
     }
 
@@ -1098,7 +1141,7 @@ mod tests {
             observed,
             legal,
             band,
-            oob: 108.0,
+            oob: [108.0; 2],
             upstream,
         }
     }
@@ -1108,7 +1151,7 @@ mod tests {
         log_mass: Vec<f64>,
         logits: Vec<f64>,
         band: Vec<f64>,
-        outside: f64,
+        outside: [f64; 2],
     }
 
     fn oracle(case: &SpanCase, log_p: &[f64]) -> Expected {
@@ -1119,7 +1162,7 @@ mod tests {
             log_mass: vec![0.0; log_p.len()],
             logits: vec![0.0; log_p.len()],
             band: vec![0.0; case.band.len()],
-            outside: 0.0,
+            outside: [0.0; 2],
         };
         for query in 0..rows * slots {
             let start_base = query * (tokens + 1);
@@ -1136,31 +1179,32 @@ mod tests {
                     .map(|token| {
                         let cell = (token <= end && end - token < width)
                             .then(|| ((query / slots) * tokens + token) * width + end - token);
-                        let score = cell.map_or(f64::from(case.oob), |at| f64::from(case.band[at]));
-                        (token, cell, log_p[start_base + token] + score)
+                        let outside = if token < tokens && token > end { 0 } else { 1 };
+                        let score = cell.map_or(f64::from(case.oob[outside]), |at| f64::from(case.band[at]));
+                        (token, cell, outside, log_p[start_base + token] + score)
                     })
                     .collect::<Vec<_>>();
                 if pairs.is_empty() {
-                    expected.output[at] = f64::from(case.oob);
-                    expected.outside += g;
+                    expected.output[at] = f64::from(case.oob[1]);
+                    expected.outside[1] += g;
                     continue;
                 }
                 let max = pairs
                     .iter()
-                    .map(|(_, _, score)| *score)
+                    .map(|(_, _, _, score)| *score)
                     .fold(f64::NEG_INFINITY, f64::max);
                 let total = pairs
                     .iter()
-                    .map(|(_, _, score)| (score - max).exp())
+                    .map(|(_, _, _, score)| (score - max).exp())
                     .sum::<f64>();
                 expected.output[at] = max + total.ln();
-                for (token, cell, score) in pairs {
+                for (token, cell, outside, score) in pairs {
                     let derivative = g * (score - max).exp() / total;
                     expected.log_mass[start_base + token] += derivative;
                     if let Some(cell) = cell {
                         expected.band[cell] += derivative;
                     } else {
-                        expected.outside += derivative;
+                        expected.outside[outside] += derivative;
                     }
                 }
             }
@@ -1202,7 +1246,41 @@ mod tests {
 
     #[test]
     fn h157_span_band_log_tail_forward_and_signed_vjp_match_f64_ndarray() {
-        let case = span_case();
+        check_span_case(span_case());
+    }
+
+    #[test]
+    fn h157_split_oob_forward_and_signed_vjp_match_f64_ndarray() {
+        let mut case = span_case();
+        case.oob = [108.0, 92.0];
+        check_span_case(case);
+    }
+
+    #[test]
+    fn h157_split_oob_tied_scores_preserve_forward_summation_ndarray() {
+        let device = Device::ndarray();
+        let [wide, before, none] = [0.2f32, 0.3, 0.5].map(f32::ln);
+        let score = -0.75f32;
+        let start = Tensor::<3>::from_data(
+            TensorData::new(vec![wide, f32::NEG_INFINITY, before, none], [1, 1, 4]),
+            &device,
+        );
+        let legal = Tensor::<3, Bool>::from_data(
+            TensorData::new(vec![false, true, false], [1, 1, 3]),
+            &device,
+        );
+        let output = banded_span_bias(
+            start,
+            Tensor::full([1, 3, 1], f32::NAN, &device),
+            Tensor::from_floats([score; 2], &device),
+            legal,
+        );
+        let log_add = |a: f32, b: f32| a.max(b) + (a.min(b) - a.max(b)).exp().ln_1p();
+        let tied = log_add(log_add(none, before), wide) + score;
+        assert_eq!(read(output), [0.0, tied, 0.0]);
+    }
+
+    fn check_span_case(case: SpanCase) {
         let [rows, slots, tokens] = case.shape;
         let start_shape = [rows, slots, tokens + 1];
         let device = Device::ndarray().autodiff();
@@ -1263,7 +1341,7 @@ mod tests {
                 &device,
             )
             .require_grad();
-            let oob = Tensor::<1>::from_floats([case.oob], &device).require_grad();
+            let oob = Tensor::<1>::from_floats(case.oob, &device).require_grad();
             let legal = Tensor::<3, Bool>::from_data(
                 TensorData::new(case.legal.clone(), case.shape),
                 &device,
@@ -1316,9 +1394,9 @@ mod tests {
                 total_l1
             });
             close_with_floor(
-                "tied outside",
+                "before and wide scores",
                 &read(oob.grad(&grads).unwrap()),
-                &[expected.outside],
+                &expected.outside,
                 |_| total_l1,
             );
         }
@@ -1335,21 +1413,21 @@ mod tests {
         let output = banded_span_bias(
             normalized.clone(),
             Tensor::zeros([1, 3, 2], &device),
-            Tensor::zeros([1], &device),
+            Tensor::zeros([2], &device),
             Tensor::<3, Bool>::from_data(TensorData::new(vec![true; 3], [1, 1, 3]), &device),
         );
         close("neutral", &read(output), &[0.0; 3]);
         let masked = banded_span_bias(
             normalized,
             Tensor::full([1, 3, 2], f32::NAN, &device),
-            Tensor::full([1], f32::NAN, &device),
+            Tensor::full([2], f32::NAN, &device),
             Tensor::<3, Bool>::from_data(TensorData::new(vec![false; 3], [1, 1, 3]), &device),
         );
         assert_eq!(read(masked), vec![0.0; 3]);
         let empty = banded_span_bias(
             Tensor::zeros([1, 1, 1], &device),
             Tensor::zeros([1, 0, 2], &device),
-            Tensor::zeros([1], &device),
+            Tensor::zeros([2], &device),
             Tensor::<3, Bool>::from_data(TensorData::new(Vec::<bool>::new(), [1, 1, 0]), &device),
         );
         assert_eq!(empty.dims(), [1, 1, 0]);

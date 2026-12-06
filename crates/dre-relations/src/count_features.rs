@@ -83,6 +83,7 @@ pub const COUNT_GROUPS:usize=6;
 /// The scalar inputs and the group of each.
 pub const COUNT_SCALARS:usize=21;
 pub const COUNT_SCALAR_GROUPS:[usize;COUNT_SCALARS]=[0,0,0, 1,1,1, 2, 3,3,3,3, 4,4, 5,5,5,5,5,5,5,5];
+pub(crate) const COUNT_CONDITIONING_WIDTH:usize=4;
 
 fn signed_log(value:f64)->f64 {value.signum()*value.abs().ln_1p()}
 fn ratio(numerator:f64,denominator:f64)->f64 {if denominator>0.0 {numerator/denominator} else {0.0}}
@@ -102,6 +103,41 @@ pub fn count_scalars(measures:&StateMeasures,change:&StateMeasures,context:&Coun
         .map(|value|value as f32)
 }
 
+/// Additional document features, separate from the archived gated scalar inputs.
+/// The two collision terms approximate overlap of independently drawn slot marginals.
+/// Only matching observed fields support the partial-tuple term.
+pub(crate) fn count_conditioning(tokens:usize,legal_labels:usize,labels:usize,no_relation:usize,
+    observed:&[[Option<usize>;crate::chain_circuit::CHAIN_FIELDS]],relation:&[&[f32]])->[f32;COUNT_CONDITIONING_WIDTH] {
+    let active_fraction=ratio(legal_labels.saturating_sub(1) as f64,labels.saturating_sub(1) as f64);
+    let mut relation_collisions=0.0;
+    let mut partial_collisions=0.0;
+    let mut totals=vec![0.0;labels];
+    for (right,current) in relation.iter().enumerate() {
+        for (label,(&value,total)) in current.iter().zip(&mut totals).enumerate() {
+            if label==no_relation {continue;}
+            let value=f64::from(value);
+            relation_collisions+=value * *total;
+            *total+=value;
+        }
+        let current_present=1.0-f64::from(current[no_relation]);
+        if current_present<=0.0 {continue;}
+        for (other,previous) in observed[..right].iter().zip(&relation[..right]) {
+            let mut matching=0;
+            for (known,other) in observed[right].iter().zip(other) {
+                if let (Some(a),Some(b))=(known,other) {
+                    if a!=b {matching=0;break;}
+                    matching+=1;
+                }
+            }
+            let coverage=matching as f64/crate::chain_circuit::CHAIN_FIELDS as f64;
+            partial_collisions+=coverage*current_present*(1.0-f64::from(previous[no_relation])).max(0.0);
+        }
+    }
+    let pairs=relation.len().saturating_mul(relation.len().saturating_sub(1)) as f64/2.0;
+    [(tokens as f64).ln_1p(),active_fraction,ratio(relation_collisions,pairs),ratio(partial_collisions,pairs)]
+        .map(|value|value as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +148,24 @@ mod tests {
         let mut context=CountContext{level:0.5,call:3,..CountContext::default()};
         for expected in [0.7,2.0,1.5] {context.carry(StateMeasures{answer_expected:expected,..StateMeasures::default()});}
         assert_eq!((context.level,context.call,context.previous.map(|m|m.answer_expected)),(0.5,3,Some(1.5)));
+    }
+
+    #[test]
+    fn h160_head_count_features_exclude_empty_and_conflicting_observations_cpu() {
+        let observed=[
+            [Some(0),Some(7),None,None,None],
+            [Some(0),Some(7),None,None,None],
+            [Some(1),Some(7),None,None,None],
+        ];
+        let posterior=[[0.6,0.1,0.3],[0.4,0.1,0.5],[0.0,0.8,0.2]];
+        let relation=posterior.iter().map(|row|&row[..]).collect::<Vec<_>>();
+        let measured=count_conditioning(9,2,3,2,&observed,&relation);
+        assert_eq!(measured[0],10.0_f32.ln());
+        assert_eq!(measured[1],0.5);
+        assert!((measured[2]-0.41/3.0).abs()<1e-7);
+        assert!((measured[3]-(2.0/5.0)*0.7*0.5/3.0).abs()<1e-7);
+        let empty=[0.0,0.0,1.0];
+        assert_eq!(count_conditioning(9,1,3,2,&observed[..2],&[&empty,&empty])[1..],[0.0;3]);
+        assert_eq!(count_conditioning(9,0,3,2,&[],&[])[1..],[0.0;3]);
     }
 }

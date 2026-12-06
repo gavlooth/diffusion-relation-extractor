@@ -54,7 +54,6 @@ pub struct SourcePointerContext {
     pub byte_classes: usize,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
     pub(crate) products: std::sync::Arc<crate::document_product::DocumentProducts>,
-    byte_source_cache:std::sync::Arc<std::sync::OnceLock<Tensor<3>>>,
 }
 
 /// Deterministic position features have no learned table length and impose no query or byte-offset cap.
@@ -147,7 +146,7 @@ impl SourcePointerContext {
             offset_features: float(features, [byte_classes, h], &device),
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
-            document_ranges, products,byte_source_cache:Default::default(),
+            document_ranges, products,
         })
     }
 
@@ -170,7 +169,6 @@ impl SourcePointerContext {
             context.offset_features=context.offset_features.autodiff().detach();
         }
         (context.h_final,context.values)=Self::source_values(h_final,none_embedding,context.source_missing.clone());
-        context.byte_source_cache=Default::default();
         Ok(context)
     }
 
@@ -224,7 +222,6 @@ impl SourcePointerContext {
             byte_classes: self.byte_classes,
             document_ranges,
             products,
-            byte_source_cache:Default::default(),
         })
     }
 
@@ -235,17 +232,6 @@ impl SourcePointerContext {
     ) -> std::sync::Arc<crate::document_product::DocumentProducts> {
         std::sync::Arc::new(crate::document_product::DocumentProducts::new(
             documents, ranges, none, &values.clone().inner().device()))
-    }
-
-    pub(crate) fn byte_source(&self)->Tensor<3> {
-        let project=|| {
-            let [rows,width,hidden]=self.values.dims();
-            (self.values.clone().reshape([rows*width,hidden])
-                .matmul(self.offset_features.clone().transpose())/(hidden as f64).sqrt())
-                .reshape([rows,width,self.byte_classes])
-        };
-        // Attached passes own their graph; detached calls can reuse this projection.
-        if self.values.device().is_autodiff() {project()} else {self.byte_source_cache.get_or_init(project).clone()}
     }
 
     fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>,
@@ -289,7 +275,7 @@ impl SourcePointerContext {
             source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            document_ranges: self.document_ranges.clone(), products,byte_source_cache:self.byte_source_cache.clone()})
+            document_ranges: self.document_ranges.clone(), products})
     }
 
     pub fn without_autodiff(&self) -> Self {
@@ -367,6 +353,10 @@ pub struct PointerHead {
     pub subject_end_byte_query: Linear,
     pub object_start_byte_query: Linear,
     pub object_end_byte_query: Linear,
+    /// Source-side byte projection, initially the identity.
+    pub byte_source: Linear,
+    /// Weight on the offset part of a hidden start embedding, one value per role.
+    pub hidden_start_byte_scale: Param<Tensor<1>>,
     pub masks: Param<Tensor<2>>,
     pub none: Param<Tensor<1>>,
 }
@@ -384,6 +374,8 @@ impl PointerHead {
             object_end_out: LinearConfig::new(2 * hidden, hidden).init(device),
             subject_start_byte_query: square(), subject_end_byte_query: square(),
             object_start_byte_query: square(), object_end_byte_query: square(),
+            byte_source:Linear{weight:Param::from_tensor(Tensor::<2>::eye(hidden,device)),bias:None},
+            hidden_start_byte_scale:Initializer::Ones.init([2],device),
             masks: embedding.init([POINTER_FIELDS, hidden], device), none: embedding.init([hidden], device),
         }
     }
@@ -396,7 +388,7 @@ impl PointerHead {
     /// `span_band` condition on the exact same start distribution.
     pub(crate) fn features(&self, hidden: Tensor<3>, context: &SourcePointerContext,
         products:&crate::document_product::PreparedDocumentSource<'_>, start_embeddings: [Tensor<3>; 2], start_revealed: [Tensor<3>; 2],
-        token_priors: Option<&[Tensor<2>; POINTER_FIELDS]>) -> PointerFeatures {
+        token_priors: Option<&[Tensor<2>; POINTER_FIELDS]>, byte_source:&PreparedPointerSource) -> PointerFeatures {
         let [b, m, h] = hidden.dims();
         debug_assert_eq!(m,context.outside.dims()[1]);
         debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
@@ -415,15 +407,20 @@ impl PointerHead {
             }
             logits.mask_fill(outside.clone(), f32::NEG_INFINITY)
         };
+        let expected_start=|logits:Tensor<3>,role:usize|{
+            let scale=self.hidden_start_byte_scale.val().slice([role..role+1]).reshape([1,1,1]);
+            let values=context.values.clone()+byte_source.expected_offset.clone()*scale;
+            context.products.prepare(values).expected(softmax(logits,2).mask_fill(query_missing.clone(),0.0))
+        };
         let subject_start = score(&self.subject_start_query, hidden.clone(), SUBJECT_START);
-        let expected_subject_start = products.expected(softmax(subject_start.clone(),2).mask_fill(query_missing.clone(),0.0));
+        let expected_subject_start = expected_start(subject_start.clone(),0);
         let effective_subject_start = start_embeddings[0].clone() * start_revealed[0].clone()
             + expected_subject_start * (start_revealed[0].clone().neg() + 1.0);
         let subject_end_hidden = (hidden.clone() + self.subject_end_out.forward(gelu(self.subject_end_in.forward(
             Tensor::cat(vec![hidden.clone(), effective_subject_start, start_revealed[0].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
         let subject_end = score(&self.subject_end_query, subject_end_hidden.clone(), SUBJECT_END);
         let object_start = score(&self.object_start_query, hidden.clone(), OBJECT_START);
-        let expected_object_start = products.expected(softmax(object_start.clone(),2).mask_fill(query_missing.clone(),0.0));
+        let expected_object_start = expected_start(object_start.clone(),1);
         let effective_object_start = start_embeddings[1].clone() * start_revealed[1].clone()
             + expected_object_start * (start_revealed[1].clone().neg() + 1.0);
         let object_end_hidden = (hidden.clone() + self.object_end_out.forward(gelu(self.object_end_in.forward(
@@ -456,8 +453,33 @@ pub struct ByteProjection {
     pub source: Tensor<3>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedPointerSource {
+    pub byte_logits:Tensor<3>,
+    expected_offset:Tensor<3>,
+}
+
 impl ByteProjection {
-    pub fn new(byte_queries: &[Tensor<3>; POINTER_FIELDS], context: &SourcePointerContext) -> Self {
+    pub(crate) fn prepare_source(pointer:&PointerHead,context:&SourcePointerContext)->PreparedPointerSource {
+        let [rows,width,hidden]=context.values.dims();
+        let offsets=context.offset_features.clone();
+        // Apply the source map on the shared offset basis to avoid a hidden-by-hidden product
+        // for every source token. The conditioned circuit still uses the per-field query below.
+        let keys=offsets.clone().matmul(pointer.byte_source.weight.val().transpose()).transpose();
+        let byte_logits=(context.values.clone().reshape([rows*width,hidden]).matmul(keys)/(hidden as f64).sqrt())
+            .reshape([rows,width,context.byte_classes]);
+        let outside=context.byte_outside.clone();
+        let probabilities=softmax(byte_logits.clone().mask_fill(outside.clone(),f32::NEG_INFINITY)
+            .mask_fill(outside.clone().all_dim(2),0.0),2).mask_fill(outside,0.0);
+        // Positive NONE retains its own token embedding and has no hidden offset adjustment.
+        let positions=Tensor::<1,Int>::arange(0..width as i64,&context.values.device());
+        let none=positions.equal_elem(context.none as i64).reshape([1,width,1]);
+        let expected_offset=probabilities.matmul(offsets.unsqueeze_dim::<3>(0)).mask_fill(none,0.0);
+        PreparedPointerSource{byte_logits,expected_offset}
+    }
+
+    pub(crate) fn new(byte_queries: &[Tensor<3>; POINTER_FIELDS], context: &SourcePointerContext,
+        source:&PreparedPointerSource) -> Self {
         let hidden=context.values.dims()[2];
         let owners = byte_queries[0].dims()[0] * byte_queries[0].dims()[1];
         let classes = context.byte_classes;
@@ -466,7 +488,7 @@ impl ByteProjection {
         Self {
             query: Tensor::cat(byte_queries.iter().map(|query| query.clone().reshape([owners, hidden])
                 .matmul(offsets.clone()) / scale).collect(), 0).reshape([POINTER_FIELDS, owners, classes]),
-            source:context.byte_source(),
+            source:source.byte_logits.clone(),
         }
     }
 }
@@ -474,6 +496,65 @@ impl ByteProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h160_head_byte_source_identity_and_valid_offset_expectation_cpu() {
+        let device=Device::ndarray();
+        let layout=dre_core::DocumentLayout::one_document_per_row(&[1],2);
+        let plan=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+        let context=SourcePointerContext::new(&plan,float(vec![1.0,0.3,4.0,5.0],[1,2,2],&device),
+            &[SourcePointerDocument{row:0,document:0,first_token:0,text:"é",token_offsets:&[(0,2)]}],
+            float(vec![0.4,0.6],[2],&device)).unwrap();
+        let pointer=PointerHead::new(2,&device);
+        let prepared=ByteProjection::prepare_source(&pointer,&context);
+        let legacy=(context.values.clone().reshape([3,2]).matmul(context.offset_features.clone().transpose())
+            /2.0_f64.sqrt()).reshape([1,3,3]);
+        let values=|tensor:&Tensor<3>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(values(&prepared.byte_logits),values(&legacy));
+
+        let offsets=[0,2].map(|i|position_features(i,2).map(f64::from).collect::<Vec<_>>());
+        let masses=offsets.each_ref().map(|offset|((offset[0]+0.3*offset[1])/2.0_f64.sqrt()).exp());
+        let expected=(0..2).map(|feature|(masses[0]*offsets[0][feature]+masses[1]*offsets[1][feature])
+            /(masses[0]+masses[1])).collect::<Vec<_>>();
+        let actual=values(&prepared.expected_offset);
+        for (&value,reference) in actual[..2].iter().zip(expected) {
+            assert!((f64::from(value)-reference).abs()<2e-6);
+        }
+        assert_eq!(actual[2..],[0.0;4]);
+    }
+
+    #[test]
+    fn h160_head_hidden_start_offsets_use_the_warm_start_scale_and_reveal_flag_cpu() {
+        let device=Device::ndarray();
+        let layout=dre_core::DocumentLayout::one_document_per_row(&[1],1);
+        let plan=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+        let context=SourcePointerContext::new(&plan,float(vec![1.0,0.3],[1,1,2],&device),
+            &[SourcePointerDocument{row:0,document:0,first_token:0,text:"é",token_offsets:&[(0,2)]}],
+            Tensor::zeros([2],&device)).unwrap();
+        let mut pointer=PointerHead::new(2,&device);
+        let linear=|weights,bias|Linear{weight:Param::from_tensor(weights),bias:Some(Param::from_tensor(bias))};
+        let select=|rows,cols,row|{
+            Tensor::<2>::zeros([rows,cols],&device).slice_assign([row..row+1,0..1],Tensor::ones([1,1],&device))
+        };
+        pointer.subject_end_in=linear(select(5,4,2),Tensor::zeros([4],&device));
+        pointer.subject_end_out=linear(select(4,2,0),Tensor::zeros([2],&device));
+        pointer.subject_end_query.weight=Param::from_tensor(Tensor::<2>::eye(2,&device));
+        let prepared=ByteProjection::prepare_source(&pointer,&context);
+        let products=context.products.prepare(context.values.clone());
+        let features=|pointer:&PointerHead,revealed|pointer.features(Tensor::zeros([1,1,2],&device),
+            &context,&products,std::array::from_fn(|_|Tensor::ones([1,1,2],&device)),
+            std::array::from_fn(|_|Tensor::ones([1,1,1],&device)*revealed),None,&prepared)
+            .token[SUBJECT_END].to_data().try_to_vec_as::<f32>().unwrap();
+        let fresh_hidden=features(&pointer,0.0);
+        let fresh_visible=features(&pointer,1.0);
+        pointer.hidden_start_byte_scale=Initializer::Zeros.init([2],&device);
+        let lifted=features(&pointer,0.0);
+        let explicit=gelu(Tensor::<1>::from_floats([0.5],&device)).to_data().try_to_vec_as::<f32>().unwrap()[0]/2.0_f32.sqrt();
+        assert!((lifted[0]-explicit).abs()<1e-6);
+        assert!(fresh_hidden[0]>lifted[0]);
+        assert_eq!(features(&pointer,1.0),fresh_visible);
+    }
+
     #[test]
     fn triplet_source_spans_preserve_exact_utf8_and_documents_cpu() {
         let device=Device::ndarray();
