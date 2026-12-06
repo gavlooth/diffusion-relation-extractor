@@ -376,28 +376,14 @@ fn agreeing_aliases<'a>(state:&'a MaskedState,owner:usize,fact:&'a GoldTriplet,s
     }).map(|(index,_)|index)
 }
 
-/// H139/H145 targets each predicted reveal on own-trajectory rows against the assigned fact's
-/// canonical aliases. For unassigned slots on partial documents, partially revealed slots remain
-/// unscored (D4: they may still complete to an unlabelled fact); only a fully revealed (all 5
-/// fields) duplicate of a gold fact that ALSO has another distinct fully revealed keeper slot
-/// (`complete_keepers[g] == Some(k)` with `k != owner`) is marked wrong, so a sole complete
-/// occurrence is never taught to erase itself when a partially revealed slot claimed placement.
-fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,gold:&[GoldTriplet],complete_keepers:&[Option<usize>],complete:bool)
+/// A complete document's predicted reveals are scored against the assigned fact's canonical
+/// aliases, or against EMPTY when the content assignment leaves the slot free.
+fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>)
     ->Result<[Option<bool>;CHAIN_FIELDS],String>{
     let predicted=&state.revealed_indices()[owner];
     if predicted.iter().all(Option::is_none) {return Ok([None;CHAIN_FIELDS]);}
     let supplied=&state.supplied_indices()[owner];
     let Some(fact)=fact else {
-        if !complete {
-            let full=state.owner_conditioning(owner);
-            let is_complete_duplicate=full.iter().all(Option::is_some)
-                &&full[0]!=Some(state.no_relation)
-                &&gold.iter().zip(complete_keepers).any(|(fact,&keeper)|
-                    keeper.is_some_and(|k|k!=owner)&&agreeing_aliases(state,owner,fact,&full).next().is_some());
-            return Ok(std::array::from_fn(|field|{
-                (is_complete_duplicate&&supplied[field].is_none()).then_some(predicted[field]).flatten().map(|_|true)
-            }));
-        }
         return Ok(std::array::from_fn(|field|{
             let empty=if field==0 {state.no_relation}else{state.reference().inactive_index(owner)};
             (supplied[field].is_none()).then_some(predicted[field]).flatten().map(|value|value!=empty)
@@ -415,6 +401,107 @@ fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,gold:
             else {aliases.iter().any(|alias|alias[field]==value)};
         Some(!agrees)
     }))
+}
+
+/// H154: score compatible final placements and complete repeats of known facts on partial rows.
+/// The content matcher can assign a free slot using only its supplied values. A revision label
+/// needs the final selected alias to agree with the slot's predictions too.
+fn partial_remask_targets(
+    state: &MaskedState,
+    owners: std::ops::Range<usize>,
+    placed: &[Option<(usize, usize)>],
+    gold: &[GoldTriplet],
+    targets: &mut [[Option<bool>; CHAIN_FIELDS]],
+) -> Result<(), String> {
+    let shown = owners
+        .clone()
+        .map(|owner| state.owner_conditioning(owner))
+        .collect::<Vec<_>>();
+    let complete = |fields: &[Option<usize>; CHAIN_FIELDS]| {
+        fields[0] != Some(state.no_relation) && fields.iter().all(Option::is_some)
+    };
+    let mut compatible = vec![false; shown.len()];
+    let mut witnesses = vec![None; gold.len()];
+    for (slot, (owner, &placement)) in owners.clone().zip(placed).enumerate() {
+        let fields = &shown[slot];
+        if fields[0] == Some(state.no_relation) || fields.iter().all(Option::is_none) {
+            continue;
+        }
+        let Some((fact, alias)) = placement else {
+            continue;
+        };
+        let assignment = GoldTriplet::assignment(&gold[fact].alternatives[alias]);
+        let canonical = state.canonical_assignment(owner, &assignment)?;
+        if fields
+            .iter()
+            .zip(canonical)
+            .all(|(shown, value)| shown.is_none_or(|shown| shown == value))
+        {
+            compatible[slot] = true;
+            if complete(fields) {
+                witnesses[fact] = Some(slot);
+            }
+        }
+    }
+    // Prefer a complete assigned witness. If none exists, protect the first complete occurrence
+    // in creation order, including when a partial slot received the content assignment.
+    let mut repeats = vec![false; shown.len()];
+    for (slot, owner) in owners.clone().enumerate() {
+        let fields = &shown[slot];
+        if !complete(fields) {
+            continue;
+        }
+        for (fact, witness) in gold.iter().zip(&mut witnesses) {
+            if agreeing_aliases(state, owner, fact, fields)
+                .next()
+                .is_some()
+            {
+                repeats[slot] = true;
+                witness.get_or_insert(slot);
+            }
+        }
+    }
+    for slot in witnesses.into_iter().flatten() {
+        repeats[slot] = false;
+    }
+    for (slot, (owner, target)) in owners.zip(targets).enumerate() {
+        let label = if compatible[slot] {
+            Some(false)
+        } else if repeats[slot] {
+            Some(true)
+        } else {
+            None
+        };
+        *target = std::array::from_fn(|field| {
+            if state.revealed_indices()[owner][field].is_some()
+                && state.supplied_indices()[owner][field].is_none()
+            {
+                label
+            } else {
+                None
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Use the post-opening owners in creation order to fill the pre-opening logit's target row.
+/// The output slice covers only existing owners. Slot growth carries their observations by ID.
+fn complete_remask_targets(
+    state: &MaskedState,
+    first_owner: usize,
+    placed: &[Option<(usize, usize)>],
+    gold: &[GoldTriplet],
+    targets: &mut [[Option<bool>; CHAIN_FIELDS]],
+) -> Result<(), String> {
+    for (slot, (target, placement)) in targets.iter_mut().zip(placed).enumerate() {
+        *target = remask_targets(
+            state,
+            first_owner + slot,
+            placement.map(|(fact, _)| &gold[fact]),
+        )?;
+    }
+    Ok(())
 }
 
 /// Per-document BCE, averaged over labelled reveals, with no derivative on other fields.
@@ -1090,13 +1177,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let pre_profile=dre_core::profile::component("attached_pre_opening",||device.clone());
         let before=counts.clone();
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
-        let queries=slots.plan.slots_per_row();
+        let pre_queries=slots.plan.slots_per_row();
         let mut revision_rows = vec![false; rows];
         let mut revision_owners = Vec::new();
         if !read_counts {
             for (row, _) in docs.iter().enumerate().filter(|(_, doc)| doc.own) {
                 let first = revision_owners.len();
-                revision_owners.extend((row*queries..row*queries+before[row]).filter(|&owner| {
+                revision_owners.extend((row*pre_queries..row*pre_queries+before[row]).filter(|&owner| {
                     state.revealed_indices()[owner].iter().zip(&state.supplied_indices()[owner])
                         .any(|(revealed, supplied)| revealed.is_some() && supplied.is_none())
                 }));
@@ -1131,31 +1218,17 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
-        let mut revisions=pre.remask_logits.as_ref().map(|_|vec![[None;CHAIN_FIELDS];rows*queries]);
+        let mut revisions=pre.remask_logits.as_ref().map(|_|vec![[None;CHAIN_FIELDS];rows*pre_queries]);
         let final_inputs=if read_counts {
             let denoiser=plain_denoiser.as_ref().unwrap_or(&model.denoiser);
             Some(denoiser.count_law_inputs(&slots.plan,&pre.context,&pre,plain_state.as_ref().unwrap_or(&state),&priors)?)
         } else {None};
         for (row,doc) in docs.iter().enumerate(){
-            let owners=row*queries..row*queries+before[row];
-            let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners,&doc.gold)}else{[doc.survivors.len(),0,0]};
-            if let Some(revisions)=&mut revisions && revision_rows[row] {
-                let owners=row*queries..row*queries+before[row];
+            let owners=row*pre_queries..row*pre_queries+before[row];
+            let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners.clone(),&doc.gold)}else{[doc.survivors.len(),0,0]};
+            if let Some(revisions)=&mut revisions && revision_rows[row] && !doc.complete {
                 let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,None,rng_seed,doc.key);
-                let mut complete_keepers=vec![None;doc.gold.len()];
-                for owner in owners.clone() {
-                    let full=state.owner_conditioning(owner);
-                    if full.iter().all(Option::is_some)&&full[0]!=Some(state.no_relation) {
-                        for (g,fact) in doc.gold.iter().enumerate() {
-                            if complete_keepers[g].is_none()&&agreeing_aliases(&state,owner,fact,&full).next().is_some() {
-                                complete_keepers[g]=Some(owner);
-                            }
-                        }
-                    }
-                }
-                for (owner,placement) in owners.zip(placed) {
-                    revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),&doc.gold,&complete_keepers,doc.complete)?;
-                }
+                partial_remask_targets(&state,owners.clone(),&placed,&doc.gold,&mut revisions[owners])?;
             }
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
             let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
@@ -1187,13 +1260,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             result.count_states=count_states;
             return Ok(result);
         }
-        let (revision_loss,has_revision_loss)=if let (Some(logits),Some(targets))=(pre.remask_logits.as_ref(),revisions.as_ref()) {
-            let scored_count=targets.iter().flatten().filter(|target|target.is_some()).count();
-            metric[M::RemaskTargets as usize]+=scored_count as f32;
-            metric[M::WrongRevealedFields as usize]+=targets.iter().flatten().filter(|&&target|target==Some(true)).count() as f32;
-            if scored_count>0 {(remask_loss(logits.clone(),targets),true)}
-            else {(Tensor::zeros([rows],device),false)}
-        }else{(Tensor::zeros([rows],device),false)};
+        let revision_logits=pre.remask_logits.clone();
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
@@ -1201,13 +1268,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let marginals=pre.own_canonical_marginals(pre_state,pre_state.reference())?;
             // Documents without the coin keep no soft mask.
             let mask=pre.soft_mask(&marginals,pre_state.reference())
-                .kept(&(0..rows*queries).map(|owner|soft_rows.contains(&(owner/queries))).collect::<Vec<_>>());
+                .kept(&(0..rows*pre_queries).map(|owner|soft_rows.contains(&(owner/pre_queries))).collect::<Vec<_>>());
             let mask=if plain_pre {mask.for_device(true)} else {mask};
             #[cfg(test)]
             let mask=if CLOSED_SOFT_INPUT.with(std::cell::Cell::get){mask.with_input_closed()}else{mask};
             state=state.with_soft_mask(mask);
         } else if let Some(previous)=state.soft_mask(){
-            let no_feedback=previous.kept(&vec![false;rows*queries]);
+            let no_feedback=previous.kept(&vec![false;rows*pre_queries]);
             state=state.with_soft_mask(no_feedback);
         }
         let mut after=before.clone();
@@ -1272,8 +1339,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             for row in 0..rows {
                 if after[row]==0 {continue;}
                 let doc=&docs[row];
-                let placed=placed_facts(&state,row*queries..row*queries+after[row],&doc.gold,&doc.order,
+                let first_owner=row*queries;
+                let placed=placed_facts(&state,first_owner..first_owner+after[row],&doc.gold,&doc.order,
                     (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key);
+                if let Some(revisions)=&mut revisions && revision_rows[row] && doc.complete {
+                    let first_pre_owner=row*pre_queries;
+                    complete_remask_targets(&state,first_owner,&placed,&doc.gold,
+                        &mut revisions[first_pre_owner..first_pre_owner+before[row]])?;
+                }
                 matched[row]=placed.iter().flatten().count();
                 let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none);
                 positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;
@@ -1341,6 +1414,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             drop(metrics_profile);
         }
         let loss_profile=dre_core::profile::component("attached_loss_linker",||device.clone());
+        let (revision_loss,has_revision_loss)=if let (Some(logits),Some(targets))=(revision_logits,revisions.as_ref()) {
+            let scored_count=targets.iter().flatten().filter(|target|target.is_some()).count();
+            metric[M::RemaskTargets as usize]+=scored_count as f32;
+            metric[M::WrongRevealedFields as usize]+=targets.iter().flatten().filter(|&&target|target==Some(true)).count() as f32;
+            if scored_count>0 {(remask_loss(logits,targets),true)}
+            else {(Tensor::zeros([rows],device),false)}
+        }else{(Tensor::zeros([rows],device),false)};
         let count=Tensor::cat(count_terms,0);
         let nll=content+count.clone();
         // Simplification T09 (paper rule / task adaptation): inverse-time weighting applies only
