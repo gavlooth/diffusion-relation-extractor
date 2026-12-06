@@ -7,9 +7,12 @@
 //! row's largest (linear f32 spans about 87 nats; a leaf at decoding temperature 0.1 can
 //! span more than that across states). Only the transfer's matrix product is linear.
 use burn::prelude::*;
+use burn::tensor::IndexingUpdateOp;
+use std::sync::Arc;
 
 use crate::chain_circuit::CHAIN_FIELDS;
 use crate::chain_log_product::{log_product, log_product_derivative, log_product_masses};
+use crate::chain_partial::{OrderedEndpoints, OrderedLeafChunk, OrderedPair};
 
 /// Smallest positive normal f32; masses at or below zero read as −∞ in log space.
 const TINY: f32 = f32::MIN_POSITIVE;
@@ -182,6 +185,11 @@ impl SlotTransfers {
     }
 
     fn documents(&self)->usize { self.gates[0].documents() }
+
+    pub(crate) fn ordered_shape(&self) -> (usize, usize, usize) {
+        let gate = &self.gates[0];
+        (gate.documents(), gate.groups, gate.log_normaliser.dims()[1])
+    }
 }
 
 #[derive(Debug,Clone)]
@@ -636,6 +644,9 @@ pub(crate) struct SlotProgram {
     pub outputs: usize,
     pub masks: Vec<Vec<usize>>,
     pub endpoint_masks:Vec<Vec<crate::pointer::PointerEndpoint>>,
+    /// Ordered subject and object rows. The stream retains source coordinates and field
+    /// predicates, producing rectangles only while a slot uses them.
+    pub ordered: [Vec<OrderedPair>; 2],
 }
 
 impl SlotProgram {
@@ -646,12 +657,16 @@ impl SlotProgram {
         let (mut sources, mut gates, mut targets, mut plain_documents) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut owners: [Vec<usize>; 3] = Default::default();
         let mut leaves: [Vec<Vec<Tensor<2>>>; 3] = Default::default();
+        let mut ordered: [Vec<OrderedPair>; 2] = Default::default();
         for (k, program) in programs.iter().enumerate() {
             let (rows, shift) = (sources.len(), k * documents);
             sources.extend(program.sources.iter().map(|&source| source + shift));
             gates.extend(program.gates.iter().map(|&gate| gate + shift));
             plain_documents.extend(program.plain_documents.iter().map(|&document| document + shift));
             targets.extend(program.targets.iter().map(|links| links.iter().map(|&(target, weight)| (target + shift, weight)).collect::<Vec<_>>()));
+            for (target, pairs) in ordered.iter_mut().zip(&program.ordered) {
+                target.extend(pairs.iter().cloned().map(|mut pair| { pair.owner += rows; pair }));
+            }
             for (segment, part) in program.segments.iter().enumerate() {
                 owners[segment].extend(part.owners.iter().map(|&row| row + rows));
                 if leaves[segment].is_empty() { leaves[segment] = vec![Vec::new(); part.leaves.len()]; }
@@ -661,7 +676,7 @@ impl SlotProgram {
         let mut owners = owners.into_iter();
         let mut leaves = leaves.into_iter();
         SlotProgram {
-            sources, gates, targets, plain_documents, outputs: programs.len() * documents, masks: Vec::new(), endpoint_masks: Vec::new(),
+            sources, gates, targets, plain_documents, outputs: programs.len() * documents, masks: Vec::new(), endpoint_masks: Vec::new(), ordered,
             segments: std::array::from_fn(|_| Segment {
                 owners: owners.next().expect("three segments"),
                 leaves: leaves.next().expect("three segments").into_iter().map(|sides| Tensor::cat(sides, 0)).collect(),
@@ -741,11 +756,51 @@ pub(crate) struct SegmentTape {
     pub(crate) second: Option<(Tensor<2>, Tensor<1>)>,
 }
 
+pub(crate) type Message = (Tensor<2>, Tensor<1>);
+
+fn message_row(message: &Message, row: usize) -> Message {
+    (message.0.clone().narrow(0,row,1), message.1.clone().narrow(0,row,1))
+}
+
+fn repeat_message(message: Message, rows: usize) -> Message {
+    let states = message.0.dims()[1];
+    (message.0.expand([rows,states]), message.1.expand([rows]))
+}
+
+fn ordered_entries_after_gate(segment: usize, chunk: &OrderedLeafChunk<'_>, gated: &SlotTransfers,
+    document: usize, start: Message) -> (Message, Message) {
+    let count = chunk.points.len();
+    let device = start.0.device();
+    let entry_layout = Layout::new(&vec![document; count], gated.documents(), &device);
+    let (a, s) = repeat_message(start, count);
+    let first = weigh(a, s, chunk.leaves[0].clone());
+    let (a, s) = gated.at(2 * segment).forward_message(first.clone(), &entry_layout);
+    (first, weigh(a, s, chunk.leaves[1].clone()))
+}
+
+/// Recompute a selected row's current rectangles for FFBS from its pre-transfer tape.
+pub(crate) fn ordered_entry_messages(segment: usize, chunk: &OrderedLeafChunk<'_>, gated: &SlotTransfers,
+    document: usize, before: Message) -> (Message, Message) {
+    let layout = Layout::new(&[document], gated.documents(), &before.0.device());
+    let start = gated.at(2 * segment - 1).forward_message(before, &layout);
+    ordered_entries_after_gate(segment, chunk, gated, document, start)
+}
+
+fn add_ordered_entries(total: &mut Message, owner: usize, values: Message) {
+    let states = values.0.dims()[1];
+    let device = values.0.device();
+    let mass = log_sum_dim(log_masses(values), 0);
+    let joined = add_messages(message_row(total, owner), renormalise(mass, Tensor::zeros([1], &device)));
+    total.0 = total.0.clone().slice_assign([owner..owner+1, 0..states], joined.0);
+    total.1 = total.1.clone().slice_assign([owner..owner+1], joined.1);
+}
+
 /// Every row's message after o₁ `[rows,S]` with its scale; with `tape` each segment's
 /// messages are recorded for the backward sweep.
 pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, gated: &SlotTransfers,
     mut tape: Option<&mut Vec<SegmentTape>>) -> (Tensor<2>, Tensor<1>) {
     let device = x.device();
+    let states = x.dims()[1];
     let rows = program.sources.len();
     let documents = gated.documents();
     let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], &device);
@@ -759,24 +814,30 @@ pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
         }
         let links: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
         let links = Links::new(&links, rows, &device);
-        if segment.owners.is_empty() {
-            if let Some(tape) = tape.as_mut() { tape.push(SegmentTape { before, first: None, second: None }); }
-            (x_rows, scale_rows) = combine(x_rows, scale_rows, &links);
-            continue;
-        }
-        let entries = index(&segment.owners);
-        let (mut y, mut s) = weigh(x_rows.clone().select(0, entries.clone()), scale_rows.clone().select(0, entries),
-            segment.leaves[0].clone());
-        let first = (y.clone(), s.clone());
+        let mut first = None;
         let mut second = None;
-        if let Some(leaf) = segment.leaves.get(1) {
-            let owners: Vec<usize> = segment.owners.iter().map(|&row| program.gates[row]).collect();
-            (y, s) = gated.at(2*k).forward_message((y, s), &Layout::new(&owners, documents, &device));
-            (y, s) = weigh(y, s, leaf.clone());
-            second = Some((y.clone(), s.clone()));
-        }
-        if let Some(tape) = tape.as_mut() { tape.push(SegmentTape { before, first: Some(first), second }); }
-        (x_rows, scale_rows) = combine(y, s, &links);
+        let after_gate = (x_rows, scale_rows);
+        let mut sum = if segment.owners.is_empty() { nothing(rows, states, &device) } else {
+            let entries = index(&segment.owners);
+            let (mut y, mut s) = weigh(after_gate.0.clone().select(0, entries.clone()), after_gate.1.clone().select(0, entries),
+                segment.leaves[0].clone());
+            if tape.is_some() { first = Some((y.clone(), s.clone())); }
+            if let Some(leaf) = segment.leaves.get(1) {
+                let owners: Vec<usize> = segment.owners.iter().map(|&row| program.gates[row]).collect();
+                (y, s) = gated.at(2*k).forward_message((y, s), &Layout::new(&owners, documents, &device));
+                (y, s) = weigh(y, s, leaf.clone());
+                if tape.is_some() { second = Some((y.clone(), s.clone())); }
+            }
+            combine(y, s, &links)
+        };
+        program.visit_ordered_chunks(k,None,gated,|chunk| {
+            let owner = chunk.owner;
+            let (_, after) = ordered_entries_after_gate(k,&chunk,gated,program.gates[owner],message_row(&after_gate,owner));
+            add_ordered_entries(&mut sum,owner,after);
+            true
+        });
+        if let Some(tape) = tape.as_mut() { tape.push(SegmentTape { before, first, second }); }
+        (x_rows, scale_rows) = sum;
     }
     (x_rows, scale_rows)
 }
@@ -971,6 +1032,7 @@ pub(crate) struct Derivatives {
     pub complements: [Option<ComplementDerivatives>; 5],
     pub endpoint_values: [Option<EndpointDerivatives>; 5],
     pub endpoint_complements: [Option<EndpointComplementDerivatives>; 5],
+    pub ordered_endpoints: [Option<OrderedEndpointDerivatives>; 5],
     /// `[D,Q,1|5,G,G]` the transition gates E (through the products and the normalisers n), and the
     /// initial gates `[D,S]`; formed with `Differentiate::gates`.
     pub gates: Option<Tensor<5>>,
@@ -1002,6 +1064,135 @@ pub(crate) struct EndpointDerivatives {
     pub derivative: Tensor<2>,
 }
 pub(crate) struct EndpointComplementDerivatives {pub entries:Vec<(usize,usize,Vec<crate::pointer::PointerEndpoint>,bool)>,pub derivative:Tensor<2>}
+
+struct OrderedAliasRows {
+    geometry: Arc<OrderedEndpoints>,
+    mass: Option<Tensor<1>>,
+}
+
+/// Endpoint result gradients, rather than a retained state vector per rectangle. Byte masses
+/// use one scalar per legal alias; state axes remain only on the shared token table and normalisers.
+pub(crate) struct OrderedEndpointDerivatives {
+    aliases: Vec<Option<OrderedAliasRows>>,
+    shape: [usize; 4],
+    table: Option<Tensor<2>>,
+    normaliser: Option<Tensor<2>>,
+}
+
+impl OrderedEndpointDerivatives {
+    fn new(shape: [usize; 4], states: usize, log: bool, device: &Device) -> Self {
+        let [documents, slots, tokens, _] = shape;
+        Self { aliases: (0..documents).map(|_| None).collect(), shape,
+            table: (!log).then(|| Tensor::zeros([documents * tokens, states], device)),
+            normaliser: (!log).then(|| Tensor::zeros([documents * slots, states], device)) }
+    }
+
+    fn add_chunk(&mut self, chunk: &OrderedLeafChunk<'_>, side: usize, derivative: Tensor<2>, log: bool) {
+        let (document, slot) = chunk.document_slot();
+        let [_, slots, tokens, _] = self.shape;
+        let device = derivative.device();
+        let index = |values: Vec<i32>| {
+            let count = values.len();
+            crate::plan::int(values, [count], &device)
+        };
+        if let Some(normaliser) = self.normaliser.take() {
+            let owners = index(vec![(document * slots + slot) as i32]);
+            self.normaliser = Some(normaliser.select_assign(0,owners,derivative.clone().sum_dim(0).neg(),IndexingUpdateOp::Add));
+        }
+        let legal = &chunk.geometry.aliases;
+        let alias = self.aliases[document].get_or_insert_with(|| OrderedAliasRows {
+            geometry: Arc::clone(chunk.geometry),
+            mass: Some(Tensor::full([slots * legal.len()], if log { f32::NEG_INFINITY } else { 0.0 }, &device)),
+        });
+        let table = &mut self.table;
+        chunk.visit_alias_masses(side, derivative, log, |points, mass| {
+            let selected: Vec<i32> = points.iter().map(|&(_, _, point)| {
+                let at = legal.binary_search(&point).expect("ordered point is in the source domain");
+                (slot * legal.len() + at) as i32
+            }).collect();
+            let previous = alias.mass.take().expect("ordered alias masses");
+            let updated = if log {
+                let mut unique = selected.clone();
+                unique.sort_unstable();
+                unique.dedup();
+                let to = selected.iter().map(|at| unique.binary_search(at).unwrap()).collect::<Vec<_>>();
+                let terms = log_total(mass).reshape([points.len(),1]);
+                let rows = log_scatter(terms,&to,unique.len()).reshape([unique.len()]);
+                let at = index(unique);
+                let merged = log_add(previous.clone().select(0,at.clone()),rows);
+                previous.select_assign(0,at,merged,IndexingUpdateOp::Assign)
+            } else {
+                let at = index(points.iter().map(|&(_, _, p)| (document * tokens + p.token) as i32).collect());
+                let old = table.take().expect("a gradient has a token table");
+                *table = Some(old.select_assign(0,at,mass.clone(),IndexingUpdateOp::Add));
+                previous.select_assign(0,index(selected),mass.sum_dim(1).reshape([points.len()]),IndexingUpdateOp::Add)
+            };
+            alias.mass = Some(updated);
+        });
+    }
+
+    fn visit_alias_tiles(&self, device: &Device, mut visit: impl FnMut(Tensor<1,Int>, Tensor<1>)) {
+        let [_,slots,tokens,bytes] = self.shape;
+        for (document, rows) in self.aliases.iter().enumerate() {
+            let Some(rows) = rows else { continue; };
+            let legal = &rows.geometry.aliases;
+            let mass = rows.mass.as_ref().expect("ordered alias masses");
+            // A million indices or values takes 4 MiB, capped only for temporary workspace.
+            let tile = ((1 << 20) / legal.len()).max(1);
+            for start in (0..slots).step_by(tile) {
+                let end = (start + tile).min(slots);
+                let selected = (start..end).flat_map(|slot| {
+                    let base = (document * slots + slot) * tokens * bytes;
+                    legal.iter().map(move |point| i32::try_from(base + point.token * bytes + point.byte_offset)
+                        .expect("ordered endpoint alias index fits i32"))
+                }).collect::<Vec<_>>();
+                let count = selected.len();
+                let at = crate::plan::int(selected,[count],device);
+                let values = mass.clone().narrow(0,start*legal.len(),count);
+                visit(at, values);
+            }
+        }
+    }
+
+    /// Merge compact log masses into the existing posterior result. The tiled indices
+    /// need no separate padded alias plane.
+    pub(crate) fn merge_aliases(&self, alias: Tensor<4>) -> Tensor<4> {
+        assert_eq!(alias.dims(),self.shape);
+        let device = alias.device();
+        let mut output = Some(alias.reshape([self.shape.iter().product::<usize>()]));
+        self.visit_alias_tiles(&device,|at,values| {
+            let old = output.take().expect("alias result");
+            let values = log_add(old.clone().select(0,at.clone()),values);
+            output = Some(old.select_assign(0,at,values,IndexingUpdateOp::Assign));
+        });
+        output.expect("alias result").reshape(self.shape)
+    }
+
+    /// Token gradient, merged scaled byte gradient, positive table contribution, and
+    /// negative normaliser contribution. Scatter into the byte result once, so the
+    /// unscaled alias masses can stay compact.
+    pub(crate) fn into_gradients(mut self, existing_bytes: Option<Tensor<4>>, temperature: f32, device: &Device)
+        -> (Tensor<3>,Tensor<4>,Tensor<3>,Tensor<3>) {
+        let [documents,slots,tokens,bytes] = self.shape;
+        let tokens_len=documents*slots*tokens;
+        let mut token_gradient=Some(Tensor::<1>::zeros([tokens_len],device));
+        let mut bytes_gradient=Some(existing_bytes.unwrap_or_else(|| Tensor::zeros(self.shape,device))
+            .reshape([tokens_len*bytes]));
+        self.visit_alias_tiles(device,|at,values| {
+            let token_at=at.clone().div_scalar(bytes as i64);
+            let old=token_gradient.take().expect("token gradient");
+            token_gradient=Some(old.select_assign(0,token_at,values.clone(),IndexingUpdateOp::Add));
+            let old=bytes_gradient.take().expect("byte gradient");
+            bytes_gradient=Some(old.select_assign(0,at,values/f64::from(temperature),IndexingUpdateOp::Add));
+        });
+        let table = self.table.take().expect("ordered endpoint table gradient");
+        let states = table.dims()[1];
+        let normaliser = self.normaliser.take().expect("ordered endpoint normaliser gradient");
+        (token_gradient.expect("token gradient").reshape([documents,slots,tokens]),
+            bytes_gradient.expect("byte gradient").reshape(self.shape),
+            table.reshape([documents,tokens,states]),normaliser.reshape([documents,slots,states]))
+    }
+}
 
 /// What a differentiating sweep needs beyond the inputs: whether it is a posterior query, which
 /// forms only the leaf and EMPTY posteriors, as log masses so a value keeps its mass however far
@@ -1048,6 +1239,7 @@ struct Sweep<'a> {
     complements: [Option<ComplementDerivatives>; 5],
     endpoint_values: [Option<EndpointDerivatives>; 5],
     endpoint_complements: [Option<EndpointComplementDerivatives>; 5],
+    ordered_endpoints: [Option<OrderedEndpointDerivatives>; 5],
     empty:Vec<Tensor<2>>,
     transition: Option<Tensor<3>>,
     log_transition: [Option<Tensor<3>>; CHAIN_FIELDS],
@@ -1108,6 +1300,14 @@ impl Sweep<'_> {
             Some(sum) => sum + value,
             None => value,
         });
+    }
+
+    fn ordered_endpoint(&mut self, field: usize, chunk: &OrderedLeafChunk<'_>, side: usize, derivative: Tensor<2>) {
+        let bank = chunk.bank(side);
+        let shape = bank.byte_log_probabilities.as_ref().expect("ordered endpoint byte law").dims();
+        let (states,log,device) = (self.transfer.states,self.log,derivative.device());
+        self.ordered_endpoints[field].get_or_insert_with(|| OrderedEndpointDerivatives::new(shape,states,log,&device))
+            .add_chunk(chunk,side,derivative,log);
     }
 
     /// Whether a transfer's adjoint records anything beyond the message (`transfer`); otherwise
@@ -1242,6 +1442,7 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
     for k in (0..3).rev() {
         let segment = &program.segments[k];
         let segment_tape = tape.as_ref().map(|tape| &tape[k]);
+        let row_output = (b.clone(),s.clone());
         if segment.owners.is_empty() {
             (b, s) = nothing(rows, states, &device);
         } else {
@@ -1276,6 +1477,41 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
             (b, s) = combine(e, es, &Links::new(&links, rows, &device));
         }
         if k > 0 {
+            if !program.ordered[k-1].is_empty() {
+                let edge = 2*k;
+                let after_gate = segment_tape.map(|tape| gated.at(edge-1)
+                    .forward_message(tape.before.clone(),&row_layout));
+                let mut sum = (b,s);
+                program.visit_ordered_chunks(k,None,gated,|chunk| {
+                    let owner = chunk.owner;
+                    let count = chunk.points.len();
+                    let document = program.gates[owner];
+                    let documents_of_entries = vec![document; count];
+                    let layout = Layout::new(&documents_of_entries,documents,&device);
+                    let entry_owners = index(&documents_of_entries);
+                    let forward = after_gate.as_ref().map(|input|
+                        ordered_entries_after_gate(k,&chunk,gated,document,message_row(input,owner)));
+                    let (mut e,mut es) = repeat_message(message_row(&row_output,owner),count);
+                    if let (Some(sweep),Some((_,second))) = (sweep.as_deref_mut(),&forward) {
+                        let derivative = sweep.posterior(second,&e,&es,Some(&entry_owners));
+                        sweep.ordered_endpoint(edge,&chunk,1,derivative);
+                    }
+                    (e,es) = weigh(e,es,chunk.leaves[1].clone());
+                    (e,es) = match (sweep.as_deref_mut(),&forward) {
+                        (Some(sweep),Some((first,_))) if sweep.records_transfers() =>
+                            sweep.transfer(edge,gated.at(edge),&layout,Some(&entry_owners),first,e,es),
+                        _ => gated.at(edge).backward_message((e,es),&layout),
+                    };
+                    if let (Some(sweep),Some((first,_))) = (sweep.as_deref_mut(),&forward) {
+                        let derivative = sweep.posterior(first,&e,&es,Some(&entry_owners));
+                        sweep.ordered_endpoint(edge-1,&chunk,0,derivative);
+                    }
+                    (e,es) = weigh(e,es,chunk.leaves[0].clone());
+                    add_ordered_entries(&mut sum,owner,(e,es));
+                    true
+                });
+                (b,s) = sum;
+            }
             let edge=2*k-1;
             (b, s) = match (sweep.as_deref_mut(), segment_tape) {
                 (Some(sweep), Some(tape)) if sweep.records_transfers() => sweep.transfer(edge,gated.at(edge), &row_layout, Some(&row_owners), &tape.before, b, s),
@@ -1366,7 +1602,8 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let device = inputs.gates.device();
     if slots==0 {return Backward {empty_beta:Vec::new(),derivatives:differentiate.map(|d|Derivatives {
         leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),values:Default::default(),complements:Default::default(),
-        endpoint_values:Default::default(),endpoint_complements:Default::default(),gates:(!d.posterior).then(||Tensor::zeros(inputs.gates.dims(),&device)),
+        endpoint_values:Default::default(),endpoint_complements:Default::default(),ordered_endpoints:Default::default(),
+        gates:(!d.posterior).then(||Tensor::zeros(inputs.gates.dims(),&device)),
         log_transition:(!d.posterior&&transfer.weights.len()>1).then(||Tensor::zeros([documents,CHAIN_FIELDS,states,states],&device)),
         initial_gates:(!d.posterior).then(||Tensor::zeros([documents,states],&device)),empty:Tensor::zeros([documents,0,states],&device),
         flows:d.flows.then(||DocumentFlows {initial:Tensor::zeros([documents,states],&device),transition:Tensor::zeros([documents,states,states],&device)})
@@ -1377,7 +1614,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let mut sweep = differentiate.map(|Differentiate { posterior, flows }| Sweep {
         transfer, log_z: forward.log_evidence.clone(), documents, gates: !posterior, flows, log: posterior,
         gate_edges:inputs.gates.dims()[2],gate_gradient:Default::default(),
-        leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),endpoint_values:Default::default(),endpoint_complements:Default::default(),
+        leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),endpoint_values:Default::default(),endpoint_complements:Default::default(),ordered_endpoints:Default::default(),
         empty:Vec::new(), transition: None, log_transition:Default::default(),
         track_log_transition:!posterior&&transfer.weights.len()>1,flow_factors:Default::default(),
     });
@@ -1465,6 +1702,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
             values: std::mem::take(&mut sweep.values), complements: std::mem::take(&mut sweep.complements),
             endpoint_values: std::mem::take(&mut sweep.endpoint_values),
             endpoint_complements:std::mem::take(&mut sweep.endpoint_complements),
+            ordered_endpoints:std::mem::take(&mut sweep.ordered_endpoints),
             gates: sweep.gates.then(|| Tensor::<4>::stack::<5>(gates, 1)), log_transition, initial_gates, empty, flows,
         }
     });
@@ -1633,6 +1871,7 @@ mod tests {
             masks: Vec::new(),
             endpoint_masks: Vec::new(),
             plain_documents: vec![0],
+            ordered: Default::default(),
         });
 
         // Independent dense recursion. Index the raw scores at each edge, and

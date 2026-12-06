@@ -443,6 +443,112 @@ fn h158_ordered_pair_draws_and_slot_queries_use_raw_byte_order_cpu() {
     assert!(answers.log_evidence[4].is_finite(),"positive NONE");
 }
 
+#[test]
+fn h158_streaming_ordered_pair_ffbs_keeps_the_keyed_draw_across_chunks_cpu() {
+    use crate::chain_partial::ORDERED_TEST_CHUNK_ROWS;
+    use crate::pointer::SourceToken;
+    use std::sync::Arc;
+
+    let mut call=with_bytes(documents(&[2],2,4,3,&Device::cpu()),3);
+    let source=vec![
+        Some(SourceToken{document:0,start:0,end:2,valid_offsets:vec![0,1,2]}),
+        Some(SourceToken{document:0,start:2,end:4,valid_offsets:vec![0,1,2]}),
+        None,
+    ];
+    call.endpoint_order=Some(EndpointOrder::new(Arc::new(vec![Arc::new(source)]),vec![(0,0,1)]));
+    let mut evidence=ChainEvidence::hidden(2);
+    evidence.ordered_endpoints=true;
+    evidence.fields[0][RELATION]=FieldEvidence::Values(vec![1]);
+    let draw=|chunk|{
+        ORDERED_TEST_CHUNK_ROWS.with(|rows|{
+            let previous=rows.replace(chunk);
+            let pass=call.condition_pass(std::slice::from_ref(&evidence));
+            let samples=[8,51,190].map(|seed|{
+                let uniforms=ChainUniforms::from_seed(seed,call.documents());
+                let sample=call.sample(&pass,&uniforms);
+                let doc=&sample.documents[0];
+                (doc.count,doc.facts.clone(),doc.endpoints.clone())
+            });
+            rows.set(previous);
+            samples
+        })
+    };
+    let reference=draw(None);
+    assert_eq!(draw(Some(1)),reference);
+    for (_,facts,endpoints) in reference {
+        assert_eq!(facts[0][RELATION],1);
+        for pair in endpoints[0].chunks_exact(2) {
+            if pair[0].token<2&&pair[1].token<2 {
+                let raw=|point:&PointerEndpoint|2*point.token+point.byte_offset;
+                assert!(raw(&pair[0])<raw(&pair[1]));
+            }
+        }
+    }
+}
+
+#[test]
+fn h158_streaming_ordered_pair_byte_draws_match_the_copied_bank_cpu() {
+    let device=Device::cpu();
+    let law=float(vec![-0.1,-1.7,-2.3,-0.5,-1.9,-4.0,-0.7,-2.6],[1,1,4,2],&device);
+    let temperature=0.4;
+    let bank=|log_bytes|DrawBank{
+        event:vec![-0.2,-0.4,-0.7,-1.0],table:Vec::new(),log_bytes:Some(log_bytes),byte_sum:None,table_rows:1,
+    };
+    let reference=bank(DrawBytes::Copied(host(law.clone()/f64::from(temperature))));
+    let streamed=bank(DrawBytes::ByRow{tensor:law,temperature});
+    let points=[point(3,0),point(1,1),point(0,0),point(1,0),point(0,0)];
+    for except in [false,true] {
+        for u in [0.0,0.2,0.5,0.999] {
+            let draw=|bank:&DrawBank|bank.sample_restricted(&points,except,0,4,2,|token|-(token as f64),u,1.0-u);
+            assert_eq!(draw(&streamed),draw(&reference));
+        }
+    }
+}
+
+#[test]
+fn h158_streaming_ordered_pair_ffbs_matches_explicit_pair_choices_cpu() {
+    use crate::pointer::SourceToken;
+    use std::{collections::BTreeSet, sync::Arc};
+
+    let device=Device::cpu();
+    let mut call=with_bytes(Toy::random(71,1,1,1,3,3,true).call(&device),3);
+    let source=vec![
+        Some(SourceToken{document:0,start:0,end:2,valid_offsets:vec![0,1,2]}),
+        Some(SourceToken{document:0,start:2,end:4,valid_offsets:vec![0,1,2]}),
+        None,
+    ];
+    call.endpoint_order=Some(EndpointOrder::new(Arc::new(vec![Arc::new(source)]),vec![(0,0,1)]));
+    let (start,none)=(point(0,0),point(2,0));
+    let ends=[point(0,1),point(1,1)];
+    let mut ordered=ChainEvidence::hidden(1);
+    ordered.ordered_endpoints=true;
+    ordered.fields[0]=[
+        FieldEvidence::Values(vec![1]),
+        FieldEvidence::EndpointValues(vec![start]),
+        FieldEvidence::EndpointValues(ends.to_vec()),
+        FieldEvidence::EndpointValues(vec![none]),
+        FieldEvidence::EndpointValues(vec![none]),
+    ];
+    let mut literal=ordered.clone();
+    literal.ordered_endpoints=false;
+    literal.set_slot_endpoint_pairs(0,0,ends.map(|end|[start,end]).to_vec());
+    literal.set_slot_endpoint_pairs(0,1,vec![[none,none]]);
+    let ordered=call.condition_pass(&[ordered]);
+    let literal=call.condition_pass(&[literal]);
+    let mut seen=BTreeSet::new();
+    for u in [0.0,0.25,0.75,0.999_999_99] {
+        // With one state and one varying endpoint, both factorizations use the
+        // same inverse CDF. Repeating u keeps that choice's input fixed.
+        let uniforms=ChainUniforms{documents:vec![vec![u;ChainUniforms::per_document(1)]]};
+        let expected=call.sample(&literal,&uniforms);
+        let actual=call.sample(&ordered,&uniforms);
+        assert_eq!(actual.documents[0].facts,expected.documents[0].facts);
+        assert_eq!(actual.documents[0].endpoints,expected.documents[0].endpoints);
+        seen.insert(actual.documents[0].endpoints[0][1]);
+    }
+    assert_eq!(seen,BTreeSet::from(ends));
+}
+
 /// One alias-set entry alone, from slices of its document and slot: token event `[1,1,V]` and
 /// conditional byte law `[1,V,C]`.
 fn one_entry(bank:&FieldBank,d:usize,s:usize,points:&[PointerEndpoint],except:bool)->(Tensor<3>,Tensor<3>) {
