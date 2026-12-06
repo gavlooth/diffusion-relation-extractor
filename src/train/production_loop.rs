@@ -186,17 +186,21 @@ static SOFT_MASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
     r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$").expect("soft-mask parameter paths"));
 /// The gate head (S2 Table 5 "Router LR 10⁻³").
 static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.gate_head\.").expect("gate head parameter paths"));
+/// H145: H139 learned field revision MLP at its own 10⁻³ unclipped zero-WD rate so w(t) clip spikes
+/// and weight decay do not crush hidden gradients into Adam epsilon.
+static REMASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.remask_(in|hidden|out)\.").expect("remask parameter paths"));
 /// Parameter groups (plan §A3.3), installed before moments load so a native resume keeps every
-/// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars and the
-/// gate head at their own rates without weight decay outside the clip, and the encoder's Lngram
-/// tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
+/// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars, the
+/// gate head and H139 revision MLP at their own rates without weight decay outside the clip, and
+/// the encoder's Lngram tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
 pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleOptimizer,GroupRates) {
     let rates=GroupRates::new();
     let adam=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
         .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
     let optimizer=adam.init()
         .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),SOFT_MASK_GROUP),None)
-        .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None);
+        .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
+        .with_group((*REMASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None);
     if !config.lngram_tables_reference_rule {return (optimizer,rates);}
     static TABLES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
         r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$").expect("Lngram parameter paths"));
@@ -205,12 +209,12 @@ pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleO
 pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
     production_optimizer_with_rates(config).0
 }
-/// Parameters outside the global clip: the soft-mask scalars, κ and the gate head.
-// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, and router parameters use separate un-decayed rates outside the neural global clip; the observed ~1e-3 clip scale drove these Adam gradients into ε's regime.
+/// Parameters outside the global clip: the soft-mask scalars, κ, the gate head, and H139 remask MLP.
+// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, and H139 revision parameters use separate un-decayed rates outside the neural global clip; the observed ~1e-3 clip scale drove these Adam gradients into ε's regime.
 fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let gates=&model.denoiser.gate_head;
     let mut ids=model.denoiser.soft_mask_ids();
-    for layer in [&gates.transition,&gates.initial] {
+    for layer in [&gates.transition,&gates.initial,&model.denoiser.remask_in,&model.denoiser.remask_hidden,&model.denoiser.remask_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
     }
     ids
@@ -1373,10 +1377,12 @@ mod parameter_group_tests {
         let mut paths=Paths{path:Vec::new(),found:Vec::new()};model.visit(&mut paths);
         let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len()),(7,4),"six S1 scalars and κ; two gate layers with biases");
-        assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
+        let remask=paths.found.iter().filter(|(path,id)|REMASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
+        assert_eq!((soft.len(),gates.len(),remask.len()),(7,4,6),"six S1 scalars and κ; two gate layers and three H139 remask layers with biases");
+        assert!(soft.iter().all(|id|!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
+        assert!(gates.iter().all(|id|!remask.contains(id)),"no parameter is in two groups");
         let mut unclipped=unclipped_parameters(&model);unclipped.sort();
-        let mut expected=[soft.clone(),gates.clone()].concat();expected.sort();
+        let mut expected=[soft.clone(),gates.clone(),remask.clone()].concat();expected.sort();
         assert_eq!(unclipped,expected);
         let circuit=&model.denoiser.chain_circuit;
         let mut grads=GradientsParams::new();

@@ -364,16 +364,28 @@ fn agreeing_aliases<'a>(state:&'a MaskedState,owner:usize,fact:&'a GoldTriplet,s
     }).map(|(index,_)|index)
 }
 
-/// H139 targets each predicted reveal against the assigned fact's canonical aliases.
-fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,complete:bool)
+/// H139/H145 targets each predicted reveal on own-trajectory rows against the assigned fact's
+/// canonical aliases. For unassigned slots on partial documents, partially revealed slots remain
+/// unscored (D4: they may still complete to an unlabelled fact); only a fully revealed (all 5
+/// fields) exact duplicate of a gold fact already placed on another slot is marked wrong.
+fn remask_targets(state:&MaskedState,owner:usize,fact:Option<&GoldTriplet>,assigned_gold:&[&GoldTriplet],complete:bool)
     ->Result<[Option<bool>;CHAIN_FIELDS],String>{
     let predicted=&state.revealed_indices()[owner];
     if predicted.iter().all(Option::is_none) {return Ok([None;CHAIN_FIELDS]);}
     let supplied=&state.supplied_indices()[owner];
     let Some(fact)=fact else {
+        if !complete {
+            let full=state.owner_conditioning(owner);
+            let is_complete_duplicate=full.iter().all(Option::is_some)
+                &&full[0]!=Some(state.no_relation)
+                &&assigned_gold.iter().any(|gold|agreeing_aliases(state,owner,gold,&full).next().is_some());
+            return Ok(std::array::from_fn(|field|{
+                (is_complete_duplicate&&supplied[field].is_none()).then_some(predicted[field]).flatten().map(|_|true)
+            }));
+        }
         return Ok(std::array::from_fn(|field|{
             let empty=if field==0 {state.no_relation}else{state.reference().inactive_index(owner)};
-            (complete&&supplied[field].is_none()).then_some(predicted[field]).flatten().map(|value|value!=empty)
+            (supplied[field].is_none()).then_some(predicted[field]).flatten().map(|value|value!=empty)
         }));
     };
     let aliases=agreeing_aliases(state,owner,fact,supplied).map(|alias|
@@ -762,6 +774,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut count_states:Vec<CountState>=Vec::new();
     // Simplification T07 (paper rule): each row contributes one document-level joint event; no division by target-field count, so rows with more scored variables can carry larger NLLs.
     let normalizer=examples.len().max(1) as f64;
+    // H145: normalize auxiliary H139 revision BCE over the logical batch's own-trajectory rows so
+    // forward rows do not dilute revision gradients and microbatch packing never alters the scale.
+    let revision_normalizer=examples.iter().enumerate()
+        .filter(|(index,example)|{
+            let key=source_key(example,step,occurrence_offset+index,rng_seed);
+            own_trajectory(own_probability,rng_seed,key)
+        })
+        .count().max(1) as f64;
     let labels=relations.dims()[0];
     let no_relation=config.no_relation_label();
     // Keep `relations` as provided by the caller (`UpdateRelations::leaf` stays tracked so
@@ -1074,13 +1094,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*queries..row*queries+before[row];
             let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners,&doc.gold)}else{[doc.survivors.len(),0,0]};
-            if let Some(revisions)=&mut revisions {
+            if let Some(revisions)=&mut revisions && doc.own {
                 let owners=row*queries..row*queries+before[row];
                 if owners.clone().any(|owner|state.revealed_indices()[owner].iter().any(Option::is_some)) {
                     let placed=placed_facts(&state,owners.clone(),&doc.gold,&doc.order,
-                        (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key);
+                        None,rng_seed,doc.key);
+                    let assigned_gold:Vec<&GoldTriplet>=placed.iter().flatten().map(|&(fact,_)|&doc.gold[fact]).collect();
                     for (owner,placement) in owners.zip(placed) {
-                        revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),doc.complete)?;
+                        revisions[owner]=remask_targets(&state,owner,placement.map(|(fact,_)|&doc.gold[fact]),&assigned_gold,doc.complete)?;
                     }
                 }
             }
@@ -1272,7 +1293,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let linker=linker_losses_batched(model,&source,examples,&documents)?;
         let values=host(Tensor::cat(vec![nll.inner(),byte.inner(),count.inner(),linker.clone().inner(),
             weighted_nll.clone().inner(),forward_nll.inner(),forward_extra.inner(),revision_loss.clone().inner()],0));
-        loss=loss+(weighted_nll+linker+revision_loss).sum()/normalizer;
+        loss=loss+(weighted_nll+linker).sum()/normalizer+revision_loss.sum()/revision_normalizer;
         drop(loss_profile);
         for row in 0..rows {
             let doc=&docs[row];
@@ -1285,7 +1306,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let variables=variables[row]+usize::from(missing[row].is_some());
             let duplicates=duplicate_slots[row];
             for (field,value) in [(M::Objective,weighted/normalizer as f32),(M::LinkerLoss,values[3]/normalizer as f32),
-                (M::RemaskLoss,values[7]/normalizer as f32),
+                (M::RemaskLoss,values[7]/revision_normalizer as f32),
                 (M::TargetVariables,variables as f32),(M::TargetNll,values[0]),(M::WeightedNll,weighted),(M::ByteNll,values[1]),
                 (M::ForwardHiddenFields,forward_fields[row] as f32),(M::ForwardHiddenNll,values[5]),
                 (M::ForwardHiddenExtraNll,values[6]),(M::UnitRemainderNll,values[0]-values[5]),

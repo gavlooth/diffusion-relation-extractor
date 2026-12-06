@@ -123,7 +123,7 @@ fn remask_warm_start_tensor_paths_and_shapes_cpu() {
     #[derive(Module,Debug)]
     struct DenoiserWeights {denoiser:TripletDenoiser}
 
-    let device=Device::cpu();
+    let device=Device::ndarray();
     let model=DenoiserWeights{denoiser:TripletDenoiserConfig::new().init(&device)};
     let mut store=BurnpackStore::from_bytes(None).with_regex(r"^denoiser\.remask_");
     model.save_into(&mut store).unwrap();
@@ -135,8 +135,13 @@ fn remask_warm_start_tensor_paths_and_shapes_cpu() {
         ("denoiser.remask_out.weight",vec![1024,5]),("denoiser.remask_out.bias",vec![5]),
     ]));
     assert_eq!(tensors.iter().map(|tensor|tensor.param_id.unwrap()).collect::<BTreeSet<_>>().len(),shapes.len());
-    for tensor in tensors.iter().filter(|tensor|tensor.name.starts_with("denoiser.remask_out.")) {
+    for tensor in tensors.iter().filter(|tensor|tensor.name=="denoiser.remask_out.bias") {
         assert!(burn::store::bridge::to_data(tensor).unwrap().iter::<f32>().all(|value|value==0.0));
+    }
+    for tensor in tensors.iter().filter(|tensor|tensor.name=="denoiser.remask_out.weight") {
+        let vals:Vec<f32>=burn::store::bridge::to_data(tensor).unwrap().iter::<f32>().collect();
+        assert!(vals.iter().all(|v|v.is_finite()&&v.abs()<0.1));
+        assert!(vals.iter().any(|&v|v!=0.0),"H145 remask_out.weight must be nonzero for step-1 hidden gradient");
     }
 }
 

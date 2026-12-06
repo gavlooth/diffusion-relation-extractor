@@ -217,8 +217,17 @@ impl TripletDenoiserConfig {
             // combine context and the circuit evidence from all five annotation fields.
             remask_in:LinearConfig::new(h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD,2*h).init(device),
             remask_hidden:LinearConfig::new(2*h,2*h).init(device),
-            // Zero logits keep every held field at warm start and give the output layer a BCE gradient.
-            remask_out:LinearConfig::new(2*h,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
+            // H145: small Normal(0, 1e-2) weight with exact zero bias keeps initial logits near zero
+            // while giving remask_hidden and remask_in immediate nonzero gradients on update 1.
+            remask_out:{
+                let mut layer=LinearConfig::new(2*h,CHAIN_FIELDS)
+                    .with_initializer(Initializer::Normal { mean: 0.0, std: 1e-2 })
+                    .init(device);
+                if let Some(bias)=layer.bias.take() {
+                    layer.bias=Some(bias.map(|value|value.zeros_like()));
+                }
+                layer
+            },
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
