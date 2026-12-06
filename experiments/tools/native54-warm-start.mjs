@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BOOTSTRAP_RESAMPLES, percentile, randomGenerator } from './decide.mjs';
@@ -45,7 +46,6 @@ async function verifyPhysicalTokenBudget(replay, targetManifest) {
 
 async function admitDeployment() {
   const replay = await read(specification.replay_receipt);
-  const conversion = await read(replay.conversion_receipt);
   const [trainer, source, target] = await Promise.all([
     readFile(replay.trainer), readFile(join(replay.source, 'manifest.json')),
     readFile(join(replay.target, 'manifest.json'))
@@ -53,9 +53,22 @@ async function admitDeployment() {
   requireThat(replay.source_commit === specification.source_commit &&
     replay.trainer_sha256 === hash(trainer) && replay.source_manifest_sha256 === hash(source) &&
     replay.target_manifest_sha256 === hash(target), 'Deployment artifact identity differs');
-  requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256, 'Conversion source differs');
   await verifyPhysicalTokenBudget(replay, target);
-  if (specification.conversion_format === 'dre-v22-warm-start-1') {
+  if (specification.direct_resume) {
+    const manifest = JSON.parse(target);
+    const resume = await read(join(replay.target, 'resume.json'));
+    requireThat(source.equals(target) && manifest.optimizer_steps === replay.source_step &&
+      resume.next_step === replay.source_step && resume.packing.max_padded_tokens === specification.physical_token_budget &&
+      resume.recorded_options.max_padded_tokens === specification.physical_token_budget,
+    'Direct native resume changed the manifest, cursor or packing policy');
+    for (const {file, sha256} of manifest.files) {
+      const digest = createHash('sha256');
+      for await (const bytes of createReadStream(join(replay.target, file))) digest.update(bytes);
+      requireThat(digest.digest('hex') === sha256, `Native resume member changed: ${file}`);
+    }
+  } else if (specification.conversion_format === 'dre-v22-warm-start-1') {
+    const conversion = await read(replay.conversion_receipt);
+    requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256, 'Conversion source differs');
     const bytes = await readFile(replay.verification_receipt);
     const verified = JSON.parse(bytes);
     requireThat(hash(bytes) === replay.verification_receipt_sha256 &&
@@ -67,7 +80,9 @@ async function admitDeployment() {
       verified.preserved_completed_circuit_tensors === 5 && verified.zero_pending_circuit_tensors === 7 &&
       verified.resume_bytes_identical, 'Wide Grassmann conversion was not verified');
   } else {
-    requireThat(conversion.optimizer_step === replay.source_step && conversion.old_tensors_identical === 701 &&
+    const conversion = await read(replay.conversion_receipt);
+    requireThat(replay.source_manifest_sha256 === conversion.source_manifest_sha256 &&
+      conversion.optimizer_step === replay.source_step && conversion.old_tensors_identical === 701 &&
       conversion.grassmann_tensors_identical === 20 && conversion.new_tensors.length === 6 &&
       conversion.zero_output_weight_and_bias, 'Checkpoint extension was not verified');
   }
@@ -78,6 +93,7 @@ async function admitDeployment() {
       hash(await readFile(row.runtime_config)) === row.runtime_config_sha256 &&
       row.runtime_config_sha256 === replay.rows[0].runtime_config_sha256 &&
       (!specification.runtime_config_sha256 || row.runtime_config_sha256 === specification.runtime_config_sha256) &&
+      (!specification.physical_token_budget || (await read(row.options)).max_padded_tokens === specification.physical_token_budget) &&
       row.batch_hash === expected.batch_hash && row.expected_documents === expected.documents &&
       row.executed_documents === expected.documents && row.step === replay.source_step + 1 &&
       row.seconds > 0 && row.peak_committed_bytes > 0 && row.peak_committed_bytes <= specification.gpu_limit_bytes &&
@@ -86,7 +102,7 @@ async function admitDeployment() {
       row.ooms === 0 && row.dropped_documents === 0 && row.new_recoveries === 0,
     `Incomplete admission for ${row.label}`);
   }
-  return {verdict:'SURVIVES',scope:'checkpoint extension and optimizer replay admission',...replay};
+  return {verdict:'SURVIVES',scope:'native checkpoint and optimizer replay admission',...replay};
 }
 
 async function admit() {
@@ -249,9 +265,11 @@ async function score() {
   const summarize=arm=>({step:arm.step,manifest:arm.manifest,seconds:arm.seconds,calls:arm.calls,
     first:measure(arm,'first',roster),last:measure(arm,'last',roster),within_refinement:arm.within_refinement,
     documents:roster.map(index=>({index,...arm.documents.get(index)}))});
-  const historical = specification.historical ? summarize(await loadArm(specification.historical,false)) : null;
-  if (historical) requireThat(historical.documents.every(row=>control.documents.get(row.index).record_sha256===row.record_sha256),
-    'The historical cohort record digests do not match');
+  const historicalArm = specification.historical ? await loadArm(specification.historical,false) : null;
+  const historical = historicalArm ?
+    {...summarize(historicalArm),paired_terminal_delta:pairWith(historicalArm)} : null;
+  if (historical) requireThat(historical.documents.every(row=>control.documents.get(row.index).record_sha256===row.record_sha256 &&
+    control.documents.get(row.index).trajectories===row.trajectories), 'The historical cohort does not match');
   const warmSource = warmSourceSpec ? await loadArm(warmSourceSpec,false) : null;
   if (warmSource) requireThat(roster.every(index =>
     control.documents.get(index).record_sha256===warmSource.documents.get(index).record_sha256 &&
