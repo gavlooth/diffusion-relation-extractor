@@ -33,8 +33,8 @@ fn forward_kernel(
     valid: &View<f32>,
     reset: &View<f32>,
     packed: &mut View<f32>,
-    checkpoint: &mut View<f32>,
-    auxiliary: &mut View<f32>,
+    checkpoint: ComptimeOption<&mut View<f32>>,
+    auxiliary: ComptimeOption<&mut View<f32>>,
     #[comptime] chunk: usize,
 ) {
     let j = UNIT_POS as usize;
@@ -49,8 +49,6 @@ fn forward_kernel(
     let chunks = (time + chunk - 1) / chunk;
     let output_len = q.shape(0) * time * heads * V;
     let packed_stride = packed.stride(0);
-    let checkpoint_stride = checkpoint.stride(0);
-    let auxiliary_stride = auxiliary.stride(0);
     let mut state = Array::<f32>::new(K);
     let mut reduction = Shared::<[f32]>::new_slice(V * 2);
     let mut i = 0usize;
@@ -60,11 +58,15 @@ fn forward_kernel(
     }
     let mut t = 0usize;
     while t < time {
-        if t % chunk == 0 {
-            i = 0;
-            while i < K {
-                checkpoint[(((head * chunks + t / chunk) * K + i) * V + j) * checkpoint_stride] = state[i];
-                i += 1;
+        #[comptime]
+        if let ComptimeOption::Some(checkpoint) = checkpoint.clone() {
+            if t % chunk == 0 {
+                let stride = checkpoint.stride(0);
+                i = 0;
+                while i < K {
+                    checkpoint[(((head * chunks + t / chunk) * K + i) * V + j) * stride] = state[i];
+                    i += 1;
+                }
             }
         }
         let active = valid[b * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
@@ -120,10 +122,14 @@ fn forward_kernel(
         let token = (b * time + t) * heads + h;
         packed[(token * V + j) * packed_stride] = output / f32::sqrt(K as f32);
         if j == 0 {
-            auxiliary[(token * 4) * auxiliary_stride] = correction;
-            auxiliary[(token * 4 + 1) * auxiliary_stride] = p;
-            auxiliary[(token * 4 + 2) * auxiliary_stride] = key_norm;
-            auxiliary[(token * 4 + 3) * auxiliary_stride] = value_norm;
+            #[comptime]
+            if let ComptimeOption::Some(auxiliary) = auxiliary.clone() {
+                let stride = auxiliary.stride(0);
+                auxiliary[(token * 4) * stride] = correction;
+                auxiliary[(token * 4 + 1) * stride] = p;
+                auxiliary[(token * 4 + 2) * stride] = key_norm;
+                auxiliary[(token * 4 + 3) * stride] = value_norm;
+            }
             packed[(output_len + token) * packed_stride] = f32::abs(correction) * key_norm * value_norm;
         }
         t += 1;
@@ -363,43 +369,66 @@ fn empty(reference: &CubeTensor, dims: impl Into<Shape>) -> CubeTensor {
     tensor
 }
 
-fn count(reference: &CubeTensor, heads: usize) -> CubeCount {
+pub(super) fn count(reference: &CubeTensor, groups: usize) -> CubeCount {
     let (max_x, max_y, _) = reference.client.properties().hardware.max_cube_count;
-    let x = heads.min(max_x.min(65535) as usize).max(1);
-    let y = heads.div_ceil(x);
+    let (x, y) = workgroup_rectangle(groups, max_x, max_y);
+    CubeCount::Static(x, y, 1)
+}
+
+fn workgroup_rectangle(groups: usize, max_x: u32, max_y: u32) -> (u32, u32) {
+    assert!(groups > 0 && max_x > 0 && max_y > 0);
+    // Keep an exact 1D grid when it fits. Otherwise use the fewest rows and
+    // shrink their width so the last row has as few idle groups as possible.
+    let y = groups.div_ceil(max_x as usize);
+    let x = groups.div_ceil(y);
     assert!(
-        y <= max_y as usize,
-        "Kron scan exceeds device workgroup limits"
+        y <= max_y as usize && x.saturating_mul(y) <= u32::MAX as usize,
+        "Kron/HOLA exceeds device workgroup limits"
     );
-    CubeCount::Static(x as u32, y as u32, 1)
+    (x as u32, y as u32)
 }
 
 pub(crate) fn run_scan(
     q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: CubeTensor,
     erase: CubeTensor, write: CubeTensor, valid: CubeTensor, reset: CubeTensor,
-    tile: usize,
-) -> (CubeTensor, CubeTensor, CubeTensor) {
+    tile: usize, save_for_backward: bool,
+) -> (CubeTensor, Option<(CubeTensor, CubeTensor)>) {
     let [batch, time, heads, _] = q.shape().dims::<4>();
     for tensor in [&q, &k, &v, &alpha, &erase, &write, &valid, &reset] {
         assert_eq!(tensor.dtype, DType::F32, "Kron scan requires f32");
         assert_eq!(tensor.device, q.device, "Kron inputs must share a device");
         assert_u32_tensor(tensor);
     }
-    checked_elements(&[batch, heads, tile, K, V]);
-    let checkpoint_len = checked_elements(&[batch, heads, time.div_ceil(tile), K, V]);
-    let auxiliary_len = checked_elements(&[batch, time, heads, 4]);
     let packed_len = checked_elements(&[batch, time, heads, V + 1]);
     let packed = empty(&q, [packed_len]);
-    let checkpoint = empty(&q, [checkpoint_len]);
-    let auxiliary = empty(&q, [auxiliary_len]);
+    let saved = save_for_backward.then(|| {
+        checked_elements(&[batch, heads, tile, K, V]);
+        let checkpoint_len = checked_elements(&[batch, heads, time.div_ceil(tile), K, V]);
+        let auxiliary_len = checked_elements(&[batch, time, heads, 4]);
+        (empty(&q, [checkpoint_len]), empty(&q, [auxiliary_len]))
+    });
     forward_kernel::launch(
         &q.client, count(&q, batch * heads), CubeDim::new_1d(V as u32),
         q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(),
         alpha.into_tensor_arg(), erase.into_tensor_arg(), write.into_tensor_arg(),
         valid.into_tensor_arg(), reset.into_tensor_arg(), packed.clone().into_tensor_arg(),
-        checkpoint.clone().into_tensor_arg(), auxiliary.clone().into_tensor_arg(), tile,
+        saved.as_ref().map(|(checkpoint, _)| checkpoint.clone().into_tensor_arg()).into(),
+        saved.as_ref().map(|(_, auxiliary)| auxiliary.clone().into_tensor_arg()).into(),
+        tile,
     );
-    (packed, checkpoint, auxiliary)
+    (packed, saved)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn workgroup_grid_uses_device_width_and_minimal_padding() {
+        use super::workgroup_rectangle;
+        assert_eq!(workgroup_rectangle(65_536, 2_147_483_647, 65_535), (65_536, 1));
+        assert_eq!(workgroup_rectangle(65_536, 65_535, 65_535), (32_768, 2));
+        assert_eq!(workgroup_rectangle(65_537, 65_535, 65_535), (32_769, 2));
+        assert_eq!(workgroup_rectangle(25, 4, 8), (4, 7));
+    }
 }
 
 pub(crate) fn run_backward(

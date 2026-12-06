@@ -10,6 +10,14 @@ use crate::hola::HolaPlan;
 
 #[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff, Fusion)]
 pub trait HolaOps: Backend {
+    /// Return the source read without exposing its saved data.
+    #[fusion(meta = |_q, _k, v: &TensorSpec, _scores, _map, _documents, _sink, _capacity, _span, _snapshots| v.clone())]
+    fn hola_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
+        scores: FloatTensor<Self>, map: FloatTensor<Self>, documents: FloatTensor<Self>,
+        sink: FloatTensor<Self>, capacity: usize, span: usize, snapshots: usize) -> FloatTensor<Self> {
+        Self::hola_read(q, k, v, scores, map, documents, sink, capacity, span, snapshots).0
+    }
+
     #[fusion(meta = |q: &TensorSpec, _k, v: &TensorSpec, _scores, _map, _documents, _sink, capacity: &usize, _span, snapshots: &usize| {
         let [batch, time, heads, _] = q.shape.dims::<4>();
         (
@@ -35,11 +43,19 @@ pub trait HolaOps: Backend {
 }
 
 impl HolaOps for CubeBackend {
+    fn hola_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
+        scores: FloatTensor<Self>, map: FloatTensor<Self>, documents: FloatTensor<Self>,
+        sink: FloatTensor<Self>, capacity: usize, span: usize, snapshots: usize) -> FloatTensor<Self> {
+        crate::hola::run_read(q, k, v, scores, map, documents, sink, capacity, span, snapshots, false).0
+    }
+
     fn hola_read(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
         scores: FloatTensor<Self>, map: FloatTensor<Self>, documents: FloatTensor<Self>,
         sink: FloatTensor<Self>, capacity: usize, span: usize, snapshots: usize)
         -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
-        crate::hola::run_read(q, k, v, scores, map, documents, sink, capacity, span, snapshots)
+        let (output, schedule, saved) = crate::hola::run_read(q, k, v, scores, map, documents, sink, capacity, span, snapshots, true);
+        let (expiry, stats) = saved.expect("HOLA read requested backward data");
+        (output, schedule, expiry, stats)
     }
     fn hola_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
         map: FloatTensor<Self>, sink: FloatTensor<Self>, schedule: FloatTensor<Self>,
@@ -51,6 +67,18 @@ impl HolaOps for CubeBackend {
 }
 
 impl<B: Backend + HolaOps, C: CheckpointStrategy> HolaOps for Autodiff<B, C> {
+    fn hola_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
+        scores: FloatTensor<Self>, map: FloatTensor<Self>, documents: FloatTensor<Self>,
+        sink: FloatTensor<Self>, capacity: usize, span: usize, snapshots: usize) -> FloatTensor<Self> {
+        // Scores only rank the original sources. They are never gradient parents.
+        if [&q, &k, &v, &sink].into_iter().any(|parent| parent.is_tracked()) {
+            return Self::hola_read(q, k, v, scores, map, documents, sink, capacity, span, snapshots).0;
+        }
+        Self::from_inner(B::hola_forward(q.into_primitive(), k.into_primitive(), v.into_primitive(),
+            scores.into_primitive(), map.into_primitive(), documents.into_primitive(), sink.into_primitive(),
+            capacity, span, snapshots))
+    }
+
     fn hola_read(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>,
         scores: FloatTensor<Self>, map: FloatTensor<Self>, documents: FloatTensor<Self>,
         sink: FloatTensor<Self>, capacity: usize, span: usize, snapshots: usize)
@@ -120,9 +148,59 @@ pub fn read(q: Tensor<4>, k: Tensor<4>, raw_v: Tensor<4>, scores: Tensor<4>,
     assert_eq!(raw_v.dims(), [batch, time, heads, 64]);
     assert_eq!(scores.dims(), [batch, time, heads, 1]);
     assert_eq!(sink.dims(), [heads]);
-    let (output, _, _, _) = <Dispatch as HolaOps>::hola_read(q.into_dispatch(), k.into_dispatch(),
+    let output = <Dispatch as HolaOps>::hola_forward(q.into_dispatch(), k.into_dispatch(),
         raw_v.into_dispatch(), scores.into_dispatch(), plan.map.clone().into_dispatch(),
         plan.documents.clone().into_dispatch(), sink.into_dispatch(), plan.capacity,
         plan.logical_span, plan.snapshots);
     Tensor::from_dispatch(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::prelude::{Device, TensorData};
+
+    fn read_forward_bits(device: &Device, autodiff: bool, track_sink: bool) -> Vec<u32> {
+        let device = if autodiff { device.clone().autodiff() } else { device.clone() };
+        let plan = HolaPlan::new(&[vec![0..6, 6..10], vec![1..8]], 11, 3, 2, &device);
+        let samples = |width: usize, offset: usize| {
+            let values = (0..66 * width)
+                .map(|index| 0.03125 * (((index * 11 + offset) % 17) as f32 - 8.0))
+                .collect::<Vec<_>>();
+            Tensor::<4>::from_data(TensorData::new(values, [2, 11, 3, width]), &device)
+        };
+        let sink = Tensor::<1>::from_data(TensorData::new(vec![0.25f32, -0.5, 0.75], [3]), &device)
+            .set_require_grad(track_sink);
+        let scores = samples(1, 5).set_require_grad(autodiff);
+        let output = read(samples(32, 0), samples(32, 1), samples(64, 3), scores.clone(), &plan, sink.clone());
+        if track_sink {
+            let gradients = output.clone().sum().backward();
+            let gradient = sink.grad(&gradients).expect("tracked HOLA sink gradient");
+            let gradient = gradient.into_data().try_to_vec::<f32>().unwrap();
+            assert!(gradient.iter().all(|value| value.is_finite()));
+            assert!(gradient.iter().any(|value| *value != 0.0));
+            assert!(scores.grad(&gradients).is_none());
+        } else {
+            assert!(!output.is_tracked());
+        }
+        output.into_data().try_to_vec::<f32>().unwrap().into_iter().map(f32::to_bits).collect()
+    }
+
+    fn compare_read(device: &Device) {
+        let tracked = read_forward_bits(device, true, true);
+        assert_eq!(read_forward_bits(device, true, false), tracked);
+        assert_eq!(read_forward_bits(device, false, false), tracked);
+    }
+
+    #[test]
+    fn hola_forward_matches_tracked_bits_cpu() {
+        compare_read(&Device::ndarray());
+    }
+
+    #[test]
+    #[ignore = "requires DRE_TEST_GPU=1 on a configured GPU"]
+    fn hola_forward_matches_tracked_bits_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        compare_read(&dre_core::gpu_device());
+    }
 }

@@ -17,9 +17,8 @@ fn lngram_config_address_space_is_checked_before_allocation() {
     assert!(std::panic::catch_unwind(|| LngramConfig::new().with_bits_per_route(usize::MAX).alphabet()).is_err());
 }
 
-// This oracle is scalar arithmetic over small explicit CUDA operands, not a CPU
-// model backend. The surrogate's value is zero; its probability VJP is checked
-// against differences of this oracle.
+// Scalar arithmetic over small explicit operands verifies the probability
+// gradient by finite differences.
 fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[i32], order: usize, expectation: bool) -> Vec<f64> {
     let (batch,time,routes,width,dim)=(3,8,2,2,3);
     let alphabet=1usize<<width; let rows=alphabet.pow(order as u32);
@@ -54,7 +53,7 @@ fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[
 }
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn lngram_batched_addresses_zero_surrogate_and_counterfactual_adjoints_cuda() {
+fn lngram_batched_addresses_preserve_lookup_and_counterfactual_adjoints_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![1,2,4],vec![5],vec![]],8),&device);
@@ -78,19 +77,54 @@ fn lngram_batched_addresses_zero_surrogate_and_counterfactual_adjoints_cuda() {
     assert!(cached.indices.iter().all(|v|!v.device().is_autodiff()));
     let probabilities: Vec<f64>=(0..3*8*2*2).map(|i|(0.2+0.6*((i*13%31) as f64/31.0)) as f32 as f64).collect();
     let upstream: Vec<f32>=(0..3*8*2*3).map(|i|((i*11+7) as f32*0.09).cos()).collect();
+    let lookup: Vec<f32> = upstream
+        .iter()
+        .enumerate()
+        .map(|(i, &value)| match i % 5 {
+            0 => -0.0,
+            1 => 0.0,
+            _ => value,
+        })
+        .collect();
     for expectation in [false,true] { for (index,&order) in orders[..3].iter().enumerate() {
         let rows=2*4usize.pow(order as u32);
         let table: Vec<f32>=(0..rows*3).map(|i|((i*17+1) as f32*0.07).sin()).collect();
         let table_tensor=Tensor::from_data(TensorData::new(table.clone(),[rows,3]),&device).require_grad();
+        let memory = Tensor::from_data(TensorData::new(lookup.clone(), [3, 8, 2, 3]), &device)
+            .require_grad();
         let p=Tensor::from_data(TensorData::new(probabilities.iter().map(|&v|v as f32).collect::<Vec<_>>(),[3,8,2,2]),&device).require_grad();
         let address=local.clone().slice_dim(0,index..index+1).reshape([3,8,2]);
-        let output=routing::surrogate(table_tensor.clone().set_require_grad(false),address,&symbols_tensor,&p,&layout,order,expectation);
+        let scale = if expectation { -1.25 } else { 0.625 };
+        let output = routing::memory_with_surrogate(
+            memory.clone(),
+            table_tensor.clone().set_require_grad(false),
+            address,
+            &symbols_tensor,
+            &p,
+            &layout,
+            order,
+            expectation,
+            scale,
+        );
         let values=output.to_data().try_to_vec_as::<f32>().unwrap();
-        assert!(values.iter().all(|&value|value==0.0),"the surrogate only carries a gradient");
+        let zero = 0.0f32 * scale as f32;
+        assert!(values.iter().zip(&lookup).all(|(&actual, &base)| {
+            actual.to_bits() == (base + zero).to_bits()
+        }));
         let grads=(output*Tensor::from_data(TensorData::new(upstream.clone(),[3,8,2,3]),&device)).sum().backward();
         assert!(table_tensor.grad(&grads).is_none(),"private counterfactual tables must not receive adjoints");
+        let memory_gradient = memory.grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(memory_gradient.iter().zip(&upstream).all(|(&actual, &expected)| {
+            actual.to_bits() == expected.to_bits()
+        }));
         let actual=p.grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
-        let objective=|p: &[f64]| reference(&symbols,p,&table,&starts,&ends,order,expectation).iter().zip(&upstream).map(|(a,&g)|a*g as f64).sum::<f64>();
+        let objective = |p: &[f64]| {
+            reference(&symbols, p, &table, &starts, &ends, order, expectation)
+                .iter()
+                .zip(&upstream)
+                .map(|(a, &g)| a * f64::from(g * scale as f32))
+                .sum::<f64>()
+        };
         for i in 0..probabilities.len() {
             let mut plus=probabilities.clone(); let mut minus=probabilities.clone();
             plus[i]+=1e-4; minus[i]-=1e-4;

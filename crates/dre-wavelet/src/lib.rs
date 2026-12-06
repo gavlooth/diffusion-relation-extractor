@@ -96,26 +96,32 @@ pub fn tap_sources(layout: &DocumentLayout, levels: usize) -> Vec<i32> {
     let mut sources = vec![0i32; levels * FILTER_TAPS * rows];
     for level in 0..levels {
         let dilation = 1usize << level;
-        let (_, right) = level_reach(dilation);
         for k in 0..FILTER_TAPS {
             let block = &mut sources[(level * FILTER_TAPS + k) * rows..][..rows];
-            for (row, documents) in layout.documents_per_row().iter().enumerate() {
-                let row_start = row * layout.tokens();
-                let mut start = 0usize;
-                for &length in documents {
-                    for t in 0..length {
-                        let offset = t as i64 + right as i64 - (k * dilation) as i64;
-                        block[row_start + start + t] = (row_start + start + symmetric_position(offset, length)) as i32;
-                    }
-                    start += length;
-                }
-                for t in start..layout.tokens() {
-                    block[row_start + t] = (row_start + t) as i32;
-                }
-            }
+            visit_tap_sources(layout, dilation, k, |target, source| block[target] = source as i32);
         }
     }
     sources
+}
+
+/// Visit the targets in row order, including padding which points to itself.
+fn visit_tap_sources(layout: &DocumentLayout, dilation: usize, k: usize, mut visit: impl FnMut(usize, usize)) {
+    let (_, right) = level_reach(dilation);
+    for (row, documents) in layout.documents_per_row().iter().enumerate() {
+        let row_start = row * layout.tokens();
+        let mut start = 0;
+        for &length in documents {
+            for t in 0..length {
+                let offset = t as i64 + right as i64 - (k * dilation) as i64;
+                let base = row_start + start;
+                visit(base + t, base + symmetric_position(offset, length));
+            }
+            start += length;
+        }
+        for t in start..layout.tokens() {
+            visit(row_start + t, row_start + t);
+        }
+    }
 }
 
 /// Undecimated (à trous) decomposition of `v: [B, T, d]` into `levels + 1` full-length bands
@@ -130,7 +136,8 @@ pub fn undecimated_bands(v: Tensor<3>, layout: &BatchLayout, levels: usize) -> V
         "input [B, T] does not match the document layout"
     );
     let rows = batch * tokens;
-    let smoothing = smoothing::Smoothing::for_layout(layout, levels, v.device().is_autodiff());
+    if levels == 0 { return vec![v]; }
+    let smoothing = smoothing::Smoothing::for_layout(layout, levels, &v);
 
     let mut approximation = v.reshape([rows, channels]);
     let mut details = Vec::with_capacity(levels);

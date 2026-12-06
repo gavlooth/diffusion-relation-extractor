@@ -10,12 +10,13 @@
 //! strides: CUDA pads a fresh row whose width is not a power of two (`stats` and
 //! `auxiliary` always, `expiry` for an odd head count), and a consumer reads them
 //! through their tensor metadata.
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, rc::Rc};
 use burn::prelude::*;
 use burn::tensor::{DType, Tensor, TensorData};
 use burn::backend::{TensorMetadata, ops::FloatTensorOps, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
 use cubecl::frontend::Tensor as View;
+use crate::kron::count;
 
 pub const DEFAULT_CAPACITY: usize = 64;
 pub const DEFAULT_LOGICAL_SPAN: usize = 256;
@@ -40,8 +41,49 @@ pub struct HolaPlan {
     time: usize,
 }
 
+struct CachedHolaPlan {
+    ranges: Vec<Vec<Range<usize>>>,
+    plan: Rc<HolaPlan>,
+}
+
+thread_local! {
+    // Consecutive encoder layers ask for the same topology. Keep only the most
+    // recent plan for this thread, with device tensors detached from autodiff.
+    static LAST_HOLA_PLAN: RefCell<Option<CachedHolaPlan>> = const { RefCell::new(None) };
+}
+
 impl HolaPlan {
     pub fn new(ranges: &[Vec<Range<usize>>], sequence_len: usize, logical_span: usize,
+        capacity: usize, device: &Device) -> Self {
+        let topology = Self::shared_topology(
+            ranges, sequence_len, logical_span, capacity, &device.clone().without_autodiff(),
+        );
+        let mut plan = (*topology).clone();
+        if let Some(strategy) = device.gradient_checkpointing_strategy() {
+            plan.map = plan.map.autodiff().with_gradient_checkpointing_strategy(strategy);
+            plan.documents = plan.documents.autodiff().with_gradient_checkpointing_strategy(strategy);
+        }
+        plan
+    }
+
+    fn shared_topology(ranges: &[Vec<Range<usize>>], sequence_len: usize, logical_span: usize,
+        capacity: usize, device: &Device) -> Rc<Self> {
+        LAST_HOLA_PLAN.with_borrow_mut(|last| {
+            if let Some(cached) = last.as_ref() {
+                if cached.plan.time == sequence_len && cached.plan.logical_span == logical_span
+                    && cached.plan.capacity == capacity && cached.plan.map.device() == *device
+                    && cached.ranges.as_slice() == ranges
+                {
+                    return Rc::clone(&cached.plan);
+                }
+            }
+            let plan = Rc::new(Self::build(ranges, sequence_len, logical_span, capacity, device));
+            *last = Some(CachedHolaPlan { ranges: ranges.to_vec(), plan: Rc::clone(&plan) });
+            plan
+        })
+    }
+
+    fn build(ranges: &[Vec<Range<usize>>], sequence_len: usize, logical_span: usize,
         capacity: usize, device: &Device) -> Self {
         assert!(!ranges.is_empty() && sequence_len > 0, "HOLA requires nonempty batch/time");
         assert!(sequence_len <= 1 << 24, "HOLA float positions must be exact");
@@ -97,6 +139,38 @@ impl HolaPlan {
     pub(crate) fn shape(&self) -> [usize; 2] { [self.batch, self.time] }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hola_plan_reuses_only_matching_topology_cpu() {
+        let device = Device::ndarray();
+        let ranges = [vec![0..7, 7..9], vec![1..6]];
+        let first = HolaPlan::shared_topology(&ranges, 12, 3, 2, &device);
+        let next = HolaPlan::shared_topology(&ranges, 12, 3, 2, &device);
+        assert!(Rc::ptr_eq(&first, &next));
+        assert_eq!(next.snapshot_count(), 3);
+        let training_device = device.clone().autodiff().gradient_checkpointing();
+        let training = HolaPlan::new(&ranges, 12, 3, 2, &training_device);
+        assert!(!training.map.is_tracked());
+        assert_eq!(training.map.gradient_checkpointing_strategy(), training_device.gradient_checkpointing_strategy());
+        assert_eq!(training.map.into_data(), first.map.clone().into_data());
+        assert!(!first.map.device().is_autodiff());
+
+        let changed_ranges = [vec![0..6, 6..9], vec![1..6]];
+        let changed = HolaPlan::shared_topology(&changed_ranges, 12, 3, 2, &device);
+        assert!(!Rc::ptr_eq(&next, &changed));
+        assert_ne!(changed.map.clone().into_data(), first.map.clone().into_data());
+        let wider = HolaPlan::shared_topology(&changed_ranges, 13, 3, 2, &device);
+        assert!(!Rc::ptr_eq(&changed, &wider));
+        let other_span = HolaPlan::shared_topology(&changed_ranges, 13, 4, 2, &device);
+        assert!(!Rc::ptr_eq(&wider, &other_span));
+        let other_capacity = HolaPlan::shared_topology(&changed_ranges, 13, 4, 3, &device);
+        assert!(!Rc::ptr_eq(&other_span, &other_capacity));
+    }
+}
+
 #[cube]
 fn ix(x: &View<f32>, b: usize, t: usize, h: usize, c: usize) -> usize {
     b * x.stride(0) + t * x.stride(1) + h * x.stride(2) + c * x.stride(3)
@@ -116,7 +190,7 @@ fn earlier(score: f32, position: f32, other_score: f32, other_position: f32) -> 
 
 #[cube(launch)]
 fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
-    schedule: &mut View<f32>, expiry: &mut View<f32>,
+    schedule: &mut View<f32>, expiry: ComptimeOption<&mut View<f32>>,
     #[comptime] capacity: usize, #[comptime] span: usize) {
     let lane = UNIT_POS as usize;
     let group = CUBE_POS as usize;
@@ -147,8 +221,11 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
                 let t = first + i - capacity;
                 if t < last {
                     p = t as f32;
-                    let at = b * expiry.stride(0) + t * expiry.stride(1) + h * expiry.stride(2);
-                    expiry[at] = last as f32;
+                    #[comptime]
+                    if let ComptimeOption::Some(expiry) = expiry.clone() {
+                        let at = b * expiry.stride(0) + t * expiry.stride(1) + h * expiry.stride(2);
+                        expiry[at] = last as f32;
+                    }
                 }
             }
             positions[i] = p;
@@ -194,9 +271,12 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
             let snapshot = base + (first - start) / span;
             let at = ((snapshot * heads + h) * capacity + lane) * schedule.stride(0);
             schedule[at] = p;
-            if p >= 0.0f32 {
-                let at = b * expiry.stride(0) + p as usize * expiry.stride(1) + h * expiry.stride(2);
-                expiry[at] = usize::min(last + span, end) as f32;
+            #[comptime]
+            if let ComptimeOption::Some(expiry) = expiry.clone() {
+                if p >= 0.0f32 {
+                    let at = b * expiry.stride(0) + p as usize * expiry.stride(1) + h * expiry.stride(2);
+                    expiry[at] = usize::min(last + span, end) as f32;
+                }
             }
         }
         sync_cube();
@@ -229,7 +309,7 @@ fn logit(q: &View<f32>, k: &View<f32>, b: usize, t: usize, s: usize, h: usize) -
 
 #[cube(launch)]
 fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
-    sink: &View<f32>, schedule: &View<f32>, output: &mut View<f32>, stats: &mut View<f32>,
+    sink: &View<f32>, schedule: &View<f32>, output: &mut View<f32>, stats: ComptimeOption<&mut View<f32>>,
     #[comptime] capacity: usize, #[comptime] span: usize) {
     let lane = UNIT_POS as usize;
     let token = CUBE_POS as usize;
@@ -285,11 +365,14 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     i = lane;
     while i < capacity + span { probabilities[i] *= inverse; i += V; }
     sync_cube();
-    if lane == 0 {
-        let row = b * stats.stride(0) + t * stats.stride(1) + h * stats.stride(2);
-        stats[row] = maximum;
-        let next = row + stats.stride(3);
-        stats[next] = inverse;
+    #[comptime]
+    if let ComptimeOption::Some(stats) = stats {
+        if lane == 0 {
+            let row = b * stats.stride(0) + t * stats.stride(1) + h * stats.stride(2);
+            stats[row] = maximum;
+            let next = row + stats.stride(3);
+            stats[next] = inverse;
+        }
     }
     let mut result = 0.0f32;
     if valid {
@@ -476,17 +559,9 @@ fn empty(reference: &CubeTensor, dims: impl Into<Shape>) -> CubeTensor {
     checked_elements(shape.as_slice());
     CubeBackend::float_empty(shape, &reference.device, DType::F32.into())
 }
-fn count(reference: &CubeTensor, groups: usize) -> CubeCount {
-    let (max_x, max_y, _) = reference.client.properties().hardware.max_cube_count;
-    let x = groups.min(max_x.min(65535) as usize).max(1);
-    let y = groups.div_ceil(x);
-    assert!(y <= max_y as usize, "HOLA exceeds workgroup limits");
-    CubeCount::Static(x as u32, y as u32, 1)
-}
-
 pub(crate) fn run_read(q: CubeTensor, k: CubeTensor, v: CubeTensor, scores: CubeTensor,
     map: CubeTensor, documents: CubeTensor, sink: CubeTensor, capacity: usize,
-    span: usize, snapshots: usize) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
+    span: usize, snapshots: usize, save_for_backward: bool) -> (CubeTensor, CubeTensor, Option<(CubeTensor, CubeTensor)>) {
     let [batch, time, heads, keys] = q.shape().dims::<4>();
     assert!(batch > 0 && time > 0 && heads > 0 && time <= 1 << 24);
     assert_eq!(keys, K);
@@ -502,17 +577,16 @@ pub(crate) fn run_read(q: CubeTensor, k: CubeTensor, v: CubeTensor, scores: Cube
     // When all documents fit one chunk, a single unused scalar replaces the
     // otherwise empty GPU binding; no capacity-sized empty snapshot is stored.
     let schedule = empty(&q, [schedule_elements.max(1)]);
-    let expiry = empty(&q, [batch, time, heads]);
     let output = empty(&q, [batch, time, heads, V]);
-    let stats = empty(&q, [batch, time, heads, 2]);
+    let saved = save_for_backward.then(|| (empty(&q, [batch, time, heads]), empty(&q, [batch, time, heads, 2])));
     selection_kernel::launch(&q.client, count(&q, documents.shape()[0] * heads), CubeDim::new_1d(V as u32),
         scores.into_tensor_arg(), documents.into_tensor_arg(), schedule.clone().into_tensor_arg(),
-        expiry.clone().into_tensor_arg(), capacity, span);
+        saved.as_ref().map(|(expiry, _)| expiry.clone().into_tensor_arg()).into(), capacity, span);
     forward_kernel::launch(&q.client, count(&q, batch * time * heads), CubeDim::new_1d(V as u32),
         q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), map.into_tensor_arg(),
         sink.into_tensor_arg(), schedule.clone().into_tensor_arg(), output.clone().into_tensor_arg(),
-        stats.clone().into_tensor_arg(), capacity, span);
-    (output, schedule, expiry, stats)
+        saved.as_ref().map(|(_, stats)| stats.clone().into_tensor_arg()).into(), capacity, span);
+    (output, schedule, saved)
 }
 
 pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, map: CubeTensor,
