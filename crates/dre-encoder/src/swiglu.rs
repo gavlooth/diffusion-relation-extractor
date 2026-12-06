@@ -48,7 +48,7 @@ impl SwiGluStage {
     /// Padded positions of the output are exactly 0.
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         // Invalid positions must not enter projections or SiLU, even when their input is NaN.
-        let invalid = layout.valid.clone().equal_elem(0.0);
+        let invalid = layout.invalid.clone();
         let shape = u.dims();
         let u = u.mask_fill(invalid.clone().expand(shape), 0.0);
         let gate = dre_core::project(&self.gate_value.linear_inner, u.clone(), self.mixed);
@@ -57,5 +57,31 @@ impl SwiGluStage {
         let output = dre_core::project(&self.output, product, self.mixed);
         let shape = output.dims();
         output.mask_fill(invalid.expand(shape), 0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::module::Param;
+    use dre_core::DocumentLayout;
+
+    #[test]
+    fn wave5c_swiglu_cached_mask_isolates_padding_cpu() {
+        let device = Device::ndarray().autodiff();
+        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![1, 1]], 3), &device);
+        let mut block = SwiGluStageConfig::new().with_d_model(1).with_d_ff(1).init(&device);
+        block.gate_value.linear_inner.weight = Param::from_tensor(Tensor::ones([1, 1], &device));
+        block.gate_value.linear_outer.weight = Param::from_tensor(Tensor::ones([1, 1], &device));
+        block.output.weight = Param::from_tensor(Tensor::ones([1, 1], &device));
+        let input = Tensor::<3>::from_data([[[1.0f32], [2.0], [f32::NAN]]], &device).require_grad();
+        let value = block.forward(input.clone(), &layout);
+        let values = value.to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(values[0] > 0.0 && values[1] > values[0]);
+        assert_eq!(values[2], 0.0);
+        let gradients = value.sum().backward();
+        let dx = input.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(dx[0] > 0.0 && dx[1] > 0.0);
+        assert_eq!(dx[2], 0.0);
     }
 }

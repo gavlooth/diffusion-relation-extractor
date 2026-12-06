@@ -409,3 +409,9 @@ fn kron_scan_gpu_matches_cpu_on_odd_and_model_shapes() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+fn wave5c_kron_shared_keys_and_all_vjps_cube_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable the CubeCL CPU runtime for this kernel test");
+    check_backend(&Fixture::packed(), &Device::new(cpu).autodiff(), 7, true, 0.8, -0.4, false);
+}

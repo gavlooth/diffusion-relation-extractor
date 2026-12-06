@@ -9,7 +9,7 @@ use std::ops::Range;
 use burn::module::{Initializer, Module, Param};
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::{Distribution, activation::{sigmoid, silu, softplus}};
+use burn::tensor::{DType, Distribution, activation::{sigmoid, silu, softplus}, module::linear};
 use dre_core::BatchLayout;
 
 use crate::convolution::causal_depthwise;
@@ -162,20 +162,41 @@ impl Direction {
         }
     }
 
+    // Form one GEMM while keeping each trained parameter and its optimizer slot.
+    fn project_inputs(&self, input: Tensor<3>) -> Tensor<3> {
+        let weights = [&self.q, &self.k, &self.v, &self.decay, &self.erase, &self.write, &self.output_gate]
+            .into_iter().map(|projection| projection.weight.val()).collect();
+        let weights = Tensor::cat(weights, 1);
+        if self.mixed {
+            linear(input.cast(DType::BF16), weights.cast(DType::BF16), None).cast(DType::F32)
+        } else {
+            linear(input, weights, None)
+        }
+    }
+
     fn forward(&self, input: Tensor<3>, layout: &BatchLayout, plan: &HolaPlan, tile: usize) -> Tensor<3> {
         let [batch, tokens, _] = input.dims();
-        let project = |layer: &Linear| dre_core::project(layer, input.clone(), self.mixed);
-        let raw_q = silu(causal_depthwise(project(&self.q), self.q_conv.val(), layout))
-            .reshape([batch, tokens, self.heads, self.key_dim]);
-        let raw_k = silu(causal_depthwise(project(&self.k), self.k_conv.val(), layout))
-            .reshape([batch, tokens, self.heads, self.key_dim]);
-        let raw_v = silu(causal_depthwise(project(&self.v), self.v_conv.val(), layout))
-            .reshape([batch, tokens, self.heads, self.value_dim]);
-        let alpha = (softplus(project(&self.decay).reshape([batch, tokens, self.heads, self.key_dim])
+        let key_width = self.heads * self.key_dim;
+        let value_width = self.heads * self.value_dim;
+        let feature_width = 2 * key_width + value_width;
+        let projected = self.project_inputs(input);
+        let taps = Tensor::cat(vec![self.q_conv.val(), self.k_conv.val(), self.v_conv.val()], 1);
+        let features = silu(causal_depthwise(projected.clone().narrow(2, 0, feature_width), taps, layout));
+        let raw_q = features.clone().narrow(2, 0, key_width).reshape([batch, tokens, self.heads, self.key_dim]);
+        let raw_k = features.clone().narrow(2, key_width, key_width).reshape([batch, tokens, self.heads, self.key_dim]);
+        let raw_v = features.narrow(2, 2 * key_width, value_width).reshape([batch, tokens, self.heads, self.value_dim]);
+        let alpha = (softplus(projected.clone().narrow(2, feature_width, key_width)
+            .reshape([batch, tokens, self.heads, self.key_dim])
             + self.decay_bias.val().reshape([1, 1, self.heads, self.key_dim]), 1.0)
             * self.decay_scale.val().exp().reshape([1, 1, self.heads, 1])).neg().exp();
-        let erase = sigmoid(project(&self.erase)).reshape([batch, tokens, self.heads, 1]);
-        let write = sigmoid(project(&self.write)).reshape([batch, tokens, self.heads, 1]);
+        let gate_start = feature_width + key_width;
+        let gate = |layer: &Linear, offset, width| {
+            let value = projected.clone().narrow(2, offset, width);
+            let bias = layer.bias.as_ref().expect("direction gate bias").val().reshape([1, 1, width]);
+            sigmoid(value + bias)
+        };
+        let erase = gate(&self.erase, gate_start, self.heads).reshape([batch, tokens, self.heads, 1]);
+        let write = gate(&self.write, gate_start + self.heads, self.heads).reshape([batch, tokens, self.heads, 1]);
         // Scan owns the sole recurrent query scale. Cache Q/K use ORIGINAL,
         // pre-floor convolved+SiLU features and separate learned RMS parameters.
         let recurrent = crate::kron::scan_documents(
@@ -188,7 +209,8 @@ impl Direction {
         );
         let mixed = recurrent.hidden + exact * sigmoid(self.cache.gate.val()).reshape([1, 1, self.heads, 1]);
         // Pinned Kron order: sigmoid affine gate, THEN learned RMS per value head.
-        let gated = mixed * sigmoid(project(&self.output_gate)).reshape([batch, tokens, self.heads, self.value_dim]);
+        let gated = mixed * gate(&self.output_gate, gate_start + 2 * self.heads, value_width)
+            .reshape([batch, tokens, self.heads, self.value_dim]);
         self.norm.forward(gated).reshape([batch, tokens, self.heads * self.value_dim])
     }
 }
@@ -247,4 +269,40 @@ fn reversal_indices(layout: &BatchLayout) -> Tensor<3, Int> {
 fn reverse_documents(input: Tensor<3>, index: Tensor<3, Int>) -> Tensor<3> {
     let shape = input.dims();
     input.gather(1, index.expand(shape))
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn wave5c_kron_joint_projection_matches_individual_mixed_projections_cube_cpu() {
+        let cpu = cubecl::Device::cpu().expect("enable the CubeCL CPU runtime for this kernel test");
+        let device = Device::new(cpu).autodiff();
+        device.seed(317);
+        let direction = Direction::init(&BidirKronHolaConfig::new().with_d_model(16).with_heads(1)
+            .with_precision(dre_core::Precision::Bf16Mixed), &device);
+        let input = Tensor::from_data(
+            TensorData::new((0..32).map(|i| (i as f32 - 16.0) / 32.0).collect::<Vec<_>>(), [1, 2, 16]),
+            &device,
+        ).require_grad();
+        let projections = [&direction.q, &direction.k, &direction.v, &direction.decay,
+            &direction.erase, &direction.write, &direction.output_gate];
+        let independent = projections.iter().map(|projection| {
+            linear(input.clone().cast(DType::BF16), projection.weight.val().cast(DType::BF16), None)
+                .cast(DType::F32)
+        }).collect::<Vec<_>>();
+        let single = direction.project_inputs(input.clone());
+        let separate = Tensor::cat(independent, 2);
+        let max_error = |a: Tensor<3>, b: Tensor<3>| (a - b).abs().max().into_scalar::<f32>();
+        assert!(max_error(single.clone(), separate.clone()) <= 1e-4);
+        let single_grads = single.sum().backward();
+        let separate_grads = separate.sum().backward();
+        assert!(max_error(input.grad(&single_grads).unwrap(), input.grad(&separate_grads).unwrap()) <= 0.02);
+        for projection in projections {
+            let grad = |grads: &burn::tensor::Gradients| projection.weight.val().grad(grads).expect("projection weight gradient");
+            let error = (grad(&single_grads) - grad(&separate_grads)).abs().max().into_scalar::<f32>();
+            assert!(error <= 1e-4);
+        }
+    }
 }

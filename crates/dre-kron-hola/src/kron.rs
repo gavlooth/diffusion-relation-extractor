@@ -1,5 +1,5 @@
 //! F32 KronLSTM recurrence, one 64-lane workgroup per scan row and head.
-//! Each lane owns one value column. Backward replays a bounded chunk from a
+//! Each lane owns one value column. Backward replays one chunk from a
 //! boundary checkpoint; it never reconstructs a state by dividing by alpha.
 //! `erase` and `write` are sigmoid-activated affine gates, including their
 //! learned per-head biases. The shared mixer projections apply those biases;
@@ -142,13 +142,17 @@ fn forward_kernel(
     let mut state = Array::<f32>::new(K);
     let partials = comptime!(V / plane_width);
     let mut reduction = Shared::<[f32]>::new_slice(partials * 2);
+    let mut keys = Shared::<[f32]>::new_slice(2 * K);
     let mut i = 0usize;
     while i < K {
         state[i] = 0.0f32;
         i += 1;
     }
     let mut t = 0usize;
+    if j < K { keys[j] = k[ix(k, b, t, h, j)]; }
+    sync_cube();
     while t < time {
+        let key_base = (t % 2usize) * K;
         #[comptime]
         if let ComptimeOption::Some(checkpoint) = checkpoint.as_mut() {
             if t % chunk == 0 {
@@ -170,7 +174,7 @@ fn forward_kernel(
             value = v[ix(v, b, t, h, j)];
             i = 0;
             while i < K {
-                let key = k[ix(k, b, t, h, i)];
+                let key = keys[key_base + i];
                 state[i] = if restarting {
                     0.0f32
                 } else {
@@ -213,13 +217,17 @@ fn forward_kernel(
         if active {
             correction = write[ix(write, b, t, h, 0)] - erase[ix(erase, b, t, h, 0)] * p;
         }
-        // Every lane must consume the reduction before the next token reuses it.
+        // Load the next key during the barrier that finishes this token’s reduction.
+        if j < K && t + 1usize < time {
+            let dst = K - key_base + j;
+            keys[dst] = k[ix(k, b, t + 1usize, h, j)];
+        }
         sync_cube();
         let mut output = 0.0f32;
         if active {
             i = 0;
             while i < K {
-                state[i] += correction * k[ix(k, b, t, h, i)] * value;
+                state[i] += correction * keys[key_base + i] * value;
                 output += q[ix(q, b, t, h, i)] * state[i];
                 i += 1;
             }
@@ -286,6 +294,7 @@ fn backward_kernel(
     let partials = comptime!(V / plane_width);
     let mut scalar = Shared::<[f32]>::new_slice(partials);
     let mut channels = Shared::<[f32]>::new_slice(3 * K * partials);
+    let mut keys = Shared::<[f32]>::new_slice(chunk * K);
     let mut i = 0usize;
     while i < K {
         adjoint[i] = 0.0f32;
@@ -299,6 +308,13 @@ fn backward_kernel(
             state[i] = checkpoint[(((head * chunks + c) * K + i) * V + j) * checkpoint.stride(0)];
             i += 1;
         }
+        let mut offset = j;
+        while offset < chunk * K {
+            let t = c * chunk + offset / K;
+            if t < time { keys[offset] = k[ix(k, b, t, h, offset % K)]; }
+            offset += V;
+        }
+        sync_cube();
         let mut r = 0usize;
         while r < chunk && c * chunk + r < time {
             let t = c * chunk + r;
@@ -306,6 +322,8 @@ fn backward_kernel(
             let active = valid[b * valid.stride(0) + t * valid.stride(1)] != 0.0f32;
             let restarting = reset[b * reset.stride(0) + t * reset.stride(1)] != 0.0f32;
             let correction = auxiliary[(token * 4) * auxiliary.stride(0)];
+            let mut value = 0.0f32;
+            if active { value = v[ix(v, b, t, h, j)]; }
             i = 0;
             while i < K {
                 // This value column is read and written by this invocation only.
@@ -317,7 +335,7 @@ fn backward_kernel(
                     } else {
                         alpha[ix(alpha, b, t, h, i)] * state[i]
                     };
-                    state[i] = bar + correction * k[ix(k, b, t, h, i)] * v[ix(v, b, t, h, j)];
+                    state[i] = bar + correction * keys[r * K + i] * value;
                 }
                 i += 1;
             }
@@ -346,7 +364,7 @@ fn backward_kernel(
                 i = 0;
                 while i < K {
                     adjoint[i] += q[ix(q, b, t, h, i)] * dy;
-                    dr += adjoint[i] * k[ix(k, b, t, h, i)] * value;
+                    dr += adjoint[i] * keys[r * K + i] * value;
                     i += 1;
                 }
             }
@@ -385,7 +403,7 @@ fn backward_kernel(
                 let mut key_grad = 0.0f32;
                 let mut decay_grad = 0.0f32;
                 if active {
-                    let key = k[ix(k, b, t, h, i)];
+                    let key = keys[r * K + i];
                     let decay = alpha[ix(alpha, b, t, h, i)];
                     let previous = replay[(((head * chunk + r) * K + i) * V + j) * replay_stride];
                     let bar = if restarting { 0.0f32 } else { decay * previous };
@@ -414,32 +432,24 @@ fn backward_kernel(
                 i += 1;
             }
             sync_cube();
-            stride = (partials / 2).runtime();
-            while stride > 1usize {
-                if j < stride {
-                    i = 0;
-                    while i < 3 * K {
-                        channels[i * partials + j] += channels[i * partials + j + stride];
-                        i += 1;
-                    }
-                }
-                sync_cube();
-                stride /= 2;
-            }
             if j < K {
                 let key_index = token * K + j;
                 let mut query_total = channels[j * partials];
                 let mut key_total = channels[(K + j) * partials];
                 let mut decay_total = channels[(2 * K + j) * partials];
                 if comptime!(partials > 1) {
-                    query_total += channels[j * partials + 1usize];
-                    key_total += channels[(K + j) * partials + 1usize];
-                    decay_total += channels[(2 * K + j) * partials + 1usize];
+                    let mut part = 1usize;
+                    while part < partials {
+                        query_total += channels[j * partials + part];
+                        key_total += channels[(K + j) * partials + part];
+                        decay_total += channels[(2 * K + j) * partials + part];
+                        part += 1usize;
+                    }
                 }
                 dq[key_index] = query_total;
                 let mut direct = 0.0f32;
                 if active {
-                    direct = key_score_scale * k[ix(k, b, t, h, j)];
+                    direct = key_score_scale * keys[r * K + j];
                 }
                 dk[key_index] = key_total + direct;
                 da[key_index] = decay_total;
@@ -457,7 +467,7 @@ fn backward_kernel(
 }
 // The portable reduction uses one shared slot per lane. A fixed-size hardware
 // plane combines its lanes in registers and writes only its subtotal.
-fn reduction_plane_width(q: &CubeTensor) -> usize {
+pub(super) fn reduction_plane_width(q: &CubeTensor) -> usize {
     let properties = q.client.properties();
     let width = properties.hardware.plane_size_min;
     if properties.features.plane.contains(PlaneFeature::Ops)

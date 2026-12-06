@@ -10,6 +10,7 @@ pub const LOCAL_ATTENTION_RADIUS: usize = 24;
 mod fixed_radius_tests;
 
 mod layer;
+mod rotary;
 #[cfg(test)]
 mod spike;
 pub mod kernel;

@@ -131,7 +131,7 @@ fn check(device: Device, relays: bool, kernel: bool, lengths: &[usize]) {
                     let actual = host(input.grad(&backward).expect("input must stay attached"));
                     close(&format!("gradient_{field}, T={tokens}, dirty={dirty}"), &actual, &gradients[field]);
                     if sparse && matches!(field, 1 | 2) {
-                        // Query 32 is the first lane of tile 1 and belongs to the
+                        // Query 32 is at a tile boundary and belongs to the
                         // document [7,64). Check both directions at 23,24,25.
                         for distance in [23, 24, 25] {
                             for key in [32 - distance, 32 + distance] {
@@ -193,5 +193,58 @@ fn wave4c_packed_attention_values_and_gradients_ndarray() {
 fn wave4c_packed_attention_values_and_gradients_cube_cpu() {
     for relays in [false, true] {
         check(Device::cpu().autodiff(), relays, true, &[13]);
+    }
+}
+
+#[cfg(feature = "cpu-kernel")]
+#[test]
+fn wave5c_tiled_local_and_relay_attention_match_ndarray_cpu() {
+    let time = 37;
+    let docs = DocumentLayout::packed(vec![vec![3, 30], vec![4], vec![]], time).with_document_padding(4);
+    let batch = docs.batch();
+    let limits = docs.limits_host().1;
+    let read = |device: Device, kernel: bool, relays: bool| {
+        let device = device.autodiff();
+        let layout = BatchLayout::new(docs.clone(), &device);
+        let inputs: [Tensor<4>; 6] = std::array::from_fn(|field| {
+            let relay = field >= 4;
+            let (rows, length) = if relay { (docs.document_capacity(), 16) } else { (batch, time) };
+            let storage = (0..rows * length * HEADS * WIDTH).map(|i| {
+                let row = i / (length * HEADS * WIDTH);
+                let token = i / (HEADS * WIDTH) % length;
+                let active = if relay { row < docs.document_count() }
+                    else { limits[row * time + token] >= token as i32 };
+                if active { (((i * 13 + field * 17) % 61) as f32 - 30.0) / 47.0 } else { f32::NAN }
+            }).collect::<Vec<_>>();
+            Tensor::<4>::from_data(TensorData::new(storage, [rows, length, HEADS, WIDTH]), &device)
+                .swap_dims(1, 2).require_grad()
+        });
+        let [q, k, v, cross_q, rk, rv] = inputs.clone();
+        let output = match (kernel, relays) {
+            (true, false) => crate::kernel::windowed_attention(q, k, v, &layout),
+            (false, false) => crate::oracle::oracle_windowed_attention(q, k, v, &layout),
+            (true, true) => crate::relay_attention_kernel::run_relay_windowed_attention(q, k, v, cross_q, rk, rv, &layout).0,
+            (false, true) => crate::oracle::burn_source_oracle(q, k, v, cross_q, rk, rv, &layout),
+        };
+        let shape = output.dims();
+        let upstream = Tensor::<4>::from_data(TensorData::new(
+            (0..shape.iter().product::<usize>()).map(|i| (((i * 19) % 73) as f32 - 36.0) / 59.0)
+                .collect::<Vec<_>>(), shape,
+        ), &device);
+        let grads = (output.clone() * upstream).sum().backward();
+        let mut results = vec![host(output)];
+        let active_inputs = if relays { 6 } else { 3 };
+        for tensor in inputs.iter().take(active_inputs) {
+            results.push(host(tensor.grad(&grads).expect("attention input gradient")));
+        }
+        results
+    };
+    for relays in [false, true] {
+        let expected = read(Device::ndarray(), false, relays);
+        let actual = read(Device::cpu(), true, relays);
+        for (index, (got, want)) in actual.iter().zip(&expected).enumerate() {
+            let reference = want.iter().copied().map(f64::from).collect::<Vec<_>>();
+            close(&format!("tiled attention relay={relays}, result={index}"), got, &reference);
+        }
     }
 }

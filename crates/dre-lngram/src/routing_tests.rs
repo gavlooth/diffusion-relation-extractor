@@ -22,15 +22,18 @@ fn lngram_config_address_space_is_checked_before_allocation() {
 fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[i32], order: usize, expectation: bool) -> Vec<f64> {
     let (batch,time,routes,width,dim)=(3,8,2,2,3);
     let alphabet=1usize<<width; let rows=alphabet.pow(order as u32);
+    let left = (order - 1) / 2;
+    let right = order - 1 - left;
     let mut output=vec![0.0;batch*time*routes*dim];
     for b in 0..batch { for t in 0..time { for r in 0..routes {
-        if t as i32-starts[b*time+t] < order as i32-1 || t as i32>ends[b*time+t] { continue; }
-        let address: usize=(0..order).map(|slot|symbols[((b*time+t+1-order+slot)*routes)+r] as usize*alphabet.pow(slot as u32)).sum();
+        if t as i32 - starts[b*time+t] < left as i32 || ends[b*time+t] - (t as i32) < right as i32 { continue; }
+        let first = t - left;
+        let address: usize=(0..order).map(|slot|symbols[((b*time+first+slot)*routes)+r] as usize*alphabet.pow(slot as u32)).sum();
         for c in 0..dim {
             let row=|address: usize| table[(r*rows+address)*dim+c] as f64;
             let mut total=0.0;
             for slot in 0..order {
-                let source=t+1-order+slot; let symbol=symbols[(b*time+source)*routes+r] as usize;
+                let source=first+slot; let symbol=symbols[(b*time+source)*routes+r] as usize;
                 let prob=|bit: usize| p[((b*time+source)*routes+r)*width+bit];
                 let stride=alphabet.pow(slot as u32);
                 if expectation {
@@ -55,7 +58,16 @@ fn reference(symbols: &[i32], p: &[f64], table: &[f32], starts: &[i32], ends: &[
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
 fn lngram_batched_addresses_preserve_lookup_and_counterfactual_adjoints_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device().autodiff();
+    check_address_and_surrogate_adjoints(dre_core::gpu_device().autodiff());
+}
+
+#[test]
+fn wave5c_lngram_centered_addresses_and_vjp_match_scalar_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable burn/cpu to run the routing kernel parity test");
+    check_address_and_surrogate_adjoints(Device::new(cpu).autodiff());
+}
+
+fn check_address_and_surrogate_adjoints(device: Device) {
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![1,2,4],vec![5],vec![]],8),&device);
     let (starts,ends)=layout.host.limits_host();
     let symbols: Vec<i32>=(0..3*8*2).map(|i|((i*7+3)%4) as i32).collect();
@@ -64,7 +76,9 @@ fn lngram_batched_addresses_preserve_lookup_and_counterfactual_adjoints_cuda() {
     let local=routing::addresses(&symbols_tensor,&orders,4,&layout);
     let actual=local.to_data().try_to_vec_as::<i32>().unwrap();
     for (index,&order) in orders.iter().enumerate() { for b in 0..3 { for t in 0usize..8 { for r in 0..2 {
-        let expected: i32=(0..order).filter_map(|slot|t.checked_sub(order-1-slot).map(|source|symbols[(b*8+source)*2+r]*(4i32.pow(slot as u32)))).sum();
+        let left = (order - 1) / 2;
+        let expected: i32=(0..order).filter_map(|slot| (t + slot).checked_sub(left).filter(|&source| source < 8)
+            .map(|source| symbols[(b*8+source)*2+r]*(4i32.pow(slot as u32)))).sum();
         assert_eq!(actual[((index*3+b)*8+t)*2+r],expected);
     }}}}
     // Exact reuse across cloned layouts and autodiff conversions, with no tape
@@ -174,4 +188,81 @@ fn lngram_training_forward_equals_inference_and_reaches_the_discretizer_cuda() {
     gradients.extend(module.tables.iter().map(|table| ("table", read(table.weight.val().grad(&grads).unwrap()))));
     eprintln!("{{\"kind\":\"lngram_fingerprint\",\"output\":\"{:016x}\",{}}}", fingerprint(&output),
         gradients.iter().enumerate().map(|(i, (name, values))| format!("\"{name}{i}\":\"{:016x}\"", fingerprint(values))).collect::<Vec<_>>().join(","));
+}
+
+#[test]
+fn wave5c_lngram_bigram_reads_both_ends_and_trigram_reads_center_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable burn/cpu to run the routing kernel parity test");
+    let device = Device::new(cpu).autodiff();
+    let mut module = LngramConfig::new()
+        .with_d_model(1)
+        .with_routes(1)
+        .with_bits_per_route(1)
+        .with_memory_dim(1)
+        .with_smoothing(false)
+        .init(&device);
+    module.discretizer.weight = Param::from_tensor(Tensor::from_data([[1.0f32]], &device));
+    module.key.weight = Param::from_tensor(Tensor::zeros([1, 1], &device));
+    module.value.weight = Param::from_tensor(Tensor::from_data([[1.0f32]], &device));
+    module.tables[0].weight = Param::from_tensor(Tensor::from_data(
+        [[0.0f32], [2.0], [6.0], [0.0]],
+        &device,
+    ));
+    module.tables[1].weight = Param::from_tensor(Tensor::from_data(
+        [[0.0f32], [0.0], [0.0], [0.0], [0.0], [10.0], [0.0], [0.0]],
+        &device,
+    ));
+
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![3, 2]], 6), &device);
+    let input = Tensor::from_data([[[1.0f32], [-1.0], [1.0], [-1.0], [1.0], [f32::NAN]]], &device);
+    let output = module.forward(input.clone(), &layout);
+    assert_eq!(output.to_data().try_to_vec_as::<f32>().unwrap(), [1.0, 7.0, 3.0, 3.0, 3.0, 0.0]);
+
+    let gradients = output.sum().backward();
+    let bigram = module.tables[0].weight.grad(&gradients).unwrap();
+    let trigram = module.tables[1].weight.grad(&gradients).unwrap();
+    assert_eq!(bigram.to_data().try_to_vec_as::<f32>().unwrap(), [0.0, 0.75, 1.75, 0.0]);
+    assert_eq!(trigram.to_data().try_to_vec_as::<f32>().unwrap(), [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0]);
+
+    let codes = module.route_codes(input, &layout);
+    assert_eq!(codes.addresses[0].to_data().try_to_vec_as::<i32>().unwrap(), [1, 2, -1, 2, -1, -1]);
+    assert_eq!(codes.addresses[1].to_data().try_to_vec_as::<i32>().unwrap(), [-1, 5, -1, -1, -1, -1]);
+}
+
+#[test]
+fn wave5c_lngram_smoothing_reads_adjacent_tokens_in_the_same_document_cpu() {
+    let device = Device::ndarray();
+    let config = LngramConfig::new().with_d_model(1).with_routes(1).with_bits_per_route(1);
+    let epsilon = config.norm_epsilon as f32;
+    let mut smoothing = config.init(&device).smoothing.unwrap();
+    assert_eq!(smoothing.dilation, 1);
+    smoothing.weight = Param::from_tensor(Tensor::from_data([[2.0f32], [0.0], [3.0]], &device));
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 1]], 4), &device);
+    let values = Tensor::from_data([[[1.0f32], [2.0], [-1.0], [f32::NAN]]], &device);
+    let output = smoothing.forward(values, &layout).into_data().try_to_vec_as::<f32>().unwrap();
+    let normalized = |value: f32| value / (value * value + epsilon).sqrt();
+    let silu = |value: f32| value / (1.0 + (-value).exp());
+    let expected = [silu(3.0 * normalized(2.0)), silu(2.0 * normalized(1.0)), 0.0, 0.0];
+    for (actual, expected) in output.into_iter().zip(expected) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn wave5c_lngram_mixed_discretizer_rounds_operands_and_preserves_fp32_output_cpu() {
+    use burn::tensor::DType;
+    let cpu = cubecl::Device::cpu().expect("enable burn/cpu to run the mixed projection test");
+    let device = Device::new(cpu);
+    let config = LngramConfig::new().with_d_model(1).with_routes(1).with_bits_per_route(1);
+    let mut full = config.clone().init(&device);
+    let mut mixed = config.with_precision(dre_core::Precision::Bf16Mixed).init(&device);
+    let weight = Tensor::from_data([[1.001f32]], &device);
+    full.discretizer.weight = Param::from_tensor(weight.clone());
+    mixed.discretizer.weight = Param::from_tensor(weight);
+    let input = Tensor::from_data([[[1.0f32]]], &device);
+    let fp32 = full.discretizer_logits(input.clone()).into_scalar::<f32>();
+    let mixed = mixed.discretizer_logits(input);
+    assert_eq!(mixed.dtype(), DType::F32);
+    assert_eq!(mixed.into_scalar::<f32>(), 1.0);
+    assert!((fp32 - 1.001).abs() < 2e-6);
 }
