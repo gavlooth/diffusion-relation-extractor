@@ -724,8 +724,8 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let base_law=crate::slot_born::MissingCountLaw::from_log_masses(&prior_log,0,2,None).unwrap();
     assert!(base_log.iter().zip(base_law.probabilities()).all(|(actual,expected)|(actual.exp()-expected).abs()<1e-6));
     let changed_law=crate::slot_born::MissingCountLaw::from_log_masses(&changed_log,0,2,None).unwrap();
-    let base_decision=crate::slot_born::opening_decision(&base_law,0,0,2,1.0,[0;4],None).unwrap();
-    let changed_decision=crate::slot_born::opening_decision(&changed_law,0,0,2,1.0,[0;4],None).unwrap();
+    let base_decision=crate::slot_born::opening_decision(&base_law,0,0,2,1.0,None).unwrap();
+    let changed_decision=crate::slot_born::opening_decision(&changed_law,0,0,2,1.0,None).unwrap();
     assert_eq!(base_decision.openings,1);
     assert_eq!(changed_decision.kind,crate::slot_born::OpeningKind::NaturalStop);
     assert_eq!(changed_decision.openings,0);

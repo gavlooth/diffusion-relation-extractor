@@ -5,6 +5,10 @@ use rand::Rng;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
 use dre_relations::slot_born::SlotBirthPlan;
 
+pub(crate) fn reveal_level_range(levels:impl Iterator<Item=f64>)->Option<(f64,f64)> {
+    levels.map(|level|(level,level)).reduce(|(min,max),(level,_)|(min.min(level),max.max(level)))
+}
+
 /// The value of a field: a positive value (a relation, or a canonical endpoint boundary or NONE),
 /// or ∅ (EMPTY / ⊥).
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
@@ -18,9 +22,8 @@ pub(crate) trait CallLaw {
     /// The value of `field` in the last draw `draw`: its coordinate unless the law completes
     /// coordinates to values (endpoint tokens to canonical boundaries by the byte inside the token).
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue;
-    /// Proposal log probabilities and learned revision logits for held predictions, including EMPTY.
-    fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
-        ->Result<(Vec<f64>,Vec<f64>),String>;
+    /// Proposal log probabilities for the due fields under the draw's condition.
+    fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef])->Result<Vec<f64>,String>;
     /// δ_i of Eq. (12) for each candidate, given `condition` (the call's starting condition, the one
     /// the draw used).
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;
@@ -104,10 +107,9 @@ impl TrajectoryState {
             .filter(move |&at|self.value(at).is_none()&&!(at.field!=RELATION&&closed.contains(&at.slot)))
     }
 
-    /// The smallest reveal level over the hidden fields; `None` when no field is hidden. The
-    /// opening rule's stop reads it (H113).
-    pub(crate) fn lowest_hidden_level(&self)->Option<f64> {
-        self.hidden_fields().map(|at|self.reveal_level(at)).reduce(f64::min)
+    /// The minimum and maximum reveal levels of eligible hidden fields.
+    pub(crate) fn hidden_reveal_levels(&self)->Option<(f64,f64)> {
+        reveal_level_range(self.hidden_fields().map(|at|self.reveal_level(at)))
     }
 
     fn value(&self,field:FieldRef)->Option<FieldValue> {
@@ -135,6 +137,41 @@ impl TrajectoryState {
         }
         result
     }
+
+    pub(crate) fn has_predictions(&self)->bool { !self.revealed.is_empty() }
+
+    /// H139 reads existing predictions on a continuing call, before births.
+    /// A predicted EMPTY relation can reopen. Supplied fields stay fixed.
+    pub(crate) fn plan_revisions(&self,births:&SlotBirthPlan,
+        mut logit_of:impl FnMut(FieldRef)->f64)->Result<CallReport,String>{
+        if births.first_newborn_id!=self.slots {
+            return Err("revision plan does not match the pre-opening slots".into());
+        }
+        let mut report=CallReport::default();
+        if births.next_level==0.0 {return Ok(report);}
+        for (&field,&value) in &self.revealed {
+            let logit=logit_of(field);
+            if !logit.is_finite() {return Err("nonfinite held revision logit".into());}
+            report.held_remask_logits.push((field,logit));
+            // Equal-cost error prediction reopens when P(wrong) exceeds P(correct).
+            if logit>0.0 {
+                report.remasked.push(field);
+                report.remasked_logit_sum+=logit;
+                report.remasked_positive+=usize::from(value!=FieldValue::Empty);
+            } else {
+                report.kept_fields+=1;
+                report.kept_remask_logit_sum+=logit;
+            }
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn apply_revisions(&mut self,report:&CallReport) {
+        for &field in &report.remasked {
+            let value=self.revealed.remove(&field).expect("planned revision of a held prediction");
+            self.remasked_values.insert(field,value);
+        }
+    }
 }
 
 /// What one call did to one document, for the per-call report.
@@ -148,7 +185,7 @@ pub(crate) struct CallReport {
     pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
     /// Locally closed slots.
     pub empty_commits:usize,
-    /// Committed fields an earlier call had re-masked: with another value, with the same one.
+    /// Returned fields after re-masking: with another value, with the same one.
     pub returned_changed:usize,pub returned_same:usize,
     /// δ over 𝒞: sum and maximum; δ of the committed fields: sum.
     pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
@@ -163,11 +200,11 @@ pub(crate) struct CallReport {
 /// Draw once from the second-pass joint. The marks are the due fields: a hidden field is due when
 /// its stored reveal level is at or above the call's next level (H113; at the last call every
 /// hidden field), and it stays due until it commits, so a deferred or re-masked field competes
-/// again at the next call without a new reveal level. The dependence check (S2 Eq. (12)) reads
-/// the draw's condition. H139 revises held predictions from that same state, independently of
-/// proposal selection. Every selected candidate commits and supplied observations stay fixed.
+/// as soon as its stored level makes it due. The draw, proposal scores and dependence check
+/// (S2 Eq. (12)) share the condition after pre-opening revisions. Every selected candidate
+/// commits and supplied observations stay fixed.
 pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
-    threshold:f64)->Result<CallReport,String> {
+    threshold:f64,mut report:CallReport)->Result<CallReport,String> {
     if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
         || state.birth_levels[births.first_newborn_id..].iter().any(|&t|t!=births.birth_level) {
         return Err("reverse call does not match appended births".into());
@@ -179,8 +216,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
         if law.value(&draw,field)!=value {return Err(format!("joint draw contradicts slot {} field {}",field.slot,field.field));}
     }
     let last=births.next_level==0.0;
-    let revealed=state.revealed.keys().copied().collect::<Vec<_>>();
-    let mut report=CallReport{revealed:revealed.len(),..Default::default()};
+    report.revealed=state.revealed.len()+report.remasked.len();
     let mut marked=Vec::new();
     for slot in 0..state.slots {
         let newborn=slot>=births.first_newborn_id;
@@ -205,10 +241,9 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
         for field in marked {commit(state,&mut report,field,law.value(&draw,field))?;}
         return Ok(report);
     }
-    let (confidence,remask_logits)=law.scores(&condition,&draw,&marked,&revealed)?;
-    if confidence.len()!=marked.len() || remask_logits.len()!=revealed.len()
-        || confidence.iter().any(|score|score.is_nan()) || remask_logits.iter().any(|logit|!logit.is_finite()) {
-        return Err("invalid proposal log probabilities or revision logits".into());
+    let confidence=law.scores(&condition,&draw,&marked)?;
+    if confidence.len()!=marked.len() || confidence.iter().any(|score|score.is_nan()) {
+        return Err("invalid proposal log probabilities".into());
     }
     for (&field,&score) in marked.iter().zip(&confidence) {
         let best=if law.value(&draw,field)==FieldValue::Empty {&mut report.best_empty}
@@ -239,20 +274,6 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     report.deferred=marked.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
-    for (field,logit) in revealed.into_iter().zip(remask_logits) {
-        report.held_remask_logits.push((field,logit));
-        // The equal-cost binary decision reopens only when P(wrong) exceeds P(correct).
-        if logit>0.0 {
-            let value=state.revealed.remove(&field).expect("predicted field");
-            report.remasked_logit_sum+=logit;
-            report.remasked_positive+=usize::from(value!=FieldValue::Empty);
-            state.remasked_values.insert(field,value);
-            report.remasked.push(field);
-        } else {
-            report.kept_fields+=1;
-            report.kept_remask_logit_sum+=logit;
-        }
-    }
     for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]))?;}
     Ok(report)
 }

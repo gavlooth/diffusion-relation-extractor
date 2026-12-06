@@ -624,6 +624,115 @@ fn settled_terminal_pair_keeps_both_roles_when_the_calls_are_the_same_cpu(){
     assert_eq!((pair[0].fixed_log_p_sum,pair[1].fixed_log_p_sum),(-2.0,-2.0));
 }
 
+#[test]
+fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu() {
+    use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
+    use dre_relations::field_state::{FieldAssignment,FieldConstraint};
+    use dre_relations::pointer::SourcePointerDocument;
+    use dre_relations::slot_born::OpeningKind;
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+    let device=Device::ndarray();
+    let layout=DocumentLayout::one_document_per_row(&[1],1);
+    let plan=SlotPlan::logical(&layout,&[vec![vec![0,1]]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,1,1],&device),&[
+        SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2)]}
+    ],Tensor::zeros([1],&device)).unwrap();
+    let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1,2])],3,0,&device).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let endpoint=PointerEndpoint{token:0,byte_offset:0};
+    let start=FieldRef{slot:0,field:1};
+    let relation=FieldRef{slot:0,field:RELATION};
+    let supplied=FieldRef{slot:1,field:1};
+    let boundary=reference.canonical_index(0,endpoint).unwrap();
+    let supplied_boundary=reference.canonical_index(1,endpoint).unwrap();
+    let mut rng=StdRng::seed_from_u64(49);
+    let mut host=TrajectoryState::new(BTreeMap::from([(supplied,FieldValue::Value(supplied_boundary))]),&mut rng).unwrap();
+    let mut state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap().with_supplied(&[None,Some(FieldConstraint{
+        values:FieldAssignment{relation:1,endpoints:[endpoint;4]},known:[false,true,false,false,false]
+    })],&reference,&domains).unwrap();
+    let circuit=ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(&device);
+    let step=|relation:[f32;3]|{
+        let t=context.none+1;
+        let c=context.byte_classes;
+        let heads=HeadOutputs{
+            relations:Tensor::zeros([3,1],&device),no_relation:0,
+            relation_log_potential:Tensor::from_data(TensorData::new(
+                relation.into_iter().chain([-30.0,0.0,-30.0]).collect::<Vec<_>>(),[1,2,3]),&device),
+            endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,2,t],&device)),
+            byte_conditionals:ByteConditionals{queries:Tensor::zeros([4,2,c],&device),source:Tensor::zeros([1,t,c],&device)},
+            initial_log_gates:Tensor::zeros([1,2,1],&device),transition_log_gates:Tensor::zeros([1,2,1,1],&device),
+            virtual_evidence:None,
+        };
+        let call=circuit.call(&context,&heads,1.0);
+        TripletStep{heads,call,hidden:Tensor::zeros([1,2,2],&device),revealed:Tensor::zeros([1,2,CHAIN_FIELDS],&device),
+            soft_mask_strength:None,missing_count_laws:None,own_posterior:None,remask_logits:None,
+            doc_relays:None,doc_offsets:vec![0],context:context.clone(),no_relation:0}
+    };
+    let pre=step([0.0,-20.0,-5.0]);
+    let initial=pre.own_canonical_marginals(&state,&reference).unwrap();
+    state.record_call(&pre,&initial,&[],&[0]);
+    for (field,value) in [(relation,1),(start,boundary)] {
+        host.reveal(field,FieldValue::Value(value)).unwrap();
+        state.reveal(0,field.field,value).unwrap();
+    }
+    let frozen=pre.own_canonical_marginals(&state,&reference).unwrap();
+    let births=SlotBirthPlan{first_newborn_id:2,newborn_count:0,birth_level:1.0,next_level:1e-12,
+        kind:OpeningKind::Continue,terminal:false,cap_terminal:false};
+    let mut denoiser=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(2).with_circuit_states(1).with_gate_groups(1).init(&device);
+    let read=|value:&Tensor<3>|value.to_data().try_to_vec_as::<f32>().unwrap();
+    let mut no_action=state.clone();
+    let mut no_action_host=host.clone();
+    let [report]:[CallReport;1]=apply_prepass_revisions(&denoiser,&pre,&mut no_action,&reference,&mut [
+        PrepassRow{document:0,host:&mut no_action_host,births:&births}
+    ],Some(&frozen)).unwrap().try_into().unwrap();
+    assert_eq!(report.held_remask_logits,[(relation,0.0),(start,0.0)]);
+    assert_eq!(host.condition(),no_action_host.condition());
+    assert_eq!(no_action.revealed_indices(),state.revealed_indices());
+    assert_eq!(read(&no_action.soft_mask().unwrap().relation),read(&pre.soft_mask(&frozen,&reference).relation));
+    let mut baseline=state.clone().with_soft_mask(pre.soft_mask(&frozen,&reference));
+    let mut baseline_host=host.clone();
+    let mut no_action_rng=rng.clone();
+    let mut baseline_rng=rng.clone();
+    let post=step([-30.0,-30.0,0.0]);
+    let reference_draw=refinement_calls(&post,&mut baseline,&reference,&mut [RowCall{
+        document:0,trajectory:0,host:&mut baseline_host,births:&births,rng:&mut baseline_rng,revisions:CallReport::default(),
+    }],0.05).unwrap().remove(0);
+    let no_action_draw=refinement_calls(&post,&mut no_action,&reference,&mut [RowCall{
+        document:0,trajectory:0,host:&mut no_action_host,births:&births,rng:&mut no_action_rng,revisions:report,
+    }],0.05).unwrap().remove(0);
+    assert_eq!(no_action_draw.1,reference_draw.1);
+    assert_eq!(no_action_draw.0.committed,reference_draw.0.committed);
+    assert_eq!(no_action_rng.random::<u64>(),baseline_rng.random::<u64>());
+
+    denoiser.remask_out.bias=Some(burn::module::Param::from_tensor(
+        Tensor::from_floats([2.0,3.0,0.0,0.0,0.0],&device)));
+    let mut reports=apply_prepass_revisions(&denoiser,&pre,&mut state,&reference,&mut [
+        PrepassRow{document:0,host:&mut host,births:&births}
+    ],Some(&frozen)).unwrap();
+    assert_eq!(reports[0].held_remask_logits,[(relation,2.0),(start,3.0)]);
+    assert_eq!(reports[0].remasked,[relation,start]);
+    assert_eq!(state.supplied_indices()[1][1],Some(supplied_boundary));
+    assert_eq!(host.condition().values,BTreeMap::from([(supplied,supplied_boundary)]));
+
+    // Dropping either field kept the other positive: neither independent law can be EMPTY.
+    let mask=state.soft_mask().unwrap();
+    let law=read(&mask.relation);
+    assert_eq!(law[0],0.0);
+    assert!(law[2]>0.999);
+    assert_eq!(read(&mask.inactive)[0],0.0);
+    // After both removals the same circuit's new joint can draw EMPTY.
+    let joint=pre.own_canonical_marginals(&state,&reference).unwrap();
+    assert!(read(&pre.soft_mask(&joint,&reference).relation)[0]>0.95);
+    let (report,draw)=refinement_calls(&post,&mut state,&reference,&mut [RowCall{
+        document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,revisions:reports.remove(0),
+    }],0.05).unwrap().remove(0);
+    assert_eq!(draw[0][RELATION],2);
+    assert_eq!(draw[1][1],supplied_boundary);
+    assert_eq!(report.returned_changed,1);
+    assert_eq!(state.revealed_indices()[0][RELATION],Some(2));
+}
+
 /// The soft mask a state gets in extraction equals what training's first pass gives the same
 /// state (production_triplet: `detached_step` at temperature 1, marginals of the state's evidence,
 /// `soft_mask`), whatever the decoding temperature γ: γ acts on the draw, the scores and δ only.
@@ -752,8 +861,8 @@ pub(super) struct RandomMarks<'a,'b>(pub(super) &'a mut RowLaw<'b>);
 impl CallLaw for RandomMarks<'_,'_> {
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {self.0.draw(condition)}
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {self.0.value(draw,field)}
-    fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
-        Ok((hidden.iter().map(|_|self.0.rng.random::<f64>()).collect(),vec![0.0;revealed.len()]))
+    fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef])->Result<Vec<f64>,String> {
+        Ok(hidden.iter().map(|_|self.0.rng.random::<f64>()).collect())
     }
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {Ok(vec![0.0;candidates.len()])}
 }

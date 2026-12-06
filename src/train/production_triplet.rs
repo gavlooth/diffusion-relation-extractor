@@ -5,7 +5,7 @@
 use super::*;
 use burn::tensor::activation::softplus;
 use std::collections::{BTreeMap, BTreeSet};
-use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
+use dre_relations::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
 use dre_relations::count_features::StateMeasures;
@@ -242,11 +242,10 @@ fn forward_slots(gold:&[GoldTriplet],order:&[(usize,f64)],level:f64,seed:u64,key
     })).collect()
 }
 
-/// The smallest forward reveal level over a forward row's hidden fields (H113), `None` when none is
-/// hidden: the stop the attached decision reads for a forward-corrupted row.
-fn forward_lowest_hidden(survivors:&[Survivor])->Option<f64>{
-    survivors.iter().flat_map(|survivor|(0..CHAIN_FIELDS).filter(|&field|!survivor.reveal[field]).map(|field|survivor.levels[field]))
-        .reduce(f64::min)
+/// Reveal range of the forward survivors' hidden fields for the shared opening decision.
+fn forward_hidden_reveal_levels(survivors:&[Survivor])->Option<(f64,f64)>{
+    crate::reverse::reveal_level_range(survivors.iter().flat_map(|survivor|
+        (0..CHAIN_FIELDS).filter(move |&field|!survivor.reveal[field]).map(move |field|survivor.levels[field])))
 }
 
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
@@ -706,28 +705,18 @@ fn supervised_count(complete:bool,facts:usize,covered:usize,log_q:&Tensor<1>)->R
     Ok(CountTarget::Scored{missing,nll:log_q.clone().slice([missing..missing+1]).neg()})
 }
 
-/// The network still sees its proposed values in own exposure; only caller-supplied
-/// observations may make a different clean target impossible. Keep paired-mention evidence.
-/// `document`: a chain document of the step.
-fn supplied_condition(step:&dre_relations::triplet_head::TripletStep,state:&MaskedState,document:usize)->Result<ChainEvidence,String>{
-    let chain=step.call.documents().get(document).ok_or("supplied condition addresses no chain document")?;
-    let queries=step.hidden.dims()[1];
-    let mut e=ChainEvidence::hidden(chain.slots.len());
-    e.supplied_endpoint_mentions=state.reference().document_index(chain.row,chain.source_document)
-        .and_then(|index|state.supplied_endpoint_mentions(index)).map(<[_]>::to_vec);
-    for (slot,&query) in chain.slots.iter().enumerate(){
-        let owner=chain.row*queries+query;
-        for (field,&value) in state.supplied_indices()[owner].iter().enumerate(){
-            let Some(value)=value else{continue};
-            if field==0{e.fields[slot][0]=FieldEvidence::Values(vec![value]);}
-            else if value==state.reference().inactive_index(owner){
-                e.fields[slot][field]=FieldEvidence::Values(vec![step.context.none+1]);
-            }else{
-                e.fields[slot][field]=FieldEvidence::EndpointValues(state.reference().aliases(owner,value).to_vec());
+/// Project the canonical evidence onto supplied fields. The neural state still sees
+/// generated predictions. Even a correct generated value remains a clean target.
+fn supplied_condition(mut evidence: ChainEvidence, state: &MaskedState, document: &ChainDocument, queries: usize) -> ChainEvidence {
+    for (fields, &query) in evidence.fields.iter_mut().zip(&document.slots) {
+        let owner = document.row * queries + query;
+        for (field, supplied) in fields.iter_mut().zip(&state.supplied_indices()[owner]) {
+            if supplied.is_none() {
+                *field = FieldEvidence::Hidden;
             }
         }
     }
-    Ok(e)
+    evidence
 }
 
 struct ContentTarget {
@@ -810,7 +799,11 @@ fn forward_hidden_target(condition:&ChainEvidence,target:&ChainEvidence,survivor
 /// NLL(T|C) + (w−1) NLL(B|C) = w NLL(B|C) + NLL(T|B,C), under ONE fixed joint.
 /// Own rows have no forward bound; all their targets and every count target keep unit weight.
 fn forward_hidden_extra_weight(own:bool,level:f64)->f64{
-    if own {0.0} else {1.0/level.max(INVERSE_MASK_FLOOR)-1.0}
+    if own { return 0.0; }
+    // A lifetime τ survives when τ ≥ t and then hides with probability t/τ.
+    // Integrating over τ gives the uncapped exposure −t ln(t), extended by continuity at zero.
+    let exposure = if level > 0.0 { -level * level.ln() } else { 0.0 };
+    1.0 / level.max(exposure).max(INVERSE_MASK_FLOOR) - 1.0
 }
 
 /// One document of a microbatch: its example, packed encoder row and token range there.
@@ -876,7 +869,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
     use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
-    use crate::extract::{ExtractionExit,OpeningRow,RowCall,pre_openings,pre_openings_with_laws,refinement_calls,trajectory_exit};
+    use crate::extract::{ExtractionExit,OpeningRow,PrepassRow,RowCall,apply_prepass_revisions,pre_openings,
+        pre_openings_with_laws,refinement_calls,trajectory_exit};
     let device=&encoded.h_final.device();
     let denoising_phase=profile::phase("denoising_pass",||device.clone());
     let mut result=JointObjective::zero(device,tokens);
@@ -1046,7 +1040,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 metric[M::DetachedPasses as usize]+=active.len() as f32;
                 let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
                     pre_openings(&pre,&active.iter().map(|&row|OpeningRow{row:local(row),level:levels[row],key:docs[row].key,call:calls[row],
-                        lowest_hidden:trajectories[row].lowest_hidden_level()}).collect::<Vec<_>>(),rng_seed)?};
+                        hidden_reveal_levels:trajectories[row].hidden_reveal_levels()}).collect::<Vec<_>>(),rng_seed)?};
                 if read_counts {
                     let inputs=detached.count_law_inputs(&current.plan,&current.context,&pre,&state,&selected_priors)?;
                     let queries=current.plan.slots_per_row();
@@ -1073,7 +1067,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let counter_laws=detached.counterfactual_count_laws(&current.plan,&current.context,&pre,&state,&selected_priors,
                         &fact_targets)?;
                     let counter=pre_openings_with_laws(&pre,&active.iter().map(|&row|OpeningRow{row:local(row),level:levels[row],key:docs[row].key,call:calls[row],
-                        lowest_hidden:trajectories[row].lowest_hidden_level()}).collect::<Vec<_>>(),rng_seed,&counter_laws)?;
+                        hidden_reveal_levels:trajectories[row].hidden_reveal_levels()}).collect::<Vec<_>>(),rng_seed,&counter_laws)?;
                     for ((&row,decision),counterfactual) in active.iter().zip(&decisions).zip(&counter){
                         let law=laws.get(local(row)).ok_or("trace addresses no count law")?;
                         let plan=slot_birth_plan(counts[row],levels[row],decision)?;
@@ -1094,12 +1088,21 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 // A stopped row keeps its last state and count context.
                 let laws = pre.missing_count_laws.as_ref().ok_or("exposure pass lacks count law")?;
                 for &row in &advancing { priors[row].context.carry(laws[local(row)].measures); }
-                let soft = advancing.iter().copied().filter(|&row| counts[row] > 0).map(local).collect::<Vec<_>>();
-                if !soft.is_empty() {
-                    let _component=dre_core::profile::component("exposure_soft_mask_set",||device.clone());
-                    let marginals = pre.own_canonical_marginals(&state, &current.reference)?;
-                    state.set_soft_mask_rows(pre.soft_mask(&marginals, &current.reference), &soft);
+                let mut revisions=vec![crate::reverse::CallReport::default();rows];
+                {
+                    let chain=pre.call.documents();
+                    let mut pre_rows=trajectories.iter_mut().enumerate().filter_map(|(row,host)|{
+                        let births=births[row].as_ref()?;
+                        Some(chain.iter().position(|document|document.row==local(row))
+                            .ok_or("an exposure row has no pre-opening document")
+                            .map(|document|PrepassRow{document,host,births}))
+                    }).collect::<Result<Vec<_>,_>>()?;
+                    let reports=apply_prepass_revisions(&detached,&pre,&mut state,&current.reference,&mut pre_rows,None)?;
+                    for (row,report) in pre_rows.iter().zip(reports) {
+                        revisions[scope.originals[chain[row.document].row]]=report;
+                    }
                 }
+                drop(pre);
                 if compact && advancing.len() < scope.originals.len() {
                     park(&scope, &state, &advancing, &counts, &mut finished)?;
                     (scope, current, state) = transfer(advancing.clone(), &scope, &state, &counts)?;
@@ -1129,7 +1132,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let Some(births)=births[row].as_ref() else {continue;};
                     let local = scope.originals.binary_search(&row).expect("advancing row in exposure scope");
                     let document=chain.iter().position(|document|document.row==local).ok_or("an exposure row has no chain document")?;
-                    row_calls.push(RowCall{document,trajectory:0,host,births,rng});
+                    row_calls.push(RowCall{document,trajectory:0,host,births,rng,revisions:std::mem::take(&mut revisions[row])});
                 }
                 let shape=call_start.map(|_|{
                     let evidence=state.to_chain_evidence(chain);
@@ -1139,7 +1142,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
                     (program,aliases)
                 });
-                refinement_calls(&detached,&post,&mut state,&current.reference,&mut row_calls,config.guidance.dependence_threshold)?;
+                refinement_calls(&post,&mut state,&current.reference,&mut row_calls,config.guidance.dependence_threshold)?;
                 if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
                     device.sync().expect("exposure call synchronization");
                     eprintln!("{}",serde_json::json!({"kind":"exposure_call","call":calls[advancing[0]],"rows":scope.originals.len(),"rows_advancing":advancing.len(),
@@ -1210,7 +1213,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         // Own rows read the stored levels their exposure reached (a terminal decision before the
         // crossing kept the preterminal state); forward rows reconstruct theirs (H113).
         let decisions=pre_openings(&pre,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
-            lowest_hidden:if docs[row].own {trajectories[row].lowest_hidden_level()} else {forward_lowest_hidden(&docs[row].survivors)}})
+            hidden_reveal_levels:if docs[row].own {trajectories[row].hidden_reveal_levels()} else {forward_hidden_reveal_levels(&docs[row].survivors)}})
             .collect::<Vec<_>>(),rng_seed)?;
         let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
         let mut duplicate_slots=Vec::with_capacity(rows);
@@ -1328,9 +1331,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             // A generated reveal is a prediction to revise, not supplied truth. Keep it
             // in the neural state but don't pin even a wrong prediction in the clean event.
-            let evidence=state.to_chain_evidence(chain);
-            let conditions=(0..rows).map(|row|if docs[row].own{supplied_condition(&attached,&state,row)}else{Ok(evidence[row].clone())})
-                .collect::<Result<Vec<_>,String>>()?;
+            let conditions=state.to_chain_evidence(chain).into_iter().zip(chain).zip(&docs)
+                .map(|((evidence,document),doc)|if doc.own {supplied_condition(evidence,&state,document,queries)} else {evidence})
+                .collect::<Vec<_>>();
             let mut targets=conditions.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
             let mut forward_targets=conditions.clone();
             let mut byte_targets=targets.clone();
@@ -1423,7 +1426,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         }else{(Tensor::zeros([rows],device),false)};
         let count=Tensor::cat(count_terms,0);
         let nll=content+count.clone();
-        // Simplification T09 (paper rule / task adaptation): inverse-time weighting applies only
+        // Simplification T09 (paper rule / task adaptation): survival exposure weighting applies only
         // to forward-hidden survivor fields B. Chain rule preserves the full original event T:
         // NLL(T|C)+(w−1)NLL(B|C)=w NLL(B|C)+NLL(T|B,C). Own rows and count keep unit weight.
         let weighted_nll=nll.clone()+forward_extra.clone();

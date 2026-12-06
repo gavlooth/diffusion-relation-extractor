@@ -200,10 +200,15 @@ static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^deno
 /// H145: H139 learned field revision MLP at its own 10⁻³ unclipped zero-WD rate so w(t) clip spikes
 /// and weight decay do not crush hidden gradients into Adam epsilon.
 static REMASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.remask_(in|hidden|out)\.").expect("remask parameter paths"));
+static AUXILIARY_NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
+    ParamGroup::from_regex(r"^(denoiser\.count_|same_entity_linker\.)")
+        .expect("count and same-entity parameter paths")
+});
 /// Parameter groups (plan §A3.3), installed before moments load so a native resume keeps every
 /// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars, the
-/// gate head and H139 revision MLP at their own rates without weight decay outside the clip, and
-/// the encoder's Lngram tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
+/// gate head and H139 revision MLP at their own rates without weight decay outside the clip,
+/// the count head and same-entity linker at the network rate without decay, and the encoder's
+/// Lngram tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
 pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleOptimizer,GroupRates) {
     let rates=GroupRates::new();
     let adam=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
@@ -211,7 +216,8 @@ pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleO
     let optimizer=adam.init()
         .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),SOFT_MASK_GROUP),None)
         .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
-        .with_group((*REMASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None);
+        .with_group((*REMASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
+        .with_group((*AUXILIARY_NO_DECAY).clone(),adam.clone().with_weight_decay(0.0).build(),None);
     if !config.lngram_tables_reference_rule {return (optimizer,rates);}
     static TABLES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
         r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$").expect("Lngram parameter paths"));
@@ -1386,6 +1392,80 @@ mod parameter_group_tests {
         fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {self.found.push((self.path.join("."),parameter.id));}
     }
 
+    #[test]
+    fn h160_auxiliary_zero_decay_keeps_restored_adam_state_and_scheduled_rate_cpu() {
+        use burn::store::burn_pack::Reader;
+
+        #[derive(Module, Debug)]
+        struct CountFixture {
+            count_output: Param<Tensor<1>>,
+            relation_head: Param<Tensor<1>>,
+        }
+        #[derive(Module, Debug)]
+        struct LinkerFixture {
+            weight: Param<Tensor<1>>,
+        }
+        #[derive(Module, Debug)]
+        struct AuxiliaryFixture {
+            denoiser: CountFixture,
+            same_entity_linker: LinkerFixture,
+        }
+
+        let device = Device::ndarray();
+        let parameter = |values| Param::from_tensor(Tensor::<1>::from_floats(values, &device));
+        let model = AuxiliaryFixture {
+            denoiser: CountFixture {
+                count_output: parameter([1.5f32, -2.0]),
+                relation_head: parameter([2.0, -0.5]),
+            },
+            same_entity_linker: LinkerFixture { weight: parameter([-1.0, 0.25]) },
+        };
+        let gradients = |model: &AuxiliaryFixture, values| {
+            let mut result = GradientsParams::new();
+            for id in [model.denoiser.count_output.id, model.denoiser.relation_head.id, model.same_entity_linker.weight.id] {
+                result.register(id, Tensor::<1>::from_floats(values, &device));
+            }
+            result
+        };
+        let config = OptimizerConfig::new().with_weight_decay(0.05);
+        let mut baseline = AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
+            .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32).init();
+        let first = gradients(&model, [0.2f32, -0.4]);
+        let saved = baseline.step(0.02, model, first);
+        let mut candidate = production_optimizer(&config).from_bytes(baseline.into_bytes().unwrap()).unwrap();
+        let check_record = |left: &ModuleOptimizer, right: &ModuleOptimizer| {
+            let left = Reader::from_bytes(left.into_bytes().unwrap()).unwrap();
+            let right = Reader::from_bytes(right.into_bytes().unwrap()).unwrap();
+            assert_eq!(left.scalars(), right.scalars());
+            assert_eq!(left.metadata(), right.metadata());
+            let mut names = left.tensor_names();
+            names.sort_unstable();
+            let mut restored_names = right.tensor_names();
+            restored_names.sort_unstable();
+            assert_eq!(names, restored_names);
+            assert_eq!(names.len(), 6);
+            for name in names { assert_eq!(left.tensor_data(name).unwrap(), right.tensor_data(name).unwrap()); }
+        };
+        check_record(&baseline, &candidate);
+
+        let rate = 0.07;
+        let next = [0.35f32, 0.12];
+        let expected = baseline.step(rate, saved.clone(), gradients(&saved, next));
+        let updated = candidate.step(rate, saved.clone(), gradients(&saved, next));
+        check_record(&baseline, &candidate);
+        let values = |parameter: &Param<Tensor<1>>| parameter.val().into_data().try_to_vec_as::<f32>().unwrap();
+        for (before, decay, no_decay) in [
+            (&saved.denoiser.count_output, &expected.denoiser.count_output, &updated.denoiser.count_output),
+            (&saved.same_entity_linker.weight, &expected.same_entity_linker.weight, &updated.same_entity_linker.weight),
+        ] {
+            for ((before, decay), no_decay) in values(before).into_iter().zip(values(decay)).zip(values(no_decay)) {
+                let expected_difference = rate * config.weight_decay * f64::from(before);
+                assert!((f64::from(no_decay - decay) - expected_difference).abs() < 3e-7);
+            }
+        }
+        assert_eq!(values(&expected.denoiser.relation_head), values(&updated.denoiser.relation_head));
+    }
+
     /// T12: every parameter is in exactly one group; the soft-mask scalars, κ and the gate head
     /// are the parameters outside the clip and keep their gradient under a clip; ω leaves AdamW;
     /// the circuit-first phase keeps the leaf projections only; group rates warm up then hold.
@@ -1398,11 +1478,12 @@ mod parameter_group_tests {
         let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let remask=paths.found.iter().filter(|(path,id)|REMASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        let aux=paths.found.iter().filter(|(path,_)|path.starts_with("denoiser.count_")||path.starts_with("same_entity_linker.")).map(|(_,id)|*id).collect::<Vec<_>>();
+        let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         assert_eq!((soft.len(),gates.len(),remask.len()),(7,4,6),"six S1 scalars and κ; two gate layers and three H139 remask layers with biases");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
         assert!(gates.iter().all(|id|!remask.contains(id)),"no parameter is in two groups");
+        assert!(aux.iter().all(|id|!soft.contains(id)&&!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
         let mut unclipped=unclipped_parameters(&model);unclipped.sort();
         let mut expected=[soft.clone(),gates.clone(),remask.clone(),aux].concat();expected.sort();
         assert_eq!(unclipped,expected);
