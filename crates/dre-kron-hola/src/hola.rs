@@ -190,7 +190,7 @@ fn earlier(score: f32, position: f32, other_score: f32, other_position: f32) -> 
 
 #[cube(launch)]
 fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
-    schedule: &mut View<f32>, expiry: ComptimeOption<&mut View<f32>>,
+    schedule: &mut View<f32>, mut expiry: ComptimeOption<&mut View<f32>>,
     #[comptime] capacity: usize, #[comptime] span: usize) {
     let lane = UNIT_POS as usize;
     let group = CUBE_POS as usize;
@@ -222,7 +222,7 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
                 if t < last {
                     p = t as f32;
                     #[comptime]
-                    if let ComptimeOption::Some(expiry) = expiry.clone() {
+                    if let ComptimeOption::Some(expiry) = expiry.as_mut() {
                         let at = b * expiry.stride(0) + t * expiry.stride(1) + h * expiry.stride(2);
                         expiry[at] = last as f32;
                     }
@@ -272,7 +272,7 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
             let at = ((snapshot * heads + h) * capacity + lane) * schedule.stride(0);
             schedule[at] = p;
             #[comptime]
-            if let ComptimeOption::Some(expiry) = expiry.clone() {
+            if let ComptimeOption::Some(expiry) = expiry.as_mut() {
                 if p >= 0.0f32 {
                     let at = b * expiry.stride(0) + p as usize * expiry.stride(1) + h * expiry.stride(2);
                     expiry[at] = usize::min(last + span, end) as f32;
