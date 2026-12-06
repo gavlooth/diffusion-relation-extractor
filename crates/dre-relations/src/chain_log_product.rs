@@ -28,6 +28,8 @@ fn threshold(values: usize) -> f32 { values as f32 * (f32::MIN_POSITIVE / f32::E
 trait LogProductOps: Backend {
     fn log_product(a: FloatTensor<Self>, b: FloatTensor<Self>, counted: bool) -> FloatTensor<Self>;
     fn log_product_adjoints(a: FloatTensor<Self>, b: FloatTensor<Self>, d: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
+    fn log_product_adjoints_with_total(a: FloatTensor<Self>, b: FloatTensor<Self>, d: FloatTensor<Self>, total: FloatTensor<Self>)
+        -> (FloatTensor<Self>, FloatTensor<Self>);
 }
 fn repair_meta(_a: &TensorSpec, b: &TensorSpec, mass: &TensorSpec, _left: &TensorSpec, _right: &TensorSpec, counted: &bool) -> TensorSpec {
     TensorSpec::new(Shape::new([mass.shape[0], mass.shape[1], b.shape[2] * if *counted {2} else {1}]), mass.dtype)
@@ -80,7 +82,8 @@ fn evaluate<B: Backend>(a: FloatTensor<B>, b: FloatTensor<B>, counted: bool) -> 
     let (a,b)=(Tensor::<3>::from_primitive::<B>(a),Tensor::<3>::from_primitive::<B>(b));
     primitive::<B,3>(Shifted::new(&a,&b).total(a,b,counted))
 }
-fn adjoints<B: Backend>(a: FloatTensor<B>, b: FloatTensor<B>, d: FloatTensor<B>) -> (FloatTensor<B>,FloatTensor<B>)
+fn adjoints<B: Backend>(a: FloatTensor<B>, b: FloatTensor<B>, d: FloatTensor<B>, known_total: Option<FloatTensor<B>>)
+    -> (FloatTensor<B>,FloatTensor<B>)
     where DispatchTensor: DispatchKindConversion<B> {
     let (a,b,d)=(Tensor::<3>::from_primitive::<B>(a),Tensor::<3>::from_primitive::<B>(b),Tensor::<3>::from_primitive::<B>(d));
     if a.dims().contains(&0)||b.dims().contains(&0) {
@@ -91,7 +94,7 @@ fn adjoints<B: Backend>(a: FloatTensor<B>, b: FloatTensor<B>, d: FloatTensor<B>)
     let unsafe_output=shifted.mass.clone().lower_equal_elem(threshold(a.dims()[2]));
     // These entries are excluded, not clamped: `correction` adds their exact shares.
     let ratio=(d.clone()/shifted.mass.clone().mask_fill(unsafe_output.clone(),1.0)).mask_fill(unsafe_output,0.0);
-    let total=shifted.total(a.clone(),b.clone(),false);
+    let total=known_total.map(Tensor::<3>::from_primitive::<B>).unwrap_or_else(||shifted.total(a.clone(),b.clone(),false));
     let side=|factor:Tensor<3>,gemm:Tensor<3>,axis,left|Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::correction(
         a.clone().into_dispatch(),b.clone().into_dispatch(),shifted.mass.clone().into_dispatch(),total.clone().into_dispatch(),
         d.clone().into_dispatch(),factor.into_dispatch(),gemm.into_dispatch(),shifted.mass.clone().min_dim(axis).into_dispatch(),left));
@@ -103,7 +106,8 @@ macro_rules! product_backend {
     ($backend:ty) => {
         impl LogProductOps for $backend {
             fn log_product(a:FloatTensor<Self>,b:FloatTensor<Self>,counted:bool)->FloatTensor<Self>{evaluate::<Self>(a,b,counted)}
-            fn log_product_adjoints(a:FloatTensor<Self>,b:FloatTensor<Self>,d:FloatTensor<Self>)->(FloatTensor<Self>,FloatTensor<Self>){adjoints::<Self>(a,b,d)}
+            fn log_product_adjoints(a:FloatTensor<Self>,b:FloatTensor<Self>,d:FloatTensor<Self>)->(FloatTensor<Self>,FloatTensor<Self>){adjoints::<Self>(a,b,d,None)}
+            fn log_product_adjoints_with_total(a:FloatTensor<Self>,b:FloatTensor<Self>,d:FloatTensor<Self>,total:FloatTensor<Self>)->(FloatTensor<Self>,FloatTensor<Self>){adjoints::<Self>(a,b,d,Some(total))}
         }
     }
 }
@@ -116,11 +120,11 @@ impl<B:Backend+LogProductOps,C:CheckpointStrategy> LogProductOps for Autodiff<B,
         assert!(!counted,"repair counts are a plain-device test diagnostic");
         #[derive(Debug)] struct ProductBackward;
         impl<B:Backend+LogProductOps> Backward<B,2> for ProductBackward {
-            type State=(FloatTensor<B>,FloatTensor<B>);
+            type State=(FloatTensor<B>,FloatTensor<B>,FloatTensor<B>);
             fn backward(self,ops:Ops<Self::State,2>,grads:&mut Gradients,_checkpointer:&mut Checkpointer) {
                 let d=grads.consume::<B>(&ops.node);
-                let (a,b)=ops.state;
-                let (da,db)=B::log_product_adjoints(a,b,d);
+                let (a,b,output)=ops.state;
+                let (da,db)=B::log_product_adjoints_with_total(a,b,d,output);
                 if let Some(parent)=&ops.parents[0]{grads.register::<B>(parent.id,da);}
                 if let Some(parent)=&ops.parents[1]{grads.register::<B>(parent.id,db);}
             }
@@ -129,12 +133,16 @@ impl<B:Backend+LogProductOps,C:CheckpointStrategy> LogProductOps for Autodiff<B,
         let (a,b)=(a.into_primitive(),b.into_primitive());
         let output=B::log_product(a.clone(),b.clone(),false);
         match ProductBackward.prepare::<C>(parents).compute_bound().stateful() {
-            OpsKind::Tracked(prep)=>prep.finish((a,b),output),
+            OpsKind::Tracked(prep)=>prep.finish((a,b,output.clone()),output),
             OpsKind::UnTracked(prep)=>prep.finish(output),
         }
     }
     fn log_product_adjoints(a:FloatTensor<Self>,b:FloatTensor<Self>,d:FloatTensor<Self>)->(FloatTensor<Self>,FloatTensor<Self>) {
         let (a,b)=B::log_product_adjoints(Self::inner(a),Self::inner(b),Self::inner(d));
+        (Self::from_inner(a),Self::from_inner(b))
+    }
+    fn log_product_adjoints_with_total(a:FloatTensor<Self>,b:FloatTensor<Self>,d:FloatTensor<Self>,total:FloatTensor<Self>)->(FloatTensor<Self>,FloatTensor<Self>) {
+        let (a,b)=B::log_product_adjoints_with_total(Self::inner(a),Self::inner(b),Self::inner(d),Self::inner(total));
         (Self::from_inner(a),Self::from_inner(b))
     }
 }
@@ -199,22 +207,32 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
     let mut min_at=doc*minimum.stride(0);
     if comptime!(left){min_at+=middle*minimum.stride(1);}else{min_at+=last*minimum.stride(2);}
     if minimum[min_at]<=limit {
-        // That share may dominate many individually sub-ulp ones; retain their residual too.
-        let mut rounding=0.0f32;
-        let mut v=middle;let mut extent=a.shape(1);
-        if comptime!(left){v=last;extent=b.shape(2);}
-        for other in 0..extent {
-            let mut q=other;let mut z=last;
-            if comptime!(left){q=middle;z=other;}
-            let at=doc*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2);
-            let n=total[doc*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
-            if mass[at]<=limit&&n>f32::cast_from(f32::NEG_INFINITY) {
-                let term=a[doc*a.stride(0)+q*a.stride(1)+v*a.stride(2)]+b[doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)];
-                let share=d[doc*d.stride(0)+q*d.stride(1)+z*d.stride(2)]*(term-n).exp();
-                let corrected=share-rounding;
-                let next=value+corrected;
-                rounding=(next-value)-corrected;
-                value=next;
+        // Hoist the loop-invariant operand (`a[doc,q,v]` for `left`, `b[doc,v,z]` otherwise):
+        // when it is -∞ every share in the loop is 0, so masked tokens/relations skip the scan.
+        let mut fixed=b[doc*b.stride(0)+middle*b.stride(1)+last*b.stride(2)];
+        if comptime!(left){fixed=a[doc*a.stride(0)+middle*a.stride(1)+last*a.stride(2)];}
+        if fixed>f32::cast_from(f32::NEG_INFINITY) {
+            // That share may dominate many individually sub-ulp ones; retain their residual too.
+            let mut rounding=0.0f32;
+            let mut v=middle;let mut extent=a.shape(1);
+            if comptime!(left){v=last;extent=b.shape(2);}
+            for other in 0..extent {
+                let mut q=other;let mut z=last;
+                if comptime!(left){q=middle;z=other;}
+                let at=doc*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2);
+                let n=total[doc*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
+                if mass[at]<=limit&&n>f32::cast_from(f32::NEG_INFINITY) {
+                    let weight=d[doc*d.stride(0)+q*d.stride(1)+z*d.stride(2)];
+                    if weight!=0.0f32 {
+                        let mut term=fixed+a[doc*a.stride(0)+q*a.stride(1)+v*a.stride(2)];
+                        if comptime!(left){term=fixed+b[doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)];}
+                        let share=weight*(term-n).exp();
+                        let corrected=share-rounding;
+                        let next=value+corrected;
+                        rounding=(next-value)-corrected;
+                        value=next;
+                    }
+                }
             }
         }
     }

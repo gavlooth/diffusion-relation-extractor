@@ -397,7 +397,8 @@ impl TripletDenoiser {
         }
         let labels=relations.dims()[0];let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
-        let early=Tensor::cat(ranges.iter().map(|range|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,slots.outside_document(range.clone()))).collect(),1);
+        let outside_chunks:Vec<_>=ranges.iter().map(|range|slots.outside_document(range.clone())).collect();
+        let early=Tensor::cat(ranges.iter().zip(&outside_chunks).map(|(range,outside)|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,outside.clone())).collect(),1);
         let mixed=self.graph.forward(early,slots).mask_fill(invalid.clone(),0.0);
         let relay_outside=if cache.relay_slots_per_document>0 {
             let r=cache.relay_slots_per_document;let width=cache.relay_docs_per_row*r;
@@ -412,10 +413,10 @@ impl TripletDenoiser {
             }
             Some(crate::plan::boolean(mask,[batch,queries,width],&device))
         } else { None };
-        let attended=Tensor::cat(ranges.iter().map(|range|{
+        let attended=Tensor::cat(ranges.iter().zip(outside_chunks).map(|(range,outside)|{
             let mask=match &relay_outside {
-                Some(relay)=>Tensor::cat(vec![slots.outside_document(range.clone()),relay.clone().slice([0..batch,range.clone()])],2),
-                None=>slots.outside_document(range.clone()),
+                Some(relay)=>Tensor::cat(vec![outside,relay.clone().slice([0..batch,range.clone()])],2),
+                None=>outside,
             };
             self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,mask)
         }).collect(),1).mask_fill(invalid.clone(),0.0);
@@ -679,7 +680,7 @@ impl TripletDenoiser {
         let empty_values=marginals.as_ref().map(|marginals|marginals.empty.clone().inner().to_data().try_to_vec_as::<f32>()
             .map_err(|error|format!("cannot read pre-opening EMPTY marginals: {error}"))).transpose()?;
         let empty_width=marginals.as_ref().map(|marginals|marginals.empty.dims()[1]).unwrap_or(0);
-        let mut output=Vec::with_capacity(priors.len());
+        let mut meta=Vec::with_capacity(priors.len());
         let mut seen=std::collections::BTreeSet::new();
         for (index,prior) in priors.iter().enumerate() {
             if prior.row>=plan.batch()||prior.document>=plan.documents_in_row(prior.row)
@@ -706,36 +707,78 @@ impl TripletDenoiser {
             let remaining=prior.max_slots-slot_indices.len();
             // H108: the forward process's posterior of the missing count at this pass's level.
             let prior_log_masses=prior.prior.missing_log_weights(filled,prior.context.level,remaining)?;
-            let attention_pool=|layer:&Linear,items:Tensor<2>|{
-                let [count,width]=items.dims();
-                if count==1 {
-                    // A single key has weight one in every head, independent of its score.
-                    return items.expand([COUNT_POOL_HEADS,width]).reshape([1,COUNT_POOL_HEADS*width]);
-                }
-                let weights=burn::tensor::activation::softmax(project(layer,items.clone(),self.mixed).transpose(),1);
-                weights.matmul(items).reshape([1,COUNT_POOL_HEADS*width])
-            };
-            let (first,last)=plan.document_range(prior.row,prior.document);
-            let mut doc_tokens=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
-                .reshape([last+1-first,h]);
-            if let Some(relays)=&step.doc_relays {
-                let flat_doc=step.doc_offsets[prior.row]+prior.document;
-                let r=relays.dims()[1];
-                let doc_relays=relays.clone().slice([flat_doc..flat_doc+1,0..r,0..h]).reshape([r,h]);
-                doc_tokens=Tensor::cat(vec![doc_tokens,doc_relays],0);
+            let range=plan.document_range(prior.row,prior.document);
+            meta.push((prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,range));
+        }
+        let n_docs=meta.len();
+        if n_docs==0 {return Ok(Vec::new());}
+        let [h_batch,h_tokens,_]=context.h_final.dims();
+        let relay_width=step.doc_relays.as_ref().map_or(0,|relays|relays.dims()[1]);
+        let flat_doc_bank=match &step.doc_relays {
+            Some(relays)=>{
+                let [total_docs,r,_]=relays.dims();
+                Tensor::cat(vec![
+                    context.h_final.clone().reshape([h_batch*h_tokens,h]),
+                    relays.clone().reshape([total_docs*r,h]),
+                ],0)
             }
-            let document=attention_pool(&self.count_doc_pool,doc_tokens);
-            let slot=match (slot_indices.first(),slot_indices.last()) {
-                (Some(&first),Some(&last)) if last+1-first==slot_indices.len()=>{
-                    let items=step.hidden.clone().slice([prior.row..prior.row+1,first..last+1,0..h]).reshape([slot_indices.len(),h]);
-                    attention_pool(&self.count_slot_pool,items)
+            None=>context.h_final.clone().reshape([h_batch*h_tokens,h]),
+        };
+        let relay_base=h_batch*h_tokens;
+        let max_doc_items=meta.iter().map(|(_,_,_,_,_,_,_,(first,last))|last+1-first+relay_width).max().unwrap_or(1);
+        let mut doc_indices=vec![0i32;n_docs*max_doc_items];
+        let mut doc_padded=vec![true;n_docs*max_doc_items];
+        for (doc_i,(prior,_,_,_,_,_,_,(first,last))) in meta.iter().enumerate() {
+            let row_base=prior.row*h_tokens;
+            let mut pos=doc_i*max_doc_items;
+            for tok in *first..=*last {
+                doc_indices[pos]=(row_base+tok) as i32;
+                doc_padded[pos]=false;
+                pos+=1;
+            }
+            if relay_width>0 {
+                let flat_doc=step.doc_offsets[prior.row]+prior.document;
+                let r_start=relay_base+flat_doc*relay_width;
+                for r_i in 0..relay_width {
+                    doc_indices[pos]=(r_start+r_i) as i32;
+                    doc_padded[pos]=false;
+                    pos+=1;
                 }
-                (Some(_),Some(_))=>{
-                    let indices=int(slot_indices.iter().map(|&query|query as i32).collect(),[slot_indices.len()],&device);
-                    let items=step.hidden.clone().slice([prior.row..prior.row+1,0..plan.slots_per_row(),0..h])
-                        .select(1,indices).reshape([slot_indices.len(),h]);
-                    attention_pool(&self.count_slot_pool,items)
+            }
+        }
+        let doc_items=flat_doc_bank.select(0,int(doc_indices,[n_docs*max_doc_items],&device)).reshape([n_docs,max_doc_items,h]);
+        let doc_scores=project(&self.count_doc_pool,doc_items.clone(),self.mixed).swap_dims(1,2);
+        let doc_mask=crate::plan::boolean(doc_padded,[n_docs,1,max_doc_items],&device).expand([n_docs,COUNT_POOL_HEADS,max_doc_items]);
+        let doc_weights=burn::tensor::activation::softmax(doc_scores.mask_fill(doc_mask,f32::NEG_INFINITY),2);
+        let doc_pooled=doc_weights.matmul(doc_items).reshape([n_docs,COUNT_POOL_HEADS*h]);
+        let nonempty:Vec<usize>=meta.iter().enumerate().filter_map(|(i,(_,slots,..))|(!slots.is_empty()).then_some(i)).collect();
+        let slot_pooled_batch=(!nonempty.is_empty()).then(||{
+            let n_nonempty=nonempty.len();
+            let max_slots=nonempty.iter().map(|&i|meta[i].1.len()).max().unwrap_or(1);
+            let slots_per_row=plan.slots_per_row();
+            let flat_hidden=step.hidden.clone().reshape([plan.batch()*slots_per_row,h]);
+            let mut slot_indices_flat=vec![0i32;n_nonempty*max_slots];
+            let mut slot_padded=vec![true;n_nonempty*max_slots];
+            for (k,&doc_i) in nonempty.iter().enumerate() {
+                let row_base=meta[doc_i].0.row*slots_per_row;
+                for (j,&q) in meta[doc_i].1.iter().enumerate() {
+                    slot_indices_flat[k*max_slots+j]=(row_base+q) as i32;
+                    slot_padded[k*max_slots+j]=false;
                 }
+            }
+            let slot_items=flat_hidden.select(0,int(slot_indices_flat,[n_nonempty*max_slots],&device)).reshape([n_nonempty,max_slots,h]);
+            let slot_scores=project(&self.count_slot_pool,slot_items.clone(),self.mixed).swap_dims(1,2);
+            let slot_mask=crate::plan::boolean(slot_padded,[n_nonempty,1,max_slots],&device).expand([n_nonempty,COUNT_POOL_HEADS,max_slots]);
+            let slot_weights=burn::tensor::activation::softmax(slot_scores.mask_fill(slot_mask,f32::NEG_INFINITY),2);
+            slot_weights.matmul(slot_items).reshape([n_nonempty,COUNT_POOL_HEADS*h])
+        });
+        let mut nonempty_pos=vec![None;n_docs];
+        for (k,&doc_i) in nonempty.iter().enumerate() {nonempty_pos[doc_i]=Some(k);}
+        let mut output=Vec::with_capacity(n_docs);
+        for (doc_i,(prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,_)) in meta.into_iter().enumerate() {
+            let document=doc_pooled.clone().slice([doc_i..doc_i+1,0..COUNT_POOL_HEADS*h]);
+            let slot=match (nonempty_pos[doc_i],&slot_pooled_batch) {
+                (Some(k),Some(batch))=>batch.clone().slice([k..k+1,0..COUNT_POOL_HEADS*h]),
                 _=>Tensor::zeros([1,COUNT_POOL_HEADS*h],&device),
             };
             // The state inputs (H095), by the one shared function: owners are the row's slots in the state.

@@ -79,10 +79,47 @@ pub(crate) fn gated_product(x: Tensor<3>, weights: Tensor<2>, gates: Tensor<3>, 
     Tensor::cat(x.split(per, 0).into_iter().zip(gates.split(per, 0)).map(|(x, gates)| one(x, gates)).collect(), 0)
 }
 
+/// Computes both x · (W ⊙ (E_d ⊗ 1))ᵀ (`[D,P,S]`) and the block sums
+/// Σ_{p, z∈c, z′∈h} u[d,p,z] x[d,p,z′] W[z,z′] (`[D,G,G]`) from one shared partial matmul
+/// `P[h,d,p,c,j] = Σ_{z′∈h} x[d,p,z′] Wᵀ[z′,(c,j)]`, halving backward transition GEMMs.
+pub(crate) fn gated_transposed_with_gate_derivative(
+    x: Tensor<3>,
+    u: Tensor<3>,
+    weights: Tensor<2>,
+    gates: Tensor<3>,
+) -> (Tensor<3>, Tensor<3>) {
+    let [documents, _, _] = x.dims();
+    let groups = gates.dims()[1];
+    let per = documents_per_kernel(&x, groups);
+    let weights_t = weights.swap_dims(0, 1);
+    let one = |x: Tensor<3>, u: Tensor<3>, gates: Tensor<3>| {
+        let [documents, rows, states] = x.dims();
+        let width = states / groups;
+        let part = x.reshape([documents * rows, groups, width]).swap_dims(0, 1)
+            .matmul(weights_t.clone().reshape([groups, width, states]))
+            .reshape([groups, documents, rows, groups, width]);
+        let gate_weights = gates.swap_dims(1, 2).swap_dims(0, 1)
+            .reshape([groups, documents, 1, groups, 1]);
+        let product = (part.clone() * gate_weights).sum_dim(0).reshape([documents, rows, states]);
+        let direct = (part * u.reshape([1, documents, rows, groups, width]))
+            .sum_dim(4).sum_dim(2)
+            .reshape([groups, documents, groups])
+            .permute([1, 2, 0]);
+        (product, direct)
+    };
+    if documents <= per { return one(x, u, gates); }
+    let (mut products, mut directs) = (Vec::new(), Vec::new());
+    for ((x, u), gates) in x.split(per, 0).into_iter().zip(u.split(per, 0)).zip(gates.split(per, 0)) {
+        let (product, direct) = one(x, u, gates);
+        products.push(product);
+        directs.push(direct);
+    }
+    (Tensor::cat(products, 0), Tensor::cat(directs, 0))
+}
+
 /// Block sums Σ_{p, z∈c, z′∈h} x[d,p,z] β[d,p,z′] W[z,z′] `[D,G,G]` of x the linear rows into the
-/// product and β the linear adjoint rows out of it, both `[D,P,S]` (a transfer's gate derivative
-/// once each block carries its rows' shifts): Σ_{p,j} β[d,p,h,j] · U[c,d,p,h,j] with U the
-/// product's partial (no `[D,S,S]` formed).
+/// product and β the linear adjoint rows out of it, both `[D,P,S]` (reference for parity tests).
+#[cfg(test)]
 pub(crate) fn gated_gate_derivative(x: Tensor<3>, beta: Tensor<3>, weights: Tensor<2>, groups: usize) -> Tensor<3> {
     let [documents, _, _] = x.dims();
     let per = documents_per_kernel(&x, groups);
@@ -96,4 +133,27 @@ pub(crate) fn gated_gate_derivative(x: Tensor<3>, beta: Tensor<3>, weights: Tens
     };
     if documents <= per { return one(x, beta); }
     Tensor::cat(x.split(per, 0).into_iter().zip(beta.split(per, 0)).map(|(x, beta)| one(x, beta)).collect(), 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::prelude::Device;
+
+    #[test]
+    fn gated_transposed_with_gate_derivative_matches_separate_calls_cpu() {
+        let device = Device::ndarray();
+        let (d, p, g, width) = (5, 3, 4, 6);
+        let s = g * width;
+        let x = Tensor::<3>::random([d, p, s], burn::tensor::Distribution::Uniform(0.0, 1.0), &device);
+        let u = Tensor::<3>::random([d, p, s], burn::tensor::Distribution::Uniform(0.0, 1.0), &device);
+        let w = Tensor::<2>::random([s, s], burn::tensor::Distribution::Uniform(0.0, 1.0), &device);
+        let gates = Tensor::<3>::random([d, g, g], burn::tensor::Distribution::Uniform(0.0, 1.0), &device);
+        let (prod_fused, dir_fused) = gated_transposed_with_gate_derivative(x.clone(), u.clone(), w.clone(), gates.clone());
+        let prod_ref = gated_product(x.clone(), w.clone(), gates, true);
+        let dir_ref = gated_gate_derivative(u, x, w, g);
+        let max_err = |a: Tensor<3>, b: Tensor<3>| (a - b).abs().max().into_scalar::<f32>();
+        assert!(max_err(prod_fused, prod_ref) < 1e-5);
+        assert!(max_err(dir_fused, dir_ref) < 1e-5);
+    }
 }

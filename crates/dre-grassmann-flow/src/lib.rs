@@ -648,13 +648,15 @@ impl GrassmannFlow {
         let cos2_0 = coords0.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3);
         let pi0 = softmax(cos2_0 * temp.clone() + bias.clone(), 2) * alpha_all.clone();
 
-        let c_m0 = coords0.swap_dims(1, 2); // [N, M, L, k]
-        let pi_m0 = pi0.swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, L, 1]
+        let c_m0 = coords0.clone().swap_dims(1, 2); // [N, M, L, k]
+        let pi_m0 = pi0.clone().swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, L, 1]
         let z_m0 = pi_m0.clone().sum_dim(2) + 1.0;
-        let k_exp = k_hat.clone().unsqueeze_dim::<4>(1).expand([n, m, l, r]);
-        let proj0 = c_m0.clone().matmul(u0.clone().swap_dims(2, 3));
-        let e0 = (k_exp - proj0) * pi_m0;
-        let delta_u = e0.swap_dims(2, 3).matmul(c_m0) / z_m0;
+        // Algebraic form avoids materializing [N, M, L, r]:
+        // sum_t pi_t (k_t - U c_t) c_t^T = K^T (pi * C) - U ((C * pi)^T C).
+        let weighted_c0 = (coords0 * pi0.unsqueeze_dim::<4>(3)).reshape([n, l, m * k]);
+        let k_term = k_hat.clone().swap_dims(1, 2).matmul(weighted_c0).reshape([n, r, m, k]).swap_dims(1, 2);
+        let gram_c0 = (c_m0.clone() * pi_m0).swap_dims(2, 3).matmul(c_m0);
+        let delta_u = (k_term - u0.clone().matmul(gram_c0)) / z_m0;
         let u1 = cayley_retract(u0, delta_u, eta);
 
         // --- Geodesic Flow Step 2: fit V_1 via k_hat on U_1, then read out via q_hat ---
@@ -663,10 +665,10 @@ impl GrassmannFlow {
         let k_cos2_1 = k_coords1.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3);
         let pi_k1 = softmax(k_cos2_1 * temp.clone() + bias.clone(), 2) * alpha_all;
 
-        let c_m1 = k_coords1.swap_dims(1, 2); // [N, M, L, k]
-        let pi_m1 = pi_k1.swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, L, 1]
-        let v_exp = v_all.unsqueeze_dim::<4>(1).expand([n, m, l, r]);
-        let rhs = (v_exp * pi_m1.clone()).swap_dims(2, 3).matmul(c_m1.clone()); // [N, M, r, k]
+        let c_m1 = k_coords1.clone().swap_dims(1, 2); // [N, M, L, k]
+        let pi_m1 = pi_k1.clone().swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, L, 1]
+        let weighted_c1 = (k_coords1 * pi_k1.unsqueeze_dim::<4>(3)).reshape([n, l, m * k]);
+        let rhs = v_all.swap_dims(1, 2).matmul(weighted_c1).reshape([n, r, m, k]).swap_dims(1, 2); // [N, M, r, k]
         let gram_k = (c_m1.clone() * pi_m1).swap_dims(2, 3).matmul(c_m1) + eye_k.clone() * ridge;
         let v1 = rhs.matmul(invert_spd_batched(gram_k, eye_k)); // [N, M, r, k]
 
@@ -708,12 +710,12 @@ mod tests {
     use super::*;
 
     fn cpu_autodiff() -> Device {
-        Device::cpu().autodiff()
+        Device::ndarray().autodiff()
     }
 
     #[test]
     fn initial_frames_and_cayley_retraction_are_strictly_orthonormal() {
-        let device = Device::cpu();
+        let device = Device::ndarray();
         let layer = GrassmannFlowConfig::new()
             .with_hidden(64)
             .with_heads(2)
@@ -747,7 +749,7 @@ mod tests {
 
     #[test]
     fn principal_angle_routing_is_basis_invariant() {
-        let device = Device::cpu();
+        let device = Device::ndarray();
         let layer = GrassmannFlowConfig::new()
             .with_hidden(64)
             .with_heads(2)

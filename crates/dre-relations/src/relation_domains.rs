@@ -12,8 +12,37 @@ use crate::pointer::SourcePointerContext;
 pub struct RelationDomains {
     pub(crate) rows: Vec<Vec<(std::ops::Range<usize>, usize)>>,
     pub(crate) labels: Vec<Vec<usize>>,
-    pub(crate) excluded: Vec<Tensor<3, Bool>>,
+    excluded_table: Tensor<2, Bool>,
+    query_domains: Tensor<1, Int>,
     pub(crate) shape: [usize; 3],
+}
+
+fn build_mask_tables(
+    rows: &[Vec<(std::ops::Range<usize>, usize)>],
+    sets: &[Vec<usize>],
+    batch: usize,
+    queries: usize,
+    labels: usize,
+    device: &Device,
+) -> (Tensor<2, Bool>, Tensor<1, Int>) {
+    let mut table = Vec::with_capacity(sets.len() * labels);
+    for allowed in sets {
+        for label in 0..labels {
+            table.push(allowed.binary_search(&label).is_err());
+        }
+    }
+    let excluded_table = boolean(table, [sets.len(), labels], device);
+    let mut query_domains = vec![0i32; batch * queries];
+    for (row, ranges) in rows.iter().enumerate() {
+        for (range, domain) in ranges {
+            let domain = i32::try_from(*domain).expect("domain count fits i32");
+            for q in range.clone() {
+                query_domains[row * queries + q] = domain;
+            }
+        }
+    }
+    let query_domains = crate::plan::int(query_domains, [batch * queries], device);
+    (excluded_table, query_domains)
 }
 
 impl RelationDomains {
@@ -58,11 +87,8 @@ impl RelationDomains {
             }
             rows.push(ranges);
         }
-        let excluded = sets.iter().map(|allowed| {
-            boolean((0..labels).map(|label| allowed.binary_search(&label).is_err()).collect(),
-                [1, 1, labels], device)
-        }).collect();
-        Ok(Self {rows,labels:sets,excluded,shape:[plan.batch(),plan.slots_per_row(),labels]})
+        let (excluded_table, query_domains) = build_mask_tables(&rows, &sets, plan.batch(), plan.slots_per_row(), labels, device);
+        Ok(Self {rows,labels:sets,excluded_table,query_domains,shape:[plan.batch(),plan.slots_per_row(),labels]})
     }
 
     /// An explicit single-schema domain for mathematical and diagnostic consumers.
@@ -77,7 +103,7 @@ impl RelationDomains {
     /// Production supplies its native schema domains instead.
     pub fn all_source(context:&SourcePointerContext,labels:usize,no_relation:usize)->Self {
         assert!(labels>0&&no_relation<labels);let [batch,queries,_]=context.outside.dims();let device=context.values.device();
-        let rows=context.slot_documents.iter().map(|owners| {
+        let rows: Vec<_> = context.slot_documents.iter().map(|owners| {
             let mut ranges=Vec::new();let mut first=0;
             while first<owners.len() {
                 let valid=owners[first].is_some();let last=first+owners[first..].iter().take_while(|document|document.is_some()==valid).count();
@@ -86,8 +112,8 @@ impl RelationDomains {
             ranges
         }).collect();
         let sets=vec![vec![no_relation],(0..labels).collect::<Vec<_>>()];
-        let excluded=sets.iter().map(|allowed|boolean((0..labels).map(|label|allowed.binary_search(&label).is_err()).collect(),[1,1,labels],&device)).collect();
-        Self {rows,labels:sets,excluded,shape:[batch,queries,labels]}
+        let (excluded_table, query_domains) = build_mask_tables(&rows, &sets, batch, queries, labels, &device);
+        Self {rows,labels:sets,excluded_table,query_domains,shape:[batch,queries,labels]}
     }
 
     pub fn labels(&self, row: usize, query: usize) -> &[usize] {
@@ -101,18 +127,10 @@ impl RelationDomains {
     }
 
     pub fn mask_logits(&self, logits: Tensor<3>) -> Tensor<3> {
+        let [batch, queries, labels] = self.shape;
         assert_eq!(logits.dims(), self.shape, "relation logits do not match schema domains");
-        if self.shape[1] == 0 { return logits; }
-        let mut rows = Vec::with_capacity(self.shape[0]);
-        for (row, ranges) in self.rows.iter().enumerate() {
-            let mut pieces = Vec::with_capacity(ranges.len());
-            for (range, domain) in ranges {
-                let values = logits.clone().slice([row..row + 1, range.clone()]);
-                let mask = self.excluded[*domain].clone().expand(values.dims());
-                pieces.push(values.mask_fill(mask, f32::NEG_INFINITY));
-            }
-            rows.push(if pieces.len() == 1 { pieces.pop().unwrap() } else { Tensor::cat(pieces, 1) });
-        }
-        if rows.len() == 1 { rows.pop().unwrap() } else { Tensor::cat(rows, 0) }
+        if batch == 0 || queries == 0 { return logits; }
+        let mask = self.excluded_table.clone().select(0, self.query_domains.clone()).reshape([batch, queries, labels]);
+        logits.mask_fill(mask, f32::NEG_INFINITY)
     }
 }

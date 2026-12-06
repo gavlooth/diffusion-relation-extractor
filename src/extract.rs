@@ -367,19 +367,52 @@ struct DocumentRun<'a> {
 }
 
 impl Extractor {
-    fn document_frame(&self,source:&SourceText)->Result<DocumentFrame,ExtractError> {
+    fn tokenize_source(&self,source:&SourceText)->Result<TokenizedSource,ExtractError> {
         let tokenized=TokenizedSource::new(&self.tokenizer,source.clone()).map_err(|e|ExtractError::Tokenizer(format!("{e:?}")))?;
         if tokenized.is_empty(){return Err(ExtractError::EmptySource);}
-        let t=tokenized.len();if t>self.config.encoder.max_tokens{return Err(ExtractError::TooLong{tokens:t,max_tokens:self.config.encoder.max_tokens});}
-        let input_ids=Tensor::<2,Int>::from_data(TensorData::new(tokenized.ids().iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
-        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
+        let t=tokenized.len();
+        if t>self.config.encoder.max_tokens{return Err(ExtractError::TooLong{tokens:t,max_tokens:self.config.encoder.max_tokens});}
+        Ok(tokenized)
+    }
+    #[cfg(test)]
+    fn document_frame(&self,source:&SourceText)->Result<DocumentFrame,ExtractError> {
+        let tokenized=self.tokenize_source(source)?;
+        Ok(self.encode_tokenized_frames(vec![tokenized]).into_iter().next().expect("single tokenized frame"))
+    }
+    /// Encode one or more already-validated tokenized sources in a single batched encoder forward
+    /// (document isolation is enforced by `DocumentLayout::one_document_per_row`).
+    fn encode_tokenized_frames(&self,tokenized_list:Vec<TokenizedSource>)->Vec<DocumentFrame> {
+        if tokenized_list.is_empty() { return Vec::new(); }
         #[cfg(test)]
-        let encoded=if tests::STAND_IN_ENCODER.with(std::cell::Cell::get) {tests::stand_in_encoding(&self.config,tokenized.ids(),&self.device)}
-            else {self.model.encode(&input_ids,&layout)};
-        #[cfg(not(test))]
+        if tests::STAND_IN_ENCODER.with(std::cell::Cell::get) {
+            return tokenized_list.into_iter().map(|tokenized|{
+                let encoded=tests::stand_in_encoding(&self.config,tokenized.ids(),&self.device);
+                let offsets=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
+                DocumentFrame{tokenized,offsets,h_early:encoded.h_early,h_final:encoded.h_final,relays_final:encoded.relays_final}
+            }).collect();
+        }
+        let batch=tokenized_list.len();
+        let lengths:Vec<usize>=tokenized_list.iter().map(TokenizedSource::len).collect();
+        let max_t=lengths.iter().copied().max().unwrap_or(0);
+        let mut flat_ids=vec![0i32;batch*max_t];
+        for (row,tokenized) in tokenized_list.iter().enumerate() {
+            for (col,&id) in tokenized.ids().iter().enumerate() {
+                flat_ids[row*max_t+col]=id as i32;
+            }
+        }
+        let input_ids=Tensor::<2,Int>::from_data(TensorData::new(flat_ids,[batch,max_t]),&self.device);
+        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&lengths,max_t),&self.device);
         let encoded=self.model.encode(&input_ids,&layout);
-        let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
-        Ok(DocumentFrame{tokenized,offsets,h_early:encoded.h_early,h_final:encoded.h_final,relays_final:encoded.relays_final})
+        let [_,_,h]=encoded.h_final.dims();
+        let [_,d_row,r,rh]=encoded.relays_final.dims();
+        tokenized_list.into_iter().enumerate().map(|(row,tokenized)|{
+            let t=tokenized.len();
+            let offsets=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
+            let h_early=if batch==1 && t==max_t { encoded.h_early.clone() } else { encoded.h_early.clone().slice([row..row+1,0..t,0..h]) };
+            let h_final=if batch==1 && t==max_t { encoded.h_final.clone() } else { encoded.h_final.clone().slice([row..row+1,0..t,0..h]) };
+            let relays_final=if batch==1 { encoded.relays_final.clone() } else { encoded.relays_final.clone().slice([row..row+1,0..d_row,0..r,0..rh]) };
+            DocumentFrame{tokenized,offsets,h_early,h_final,relays_final}
+        }).collect()
     }
     /// One row per entry of `rows` (a document's encoding and text), each padded with zeros to the
     /// longest; padded positions are outside every document.
@@ -814,9 +847,9 @@ impl Extractor {
         extraction.charge_preparation(preparation);Ok(extraction)
     }
 
-    /// One document's validated source, encoding and trajectories, before it joins a batch.
-    fn prepare_document<'a>(&self,request:&'a DocumentRequest<'a>,ontology:&'a PreparedExtractionOntology<'a>,
-        trajectories:usize)->Result<DocumentRun<'a>,ExtractError>{
+    /// Validate and tokenize one document before batched encoding.
+    fn prepare_document_source<'a>(&self,request:&'a DocumentRequest<'a>,ontology:&'a PreparedExtractionOntology<'a>,
+        trajectories:usize)->Result<(Instant,SourceText,[u8;32],dre_relations::slot_born::CountPrior,TokenizedSource,Vec<ExtractionTrajectory>),ExtractError>{
         let started=Instant::now();
         let limits=request.request.limits;
         limits.before_readout()?;
@@ -829,7 +862,7 @@ impl Extractor {
         // Simplification X13 (design choice): H070 starts the count law from the frozen H062 source/language/byte-length prior; the document's neural residual adapts this transferred baseline (slots_born_design.md §5, §7).
         let total_prior=dre_relations::slot_born::CountPrior::h070(request.request.source,request.request.language,request.raw.len())
             .map_err(ExtractError::Output)?;
-        let frame={let _phase=dre_core::profile::component("extract_encode",||self.device.clone());self.document_frame(&source)?};
+        let tokenized=self.tokenize_source(&source)?;
         let mut identity=request.id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
         let seed=self.config.train.sampling_seed;
@@ -840,10 +873,7 @@ impl Extractor {
             let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
             ExtractionTrajectory{host:host.clone(),row:0,level:1.0,key,rng:StdRng::seed_from_u64(key),draw:None,exit:None,capacity_reached:false}
         }).collect();
-        Ok(DocumentRun{request,ontology,started,frozen_ids:frame.tokenized.ids().to_vec(),source,snapshot,frame,total_prior,
-            supplied:None,runs,refinement:RefinementDiagnostics{documents:1,steps:Vec::new()},step_checks:Vec::new(),
-            link_cache:EntityLinkCache::default(),completed:None,first:None,first_gold:None,terminal_gold:None,settled:None,
-            termination:ExtractionExit::CallCap,done:false,error:None,statistics:None,zero_growth:None,current_gold:None})
+        Ok((started,source,snapshot,total_prior,tokenized,runs))
     }
 
     /// Extract documents together: every trajectory of every document is one row of each network
@@ -856,8 +886,33 @@ impl Extractor {
         ->Vec<Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>>{
         // Simplification X14 (design choice): finite R-trajectory pooling stands in for integrating the final document law; R is a cost/variance setting, not an exact expectation.
         let trajectories=self.config.guidance.readout_trajectories;
-        let mut runs=documents.iter().zip(ontologies).map(|(request,ontology)|self.prepare_document(request,ontology,trajectories))
-            .collect::<Vec<_>>();
+        let prepared:Vec<_>=documents.iter().zip(ontologies)
+            .map(|(request,ontology)|self.prepare_document_source(request,ontology,trajectories))
+            .collect();
+        let mut tokenized_batch=Vec::new();
+        let mut metas=Vec::with_capacity(prepared.len());
+        for item in prepared {
+            match item {
+                Ok((started,source,snapshot,total_prior,tokenized,runs))=>{
+                    tokenized_batch.push(tokenized);
+                    metas.push(Ok((started,source,snapshot,total_prior,runs)));
+                }
+                Err(error)=>metas.push(Err(error)),
+            }
+        }
+        let mut encoded_frames={
+            let _phase=dre_core::profile::component("extract_encode",||self.device.clone());
+            self.encode_tokenized_frames(tokenized_batch).into_iter()
+        };
+        let mut runs:Vec<Result<DocumentRun<'a>,ExtractError>>=metas.into_iter().enumerate().map(|(index,meta)|{
+            let (started,source,snapshot,total_prior,runs)=meta?;
+            let frame=encoded_frames.next().expect("encoded frame for valid document");
+            Ok(DocumentRun{request:&documents[index],ontology:&ontologies[index],started,
+                frozen_ids:frame.tokenized.ids().to_vec(),source,snapshot,frame,total_prior,
+                supplied:None,runs,refinement:RefinementDiagnostics{documents:1,steps:Vec::new()},step_checks:Vec::new(),
+                link_cache:EntityLinkCache::default(),completed:None,first:None,first_gold:None,terminal_gold:None,settled:None,
+                termination:ExtractionExit::CallCap,done:false,error:None,statistics:None,zero_growth:None,current_gold:None})
+        }).collect();
         let mut active=runs.iter_mut().filter_map(|run|run.as_mut().ok()).collect::<Vec<_>>();
         if !active.is_empty() {
             if let Err(error)=self.run_batch(&mut active,relations) {
