@@ -1,4 +1,4 @@
-//! Joint-draw conditioning, dependence deferral and learned revision on the same reverse call.
+//! Pre-opening revisions, joint-draw conditioning and dependence deferral.
 use super::*;
 use dre_relations::slot_born::OpeningKind;
 use rand::{SeedableRng,rngs::StdRng};
@@ -54,13 +54,13 @@ enum Delta {
 
 /// A scripted call law that records the condition every query sees.
 struct Law {
-    facts:Vec<[usize;CHAIN_FIELDS]>,confidence:BTreeMap<FieldRef,f64>,remask_logits:BTreeMap<FieldRef,f64>,delta:Delta,
-    seen:Vec<(&'static str,Condition)>,scored:Vec<FieldRef>,asked:Vec<Vec<FieldRef>>,
+    facts:Vec<[usize;CHAIN_FIELDS]>,confidence:BTreeMap<FieldRef,f64>,delta:Delta,
+    seen:Vec<(&'static str,Condition)>,asked:Vec<Vec<FieldRef>>,
 }
 impl Law {
-    fn new(slots:usize,confidence:&[(FieldRef,f64)],remask_logits:&[(FieldRef,f64)],delta:Delta)->Self {
-        Self{facts:vec![[1;CHAIN_FIELDS];slots],confidence:confidence.iter().copied().collect(),remask_logits:remask_logits.iter().copied().collect(),
-            delta,seen:Vec::new(),scored:Vec::new(),asked:Vec::new()}
+    fn new(slots:usize,confidence:&[(FieldRef,f64)],delta:Delta)->Self {
+        Self{facts:vec![[1;CHAIN_FIELDS];slots],confidence:confidence.iter().copied().collect(),
+            delta,seen:Vec::new(),asked:Vec::new()}
     }
 }
 impl CallLaw for Law {
@@ -72,10 +72,9 @@ impl CallLaw for Law {
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {
         if draw.facts[field.slot][RELATION]==0 {FieldValue::Empty}else{FieldValue::Value(draw.facts[field.slot][field.field])}
     }
-    fn scores(&mut self,condition:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+    fn scores(&mut self,condition:&Condition,_:&DocumentSample,hidden:&[FieldRef])->Result<Vec<f64>,String> {
         self.seen.push(("scores",condition.clone()));
-        self.scored=revealed.to_vec();
-        Ok((hidden.iter().map(|f|self.confidence[f]).collect(),revealed.iter().map(|f|self.remask_logits[f]).collect()))
+        Ok(hidden.iter().map(|f|self.confidence[f]).collect())
     }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         self.seen.push(("dependence",condition.clone()));
@@ -90,17 +89,25 @@ impl CallLaw for Law {
 }
 
 #[test]
-fn dependence_and_revision_use_the_draw_condition() {
+fn h154_prepass_draw_scores_and_dependence_see_all_revisions() {
     let (a,b,c)=(at(0,0),at(1,0),at(2,0));
-    let mut state=fixture(3,&[(a,1)],&[b,c]);
+    let mut state=fixture(3,&[(a,2)],&[b,c]);
     let start=state.condition();
-    let mut law=Law::new(3,&[(b,-0.5),(c,-2.0)],&[(a,1.0)],Delta::Sensitive{field:b,watch:a,held:0.9});
-    let report=reverse_call(&mut state,&mut law,&plan(3,0.5),TAU).unwrap();
-    assert!(law.seen.iter().all(|(_,condition)|condition==&start));
-    assert_eq!(law.scored,[a]);
+    let births=plan(3,0.5);
+    let revisions=state.plan_revisions(&births,|field|{assert_eq!(field,a);1.0}).unwrap();
+    assert_eq!(state.condition(),start);
+    state.apply_revisions(&revisions);
+    let revised=state.condition();
+    assert_ne!(revised,start);
+    let mut law=Law::new(3,&[(a,-0.1),(b,-0.5),(c,-2.0)],Delta::Sensitive{field:b,watch:a,held:0.9});
+    let report=reverse_call(&mut state,&mut law,&births,TAU,revisions).unwrap();
+    assert_eq!(law.seen.len(),3);
+    assert!(law.seen.iter().all(|(_,condition)|condition==&revised));
+    assert_eq!(report.held_remask_logits,[(a,1.0)]);
     assert_eq!(report.remasked,[a]);
-    assert_eq!(report.committed,[(c,FieldValue::Value(1))]);
-    assert_eq!(report.deferred,1);
+    assert_eq!(report.committed,[(a,FieldValue::Value(1)),(b,FieldValue::Value(1)),(c,FieldValue::Value(1))]);
+    assert_eq!(report.returned_changed,1);
+    assert_eq!(report.deferred,0);
     assert_eq!(state.supplied.len(),12);
 }
 
@@ -111,8 +118,11 @@ fn exact_joint_defers_dependent_proposals_and_keeps_a_zero_logit() {
     let joint=Joint{vars:vec![b,c,d],table:(1..=2).flat_map(|x|(1..=2).map(move |y|(vec![x,y,x],0.25))).collect()};
     let deltas=joint.delta(&[b,c,d],|_|1);
     assert!((deltas[0]-2f64.ln()).abs()<1e-12 && deltas[1].abs()<1e-12 && (deltas[2]-2f64.ln()).abs()<1e-12);
-    let mut law=Law::new(4,&[(b,-0.5),(c,-0.01),(d,-0.5)],&[(a,0.0)],Delta::Exact(joint));
-    let report=reverse_call(&mut state,&mut law,&plan(4,0.5),TAU).unwrap();
+    let births=plan(4,0.5);
+    let revisions=state.plan_revisions(&births,|field|{assert_eq!(field,a);0.0}).unwrap();
+    state.apply_revisions(&revisions);
+    let mut law=Law::new(4,&[(b,-0.5),(c,-0.01),(d,-0.5)],Delta::Exact(joint));
+    let report=reverse_call(&mut state,&mut law,&births,TAU,revisions).unwrap();
     assert_eq!(report.held_remask_logits,[(a,0.0)]);
     assert!(report.remasked.is_empty());
     assert_eq!(report.committed,[(c,FieldValue::Value(1))]);
@@ -124,9 +134,9 @@ fn h158_dependence_scores_only_the_highest_confidence_due_field_per_slot() {
     let (a0,a1,a2,b0,b1)=(at(0,0),at(0,1),at(0,2),at(1,0),at(1,1));
     let mut state=fixture(2,&[],&[a0,a1,a2,b0,b1]);
     state.reveal_levels[b1.slot][b1.field]=0.1;
-    let mut law=Law::new(2,&[(a0,-0.5),(a1,-0.2),(a2,-0.2),(b0,-0.1),(b1,0.0)],&[],
+    let mut law=Law::new(2,&[(a0,-0.5),(a1,-0.2),(a2,-0.2),(b0,-0.1),(b1,0.0)],
         Delta::Scripted(BTreeMap::from([(b0,0.9)])));
-    let report=reverse_call(&mut state,&mut law,&plan(2,0.5),TAU).unwrap();
+    let report=reverse_call(&mut state,&mut law,&plan(2,0.5),TAU,CallReport::default()).unwrap();
 
     assert_eq!(law.asked,[vec![b0,a1]]);
     assert_eq!((report.due,report.candidates,report.deferred),(4,2,3));
@@ -136,49 +146,57 @@ fn h158_dependence_scores_only_the_highest_confidence_due_field_per_slot() {
         assert_eq!(state.value(field),None);
         assert_eq!(state.reveal_level(field),1.0);
     }
-    let last=reverse_call(&mut state,&mut law,&plan(2,0.0),TAU).unwrap();
+    let last=reverse_call(&mut state,&mut law,&plan(2,0.0),TAU,CallReport::default()).unwrap();
     assert_eq!(last.committed.iter().map(|&(field,_)|field).collect::<Vec<_>>(),[a0,a2,b0,b1]);
     assert_eq!(law.asked.len(),1);
 }
 
 #[test]
-fn revises_without_candidates_and_can_return_a_changed_or_identical_value() {
+fn h154_prepass_revises_without_due_fields_and_keeps_reveal_levels() {
     let (a,b)=(at(0,0),at(1,0));
     let mut state=fixture(2,&[(a,1),(b,1)],&[]);
-    let mut law=Law::new(2,&[],&[(a,0.2),(b,0.1)],Delta::Scripted(BTreeMap::new()));
-    let report=reverse_call(&mut state,&mut law,&plan(2,0.5),TAU).unwrap();
+    state.reveal_levels[a.slot][a.field]=0.2;
+    state.reveal_levels[b.slot][b.field]=0.2;
+    let births=plan(2,0.5);
+    let revisions=state.plan_revisions(&births,|field|if field==a{0.2}else{0.1}).unwrap();
+    state.apply_revisions(&revisions);
+    let mut law=Law::new(2,&[],Delta::Scripted(BTreeMap::new()));
+    let report=reverse_call(&mut state,&mut law,&births,TAU,revisions).unwrap();
     assert_eq!(report.remasked,[a,b]);
     assert_eq!(report.candidates,0);
     assert!(law.asked.is_empty());
-    assert_eq!(state.reveal_level(a),1.0);
-    let mut law=Law::new(2,&[(a,-0.1),(b,-0.1)],&[],Delta::Scripted(BTreeMap::new()));
+    assert_eq!(state.reveal_level(a),0.2);
+    let mut law=Law::new(2,&[(a,-0.1),(b,-0.1)],Delta::Scripted(BTreeMap::new()));
     law.facts[0][RELATION]=2;
-    let report=reverse_call(&mut state,&mut law,&plan(2,0.25),TAU).unwrap();
+    let report=reverse_call(&mut state,&mut law,&plan(2,0.125),TAU,CallReport::default()).unwrap();
     assert_eq!(report.returned_changed,1);
     assert_eq!(report.returned_same,1);
     assert_eq!(state.value(a),Some(FieldValue::Value(2)));
 }
 
 #[test]
-fn terminal_commits_the_joint_draw_without_using_revision_logits() {
+fn h154_prepass_terminal_and_cap_calls_skip_revision() {
     let (a,b)=(at(0,0),at(1,0));
-    let mut state=fixture(2,&[(a,1)],&[b]);
-    let mut law=Law::new(2,&[],&[(a,1.0)],Delta::Scripted(BTreeMap::new()));
-    law.facts[1][RELATION]=2;
-    let report=reverse_call(&mut state,&mut law,&plan(2,0.0),TAU).unwrap();
-    assert_eq!(report.committed,[(b,FieldValue::Value(2))]);
-    assert!(report.remasked.is_empty());
-    assert_eq!(law.seen.len(),1);
-    assert_eq!(state.value(a),Some(FieldValue::Value(1)));
+    for cap_terminal in [false,true] {
+        let mut state=fixture(2,&[(a,1)],&[b]);
+        let births=SlotBirthPlan{cap_terminal,terminal:!cap_terminal,..plan(2,0.0)};
+        let revisions=state.plan_revisions(&births,|_|panic!("terminal revision logit")).unwrap();
+        let mut law=Law::new(2,&[],Delta::Scripted(BTreeMap::new()));
+        law.facts[1][RELATION]=2;
+        let report=reverse_call(&mut state,&mut law,&births,TAU,revisions).unwrap();
+        assert_eq!(report.committed,[(b,FieldValue::Value(2))]);
+        assert!(report.remasked.is_empty());
+        assert_eq!(law.seen.len(),1);
+        assert_eq!(state.value(a),Some(FieldValue::Value(1)));
+    }
 }
 
 #[test]
-fn rejects_nonfinite_logits_before_changing_state() {
+fn h154_prepass_rejects_nonfinite_logits_before_changing_state() {
     let a=at(0,0);
     let mut state=fixture(1,&[(a,1)],&[]);
     let before=state.clone();
-    let mut law=Law::new(1,&[],&[(a,f64::INFINITY)],Delta::Scripted(BTreeMap::new()));
-    assert!(reverse_call(&mut state,&mut law,&plan(1,0.5),TAU).is_err());
+    assert!(state.plan_revisions(&plan(1,0.5),|_|f64::INFINITY).is_err());
     assert_eq!(state.revealed,before.revealed);
     assert!(state.remasked_values.is_empty());
 }

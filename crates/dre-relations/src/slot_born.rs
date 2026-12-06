@@ -87,19 +87,17 @@ fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
 }
 
 /// The label-free transition from the frozen pre-opening state and its normalized count law, with
-/// H113's end: c* opens; with c* = 0 the call is the last one (next level 0) when every hidden
-/// field's stored reveal level is at or above t/2 (`lowest_hidden`, the row's smallest; `None`
-/// when no field is hidden), i.e. when the halved level would make every hidden field due, the
-/// forward process's own end; otherwise Continue at t/2. The comparison is the due rule's (r >= t').
-/// `_count_draws` is retained for existing callers while their tests are integrated.
+/// With no openings, stop when the halved level makes every remaining hidden field due.
+/// Otherwise halve the level, or advance to the lowest hidden reveal level if none is due
+/// after halving. `hidden_reveal_levels` gives the minimum and maximum, or `None` if no
+/// eligible field remains hidden.
 pub fn opening_decision(
     law: &MissingCountLaw,
     n_hat: usize,
     existing_slots: usize,
     max_slots: usize,
     level: f64,
-    _count_draws: [usize; 4],
-    lowest_hidden: Option<f64>,
+    hidden_reveal_levels: Option<(f64, f64)>,
 ) -> Result<OpeningDecision, String> {
     if existing_slots > max_slots || n_hat > existing_slots {
         return Err("occupied estimate or slot count exceeds the canvas".into());
@@ -111,8 +109,8 @@ pub fn opening_decision(
     if !(level > 0.0 && level <= 1.0) || !level.is_finite() {
         return Err("diffusion level must be finite and in (0,1]".into());
     }
-    if lowest_hidden.is_some_and(|r| !(r.is_finite() && r > 0.0)) {
-        return Err("a hidden field's reveal level must be finite and positive".into());
+    if hidden_reveal_levels.is_some_and(|(min, max)| !(min.is_finite() && max.is_finite() && min > 0.0 && min <= max)) {
+        return Err("hidden reveal levels must be finite, positive, and ordered".into());
     }
     if law.probabilities.iter().any(|p| !p.is_finite() || *p < 0.0)
         || (law.probabilities.iter().sum::<f64>() - 1.0).abs() > 1e-12
@@ -137,7 +135,7 @@ pub fn opening_decision(
         }
     }
     // Simplification R26 (design choice): when c* > 0 and μ > n_hat + 1, openings advance by
-    // t(1 - openings/μ); otherwise the continuing clock halves (or naturally stops). Heuristic, not exact reverse time.
+    // t(1 - openings/μ). Other calls halve, reach the next eligible reveal range, or stop.
     // Simplification R11 (design choice): use the tail cut, limited in the high-mean case by n_hat + 1.
     let (openings, next_level, kind) = if tail_cut > 0 {
         let (openings, next) = if expected_missing > n_hat as f64 + 1.0 {
@@ -147,10 +145,14 @@ pub fn opening_decision(
             (tail_cut, level / 2.0)
         };
         (openings, next, OpeningKind::Open)
-    } else if lowest_hidden.is_none_or(|r| r >= level / 2.0) {
-        (0, 0.0, OpeningKind::NaturalStop)
     } else {
-        (0, level / 2.0, OpeningKind::Continue)
+        let half = level / 2.0;
+        match hidden_reveal_levels {
+            None => (0, 0.0, OpeningKind::NaturalStop),
+            Some((min, _)) if min >= half => (0, 0.0, OpeningKind::NaturalStop),
+            Some((min, max)) if max < half => (0, min, OpeningKind::Continue),
+            Some(_) => (0, half, OpeningKind::Continue),
+        }
     };
     Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind })
 }
@@ -443,17 +445,17 @@ mod tests {
     #[test]
     fn empty_one_fact_and_opening_schedule_are_distinct() {
         let empty = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
-        let stop = opening_decision(&empty, 0, 0, 0, 1.0, [0; 4], None).unwrap();
+        let stop = opening_decision(&empty, 0, 0, 0, 1.0, None).unwrap();
         assert_eq!(stop.kind, OpeningKind::NaturalStop);
         assert_eq!(stop.openings, 0);
         assert_eq!(stop.next_level, 0.0);
         let one = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 0, 1, None).unwrap();
-        let opening = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], None).unwrap();
+        let opening = opening_decision(&one, 0, 0, 1, 1.0, None).unwrap();
         assert_eq!(opening.kind, OpeningKind::Open);
         assert_eq!(opening.openings, 1);
         assert_eq!(opening.next_level, 0.5);
         let none = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 1, 0, None).unwrap();
-        let terminal = opening_decision(&none, 1, 1, 1, 0.5, [0; 4], None).unwrap();
+        let terminal = opening_decision(&none, 1, 1, 1, 0.5, None).unwrap();
         assert_eq!(terminal.kind, OpeningKind::NaturalStop);
         assert_eq!(terminal.next_level, 0.0);
     }
@@ -462,9 +464,7 @@ mod tests {
     fn h158_opening_maximizes_f1_over_the_exact_normalized_count_law() {
         let logs = [f64::NEG_INFINITY, 0.55_f64.ln(), f64::NEG_INFINITY, 0.45_f64.ln()];
         let law = MissingCountLaw::from_log_masses(&logs, 0, 3, None).unwrap();
-        let decision = opening_decision(&law, 0, 0, 3, 1.0, [1; 4], None).unwrap();
-        assert_eq!(decision, opening_decision(&law, 0, 0, 3, 1.0, [3; 4], None).unwrap());
-
+        let decision = opening_decision(&law, 0, 0, 3, 1.0, None).unwrap();
         assert!((decision.expected_f1 - 0.775).abs() < 1e-12);
         assert_eq!(decision.tail_cut, 3);
         assert_eq!(decision.openings, 1);
@@ -477,7 +477,7 @@ mod tests {
         logs[1] = 0.50_f64.ln();
         logs[30] = 0.20_f64.ln();
         let law = MissingCountLaw::from_log_masses(&logs, 0, 30, None).unwrap();
-        let decision = opening_decision(&law, 4, 4, 34, 0.8, [0; 4], None).unwrap();
+        let decision = opening_decision(&law, 4, 4, 34, 0.8, None).unwrap();
 
         assert!((decision.expected_missing - 6.5).abs() < 1e-12);
         assert_eq!((decision.kind, decision.tail_cut, decision.openings), (OpeningKind::Open, 1, 1));
@@ -494,31 +494,48 @@ mod tests {
         let none = MissingCountLaw::from_log_masses(&[0.0, f64::NEG_INFINITY], 0, 1, None).unwrap();
         let full = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
         let level = 0.5;
-        let decide = |law: &MissingCountLaw, slots: usize, max: usize, lowest: Option<f64>|
-            opening_decision(law, 0, slots, max, level, [0; 4], lowest).unwrap();
-        for lowest in [None, Some(level / 2.0), Some(level / 2.0 + 1e-12), Some(0.9)] {
-            let stop = decide(&none, 0, 1, lowest);
-            assert_eq!((stop.kind, stop.openings, stop.next_level), (OpeningKind::NaturalStop, 0, 0.0), "{lowest:?}: the last call");
-            assert_eq!(decide(&full, 1, 1, lowest).kind, OpeningKind::NaturalStop, "{lowest:?}: at capacity c* = 0 and the levels decide");
+        let decide = |law: &MissingCountLaw, slots: usize, max: usize, hidden|
+            opening_decision(law, 0, slots, max, level, hidden).unwrap();
+        for hidden in [None, Some((0.25, 0.25)), Some((0.25 + 1e-12, 0.9)), Some((0.9, 0.9))] {
+            let stop = decide(&none, 0, 1, hidden);
+            assert_eq!((stop.kind, stop.openings, stop.next_level), (OpeningKind::NaturalStop, 0, 0.0), "{hidden:?}: the last call");
+            assert_eq!(decide(&full, 1, 1, hidden).kind, OpeningKind::NaturalStop, "{hidden:?}: at capacity c* = 0 and the levels decide");
         }
-        for lowest in [Some(level / 2.0 - 1e-12), Some(1e-9)] {
-            let go_on = decide(&none, 0, 1, lowest);
-            assert_eq!((go_on.kind, go_on.next_level), (OpeningKind::Continue, level / 2.0), "{lowest:?}: a hidden field not yet due at t/2");
-            assert_eq!(decide(&full, 1, 1, lowest).kind, OpeningKind::Continue, "{lowest:?}: full canvas, not yet due");
+        for hidden in [Some((0.25 - 1e-12, 0.25)), Some((1e-9, 0.9))] {
+            let go_on = decide(&none, 0, 1, hidden);
+            assert_eq!((go_on.kind, go_on.next_level), (OpeningKind::Continue, level / 2.0), "{hidden:?}: a hidden field is due at t/2");
+            assert_eq!(decide(&full, 1, 1, hidden).kind, OpeningKind::Continue, "{hidden:?}: full canvas, continue");
         }
-        for lowest in [None, Some(0.9), Some(1e-9)] {
-            let open = decide(&one, 0, 1, lowest);
-            assert_eq!((open.kind, open.openings), (OpeningKind::Open, 1), "{lowest:?}: a positive cut opens");
+        for hidden in [None, Some((0.9, 0.9)), Some((1e-9, 1e-9))] {
+            let open = decide(&one, 0, 1, hidden);
+            assert_eq!((open.kind, open.openings), (OpeningKind::Open, 1), "{hidden:?}: a positive cut opens");
         }
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert!(opening_decision(&none, 0, 0, 1, level, [0; 4], Some(bad)).is_err(), "{bad}: refused");
+            assert!(opening_decision(&none, 0, 0, 1, level, Some((bad, bad))).is_err(), "{bad}: refused");
         }
+        assert!(opening_decision(&none, 0, 0, 1, level, Some((0.2, 0.1))).is_err());
+    }
+
+    #[test]
+    fn h158_due_zero_snaps_to_minimum_only_when_no_hidden_field_is_due() {
+        let none = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
+        let level = 0.8;
+        let decide = |hidden| opening_decision(&none, 0, 1, 1, level, hidden).unwrap();
+        let snap = decide(Some((0.1, 0.2)));
+        assert_eq!((snap.kind, snap.openings, snap.next_level), (OpeningKind::Continue, 0, 0.1));
+        assert_eq!(decide(Some((0.1, 0.4))).next_level, 0.4);
+        assert_eq!(decide(Some((0.1, 0.6))).next_level, 0.4);
+        assert_eq!(decide(Some((0.4, 0.6))).kind, OpeningKind::NaturalStop);
+        assert_eq!(decide(None).kind, OpeningKind::NaturalStop);
+        let capped = slot_birth_plan(1, level, &snap).unwrap().at_call_cap(&snap);
+        assert_eq!(capped.next_level, 0.0);
+        assert!(capped.cap_terminal);
     }
 
     #[test]
     fn final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch() {
         let law = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY,f64::NEG_INFINITY,0.0],0,2,None).unwrap();
-        let decision = opening_decision(&law,0,0,2,1.0,[2;4],None).unwrap();
+        let decision = opening_decision(&law,0,0,2,1.0,None).unwrap();
         let ordinary = slot_birth_plan(0,1.0,&decision).unwrap();
         assert_eq!((ordinary.newborn_count,ordinary.next_level),(1,0.5));
         let capped = ordinary.at_call_cap(&decision);
@@ -529,7 +546,7 @@ mod tests {
     #[test]
     fn empty_canvas_can_open_and_partial_unknowns_remain_unlabeled() {
         let law = MissingCountLaw::from_log_masses(&[0.0f64.ln(), 1.0f64.ln(), f64::NEG_INFINITY], 0, 2, None).unwrap();
-        let opening = opening_decision(&law, 0, 0, 2, 1.0, [1; 4], None).unwrap();
+        let opening = opening_decision(&law, 0, 0, 2, 1.0, None).unwrap();
         assert_eq!(opening.kind, OpeningKind::Open);
         assert!(opening.openings > 0);
         let partial = partial_supervision(&["known"], &["checked"], &["unknown", "known"]).unwrap();
@@ -652,7 +669,7 @@ mod tests {
                 let n_hat=filled.round() as usize;
                 let law=MissingCountLaw::from_log_masses(&prior.missing_log_weights(filled,level,remaining).unwrap(),0,remaining,None).unwrap();
                 // A hidden field not yet due keeps the rollout going: this check reads only the cut.
-                let decision=opening_decision(&law,n_hat,slots,canvas,level,[0;4],Some(f64::MIN_POSITIVE)).unwrap();
+                let decision=opening_decision(&law,n_hat,slots,canvas,level,Some((f64::MIN_POSITIVE,f64::MIN_POSITIVE))).unwrap();
                 beyond=beyond.max(log_cut(prior,filled,level,remaining));
                 if decision.expected_missing>n_hat as f64+1.0 {
                     truncated=truncated.max((filled+decision.expected_missing-prior.mean).abs());

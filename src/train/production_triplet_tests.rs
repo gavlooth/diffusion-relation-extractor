@@ -257,15 +257,14 @@ fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
 
 /// H113 tests[0], check 1: a forward-corrupted row's stored levels are its keyed lifetime and field
 /// uniforms (the uniform's midpoint, so every level is positive): a field is hidden exactly as the
-/// forward corruption hides it, and the attached decision's lowest hidden level is the minimum over
-/// the hidden fields.
+/// forward corruption hides it, and the attached decision receives the hidden reveal range.
 #[test]
-fn forward_rows_reconstruct_their_keyed_reveal_levels_cpu(){
+fn h158_due_zero_forward_rows_reconstruct_keyed_reveal_levels_cpu(){
     let gold=(0..32).map(|label|GoldTriplet{entity_triple:[0,1,label],label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
     let order=creation_order(gold.len(),331,7);
     for level in [0.8,0.5,0.2] {
         let survivors=forward_slots(&gold,&order,level,331,7);
-        let mut lowest:Option<f64>=None;
+        let mut hidden=Vec::new();
         for (survivor,&(fact,lifetime)) in survivors.iter().zip(&order) {
             assert_eq!(survivor.fact,fact,"slots hold the facts in descending lifetime order");
             for field in 0..CHAIN_FIELDS {
@@ -273,10 +272,11 @@ fn forward_rows_reconstruct_their_keyed_reveal_levels_cpu(){
                 assert_eq!(survivor.levels[field],lifetime*(uniform+0.5/16_777_216.0));
                 assert!(survivor.levels[field]>0.0);
                 assert_eq!(survivor.reveal[field],uniform>=level/lifetime);
-                if !survivor.reveal[field] {lowest=Some(lowest.map_or(survivor.levels[field],|l|l.min(survivor.levels[field])));}
+                if !survivor.reveal[field] {hidden.push(survivor.levels[field]);}
             }
         }
-        assert_eq!(forward_lowest_hidden(&survivors),lowest,"level {level}");
+        hidden.sort_by(f64::total_cmp);
+        assert_eq!(forward_hidden_reveal_levels(&survivors),hidden.first().copied().zip(hidden.last().copied()),"level {level}");
     }
 }
 
@@ -827,7 +827,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     assert_eq!(host(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().inner()),
         host(plain.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone()));
     assert!(plain.remask_logits.is_none());
-    let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,lowest_hidden:None}],31).unwrap()
+    let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,hidden_reveal_levels:None}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
     // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with
     // fact 1, so both facts are covered and the own target is 0 (H089).

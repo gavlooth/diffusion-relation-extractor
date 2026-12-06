@@ -11,14 +11,14 @@ fn plan(existing:usize,newborn:usize,t:f64,next:f64)->SlotBirthPlan {
 }
 
 struct Law {
-    draw:DocumentSample,draws:usize,marked:Vec<FieldRef>,scored:Vec<FieldRef>,
-    proposal:f64,held:f64,delta:BTreeMap<FieldRef,f64>,
+    draw:DocumentSample,draws:usize,marked:Vec<FieldRef>,
+    proposal:f64,delta:BTreeMap<FieldRef,f64>,
 }
 impl Law {
     fn new(facts:Vec<[usize;CHAIN_FIELDS]>)->Self {
         let endpoints=facts.iter().map(|f|std::array::from_fn(|i|dre_relations::pointer::PointerEndpoint {token:f[i+1],byte_offset:0})).collect();
         Self{draw:DocumentSample{count:facts.iter().filter(|f|f[0]!=0).count(),facts,endpoints},draws:0,
-            marked:Vec::new(),scored:Vec::new(),proposal:-1.0,held:0.0,delta:BTreeMap::new()}
+            marked:Vec::new(),proposal:-1.0,delta:BTreeMap::new()}
     }
 }
 impl CallLaw for Law {
@@ -26,8 +26,8 @@ impl CallLaw for Law {
     fn value(&self,d:&DocumentSample,f:FieldRef)->FieldValue {
         if d.facts[f.slot][0]==0 {FieldValue::Empty}else{FieldValue::Value(d.facts[f.slot][f.field])}
     }
-    fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef],r:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
-        self.marked=h.to_vec();self.scored=r.to_vec();Ok((vec![self.proposal;h.len()],vec![self.held;r.len()]))
+    fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef])->Result<Vec<f64>,String> {
+        self.marked=h.to_vec();Ok(vec![self.proposal;h.len()])
     }
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,c:&[FieldRef])->Result<Vec<f64>,String>{
         Ok(c.iter().map(|f|self.delta.get(f).copied().unwrap_or(0.0)).collect())
@@ -41,17 +41,17 @@ fn zero_birth_stop_completes_an_actual_joint_draw() {
     let step=plan(0,0,1.0,0.0);
     state.append_births(&step,&mut rng).unwrap();
     let mut law=Law::new(Vec::new());
-    let report=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
+    let report=reverse_call(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
     assert_eq!((law.draws,state.slots,report.hidden),(1,0,0));
-    assert_eq!(state.lowest_hidden_level(),None);
+    assert_eq!(state.hidden_reveal_levels(),None);
 }
 
 /// H113 tests[0], check 2: a supplied EMPTY is fixed; a predicted EMPTY closes its slot (its
-/// endpoints are not hidden fields and their levels are excluded), can be evicted, is then hidden
-/// input on the next pass with its stored level unchanged, due again, and returns another value;
+/// endpoints are not hidden fields and their levels are excluded), can be reopened before births,
+/// is then hidden input with its stored level unchanged, and returns another value when due;
 /// the reopened slot exposes its endpoints' stored levels again.
 #[test]
-fn supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_slots() {
+fn h154_prepass_predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
     let mut rng=StdRng::seed_from_u64(21);
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
     assert!(state.reveal(at(0,2),FieldValue::Value(1)).is_err());
@@ -62,30 +62,27 @@ fn supplied_empty_is_fixed_predicted_empty_can_reopen_and_neither_closes_later_s
     assert!(closed.iter().all(|f|f.slot!=1)&&closed.iter().all(|f|f.slot!=0),"closed slots hold no hidden field");
     let level=state.reveal_level(at(1,0));
     let step=plan(3,1,0.5,1e-15);
+    let revisions=state.plan_revisions(&step,|field|{assert_eq!(field,at(1,0));3.0}).unwrap();
+    state.apply_revisions(&revisions);
+    assert_eq!(state.condition().empty_slots,BTreeSet::from([0]));
+    assert_eq!(state.reveal_level(at(1,0)),level,"a revision keeps the stored level");
+    assert!(state.hidden_fields().any(|f|f==at(1,1)),"the reopened slot's endpoints are hidden again");
     state.append_births(&step,&mut rng).unwrap();
-    let mut law=Law::new(vec![[0;5],[0;5],[2;5],[0;5]]);
-    law.held=3.0;
-    let report=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
+    let mut law=Law::new(vec![[0;5],[3;5],[2;5],[0;5]]);
+    let report=reverse_call(&mut state,&mut law,&step,0.05,revisions).unwrap();
     assert_eq!(report.remasked,[at(1,0)]);
-    assert_eq!(law.scored,[at(1,0)]);
+    assert_eq!(report.held_remask_logits,[(at(1,0),3.0)]);
+    assert!(law.marked.contains(&at(1,0)),"the reopened field is due without a new draw");
     assert!(!law.marked.contains(&at(3,0))); // not closed at birth
+    assert_eq!(report.returned_changed,1,"the current draw can replace EMPTY");
+    assert_eq!(state.value(at(1,0)),Some(FieldValue::Value(3)));
     assert_eq!(state.value(at(2,0)),Some(FieldValue::Value(2)));
     assert_eq!(state.birth_levels,[1.0,1.0,1.0,0.5]);
-    assert_eq!(state.condition().empty_slots,BTreeSet::from([0]),"the evicted EMPTY is hidden input on the next pass");
-    assert_eq!(state.reveal_level(at(1,0)),level,"eviction keeps the stored level");
-    assert!(state.hidden_fields().any(|f|f==at(1,1)),"the reopened slot's endpoints are hidden again");
     assert!(state.append_births(&step,&mut rng).is_err()); // no recycled IDs
-    let next=plan(4,0,1e-15,5e-16);
-    law.draw.facts[1]=[3;5];law.draw.count=2;
-    law.held=0.0;
-    let middle=reverse_call(&mut state,&mut law,&next,0.05).unwrap();
-    assert!(law.marked.contains(&at(1,0)),"the evicted field is due again without a new draw");
-    assert_eq!(middle.returned_changed,1,"it returns with another value");
-    assert_eq!(state.value(at(1,0)),Some(FieldValue::Value(3)));
     let step=plan(4,0,5e-16,0.0);
-    let last=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
+    let last=reverse_call(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
     assert_eq!(state.condition().empty_slots,BTreeSet::from([0,3]));
-    assert_eq!(middle.empty_commits+last.empty_commits,1);
+    assert_eq!(report.empty_commits+last.empty_commits,1);
 }
 
 #[test]
@@ -99,7 +96,7 @@ fn local_observation_conflicts_fail_for_both_supplied_and_predicted_fields() {
     }
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
     let mut bad=Law::new(vec![[1;5]]);
-    assert!(reverse_call(&mut state,&mut bad,&plan(1,0,1.0,0.0),0.05).is_err());
+    assert!(reverse_call(&mut state,&mut bad,&plan(1,0,1.0,0.0),0.05,CallReport::default()).is_err());
 }
 
 /// H113 tests[0], check 1: the stored levels give the forward law. Midpoint grids over the draw's
@@ -153,9 +150,9 @@ fn stored_levels_give_the_forward_law_on_mixed_grids() {
     assert!(state.reveal_level(at(0,1)).is_nan());
     assert!((0..CHAIN_FIELDS).filter(|&f|f!=1).all(|f|{let r=state.reveal_level(at(0,f));r>0.0&&r<=1.0}),"partially supplied slot at level one");
     state.reveal_levels[0]=[0.5,f64::NAN,0.9,0.9,0.9];
-    assert_eq!(state.lowest_hidden_level(),Some(0.5));
+    assert_eq!(state.hidden_reveal_levels(),Some((0.5,0.9)));
     let mut law=Law::new(vec![[1;5]]);
-    reverse_call(&mut state,&mut law,&plan(1,0,1.0,0.5),1e3).unwrap();
+    reverse_call(&mut state,&mut law,&plan(1,0,1.0,0.5),1e3,CallReport::default()).unwrap();
     assert!(state.value(at(0,0)).is_some(),"a level equal to the next level is due");
 }
 
@@ -173,14 +170,29 @@ fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
     let step=plan(2,0,0.5,0.25);
     let mut law=Law::new(vec![[1;5];2]);
     law.delta.insert(at(0,0),0.9);law.delta.insert(at(1,0),0.8);
-    let report=reverse_call(&mut state,&mut law,&step,0.05).unwrap();
+    let report=reverse_call(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
     assert_eq!((report.candidates,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"one fallback commits");
     assert_eq!(state.value(at(0,0)),None);
     let next=plan(2,0,0.25,0.125);
-    let report=reverse_call(&mut state,&mut law,&next,0.05).unwrap();
+    let report=reverse_call(&mut state,&mut law,&next,0.05,CallReport::default()).unwrap();
     assert_eq!(report.due,1);
     assert!(law.marked.contains(&at(0,0)),"the deferred field is a candidate again");
     assert_eq!(state.reveal_level(at(0,0)),0.9);
+}
+
+#[test]
+fn h158_due_zero_range_uses_only_eligible_hidden_fields() {
+    let mut rng = StdRng::seed_from_u64(5);
+    let mut state = TrajectoryState::new(BTreeMap::from([(at(0, 1), FieldValue::Value(1))]), &mut rng).unwrap();
+    state.append_births(&plan(1, 1, 1.0, 0.5), &mut rng).unwrap();
+    state.reveal_levels[0] = [0.1, f64::NAN, 0.2, 0.8, 0.15];
+    state.reveal_levels[1] = [0.9; CHAIN_FIELDS];
+    state.reveal(at(0, 3), FieldValue::Value(1)).unwrap();
+    state.reveal(at(1, RELATION), FieldValue::Empty).unwrap();
+    assert_eq!(state.hidden_reveal_levels(), Some((0.1, 0.2)));
+
+    state.revealed.remove(&at(0, 3));
+    assert_eq!(state.hidden_reveal_levels(), Some((0.1, 0.8)));
 }
 
 /// T15: with stored reveal levels and no re-masking/deferral, the reverse law is the product of the
@@ -198,8 +210,8 @@ fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals
                 endpoints:vec![[dre_relations::pointer::PointerEndpoint {token:bit,byte_offset:0};4];2]})
         }
         fn value(&self,d:&DocumentSample,f:FieldRef)->FieldValue {FieldValue::Value(d.facts[f.slot][f.field])}
-        fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef],r:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
-            Ok((vec![0.;h.len()],vec![0.;r.len()]))
+        fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef])->Result<Vec<f64>,String> {
+            Ok(vec![0.;h.len()])
         }
         fn dependence(&mut self,_:&Condition,_:&DocumentSample,c:&[FieldRef])->Result<Vec<f64>,String>{Ok(vec![0.;c.len()])}
     }
@@ -211,9 +223,9 @@ fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals
         let mut high=0;let draws=8192;
         for _ in 0..draws {
             let mut state=initial.clone();state.append_births(&birth,&mut rng).unwrap();law.p=0.25;
-            reverse_call(&mut state,&mut law,&first,0.05).unwrap();
+            reverse_call(&mut state,&mut law,&first,0.05,CallReport::default()).unwrap();
             law.p=terminal_probability;
-            reverse_call(&mut state,&mut law,&last,0.05).unwrap();
+            reverse_call(&mut state,&mut law,&last,0.05,CallReport::default()).unwrap();
             let bit=state.value(at(0,0)).unwrap();
             assert!((0..2).all(|s|(0..5).all(|f|state.value(at(s,f))==Some(bit))));
             high+=usize::from(bit==FieldValue::Value(2));
