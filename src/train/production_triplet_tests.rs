@@ -847,7 +847,9 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let post_state=state.expanded(&post_plan,&post_domains,&post_ref).unwrap();
     let post=head.step(&post_plan,&post_plan.tensors(&device),&cache,&post_context,&relations,
         &post_domains,&post_state,&post_ref,1.0).unwrap();
-    let condition=supplied_condition(&post,&post_state,0).unwrap();
+    let documents=post.call.documents();
+    let evidence=post_state.to_chain_evidence(documents).remove(0);
+    let condition=supplied_condition(evidence,&post_state,&documents[0],post.hidden.dims()[1]);
     // An own-trajectory row: slot 0 keeps fact 0, the hidden slot 2 takes fact 1, and no fact is
     // left for the repeat in slot 1 or for a newborn slot.
     let placed=placed_facts(&post_state,0..after,&gold,&creation_order(gold.len(),31,73),None,31,73);
@@ -922,10 +924,89 @@ fn forward_hidden_partition_keeps_newborns_and_exclusions_at_unit_weight_cpu(){
         let (observed,fields)=forward_hidden_target(&full.joint,&full.joint,1);
         assert_eq!((observed,fields),(full.joint,0),"fully supplied fields are not reweighted");
     }
-    for level in [0.001,0.01,0.2,1.0] {
-        assert_eq!(forward_hidden_extra_weight(true,level),0.0,"own rows have unit weight at every reached level");
-        assert_eq!(forward_hidden_extra_weight(false,level),1.0/level.max(INVERSE_MASK_FLOOR)-1.0);
+}
+
+#[test]
+fn h160_survival_exposure_weight_keeps_endpoints_finite_and_own_rows_unit_cpu() {
+    let weight = |level| 1.0 + forward_hidden_extra_weight(false, level);
+    assert_eq!(weight(0.0), 100.0);
+    assert_eq!(weight(0.001), 100.0);
+    assert_eq!(weight(1.0), 1.0);
+    assert!((weight(0.01) * 0.01 * 100.0_f64.ln() - 1.0).abs() < 1e-12);
+    assert!((weight(0.2) * 0.2 * 5.0_f64.ln() - 1.0).abs() < 1e-12);
+    for level in [(-1.0_f64).exp(), 0.7, 1.0] {
+        assert!((weight(level) - level.recip()).abs() < 1e-12);
     }
+    for level in [0.0, 0.001, 0.01, 0.2, 1.0] {
+        assert_eq!(forward_hidden_extra_weight(true, level), 0.0);
+    }
+}
+
+#[test]
+fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
+    use dre_relations::field_state::FieldConstraint;
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+
+    let device=Device::ndarray().autodiff();
+    device.seed(119);
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
+    let domains=RelationDomains::all(&plan,3,2,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let cache=head.prepare(features.clone(),features,None,&layout);
+    let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
+    let hidden=MaskedState::hidden(&plan,&domains,&reference,3,2).unwrap();
+    let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    // The first slot has soft endpoint evidence, and the second stays completely hidden.
+    let soft=pre.soft_mask(&pre.own_canonical_marginals(&hidden,&reference).unwrap(),&reference).kept(&[true,false]);
+    let clean=RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]};
+    let clean_assignment=GoldTriplet::assignment(&clean);
+    let hidden_clean=RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]};
+    let hidden_ends=GoldTriplet::assignment(&hidden_clean).endpoints;
+    let mut prediction=clean_assignment.clone();
+    prediction.endpoints[1]=PointerEndpoint{token:1,byte_offset:1};
+    let supplied=[Some(FieldConstraint{values:clean_assignment.clone(),known:[true,false,false,false,false]}),None];
+    let mut state=MaskedState::revealed(&plan,&domains,&reference,3,2,&[Some(prediction),None],&[[false,true,true,false,false],[false;5]]).unwrap()
+        .with_supplied(&supplied,&reference,&domains).unwrap().with_soft_mask(soft);
+    let ends=clean_assignment.endpoints;
+    state.with_supplied_mentions(0,Some(vec![[ends[0],ends[1]],[ends[2],ends[3]],[ends[0],ends[3]]])).unwrap();
+    let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
+    let documents=post.call.documents();
+    let observed=state.to_chain_evidence(documents).remove(0);
+    let condition=supplied_condition(observed.clone(),&state,&documents[0],plan.slots_per_row());
+    let mut expected_condition=ChainEvidence::hidden(2);
+    expected_condition.fields[0][0]=FieldEvidence::Values(vec![0]);
+    expected_condition.supplied_endpoint_mentions=state.supplied_endpoint_mentions(0).map(<[_]>::to_vec);
+    assert_eq!(condition,expected_condition);
+    assert_eq!(observed.fields[0][0],condition.fields[0][0]);
+    assert!(matches!(observed.fields[0][1],FieldEvidence::EndpointValues(_)));
+    assert!(matches!(observed.fields[0][2],FieldEvidence::EndpointValues(_)));
+    let gold=[GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![clean]},
+        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![hidden_clean]}];
+    let target=content_target(&condition,&[Some((0,0)),Some((1,0))],&gold,Vec::new(),false,2,context.none);
+    assert_eq!(target.positive_fields,9);
+    let mut expected_target=expected_condition.clone();
+    for (field,endpoint) in expected_target.fields[0][1..].iter_mut().zip(ends) {
+        *field=FieldEvidence::EndpointValues(vec![endpoint]);
+    }
+    expected_target.fields[1][0]=FieldEvidence::Values(vec![1]);
+    for (field,endpoint) in expected_target.fields[1][1..].iter_mut().zip(hidden_ends) {
+        *field=FieldEvidence::EndpointValues(vec![endpoint]);
+    }
+    assert_ne!(observed.fields[0][2],expected_target.fields[0][2]);
+    let value=post.call.event_nll(&[target.joint],&[condition]);
+    let expected=post.call.event_nll(&[expected_target],&[expected_condition]);
+    assert!(host(value.clone().inner())[0].is_finite());
+    assert_eq!(host(value.clone().inner()),host(expected.clone().inner()));
+    let gradients=(value-expected).sum().backward();
+    let query=head.pointer_head.subject_start_query.weight.val();
+    let delta=query.grad(&gradients).unwrap();
+    assert!(host(delta).iter().all(|value|value.abs()<1e-6));
 }
 
 /// Exact same-C partition values, neural gradients and both intrinsic flow channels on

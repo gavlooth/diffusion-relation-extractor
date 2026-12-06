@@ -5,7 +5,7 @@
 use super::*;
 use burn::tensor::activation::softplus;
 use std::collections::{BTreeMap, BTreeSet};
-use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
+use dre_relations::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
 use dre_relations::count_features::StateMeasures;
@@ -706,28 +706,18 @@ fn supervised_count(complete:bool,facts:usize,covered:usize,log_q:&Tensor<1>)->R
     Ok(CountTarget::Scored{missing,nll:log_q.clone().slice([missing..missing+1]).neg()})
 }
 
-/// The network still sees its proposed values in own exposure; only caller-supplied
-/// observations may make a different clean target impossible. Keep paired-mention evidence.
-/// `document`: a chain document of the step.
-fn supplied_condition(step:&dre_relations::triplet_head::TripletStep,state:&MaskedState,document:usize)->Result<ChainEvidence,String>{
-    let chain=step.call.documents().get(document).ok_or("supplied condition addresses no chain document")?;
-    let queries=step.hidden.dims()[1];
-    let mut e=ChainEvidence::hidden(chain.slots.len());
-    e.supplied_endpoint_mentions=state.reference().document_index(chain.row,chain.source_document)
-        .and_then(|index|state.supplied_endpoint_mentions(index)).map(<[_]>::to_vec);
-    for (slot,&query) in chain.slots.iter().enumerate(){
-        let owner=chain.row*queries+query;
-        for (field,&value) in state.supplied_indices()[owner].iter().enumerate(){
-            let Some(value)=value else{continue};
-            if field==0{e.fields[slot][0]=FieldEvidence::Values(vec![value]);}
-            else if value==state.reference().inactive_index(owner){
-                e.fields[slot][field]=FieldEvidence::Values(vec![step.context.none+1]);
-            }else{
-                e.fields[slot][field]=FieldEvidence::EndpointValues(state.reference().aliases(owner,value).to_vec());
+/// Project the canonical evidence onto supplied fields. The neural state still sees
+/// generated predictions. Even a correct generated value remains a clean target.
+fn supplied_condition(mut evidence: ChainEvidence, state: &MaskedState, document: &ChainDocument, queries: usize) -> ChainEvidence {
+    for (fields, &query) in evidence.fields.iter_mut().zip(&document.slots) {
+        let owner = document.row * queries + query;
+        for (field, supplied) in fields.iter_mut().zip(&state.supplied_indices()[owner]) {
+            if supplied.is_none() {
+                *field = FieldEvidence::Hidden;
             }
         }
     }
-    Ok(e)
+    evidence
 }
 
 struct ContentTarget {
@@ -810,7 +800,11 @@ fn forward_hidden_target(condition:&ChainEvidence,target:&ChainEvidence,survivor
 /// NLL(T|C) + (w−1) NLL(B|C) = w NLL(B|C) + NLL(T|B,C), under ONE fixed joint.
 /// Own rows have no forward bound; all their targets and every count target keep unit weight.
 fn forward_hidden_extra_weight(own:bool,level:f64)->f64{
-    if own {0.0} else {1.0/level.max(INVERSE_MASK_FLOOR)-1.0}
+    if own { return 0.0; }
+    // A lifetime τ survives when τ ≥ t and then hides with probability t/τ.
+    // Integrating over τ gives the uncapped exposure −t ln(t), extended by continuity at zero.
+    let exposure = if level > 0.0 { -level * level.ln() } else { 0.0 };
+    1.0 / level.max(exposure).max(INVERSE_MASK_FLOOR) - 1.0
 }
 
 /// One document of a microbatch: its example, packed encoder row and token range there.
@@ -1328,9 +1322,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             // A generated reveal is a prediction to revise, not supplied truth. Keep it
             // in the neural state but don't pin even a wrong prediction in the clean event.
-            let evidence=state.to_chain_evidence(chain);
-            let conditions=(0..rows).map(|row|if docs[row].own{supplied_condition(&attached,&state,row)}else{Ok(evidence[row].clone())})
-                .collect::<Result<Vec<_>,String>>()?;
+            let conditions=state.to_chain_evidence(chain).into_iter().zip(chain).zip(&docs)
+                .map(|((evidence,document),doc)|if doc.own {supplied_condition(evidence,&state,document,queries)} else {evidence})
+                .collect::<Vec<_>>();
             let mut targets=conditions.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
             let mut forward_targets=conditions.clone();
             let mut byte_targets=targets.clone();
@@ -1423,7 +1417,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         }else{(Tensor::zeros([rows],device),false)};
         let count=Tensor::cat(count_terms,0);
         let nll=content+count.clone();
-        // Simplification T09 (paper rule / task adaptation): inverse-time weighting applies only
+        // Simplification T09 (paper rule / task adaptation): survival exposure weighting applies only
         // to forward-hidden survivor fields B. Chain rule preserves the full original event T:
         // NLL(T|C)+(w−1)NLL(B|C)=w NLL(B|C)+NLL(T|B,C). Own rows and count keep unit weight.
         let weighted_nll=nll.clone()+forward_extra.clone();
