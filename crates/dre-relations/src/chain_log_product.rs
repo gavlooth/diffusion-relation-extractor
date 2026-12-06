@@ -10,9 +10,8 @@
 //! added to a mass or normaliser. Empty support remains -infinity.
 //!
 //! The same split applies to both adjoints. Safe outputs use the two ordinary
-//! GEMMs; unsafe outputs contribute d*exp(a+b-N) directly, in the kernel that
-//! forms each side's product. Row/column minima let that kernel skip its inner
-//! loop on the ordinary path.
+//! GEMMs; unsafe outputs contribute d*exp(a+b-N) directly. Row and column
+//! minima skip the direct sum when all active shares use the GEMMs.
 use burn::backend::{AutodiffBackend, Backend, DispatchKindConversion, DispatchTensor, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients,
         ops::{Backward, Ops, OpsKind}}, fusion::custom::TensorSpec, ops::FloatTensorOps,
@@ -31,21 +30,23 @@ trait LogProductOps: Backend {
     fn log_product_adjoints_with_total(a: FloatTensor<Self>, b: FloatTensor<Self>, d: FloatTensor<Self>, total: FloatTensor<Self>)
         -> (FloatTensor<Self>, FloatTensor<Self>);
 }
-fn repair_meta(_a: &TensorSpec, b: &TensorSpec, mass: &TensorSpec, _left: &TensorSpec, _right: &TensorSpec, counted: &bool) -> TensorSpec {
+fn repair_meta(_a: &TensorSpec, b: &TensorSpec, mass: &TensorSpec, _left: &TensorSpec, _right: &TensorSpec,
+    counted: &bool, _saved: &bool) -> TensorSpec {
     TensorSpec::new(Shape::new([mass.shape[0], mass.shape[1], b.shape[2] * if *counted {2} else {1}]), mass.dtype)
 }
 fn correction_meta(_a: &TensorSpec, _b: &TensorSpec, _mass: &TensorSpec, _total: &TensorSpec, _d: &TensorSpec,
     factor: &TensorSpec, _gemm: &TensorSpec, _minimum: &TensorSpec, _left: &bool) -> TensorSpec { factor.clone() }
 // `repair`: the log product `[D,Q,S]` from the shifted `mass` `[D,Q,S]` and its shifts `left` `[D,Q,1]`, `right`
-// `[D,1,S]`; with `counted` `[D,Q,2S]`, the second half flagging the outputs taken off the shifted path (tests).
-// `correction`: one side's adjoint, `factor · gemm` plus the exact shares of the outputs taken off the shifted
-// path; `left` is ∂/∂a `[D,Q,V]` with `minimum` the mass's row minima `[D,Q,1]`, otherwise ∂/∂b `[D,V,S]` with
-// its column minima `[D,1,S]`.
+// `[D,1,S]`; with `counted` `[D,Q,2S]`, the second half flags repaired outputs (tests). With
+// `saved`, the input is a saved log total and the output is its log mass after shifting.
+// `correction`: one side's adjoint, `factor · gemm` plus the exact shares removed
+// from the shifted path. `mass` is zero for a share to repair and infinity otherwise.
+// Its row minima `[D,Q,1]` serve ∂/∂a, and its column minima `[D,1,S]` serve ∂/∂b.
 #[backend_extension(Cube, NdArray: cfg(any(test, feature="cpu-oracle")), Fusion)]
 trait RepairOps: Backend {
     #[fusion(meta=repair_meta)]
     fn repair(a: FloatTensor<Self>, b: FloatTensor<Self>, mass: FloatTensor<Self>, left: FloatTensor<Self>, right: FloatTensor<Self>,
-        counted: bool) -> FloatTensor<Self>;
+        counted: bool, saved: bool) -> FloatTensor<Self>;
     #[fusion(meta=correction_meta)]
     fn correction(a: FloatTensor<Self>, b: FloatTensor<Self>, mass: FloatTensor<Self>, total: FloatTensor<Self>, d: FloatTensor<Self>,
         factor: FloatTensor<Self>, gemm: FloatTensor<Self>, minimum: FloatTensor<Self>, left: bool) -> FloatTensor<Self>;
@@ -64,13 +65,13 @@ impl LogProductRight {
     pub fn product(&self, left:Tensor<3>)->Tensor<3> {
         let top=left.clone().max_dim(2);
         let mass=(left.clone()-finite_shift(top.clone())).exp().matmul(self.shifted.clone());
-        repair_product(left,self.log.clone(),mass,top,self.top.clone(),false)
+        repair_product(left,self.log.clone(),mass,top,self.top.clone(),false,false)
     }
 }
 
-fn repair_product(a:Tensor<3>,b:Tensor<3>,mass:Tensor<3>,left:Tensor<3>,right:Tensor<3>,counted:bool)->Tensor<3> {
+fn repair_product(a:Tensor<3>,b:Tensor<3>,mass:Tensor<3>,left:Tensor<3>,right:Tensor<3>,counted:bool,saved:bool)->Tensor<3> {
     Tensor::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(
-        a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),counted))
+        a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),counted,saved))
 }
 
 /// The shifted factors A `[D,Q,V]`, B `[D,V,S]`, their product and the row and column maxima (−∞ on empty support).
@@ -92,7 +93,7 @@ impl Shifted {
         Self {a,b,mass,left,right}
     }
     fn total(&self, a: Tensor<3>, b: Tensor<3>, counted: bool) -> Tensor<3> {
-        repair_product(a,b,self.mass.clone(),self.left.clone(),self.right.clone(),counted)
+        repair_product(a,b,self.mass.clone(),self.left.clone(),self.right.clone(),counted,false)
     }
 }
 fn primitive<B: Backend, const D: usize>(tensor: Tensor<D>) -> FloatTensor<B> where DispatchTensor: DispatchKindConversion<B> {
@@ -111,20 +112,48 @@ fn adjoints<B: Backend>(a: FloatTensor<B>, b: FloatTensor<B>, d: FloatTensor<B>,
         let device=a.device();
         return (primitive::<B,3>(Tensor::zeros(a.dims(),&device)),primitive::<B,3>(Tensor::zeros(b.dims(),&device)));
     }
-    let shifted=Shifted::new(&a,&b);
-    let unsafe_output=shifted.mass.clone().lower_equal_elem(threshold(a.dims()[2]));
-    // These entries are excluded, not clamped: `correction` adds their exact shares.
-    let ratio=(d.clone()/shifted.mass.clone().mask_fill(unsafe_output.clone(),1.0)).mask_fill(unsafe_output,0.0);
-    let total=known_total.map(Tensor::<3>::from_primitive::<B>).unwrap_or_else(||shifted.total(a.clone(),b.clone(),false));
-    // A shifted zero can still have finite log mass after repair. Only skip
-    // outputs with no support or no incoming adjoint in the correction scan.
-    let inactive = total.clone().equal_elem(f32::NEG_INFINITY).bool_or(d.clone().equal_elem(0.0));
-    let active_mass = shifted.mass.clone().mask_fill(inactive, f32::INFINITY);
+    let ([documents, rows, values], [tables, _, states])=(a.dims(),b.dims());
+    debug_assert!(tables==1 || tables==documents);
+    let limit=threshold(values);
+    let (a_factor, b_factor, ratio, unsafe_output, total)=match known_total {
+        Some(total)=>{
+            let total=Tensor::<3>::from_primitive::<B>(total);
+            let (left,right)=(a.clone().max_dim(2),b.clone().max_dim(1));
+            let a_factor=(a.clone()-finite_shift(left.clone())).exp();
+            let b_factor=(b.clone()-finite_shift(right.clone())).exp();
+            let scaled=repair_product(a.clone(),b.clone(),total.clone(),left,right,false,true);
+            let unsafe_output=scaled.clone().lower_equal_elem(limit.ln()+inverse_accuracy());
+            let ratio=d.clone()*scaled.mask_fill(unsafe_output.clone(),0.0).neg().exp();
+            (a_factor,b_factor,ratio,unsafe_output,total)
+        }
+        None=>{
+            let shifted=Shifted::new(&a,&b);
+            let unsafe_output=shifted.mass.clone().lower_equal_elem(limit);
+            let total=shifted.total(a.clone(),b.clone(),false);
+            let ratio=d.clone()/shifted.mass.mask_fill(unsafe_output.clone(),1.0);
+            (shifted.a,shifted.b,ratio,unsafe_output,total)
+        }
+    };
+    // Keep an oversized intermediate out of both GEMMs even if its final share
+    // is finite. Each dot product adds at most this many terms with factors ≤ 1.
+    let right_terms=if tables==1 {documents*rows} else {rows};
+    let max_ratio=f32::MAX / states.max(right_terms) as f32;
+    let unsafe_output=unsafe_output.bool_or(ratio.clone().abs().greater_elem(max_ratio));
+    let inactive=total.clone().equal_elem(f32::NEG_INFINITY).bool_or(d.clone().equal_elem(0.0));
+    let repair=unsafe_output.clone().bool_and(inactive.clone().bool_not());
+    let ratio=ratio.mask_fill(unsafe_output.bool_or(inactive),0.0);
+    let active_mass=Tensor::<3>::full(total.dims(),f32::INFINITY,&a.device()).mask_fill(repair,0.0);
     let side=|factor:Tensor<3>,gemm:Tensor<3>,axis,left|Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::correction(
-        a.clone().into_dispatch(),b.clone().into_dispatch(),shifted.mass.clone().into_dispatch(),total.clone().into_dispatch(),
+        a.clone().into_dispatch(),b.clone().into_dispatch(),active_mass.clone().into_dispatch(),total.clone().into_dispatch(),
         d.clone().into_dispatch(),factor.into_dispatch(),gemm.into_dispatch(),active_mass.clone().min_dim(axis).into_dispatch(),left));
-    let left=side(shifted.a.clone(),ratio.clone().matmul(shifted.b.clone().swap_dims(1,2)),2,true);
-    let right=side(shifted.b.clone(),shifted.a.clone().swap_dims(1,2).matmul(ratio),1,false);
+    let left_gemm=ratio.clone().matmul(b_factor.clone().swap_dims(1,2));
+    let right_gemm=if tables==1 && documents>1 {
+        // A shared table contracts all document rows into one gradient.
+        a_factor.clone().reshape([1,documents*rows,values]).swap_dims(1,2)
+            .matmul(ratio.reshape([1,documents*rows,states]))
+    } else { a_factor.clone().swap_dims(1,2).matmul(ratio) };
+    let left=side(a_factor,left_gemm,2,true);
+    let right=side(b_factor,right_gemm,1,false);
     (primitive::<B,3>(left),primitive::<B,3>(right))
 }
 macro_rules! product_backend {
@@ -174,7 +203,7 @@ impl<B:Backend+LogProductOps,C:CheckpointStrategy> LogProductOps for Autodiff<B,
 
 #[cube(launch,address_type="dynamic")]
 fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right:&View<f32>,
-    output:&mut View<f32>,limit:f32,#[comptime] counted:bool) {
+    output:&mut View<f32>,limit:f32,inverse_accuracy:f32,#[comptime] counted:bool,#[comptime] saved:bool) {
     let index=ABSOLUTE_POS as usize;
     let rows=a.shape(1);let columns=b.shape(2);
     if index>=a.shape(0)*rows*columns{terminate!();}
@@ -184,35 +213,45 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right
     let table_doc=if b.shape(0)==1usize {0usize} else {doc};
     let column=right[table_doc*right.stride(0)+z*right.stride(2)];
     let destination=doc*output.stride(0)+q*output.stride(1)+z*output.stride(2);
-    let unsafe_output=shifted<=limit;
-    // The shifts already identify empty support: do not scan V for each state.
+    let supported=row!=f32::cast_from(f32::NEG_INFINITY)&&column!=f32::cast_from(f32::NEG_INFINITY);
+    let mut unsafe_output=shifted<=limit;
     let mut value=f32::cast_from(f32::NEG_INFINITY);
-    if unsafe_output {
-        if row!=f32::cast_from(f32::NEG_INFINITY)&&column!=f32::cast_from(f32::NEG_INFINITY) {
-            let ab=doc*a.stride(0)+q*a.stride(1);let bb=table_doc*b.stride(0)+z*b.stride(2);
-            let mut top=f32::cast_from(f32::NEG_INFINITY);
-            for v in 0..a.shape(2) {
-                let term=a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)];
-                if term>top||term!=term{top=term;}
-            }
-            value=top;
-            if top>f32::cast_from(f32::NEG_INFINITY)&&top<f32::cast_from(f32::INFINITY) {
-                // A long tail can matter collectively while each term is below one ulp
-                // of the leading mass. Keep its rounding residual in the rare reduction.
-                let mut sum=0.0f32;let mut rounding=0.0f32;
-                for v in 0..a.shape(2) {
-                    let term=(a[ab+v*a.stride(2)]+b[bb+v*b.stride(1)]-top).exp();
-                    let corrected=term-rounding;
-                    let next=sum+corrected;
-                    rounding=(next-sum)-corrected;
-                    sum=next;
-                }
-                value=top+sum.ln();
-            }
+    if comptime!(saved) {
+        // Reverse the order of the forward additions before recovering the inverse mass.
+        unsafe_output=false;
+        if supported&&shifted!=f32::cast_from(f32::NEG_INFINITY) {
+            value=(shifted-column)-row;
+            // A large common offset can round away most of the shifted log mass.
+            let uncertainty=(shifted.abs()+row.abs()+column.abs())*f32::cast_from(f32::EPSILON);
+            unsafe_output=uncertainty>inverse_accuracy;
         }
-    } else {
-        // The shifted product, as it was before the repair existed.
+    } else if !unsafe_output {
         value=shifted.ln()+row+column;
+    }
+    // The shifts already identify empty support. Large-offset inversion and ordinary
+    // forward range repair use the same log reduction, in their respective coordinates.
+    if unsafe_output&&supported {
+        let ab=doc*a.stride(0)+q*a.stride(1);let bb=table_doc*b.stride(0)+z*b.stride(2);
+        let mut top=f32::cast_from(f32::NEG_INFINITY);
+        for v in 0usize..a.shape(2) {
+            let av=a[ab+v*a.stride(2)];let bv=b[bb+v*b.stride(1)];
+            let term=if comptime!(saved) {(av-row)+(bv-column)} else {av+bv};
+            if term>top||term!=term{top=term;}
+        }
+        value=top;
+        if top>f32::cast_from(f32::NEG_INFINITY)&&top<f32::cast_from(f32::INFINITY) {
+            // Keep the rounding residual when collectively significant terms are below one ulp.
+            let mut sum=0.0f32;let mut rounding=0.0f32;
+            for v in 0usize..a.shape(2) {
+                let av=a[ab+v*a.stride(2)];let bv=b[bb+v*b.stride(1)];
+                let term=if comptime!(saved) {(av-row)+(bv-column)} else {av+bv};
+                let corrected=(term-top).exp()-rounding;
+                let next=sum+corrected;
+                rounding=(next-sum)-corrected;
+                sum=next;
+            }
+            value=top+sum.ln();
+        }
     }
     output[destination]=value;
     if comptime!(counted){
@@ -230,33 +269,40 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
     // The shifted product's share, as it was before the repair existed.
     let mut value=factor[doc*factor.stride(0)+middle*factor.stride(1)+last*factor.stride(2)]
         *gemm[doc*gemm.stride(0)+middle*gemm.stride(1)+last*gemm.stride(2)];
-    let mut min_at=doc*minimum.stride(0);
-    if comptime!(left){min_at+=middle*minimum.stride(1);}else{min_at+=last*minimum.stride(2);}
-    if minimum[min_at]<=limit {
-        // Hoist the loop-invariant operand (`a[doc,q,v]` for `left`, `b[doc,v,z]` otherwise):
-        // when it is -∞ every share in the loop is 0, so masked tokens/relations skip the scan.
-        let mut fixed=b[doc*b.stride(0)+middle*b.stride(1)+last*b.stride(2)];
-        if comptime!(left){fixed=a[doc*a.stride(0)+middle*a.stride(1)+last*a.stride(2)];}
-        if fixed>f32::cast_from(f32::NEG_INFINITY) {
-            // That share may dominate many individually sub-ulp ones; retain their residual too.
-            let mut rounding=0.0f32;
-            let mut v=middle;let mut extent=a.shape(1);
-            if comptime!(left){v=last;extent=b.shape(2);}
-            for other in 0..extent {
-                let mut q=other;let mut z=last;
-                if comptime!(left){q=middle;z=other;}
-                let at=doc*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2);
-                let n=total[doc*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
-                if mass[at]<=limit&&n>f32::cast_from(f32::NEG_INFINITY) {
-                    let weight=d[doc*d.stride(0)+q*d.stride(1)+z*d.stride(2)];
-                    if weight!=0.0f32 {
-                        let mut term=fixed+a[doc*a.stride(0)+q*a.stride(1)+v*a.stride(2)];
-                        if comptime!(left){term=fixed+b[doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)];}
-                        let share=weight*(term-n).exp();
-                        let corrected=share-rounding;
-                        let next=value+corrected;
-                        rounding=(next-value)-corrected;
-                        value=next;
+    let shared=b.shape(0)==1usize;
+    let table_doc=if shared {0usize} else {doc};
+    // A shared right entry receives one contribution from every document.
+    let keep_document=if comptime!(left) {true} else {!shared};
+    let first=if keep_document {doc} else {0usize};
+    let end=if keep_document {doc+1usize} else {a.shape(0)};
+    let mut rounding=0.0f32;
+    for owner in first..end {
+        let min_offset=if comptime!(left) {middle*minimum.stride(1)} else {last*minimum.stride(2)};
+        let min_at=owner*minimum.stride(0)+min_offset;
+        if minimum[min_at]<=limit {
+            let fixed=if comptime!(left) {a[doc*a.stride(0)+middle*a.stride(1)+last*a.stride(2)]}
+                else {b[table_doc*b.stride(0)+middle*b.stride(1)+last*b.stride(2)]};
+            if fixed>f32::cast_from(f32::NEG_INFINITY) {
+                let v=if comptime!(left) {last} else {middle};
+                let extent=if comptime!(left) {b.shape(2)} else {a.shape(1)};
+                for other in 0usize..extent {
+                    let q=if comptime!(left) {middle} else {other};
+                    let z=if comptime!(left) {other} else {last};
+                    let at=owner*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2);
+                    if mass[at]<=limit {
+                        let n=total[owner*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
+                        let weight=d[owner*d.stride(0)+q*d.stride(1)+z*d.stride(2)];
+                        if n>f32::cast_from(f32::NEG_INFINITY)&&weight!=0.0f32 {
+                            let term=if comptime!(left) {fixed+b[table_doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)]}
+                                else {fixed+a[owner*a.stride(0)+q*a.stride(1)+v*a.stride(2)]};
+                            let log_share=term-n;
+                            // A share is at most one even when the rounded total is a little low.
+                            let share=weight*(if log_share>0.0f32 {0.0f32} else {log_share}).exp();
+                            let corrected=share-rounding;
+                            let next=value+corrected;
+                            rounding=(next-value)-corrected;
+                            value=next;
+                        }
                     }
                 }
             }
@@ -270,15 +316,19 @@ fn grid(like:&CubeTensor,count:usize)->CubeCount {
     let y=blocks.div_ceil(x);assert!(y<=max_y as usize);
     CubeCount::Static(x as u32,y as u32,1)
 }
+// The inversion combines two rounded additions and two subtractions. Use half
+// the square root of unit-scale FP32 precision as its worst tolerated log error.
+fn inverse_accuracy()->f32 { f32::EPSILON.sqrt()/2.0 }
+
 impl RepairOps for CubeBackend {
-    fn repair(a:CubeTensor,b:CubeTensor,mass:CubeTensor,left:CubeTensor,right:CubeTensor,counted:bool)->CubeTensor {
+    fn repair(a:CubeTensor,b:CubeTensor,mass:CubeTensor,left:CubeTensor,right:CubeTensor,counted:bool,saved:bool)->CubeTensor {
         let shape=mass.shape();let count=shape.num_elements();
         let output=Self::float_empty(Shape::new([shape[0],shape[1],shape[2]*if counted{2}else{1}]),&a.device,a.dtype.into());
         if count>0 {
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&left,&right,&output]);
             repair_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
                 a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),left.into_tensor_arg(),right.into_tensor_arg(),
-                output.clone().into_tensor_arg(),threshold(a.shape()[2]),counted);
+                output.clone().into_tensor_arg(),threshold(a.shape()[2]),inverse_accuracy(),counted,saved);
         }
         output
     }
@@ -299,7 +349,7 @@ impl RepairOps for CubeBackend {
 
 #[cfg(any(test,feature="cpu-oracle"))]
 impl RepairOps for burn::backend::NdArray {
-    fn repair(a:FloatTensor<Self>,b:FloatTensor<Self>,mass:FloatTensor<Self>,left:FloatTensor<Self>,right:FloatTensor<Self>,counted:bool)->FloatTensor<Self> {
+    fn repair(a:FloatTensor<Self>,b:FloatTensor<Self>,mass:FloatTensor<Self>,left:FloatTensor<Self>,right:FloatTensor<Self>,counted:bool,saved:bool)->FloatTensor<Self> {
         use burn::backend::ndarray::NdArrayTensor;
         let (NdArrayTensor::F32(a),NdArrayTensor::F32(b),NdArrayTensor::F32(mass),NdArrayTensor::F32(left),NdArrayTensor::F32(right))=(&a,&b,&mass,&left,&right) else{panic!("FP32 log products");};
         let (a,b,mass,left,right)=(a.view(),b.view(),mass.view(),left.view(),right.view());
@@ -308,12 +358,22 @@ impl RepairOps for burn::backend::NdArray {
         for doc in 0..docs {for q in 0..rows {for z in 0..columns {
             let table_doc=if b.shape()[0]==1 {0}else{doc};
             let (shifted,row,column)=(mass[[doc,q,z]],left[[doc,q,0]],right[[table_doc,0,z]]);
-            let unsafe_output=shifted<=threshold(values);
-            let value=if !unsafe_output {shifted.ln()+row+column}
-                else if row==f32::NEG_INFINITY||column==f32::NEG_INFINITY {f32::NEG_INFINITY}
+            let supported=row!=f32::NEG_INFINITY&&column!=f32::NEG_INFINITY;
+            let unsafe_output=if saved {
+                supported&&shifted!=f32::NEG_INFINITY
+                    && (shifted.abs()+row.abs()+column.abs())*f32::EPSILON>inverse_accuracy()
+            } else {shifted<=threshold(values)};
+            let value=if !unsafe_output {
+                if saved && !supported {f32::NEG_INFINITY}
+                else if saved {(shifted-column)-row}
+                else {shifted.ln()+row+column}
+            } else if !supported {f32::NEG_INFINITY}
                 else {
                     // Independent f64 scalar oracle for the device's streaming reduction.
-                    let term=|v|f64::from(a[[doc,q,v]])+f64::from(b[[table_doc,v,z]]);
+                    let term=|v|{
+                        let (av,bv)=(f64::from(a[[doc,q,v]]),f64::from(b[[table_doc,v,z]]));
+                        if saved {(av-f64::from(row))+(bv-f64::from(column))} else {av+bv}
+                    };
                     let top=(0..values).map(term).fold(f64::NEG_INFINITY,|top,x|if top.is_nan(){top}else if x.is_nan(){x}else{top.max(x)});
                     if top.is_finite(){(top+(0..values).map(|v|(term(v)-top).exp()).sum::<f64>().ln()) as f32}else{top as f32}
                 };
@@ -327,33 +387,41 @@ impl RepairOps for burn::backend::NdArray {
         use burn::backend::ndarray::NdArrayTensor;
         let (NdArrayTensor::F32(a),NdArrayTensor::F32(b),NdArrayTensor::F32(mass),NdArrayTensor::F32(total),NdArrayTensor::F32(d),NdArrayTensor::F32(factor),NdArrayTensor::F32(gemm),NdArrayTensor::F32(minimum))=(&a,&b,&mass,&total,&d,&factor,&gemm,&minimum) else{panic!("FP32 log product adjoints");};
         let (a,b,mass,total,d,factor,gemm,minimum)=(a.view(),b.view(),mass.view(),total.view(),d.view(),factor.view(),gemm.view(),minimum.view());
-        let shape=factor.shape().to_vec();let mut output=Vec::with_capacity(factor.len());let values=a.shape()[2];
+        let shape=factor.shape().to_vec();let mut output=Vec::with_capacity(factor.len());let limit=threshold(a.shape()[2]);
         for doc in 0..shape[0] {for middle in 0..shape[1] {for last in 0..shape[2] {
             let mut value=f64::from(factor[[doc,middle,last]]*gemm[[doc,middle,last]]);
-            let min=if left{minimum[[doc,middle,0]]}else{minimum[[doc,0,last]]};
-            if min<=threshold(values) {
+            let shared=b.shape()[0]==1;
+            let table_doc=if shared {0} else {doc};
+            let fixed=if left {a[[doc,middle,last]]} else {b[[table_doc,middle,last]]};
+            let owners=if !left&&shared {0..a.shape()[0]} else {doc..doc+1};
+            if fixed>f32::NEG_INFINITY {for owner in owners {
+                let min=if left{minimum[[owner,middle,0]]}else{minimum[[owner,0,last]]};
+                if min>limit {continue;}
                 let (v,extent)=if left{(last,b.shape()[2])}else{(middle,a.shape()[1])};
                 for other in 0..extent {
-                    let (q,z)=if left{(middle,other)}else{(other,last)};let n=total[[doc,q,z]];
-                    if mass[[doc,q,z]]<=threshold(values)&&n>f32::NEG_INFINITY {
-                        value+=f64::from(d[[doc,q,z]])*(f64::from(a[[doc,q,v]])+f64::from(b[[doc,v,z]])-f64::from(n)).exp();
+                    let (q,z)=if left{(middle,other)}else{(other,last)};let n=total[[owner,q,z]];
+                    let weight=d[[owner,q,z]];
+                    if mass[[owner,q,z]]<=limit&&n>f32::NEG_INFINITY&&weight!=0.0 {
+                        let log_share=f64::from(a[[owner,q,v]])+f64::from(b[[table_doc,v,z]])-f64::from(n);
+                        let log_share=if log_share>0.0 {0.0} else {log_share};
+                        value+=f64::from(weight)*log_share.exp();
                     }
                 }
-            }
+            }}
             output.push(value as f32);
         }}}
         Self::float_from_data(burn::tensor::TensorData::new(output,shape),&burn::backend::ndarray::NdArrayDevice::Cpu)
     }
 }
 
-/// log Σ_v exp(a[d,q,v] + b[d,v,z]) `[D,Q,S]` for a `[D,Q,V]` and b `[D,V,S]`, over f32's whole range.
+/// log Σ_v exp(a[d,q,v] + b[d,v,z]) `[D,Q,S]` for a `[D,Q,V]` and b `[D,V,S]` or `[1,V,S]`, over f32's whole range.
 pub(crate) fn log_product(a:Tensor<3>,b:Tensor<3>)->Tensor<3> {
     assert_eq!(a.dtype(),burn::tensor::DType::F32,"log products require FP32");
     assert_eq!(b.dtype(),burn::tensor::DType::F32,"log products require FP32");
     Tensor::from_dispatch(<burn::backend::Dispatch as LogProductOps>::log_product(a.into_dispatch(),b.into_dispatch(),false))
 }
-/// ∂/∂a `[D,Q,V]` and ∂/∂b `[D,V,S]` of Σ_{q,z} d[q,z] · log_product(a, b)[q,z]: each value's share
-/// e^{a + b − log_product} of state z, weighted by d and summed.
+/// ∂/∂a `[D,Q,V]` and ∂/∂b in the table's shape. Each value receives its share
+/// e^{a + b − log_product} of state z, weighted by d and summed. A shared table sums all documents.
 pub(crate) fn log_product_derivative(a:Tensor<3>,b:Tensor<3>,d:Tensor<3>)->(Tensor<3>,Tensor<3>) {
     assert_eq!(a.dtype(),burn::tensor::DType::F32,"log products require FP32");
     assert_eq!(b.dtype(),burn::tensor::DType::F32,"log products require FP32");

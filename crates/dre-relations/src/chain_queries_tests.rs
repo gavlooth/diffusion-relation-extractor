@@ -307,35 +307,41 @@ fn h154_reduced_margin_sizes_chunks_by_byte_laws_cpu() {
     }
 }
 
-#[test]
-fn h154_reduced_margin_matches_dense_held_laws_with_aliases_and_none_cpu() {
+fn packed_alias_case(device:&Device)->(crate::pointer::SourcePointerContext,FieldReference,HeadOutputs) {
     use crate::plan::SlotPlan;
     use crate::pointer::{SourcePointerContext,SourcePointerDocument};
     use dre_core::DocumentLayout;
 
-    let device=Device::cpu();
-    device.seed(154);
     let layout=DocumentLayout::packed(vec![vec![2,1]],4);
     let plan=SlotPlan::queries(&layout,&[vec![3,2]]).unwrap();
-    let context=SourcePointerContext::new(&plan,float(vec![0.2;8],[1,4,2],&device),&[
+    let context=SourcePointerContext::new(&plan,float(vec![0.2;8],[1,4,2],device),&[
         SourcePointerDocument{row:0,document:0,first_token:0,text:"éa",token_offsets:&[(0,2),(2,3)]},
         SourcePointerDocument{row:0,document:1,first_token:2,text:"éb",token_offsets:&[(0,3)]},
-    ],Tensor::zeros([2],&device)).unwrap();
+    ],Tensor::zeros([2],device)).unwrap();
     let reference=FieldReference::new(&plan,&context).unwrap();
     let slots=5;
     let tokens=context.none+1;
     let bytes=context.byte_classes;
     let heads=HeadOutputs{
-        relations:float(vec![0.1,0.2,0.2,0.1,0.0,0.1],[3,2],&device),no_relation:2,
-        relation_log_potential:float(vec![0.1;slots*3],[1,slots,3],&device),
-        endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,slots,tokens],&device)),
+        relations:float(vec![0.1,0.2,0.2,0.1,0.0,0.1],[3,2],device),no_relation:2,
+        relation_log_potential:float(vec![0.1;slots*3],[1,slots,3],device),
+        endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,slots,tokens],device)),
         byte_conditionals:ByteConditionals{
-            queries:pattern([1,4,slots,bytes],0.5,0.2,&device).reshape([4,slots,bytes]),
-            source:float((0..tokens*bytes).map(|i|(i as f32*0.2).sin()).collect(),[1,tokens,bytes],&device),
+            queries:pattern([1,4,slots,bytes],0.5,0.2,device).reshape([4,slots,bytes]),
+            source:float((0..tokens*bytes).map(|i|(i as f32*0.2).sin()).collect(),[1,tokens,bytes],device),
         },
-        transition_log_gates:Tensor::zeros([1,slots,2,2],&device),
-        initial_log_gates:Tensor::zeros([1,slots,2],&device),virtual_evidence:None,
+        transition_log_gates:Tensor::zeros([1,slots,2,2],device),
+        initial_log_gates:Tensor::zeros([1,slots,2],device),virtual_evidence:None,
     };
+    (context,reference,heads)
+}
+
+#[test]
+fn wave4a_batched_held_margins_match_dense_laws_with_aliases_and_none_cpu() {
+    let device=Device::cpu();
+    device.seed(154);
+    let (context,reference,heads)=packed_alias_case(&device);
+    let [_,slots,bytes]=heads.byte_conditionals.queries.dims();
     let circuit=ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
     let call=circuit.call(&context,&heads,1.0);
     let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2)];
@@ -364,7 +370,9 @@ fn h154_reduced_margin_matches_dense_held_laws_with_aliases_and_none_cpu() {
         held:at.clone(),byte_sums:None,
     };
     let pass=call.condition_pass(&condition);
+    let before=dre_core::profile::host_readback_counts().calls;
     let actual=pass.held_value_and_runner_up_log_masses(&selected,&held,&reference).unwrap();
+    assert_eq!(dre_core::profile::host_readback_counts().calls-before,1,"all documents and fields share a readback");
     let dense=pass.left_out_canonical_marginals(&at,&held,&reference).unwrap();
     for (field,law) in dense {
         let law=if field==RELATION {law.log_relation} else {law.log_endpoints[field-1].clone()};
@@ -735,6 +743,137 @@ fn inputs_rebuilt_at_one_field_equal_inputs_built_whole_cpu(){
     }
 }
 
+fn dense_proposal_probability(pass:&ConditionPass,d:usize,s:usize,field:usize,event:&FieldEvidence)->f64 {
+    let (relation,aliases)=pass.swept_posterior();
+    match event {
+        FieldEvidence::Values(values)=>{
+            let value=if field==RELATION {values[0]}else{pass.call.no_relation};
+            host(relation.clone().slice([d..d+1,s..s+1,value..value+1]))[0]
+        }
+        FieldEvidence::EndpointValues(points)=>{
+            let data=&aliases[field-1];
+            let bytes=data.dims()[3];
+            let row=host(data.clone().slice([d..d+1,s..s+1]));
+            sum_log_weights(points.iter().map(|point|row[point.token*bytes+point.byte_offset]))
+        }
+        FieldEvidence::Hidden=>unreachable!("a drawn value"),
+    }
+}
+
+#[test]
+fn wave4a_sampled_event_scores_skip_padding_only_calls_cpu() {
+    let call=documents(&[0],1,4,3,&Device::cpu());
+    let pass=call.condition_pass(&[ChainEvidence::hidden(0)]);
+    let draw=ChainSample{documents:vec![DocumentSample{count:0,facts:Vec::new(),endpoints:Vec::new()}]};
+    let before=dre_core::profile::host_readback_counts().calls;
+    let scores=call.proposal_log_probabilities(&pass,&draw);
+    assert_eq!(scores.len(),1);
+    assert!(scores[0].is_empty());
+    assert_eq!(dre_core::profile::host_readback_counts().calls,before);
+    assert!(pass.swept.get().is_none());
+}
+
+#[test]
+fn wave4a_sampled_event_scores_and_dependence_match_dense_alias_laws_cpu() {
+    let device=Device::cpu();
+    device.seed(41);
+    let (context,reference,mut heads)=packed_alias_case(&device);
+    let [_,slots,bytes]=heads.byte_conditionals.queries.dims();
+    let tokens=context.none+1;
+    heads.byte_conditionals.queries=Tensor::zeros([4,slots,bytes],&device);
+    heads.byte_conditionals.source=Tensor::zeros([1,tokens,bytes],&device);
+    let circuit=ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
+    let readbacks=||dre_core::profile::host_readback_counts().calls;
+    for temperature in [1.0f32,0.1] {
+        // Keep the tempered token potentials uniform so the same fixed uniforms visit a
+        // shared raw boundary and positive NONE at both temperatures.
+        let prior=(0..tokens).map(|token|context.token_offsets[0].get(token).and_then(Option::as_ref)
+            .map_or(0.0,|t|(1.0-temperature)*(t.valid_offsets.len() as f32).ln())).collect::<Vec<_>>();
+        heads.endpoint_log_potential=std::array::from_fn(|_|float(prior.repeat(slots),[1,slots,tokens],&device));
+        let call=circuit.call(&context,&heads,temperature);
+        let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2)];
+        condition[1].fields[1][RELATION]=FieldEvidence::Values(vec![0]);
+        let pass=call.condition_pass(&condition);
+        let mut uniforms=ChainUniforms{documents:call.documents().iter().map(|doc|
+            vec![0.1;ChainUniforms::per_document(doc.slots.len())]).collect()};
+        uniforms.documents[0][1+24]=0.99; // slot 1 is EMPTY
+        uniforms.documents[0][1+12]=0.9; // slot 0 subject start chooses the last byte of token zero
+        uniforms.documents[0][1+13]=0.99; // slot 0 subject end chooses positive NONE
+        let draw=call.sample(&pass,&uniforms);
+        assert_eq!(draw.documents[0].endpoints[0][0],point(0,2));
+        assert_eq!(draw.documents[0].endpoints[0][1],point(context.none,0));
+        assert_eq!(draw.documents[0].facts[1][RELATION],heads.no_relation);
+        assert_eq!(call.sample(&pass,&uniforms),draw);
+
+        let raw_event=|d:usize,s:usize,field:usize| {
+            let value=draw.documents[d].facts[s][field];
+            if field==RELATION {return FieldEvidence::Values(vec![value]);}
+            if value>context.none {return FieldEvidence::Values(vec![pass.call.potentials[field].dims()[2]]);}
+            let document=&call.documents()[d];
+            let owner=document.row*slots+document.slots[s];
+            let point=draw.documents[d].endpoints[s][field-1];
+            let canonical=if value==context.none {reference.none_index(owner)} else {
+                reference.boundary_index(owner,context.raw_offset(document.row,point).unwrap()).unwrap()
+            };
+            let layout=pass.call.endpoint_layout.as_ref().unwrap();
+            FieldEvidence::EndpointValues(reference.aliases(owner,canonical).iter().map(|&point|
+                layout.point(d,point).expect("a legal compact alias")).collect())
+        };
+        assert_eq!(raw_event(0,0,1),FieldEvidence::EndpointValues(vec![point(0,2),point(1,0)]));
+        let _=pass.swept_posterior();
+        let before=readbacks();
+        let actual=call.proposal_log_probabilities(&pass,&draw);
+        assert_eq!(readbacks()-before,1,"all proposal scores share a readback");
+        let before=readbacks();
+        assert_eq!(call.proposal_log_probabilities(&pass,&draw),actual);
+        assert_eq!(readbacks(),before,"the same draw uses the cached scores");
+        assert!(pass.scored.borrow().as_ref().is_some_and(|scored|scored.sample==draw));
+        for (d,document) in actual.iter().enumerate() {
+            for (s,scores) in document.iter().enumerate() {
+                for (field,score) in scores.iter().enumerate() {
+                    if condition[d].fields[s][field]!=FieldEvidence::Hidden {
+                        assert_eq!(*score,None);
+                        continue;
+                    }
+                    let expected=dense_proposal_probability(&pass,d,s,field,&raw_event(d,s,field));
+                    near(&[score.unwrap() as f32],&[expected as f32],"drawn canonical event");
+                }
+            }
+        }
+        assert_eq!(actual[0][1],[actual[0][1][RELATION];CHAIN_FIELDS],"EMPTY endpoint scores are relation mass");
+
+        let candidates=vec![vec![FieldRef{slot:0,field:1},FieldRef{slot:1,field:RELATION},FieldRef{slot:1,field:2}],
+            vec![FieldRef{slot:0,field:1},FieldRef{slot:1,field:4}]];
+        let before=readbacks();
+        let delta=call.dependence(&pass,&draw,&candidates);
+        assert_eq!(readbacks()-before,2,"dependence reads joint and replacement partitions");
+        let mut joint=pass.condition.clone();
+        for (d,fields) in candidates.iter().enumerate() {
+            for at in fields {joint[d].fields[at.slot][at.field]=raw_event(d,at.slot,at.field);}
+        }
+        let joint_mass=host(ConditionPass::new(pass.call.clone(),&joint,&pass.condition).forward.log_evidence);
+        for (d,fields) in candidates.iter().enumerate() {
+            for (i,at) in fields.iter().enumerate() {
+                let mut rest=joint.clone();
+                rest[d].fields[at.slot][at.field]=pass.condition[d].fields[at.slot][at.field].clone();
+                let rest_mass=host(ConditionPass::new(pass.call.clone(),&rest,&pass.condition).forward.log_evidence);
+                let alone=dense_proposal_probability(&pass,d,at.slot,at.field,&raw_event(d,at.slot,at.field));
+                let expected=(joint_mass[d]-rest_mass[d]-alone).abs();
+                near(&[delta[d][i] as f32],&[expected as f32],"drawn dependence");
+                assert_eq!(delta[d][i]<0.05,expected<0.05,"strict reveal threshold at the incumbent setting");
+            }
+        }
+        uniforms.documents[0][1+11]=0.55;
+        uniforms.documents[0][1+12]=0.1;
+        let other_draw=call.sample(&pass,&uniforms);
+        assert_eq!(other_draw.documents[0].endpoints[0][0],point(1,0));
+        let before=readbacks();
+        let other_scores=call.proposal_log_probabilities(&pass,&other_draw);
+        assert_eq!(readbacks()-before,1,"a new draw replaces the cached scores");
+        assert_eq!(other_scores[0][0][1],actual[0][0][1],"both aliases score the same raw event");
+    }
+}
+
 /// Scores' re-mask terms and dependence equal their definitions from whole inputs and the whole
 /// chain with one slot replaced.
 #[test]
@@ -761,7 +900,7 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
         vec![FieldRef{slot:0,field:RELATION},FieldRef{slot:0,field:4}],vec![FieldRef{slot:1,field:2},FieldRef{slot:2,field:3}]];
     let dependence=call.dependence(&pass,&sample,&candidates);
     let mut all=condition.clone();
-    for (d,list) in candidates.iter().enumerate() {for at in list {all[d].fields[at.slot][at.field]=pass.call.proposal_event(d,at.slot,at.field,&sample.documents[d]);}}
+    for (d,list) in candidates.iter().enumerate() {for at in list {all[d].fields[at.slot][at.field]=pass.proposal_event(d,at.slot,at.field,&sample.documents[d]);}}
     let joint=ConditionPass::new(pass.call.clone(),&all,&condition);
     let log_z=values(joint.forward.log_evidence.clone());
     for (d,list) in candidates.iter().enumerate() {for (i,at) in list.iter().enumerate() {
@@ -770,7 +909,7 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
             rest[e].fields[other.slot][at.field]=condition[e].fields[other.slot][at.field].clone();
         }}
         let denominator=whole_chain(&joint,&pass.call.inputs(&rest,&condition),at.slot)[d];
-        let alone=pass.call.proposal_log_probability(pass.posterior(),d,at.slot,at.field,&all[d].fields[at.slot][at.field]) as f32;
+        let alone=dense_proposal_probability(&pass,d,at.slot,at.field,&all[d].fields[at.slot][at.field]) as f32;
         near(&[dependence[d][i] as f32],&[(log_z[d]-denominator-alone).abs()],&format!("dependence of ({d},{},{})",at.slot,at.field));
     }}
 }
@@ -857,16 +996,18 @@ fn far_below_leaf(depth:f64) {
             check(format!("β after slot {slot}, state {state}"),f64::from(actual),expected,relative(expected));
         }
     }
-    let law=pass.posterior();
+    let (relation_law,alias_laws)=pass.swept_posterior().clone();
+    let relation_law=host(relation_law);
+    let alias_laws=alias_laws.map(host);
     let width=toy.width();
     for slot in 0..3 {
         for relation in 0..2 {
             let expected=enumerated(&toy,&condition,&|s|s[slot][0]==relation)-log_z;
-            check(format!("slot {slot} relation {relation}"),law.log_relation[slot*2+relation],expected,relative(log_z));
+            check(format!("slot {slot} relation {relation}"),relation_law[slot*2+relation],expected,relative(log_z));
         }
         for field in 1..CHAIN_FIELDS {for value in 0..width {
             let expected=enumerated(&toy,&condition,&|s|s[slot][0]!=0&&s[slot][field]==value)-log_z;
-            check(format!("slot {slot} field {field} value {value}"),law.log_aliases[field-1][slot*width+value],expected,relative(log_z));
+            check(format!("slot {slot} field {field} value {value}"),alias_laws[field-1][slot*width+value],expected,relative(log_z));
         }}
     }
     // Held laws near the call's (0.9 of each potential plus 1, after the temperature), on every
@@ -988,15 +1129,17 @@ fn far_apart_terms(device:&Device,depth:f64)->Vec<String> {
     let log_z=enumerated(&toy,&condition,&|_|true);
     check("log Z".into(),f64::from(values(pass.forward.log_evidence.clone())[0]),log_z,relative(log_z));
     // Posterior laws as probabilities: a lost state takes its whole share away.
-    let law=pass.posterior();
+    let (relation_law,alias_laws)=pass.swept_posterior().clone();
+    let relation_law=host(relation_law);
+    let alias_laws=alias_laws.map(host);
     for slot in 0..2 {
         for relation in 0..relations {
             let expected=(enumerated(&toy,&condition,&|s|s[slot][0]==relation)-log_z).exp();
-            check(format!("slot {slot} relation {relation} law"),law.log_relation[slot*relations+relation].exp(),expected,1e-4);
+            check(format!("slot {slot} relation {relation} law"),relation_law[slot*relations+relation].exp(),expected,1e-4);
         }
         for field in 1..CHAIN_FIELDS {for value in 0..width {
             let expected=(enumerated(&toy,&condition,&|s|s[slot][0]!=0&&s[slot][field]==value)-log_z).exp();
-            check(format!("slot {slot} field {field} value {value} law"),law.log_aliases[field-1][slot*width+value].exp(),expected,1e-4);
+            check(format!("slot {slot} field {field} value {value} law"),alias_laws[field-1][slot*width+value].exp(),expected,1e-4);
         }}
     }
     // ∂log Z against central differences of the enumerated f64 log Z.
