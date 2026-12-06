@@ -181,7 +181,7 @@ fn repair_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right
     let z=index%columns;let q=(index/columns)%rows;let doc=index/(rows*columns);
     let shifted=mass[doc*mass.stride(0)+q*mass.stride(1)+z*mass.stride(2)];
     let row=left[doc*left.stride(0)+q*left.stride(1)];
-    let table_doc=if b.shape(0)==1 {0} else {doc};
+    let table_doc=if b.shape(0)==1usize {0usize} else {doc};
     let column=right[table_doc*right.stride(0)+z*right.stride(2)];
     let destination=doc*output.stride(0)+q*output.stride(1)+z*output.stride(2);
     let unsafe_output=shifted<=limit;

@@ -29,7 +29,7 @@ impl GroupedTransition {
     /// The log contributions by input group, [input group, row, output group, state].
     /// Carries the gates (including the removed block maxima) before the final reduction.
     pub fn contributions(&self, message:Tensor<2>, gates:Tensor<3>, transposed:bool)->Tensor<4> {
-        let [rows,states]=message.dims();
+        let [rows,_states]=message.dims();
         let (groups,width)=(self.groups,self.width);
         let operand=if transposed {&self.transpose} else {&self.forward};
         let gates=if transposed {gates.swap_dims(1,2)} else {gates};
