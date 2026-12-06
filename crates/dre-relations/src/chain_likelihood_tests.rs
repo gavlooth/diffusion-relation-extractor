@@ -540,3 +540,79 @@ fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
     assert!(gradient(&call,Input::Table(1),&gradients).iter().any(|value|value.abs()>1e-6),
         "fixing a field stops ψ, not its leaf projection π");
 }
+
+#[test]
+fn h149_lazy_conditional_likelihood_keeps_shared_warm_start_and_typed_weight_gradients() {
+    let toy = Toy::random(149, 2, 4, 2, 3, 2, true);
+    let base = toy.call_repeated(&device().autodiff(), 2);
+    let mut condition = [ChainEvidence::hidden(2), ChainEvidence::hidden(2)];
+    condition[0].fields[1][RELATION] = values(&[1, 2]);
+    condition[1].fields[0][RELATION] = values(&[1]);
+    let mut target = condition.clone();
+    target[0].fields[1][3] = values(&[0]);
+    target[1].fields[0][2] = values(&[1]);
+    let cotangent = Tensor::<1>::from_floats([0.75, -1.25], &base.gates.device());
+    let mut typed = base.clone();
+    typed.gates = typed.gates.expand([2, 2, 5, 2, 2]);
+    let weights = typed.log_transition.clone().unsqueeze_dim::<3>(0).expand([5, 4, 4]);
+    typed.role_log_transitions = Some(weights.clone().require_grad());
+    let shared_value = host(base.event_nll(&target, &condition));
+    let typed_value = typed.event_nll(&target, &condition);
+    for (a, b) in shared_value.into_iter().zip(host(typed_value.clone())) {
+        assert!((a - b).abs() < 3e-6, "warm-start shared {a} versus typed {b}");
+    }
+    let grads = (typed_value * cotangent).sum().backward();
+    let got = host(typed.role_log_transitions.as_ref().unwrap().grad(&grads).expect("typed log W gradient"));
+    assert!(got.iter().all(|value| value.is_finite()));
+    assert!(got.iter().any(|value| value.abs() > 1e-4));
+    let base_weights: Vec<f32> = host(weights).into_iter().map(|value| value as f32).collect();
+    let plain = typed.without_autodiff();
+    let evaluate = |index: usize, delta: f32| {
+        let mut call = plain.clone();
+        let mut weights = base_weights.clone();
+        weights[index] += delta;
+        call.role_log_transitions = Some(float(weights, [5, 4, 4], &call.gates.device()));
+        let scores = host(call.event_nll(&target, &condition));
+        0.75 * scores[0] - 1.25 * scores[1]
+    };
+    for index in [0, 17, 38, 51, 76] {
+        let expected = (evaluate(index, 0.005) - evaluate(index, -0.005)) / 0.01;
+        assert!((got[index] - expected).abs() < 4e-4, "log W[{index}] {} versus {expected}", got[index]);
+    }
+}
+
+#[test]
+fn h149_endpoint_position_residual_starts_at_zero_and_can_distinguish_positions() {
+    use burn::module::Param;
+    use crate::{plan::SlotPlan, pointer::{SourcePointerContext, SourcePointerDocument}};
+
+    let device = device().autodiff();
+    let layout = dre_core::DocumentLayout::one_document_per_row(&[2], 2);
+    let plan = SlotPlan::queries(&layout, &[vec![1]]).unwrap();
+    let document = SourcePointerDocument { row: 0, document: 0, first_token: 0, text: "ab", token_offsets: &[(0, 1), (1, 2)] };
+    let context = SourcePointerContext::new(&plan, Tensor::ones([1, 2, 2], &device), &[document], Tensor::zeros([2], &device)).unwrap();
+    let heads = HeadOutputs {
+        relations: Tensor::zeros([2, 2], &device), relation_log_potential: Tensor::zeros([1, 1, 2], &device), no_relation: 0,
+        endpoint_log_potential: std::array::from_fn(|_| Tensor::zeros([1, 1, 3], &device)),
+        byte_conditionals: ByteConditionals { queries: Tensor::zeros([4, 1, context.byte_classes], &device),
+            source: Tensor::zeros([1, 3, context.byte_classes], &device) },
+        transition_log_gates: float(vec![0.1, 0.2, 0.3, 0.4], [1, 1, 2, 2], &device),
+        initial_log_gates: Tensor::zeros([1, 1, 2], &device), virtual_evidence: None,
+    };
+    let hidden = Tensor::zeros([1, 1, 2], &device);
+    let mut circuit = ChainCircuitConfig::new(2).with_states(2).with_gate_groups(2).init(&device);
+    circuit.endpoint_position_hidden.weight = Param::from_tensor(float(vec![0., 0., 0., 0., 1., 0., 0., 1.], [4, 2], &device));
+    circuit.endpoint_position_hidden.bias = Some(Param::from_tensor(Tensor::zeros([2], &device)));
+    let neutral = circuit.call_with_slot_hidden(&context, &heads, 1.0, &hidden);
+    for field in 0..4 {
+        assert_eq!(host(neutral.tables[field + 1].clone()), host(circuit.endpoint_projection[field].forward(context.values.clone())));
+    }
+    let role_gates = host(neutral.gates);
+    assert!(role_gates.chunks_exact(4).all(|edge| edge == &role_gates[..4]));
+    let grads = neutral.tables[1].clone().sum().backward();
+    let output_grad = circuit.endpoint_position_out[0].weight.grad(&grads).expect("zero-initialized position output participates");
+    assert!(host(output_grad).iter().any(|value| value.abs() > 0.1));
+    circuit.endpoint_position_out[0].weight = Param::from_tensor(float(vec![1., 0., 0., 1.], [2, 2], &device));
+    let positioned = host(circuit.call_with_slot_hidden(&context, &heads, 1.0, &hidden).tables[1].clone());
+    assert!((positioned[0] - positioned[2]).abs() > 0.1, "equal source values distinguish their position");
+}

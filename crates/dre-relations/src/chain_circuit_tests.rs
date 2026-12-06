@@ -64,6 +64,161 @@ fn local_empty_and_non_null_endpoint_are_an_impossible_event(){
 }
 
 #[test]
+fn h152_circuit_alias_union_intersects_existing_evidence_and_matches_f64_gradient_cpu() {
+    check_h152_alias_union(&Device::ndarray());
+    check_h152_alias_union(&Device::cpu());
+}
+
+fn check_h152_alias_union(device: &Device) {
+    use crate::chain_oracle::RawToy;
+
+    let toy = RawToy::new(0.65, false);
+    let point = RawToy::point;
+    let pair = |start, end| [point(start), point(end)];
+    let mut evidence = ChainEvidence::hidden(1);
+    evidence.set_slot_endpoint_pairs(0, 0, vec![pair(0, 1), pair(2, 0), pair(1, 2), pair(0, 1)]);
+    evidence.set_slot_endpoint_pairs(0, 1, vec![pair(0, 1), pair(2, 0), pair(3, 3)]);
+    evidence.fields[0][1] = FieldEvidence::EndpointValues(vec![point(0), point(2)]);
+    evidence.supplied_endpoint_mentions = Some(vec![pair(0, 1), pair(2, 0), pair(3, 3)]);
+    evidence.slot_absent = vec![vec![TupleSet { relations: vec![1], subjects: vec![pair(2, 0)], objects: vec![pair(3, 3)] }]];
+    let allowed = |tuple: &[usize; 5]| tuple[0] == 1 && [
+        [0, 1, 0, 1], [0, 1, 2, 0], [0, 1, 3, 3], [2, 0, 0, 1], [2, 0, 2, 0],
+    ].contains(&[tuple[1], tuple[2], tuple[3], tuple[4]]);
+    let mass = |toy: &RawToy| toy.tuples().iter().filter(|tuple| allowed(tuple)).map(|tuple| toy.probability(tuple)).sum::<f64>();
+    let (call, logits) = toy.call(&device.clone().autodiff());
+    let score = call.log_evidence(std::slice::from_ref(&evidence));
+    close(host(score.clone())[0], mass(&toy).ln());
+    let gradients = score.sum().backward();
+    let actual = host(logits[1].grad(&gradients).unwrap());
+    let epsilon = 1e-5;
+    for (offset, actual) in actual.into_iter().take(3).enumerate() {
+        let mut plus = RawToy::new(toy.temperature, false);
+        let mut minus = RawToy::new(toy.temperature, false);
+        plus.byte_logits[1][offset] += epsilon;
+        minus.byte_logits[1][offset] -= epsilon;
+        close(actual, (mass(&plus).ln() - mass(&minus).ln()) / (2.0 * epsilon));
+    }
+    let hidden = ChainEvidence::hidden(1);
+    let crossed = RawToy::exact([1, 0, 0, 0, 1]);
+    assert_eq!(host(call.event_nll(&[crossed], &[evidence]))[0], f64::INFINITY);
+    let mut impossible = hidden;
+    impossible.set_slot_endpoint_pairs(0, 0, Vec::new());
+    assert_eq!(host(call.log_evidence(&[impossible]))[0], f64::NEG_INFINITY);
+}
+
+#[test]
+fn h152_circuit_mixed_slots_keep_plain_document_scores_and_gradients_cpu() {
+    use crate::pointer::PointerEndpoint;
+
+    let toy = Toy::random(1039, 2, 2, 2, 2, 3, false);
+    let device = device().autodiff();
+    let point = |token| PointerEndpoint { token, byte_offset: 0 };
+    let mut union = ChainEvidence::hidden(2);
+    union.set_slot_endpoint_pairs(0, 0, vec![[point(0), point(1)], [point(1), point(0)]]);
+    let mut plain = ChainEvidence::hidden(2);
+    plain.fields[0][1] = FieldEvidence::EndpointValues(vec![point(0), point(1)]);
+    let mut mixed = toy.call_repeated(&device, 3);
+    mixed.potentials[1] = mixed.potentials[1].clone().require_grad();
+    let evidence = [union, plain, ChainEvidence::hidden(2)];
+    let inputs = mixed.inputs(&evidence, &evidence);
+    let program = inputs.programs[0].as_ref().unwrap();
+    assert_eq!(program.sources, [0]);
+    assert_eq!(program.plain_documents, [1, 2]);
+    assert!(inputs.programs[1].is_none());
+
+    let score = mixed.log_evidence(&evidence);
+    let mixed_scores = host(score.clone());
+    close(mixed_scores[2], 0.0);
+    let gradients = score.sum().backward();
+    let mixed_gradient = host(mixed.potentials[1].grad(&gradients).unwrap());
+    let per_document = toy.slots * toy.width();
+    for (document, evidence) in evidence.into_iter().enumerate() {
+        let mut single = toy.call(&device);
+        single.potentials[1] = single.potentials[1].clone().require_grad();
+        let score = single.log_evidence(&[evidence]);
+        close(mixed_scores[document], host(score.clone())[0]);
+        let gradients = score.sum().backward();
+        let single_gradient = host(single.potentials[1].grad(&gradients).unwrap());
+        for (i, expected) in single_gradient.into_iter().enumerate() {
+            close(mixed_gradient[document * per_document + i], expected);
+        }
+    }
+}
+
+#[test]
+fn h158_ordered_pair_token_support_normalizes_and_keeps_none_and_empty_cpu() {
+    check_h158_ordered_token_support(&Device::ndarray());
+    check_h158_ordered_token_support(&Device::cpu());
+}
+
+fn check_h158_ordered_token_support(device: &Device) {
+    let toy = Toy::random(1038, 1, 2, 2, 2, 3, false);
+    let device = device.clone().autodiff();
+    let mut call = toy.call(&device);
+    call.potentials[1] = call.potentials[1].clone().require_grad();
+    let mut evidence = ChainEvidence::hidden(1);
+    evidence.ordered_endpoints = true;
+    let allowed = |tuple: &Tuple| tuple[0] == 0 || [(tuple[1], tuple[2]), (tuple[3], tuple[4])]
+        .into_iter().all(|(start, end)| start == 2 || end == 2 || start <= end);
+    let sequences = toy.sequences();
+    let mass = |toy: &Toy| sequences.iter().filter(|seq| allowed(&seq[0])).map(|seq| toy.probability(seq)).sum::<f64>();
+    let score = call.log_evidence(std::slice::from_ref(&evidence));
+    let expected = mass(&toy);
+    close(host(score.clone())[0], expected.ln());
+    close(host(call.event_nll(std::slice::from_ref(&evidence), std::slice::from_ref(&evidence)))[0], 0.0);
+    let gradients = score.sum().backward();
+    let actual = host(call.potentials[1].grad(&gradients).unwrap());
+    let epsilon = 1e-5;
+    for (token, actual) in actual.into_iter().enumerate() {
+        let mut plus = toy.clone();
+        let mut minus = toy.clone();
+        plus.potential[1][0][token] += epsilon;
+        minus.potential[1][0][token] -= epsilon;
+        close(actual, (mass(&plus).ln() - mass(&minus).ln()) / (2.0 * epsilon));
+    }
+    let marginals = call.marginals(std::slice::from_ref(&evidence));
+    let empty = sequences.iter().filter(|seq| seq[0][0] == 0).map(|seq| toy.probability(seq)).sum::<f64>();
+    close(host(marginals.empty)[0], empty / expected);
+    for (field, marginal) in marginals.endpoints.into_iter().enumerate() {
+        let actual = host(marginal);
+        close(actual.iter().sum(), 1.0);
+        for (token, actual) in actual.into_iter().enumerate() {
+            let token_mass = sequences.iter().filter(|seq| allowed(&seq[0]) && seq[0][field + 1] == token)
+                .map(|seq| toy.probability(seq)).sum::<f64>();
+            close(actual, token_mass / expected);
+        }
+    }
+    let pass = call.condition_pass(&[evidence]);
+    for seed in 0..24 {
+        let sample = call.sample(&pass, &ChainUniforms::from_seed(seed, call.documents()));
+        assert!(allowed(&sample.documents[0].facts[0]));
+    }
+}
+
+#[test]
+fn h158_ordered_pair_real_same_token_requires_positive_raw_width_cpu() {
+    use std::sync::Arc;
+    use crate::chain_oracle::RawToy;
+    use crate::pointer::SourceToken;
+
+    let toy = RawToy::new(0.65, false);
+    let (mut call, _) = toy.call(&device());
+    let token = SourceToken { document: 0, start: 7, end: 9, valid_offsets: vec![0, 1, 2] };
+    call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(token)])]), vec![(0, 0, 0)]));
+    let mut evidence = ChainEvidence::hidden(1);
+    evidence.ordered_endpoints = true;
+    let allowed = |tuple: &Tuple| tuple[0] == 0 || [(tuple[1], tuple[2]), (tuple[3], tuple[4])]
+        .into_iter().all(|(start, end)| start == 3 || end == 3 || start < end);
+    let expected = toy.tuples().iter().filter(|tuple| allowed(tuple)).map(|tuple| toy.probability(tuple)).sum::<f64>();
+    close(host(call.log_evidence(std::slice::from_ref(&evidence)))[0], expected.ln());
+    for tuple in [[1, 0, 1, 2, 3], [1, 1, 1, 2, 3], [1, 2, 0, 2, 3]] {
+        let score = host(call.event_nll(&[RawToy::exact(tuple)], std::slice::from_ref(&evidence)))[0];
+        if allowed(&tuple) { close((-score).exp(), toy.probability(&tuple) / expected); }
+        else { assert_eq!(score, f64::INFINITY); }
+    }
+}
+
+#[test]
 fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
     use burn::tensor::IndexingUpdateOp;
     use crate::{field_state::FieldReference, plan::SlotPlan,

@@ -4,7 +4,7 @@
 //! Supplied mentions constrain whole start/end pairs, not independent endpoints.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::chain_kernels::{AliasEntry, Leaf, Segment, SlotProgram, complement_leaves, endpoint_leaves, endpoint_values};
+use crate::chain_kernels::{AliasEntry, Leaf, Segment, SlotProgram, complement_leaves, endpoint_leaves, endpoint_values, finite_shift, log_add, log_scatter};
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
@@ -31,9 +31,81 @@ fn indices(list: &[usize], device: &Device) -> Tensor<1, Int> {
     int(list.iter().map(|&index| index as i32).collect(), [list.len()], device)
 }
 
+pub(crate) fn paired_slot(evidence: &ChainEvidence, slot: usize) -> bool {
+    evidence.ordered_endpoints || (0..2).any(|role| evidence.endpoint_pairs(slot, role).is_some())
+}
+
+type EndpointRow = (usize, usize, PointerEndpoint);
+
+fn sparse_chunks(entries: &[AliasEntry], states: usize, mut visit: impl FnMut(&[usize], &[EndpointRow])) {
+    // The log reduction holds separate point rows, selected maxima, and shifted values.
+    let rows = (crate::chain_gated::GATED_ELEMENTS / states / 4).max(1);
+    let mut points = entries.iter().enumerate().flat_map(|(index, &(document, slot, points, except))| {
+        assert!(!except, "a sparse endpoint union lists its included points");
+        points.iter().map(move |&point| (index, (document, slot, point)))
+    });
+    loop {
+        let (groups, points): (Vec<_>, Vec<_>) = points.by_ref().take(rows).unzip();
+        if groups.is_empty() { break; }
+        visit(&groups, &points);
+    }
+}
+
+/// Sum only the listed endpoint aliases, with no dense token or byte selection table.
+pub(crate) fn sparse_endpoint_leaves(bank: &FieldBank, entries: &[AliasEntry]) -> Tensor<2> {
+    let states = bank.normaliser.dims()[2];
+    let device = bank.potential.device();
+    let mut parts = Vec::new();
+    let mut pending: Option<(usize, Tensor<2>)> = None;
+    let mut next = 0;
+    sparse_chunks(entries, states, |groups, points| {
+        let first = groups[0];
+        let last = *groups.last().unwrap();
+        let groups: Vec<_> = groups.iter().map(|group| group - first).collect();
+        let mut part = log_scatter(endpoint_values(bank, points), &groups, last - first + 1);
+        if let Some((index, previous)) = pending.take() {
+            if index == first {
+                let head = log_add(previous, part.clone().slice([0..1]));
+                part = part.slice_assign([0..1], head);
+            } else {
+                parts.push(previous);
+                next = index + 1;
+            }
+        }
+        if first > next {
+            parts.push(Tensor::full([first - next, states], f32::NEG_INFINITY, &device));
+        }
+        if first != last { parts.push(part.clone().slice([0..last - first])); }
+        pending = Some((last, part.slice([last - first..last - first + 1])));
+        next = last;
+    });
+    if let Some((index, previous)) = pending {
+        parts.push(previous);
+        next = index + 1;
+    }
+    if next < entries.len() {
+        parts.push(Tensor::full([entries.len() - next, states], f32::NEG_INFINITY, &device));
+    }
+    if parts.is_empty() { Tensor::zeros([0, states], &device) } else { Tensor::cat(parts, 0) }
+}
+
+/// Split each union's incoming state mass among its exact endpoint aliases.
+pub(crate) fn sparse_endpoint_masses(bank: &FieldBank, entries: &[AliasEntry], derivative: Tensor<2>, log: bool,
+    mut consume: impl FnMut(&[EndpointRow], Tensor<2>)) {
+    let states = bank.normaliser.dims()[2];
+    let device = bank.potential.device();
+    let totals = sparse_endpoint_leaves(bank, entries);
+    sparse_chunks(entries, states, |groups, points| {
+        let groups = indices(groups, &device);
+        let share = endpoint_values(bank, points) - finite_shift(totals.clone().select(0, groups.clone()));
+        let incoming = derivative.clone().select(0, groups);
+        consume(points, if log { share + incoming } else { share.exp() * incoming });
+    });
+}
+
 /// Leaf rows `[P,S]` of one field for a list of (slot, specification).
-fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], field: usize, specs: &[(usize, Leaf)],
-    masks: &[Vec<usize>],endpoint_masks:&[Vec<PointerEndpoint>]) -> Tensor<2> {
+fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], evidence: &[ChainEvidence], field: usize, specs: &[(usize, Leaf)],
+    masks: &[&[usize]], endpoint_masks: &[&[PointerEndpoint]]) -> Tensor<2> {
     let bank = &banks[field];
     let [documents, slots, classes] = bank.potential.dims();
     let states = bank.normaliser.dims()[2];
@@ -41,14 +113,18 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
     let plain: Vec<usize> = specs.iter().filter_map(|&(slot, spec)| match spec { Leaf::Plain(d) => Some(d * slots + slot), _ => None }).collect();
     let values: Vec<(usize, usize, usize)> = specs.iter().filter_map(|&(slot, spec)| match spec { Leaf::Value(d, v) => Some((d, slot, v)), _ => None }).collect();
     let complements: Vec<(usize, usize, &[usize])> = specs.iter()
-        .filter_map(|&(slot, spec)| match spec { Leaf::Except(d, m) => Some((d, slot, masks[m].as_slice())), _ => None }).collect();
+        .filter_map(|&(slot, spec)| match spec { Leaf::Except(d, m) => Some((d, slot, masks[m])), _ => None }).collect();
     let points: Vec<_> = specs.iter().filter_map(|&(slot, spec)| match spec {
         Leaf::EndpointValue(d, point) => Some((d, slot, point)),
         _ => None,
     }).collect();
-    let sets: Vec<AliasEntry> = specs.iter().filter_map(|&(slot, spec)| match spec {
-        Leaf::EndpointSet(d, m) => Some((d, slot, endpoint_masks[m].as_slice(), false)),
-        Leaf::EndpointExcept(d, m) => Some((d, slot, endpoint_masks[m].as_slice(), true)),
+    let sparse: Vec<AliasEntry> = specs.iter().filter_map(|&(slot, spec)| match spec {
+        Leaf::EndpointSet(d, m) if paired_slot(&evidence[d], slot) => Some((d, slot, endpoint_masks[m], false)),
+        _ => None,
+    }).collect();
+    let dense: Vec<AliasEntry> = specs.iter().filter_map(|&(slot, spec)| match spec {
+        Leaf::EndpointSet(d, m) if !paired_slot(&evidence[d], slot) => Some((d, slot, endpoint_masks[m], false)),
+        Leaf::EndpointExcept(d, m) => Some((d, slot, endpoint_masks[m], true)),
         _ => None,
     }).collect();
     if specs.is_empty() { return Tensor::zeros([0, states], &device); }
@@ -66,22 +142,25 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
     }
     if !complements.is_empty() { parts.push(complement_leaves(bank, &complements)); }
     if !points.is_empty() { parts.push(endpoint_values(bank, &points)); }
-    if !sets.is_empty() {
+    if !sparse.is_empty() || !dense.is_empty() {
         let _alias = dre_core::profile::columns(dre_core::profile::Column::AliasLeaves, 0);
-        parts.push(endpoint_leaves(bank, &sets));
+        if !sparse.is_empty() { parts.push(sparse_endpoint_leaves(bank, &sparse)); }
+        if !dense.is_empty() { parts.push(endpoint_leaves(bank, &dense)); }
     }
     let mut next_plain = 0;
     let mut next_value = plain.len();
     let mut next_complement = next_value + values.len();
     let mut next_point = next_complement + complements.len();
-    let mut next_endpoint = next_point + points.len();
-    let order: Vec<usize> = specs.iter().map(|&(_, spec)| {
+    let mut next_sparse = next_point + points.len();
+    let mut next_dense = next_sparse + sparse.len();
+    let order: Vec<usize> = specs.iter().map(|&(slot, spec)| {
         let next = match spec {
             Leaf::Plain(_) => &mut next_plain,
             Leaf::Value(..) => &mut next_value,
             Leaf::Except(..) => &mut next_complement,
             Leaf::EndpointValue(..) => &mut next_point,
-            Leaf::EndpointSet(..) | Leaf::EndpointExcept(..) => &mut next_endpoint,
+            Leaf::EndpointSet(d, _) if paired_slot(&evidence[d], slot) => &mut next_sparse,
+            Leaf::EndpointSet(..) | Leaf::EndpointExcept(..) => &mut next_dense,
         };
         *next += 1;
         *next - 1
@@ -89,12 +168,53 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
     Tensor::cat(parts, 0).select(0, indices(&order, &device))
 }
 
+type EndpointCoordinate = (PointerEndpoint, usize);
+
+struct OrderedEndpoints {
+    raw: BTreeMap<PointerEndpoint, usize>,
+    strict_bytes: bool,
+    none: PointerEndpoint,
+}
+
+impl OrderedEndpoints {
+    fn allows(&self, [start, end]: [PointerEndpoint; 2]) -> bool {
+        if start != self.none && !self.raw.contains_key(&start) || end != self.none && !self.raw.contains_key(&end) {
+            return false;
+        }
+        start == self.none || end == self.none || (start.token <= end.token
+            && (!self.strict_bytes || self.raw[&start] < self.raw[&end]))
+    }
+}
+
+/// A disjoint rectangle cover of `key(start) <= key(end)` (or `<` for strict byte order).
+/// Both slices are sorted by key. Each split emits only the legal cross-half rectangle.
+fn ordered_rectangles(starts: &[EndpointCoordinate], ends: &[EndpointCoordinate],
+    key: impl Fn(&EndpointCoordinate) -> usize + Copy, strict: bool,
+    emit: &mut impl FnMut(&[EndpointCoordinate], &[EndpointCoordinate])) {
+    if starts.is_empty() || ends.is_empty() { return; }
+    let (lo_start, hi_start) = (key(&starts[0]), key(starts.last().unwrap()));
+    let (lo_end, hi_end) = (key(&ends[0]), key(ends.last().unwrap()));
+    let before = |start, end| start < end || !strict && start == end;
+    if before(hi_start, lo_end) { emit(starts, ends); return; }
+    if !before(lo_start, hi_end) { return; }
+    let lo = lo_start.min(lo_end);
+    let hi = hi_start.max(hi_end);
+    let middle = lo + (hi - lo) / 2;
+    let (start_left, start_right) = starts.split_at(starts.partition_point(|point| key(point) <= middle));
+    let (end_left, end_right) = ends.split_at(ends.partition_point(|point| key(point) <= middle));
+    if !start_left.is_empty() && !end_right.is_empty() { emit(start_left, end_right); }
+    ordered_rectangles(start_left, end_left, key, strict, emit);
+    ordered_rectangles(start_right, end_right, key, strict, emit);
+}
+
 /// Builder of rows and segments; entries take the slot current when they are added.
 struct Rows<'a> {
     banks: &'a [FieldBank; CHAIN_FIELDS],
+    ordered: &'a [Option<OrderedEndpoints>],
     slot: usize,
     sources: Vec<usize>,
     gates: Vec<usize>,
+    plain_documents: Vec<usize>,
     targets: Vec<Vec<(usize, f32)>>,
     owners: [Vec<usize>; 3],
     specs: [Vec<(usize, [Leaf; 2])>; 3],
@@ -103,8 +223,8 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(banks: &'a [FieldBank; CHAIN_FIELDS], slot: usize) -> Self {
-        Self { banks, slot, sources: Vec::new(), gates: Vec::new(), targets: Vec::new(),
+    fn new(banks: &'a [FieldBank; CHAIN_FIELDS], ordered: &'a [Option<OrderedEndpoints>], slot: usize) -> Self {
+        Self { banks, ordered, slot, sources: Vec::new(), gates: Vec::new(), plain_documents: Vec::new(), targets: Vec::new(),
             owners: Default::default(), specs: Default::default(), masks: Vec::new(), endpoint_masks:Vec::new() }
     }
 
@@ -120,8 +240,65 @@ impl<'a> Rows<'a> {
         self.specs[segment].push((self.slot, leaves));
     }
 
-    /// The document's own slot: plain leaves, or supplied mention pairs.
-    fn plain(&mut self, row: usize, document: usize, evidence: &ChainEvidence) {
+    fn endpoint_set(&mut self, document: usize, points: impl Iterator<Item = PointerEndpoint>) -> Leaf {
+        let points: Vec<_> = points.collect();
+        if let [point] = points.as_slice() { return Leaf::EndpointValue(document, *point); }
+        self.endpoint_masks.push(points);
+        Leaf::EndpointSet(document, self.endpoint_masks.len() - 1)
+    }
+
+    fn ordered_pairs(&mut self, segment: usize, row: usize, document: usize, evidence: &ChainEvidence,
+        geometry: &OrderedEndpoints, excluded: &BTreeSet<[PointerEndpoint; 2]>) {
+        let fields = [2 * segment - 1, 2 * segment];
+        let mut excluded_ends: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for &[start, end] in excluded { excluded_ends.entry(start).or_default().insert(end); }
+        let starts: Vec<_> = geometry.raw.iter().filter_map(|(&point, &raw)|
+            (allowed_endpoint(evidence, self.slot, fields[0], point) && !excluded_ends.contains_key(&point)).then_some((point, raw))).collect();
+        let ends: Vec<_> = geometry.raw.iter().filter_map(|(&point, &raw)|
+            allowed_endpoint(evidence, self.slot, fields[1], point).then_some((point, raw))).collect();
+        let none = geometry.none;
+        let end_none = allowed_endpoint(evidence, self.slot, fields[1], none);
+        let mut emit = |starts: &[EndpointCoordinate], ends: &[EndpointCoordinate]| {
+            let first = self.endpoint_set(document, starts.iter().map(|&(point, _)| point));
+            let second = self.endpoint_set(document, ends.iter().map(|&(point, _)| point));
+            self.entry(segment, row, [first, second]);
+        };
+        ordered_rectangles(&starts, &ends, |point| point.0.token, false, &mut |starts, ends| {
+            if geometry.strict_bytes {
+                let min_end = ends.iter().map(|point| point.1).min().unwrap();
+                let max_start = starts.iter().map(|point| point.1).max().unwrap();
+                if max_start < min_end { emit(starts, ends); return; }
+                let (mut starts, mut ends) = (starts.to_vec(), ends.to_vec());
+                starts.sort_unstable_by_key(|point| point.1);
+                ends.sort_unstable_by_key(|point| point.1);
+                ordered_rectangles(&starts, &ends, |point| point.1, true, &mut emit);
+            } else {
+                emit(starts, ends);
+            }
+        });
+        // NONE is a separate positive class; neither endpoint constrains its partner.
+        let all_ends = ends.iter().map(|&(point, _)| point).chain(end_none.then_some(none));
+        if allowed_endpoint(evidence, self.slot, fields[0], none) && !excluded_ends.contains_key(&none) {
+            let second = self.endpoint_set(document, all_ends.clone());
+            self.entry(segment, row, [Leaf::EndpointValue(document, none), second]);
+        }
+        if end_none && !starts.is_empty() {
+            let first = self.endpoint_set(document, starts.iter().map(|&(point, _)| point));
+            self.entry(segment, row, [first, Leaf::EndpointValue(document, none)]);
+        }
+        for (start, excluded) in excluded_ends {
+            if !allowed_endpoint(evidence, self.slot, fields[0], start) { continue; }
+            let second = self.endpoint_set(document, all_ends.clone().filter(|&end|
+                !excluded.contains(&end) && geometry.allows([start, end])));
+            // An excluded start outside this document has no possible partner.
+            if start == none || geometry.raw.contains_key(&start) {
+                self.entry(segment, row, [Leaf::EndpointValue(document, start), second]);
+            }
+        }
+    }
+
+    /// The document's positive branch with no checked-negative tuple sets.
+    fn positive(&mut self, row: usize, document: usize, evidence: &ChainEvidence) {
         self.entry(0, row, [Leaf::Plain(document); 2]);
         self.pairs_outside(1, row, document, evidence, &BTreeSet::new());
         self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
@@ -167,12 +344,22 @@ impl<'a> Rows<'a> {
     /// With nothing excluded and no supplied mentions, the plain leaves.
     fn pairs_outside(&mut self, segment: usize, row: usize, document: usize, evidence: &ChainEvidence, excluded: &BTreeSet<[PointerEndpoint; 2]>) {
         let fields = [2 * segment - 1, 2 * segment];
-        if let Some(mentions) = &evidence.supplied_endpoint_mentions {
-            for &[start, end] in mentions {
-                if !excluded.contains(&[start, end]) && allowed_endpoint(evidence, self.slot, fields[0], start) && allowed_endpoint(evidence, self.slot, fields[1], end) {
+        let role_pairs = evidence.endpoint_pairs(self.slot, segment - 1);
+        let supplied = evidence.supplied_endpoint_mentions.as_deref();
+        if let Some(mentions) = role_pairs.or(supplied) {
+            let shared = role_pairs.and(supplied).map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
+            for [start, end] in mentions.iter().copied().collect::<BTreeSet<_>>() {
+                let pair = [start, end];
+                if !excluded.contains(&pair) && shared.as_ref().is_none_or(|pairs| pairs.contains(&pair))
+                    && self.allowed_pair_endpoints(segment, document, evidence, pair) {
                     self.entry(segment, row, [Leaf::EndpointValue(document, start), Leaf::EndpointValue(document, end)]);
                 }
             }
+            return;
+        }
+        let ordered = self.ordered;
+        if let Some(geometry) = &ordered[document] {
+            self.ordered_pairs(segment, row, document, evidence, geometry, excluded);
             return;
         }
         if excluded.is_empty() {
@@ -191,6 +378,22 @@ impl<'a> Rows<'a> {
             let second = self.endpoint_outside(document, evidence, fields[1], &objects);
             self.entry(segment,row,[Leaf::EndpointValue(document,start),second]);
         }
+    }
+
+    fn allowed_pair(&self, segment: usize, document: usize, evidence: &ChainEvidence, pair: [PointerEndpoint; 2]) -> bool {
+        evidence.endpoint_pairs(self.slot, segment - 1).is_none_or(|pairs| pairs.contains(&pair))
+            && evidence.supplied_endpoint_mentions.as_ref().is_none_or(|pairs| pairs.contains(&pair))
+            && self.allowed_pair_endpoints(segment, document, evidence, pair)
+    }
+
+    fn allowed_pair_endpoints(&self, segment: usize, document: usize, evidence: &ChainEvidence, pair: [PointerEndpoint; 2]) -> bool {
+        let fields = [2 * segment - 1, 2 * segment];
+        self.ordered[document].as_ref().is_none_or(|geometry| geometry.allows(pair))
+            && fields.into_iter().zip(pair).all(|(field, point)| {
+                let [documents, _, tokens, bytes] = self.banks[field].byte_log_probabilities.as_ref().unwrap().dims();
+                document < documents && point.token < tokens && point.byte_offset < bytes
+                    && allowed_endpoint(evidence, self.slot, field, point)
+            })
     }
 
     /// The document's own slot outside the union of `sets` (plan §A1.7) as rows of
@@ -216,8 +419,7 @@ impl<'a> Rows<'a> {
             for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
             self.pairs_outside(1, row, document, evidence, &subjects.keys().copied().collect());
             self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
-            subjects.retain(|&subject, _| evidence.supplied_endpoint_mentions.as_ref().is_none_or(|m| m.contains(&subject))
-                && allowed_endpoint(evidence, self.slot, 1, subject[0]) && allowed_endpoint(evidence, self.slot, 2, subject[1]));
+            subjects.retain(|&subject, _| self.allowed_pair(1, document, evidence, subject));
             for (objects, pairs) in by_objects(subjects) {
                 let row = self.row(source, document, vec![(document, 1.0)]);
                 for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
@@ -238,7 +440,8 @@ impl<'a> Rows<'a> {
                 specs: (0..count).map(|side| self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect()).collect(),
             }
         });
-        SlotProgram { sources: self.sources, gates: self.gates, segments, targets: self.targets, outputs, masks: self.masks, endpoint_masks:self.endpoint_masks }
+        SlotProgram { sources: self.sources, gates: self.gates, plain_documents: self.plain_documents,
+            segments, targets: self.targets, outputs, masks: self.masks, endpoint_masks:self.endpoint_masks }
     }
 }
 
@@ -285,16 +488,19 @@ thread_local! {
     pub(crate) static ALIAS_PROGRAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether `slot` takes a slot program: some document has excluded tuples there or supplied
-/// mentions. An alias set alone does not; its leaf is exact in the plain chain (`inputs_with`).
-pub(crate) fn program_slot(call: &ChainCall, evidence: &[ChainEvidence], slot: usize) -> bool {
+/// Whether one document needs a paired or exclusion program at this slot.
+pub(crate) fn program_document(evidence: &ChainEvidence, slot: usize) -> bool {
     #[cfg(test)]
     let aliases = ALIAS_PROGRAMS.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let aliases = false;
-    (0..call.counts.len()).any(|d| slot < call.counts[d]
-        && (evidence[d].supplied_endpoint_mentions.is_some() || evidence[d].absent_at(slot).next().is_some()
-            || (aliases && evidence[d].fields[slot].iter().any(|field| matches!(field, FieldEvidence::EndpointValues(_))))))
+    evidence.supplied_endpoint_mentions.is_some() || evidence.absent_at(slot).next().is_some()
+        || paired_slot(evidence, slot)
+        || (aliases && evidence.fields[slot].iter().any(|field| matches!(field, FieldEvidence::EndpointValues(_))))
+}
+
+pub(crate) fn program_slot(call: &ChainCall, evidence: &[ChainEvidence], slot: usize) -> bool {
+    (0..call.counts.len()).any(|d| slot < call.counts[d] && program_document(&evidence[d], slot))
 }
 
 /// Slot programs for evidences with tuple-set constraints or supplied mentions.
@@ -302,18 +508,24 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
     leaves: &[Tensor<3>; CHAIN_FIELDS]) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
     let _setup = dre_core::profile::columns(dre_core::profile::Column::ProgramSetup, 0);
+    let none = PointerEndpoint { token: call.byte_log_probabilities[0].dims()[2] - 1, byte_offset: 0 };
+    let ordered: Vec<_> = evidence.iter().enumerate().map(|(document, evidence)|
+        (evidence.ordered_endpoints && call.counts[document] != 0).then(|| OrderedEndpoints {
+            raw: call.endpoint_coordinates(document).into_iter().collect(),
+            strict_bytes: call.endpoint_order.is_some(),
+            none,
+        })).collect();
     let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
         if !program_slot(call, evidence, slot) { return None; }
-        let mut rows = Rows::new(banks, slot);
+        let mut rows = Rows::new(banks, &ordered, slot);
         for (document, evidence) in evidence.iter().enumerate() {
-            if slot >= call.counts[document] {
-                let row = rows.row(document, document, vec![(document, 1.0)]);
-                for segment in 0..3 { rows.entry(segment, row, [Leaf::Plain(document); 2]); }
+            if slot >= call.counts[document] || !program_document(evidence, slot) {
+                rows.plain_documents.push(document);
                 continue;
             }
             if evidence.absent_at(slot).next().is_none() {
                 let row = rows.row(document, document, vec![(document, 1.0)]);
-                rows.plain(row, document, evidence);
+                rows.positive(row, document, evidence);
             } else {
                 rows.avoiding(document, document, evidence);
             }
@@ -330,11 +542,11 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
             for rows in builders.iter().flatten() {
                 let (m, e) = (masks.len(), endpoint_masks.len());
                 specs.extend(rows.specs[segment].iter().map(|&(slot, pair)| (slot, offset(pair[side], m, e))));
-                masks.extend(rows.masks.iter().cloned());
-                endpoint_masks.extend(rows.endpoint_masks.iter().cloned());
+                masks.extend(rows.masks.iter().map(Vec::as_slice));
+                endpoint_masks.extend(rows.endpoint_masks.iter().map(Vec::as_slice));
                 lengths.push(rows.specs[segment].len());
             }
-            let all = leaf_rows(banks, leaves, fields[segment][side], &specs, &masks, &endpoint_masks);
+            let all = leaf_rows(banks, leaves, evidence, fields[segment][side], &specs, &masks, &endpoint_masks);
             let states = all.dims()[1];
             let mut start = 0;
             for (part, length) in cut.iter_mut().zip(lengths) {

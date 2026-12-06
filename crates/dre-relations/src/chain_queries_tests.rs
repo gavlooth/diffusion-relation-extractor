@@ -202,6 +202,138 @@ fn near(actual:&[f32],expected:&[f32],what:&str) {
     }
 }
 
+#[test]
+fn h149_typed_edges_drive_queries_and_backward_draws_cpu() {
+    let device=device();
+    let mut call=Toy::random(17,2,2,2,2,2,false).call(&device);
+    // The W preferences flip on edges 0 and 3. E flips on edges 1 and 4.
+    // Thus each slot starts at relation state 0, then visits states 1, 1, 0, 1.
+    let edge_weights=[[-40.0,0.0,0.0,-40.0],[0.0;4],[0.0,-40.0,-40.0,0.0],
+        [-40.0,0.0,0.0,-40.0],[0.0;4]];
+    let edge_gates=[[0.0;4],[-40.0,0.0,0.0,-40.0],[0.0;4],[0.0;4],
+        [-40.0,0.0,0.0,-40.0]];
+    call.role_log_transitions=Some(float(edge_weights.into_iter().flatten().collect(),[5,2,2],&device));
+    call.gates=float(edge_gates.into_iter().flatten().cycle().take(40).collect(),[1,2,5,2,2],&device);
+    call.log_initial=float(vec![0.0,-80.0],[2],&device);
+    call.initial_gates=Tensor::zeros([1,2],&device);
+    for table in &mut call.tables[1..] {
+        *table=float(vec![0.0,-40.0,-40.0,0.0],[1,2,2],&device);
+    }
+
+    let mut condition=ChainEvidence::hidden(2);
+    for fields in &mut condition.fields {fields[RELATION]=FieldEvidence::Values(vec![1]);}
+    condition.set_slot_endpoint_pairs(1,0,vec![[point(1,0),point(1,0)]]);
+    let pass=call.condition_pass(&[condition.clone()]);
+    for seed in 0..4 {
+        let draw=call.sample(&pass,&ChainUniforms::from_seed(seed,call.documents()));
+        assert_eq!(draw.documents[0].facts,vec![[1,1,1,0,1];2]);
+    }
+
+    let queries=(0..2).map(|slot| {
+        let mut evidence=condition.fields[slot].clone();
+        evidence[3]=FieldEvidence::Values(vec![1]);
+        SlotQuery{slot,evidence,condition:condition.fields[slot].clone()}
+    }).collect::<Vec<_>>();
+    let answers=call.slot_queries(&[condition.clone()],0,&queries,&queries);
+    let expected=queries.iter().map(|query| {
+        let mut evidence=condition.clone();
+        evidence.fields[query.slot]=query.evidence.clone();
+        values(call.log_evidence_under(&[evidence],&[condition.clone()]))[0]
+    }).collect::<Vec<_>>();
+    near(&answers.log_evidence.iter().map(|&v|v as f32).collect::<Vec<_>>(),&expected,"typed-edge slot partitions");
+    for relation in answers.relation {
+        near(&relation.into_iter().map(|p|p as f32).collect::<Vec<_>>(),&[0.0,1.0],"typed-edge relation law");
+    }
+}
+
+#[test]
+fn h152_circuit_queries_preserve_compact_role_pairs_cpu() {
+    let mut call=documents(&[3,2],3,4,4,&device());
+    call.endpoint_layout=Some(crate::chain_endpoints::EndpointLayout::new(9,vec![(1,3),(5,3)]));
+    let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2)];
+    let allowed=vec![[point(5,0),point(5,0)],[point(6,0),point(7,0)]];
+    condition[0].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
+    condition[1].set_slot_endpoint_pairs(1,0,allowed.clone());
+    condition[1].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
+    let mut impossible=condition.clone();
+    impossible[0].set_slot_endpoint_pairs(2,0,allowed.clone());
+    let compact=call.compact_evidence(&impossible);
+    assert!(compact[0].endpoint_pairs(2,0).is_some_and(|pairs|pairs.is_empty()));
+    assert!(compact[0].endpoint_pairs(2,1).is_none());
+    let mut evidence=condition.clone();
+    evidence[1].fields[1][1]=FieldEvidence::EndpointValues(vec![point(5,0)]);
+    let query=SlotQuery{slot:1,evidence:evidence[1].fields[1].clone(),condition:condition[1].fields[1].clone()};
+    let answers=call.slot_queries(&condition,1,&[query],&[]);
+    let expected=values(call.log_evidence_under(&evidence,&condition))[1];
+    near(&[answers.log_evidence[0] as f32],&[expected],"physical alias pair picked into an interior slot");
+
+    let pass=call.condition_pass(&condition);
+    for seed in 0..8 {
+        let draw=call.sample(&pass,&ChainUniforms::from_seed(seed,call.documents()));
+        assert_eq!(draw.documents[0].facts[1][RELATION],1);
+        let endpoints=draw.documents[1].endpoints[1];
+        assert!(allowed.contains(&[endpoints[0],endpoints[1]]));
+    }
+}
+
+#[test]
+fn h152_circuit_left_out_keeps_the_held_end_pair_cpu() {
+    let call=documents(&[2,2],2,4,3,&device());
+    let mut condition=ChainEvidence::hidden(2);
+    condition.fields[1][RELATION]=FieldEvidence::Values(vec![1]);
+    condition.fields[1][1]=FieldEvidence::EndpointValues(vec![point(0,0)]);
+    condition.fields[1][2]=FieldEvidence::EndpointValues(vec![point(1,0)]);
+    condition.set_slot_endpoint_pairs(1,0,vec![[point(0,0),point(1,0)],[point(1,0),point(2,0)]]);
+    let mut held=held_rows(&call);
+    held.held[0][1][1]=true;
+    let pass=call.condition_pass(&[condition,ChainEvidence::hidden(2)]);
+    let law=pass.left_out_laws(&held.held,&held,usize::MAX).unwrap();
+    let (_,_,aliases)=&law[0];
+    let start=values(aliases[0].clone().slice([0..1,1..2]).exp());
+    near(&start,&[1.0,0.0,0.0],"holding the end leaves only its paired start");
+    let scores=call.held_log_probabilities(&pass,&held).unwrap();
+    near(&[scores[0][1][1].unwrap() as f32],&[0.0],"held start probability");
+}
+
+#[test]
+fn h158_ordered_pair_draws_and_slot_queries_use_raw_byte_order_cpu() {
+    use crate::pointer::SourceToken;
+    use std::sync::Arc;
+
+    let mut call=with_bytes(documents(&[1],1,4,3,&device()),3);
+    let tokens=vec![
+        Some(SourceToken{document:0,start:0,end:2,valid_offsets:vec![0,1,2]}),
+        Some(SourceToken{document:0,start:2,end:4,valid_offsets:vec![0,1,2]}),
+        None,
+    ];
+    call.endpoint_order=Some(EndpointOrder::new(Arc::new(vec![Arc::new(tokens)]),vec![(0,0,1)]));
+    let mut condition=ChainEvidence::hidden(1);
+    condition.ordered_endpoints=true;
+    condition.fields[0][RELATION]=FieldEvidence::Values(vec![1]);
+    let pass=call.condition_pass(&[condition.clone()]);
+    for seed in 0..8 {
+        let draw=call.sample(&pass,&ChainUniforms::from_seed(seed,call.documents()));
+        for pair in draw.documents[0].endpoints[0].chunks_exact(2) {
+            if pair[0].token<2&&pair[1].token<2 {
+                let raw=|point:&PointerEndpoint| 2*point.token+point.byte_offset;
+                assert!(raw(&pair[0])<raw(&pair[1]),"reversed or zero-width span: {pair:?}");
+            }
+        }
+    }
+    let query=|start,end| {
+        let mut evidence=condition.fields[0].clone();
+        evidence[1]=FieldEvidence::EndpointValues(vec![start]);
+        evidence[2]=FieldEvidence::EndpointValues(vec![end]);
+        SlotQuery{slot:0,evidence,condition:condition.fields[0].clone()}
+    };
+    let queries=[query(point(0,0),point(0,2)),query(point(0,2),point(0,0)),
+        query(point(0,1),point(0,1)),query(point(0,2),point(1,0)),query(point(2,0),point(2,0))];
+    let answers=call.slot_queries(&[condition],0,&queries,&[]);
+    assert!(answers.log_evidence[0].is_finite(),"same-token positive width");
+    assert_eq!(&answers.log_evidence[1..4],&[f64::NEG_INFINITY;3]);
+    assert!(answers.log_evidence[4].is_finite(),"positive NONE");
+}
+
 /// One alias-set entry alone, from slices of its document and slot: token event `[1,1,V]` and
 /// conditional byte law `[1,V,C]`.
 fn one_entry(bank:&FieldBank,d:usize,s:usize,points:&[PointerEndpoint],except:bool)->(Tensor<3>,Tensor<3>) {
@@ -939,7 +1071,7 @@ fn single_operation_timings_gpu(){
         let s2=groups*states;
         let condition=vec![ChainEvidence::hidden(q);d];
         // a. one gated transfer of D rows.
-        let gates=call.gates.clone().slice([0..d,0..1]).reshape([d,groups,groups]);
+        let gates=call.gates.clone().slice([0..d,0..1,0..1]).reshape([d,groups,groups]);
         let x=Tensor::<2>::random([d,states],burn::tensor::Distribution::Uniform(-1.0,0.0),&device);
         let product=crate::chain_gated::GroupedTransition::new(call.log_transition.clone(),groups);
         bench("gated_product",d,q,d*s2,&mut ||{let _=product.product(x.clone(),gates.clone(),false);});
