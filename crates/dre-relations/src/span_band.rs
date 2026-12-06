@@ -151,23 +151,20 @@ fn forward_kernel(
     let oob_val = oob[0usize];
     let dst = b * out.stride(0) + q * out.stride(1) + e * out.stride(2);
 
-    let mut sum_p = 0.0f32.runtime();
-    let mut w = 0usize.runtime();
-    while w < w_max {
+    let mut sum_p = 0.0f32;
+    for w in 0..w_max {
         let s = e - w;
         sum_p += start_dist[s_b + s * s_t];
-        w += 1usize;
     }
     let p_oob = if sum_p < 1.0f32 { 1.0f32 - sum_p } else { 0.0f32 };
 
-    let mut max_v = (-3.4e38f32).runtime();
-    let mut has_any = 0u32.runtime();
+    let mut max_v = f32::cast_from(f32::NEG_INFINITY);
+    let mut has_any = 0u32;
     if p_oob > 0.0f32 {
         max_v = oob_val;
         has_any = 1u32;
     }
-    let mut w2 = 0usize.runtime();
-    while w2 < w_max {
+    for w2 in 0..w_max {
         let s = e - w2;
         let p = start_dist[s_b + s * s_t];
         if p > 0.0f32 {
@@ -177,29 +174,27 @@ fn forward_kernel(
                 has_any = 1u32;
             }
         }
-        w2 += 1usize;
     }
 
-    let mut result = 0.0f32.runtime();
+    let mut result = 0.0f32;
     if has_any != 0u32 {
-        let mut acc = 0.0f32.runtime();
+        let mut acc = 0.0f32;
         if p_oob > 0.0f32 {
             acc += p_oob * (oob_val - max_v).exp();
         }
-        let mut w3 = 0usize.runtime();
-        while w3 < w_max {
+        for w3 in 0..w_max {
             let s = e - w3;
             let p = start_dist[s_b + s * s_t];
             if p > 0.0f32 {
                 let v = band[bn_b + s * bn_t + w3 * bn_w];
                 acc += p * (v - max_v).exp();
             }
-            w3 += 1usize;
         }
         if acc > 1e-30f32 {
             result = max_v + acc.ln();
         } else {
-            result = max_v + (1e-30f32).runtime().ln();
+            let floor = f32::cast_from(1e-30f32);
+            result = max_v + floor.ln();
         }
     }
     out[dst] = result;
@@ -240,26 +235,22 @@ fn backward_start_kernel(
     let dst = b * grad_start.stride(0) + q * grad_start.stride(1) + s * grad_start.stride(2);
 
     let w_lim = if t_dim - s < w_dim { t_dim - s } else { w_dim };
-    let mut gs = 0.0f32.runtime();
-    let mut w = 0usize.runtime();
-    while w < w_lim {
+    let mut gs = 0.0f32;
+    for w in 0..w_lim {
         let e = s + w;
         let l_val = out[o_b + e * o_t];
         let g_val = grad_out[g_b + e * g_t];
         let b_val = band[bn_b + s * bn_t + w * bn_w];
         let ew_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
-        let mut sp = 0.0f32.runtime();
-        let mut k = 0usize.runtime();
-        while k < ew_max {
+        let mut sp = 0.0f32;
+        for k in 0..ew_max {
             sp += start_dist[s_b + (e - k) * s_t];
-            k += 1usize;
         }
         let mut term = (b_val - l_val).exp();
         if sp < 1.0f32 {
             term -= (oob_val - l_val).exp();
         }
         gs += g_val * term;
-        w += 1usize;
     }
     grad_start[dst] = gs;
 }
@@ -291,14 +282,12 @@ fn backward_oob_elem_kernel(
     let dst = b * grad_oob_elem.stride(0) + q * grad_oob_elem.stride(1) + e * grad_oob_elem.stride(2);
 
     let w_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
-    let mut sum_p = 0.0f32.runtime();
-    let mut w = 0usize.runtime();
-    while w < w_max {
+    let mut sum_p = 0.0f32;
+    for w in 0..w_max {
         sum_p += start_dist[s_b + (e - w) * s_t];
-        w += 1usize;
     }
     let p_oob = if sum_p < 1.0f32 { 1.0f32 - sum_p } else { 0.0f32 };
-    let mut val = 0.0f32.runtime();
+    let mut val = 0.0f32;
     if p_oob > 0.0f32 {
         let g_e = grad_out[b * grad_out.stride(0) + q * grad_out.stride(1) + e * grad_out.stride(2)];
         let l_e = out[b * out.stride(0) + q * out.stride(1) + e * out.stride(2)];
@@ -329,7 +318,7 @@ fn backward_band_kernel(
     let e = s + w;
     let dst = b * grad_band.stride(0) + s * grad_band.stride(1) + w * grad_band.stride(2);
 
-    let mut gb = 0.0f32.runtime();
+    let mut gb = 0.0f32;
     if e < t_dim {
         let q_dim = start_dist.shape(1);
         let b_val = band[b * band.stride(0) + s * band.stride(1) + w * band.stride(2)];
@@ -339,15 +328,13 @@ fn backward_band_kernel(
         let o_q = out.stride(1);
         let g_b = b * grad_out.stride(0) + e * grad_out.stride(2);
         let g_q = grad_out.stride(1);
-        let mut q = 0usize.runtime();
-        while q < q_dim {
+        for q in 0..q_dim {
             let p = start_dist[s_b + q * s_q];
             if p > 0.0f32 {
                 let g_val = grad_out[g_b + q * g_q];
                 let l_val = out[o_b + q * o_q];
                 gb += g_val * p * (b_val - l_val).exp();
             }
-            q += 1usize;
         }
     }
     grad_band[dst] = gb;
