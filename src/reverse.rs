@@ -215,9 +215,11 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
             else {report.positive_hidden+=1;&mut report.best_positive};
         *best=Some(best.map_or(score,|v|v.max(score)));
     }
-    // Every mark is a candidate, by confidence then field order.
+    // Keep the highest-confidence mark per slot, breaking ties by field order.
     let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
     candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut slot_has_candidate=vec![false;state.slots];
+    candidates.retain(|(field,_)| !std::mem::replace(&mut slot_has_candidate[field.slot],true));
     report.candidates=candidates.len();
     report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
     let fields=candidates.iter().map(|&(field,_)|field).collect::<Vec<_>>();
@@ -234,7 +236,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,birt
     // Simplification X01 (design choice): use S2's δ-threshold rule, with one minimum-δ fallback when none qualifies; τ is the configured 0.05 placeholder, not an approximate dependence query.
     let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>();
     if chosen.is_empty() {chosen.extend(lowest);}
-    report.deferred=fields.len()-chosen.len();
+    report.deferred=marked.len()-chosen.len();
     report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
     report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
     for (field,logit) in revealed.into_iter().zip(remask_logits) {

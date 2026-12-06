@@ -97,7 +97,10 @@ impl LocalGlobalRelayAttention {
         let source_v = dre_core::project(&self.source_value, source, self.mixed)
             .mask_fill(source_invalid.clone(),0.0).reshape(shape).swap_dims(1, 2);
         let relay_shape = [documents, relay_count, self.heads, self.head_dim];
-        let (source_q,source_k) = crate::layer::rotate_document_sources(&self.rotary,source_q,source_k,layout);
+        // Only source-to-source scores use relative token positions. Relay scores use the raw projections.
+        let (window_q,window_k) = crate::layer::rotate_document_sources(
+            &self.rotary,source_q.clone(),source_k.clone(),layout,
+        );
         let relay_k = dre_core::project(&self.relay_key, relays.clone(), self.mixed)
             .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
         let relay_v = dre_core::project(&self.relay_value, relays.clone(), self.mixed)
@@ -108,8 +111,8 @@ impl LocalGlobalRelayAttention {
         // This introduces BF16 rounding, so the mixed path is not bit-equivalent to FP32.
         let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let source_outputs = source_windowed_attention(
-            source_q.cast(dtype),source_k.clone().cast(dtype),source_v.clone().cast(dtype),
-            relay_k.clone().cast(dtype),relay_v.clone().cast(dtype),layout,
+            window_q.cast(dtype),window_k.cast(dtype),source_v.clone().cast(dtype),
+            source_q.cast(dtype),relay_k.clone().cast(dtype),relay_v.clone().cast(dtype),layout,
         );
         let source_merged = source_outputs.cast(burn::tensor::DType::F32).swap_dims(1, 2)
             .reshape([batch, tokens, self.d]).mask_fill(source_invalid.clone(),0.0);
@@ -134,12 +137,12 @@ impl LocalGlobalRelayAttention {
 
 /// Simplification E16 (design choice): each source query sees its ±24 same-document source window plus only
 /// its own 16 relay keys in one softmax; this sparse support replaces full source-to-source all-pairs attention.
-fn source_windowed_attention(q:Tensor<4>,k:Tensor<4>,v:Tensor<4>,relay_k:Tensor<4>,relay_v:Tensor<4>,layout:&BatchLayout)->Tensor<4> {
+fn source_windowed_attention(q:Tensor<4>,k:Tensor<4>,v:Tensor<4>,cross_q:Tensor<4>,relay_k:Tensor<4>,relay_v:Tensor<4>,layout:&BatchLayout)->Tensor<4> {
     #[cfg(any(test, feature = "cpu-oracle"))]
     if q.clone().inner().device()==Device::ndarray() {
-        return crate::oracle::burn_source_oracle(q,k,v,relay_k,relay_v,layout);
+        return crate::oracle::burn_source_oracle(q,k,v,cross_q,relay_k,relay_v,layout);
     }
-    crate::relay_attention_kernel::run_relay_windowed_attention(q,k,v,relay_k,relay_v,layout).0
+    crate::relay_attention_kernel::run_relay_windowed_attention(q,k,v,cross_q,relay_k,relay_v,layout).0
 }
 
 /// Burn 0.22's generic flash-attention mask reader requires physical dense mask storage.

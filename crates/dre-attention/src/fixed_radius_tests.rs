@@ -120,9 +120,9 @@ fn check(device: Device, relays: bool, kernel: bool) {
                 let [q, k, v, rk, rv] = inputs.clone();
                 let actual = match (kernel, relays) {
                     (true, false) => crate::kernel::windowed_attention(q, k, v, &layout),
-                    (true, true) => crate::relay_attention_kernel::run_relay_windowed_attention(q, k, v, rk, rv, &layout).0,
+                    (true, true) => crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k, v, q, rk, rv, &layout).0,
                     (false, false) => crate::oracle::oracle_windowed_attention(q, k, v, &layout),
-                    (false, true) => crate::oracle::burn_source_oracle(q, k, v, rk, rv, &layout),
+                    (false, true) => crate::oracle::burn_source_oracle(q.clone(), k, v, q, rk, rv, &layout),
                 };
                 close("output", &host(actual.clone()), &expected);
                 let upstream = Tensor::from_data(TensorData::new(upstream.clone(), [batch, HEADS, tokens, WIDTH]), &device);

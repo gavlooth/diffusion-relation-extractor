@@ -5,7 +5,7 @@
 //! only its own slot, and every unsupplied field remains revisable until the document ends.
 //! First and terminal legal readouts include pooling, constraint projection and entity linking.
 //! The source encoding is immutable; gold diagnostics never participate in decoding.
-use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path,rc::Rc,time::Instant};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet,BinaryHeap},fmt,path::Path,rc::Rc,time::Instant};
 use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
@@ -162,7 +162,6 @@ pub struct Extractor {
 #[derive(Default)]
 struct EntityLinkCache {
     probabilities:BTreeMap<((usize,usize),(usize,usize)),f32>,
-    positive:BTreeMap<(usize,usize),Vec<(usize,usize)>>,
     /// The previous completely prepared induced graph. A trial differing by one
     /// candidate discovers only pairs incident to its newly activated mentions.
     active:BTreeSet<(usize,usize)>,
@@ -464,15 +463,14 @@ fn count_logs(laws:&[dre_relations::triplet_head::MissingCountDistribution])->Re
 pub(crate) struct OpeningRow {pub row:usize,pub level:f64,pub key:u64,pub call:usize,pub lowest_hidden:Option<f64>}
 
 /// Frozen pre-opening decisions of `rows` on one step, shared with detached training exposure and
-/// the attached decision: one read of the count laws for all of them. Count keys are independent
-/// of the content-temperature stream and never consume labels.
+/// the attached decision: one read of the count laws for all of them.
 pub(crate) fn pre_openings(step:&TripletStep,rows:&[OpeningRow],seed:u64)
     ->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
     if rows.is_empty() {return Ok(Vec::new());}
     let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
     pre_openings_with_laws(step,rows,seed,laws)
 }
-/// `pre_openings` under the given count laws (one per row), with the same keys and opening code;
+/// `pre_openings` under the given count laws (one per row), with the same opening code;
 /// the H078 trace's counterfactual at n̂ = fact-target slots reads it.
 pub(crate) fn pre_openings_with_laws(step:&TripletStep,rows:&[OpeningRow],seed:u64,
     laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
@@ -499,14 +497,15 @@ fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistr
     // Simplification X17 (operational limit): the caller's remaining slot capacity truncates the count-law support; this is reported as capacity, never treated as a learned count decision.
     let remaining=distribution.max_slots.checked_sub(existing_slots).ok_or("existing slots exceed memory limit")?;
     let law=MissingCountLaw::from_log_masses(logs,0,remaining,None)?;
-    let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,key,call,0,draw,70)));
-    let count_draws=missing_count_draws(&law,count_uniforms);
     // Simplification X02 (design choice): openings use the law's expected-F1 cut and rounded expected share, not reverse sampling of missing counts; toy comparisons favored recovering facts over count-sample fidelity (slots_born_design.md §1).
-    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,lowest_hidden)?;
+    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,[0;4],lowest_hidden)?;
     let trace=if let Some((total_prior,content_change))=trace {
         let prior=MissingCountLaw::from_log_masses(&total_prior.missing_log_weights(distribution.filled,level,remaining)?,0,remaining,None)?;
+        // Keep the keyed draws in the trace for comparisons with saved validation runs.
+        let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,key,call,0,draw,70)));
+        let count_draws=missing_count_draws(&law,count_uniforms);
         let prior_count_draws=missing_count_draws(&prior,count_uniforms);
-        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,prior_count_draws,lowest_hidden)?;
+        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,[0;4],lowest_hidden)?;
         let mut prior_births=slot_birth_plan(existing_slots,level,&baseline)?;
         let mut births=slot_birth_plan(existing_slots,level,&decision)?;
         if at_call_cap {prior_births=prior_births.at_call_cap(&baseline);births=births.at_call_cap(&decision);}
@@ -1288,7 +1287,15 @@ impl Extractor {
             }
             samples.push(sample.into_iter().collect::<Vec<_>>());
         }
-        for (fact,&count) in facts.iter_mut().zip(&counts) {fact.probability=(count as f64/documents.len() as f64) as f32;}
+        // GFM indices follow the directed canonical fact key, independent of sample order.
+        let mut canonical=vec![0;facts.len()];
+        let facts=index.into_values().enumerate().map(|(new,old)|{
+            canonical[old]=new;
+            let mut fact=facts[old].clone();
+            fact.probability=(counts[old] as f64/documents.len() as f64) as f32;
+            fact
+        }).collect::<Vec<_>>();
+        for sample in &mut samples {for fact in sample {*fact=canonical[*fact];}}
         let law=decision::SizeJoint::from_samples(&samples,facts.len());
         Ok(Pooled{inventory:terminal::inventory(facts,diagnostics),law})
     }
@@ -1452,6 +1459,66 @@ pub(crate) fn final_link_mentions(source:&SourceText,offsets:&[(usize,usize)],sp
         .ok_or_else(||ExtractError::Output("endpoint has no overlapping source token or valid raw span".into()))).collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct MentionMerge {
+    gain: f64,
+    left: usize,
+    right: usize,
+}
+
+impl Eq for MentionMerge {}
+impl Ord for MentionMerge {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.gain.total_cmp(&other.gain).then_with(|| (other.left, other.right).cmp(&(self.left, self.right)))
+    }
+}
+impl PartialOrd for MentionMerge {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+}
+
+fn mention_pair_index(a: usize, b: usize) -> usize {
+    let high = a.max(b);
+    high * (high - 1) / 2 + a.min(b)
+}
+
+/// H153: merge the pair with the largest positive reduction in expected disagreements.
+/// Mentions arrive in byte order. A cluster's first mention remains its key after merging.
+fn cluster_mentions(mentions: usize, mut gains: Vec<f64>) -> Vec<usize> {
+    let mut candidates = BinaryHeap::from((1..mentions).flat_map(|right| (0..right).map(move |left| (left, right)))
+        .filter_map(|(left, right)| {
+            let gain = gains[mention_pair_index(left, right)];
+            (gain > 0.0).then_some(MentionMerge { gain, left, right })
+        }).collect::<Vec<_>>());
+    let mut parent = (0..mentions).collect::<Vec<_>>();
+    while let Some(MentionMerge { gain, left, right }) = candidates.pop() {
+        if parent[left] != left || parent[right] != right || gains[mention_pair_index(left, right)] != gain {
+            continue;
+        }
+        parent[right] = left;
+        for other in 0..mentions {
+            if other == left || parent[other] != other { continue; }
+            let kept = mention_pair_index(left, other);
+            let gain = gains[kept] + gains[mention_pair_index(right, other)];
+            gains[kept] = gain;
+            if gain > 0.0 {
+                candidates.push(MentionMerge { gain, left: left.min(other), right: left.max(other) });
+            }
+        }
+    }
+    // Every merged key points to a smaller key. Assign the group IDs in one ordered pass.
+    let mut groups = Vec::with_capacity(mentions);
+    let mut group_count = 0;
+    for (mention, root) in parent.into_iter().enumerate() {
+        let group = if root == mention {
+            let next = group_count;
+            group_count += 1;
+            next
+        } else { groups[root] };
+        groups.push(group);
+    }
+    groups
+}
+
 impl Extractor {
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
         ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),
@@ -1482,15 +1549,12 @@ impl Extractor {
             }
             for (pair,p) in missing.into_iter().zip(probabilities){
                 cache.probabilities.insert(pair,p);
-                // Simplification X06 (design choice): only pairs in this readout's induced candidate graph are clustered, using the fixed 0.5 linker threshold; this is not global clustering over every source mention.
-                if p>=0.5{cache.positive.entry(pair.0).or_default().push(pair.1);cache.positive.entry(pair.1).or_default().push(pair.0);}
             }
         }
         cache.active=spans.iter().copied().collect();
         Ok(())
     }
-    /// Group only the selected induced graph, not global transitive components.
-    /// Pair probabilities are cached; connectivity is recomputed for this subset.
+    /// Group the current induced graph from cached scores, both for legality and for output.
     fn link_final(spans:&[(usize,usize)],supplied:Option<&[EntityMentions]>,cache:&EntityLinkCache,
         capture:bool)->Result<(Vec<usize>,Vec<(usize,usize,f32)>),ExtractError>{
         if let Some(entities)=supplied {
@@ -1500,20 +1564,19 @@ impl Extractor {
                 .ok_or_else(||ExtractError::Output("hard supplied evidence emitted an unsupplied endpoint".into()))).collect::<Result<_,_>>()?;
             return Ok((groups,Vec::new()));
         }
-        let indices=spans.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
-        let mut pairs=Vec::new();let mut links=Vec::new();
-        for (a,span) in spans.iter().enumerate(){
-            for other in cache.positive.get(span).into_iter().flatten(){
-                if let Some(&b)=indices.get(other){if a<b{pairs.push((a,b));}}
+        debug_assert!(spans.windows(2).all(|pair|pair[0]<pair[1]));
+        let mut gains=Vec::with_capacity(spans.len()*spans.len().saturating_sub(1)/2);
+        let mut links=Vec::new();
+        for (right,&b) in spans.iter().enumerate() {
+            for (left,&a) in spans[..right].iter().enumerate() {
+                let &p=cache.probabilities.get(&(a,b))
+                    .ok_or_else(||ExtractError::Output("missing entity link probability for selected mentions".into()))?;
+                gains.push(2.0*f64::from(p)-1.0);
+                if capture {links.push((left,right,p));}
             }
         }
-        if capture{for a in 0..spans.len(){for b in a+1..spans.len(){
-            if let Some(&p)=cache.probabilities.get(&(spans[a],spans[b])) {links.push((a,b,p));}
-        }}}
-        let components=dre_relations::connected_components(spans.len(),pairs);
-        let mut ids=BTreeMap::new();
-        let groups=components.into_iter().map(|component|{let next=ids.len();*ids.entry(component).or_insert(next)}).collect();
-        Ok((groups,links))
+        if capture {links.sort_unstable_by_key(|&(left,right,_)|(left,right));}
+        Ok((cluster_mentions(spans.len(),gains),links))
     }
     /// Unary ontology legality of every pooled fact and the output choice under the document
     /// rules (`selection::select`) over the pooled samples' size joint.

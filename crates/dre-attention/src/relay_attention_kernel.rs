@@ -5,25 +5,26 @@ use burn::prelude::Shape;
 use cubecl::frontend::{Array, Tensor as CubeTensorView};
 use crate::LOCAL_ATTENTION_RADIUS;
 
-fn relay_forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _rk: &TensorSpec, _rv: &TensorSpec, _ids: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _rows: &TensorSpec, _starts: &TensorSpec, _ends: &TensorSpec) -> (TensorSpec, TensorSpec) {
+fn relay_forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _cross_q: &TensorSpec, _rk: &TensorSpec, _rv: &TensorSpec, _ids: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _rows: &TensorSpec, _starts: &TensorSpec, _ends: &TensorSpec) -> (TensorSpec, TensorSpec) {
     (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2], 2]), burn::tensor::DType::F32))
 }
-fn relay_backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, rk: &TensorSpec, rv: &TensorSpec, _ids: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _rows: &TensorSpec, _starts: &TensorSpec, _ends: &TensorSpec, _o: &TensorSpec, _normalization: &TensorSpec, _grad: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec, TensorSpec, TensorSpec) {
-    (q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone())
+fn relay_backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, cross_q: &TensorSpec, rk: &TensorSpec, rv: &TensorSpec, _ids: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _rows: &TensorSpec, _starts: &TensorSpec, _ends: &TensorSpec, _o: &TensorSpec, _normalization: &TensorSpec, _grad: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec, TensorSpec, TensorSpec, TensorSpec) {
+    (q.clone(), k.clone(), v.clone(), cross_q.clone(), rk.clone(), rv.clone())
 }
 
 #[backend_extension(Cube, Autodiff, Fusion)]
 pub(crate) trait RelayAttentionKernelOps: Backend {
     #[fusion(meta = relay_forward_meta)]
-    fn relay_attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, relay_k: FloatTensor<Self>, relay_v: FloatTensor<Self>, doc_id: IntTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, doc_row: IntTensor<Self>, relay_start: IntTensor<Self>, relay_end: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
+    fn relay_attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, cross_q: FloatTensor<Self>, relay_k: FloatTensor<Self>, relay_v: FloatTensor<Self>, doc_id: IntTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, doc_row: IntTensor<Self>, relay_start: IntTensor<Self>, relay_end: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
     #[fusion(meta = relay_backward_meta)]
-    fn relay_attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, relay_k: FloatTensor<Self>, relay_v: FloatTensor<Self>, doc_id: IntTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, doc_row: IntTensor<Self>, relay_start: IntTensor<Self>, relay_end: IntTensor<Self>, o: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
+    fn relay_attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, cross_q: FloatTensor<Self>, relay_k: FloatTensor<Self>, relay_v: FloatTensor<Self>, doc_id: IntTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, doc_row: IntTensor<Self>, relay_start: IntTensor<Self>, relay_end: IntTensor<Self>, o: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
 }
 #[derive(Clone, Debug)]
 struct RelayBackwardState<B: Backend> {
     q: B::FloatTensorPrimitive,
     k: B::FloatTensorPrimitive,
     v: B::FloatTensorPrimitive,
+    cross_q: B::FloatTensorPrimitive,
     relay_k: B::FloatTensorPrimitive,
     relay_v: B::FloatTensorPrimitive,
     doc_id: B::IntTensorPrimitive,
@@ -39,7 +40,7 @@ struct RelayBackwardState<B: Backend> {
 #[cube(launch)]
 fn relay_forward_kernel<F: Float, I: Int>(
     q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>,
-    rk: &CubeTensorView<F>, rv: &CubeTensorView<F>,
+    cross_q: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>,
     doc_id: &CubeTensorView<I>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>,
     o: &mut CubeTensorView<F>, normalization: &mut CubeTensorView<f32>, #[define(F, I)] _dtypes: [ElemType; 2],
 ) {
@@ -98,6 +99,13 @@ fn relay_forward_kernel<F: Float, I: Int>(
             }
             key += 1usize;
         }
+        // Continue the same softmax with raw queries for the relay keys.
+        let cross_base = b * cross_q.stride(0) + head * cross_q.stride(1) + query * cross_q.stride(2);
+        d = 0usize;
+        while d < 64usize {
+            q_vec[d] = f32::cast_from(cross_q[cross_base + d * cross_q.stride(3)]);
+            d += 1usize;
+        }
         let mut slot = 0usize;
         while slot < 16usize {
             let kb = doc * rk.stride(0) + head * rk.stride(1) + slot * rk.stride(2);
@@ -136,7 +144,7 @@ fn relay_forward_kernel<F: Float, I: Int>(
 }
 
 #[cube(launch)]
-fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_id: &CubeTensorView<I>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
+fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, cross_q: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_id: &CubeTensorView<I>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, d_cross_q: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2); let tiles = (tokens + 31usize) / 32usize; let cube = CUBE_POS as usize;
     let groups = q.shape(0) * heads * tiles;
     if cube >= groups { terminate!(); }
@@ -169,6 +177,14 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
                 }
                 key += 1usize;
             }
+            let cross_base = b * cross_q.stride(0) + head * cross_q.stride(1) + query * cross_q.stride(2);
+            d = 0usize;
+            while d < 64usize {
+                dq[row * 64usize + d] = F::cast_from(accum[d]);
+                accum[d] = f32::cast_from(0.0_f32);
+                q_vec[d] = f32::cast_from(cross_q[cross_base + d * cross_q.stride(3)]);
+                d += 1usize;
+            }
             let mut slot = 0usize;
             while slot < 16usize {
                 let kb = doc * rk.stride(0) + head * rk.stride(1) + slot * rk.stride(2); let vb = doc * rv.stride(0) + head * rv.stride(1) + slot * rv.stride(2); let mut dot = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32); d = 0usize;
@@ -177,8 +193,9 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
                 while d < 64usize { accum[d] += ds * f32::cast_from(rk[kb + d * rk.stride(3)]); d += 1usize; }
                 slot += 1usize;
             }
+            d = 0usize;
+            while d < 64usize { d_cross_q[row * 64usize + d] = F::cast_from(accum[d]); d += 1usize; }
         }
-        d = 0usize; while d < 64usize { dq[row * 64usize + d] = F::cast_from(accum[d]); d += 1usize; }
     }
 }
 
@@ -246,7 +263,7 @@ fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, delta: &Cu
     drk[drk_base + lane * drk_stride] = F::cast_from(dk0); drk[drk_base + (lane + 32usize) * drk_stride] = F::cast_from(dk1);
     drv[drv_base + lane * drv_stride] = F::cast_from(dv0); drv[drv_base + (lane + 32usize) * drv_stride] = F::cast_from(dv1);
 }
-fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTensor, rv: CubeTensor, ids: CubeTensor, starts: CubeTensor, ends: CubeTensor, _rows: CubeTensor, _relay_starts: CubeTensor, _relay_ends: CubeTensor) -> (CubeTensor, CubeTensor) {
+fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, cross_q: CubeTensor, rk: CubeTensor, rv: CubeTensor, ids: CubeTensor, starts: CubeTensor, ends: CubeTensor, _rows: CubeTensor, _relay_starts: CubeTensor, _relay_ends: CubeTensor) -> (CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
     assert_eq!(width, 64);
     let groups = batch * heads * tokens.div_ceil(32);
@@ -255,7 +272,7 @@ fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTenso
     let normalization = CubeBackend::float_zeros(Shape::new([batch, heads, tokens, 2]), &device, burn::tensor::DType::F32.into());
     relay_forward_kernel::launch(
         &client, super::attention_kernel::attention_cube_count(&client, groups), CubeDim::new_1d(32),
-        q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
+        q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), cross_q.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         ids.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
         output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(),
         [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)],
@@ -264,15 +281,16 @@ fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTenso
 }
 
 fn relay_backward_cube(
-    q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTensor, rv: CubeTensor,
+    q: CubeTensor, k: CubeTensor, v: CubeTensor, cross_q: CubeTensor, rk: CubeTensor, rv: CubeTensor,
     ids: CubeTensor, starts: CubeTensor, ends: CubeTensor, rows: CubeTensor, relay_starts: CubeTensor, relay_ends: CubeTensor,
     o: CubeTensor, normalization: CubeTensor, grad: CubeTensor,
-) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
+) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
     let [documents, _, _, _] = rk.shape().dims::<4>();
     assert_eq!(width, 64);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype; let int_dtype = ids.dtype;
     let dq = super::attention_kernel::dense_zeros(&q, q.shape());
+    let d_cross_q = super::attention_kernel::dense_zeros(&cross_q, cross_q.shape());
     let dk = super::attention_kernel::dense_zeros(&q, k.shape());
     let dv = super::attention_kernel::dense_zeros(&q, v.shape());
     let drk = CubeBackend::float_zeros(rk.shape(), &device, dtype.into());
@@ -283,65 +301,67 @@ fn relay_backward_cube(
     let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)];
     relay_query_backward_kernel::launch(
         &client, count.clone(), dim,
-        q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), rk.clone().into_tensor_arg(), rv.clone().into_tensor_arg(),
+        q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), cross_q.clone().into_tensor_arg(), rk.clone().into_tensor_arg(), rv.clone().into_tensor_arg(),
         ids.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(),
-        delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types,
+        delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), d_cross_q.clone().into_tensor_arg(), types,
     );
     super::attention_kernel::key_backward_kernel::launch(
         &client, count, dim,
-        q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
+        q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
         delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types,
     );
     relay_key_backward_kernel::launch(
         &client, super::attention_kernel::attention_cube_count(&client, documents * heads * 16), dim,
-        q.into_tensor_arg(), delta.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
+        cross_q.into_tensor_arg(), delta.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         rows.into_tensor_arg(), relay_starts.into_tensor_arg(), relay_ends.into_tensor_arg(), normalization.into_tensor_arg(),
         drk.clone().into_tensor_arg(), drv.clone().into_tensor_arg(), types,
     );
-    (dq, dk, dv, drk, drv)
+    (dq, dk, dv, d_cross_q, drk, drv)
 }
 
 impl RelayAttentionKernelOps for CubeBackend {
-    fn relay_attention_forward(q: CubeTensor, k: CubeTensor, v: CubeTensor, relay_k: CubeTensor, relay_v: CubeTensor, doc_id: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, doc_row: CubeTensor, relay_start: CubeTensor, relay_end: CubeTensor) -> (CubeTensor, CubeTensor) {
-        relay_forward_cube(q, k, v, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end)
+    fn relay_attention_forward(q: CubeTensor, k: CubeTensor, v: CubeTensor, cross_q: CubeTensor, relay_k: CubeTensor, relay_v: CubeTensor, doc_id: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, doc_row: CubeTensor, relay_start: CubeTensor, relay_end: CubeTensor) -> (CubeTensor, CubeTensor) {
+        relay_forward_cube(q, k, v, cross_q, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end)
     }
-    fn relay_attention_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, relay_k: CubeTensor, relay_v: CubeTensor, doc_id: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, doc_row: CubeTensor, relay_start: CubeTensor, relay_end: CubeTensor, o: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
-        relay_backward_cube(q, k, v, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end, o, normalization, grad)
+    fn relay_attention_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, cross_q: CubeTensor, relay_k: CubeTensor, relay_v: CubeTensor, doc_id: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, doc_row: CubeTensor, relay_start: CubeTensor, relay_end: CubeTensor, o: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
+        relay_backward_cube(q, k, v, cross_q, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end, o, normalization, grad)
     }
 }
 
 impl<B: Backend + RelayAttentionKernelOps, C: CheckpointStrategy> RelayAttentionKernelOps for Autodiff<B, C> {
-    fn relay_attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, rk: FloatTensor<Self>, rv: FloatTensor<Self>, ids: IntTensor<Self>, starts: IntTensor<Self>, ends: IntTensor<Self>, rows: IntTensor<Self>, relay_starts: IntTensor<Self>, relay_ends: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>) {
+    fn relay_attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, cross_q: FloatTensor<Self>, rk: FloatTensor<Self>, rv: FloatTensor<Self>, ids: IntTensor<Self>, starts: IntTensor<Self>, ends: IntTensor<Self>, rows: IntTensor<Self>, relay_starts: IntTensor<Self>, relay_ends: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>) {
         #[derive(Debug)] struct RelayBackward;
-        impl<B: Backend + RelayAttentionKernelOps> Backward<B, 5> for RelayBackward {
+        impl<B: Backend + RelayAttentionKernelOps> Backward<B, 6> for RelayBackward {
             type State = RelayBackwardState<B>;
-            fn backward(self, ops: Ops<Self::State, 5>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
-                let [nq, nk, nv, nrk, nrv] = ops.parents;
+            fn backward(self, ops: Ops<Self::State, 6>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
+                let [nq, nk, nv, n_cross_q, nrk, nrv] = ops.parents;
                 let grad = grads.consume::<B>(&ops.node);
-                let RelayBackwardState { q, k, v, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end, output, normalization } = ops.state;
-                let (dq, dk, dv, drk, drv) = B::relay_attention_backward(q, k, v, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end, output, normalization, grad);
+                let RelayBackwardState { q, k, v, cross_q, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end, output, normalization } = ops.state;
+                let (dq, dk, dv, d_cross_q, drk, drv) = B::relay_attention_backward(q, k, v, cross_q, relay_k, relay_v, doc_id, doc_start, doc_end, doc_row, relay_start, relay_end, output, normalization, grad);
                 if let Some(n) = nq { grads.register::<B>(n.id, dq); }
                 if let Some(n) = nk { grads.register::<B>(n.id, dk); }
                 if let Some(n) = nv { grads.register::<B>(n.id, dv); }
+                if let Some(n) = n_cross_q { grads.register::<B>(n.id, d_cross_q); }
                 if let Some(n) = nrk { grads.register::<B>(n.id, drk); }
                 if let Some(n) = nrv { grads.register::<B>(n.id, drv); }
             }
         }
-        let nodes = [q.node(), k.node(), v.node(), rk.node(), rv.node()];
-        let (q, k, v, rk, rv) = (q.into_primitive(), k.into_primitive(), v.into_primitive(), rk.into_primitive(), rv.into_primitive());
-        let (o, normalization) = B::relay_attention_forward(q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), ids.clone(), starts.clone(), ends.clone(), rows.clone(), relay_starts.clone(), relay_ends.clone());
-        let state = RelayBackwardState { q, k, v, relay_k: rk, relay_v: rv, doc_id: ids, doc_start: starts, doc_end: ends, doc_row: rows, relay_start: relay_starts, relay_end: relay_ends, output: o.clone(), normalization: normalization.clone() };
+        let nodes = [q.node(), k.node(), v.node(), cross_q.node(), rk.node(), rv.node()];
+        let (q, k, v, cross_q, rk, rv) = (q.into_primitive(), k.into_primitive(), v.into_primitive(), cross_q.into_primitive(), rk.into_primitive(), rv.into_primitive());
+        let (o, normalization) = B::relay_attention_forward(q.clone(), k.clone(), v.clone(), cross_q.clone(), rk.clone(), rv.clone(), ids.clone(), starts.clone(), ends.clone(), rows.clone(), relay_starts.clone(), relay_ends.clone());
+        let state = RelayBackwardState { q, k, v, cross_q, relay_k: rk, relay_v: rv, doc_id: ids, doc_start: starts, doc_end: ends, doc_row: rows, relay_start: relay_starts, relay_end: relay_ends, output: o.clone(), normalization: normalization.clone() };
         match RelayBackward.prepare::<C>(nodes).compute_bound().stateful() {
             OpsKind::Tracked(prep) => (prep.finish(state, o), <Autodiff<B, C> as AutodiffBackend>::from_inner(normalization)),
             OpsKind::UnTracked(prep) => (prep.finish(o), <Autodiff<B, C> as AutodiffBackend>::from_inner(normalization)),
         }
     }
-    fn relay_attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, rk: FloatTensor<Self>, rv: FloatTensor<Self>, ids: IntTensor<Self>, starts: IntTensor<Self>, ends: IntTensor<Self>, rows: IntTensor<Self>, relay_starts: IntTensor<Self>, relay_ends: IntTensor<Self>, o: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
+    fn relay_attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, cross_q: FloatTensor<Self>, rk: FloatTensor<Self>, rv: FloatTensor<Self>, ids: IntTensor<Self>, starts: IntTensor<Self>, ends: IntTensor<Self>, rows: IntTensor<Self>, relay_starts: IntTensor<Self>, relay_ends: IntTensor<Self>, o: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
         let q = <Self as AutodiffBackend>::inner(q); let k = <Self as AutodiffBackend>::inner(k); let v = <Self as AutodiffBackend>::inner(v);
+        let cross_q = <Self as AutodiffBackend>::inner(cross_q);
         let rk = <Self as AutodiffBackend>::inner(rk); let rv = <Self as AutodiffBackend>::inner(rv);
         let o = <Self as AutodiffBackend>::inner(o); let normalization = <Self as AutodiffBackend>::inner(normalization); let grad = <Self as AutodiffBackend>::inner(grad);
-        let (dq, dk, dv, drk, drv) = B::relay_attention_backward(q, k, v, rk, rv, ids, starts, ends, rows, relay_starts, relay_ends, o, normalization, grad);
-        (<Self as AutodiffBackend>::from_inner(dq), <Self as AutodiffBackend>::from_inner(dk), <Self as AutodiffBackend>::from_inner(dv), <Self as AutodiffBackend>::from_inner(drk), <Self as AutodiffBackend>::from_inner(drv))
+        let (dq, dk, dv, d_cross_q, drk, drv) = B::relay_attention_backward(q, k, v, cross_q, rk, rv, ids, starts, ends, rows, relay_starts, relay_ends, o, normalization, grad);
+        (<Self as AutodiffBackend>::from_inner(dq), <Self as AutodiffBackend>::from_inner(dk), <Self as AutodiffBackend>::from_inner(dv), <Self as AutodiffBackend>::from_inner(d_cross_q), <Self as AutodiffBackend>::from_inner(drk), <Self as AutodiffBackend>::from_inner(drv))
     }
 }
 /// Returns output and FP32 `[row maximum, sum(exp(score - maximum))]` per query.
@@ -349,6 +369,7 @@ pub(crate) fn run_relay_windowed_attention(
     q: burn::Tensor<4>,
     k: burn::Tensor<4>,
     v: burn::Tensor<4>,
+    cross_q: burn::Tensor<4>,
     relay_k: burn::Tensor<4>,
     relay_v: burn::Tensor<4>,
     layout: &dre_core::BatchLayout,
@@ -357,12 +378,15 @@ pub(crate) fn run_relay_windowed_attention(
     let documents = layout.host.document_capacity();
     assert_eq!([batch,tokens],[layout.host.batch(),layout.host.tokens()]);
     assert_eq!(width, 64);
+    assert_eq!(cross_q.dims(), q.dims());
+    assert_eq!(cross_q.dtype(), q.dtype());
     assert_eq!(relay_k.dims(), [documents, heads, 16, 64]);
     assert_eq!(relay_v.dims(), [documents, heads, 16, 64]);
     let (output, normalization) = <burn::backend::Dispatch as RelayAttentionKernelOps>::relay_attention_forward(
         q.into_dispatch(),
         k.into_dispatch(),
         v.into_dispatch(),
+        cross_q.into_dispatch(),
         relay_k.into_dispatch(),
         relay_v.into_dispatch(),
         layout.document_id.clone().into_dispatch(),

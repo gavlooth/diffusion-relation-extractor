@@ -1,11 +1,11 @@
-//! Production FP32 attention over CSR rows: complete same-document rows and private padding
-//! self edges.
+//! Production FP32 attention over CSR rows: other slots of the same document, or a private
+//! self edge for singleton and padding slots.
 //! Each hardware plane handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
 //! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
 //! The query adjoint walks a slot's own CSR row (the keys it reads); the key/value adjoint walks
-//! the same row: every row is a complete same-document row or a padding self edge, so the graph is
-//! symmetric and the queries that read a key are the keys it reads.
+//! the same row: the graph is symmetric and the queries that read a key are the keys it reads.
 //! Normalization state is `[slots,heads,2]`: separate FP32 maximum and shifted total, never rounded LSE.
+//! A negative total marks a private self edge that has no scores to normalize.
 //! CPU unit tests use the existing dense masked-attention oracle with the same CSR edge set.
 //! Ignored CUDA tests compare the CSR kernels with independent dense f64 values and analytic Q/K/V adjoints.
 use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
@@ -13,7 +13,7 @@ use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
     cubecl::dtype_to_storage_type, fusion::custom::TensorSpec, ops::FloatTensorOps,
     tensor::{FloatTensor, IntTensor}, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
-use burn::prelude::Shape;
+use burn::prelude::{Bool, Shape, Tensor};
 use cubecl::frontend::{Array, Tensor as View};
 use cubecl::features::Plane as PlaneFeature;
 
@@ -23,6 +23,14 @@ fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _offsets: &Ten
 fn backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec,
     _output: &TensorSpec, _normalization: &TensorSpec, _grad: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
     (q.clone(), k.clone(), v.clone())
+}
+#[cube]
+fn private_self_edge<I: Int>(edges: &View<I>, slot: usize, start: usize, end: usize) -> bool {
+    if end == start + 1usize {
+        u32::cast_from(edges[start]) as usize == slot
+    } else {
+        false
+    }
 }
 /// `offsets`/`edges`: the keys each query reads (a symmetric graph: also the queries that read
 /// each key).
@@ -50,6 +58,24 @@ fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, off
     let qb = slot * q.stride(0) + head * q.stride(1);
     let ob = slot * output.stride(0) + head * output.stride(1);
     let channels = comptime!((width + lane_width - 1) / lane_width);
+    let mut edge = u32::cast_from(offsets[slot]) as usize;
+    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
+    if private_self_edge::<I>(edges, slot, edge, end) {
+        let value = slot * v.stride(0) + head * v.stride(1);
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width {
+                output[ob + d * output.stride(2)] = v[value + d * v.stride(2)];
+            }
+        }
+        if lane == 0 {
+            let destination = slot * normalization.stride(0) + head * normalization.stride(1);
+            normalization[destination] = 0.0;
+            normalization[destination + normalization.stride(2)] = -1.0;
+        }
+        terminate!();
+    }
     let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
     let mut query = Array::<f32>::new(cached_channels);
     let mut accum = Array::<f32>::new(channels);
@@ -65,8 +91,6 @@ fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, off
     let mut maximum = f32::cast_from(f32::MIN);
     let mut total = f32::cast_from(0.0_f32);
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
-    let mut edge = u32::cast_from(offsets[slot]) as usize;
-    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
     while edge < end {
         let other = u32::cast_from(edges[edge]) as usize;
         let kb = other * k.stride(0) + head * k.stride(1);
@@ -125,6 +149,19 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
     let gb = slot * grad.stride(0) + head * grad.stride(1);
     let ob = slot * output.stride(0) + head * output.stride(1);
     let channels = comptime!((width + lane_width - 1) / lane_width);
+    let mut edge = u32::cast_from(offsets[slot]) as usize;
+    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
+    let destination = slot * dq.stride(0) + head * dq.stride(1);
+    let delta_destination = slot * delta.stride(0) + head * delta.stride(1);
+    if private_self_edge::<I>(edges, slot, edge, end) {
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width { dq[destination + d * dq.stride(2)] = 0.0; }
+        }
+        if lane == 0 { delta[delta_destination] = 0.0; }
+        terminate!();
+    }
     let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
     let mut query = Array::<f32>::new(cached_channels);
     let mut upstream = Array::<f32>::new(cached_channels);
@@ -146,15 +183,12 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
     }
     if comptime!(lane_width > 1) { correction = plane_sum(correction); }
     if lane == 0 {
-        let delta_destination = slot * delta.stride(0) + head * delta.stride(1);
         delta[delta_destination] = correction;
     }
     let normalization_offset = slot * normalization.stride(0) + head * normalization.stride(1);
     let maximum = normalization[normalization_offset];
     let total = normalization[normalization_offset + normalization.stride(2)];
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
-    let mut edge = u32::cast_from(offsets[slot]) as usize;
-    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
     while edge < end {
         let other = u32::cast_from(edges[edge]) as usize;
         let kb = other * k.stride(0) + head * k.stride(1);
@@ -184,7 +218,6 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
         }
         edge += 1usize;
     }
-    let destination = slot * dq.stride(0) + head * dq.stride(1);
     let destination_stride = dq.stride(2);
     #[unroll]
     for channel in 0..channels {
@@ -206,6 +239,23 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
     let kb = slot * k.stride(0) + head * k.stride(1);
     let vb = slot * v.stride(0) + head * v.stride(1);
     let channels = comptime!((width + lane_width - 1) / lane_width);
+    // Every query that reads this key is listed in its own row of the symmetric graph.
+    let mut edge = u32::cast_from(offsets[slot]) as usize;
+    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
+    let key_destination = slot * dk.stride(0) + head * dk.stride(1);
+    let value_destination = slot * dv.stride(0) + head * dv.stride(1);
+    if private_self_edge::<I>(edges, slot, edge, end) {
+        let upstream = slot * grad.stride(0) + head * grad.stride(1);
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width {
+                dk[key_destination + d * dk.stride(2)] = 0.0;
+                dv[value_destination + d * dv.stride(2)] = grad[upstream + d * grad.stride(2)];
+            }
+        }
+        terminate!();
+    }
     let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
     let mut key = Array::<f32>::new(cached_channels);
     let mut value = Array::<f32>::new(cached_channels);
@@ -226,9 +276,6 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         }
     }
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
-    // Every query that reads this key, with its multiplicity: its own row of the symmetric graph.
-    let mut edge = u32::cast_from(offsets[slot]) as usize;
-    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
     while edge < end {
         let other = u32::cast_from(edges[edge]) as usize;
         let qb = other * q.stride(0) + head * q.stride(1);
@@ -268,8 +315,6 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         }
         edge += 1usize;
     }
-    let key_destination = slot * dk.stride(0) + head * dk.stride(1);
-    let value_destination = slot * dv.stride(0) + head * dv.stride(1);
     let key_stride = dk.stride(2);
     let value_stride = dv.stride(2);
     #[unroll]
@@ -382,7 +427,24 @@ impl<B: Backend + EntityGraphOps, C: CheckpointStrategy> EntityGraphOps for Auto
     }
 }
 
-pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: burn::Tensor<3>, slots: &crate::plan::SlotTensors) -> burn::Tensor<3> {
+/// Dense oracle for small graphs. The dummy self key keeps normalization defined on
+/// own-only rows, with Q, K and V replaced before any products.
+pub(crate) fn dense_graph_attention(
+    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, outside: Tensor<3, Bool>, own_only: Tensor<2, Bool>,
+) -> Tensor<4> {
+    let [batch, heads, slots, width] = q.dims();
+    let mask = own_only.reshape([batch, 1, slots, 1]).expand([batch, heads, slots, width]);
+    crate::read::exact_read(
+        q.mask_fill(mask.clone(), 0.0),
+        k.mask_fill(mask.clone(), 0.0),
+        v.clone().mask_fill(mask.clone(), 0.0),
+        outside,
+    ).mask_where(mask, v)
+}
+
+pub(crate) fn entity_graph_attention(
+    q: Tensor<3>, k: Tensor<3>, v: Tensor<3>, slots: &crate::plan::SlotTensors,
+) -> (Tensor<3>, Tensor<2, Bool>) {
     let [n, heads, width] = q.dims();
     assert!(heads > 0 && width > 0);
     assert_eq!(n, slots.batch * slots.slots_per_row);
@@ -392,38 +454,53 @@ pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: 
     for tensor in [&q, &k, &v] {
         assert_eq!(tensor.dtype(), burn::tensor::DType::F32, "entity graph reductions require FP32");
     }
+    let (batch, slots_per_row) = (slots.batch, slots.slots_per_row);
+    if n == 0 {
+        return (v, crate::plan::boolean(Vec::new(), [batch, slots_per_row], &q.device()));
+    }
     // CPU unit tests read the graph through the existing exact masked-attention oracle.
     // Production execution continues through fused CSR attention without a dense adjacency allocation.
     #[cfg(any(test,feature="cpu-oracle"))]
     if q.clone().inner().device()==burn::tensor::Device::ndarray() {
-        let (batch,slots_per_row)=(slots.batch,slots.slots_per_row);
         let offsets=slots.graph_offsets.to_data().try_to_vec_as::<i32>().expect("CPU graph offsets");
         let edges=slots.graph_edges.to_data().try_to_vec_as::<i32>().expect("CPU graph edges");
         let mut outside=vec![true;batch*slots_per_row*slots_per_row];
+        let mut own_only = Vec::with_capacity(n);
         for query in 0..n {
             let row=query/slots_per_row;
-            for &key in &edges[offsets[query] as usize..offsets[query+1] as usize] {
+            let keys = &edges[offsets[query] as usize..offsets[query+1] as usize];
+            own_only.push(keys == [query as i32]);
+            for &key in keys {
                 let key=key as usize;
                 assert_eq!(key/slots_per_row,row,"graph edge must stay in its physical row");
                 outside[query*slots_per_row+key%slots_per_row]=false;
             }
         }
-        let outside=burn::Tensor::<3,burn::tensor::Bool>::from_data(
-            burn::tensor::TensorData::new(outside,[batch,slots_per_row,slots_per_row]),&q.device());
-        let split=|tensor:burn::Tensor<3>|tensor.reshape([batch,slots_per_row,heads,width]).swap_dims(1,2);
-        return crate::read::exact_read(split(q),split(k),split(v),outside)
+        let outside=crate::plan::boolean(outside,[batch,slots_per_row,slots_per_row],&q.device());
+        let own_only=crate::plan::boolean(own_only,[batch,slots_per_row],&q.device());
+        let split=|tensor:Tensor<3>|tensor.reshape([batch,slots_per_row,heads,width]).swap_dims(1,2);
+        let output = dense_graph_attention(split(q),split(k),split(v),outside,own_only.clone())
             .swap_dims(1,2).reshape([n,heads,width]);
+        return (output, own_only);
     }
-    let (output, _) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
+    let (output, normalization) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
         q.into_dispatch(), k.into_dispatch(), v.into_dispatch(),
         slots.graph_offsets.clone().into_dispatch(), slots.graph_edges.clone().into_dispatch());
-    burn::Tensor::from_dispatch(output)
+    let own_only = Tensor::<3>::from_dispatch(normalization)
+        .narrow(1, 0, 1).narrow(2, 1, 1).lower_elem(0.0).reshape([batch, slots_per_row]);
+    (Tensor::from_dispatch(output), own_only)
 }
 
 #[cfg(test)]
 mod graph_attention_tests {
-    use super::launch_dimensions;
+    use super::{entity_graph_attention, launch_dimensions};
     use burn::cubecl::prelude::CubeDim;
+    use burn::prelude::*;
+    use dre_core::DocumentLayout;
+
+    use crate::field_state::FieldReference;
+    use crate::plan::SlotPlan;
+    use crate::pointer::{SourcePointerContext, SourcePointerDocument};
 
     #[test]
     fn graph_launch_requires_plane_operations_and_fixed_width() {
@@ -437,6 +514,99 @@ mod graph_attention_tests {
             (true, 32, 64),
         ] {
             assert_eq!(launch_dimensions(plane_ops, minimum, maximum), (1, CubeDim::new_2d(1, 32)));
+        }
+    }
+
+    #[test]
+    fn h151_off_diagonal_packed_graph_matches_f64_and_identity_adjoint_cpu() {
+        let device = Device::ndarray().autodiff();
+        let layout = DocumentLayout::packed(vec![vec![1, 1, 1]], 3);
+        let plan = SlotPlan::queries(&layout, &[vec![3, 2, 1]]).unwrap().with_slot_padding(7)
+            .permute_slots(&[vec![3, 0, 5, 1, 4, 2]]).unwrap();
+        let documents = std::array::from_fn::<_, 3, _>(|document| SourcePointerDocument {
+            row: 0, document, first_token: document, text: "a", token_offsets: &[(0, 1)],
+        });
+        let context = SourcePointerContext::new(
+            &plan, Tensor::zeros([1, 3, 1], &device), &documents, Tensor::zeros([1], &device),
+        ).unwrap();
+        let slots = FieldReference::new(&plan, &context).unwrap().slots(&plan.tensors(&device));
+        assert_eq!(slots.graph_offsets.to_data().try_to_vec_as::<i32>().unwrap(), [0, 1, 3, 4, 6, 7, 9, 10]);
+        assert_eq!(slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap(), [4, 3, 5, 2, 1, 5, 0, 1, 3, 6]);
+
+        const WIDTH: usize = 2;
+        const SLOTS: usize = 7;
+        let neighbors: [&[usize]; SLOTS] = [&[4], &[3, 5], &[2], &[1, 5], &[0], &[1, 3], &[6]];
+        let own_only = [false, false, true, false, false, false, true];
+        let offset = |slot: usize, channel: usize| slot * WIDTH + channel;
+        let query = std::array::from_fn::<_, {SLOTS * WIDTH}, _>(|index| {
+            if own_only[index / WIDTH] { f32::MAX } else { (index as f32 - 4.0) / 8.0 }
+        });
+        let key = query.map(|value| -value);
+        let mut value = std::array::from_fn::<_, { SLOTS * WIDTH }, _>(|index| {
+            if own_only[index / WIDTH] { 1e20 } else { (index as f32 + 1.0) / 4.0 }
+        });
+        value[offset(2, 0)] = -0.0;
+        let upstream = std::array::from_fn::<_, { SLOTS * WIDTH }, _>(|index| {
+            if own_only[index / WIDTH] { 1e20 } else { (index as f32 - 3.0) / 8.0 }
+        });
+        let tensor = |data: [f32; SLOTS * WIDTH]| {
+            Tensor::<3>::from_data(TensorData::new(data.to_vec(), [SLOTS, 1, WIDTH]), &device)
+        };
+        let [q, k, v] = [query, key, value].map(|data| tensor(data).require_grad());
+        let (output, bypass) = entity_graph_attention(q.clone(), k.clone(), v.clone(), &slots);
+        assert_eq!(bypass.to_data().try_to_vec_as::<bool>().unwrap(), own_only);
+
+        let mut expected = [0.0; SLOTS * WIDTH];
+        let mut expected_grads = [[0.0; SLOTS * WIDTH]; 3];
+        let scale = (WIDTH as f64).sqrt().recip();
+        for (row, keys) in neighbors.into_iter().enumerate() {
+            if own_only[row] {
+                for channel in 0..WIDTH {
+                    let index = offset(row, channel);
+                    expected[index] = f64::from(value[index]);
+                    expected_grads[2][index] = f64::from(upstream[index]);
+                }
+                continue;
+            }
+            let masses = keys.iter().map(|&other| {
+                let dot: f64 = (0..WIDTH).map(|d| {
+                    f64::from(query[offset(row, d)]) * f64::from(key[offset(other, d)])
+                }).sum();
+                (dot * scale).exp()
+            }).collect::<Vec<_>>();
+            let total: f64 = masses.iter().sum();
+            for (&other, &mass) in keys.iter().zip(&masses) {
+                for channel in 0..WIDTH {
+                    expected[offset(row, channel)] += (mass / total) * f64::from(value[offset(other, channel)]);
+                }
+            }
+            for (&other, mass) in keys.iter().zip(masses) {
+                let probability = mass / total;
+                let score_grad: f64 = (0..WIDTH).map(|d| f64::from(upstream[offset(row, d)])
+                    * (f64::from(value[offset(other, d)]) - expected[offset(row, d)])).sum();
+                for channel in 0..WIDTH {
+                    let own = offset(row, channel);
+                    let neighbor = offset(other, channel);
+                    expected_grads[0][own] += scale * probability * score_grad * f64::from(key[neighbor]);
+                    expected_grads[1][neighbor] += scale * probability * score_grad * f64::from(query[own]);
+                    expected_grads[2][neighbor] += probability * f64::from(upstream[own]);
+                }
+            }
+        }
+        let close = |actual: Vec<f32>, expected: [f64; SLOTS * WIDTH]| {
+            for (a, e) in actual.into_iter().zip(expected) {
+                assert!(a.is_finite() && (f64::from(a) - e).abs() < 1e-6, "{a} != {e}");
+            }
+        };
+        let actual = output.to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(actual[offset(2, 0)].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(actual[offset(0, 0)], value[offset(4, 0)]);
+        assert_eq!(actual[offset(4, 0)], value[offset(0, 0)]);
+        close(actual, expected);
+        let centered = output.clone() - output.detach();
+        let grads = (centered * tensor(upstream)).sum().backward();
+        for (input, expected) in [q, k, v].into_iter().zip(expected_grads) {
+            close(input.grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), expected);
         }
     }
 }

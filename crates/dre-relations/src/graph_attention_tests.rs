@@ -56,14 +56,15 @@ fn production_slots(plan: &SlotPlan, device: &Device) -> SlotTensors {
 }
 
 // Independent dense support: do not read the production CSR or repeat its range
-// construction. Interleaved real slots share their document; padding is private.
+// construction. Interleaved real slots read other slots of their document.
 fn dense_support(plan: &SlotPlan) -> Vec<bool> {
     let queries = plan.slots_per_row();
     let slots = plan.batch() * queries;
     (0..slots).flat_map(|query| (0..slots).map(move |key| {
         if query / queries != key / queries { return false; }
         match (plan.slot(query / queries, query % queries), plan.slot(key / queries, key % queries)) {
-            (Some(a), Some(b)) => a.document == b.document,
+            (Some(a), Some(b)) => a.document == b.document && (query != key
+                || plan.rows()[a.row].iter().filter(|slot| slot.document == a.document).count() == 1),
             (None, None) => query == key,
             _ => false,
         }
@@ -94,6 +95,14 @@ fn dense_reference(inputs: &[Vec<f32>; 3], upstream: &[f32], support: &[bool], e
     for i in 0..slots {
         let degree = degrees[i];
         assert!(degree > 0);
+        if degree == 1 && support[i * slots + i] {
+            for head in 0..HEADS { for channel in 0..WIDTH {
+                let offset = index(i, head, channel);
+                result.output[offset] = f64::from(value[offset]);
+                result.gradient[2][offset] = f64::from(upstream[offset]);
+            }}
+            continue;
+        }
         for head in 0..HEADS {
             let mut scores = vec![f64::NEG_INFINITY; slots];
             let mut score_error = 0.0_f64;
@@ -263,14 +272,22 @@ fn graph_csr_values_and_all_qkv_adjoints_match_dense_f64_cuda() {
     assert_eq!(base, Device::cuda(0));
     let device = base.autodiff();
     let plan = plan();
-    let elements = plan.batch() * plan.slots_per_row() * HEADS * WIDTH;
-    let upstream = (0..elements).map(|i| ((i * 7 + 3) % 23) as f32 / 16.0 - 11.0 / 16.0).collect::<Vec<_>>();
-    // The complete-document graph (symmetric), with ordinary and equal logits.
+    let queries = plan.batch() * plan.slots_per_row();
+    let elements = queries * HEADS * WIDTH;
+    let support = dense_support(&plan);
+    let own_only = |index: usize| {
+        let slot = index / (HEADS * WIDTH);
+        support[slot * queries + slot]
+    };
+    let upstream = (0..elements).map(|i| {
+        if own_only(i) { 1e20 } else { ((i * 7 + 3) % 23) as f32 / 16.0 - 11.0 / 16.0 }
+    }).collect::<Vec<_>>();
+    // Both Q·K and grad·V would overflow FP32 on the isolated rows.
     for equal_logits in [false, true] {
         let slots = production_slots(&plan, &device);
-        let support = dense_support(&plan);
         let inputs: [Vec<f32>; 3] = std::array::from_fn(|field| (0..elements).map(|i| {
-            if equal_logits && field < 2 { 4096.0 }
+            if own_only(i) { 1e20 }
+            else if equal_logits && field < 2 { 4096.0 }
             else { (((i * 13 + field * 37 + 5) as f64 * 0.017).sin() * 0.75) as f32 }
         }).collect());
         let reference = dense_reference(&inputs, &upstream, &support, equal_logits);
@@ -284,11 +301,12 @@ fn graph_csr_values_and_all_qkv_adjoints_match_dense_f64_cuda() {
         }
         for strided in [false, true] {
             let operands: [(Tensor<3>, Tensor<3>); 3] = std::array::from_fn(|field| operand(&inputs[field], strided, &device));
-            let output = entity_graph_attention(operands[0].1.clone(), operands[1].1.clone(), operands[2].1.clone(), &slots);
+            let (output, _) = entity_graph_attention(operands[0].1.clone(), operands[1].1.clone(), operands[2].1.clone(), &slots);
             let label = format!("equal_logits={equal_logits}, strided={strided}");
             compare(&output.to_data().try_to_vec_as::<f32>().unwrap(), &reference.output, &reference.output_error, &format!("output {label}"));
             let weights = Tensor::from_data(TensorData::new(upstream.clone(), output.dims()), &device);
-            let grads = (output * weights).sum().backward();
+            let centered = output.clone() - output.detach();
+            let grads = (centered * weights).sum().backward();
             for field in 0..3 {
                 let actual = operands[field].0.grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
                 let mut expected = vec![0.0; actual.len()];

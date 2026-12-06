@@ -79,7 +79,7 @@ impl SlotPlan {
     pub fn document_range(&self,row:usize,document:usize)->(usize,usize){self.document_ranges[row][document]}
     pub fn try_document_range(&self,row:usize,document:usize)->Option<(usize,usize)>{self.document_ranges.get(row)?.get(document).copied()}
     /// Upload contiguous CSR metadata with one private self edge per physical slot.
-    /// FieldReference replaces it with complete-document rows before the denoising head.
+    /// FieldReference replaces it with other-slot rows before the denoising head.
     pub fn tensors(&self,device:&Device)->SlotTensors{
         let n=self.batch*self.slots_per_row;let mut valid=vec![0.0;n];let mut first=vec![0i32;n];let mut last=vec![self.tokens as i32-1;n];
         for (row,slots) in self.rows.iter().enumerate(){for (query,slot) in slots.iter().enumerate(){let flat=row*self.slots_per_row+query;let range=self.document_range(row,slot.document);valid[flat]=1.0;first[flat]=range.0 as i32;last[flat]=range.1 as i32;}}
@@ -90,9 +90,9 @@ impl SlotPlan {
     }
 }
 /// Attention CSR rows must be nonempty and duplicate-free, stay within their physical batch
-/// row, and give padding only a private self edge. `graph_*` row i lists the keys query i reads;
-/// every graph is symmetric (complete same-document rows), so row i also lists the queries that
-/// read key i, which the key/value backward walks. Keep metadata contiguous: kernels index
+/// row. A singleton or padding has only a private self edge and reads its own value directly.
+/// `graph_*` row i lists the keys query i reads. Edges between slots are symmetric, so row i
+/// also lists the queries that read key i, which the key/value backward walks. Keep metadata contiguous: kernels index
 /// offsets/edges flat. FieldReference constructs the head's instance.
 #[derive(Debug,Clone)]
 pub struct SlotTensors {pub batch:usize,pub slots_per_row:usize,pub tokens:usize,pub slot_valid:Tensor<2>,pub slot_first:Tensor<2,Int>,pub slot_last:Tensor<2,Int>,pub graph_offsets:Tensor<1,Int>,pub graph_edges:Tensor<1,Int>}

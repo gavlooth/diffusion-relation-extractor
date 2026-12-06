@@ -1,5 +1,97 @@
 use super::*;
 
+#[test]
+fn h153_three_mention_bridge_respects_negative_edge() {
+    let [a, b, c] = [(0, 3), (4, 7), (8, 11)];
+    let cache = EntityLinkCache {
+        probabilities: [((a, b), 0.95), ((a, c), 0.01), ((b, c), 0.70)].into(),
+        ..Default::default()
+    };
+    let (groups, links) = Extractor::link_final(&[a, b, c], None, &cache, true).unwrap();
+    assert_eq!(groups, [0, 0, 1]);
+    assert_eq!(links, [(0, 1, 0.95), (0, 2, 0.01), (1, 2, 0.70)]);
+    // At equal gains the earliest pair wins. The negative edge then stops a second merge.
+    let tied = EntityLinkCache {
+        probabilities: [((a, b), 0.75), ((a, c), 0.75), ((b, c), 0.00)].into(),
+        ..Default::default()
+    };
+    assert_eq!(Extractor::link_final(&[a, b, c], None, &tied, false).unwrap().0, [0, 0, 1]);
+    let span_input = |(start_byte, end_byte)| SpanInput { start_byte, end_byte };
+    let supplied = [
+        EntityMentions { id: "ac".into(), mentions: vec![span_input(a), span_input(c)] },
+        EntityMentions { id: "b".into(), mentions: vec![span_input(b)] },
+    ];
+    let empty_cache = EntityLinkCache::default();
+    assert_eq!(
+        Extractor::link_final(&[a, b, c], Some(&supplied), &empty_cache, true).unwrap(),
+        (vec![0, 1, 0], Vec::new()),
+    );
+}
+
+#[test]
+fn h153_induced_graph_legality_is_not_inherited_by_subsets() {
+    use dre_relations::factor_constraints::{
+        ConstraintRule, ConstraintSlot, EntityFacts, OntologyConstraints, Rule, Scope,
+        SolverLimits, TypeProvenance,
+    };
+    let spans = [(0, 3), (4, 7), (8, 11)];
+    let [a, b, c] = spans;
+    let cache = EntityLinkCache {
+        probabilities: [((a, b), 0.95), ((a, c), 0.70), ((b, c), 0.01)].into(),
+        ..Default::default()
+    };
+    let labels = ["EMPTY", "toy:R", "toy:S", "toy:T"].map(str::to_owned);
+    let solver = OntologyConstraints {
+        version: 1,
+        namespace: "toy".into(),
+        rules: vec![ConstraintRule {
+            id: "exclusive".into(),
+            hard: true,
+            source: "fixture".into(),
+            exceptions: Vec::new(),
+            rule: Rule::MutualExclusion {
+                labels: vec![labels[1].clone(), labels[2].clone()],
+                scope: Scope::DirectedPair,
+            },
+        }],
+        candidates: Vec::new(),
+        notes: Vec::new(),
+    }.compile(&labels, 0).unwrap();
+    let facts = [(0, 2, 1), (2, 0, 2), (0, 1, 3), (1, 2, 2)];
+    let feasible = |members: &[usize]| {
+        let active = members.iter().flat_map(|&i| [facts[i].0, facts[i].1]).collect::<BTreeSet<_>>();
+        let local = active.iter().enumerate().map(|(i, &j)| (j, i)).collect::<BTreeMap<_, _>>();
+        let selected_spans = active.iter().map(|&i| spans[i]).collect::<Vec<_>>();
+        let (groups, _) = Extractor::link_final(&selected_spans, None, &cache, false)?;
+        let entities = active.iter().map(|&i| EntityFacts {
+            id: i.to_string(),
+            canonical_id: None,
+            types: Vec::new(),
+            provenance: TypeProvenance::Unknown,
+            types_complete: false,
+        }).collect::<Vec<_>>();
+        let slots = members.iter().map(|&i| ConstraintSlot {
+            subject: local[&facts[i].0],
+            object: local[&facts[i].1],
+        }).collect::<Vec<_>>();
+        let relations = members.iter().map(|&i| facts[i].2).collect::<Vec<_>>();
+        solver.validate_assignments(&slots, &entities, &groups, &relations).map_err(ExtractError::Output)
+    };
+    assert!(!feasible(&[0, 1]).unwrap());
+    assert!(feasible(&[0, 1, 2]).unwrap());
+    assert!(!feasible(&[0, 1, 2, 3]).unwrap());
+    let law = decision::SizeJoint::from_samples(&[vec![0, 1, 2, 3]], 4);
+    let keys = vec![vec![0]; 4];
+    let selected = selection::select(&law, &[true; 4], &keys, SolverLimits::default(), &feasible).unwrap();
+    assert_eq!(selected.chosen, [true, true, true, false]);
+    assert_eq!(selected.components[0].assignments, 16);
+    let fallback = SolverLimits { max_component_slots: 0, ..SolverLimits::default() };
+    let selected = selection::select(&law, &[true; 4], &keys, fallback, &feasible).unwrap();
+    assert_eq!(selected.chosen, [true, false, true, false]);
+    assert!(feasible(&[0, 2]).unwrap());
+    assert_eq!(Extractor::link_final(&spans, None, &cache, true).unwrap().0, [0, 0, 1]);
+}
+
 fn labels()->Vec<String>{vec!["NO_RELATION".into(),"redfm:R".into(),"redfm:S".into()]}
 fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,probability:f32)->FinalFact{
     FinalFact{query,subject,object,relation,probability}

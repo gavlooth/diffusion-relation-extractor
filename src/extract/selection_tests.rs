@@ -1,6 +1,21 @@
 use super::*;
 use dre_relations::factor_constraints::SolverLimits;
 
+#[test]
+fn h158_gfm_repair_breaks_exact_ties_by_mean_then_canonical_key() {
+    let keys = vec![vec![0]; 4];
+    let allowed = [true, true, false, false];
+    let only_one = |set: &[usize]| Ok(set.len() <= 1);
+    let limits = SolverLimits::default();
+    let law = SizeJoint::from_samples(&[vec![0], vec![1, 2, 3], vec![1, 2, 3], vec![2]], 4);
+    assert_eq!(law.column(0, 1), law.column(1, 1));
+    assert!(law.probability(1) > law.probability(0));
+    assert_eq!(select(&law, &allowed, &keys, limits, only_one).unwrap().chosen, [false, true, false, false]);
+    let law = SizeJoint::from_samples(&[vec![1], vec![0]], 4);
+    assert_eq!(law.probability(0), law.probability(1));
+    assert_eq!(select(&law, &allowed, &keys, limits, only_one).unwrap().chosen, [true, false, false, false]);
+}
+
 struct Random(u64);
 impl Random {
     fn next(&mut self)->u64 {

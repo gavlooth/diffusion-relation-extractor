@@ -1,4 +1,4 @@
-//! CPU references retain the pre-batching document reads and source-only rotary convention.
+//! CPU references for independent document reads and window-only rotary scores.
 use super::*;
 use dre_core::{BatchLayout,DocumentLayout};
 
@@ -24,18 +24,19 @@ fn rotate_reference(rotary:&RotaryEncoding,input:Tensor<4>,layout:&BatchLayout)-
     }
     result
 }
-fn legacy(model:&LocalGlobalRelayAttention,source:Tensor<3>,relays:Tensor<3>,layout:&BatchLayout)->(Tensor<3>,Tensor<3>) {
+fn document_reference(model:&LocalGlobalRelayAttention,source:Tensor<3>,relays:Tensor<3>,layout:&BatchLayout)->(Tensor<3>,Tensor<3>) {
     let [batch,tokens,_]=source.dims();let real=layout.host.document_count();let capacity=layout.host.document_capacity();
     let shape=[batch,tokens,model.heads,model.head_dim];
-    let source_q=rotate_reference(&model.rotary,dre_core::project(&model.source_query,source.clone(),model.mixed).reshape(shape).swap_dims(1,2),layout);
-    let source_k=rotate_reference(&model.rotary,dre_core::project(&model.source_key,source.clone(),model.mixed).reshape(shape).swap_dims(1,2),layout);
+    let source_q=dre_core::project(&model.source_query,source.clone(),model.mixed).reshape(shape).swap_dims(1,2);
+    let source_k=dre_core::project(&model.source_key,source.clone(),model.mixed).reshape(shape).swap_dims(1,2);
+    let window_q=rotate_reference(&model.rotary,source_q.clone(),layout);
+    let window_k=rotate_reference(&model.rotary,source_k.clone(),layout);
     let source_v=dre_core::project(&model.source_value,source,model.mixed).reshape(shape).swap_dims(1,2);
     let relays=relays.slice([0..real]);let relay_shape=[real,16,model.heads,model.head_dim];
-    // The checkpoint path rotates source Q/K only, never relay Q/K.
     let relay_q=dre_core::project(model.relay_query.as_ref().unwrap(),relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
     let relay_k=dre_core::project(&model.relay_key,relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
     let relay_v=dre_core::project(&model.relay_value,relays,model.mixed).reshape(relay_shape).swap_dims(1,2);
-    let source_output=crate::oracle::burn_source_oracle(source_q,source_k.clone(),source_v.clone(),relay_k.clone(),relay_v.clone(),layout)
+    let source_output=crate::oracle::burn_source_oracle(window_q,window_k,source_v.clone(),source_q,relay_k.clone(),relay_v.clone(),layout)
         .swap_dims(1,2).reshape([batch,tokens,model.d]);
     let mut reads=Vec::with_capacity(real);let mut document=0;
     for (row,lengths) in layout.host.documents_per_row().iter().enumerate() {
@@ -64,7 +65,7 @@ fn snapshot(model:&LocalGlobalRelayAttention,padded:bool,reference:bool,device:&
     let layout=BatchLayout::new(host_layout,device);let batch=layout.host.batch();let documents=layout.host.document_capacity();
     let source=Tensor::<3>::from_data(TensorData::new((0..batch*6*64).map(|index|((index*13+7) as f32/91.0).sin()/3.0).collect::<Vec<_>>(),[batch,6,64]),device).require_grad();
     let relays=Tensor::<3>::from_data(TensorData::new((0..documents*16*64).map(|index|((index*17+3) as f32/113.0).cos()/4.0).collect::<Vec<_>>(),[documents,16,64]),device).require_grad();
-    let (source_output,relay_output)=if reference {legacy(model,source.clone(),relays.clone(),&layout)}else{
+    let (source_output,relay_output)=if reference {document_reference(model,source.clone(),relays.clone(),&layout)}else{
         let (source,relays)=model.forward(source.clone(),relays.clone(),&layout);(source,relays.unwrap())
     };
     let source_values=host(&source_output);let relay_values=host(&relay_output);
@@ -83,6 +84,67 @@ fn snapshot(model:&LocalGlobalRelayAttention,padded:bool,reference:bool,device:&
     Snapshot {source:source_values,relays:relay_values,source_gradient:host(&source.grad(&gradients).unwrap()),relay_gradient:host(&relays.grad(&gradients).unwrap()),parameters}
 }
 fn model(device:&Device)->LocalGlobalRelayAttention {LocalGlobalRelayAttentionConfig::new().with_heads(1).with_head_dim(64).with_d(64).init(device)}
+
+#[test]
+fn h159_pre_rope_cross_attention_position_invariance_cpu() {
+    use burn::module::Param;
+
+    let device = Device::ndarray().autodiff();
+    let mut model = model(&device);
+    for linear in [
+        &mut model.source_query,
+        &mut model.source_key,
+        &mut model.source_value,
+        &mut model.source_output,
+        model.relay_query.as_mut().unwrap(),
+        &mut model.relay_key,
+        &mut model.relay_value,
+        model.relay_output.as_mut().unwrap(),
+    ] {
+        linear.weight = Param::from_tensor(Tensor::<2>::eye(64, &device));
+        linear.bias = Some(Param::from_tensor(Tensor::<1>::zeros([64], &device)));
+    }
+    let mut layout = BatchLayout::new(DocumentLayout::packed(vec![vec![3]], 3), &device);
+    let run = |positions: [i32; 3], layout: &mut BatchLayout| {
+        layout.position_ids = Tensor::from_data(TensorData::new(positions.to_vec(), [1, 3]), &device);
+        let source = Tensor::<3>::from_data(TensorData::new(
+            (0..3 * 64).map(|i| if i % 64 < 2 { (i / 64 + i % 64 + 1) as f32 } else { 0.0 }).collect::<Vec<_>>(),
+            [1, 3, 64],
+        ), &device).require_grad();
+        let relays = Tensor::<3>::from_data(TensorData::new(
+            (0..16 * 64).map(|i| if i % 64 < 2 { (i as f32 * 0.41).sin() * 2.0 } else { 0.0 }).collect::<Vec<_>>(),
+            [1, 16, 64],
+        ), &device).require_grad();
+        let (source_output, relay_output) = model.forward(source.clone(), relays.clone(), layout);
+        let relay_output = relay_output.unwrap();
+        let outputs = [host(&source_output), host(&relay_output)];
+        let gradients = (source_output.square().sum() + relay_output.square().sum()).backward();
+        let adjoints = [
+            host(&source.grad(&gradients).unwrap()),
+            host(&relays.grad(&gradients).unwrap()),
+            host(&model.source_query.weight.val().grad(&gradients).unwrap()),
+            host(&model.source_key.weight.val().grad(&gradients).unwrap()),
+        ];
+        for adjoint in &adjoints {
+            assert!(adjoint.iter().all(|value| value.is_finite()));
+            assert!(adjoint.iter().any(|value| value.abs() > 1e-5));
+        }
+        (outputs, adjoints)
+    };
+
+    let (original, original_adjoint) = run([0, 1, 2], &mut layout);
+    let (shifted, shifted_adjoint) = run([5, 6, 7], &mut layout);
+    close(&shifted[0], &original[0], "source read under common position shift", false);
+    close(&shifted[1], &original[1], "relay read under common position shift", false);
+    for (actual, expected) in shifted_adjoint.iter().zip(&original_adjoint) {
+        close(actual, expected, "adjoint under common position shift", true);
+    }
+
+    let (changed, _) = run([0, 1, 4], &mut layout);
+    assert!(changed[0].iter().zip(&original[0]).any(|(a, b)| (a - b).abs() > 1e-3));
+    close(&changed[1], &original[1], "relay read under changed relative positions", false);
+}
+
 #[test]
 fn exp004_batched_relay_read_matches_legacy_values_and_gradients_cpu() {
     let device=Device::ndarray().autodiff();let model=model(&device);

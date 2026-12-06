@@ -120,6 +120,28 @@ fn exact_joint_defers_dependent_proposals_and_keeps_a_zero_logit() {
 }
 
 #[test]
+fn h158_dependence_scores_only_the_highest_confidence_due_field_per_slot() {
+    let (a0,a1,a2,b0,b1)=(at(0,0),at(0,1),at(0,2),at(1,0),at(1,1));
+    let mut state=fixture(2,&[],&[a0,a1,a2,b0,b1]);
+    state.reveal_levels[b1.slot][b1.field]=0.1;
+    let mut law=Law::new(2,&[(a0,-0.5),(a1,-0.2),(a2,-0.2),(b0,-0.1),(b1,0.0)],&[],
+        Delta::Scripted(BTreeMap::from([(b0,0.9)])));
+    let report=reverse_call(&mut state,&mut law,&plan(2,0.5),TAU).unwrap();
+
+    assert_eq!(law.asked,[vec![b0,a1]]);
+    assert_eq!((report.due,report.candidates,report.deferred),(4,2,3));
+    assert_eq!(report.committed,[(a1,FieldValue::Value(1))]);
+    assert_eq!(report.dependence_sum,0.9);
+    for field in [a0,a2,b0] {
+        assert_eq!(state.value(field),None);
+        assert_eq!(state.reveal_level(field),1.0);
+    }
+    let last=reverse_call(&mut state,&mut law,&plan(2,0.0),TAU).unwrap();
+    assert_eq!(last.committed.iter().map(|&(field,_)|field).collect::<Vec<_>>(),[a0,a2,b0,b1]);
+    assert_eq!(law.asked.len(),1);
+}
+
+#[test]
 fn revises_without_candidates_and_can_return_a_changed_or_identical_value() {
     let (a,b)=(at(0,0),at(1,0));
     let mut state=fixture(2,&[(a,1),(b,1)],&[]);
