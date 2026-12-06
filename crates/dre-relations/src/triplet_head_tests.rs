@@ -375,8 +375,15 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let factors=read.heads.virtual_evidence.clone().unwrap();
     let lambda0=values(read.soft_mask_strength.as_ref().unwrap());
     let ln2=2.0f32.ln();
-    close_named("κ starts at softplus(0) = ln 2",&values(&factors.relation),&[ln2*lambda0[0]*0.6f32.ln(),ln2*lambda0[0]*0.3f32.ln(),ln2*lambda0[0]*0.1f32.ln(),
-        ln2*lambda0[5]*0.5f32.ln(),ln2*lambda0[5]*0.1f32.ln(),ln2*lambda0[5]*0.4f32.ln()],1e-5);
+    let relation_reference=|alpha0:f32,alpha1:f32| {
+        [[0.6f64,0.3,0.1],[0.5,0.1,0.4]].into_iter().zip([alpha0,alpha1]).flat_map(|(m,alpha)| {
+            let alpha=f64::from(alpha);
+            let positive=m[0]+m[1];
+            let centre=m[..2].iter().map(|&m|(m/positive).powf(1.0+alpha)).sum::<f64>().ln();
+            [((alpha*m[0].ln())-centre) as f32,((alpha*m[1].ln())-centre) as f32,(alpha*m[2].ln()) as f32]
+        }).collect::<Vec<_>>()
+    };
+    close_named("κ starts at softplus(0) = ln 2",&values(&factors.relation),&relation_reference(ln2*lambda0[0],ln2*lambda0[5]),1e-5);
     set(&mut fixture.head.soft_evidence,float(vec![0.5,-0.25],[2],device));
     let kappa=|x:f32| SOFT_EVIDENCE_CAP/(1.0+(SOFT_EVIDENCE_CAP/ln2-1.0)*(-x).exp());
     let (kr,ke)=(kappa(0.5),kappa(-0.25));
@@ -384,8 +391,7 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let read=fixture.run(&soft);let lambda=values(read.soft_mask_strength.as_ref().unwrap());
     let factors=read.heads.virtual_evidence.unwrap();
     let relation=values(&factors.relation);
-    close_named("relation factor",&relation,&[kr*lambda[0]*0.6f32.ln(),kr*lambda[0]*0.3f32.ln(),kr*lambda[0]*0.1f32.ln(),
-        kr*lambda[5]*0.5f32.ln(),kr*lambda[5]*0.1f32.ln(),kr*lambda[5]*0.4f32.ln()],1e-5);
+    close_named("relation factor",&relation,&relation_reference(kr*lambda[0],kr*lambda[5]),1e-5);
     let endpoint=values(&factors.endpoints.canonical[0]);
     let canonical=values(&fixture.canonical(&marginals,&base.heads.byte_conditionals).log_endpoints[0].clone().exp());
     let support=fixture.reference.maximum_support();
@@ -603,7 +609,8 @@ fn underflowed_legal_values_stay_below_unlikely_ones(device:&Device) {
     let call=fixture.head.chain_circuit.call(&fixture.context,&heads,1.0);
     let marginals=call.canonical_field_marginals(&[ChainEvidence::hidden(2)],&fixture.reference).unwrap();
     let mask=SoftMask::from_canonical(&marginals,&fixture.reference,&fixture.context);
-    let factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::ones([1,2,5],device),Tensor::ones([2],device),NO_RELATION);
+    let factors=soft_evidence_factors(&mask,&fixture.reference,&fixture.domains,&Tensor::zeros([1,2,5],device),
+        Tensor::ones([1,2,5],device),Tensor::ones([2],device),NO_RELATION).unwrap();
     let relation=values(&factors.relation);
     let unlikely_factor=relation[1];
     assert!(unlikely_factor>1e-5f32.ln()&&unlikely_factor<1e-1f32.ln(),"slot 0's relation 1 is unlikely, not impossible: {unlikely_factor}");
@@ -761,10 +768,11 @@ fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
 #[test]
 fn h146_soft_evidence_renyi_centering_and_zero_floor_ndarray() {
     let device=Device::ndarray();
-    // 1. evidence_log maps legal zero (-inf) strictly below the smallest positive log-mass (never 0.0),
+    // 1. The factor inputs put legal zeros strictly below the smallest positive log mass,
     // while keeping all-inf rows neutral (0.0) and finite rows exact.
     let logs=float(vec![0.6f32.ln(),0.4f32.ln(),f32::NEG_INFINITY, f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY],[1,2,3],&device);
-    let floored=values(&evidence_log(logs));
+    let legal=crate::plan::boolean(vec![true;6],[1,2,3],&device);
+    let floored=values(&evidence_logs(&logs,&legal).values);
     close_named("finite preserved",&floored[..2],&[0.6f32.ln(),0.4f32.ln()],1e-6);
     close_named("legal zero below min",&[floored[2]],&[0.4f32.ln()-std::f32::consts::LN_2],1e-6);
     assert!(floored[2].is_finite()&&floored[2]<floored[1],"legal zero stays finite (D2) and below positive mass");
@@ -780,11 +788,14 @@ fn h146_soft_evidence_renyi_centering_and_zero_floor_ndarray() {
         source:Tensor::zeros([1,fixture.context.none+1,fixture.context.byte_classes],&device),
     };
     let mask=fixture.soft_mask(&marginals,&bytes);
-    let zero_factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::zeros([1,2,5],&device),Tensor::ones([2],&device),NO_RELATION);
+    let revealed=Tensor::zeros([1,2,5],&device);
+    let zero_factors=soft_evidence_factors(&mask,&fixture.reference,&fixture.domains,&revealed,
+        Tensor::zeros([1,2,5],&device),Tensor::ones([2],&device),NO_RELATION).unwrap();
     assert!(values(&zero_factors.relation).iter().all(|&v|v==0.0));
     assert!(values(&zero_factors.endpoints.canonical[0]).iter().all(|&v|v==0.0));
 
-    let factors=soft_evidence_factors(&mask,&fixture.reference,Tensor::ones([1,2,5],&device)*0.8,float(vec![1.2,2.5],[2],&device),NO_RELATION);
+    let factors=soft_evidence_factors(&mask,&fixture.reference,&fixture.domains,&revealed,
+        Tensor::ones([1,2,5],&device)*0.8,float(vec![1.2,2.5],[2],&device),NO_RELATION).unwrap();
     let pos=values(&mask.positive_canonical[0]);
     let support=fixture.reference.maximum_support();
     let endpoint=values(&factors.endpoints.canonical[0]);
@@ -796,6 +807,143 @@ fn h146_soft_evidence_renyi_centering_and_zero_floor_ndarray() {
         let best=(0..support).max_by(|&a,&b|pos[slot*support+a].total_cmp(&pos[slot*support+b])).unwrap();
         assert!(canonical_factor[best].exp()>1.0,"aligned latent state gets >1 reweighting (D3): {}",canonical_factor[best].exp());
     }
+}
+
+fn h156_byte_inputs(fixture:&Fixture)->ByteConditionals {
+    let device=fixture.context.values.device();
+    ByteConditionals {
+        queries:Tensor::zeros([4,2,fixture.context.byte_classes],&device),
+        source:Tensor::zeros([1,fixture.context.none+1,fixture.context.byte_classes],&device),
+    }
+}
+
+fn h156_circuit_heads(fixture:&Fixture,log_potential:Tensor<3>,empty:usize,factors:FieldLogFactors)->HeadOutputs {
+    let device=log_potential.device();
+    let labels=log_potential.dims()[2];
+    let width=fixture.context.none+1;
+    HeadOutputs {
+        relations:Tensor::zeros([labels,2],&device),
+        relation_log_potential:log_potential,
+        no_relation:empty,
+        endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,2,width],&device)
+            .mask_fill(fixture.context.outside.clone(),f32::NEG_INFINITY)),
+        byte_conditionals:h156_byte_inputs(fixture),
+        transition_log_gates:Tensor::zeros([1,2,GROUPS,GROUPS],&device),
+        initial_log_gates:Tensor::zeros([1,2,GROUPS],&device),
+        virtual_evidence:Some(factors),
+    }
+}
+
+#[test]
+fn h156_renyi_preserves_uniform_relation_presence_cpu() {
+    let device=Device::ndarray();
+    let fixture=fixture(&device);
+    let mut mask=fixture.soft_mask(&fixture.marginals(),&h156_byte_inputs(&fixture));
+    let lambda=float(vec![0.5,0.0,0.0,0.0,0.0].repeat(2),[1,2,5],&device);
+    let revealed=Tensor::zeros([1,2,5],&device);
+    let evidence=[ChainEvidence::hidden(2)];
+    for positives in [20usize,50] {
+        let half=0.5f32.ln();
+        let mut row=vec![half-(positives as f32).ln();positives];
+        row.push(half);
+        let log_mass=float(row.repeat(2),[1,2,positives+1],&device);
+        mask.relation=log_mass.clone().exp();
+        mask.evidence_relation=log_mass.clone();
+        let domains=RelationDomains::all(&fixture.plan,positives+1,positives,&device);
+        let factors=soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda.clone(),
+            Tensor::ones([2],&device),positives).unwrap();
+        close_named("uniform identity has no leftover weight",&values(&factors.relation),
+            &vec![0.5*half;2*(positives+1)],2e-6);
+        let heads=h156_circuit_heads(&fixture,log_mass,positives,factors);
+        let call=fixture.head.chain_circuit.call(&fixture.context,&heads,1.0);
+        let posterior=call.evidence_posterior(&evidence);
+        close_named("half EMPTY from the conditioned circuit",&values(&call.field_marginals(&posterior).empty),
+            &[0.5,0.5],4e-6);
+    }
+}
+
+#[test]
+fn h156_zero_alpha_is_neutral_with_nonuniform_gradients_cpu() {
+    let device=Device::ndarray().autodiff();
+    let fixture=fixture(&device);
+    let mask=fixture.soft_mask(&fixture.marginals(),&h156_byte_inputs(&fixture)).for_device(true);
+    let alpha=Tensor::<3>::zeros([1,2,5],&device).require_grad();
+    let revealed=float([0.0;5].into_iter().chain([1.0;5]).collect(),[1,2,5],&device);
+    let factors=soft_evidence_factors(&mask,&fixture.reference,&fixture.domains,&revealed,alpha.clone(),
+        Tensor::ones([2],&device),NO_RELATION).unwrap();
+    assert!(values(&factors.relation).iter().all(|&value|value==0.0));
+    assert!(factors.endpoints.canonical.iter().all(|field|values(field).iter().all(|&value|value==0.0)));
+    let width=fixture.reference.maximum_support();
+    let probabilities=values(&mask.positive_canonical[0]);
+    let (best,&mass)=probabilities[..width].iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).unwrap();
+    let mean_log=probabilities[..width].iter().copied().filter(|&p|p>0.0)
+        .map(|p|f64::from(p)*f64::from(p).ln()).sum::<f64>();
+    let expected_endpoint=(f64::from(mass).ln()-mean_log) as f32;
+    let expected_relation=(0.6f64.ln()-(2.0/3.0)*((2.0f64/3.0).ln())-(1.0/3.0)*((1.0f64/3.0).ln())) as f32;
+    let objective=factors.relation.slice([0..1,0..2,0..1]).sum()
+        +factors.endpoints.canonical[0].clone().slice([0..1,0..2,best..best+1]).sum();
+    let gradients=values(&alpha.grad(&objective.backward()).unwrap());
+    assert!(expected_relation.abs()>0.01&&expected_endpoint.abs()>0.01);
+    close_named("zero-alpha adjoints",&gradients,&[expected_relation,expected_endpoint,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],2e-6);
+}
+
+#[test]
+fn h156_extreme_relation_tail_and_legal_zero_stay_recoverable_cpu() {
+    use crate::chain_circuit::ChainUniforms;
+    let device=Device::ndarray();
+    let fixture=fixture(&device);
+    let mut mask=fixture.soft_mask(&fixture.marginals(),&h156_byte_inputs(&fixture));
+    let inf=f32::NEG_INFINITY;
+    let half=0.5f32.ln();
+    let log=float(vec![half,-2000.0,inf,half,inf, inf,inf,inf,0.0,inf],[1,2,5],&device);
+    mask.relation=log.clone().exp();
+    mask.evidence_relation=log;
+    let withheld=mask.kept(&[false,true]);
+    assert_eq!(&values(&withheld.evidence_relation)[..5],&[0.0;5]);
+    let restored=withheld.with_owners_of(&mask,&[true,false]);
+    assert_eq!(values(&restored.evidence_relation),values(&mask.evidence_relation));
+    let domains=RelationDomains::new(&fixture.plan,&[(0,0,vec![0,1,2,3])],5,3,&device).unwrap();
+    let lambda=float(vec![0.5,0.0,0.0,0.0,0.0].repeat(2),[1,2,5],&device);
+    let revealed=Tensor::zeros([1,2,5],&device);
+    let empty_only=RelationDomains::new(&fixture.plan,&[(0,0,vec![3])],5,3,&device).unwrap();
+    let neutral=soft_evidence_factors(&mask,&fixture.reference,&empty_only,&revealed,lambda.clone(),
+        Tensor::ones([2],&device),3).unwrap();
+    assert_eq!(values(&neutral.relation),vec![0.0;10]);
+    let factor=soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda.clone(),
+        Tensor::ones([2],&device),3).unwrap();
+    let row=values(&factor.relation);
+    assert!(row[2].is_finite()&&row[2]<row[1]&&row[1]< -999.0);
+    close_named("true zero stays below the finite tail",&[row[1]-row[2]],&[0.5*std::f32::consts::LN_2],2e-4);
+    assert_eq!(row[4],0.0);
+    let floor=-0.5*std::f32::consts::LN_2;
+    close_named("all-positive-zero branch",&row[5..],&[floor,floor,floor,0.0,0.0],1e-6);
+
+    // At a fresh call the two rare values have comparable base mass.
+    let base=float(vec![-3000.0,0.0,0.0,-3000.0,inf, 0.0,0.0,0.0,0.0,inf],[1,2,5],&device);
+    let evidence=[ChainEvidence::hidden(2)];
+    for temperature in [1.0,0.1] {
+        let heads=h156_circuit_heads(&fixture,base.clone(),3,factor.clone());
+        let call=fixture.head.chain_circuit.call(&fixture.context,&heads,temperature);
+        let pass=call.condition_pass(&evidence);
+        let marginals=values(&call.field_marginals(&pass.evidence_posterior()).relation);
+        assert!(marginals[1]>0.1&&marginals[2]>0.1);
+        assert_eq!(marginals[4],0.0);
+        let mut seen=[false;2];
+        for seed in 0..16 {
+            let draw=call.sample(&pass,&ChainUniforms::from_seed(seed,call.documents()));
+            let relation=draw.documents[0].facts[0][0];
+            assert!((1..=2).contains(&relation));
+            seen[relation-1]=true;
+            if seen==[true,true] {break;}
+        }
+        assert_eq!(seen,[true,true]);
+    }
+    mask.evidence_relation=float(vec![half,-1e38,-2.0,half,inf].repeat(2),[1,2,5],&device);
+    assert!(soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda.clone(),
+        Tensor::ones([2],&device)*9.0,3).is_err());
+    mask.evidence_relation=Tensor::full([1,2,5],inf,&device);
+    assert!(soft_evidence_factors(&mask,&fixture.reference,&domains,&revealed,lambda,
+        Tensor::ones([2],&device),3).is_err());
 }
 
 impl Fixture {

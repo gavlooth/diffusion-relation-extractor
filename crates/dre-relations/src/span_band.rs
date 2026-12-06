@@ -1,18 +1,5 @@
-//! H148: Exact O(B·Q·T)-memory log-space banded span-pair marginalization (forward + backward),
-//! replacing the 54-step shifted-concat linear loop in `TripletDenoiser::heads` without allocating
-//! any `[B, Q, T, W]` 4D temporary.
-//!
-//! For each `(b, q, e)` with `start_dist: [B, Q, T]`, `band: [B, T, W]`, `oob: [1]`:
-//! ```text
-//! p_oob(e) = max(1 - sum_{w=0..min(W, e+1)} start_dist[b, q, e - w], 0)
-//! L(e) = log( sum_{w=0..min(W, e+1)} start_dist[b, q, e - w] * exp(band[b, e - w, w])
-//!           + p_oob(e) * exp(oob[0]) )
-//! ```
-//! Properties:
-//! - Exact neutrality: when `band == 0` and `oob == 0`, `L(e) == 0` identically.
-//! - Exact revealed start: when `start_dist` is one-hot at `s_0`, `L(e) == band[b, s_0, e - s_0]`
-//!   for `0 <= e - s_0 < W` and `L(e) == oob[0]` for `e < s_0` or `e - s_0 >= W`.
-//! - Zero atomics in backward across `(start_dist, band, oob)`.
+//! H157: marginalize the start law over the span band and the tied outside score.
+//! Start NONE participates in the outside mass. The caller adds zero bias at end NONE.
 
 use burn::backend::{
     Backend, TensorMetadata,
@@ -30,431 +17,672 @@ use burn::backend::{
 };
 use burn::cubecl::frontend::Tensor as View;
 use burn::cubecl::prelude::*;
-use burn::prelude::{Shape, Tensor};
+use burn::prelude::{Bool, Shape, Tensor};
 use burn::tensor::DType;
 
 use crate::cube_address::circuit_address_type;
 
-fn forward_meta(start_dist: &TensorSpec, _band: &TensorSpec, _oob: &TensorSpec) -> TensorSpec {
-    start_dist.clone()
-}
-fn bwd_start_meta(
-    start_dist: &TensorSpec,
+fn forward_meta(
+    _start: &TensorSpec,
     _band: &TensorSpec,
-    _oob: &TensorSpec,
-    _out: &TensorSpec,
-    _grad_out: &TensorSpec,
+    _outside: &TensorSpec,
+    legal: &TensorSpec,
 ) -> TensorSpec {
-    start_dist.clone()
+    legal.clone()
 }
-fn bwd_band_meta(
-    _start_dist: &TensorSpec,
+
+fn saved_meta(
+    start: &TensorSpec,
     band: &TensorSpec,
-    _out: &TensorSpec,
-    _grad_out: &TensorSpec,
-) -> TensorSpec {
-    band.clone()
+    outside: &TensorSpec,
+    legal: &TensorSpec,
+) -> (TensorSpec, TensorSpec) {
+    (forward_meta(start, band, outside, legal), legal.clone())
 }
-fn bwd_oob_meta(
-    _start_dist: &TensorSpec,
-    _band: &TensorSpec,
-    oob: &TensorSpec,
-    _out: &TensorSpec,
-    _grad_out: &TensorSpec,
-) -> TensorSpec {
-    oob.clone()
+
+fn backward_meta(
+    start: &TensorSpec,
+    band: &TensorSpec,
+    outside: &TensorSpec,
+    _legal: &TensorSpec,
+    _output: &TensorSpec,
+    _outside_mass: &TensorSpec,
+    _gradient: &TensorSpec,
+) -> (TensorSpec, TensorSpec, TensorSpec) {
+    (start.clone(), band.clone(), outside.clone())
 }
 
 #[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff, Fusion)]
 trait SpanBandOps: Backend {
     #[fusion(meta = forward_meta)]
     fn span_band_forward(
-        start_dist: FloatTensor<Self>,
+        start: FloatTensor<Self>,
         band: FloatTensor<Self>,
-        oob: FloatTensor<Self>,
+        outside: FloatTensor<Self>,
+        legal: FloatTensor<Self>,
     ) -> FloatTensor<Self>;
 
-    #[fusion(meta = bwd_start_meta)]
-    fn span_band_backward_start(
-        start_dist: FloatTensor<Self>,
+    #[fusion(meta = saved_meta)]
+    fn span_band_saved(
+        start: FloatTensor<Self>,
         band: FloatTensor<Self>,
-        oob: FloatTensor<Self>,
-        out: FloatTensor<Self>,
-        grad_out: FloatTensor<Self>,
-    ) -> FloatTensor<Self>;
+        outside: FloatTensor<Self>,
+        legal: FloatTensor<Self>,
+    ) -> (FloatTensor<Self>, FloatTensor<Self>);
 
-    #[fusion(meta = bwd_band_meta)]
-    fn span_band_backward_band(
-        start_dist: FloatTensor<Self>,
+    #[fusion(meta = backward_meta)]
+    fn span_band_backward(
+        start: FloatTensor<Self>,
         band: FloatTensor<Self>,
-        out: FloatTensor<Self>,
-        grad_out: FloatTensor<Self>,
-    ) -> FloatTensor<Self>;
-
-    #[fusion(meta = bwd_oob_meta)]
-    fn span_band_backward_oob(
-        start_dist: FloatTensor<Self>,
-        band: FloatTensor<Self>,
-        oob: FloatTensor<Self>,
-        out: FloatTensor<Self>,
-        grad_out: FloatTensor<Self>,
-    ) -> FloatTensor<Self>;
+        outside: FloatTensor<Self>,
+        legal: FloatTensor<Self>,
+        output: FloatTensor<Self>,
+        outside_mass: FloatTensor<Self>,
+        gradient: FloatTensor<Self>,
+    ) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
 }
 
-/// Exact log-space banded span-pair bias `[B, Q, T]` from `start_dist [B, Q, T]`,
-/// `band [B, T, W]`, and learned out-of-band scalar `oob [1]`.
+/// Log marginal over the normalized start law `[B,Q,T+1]` and scores `[B,T,W]`.
+/// Missing starts (all −∞) read the tied outside score. Illegal ends get zero bias.
 pub(crate) fn banded_span_bias(
-    start_dist: Tensor<3>,
+    start_log_probabilities: Tensor<3>,
     band: Tensor<3>,
     oob: Tensor<1>,
+    legal_ends: Tensor<3, Bool>,
 ) -> Tensor<3> {
-    let [b, q, t] = start_dist.dims();
-    let [bb, tb, w] = band.dims();
-    assert_eq!((b, t), (bb, tb), "start_dist [B,Q,T] and band [B,T,W] must agree on B and T");
-    assert_eq!(oob.dims(), [1], "oob must be [1]");
-    if b == 0 || q == 0 || t == 0 || w == 0 {
-        return Tensor::zeros([b, q, t], &start_dist.device());
+    let [batch, slots, tokens] = legal_ends.dims();
+    let [band_batch, band_tokens, width] = band.dims();
+    assert_eq!(start_log_probabilities.dims(), [batch, slots, tokens + 1]);
+    assert_eq!((band_batch, band_tokens), (batch, tokens));
+    assert_eq!(oob.dims(), [1]);
+    if batch == 0 || slots == 0 || tokens == 0 || width == 0 {
+        return Tensor::zeros([batch, slots, tokens], &start_log_probabilities.device());
     }
     Tensor::from_dispatch(<burn::backend::Dispatch as SpanBandOps>::span_band_forward(
-        start_dist.into_dispatch(),
+        start_log_probabilities.into_dispatch(),
         band.into_dispatch(),
         oob.into_dispatch(),
+        legal_ends.float().into_dispatch(),
     ))
+}
+
+// Tokens scanned per lane. Chunk carries expose enough independent work when few slots are live.
+const SCAN_TOKENS: usize = 32;
+
+#[cube]
+fn index3(tensor: &View<f32>, row: usize, slot: usize, token: usize) -> usize {
+    row * tensor.stride(0) + slot * tensor.stride(1) + token * tensor.stride(2)
+}
+
+#[cube]
+fn index4(tensor: &View<f32>, row: usize, slot: usize, token: usize, column: usize) -> usize {
+    index3(tensor, row, slot, token) + column * tensor.stride(3)
+}
+
+#[cube]
+fn log_add(a: f32, b: f32) -> f32 {
+    if a == f32::cast_from(f32::NEG_INFINITY) {
+        b
+    } else if b == f32::cast_from(f32::NEG_INFINITY) {
+        a
+    } else {
+        let hi = f32::max(a, b);
+        let lo = f32::min(a, b);
+        hi + (lo - hi).exp().log1p()
+    }
+}
+
+#[cube]
+fn signed_mass(log_p: f32, positive: f32, negative: f32) -> f32 {
+    if positive == negative {
+        0.0f32
+    } else if positive > negative {
+        (log_p + positive + (-(negative - positive).exp_m1()).ln()).exp()
+    } else {
+        -(log_p + negative + (-(positive - negative).exp_m1()).ln()).exp()
+    }
+}
+
+#[cube]
+fn scan_value(
+    start: &View<f32>,
+    output: &View<f32>,
+    outside: &View<f32>,
+    legal: &View<f32>,
+    gradient: &View<f32>,
+    row: usize,
+    slot: usize,
+    token: usize,
+    sign: usize,
+    #[comptime] signed: bool,
+) -> f32 {
+    if comptime!(signed) {
+        let mut term = f32::cast_from(f32::NEG_INFINITY);
+        if legal[index3(legal, row, slot, token)] != 0.0f32 {
+            let g = gradient[index3(gradient, row, slot, token)];
+            if (sign == 0usize && g > 0.0f32) || (sign == 1usize && g < 0.0f32) {
+                let value = output[index3(output, row, slot, token)];
+                if value != f32::cast_from(f32::NEG_INFINITY) {
+                    term = g.abs().ln() + (outside[0] - value);
+                }
+            }
+        }
+        term
+    } else {
+        start[index3(start, row, slot, token)]
+    }
+}
+
+// Each lane scans one chunk in both directions. A forward scan reads log p, an
+// adjoint scan reads the two signs of g in log space.
+#[cube(launch, address_type = "dynamic")]
+fn scan_chunks(
+    start: &View<f32>,
+    output: &View<f32>,
+    outside: &View<f32>,
+    legal: &View<f32>,
+    gradient: &View<f32>,
+    local: &mut View<f32>,
+    #[comptime] signed: bool,
+    #[comptime] chunk_tokens: usize,
+) {
+    let idx = ABSOLUTE_POS as usize;
+    let (rows, slots, tokens) = (local.shape(0), local.shape(1), local.shape(2));
+    let signs = local.shape(3) / 2usize;
+    let chunks = (tokens - 1usize) / chunk_tokens + 1usize;
+    if idx >= rows * slots * chunks * signs {
+        terminate!();
+    }
+    let sign = idx % signs;
+    let chunk = idx / signs % chunks;
+    let slot = idx / (signs * chunks) % slots;
+    let row = idx / (signs * chunks * slots);
+    let first = chunk * chunk_tokens;
+    let length = usize::min(tokens - first, chunk_tokens);
+    let mut prefix = f32::cast_from(f32::NEG_INFINITY);
+    let mut suffix = f32::cast_from(f32::NEG_INFINITY);
+    for offset in 0..length {
+        let left = first + offset;
+        let right = first + length - 1usize - offset;
+        prefix = log_add(
+            prefix,
+            scan_value(
+                start, output, outside, legal, gradient, row, slot, left, sign, signed,
+            ),
+        );
+        suffix = log_add(
+            suffix,
+            scan_value(
+                start, output, outside, legal, gradient, row, slot, right, sign, signed,
+            ),
+        );
+        local[index4(local, row, slot, left, 2usize * sign)] = prefix;
+        local[index4(local, row, slot, right, 2usize * sign + 1usize)] = suffix;
+    }
+}
+
+#[cube(launch, address_type = "dynamic")]
+fn scan_chunk_carries(local: &View<f32>, carry: &mut View<f32>, #[comptime] chunk_tokens: usize) {
+    let idx = ABSOLUTE_POS as usize;
+    let (rows, slots, chunks, channels) = (
+        carry.shape(0),
+        carry.shape(1),
+        carry.shape(2),
+        carry.shape(3),
+    );
+    let signs = channels / 2usize;
+    if idx >= rows * slots * signs {
+        terminate!();
+    }
+    let sign = idx % signs;
+    let slot = idx / signs % slots;
+    let row = idx / (signs * slots);
+    let tokens = local.shape(2);
+    let mut prefix = f32::cast_from(f32::NEG_INFINITY);
+    let mut suffix = f32::cast_from(f32::NEG_INFINITY);
+    let a = 2usize * sign;
+    let b = a + 1usize;
+    for chunk in 0..chunks {
+        let right = chunks - 1usize - chunk;
+        carry[index4(carry, row, slot, chunk, a)] = prefix;
+        carry[index4(carry, row, slot, right, b)] = suffix;
+        let start = chunk * chunk_tokens;
+        let last = start + usize::min(tokens - start, chunk_tokens) - 1usize;
+        prefix = log_add(prefix, local[index4(local, row, slot, last, a)]);
+        suffix = log_add(
+            suffix,
+            local[index4(local, row, slot, right * chunk_tokens, b)],
+        );
+    }
+}
+
+#[cube]
+fn scan_at(
+    local: &View<f32>,
+    carry: &View<f32>,
+    row: usize,
+    slot: usize,
+    token: usize,
+    column: usize,
+    #[comptime] chunk_tokens: usize,
+) -> f32 {
+    log_add(
+        local[index4(local, row, slot, token, column)],
+        carry[index4(carry, row, slot, token / chunk_tokens, column)],
+    )
 }
 
 #[cube(launch, address_type = "dynamic")]
 fn forward_kernel(
-    start_dist: &View<f32>,
+    start: &View<f32>,
     band: &View<f32>,
-    oob: &View<f32>,
-    out: &mut View<f32>,
+    outside: &View<f32>,
+    legal: &View<f32>,
+    local: &View<f32>,
+    carry: &View<f32>,
+    output: &mut View<f32>,
+    outside_mass: ComptimeOption<&mut View<f32>>,
+    #[comptime] chunk_tokens: usize,
 ) {
     let idx = ABSOLUTE_POS as usize;
-    let b_dim = out.shape(0);
-    let q_dim = out.shape(1);
-    let t_dim = out.shape(2);
-    if idx >= b_dim * q_dim * t_dim {
+    let (rows, slots, tokens) = (output.shape(0), output.shape(1), output.shape(2));
+    if idx >= rows * slots * tokens {
         terminate!();
     }
-    let e = idx % t_dim;
-    let bq = idx / t_dim;
-    let q = bq % q_dim;
-    let b = bq / q_dim;
-    let w_dim = band.shape(2);
-    let w_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
-
-    let s_b = b * start_dist.stride(0) + q * start_dist.stride(1);
-    let s_t = start_dist.stride(2);
-    let bn_b = b * band.stride(0);
-    let bn_t = band.stride(1);
-    let bn_w = band.stride(2);
-    let oob_val = oob[0usize];
-    let dst = b * out.stride(0) + q * out.stride(1) + e * out.stride(2);
-
-    let mut sum_p = 0.0f32;
-    for w in 0..w_max {
-        let s = e - w;
-        sum_p += start_dist[s_b + s * s_t];
-    }
-    let p_oob = if sum_p < 1.0f32 { 1.0f32 - sum_p } else { 0.0f32 };
-
-    let mut max_t = f32::cast_from(f32::NEG_INFINITY);
-    let mut has_any = 0u32;
-    if p_oob > 0.0f32 {
-        max_t = p_oob.ln() + oob_val;
-        has_any = 1u32;
-    }
-    for w2 in 0..w_max {
-        let s = e - w2;
-        let p = start_dist[s_b + s * s_t];
-        if p > 0.0f32 {
-            let t = p.ln() + band[bn_b + s * bn_t + w2 * bn_w];
-            if has_any == 0u32 || t > max_t {
-                max_t = t;
-                has_any = 1u32;
-            }
-        }
-    }
-
+    let end = idx % tokens;
+    let slot = idx / tokens % slots;
+    let row = idx / (slots * tokens);
+    let width = band.shape(2);
+    let mut log_mass = f32::cast_from(f32::NEG_INFINITY);
     let mut result = 0.0f32;
-    if has_any != 0u32 {
-        let mut acc = 0.0f32;
-        if p_oob > 0.0f32 {
-            acc += (p_oob.ln() + oob_val - max_t).exp();
+    if legal[index3(legal, row, slot, end)] != 0.0f32 {
+        // After-start suffix, too-wide prefix, and positive NONE all use the same score.
+        log_mass = start[index3(start, row, slot, tokens)];
+        if end + 1usize < tokens {
+            log_mass = log_add(
+                log_mass,
+                scan_at(local, carry, row, slot, end + 1usize, 1usize, chunk_tokens),
+            );
         }
-        for w3 in 0..w_max {
-            let s = e - w3;
-            let p = start_dist[s_b + s * s_t];
-            if p > 0.0f32 {
-                let t = p.ln() + band[bn_b + s * bn_t + w3 * bn_w];
-                acc += (t - max_t).exp();
+        if end >= width {
+            log_mass = log_add(
+                log_mass,
+                scan_at(local, carry, row, slot, end - width, 0usize, chunk_tokens),
+            );
+        }
+        if log_mass == f32::cast_from(f32::NEG_INFINITY)
+            && scan_at(
+                local,
+                carry,
+                row,
+                slot,
+                tokens - 1usize,
+                0usize,
+                chunk_tokens,
+            ) == f32::cast_from(f32::NEG_INFINITY)
+        {
+            // A revealed inactive start has no legal alias.
+            log_mass = 0.0f32;
+        }
+
+        let outside_term = log_mass + outside[0];
+        let count = usize::min(end + 1usize, width);
+        let mut maximum = outside_term;
+        for offset in 0..count {
+            let token = end - offset;
+            let p = start[index3(start, row, slot, token)];
+            if p != f32::cast_from(f32::NEG_INFINITY) {
+                maximum = f32::max(maximum, p + band[index3(band, row, token, offset)]);
             }
         }
-        result = max_t + acc.ln();
+        result = maximum;
+        if maximum != f32::cast_from(f32::NEG_INFINITY) {
+            let mut scaled = (outside_term - maximum).exp();
+            for offset in 0..count {
+                let token = end - offset;
+                let p = start[index3(start, row, slot, token)];
+                if p != f32::cast_from(f32::NEG_INFINITY) {
+                    scaled += (p + band[index3(band, row, token, offset)] - maximum).exp();
+                }
+            }
+            result = maximum + scaled.ln();
+        }
     }
-    out[dst] = result;
+    output[index3(output, row, slot, end)] = result;
+    #[comptime]
+    if let ComptimeOption::Some(outside_mass) = outside_mass {
+        outside_mass[index3(outside_mass, row, slot, end)] = log_mass;
+    }
 }
 
 #[cube(launch, address_type = "dynamic")]
 fn backward_start_kernel(
-    start_dist: &View<f32>,
+    start: &View<f32>,
     band: &View<f32>,
-    oob: &View<f32>,
-    out: &View<f32>,
-    grad_out: &View<f32>,
-    grad_start: &mut View<f32>,
+    legal: &View<f32>,
+    output: &View<f32>,
+    gradient: &View<f32>,
+    local: &View<f32>,
+    carry: &View<f32>,
+    start_gradient: &mut View<f32>,
+    #[comptime] chunk_tokens: usize,
 ) {
     let idx = ABSOLUTE_POS as usize;
-    let b_dim = start_dist.shape(0);
-    let q_dim = start_dist.shape(1);
-    let t_dim = start_dist.shape(2);
-    if idx >= b_dim * q_dim * t_dim {
+    let (rows, slots, starts) = (start.shape(0), start.shape(1), start.shape(2));
+    if idx >= rows * slots * starts {
         terminate!();
     }
-    let s = idx % t_dim;
-    let bq = idx / t_dim;
-    let q = bq % q_dim;
-    let b = bq / q_dim;
-    let w_dim = band.shape(2);
-    let oob_val = oob[0usize];
-
-    let s_b = b * start_dist.stride(0) + q * start_dist.stride(1);
-    let s_t = start_dist.stride(2);
-    let o_b = b * out.stride(0) + q * out.stride(1);
-    let o_t = out.stride(2);
-    let g_b = b * grad_out.stride(0) + q * grad_out.stride(1);
-    let g_t = grad_out.stride(2);
-    let bn_b = b * band.stride(0);
-    let bn_t = band.stride(1);
-    let bn_w = band.stride(2);
-    let dst = b * grad_start.stride(0) + q * grad_start.stride(1) + s * grad_start.stride(2);
-
-    let w_lim = if t_dim - s < w_dim { t_dim - s } else { w_dim };
-    let mut gs = 0.0f32;
-    for w in 0..w_lim {
-        let e = s + w;
-        let g_val = grad_out[g_b + e * g_t];
-        if g_val != 0.0f32 {
-            let l_val = out[o_b + e * o_t];
-            let b_val = band[bn_b + s * bn_t + w * bn_w];
-            let ew_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
-            let mut sp = 0.0f32;
-            for k in 0..ew_max {
-                sp += start_dist[s_b + (e - k) * s_t];
-            }
-            let diff_b = b_val - l_val;
-            let clamped_b = if diff_b > 80.0f32 { 80.0f32 } else { diff_b };
-            let mut term = clamped_b.exp();
-            if sp < 1.0f32 {
-                let diff_o = oob_val - l_val;
-                let clamped_o = if diff_o > 80.0f32 { 80.0f32 } else { diff_o };
-                term -= clamped_o.exp();
-            }
-            gs += g_val * term;
+    let token = idx % starts;
+    let slot = idx / starts % slots;
+    let row = idx / (starts * slots);
+    let tokens = starts - 1usize;
+    let width = band.shape(2);
+    let log_p = start[index3(start, row, slot, token)];
+    let mut value = 0.0f32;
+    if log_p != f32::cast_from(f32::NEG_INFINITY) {
+        let mut positive = f32::cast_from(f32::NEG_INFINITY);
+        let mut negative = f32::cast_from(f32::NEG_INFINITY);
+        if token > 0usize {
+            positive = scan_at(
+                local,
+                carry,
+                row,
+                slot,
+                token - 1usize,
+                0usize,
+                chunk_tokens,
+            );
+            negative = scan_at(
+                local,
+                carry,
+                row,
+                slot,
+                token - 1usize,
+                2usize,
+                chunk_tokens,
+            );
         }
-    }
-    grad_start[dst] = gs;
-}
-
-#[cube(launch, address_type = "dynamic")]
-fn backward_oob_elem_kernel(
-    start_dist: &View<f32>,
-    band: &View<f32>,
-    oob: &View<f32>,
-    out: &View<f32>,
-    grad_out: &View<f32>,
-    grad_oob_elem: &mut View<f32>,
-) {
-    let idx = ABSOLUTE_POS as usize;
-    let b_dim = start_dist.shape(0);
-    let q_dim = start_dist.shape(1);
-    let t_dim = start_dist.shape(2);
-    if idx >= b_dim * q_dim * t_dim {
-        terminate!();
-    }
-    let e = idx % t_dim;
-    let bq = idx / t_dim;
-    let q = bq % q_dim;
-    let b = bq / q_dim;
-    let w_dim = band.shape(2);
-    let oob_val = oob[0usize];
-    let s_b = b * start_dist.stride(0) + q * start_dist.stride(1);
-    let s_t = start_dist.stride(2);
-    let dst = b * grad_oob_elem.stride(0) + q * grad_oob_elem.stride(1) + e * grad_oob_elem.stride(2);
-
-    let w_max = if e + 1usize < w_dim { e + 1usize } else { w_dim };
-    let mut sum_p = 0.0f32;
-    for w in 0..w_max {
-        sum_p += start_dist[s_b + (e - w) * s_t];
-    }
-    let p_oob = if sum_p < 1.0f32 { 1.0f32 - sum_p } else { 0.0f32 };
-    let mut val = 0.0f32;
-    if p_oob > 0.0f32 {
-        let g_e = grad_out[b * grad_out.stride(0) + q * grad_out.stride(1) + e * grad_out.stride(2)];
-        if g_e != 0.0f32 {
-            let l_e = out[b * out.stride(0) + q * out.stride(1) + e * out.stride(2)];
-            val = g_e * (p_oob.ln() + oob_val - l_e).exp();
+        if token < tokens && width < tokens - token {
+            positive = log_add(
+                positive,
+                scan_at(local, carry, row, slot, token + width, 1usize, chunk_tokens),
+            );
+            negative = log_add(
+                negative,
+                scan_at(local, carry, row, slot, token + width, 3usize, chunk_tokens),
+            );
         }
-    }
-    grad_oob_elem[dst] = val;
-}
-
-#[cube(launch, address_type = "dynamic")]
-fn backward_band_kernel(
-    start_dist: &View<f32>,
-    band: &View<f32>,
-    out: &View<f32>,
-    grad_out: &View<f32>,
-    grad_band: &mut View<f32>,
-) {
-    let idx = ABSOLUTE_POS as usize;
-    let b_dim = band.shape(0);
-    let t_dim = band.shape(1);
-    let w_dim = band.shape(2);
-    if idx >= b_dim * t_dim * w_dim {
-        terminate!();
-    }
-    let w = idx % w_dim;
-    let bt = idx / w_dim;
-    let s = bt % t_dim;
-    let b = bt / t_dim;
-    let e = s + w;
-    let dst = b * grad_band.stride(0) + s * grad_band.stride(1) + w * grad_band.stride(2);
-
-    let mut gb = 0.0f32;
-    if e < t_dim {
-        let q_dim = start_dist.shape(1);
-        let b_val = band[b * band.stride(0) + s * band.stride(1) + w * band.stride(2)];
-        let s_b = b * start_dist.stride(0) + s * start_dist.stride(2);
-        let s_q = start_dist.stride(1);
-        let o_b = b * out.stride(0) + e * out.stride(2);
-        let o_q = out.stride(1);
-        let g_b = b * grad_out.stride(0) + e * grad_out.stride(2);
-        let g_q = grad_out.stride(1);
-        for q in 0..q_dim {
-            let p = start_dist[s_b + q * s_q];
-            if p > 0.0f32 {
-                let g_val = grad_out[g_b + q * g_q];
-                if g_val != 0.0f32 {
-                    let l_val = out[o_b + q * o_q];
-                    gb += g_val * (p.ln() + b_val - l_val).exp();
+        // Add log p before exponentiating either sign. NONE reads the full preceding-end scan.
+        value = signed_mass(log_p, positive, negative);
+        let count = usize::min(tokens - token, width);
+        for offset in 0..count {
+            let end = token + offset;
+            if legal[index3(legal, row, slot, end)] != 0.0f32 {
+                let g = gradient[index3(gradient, row, slot, end)];
+                let z = output[index3(output, row, slot, end)];
+                if g != 0.0f32 && z != f32::cast_from(f32::NEG_INFINITY) {
+                    value += g * (log_p + band[index3(band, row, token, offset)] - z).exp();
                 }
             }
         }
     }
-    grad_band[dst] = gb;
+    start_gradient[index3(start_gradient, row, slot, token)] = value;
 }
 
-fn grid(like: &CubeTensor, count: usize) -> CubeCount {
+#[cube(launch, address_type = "dynamic")]
+fn backward_band_kernel(
+    start: &View<f32>,
+    band: &View<f32>,
+    legal: &View<f32>,
+    output: &View<f32>,
+    gradient: &View<f32>,
+    band_gradient: &mut View<f32>,
+) {
+    let idx = ABSOLUTE_POS as usize;
+    let (rows, tokens, width) = (band.shape(0), band.shape(1), band.shape(2));
+    if idx >= rows * tokens * width {
+        terminate!();
+    }
+    let offset = idx % width;
+    let token = idx / width % tokens;
+    let row = idx / (width * tokens);
+    let mut value = 0.0f32;
+    if offset < tokens - token {
+        let end = token + offset;
+        let slots = start.shape(1);
+        for slot in 0..slots {
+            if legal[index3(legal, row, slot, end)] != 0.0f32 {
+                let p = start[index3(start, row, slot, token)];
+                let g = gradient[index3(gradient, row, slot, end)];
+                let z = output[index3(output, row, slot, end)];
+                if p != f32::cast_from(f32::NEG_INFINITY)
+                    && g != 0.0f32
+                    && z != f32::cast_from(f32::NEG_INFINITY)
+                {
+                    value += g * (p + band[index3(band, row, token, offset)] - z).exp();
+                }
+            }
+        }
+    }
+    band_gradient[index3(band_gradient, row, token, offset)] = value;
+}
+
+#[cube(launch, address_type = "dynamic")]
+fn backward_outside_kernel(
+    outside: &View<f32>,
+    outside_mass: &View<f32>,
+    output: &View<f32>,
+    gradient: &View<f32>,
+    outside_gradient: &mut View<f32>,
+) {
+    let idx = ABSOLUTE_POS as usize;
+    let (rows, slots, tokens) = (output.shape(0), output.shape(1), output.shape(2));
+    if idx >= rows * slots * tokens {
+        terminate!();
+    }
+    let end = idx % tokens;
+    let slot = idx / tokens % slots;
+    let row = idx / (slots * tokens);
+    let mass = outside_mass[index3(outside_mass, row, slot, end)];
+    let mut value = 0.0f32;
+    if mass != f32::cast_from(f32::NEG_INFINITY) {
+        let g = gradient[index3(gradient, row, slot, end)];
+        let z = output[index3(output, row, slot, end)];
+        if g != 0.0f32 && z != f32::cast_from(f32::NEG_INFINITY) {
+            value = g * (mass + outside[0] - z).exp();
+        }
+    }
+    outside_gradient[index3(outside_gradient, row, slot, end)] = value;
+}
+
+fn grid(like: &CubeTensor, count: usize, lanes: usize) -> CubeCount {
     let (max_x, max_y, _) = like.client.properties().hardware.max_cube_count;
-    let blocks = count.div_ceil(256);
-    let x = blocks.min(max_x.min(u16::MAX as u32) as usize).max(1);
-    let y = blocks.div_ceil(x).max(1);
+    let blocks = count.div_ceil(lanes);
+    let y = blocks.div_ceil(max_x as usize);
+    let x = blocks.div_ceil(y);
     assert!(y <= max_y as usize);
     CubeCount::Static(x as u32, y as u32, 1)
 }
 
+fn scan_cube(
+    start: &CubeTensor,
+    output: &CubeTensor,
+    outside: &CubeTensor,
+    legal: &CubeTensor,
+    gradient: &CubeTensor,
+    signed: bool,
+) -> (CubeTensor, CubeTensor) {
+    let [rows, slots, tokens] = legal.shape().dims();
+    let signs = if signed { 2 } else { 1 };
+    let chunks = tokens.div_ceil(SCAN_TOKENS);
+    let alloc =
+        |shape| CubeBackend::float_empty(Shape::new(shape), &legal.device, DType::F32.into());
+    let local = alloc([rows, slots, tokens, signs * 2]);
+    let carry = alloc([rows, slots, chunks, signs * 2]);
+    let scan_lanes = 64;
+    let address = circuit_address_type([start, output, outside, legal, gradient, &local, &carry]);
+    scan_chunks::launch(
+        &legal.client,
+        grid(legal, rows * slots * chunks * signs, scan_lanes),
+        CubeDim::new_1d(scan_lanes as u32),
+        address,
+        start.clone().into_tensor_arg(),
+        output.clone().into_tensor_arg(),
+        outside.clone().into_tensor_arg(),
+        legal.clone().into_tensor_arg(),
+        gradient.clone().into_tensor_arg(),
+        local.clone().into_tensor_arg(),
+        signed,
+        SCAN_TOKENS,
+    );
+    scan_chunk_carries::launch(
+        &legal.client,
+        grid(legal, rows * slots * signs, scan_lanes),
+        CubeDim::new_1d(scan_lanes as u32),
+        address,
+        local.clone().into_tensor_arg(),
+        carry.clone().into_tensor_arg(),
+        SCAN_TOKENS,
+    );
+    (local, carry)
+}
+
+fn forward_cube(
+    start: CubeTensor,
+    band: CubeTensor,
+    outside: CubeTensor,
+    legal: CubeTensor,
+    save: bool,
+) -> (CubeTensor, Option<CubeTensor>) {
+    let output = CubeBackend::float_empty(legal.shape(), &legal.device, DType::F32.into());
+    let outside_mass =
+        save.then(|| CubeBackend::float_empty(legal.shape(), &legal.device, DType::F32.into()));
+    let (local, carry) = scan_cube(&start, &start, &outside, &legal, &start, false);
+    let address = circuit_address_type([&start, &band, &outside, &legal, &local, &carry, &output])
+        .max(
+            outside_mass
+                .as_ref()
+                .map_or(AddressType::U32, |mass| circuit_address_type([mass])),
+        );
+    forward_kernel::launch(
+        &legal.client,
+        grid(&legal, legal.shape().num_elements(), 256),
+        CubeDim::new_1d(256),
+        address,
+        start.into_tensor_arg(),
+        band.into_tensor_arg(),
+        outside.into_tensor_arg(),
+        legal.clone().into_tensor_arg(),
+        local.into_tensor_arg(),
+        carry.into_tensor_arg(),
+        output.clone().into_tensor_arg(),
+        outside_mass
+            .as_ref()
+            .map(|mass| mass.clone().into_tensor_arg())
+            .into(),
+        SCAN_TOKENS,
+    );
+    (output, outside_mass)
+}
+
 impl SpanBandOps for CubeBackend {
     fn span_band_forward(
-        start_dist: CubeTensor,
+        start: CubeTensor,
         band: CubeTensor,
-        oob: CubeTensor,
+        outside: CubeTensor,
+        legal: CubeTensor,
     ) -> CubeTensor {
-        let out = Self::float_empty(start_dist.shape(), &start_dist.device, DType::F32.into());
-        let total = out.shape().num_elements();
-        if total > 0 {
-            let address = circuit_address_type([&start_dist, &band, &oob, &out]);
-            forward_kernel::launch(
-                &out.client,
-                grid(&out, total),
-                CubeDim::new_1d(256),
-                address,
-                start_dist.into_tensor_arg(),
-                band.into_tensor_arg(),
-                oob.into_tensor_arg(),
-                out.clone().into_tensor_arg(),
-            );
-        }
-        out
+        forward_cube(start, band, outside, legal, false).0
     }
 
-    fn span_band_backward_start(
-        start_dist: CubeTensor,
+    fn span_band_saved(
+        start: CubeTensor,
         band: CubeTensor,
-        oob: CubeTensor,
-        out: CubeTensor,
-        grad_out: CubeTensor,
-    ) -> CubeTensor {
-        let grad_start = Self::float_empty(start_dist.shape(), &start_dist.device, DType::F32.into());
-        let total = grad_start.shape().num_elements();
-        if total > 0 {
-            let address = circuit_address_type([&start_dist, &band, &oob, &out, &grad_out, &grad_start]);
-            backward_start_kernel::launch(
-                &grad_start.client,
-                grid(&grad_start, total),
-                CubeDim::new_1d(256),
-                address,
-                start_dist.into_tensor_arg(),
-                band.into_tensor_arg(),
-                oob.into_tensor_arg(),
-                out.into_tensor_arg(),
-                grad_out.into_tensor_arg(),
-                grad_start.clone().into_tensor_arg(),
-            );
-        }
-        grad_start
+        outside: CubeTensor,
+        legal: CubeTensor,
+    ) -> (CubeTensor, CubeTensor) {
+        let (output, outside_mass) = forward_cube(start, band, outside, legal, true);
+        (
+            output,
+            outside_mass.expect("tracked span band saves the outside log mass"),
+        )
     }
 
-    fn span_band_backward_band(
-        start_dist: CubeTensor,
+    fn span_band_backward(
+        start: CubeTensor,
         band: CubeTensor,
-        out: CubeTensor,
-        grad_out: CubeTensor,
-    ) -> CubeTensor {
-        let grad_band = Self::float_empty(band.shape(), &band.device, DType::F32.into());
-        let total = grad_band.shape().num_elements();
-        if total > 0 {
-            let address = circuit_address_type([&start_dist, &band, &out, &grad_out, &grad_band]);
-            backward_band_kernel::launch(
-                &grad_band.client,
-                grid(&grad_band, total),
-                CubeDim::new_1d(256),
-                address,
-                start_dist.into_tensor_arg(),
-                band.into_tensor_arg(),
-                out.into_tensor_arg(),
-                grad_out.into_tensor_arg(),
-                grad_band.clone().into_tensor_arg(),
-            );
-        }
-        grad_band
-    }
-
-    fn span_band_backward_oob(
-        start_dist: CubeTensor,
-        band: CubeTensor,
-        oob: CubeTensor,
-        out: CubeTensor,
-        grad_out: CubeTensor,
-    ) -> CubeTensor {
-        let grad_oob_elem = Self::float_empty(start_dist.shape(), &start_dist.device, DType::F32.into());
-        let total = grad_oob_elem.shape().num_elements();
-        if total > 0 {
-            let address = circuit_address_type([&start_dist, &band, &oob, &out, &grad_out, &grad_oob_elem]);
-            backward_oob_elem_kernel::launch(
-                &grad_oob_elem.client,
-                grid(&grad_oob_elem, total),
-                CubeDim::new_1d(256),
-                address,
-                start_dist.into_tensor_arg(),
-                band.into_tensor_arg(),
-                oob.into_tensor_arg(),
-                out.into_tensor_arg(),
-                grad_out.into_tensor_arg(),
-                grad_oob_elem.clone().into_tensor_arg(),
-            );
-        }
-        Self::float_reshape(Self::float_sum(grad_oob_elem), Shape::new([1]))
+        outside: CubeTensor,
+        legal: CubeTensor,
+        output: CubeTensor,
+        outside_mass: CubeTensor,
+        gradient: CubeTensor,
+    ) -> (CubeTensor, CubeTensor, CubeTensor) {
+        let (local, carry) = scan_cube(&start, &output, &outside, &legal, &gradient, true);
+        let alloc =
+            |like: &CubeTensor| Self::float_empty(like.shape(), &like.device, DType::F32.into());
+        let (start_gradient, band_gradient, outside_gradient) =
+            (alloc(&start), alloc(&band), alloc(&output));
+        let client = &legal.client;
+        let launch_grid = |like: &CubeTensor| grid(like, like.shape().num_elements(), 256);
+        let threads = CubeDim::new_1d(256);
+        backward_start_kernel::launch(
+            client,
+            launch_grid(&start_gradient),
+            threads,
+            circuit_address_type([
+                &start,
+                &band,
+                &legal,
+                &output,
+                &gradient,
+                &local,
+                &carry,
+                &start_gradient,
+            ]),
+            start.clone().into_tensor_arg(),
+            band.clone().into_tensor_arg(),
+            legal.clone().into_tensor_arg(),
+            output.clone().into_tensor_arg(),
+            gradient.clone().into_tensor_arg(),
+            local.into_tensor_arg(),
+            carry.into_tensor_arg(),
+            start_gradient.clone().into_tensor_arg(),
+            SCAN_TOKENS,
+        );
+        backward_band_kernel::launch(
+            client,
+            launch_grid(&band_gradient),
+            threads,
+            circuit_address_type([&start, &band, &legal, &output, &gradient, &band_gradient]),
+            start.into_tensor_arg(),
+            band.into_tensor_arg(),
+            legal.clone().into_tensor_arg(),
+            output.clone().into_tensor_arg(),
+            gradient.clone().into_tensor_arg(),
+            band_gradient.clone().into_tensor_arg(),
+        );
+        backward_outside_kernel::launch(
+            client,
+            launch_grid(&outside_gradient),
+            threads,
+            circuit_address_type([
+                &outside,
+                &outside_mass,
+                &output,
+                &gradient,
+                &outside_gradient,
+            ]),
+            outside.into_tensor_arg(),
+            outside_mass.into_tensor_arg(),
+            output.into_tensor_arg(),
+            gradient.into_tensor_arg(),
+            outside_gradient.clone().into_tensor_arg(),
+        );
+        (
+            start_gradient,
+            band_gradient,
+            Self::float_reshape(Self::float_sum(outside_gradient), Shape::new([1])),
+        )
     }
 }
 
@@ -464,187 +692,213 @@ mod ndarray_impl {
     use burn::backend::{NdArray, ndarray::NdArrayTensor};
     use burn::tensor::TensorData;
 
-    fn to_f32(t: &NdArrayTensor) -> Vec<f32> {
-        let NdArrayTensor::F32(arr) = t else {
-            panic!("expected F32 NdArrayTensor");
+    fn values(tensor: &NdArrayTensor) -> Vec<f32> {
+        let NdArrayTensor::F32(array) = tensor else {
+            panic!("span band expects FP32");
         };
-        arr.view().iter().copied().collect()
+        array.view().iter().copied().collect()
     }
 
-    fn from_f32(values: Vec<f32>, shape: impl Into<Shape>) -> NdArrayTensor {
+    fn tensor(values: Vec<f32>, shape: impl Into<Shape>) -> NdArrayTensor {
         NdArray::float_from_data(TensorData::new(values, shape), &Default::default())
+    }
+
+    fn log_add(a: f32, b: f32) -> f32 {
+        if a == f32::NEG_INFINITY {
+            return b;
+        }
+        if b == f32::NEG_INFINITY {
+            return a;
+        }
+        let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+        hi + (lo - hi).exp().ln_1p()
+    }
+
+    fn signed_mass(log_p: f32, positive: f32, negative: f32) -> f32 {
+        if positive == negative {
+            return 0.0;
+        }
+        let (hi, lo, sign) = if positive > negative {
+            (positive, negative, 1.0)
+        } else {
+            (negative, positive, -1.0)
+        };
+        sign * (log_p + hi + (-(lo - hi).exp_m1()).ln()).exp()
+    }
+
+    // Exclusive prefix [0, i) and inclusive suffix [i, tokens) at each boundary.
+    fn scans(tokens: usize, value: impl Fn(usize) -> f32) -> (Vec<f32>, Vec<f32>) {
+        let mut prefix = vec![f32::NEG_INFINITY; tokens + 1];
+        let mut suffix = vec![f32::NEG_INFINITY; tokens + 1];
+        for i in 0..tokens {
+            let from_right = tokens - 1 - i;
+            prefix[i + 1] = log_add(prefix[i], value(i));
+            suffix[from_right] = log_add(suffix[from_right + 1], value(from_right));
+        }
+        (prefix, suffix)
+    }
+
+    fn forward(
+        start: NdArrayTensor,
+        band: NdArrayTensor,
+        outside: NdArrayTensor,
+        legal: NdArrayTensor,
+        save: bool,
+    ) -> (NdArrayTensor, Option<NdArrayTensor>) {
+        let [rows, slots, tokens] = legal.shape().dims();
+        let width = band.shape()[2];
+        let (start, band, outside, legal) = (
+            values(&start),
+            values(&band),
+            values(&outside)[0],
+            values(&legal),
+        );
+        let mut output = vec![0.0; rows * slots * tokens];
+        let mut outside_mass = save.then(|| vec![f32::NEG_INFINITY; output.len()]);
+        for query in 0..rows * slots {
+            let row = query / slots;
+            let start = &start[query * (tokens + 1)..][..tokens + 1];
+            let end_base = query * tokens;
+            let (prefix, suffix) = scans(tokens, |i| start[i]);
+            for end in 0..tokens {
+                if legal[end_base + end] == 0.0 {
+                    continue;
+                }
+                let first = (end + 1).saturating_sub(width);
+                let mut log_mass = log_add(log_add(start[tokens], suffix[end + 1]), prefix[first]);
+                if log_mass == f32::NEG_INFINITY && prefix[tokens] == f32::NEG_INFINITY {
+                    log_mass = 0.0;
+                }
+                if let Some(outside_mass) = &mut outside_mass {
+                    outside_mass[end_base + end] = log_mass;
+                }
+                let term = |token: usize| {
+                    start[token] + band[(row * tokens + token) * width + end - token]
+                };
+                let score = log_mass + outside;
+                let maximum = (first..=end)
+                    .rev()
+                    .filter(|&token| start[token] != f32::NEG_INFINITY)
+                    .map(term)
+                    .fold(score, f32::max);
+                let result = if maximum == f32::NEG_INFINITY {
+                    maximum
+                } else {
+                    let scaled = (first..=end)
+                        .rev()
+                        .filter(|&token| start[token] != f32::NEG_INFINITY)
+                        .map(|token| (term(token) - maximum).exp())
+                        .fold((score - maximum).exp(), |sum, term| sum + term);
+                    maximum + scaled.ln()
+                };
+                output[end_base + end] = result;
+            }
+        }
+        let shape = [rows, slots, tokens];
+        (
+            tensor(output, shape),
+            outside_mass.map(|values| tensor(values, shape)),
+        )
     }
 
     impl SpanBandOps for NdArray {
         fn span_band_forward(
-            start_dist: NdArrayTensor,
+            start: NdArrayTensor,
             band: NdArrayTensor,
-            oob: NdArrayTensor,
+            outside: NdArrayTensor,
+            legal: NdArrayTensor,
         ) -> NdArrayTensor {
-            let [b_dim, q_dim, t_dim] = start_dist.shape().dims();
-            let [_, _, w_dim] = band.shape().dims();
-            let sd = to_f32(&start_dist);
-            let bn = to_f32(&band);
-            let oob_val = to_f32(&oob)[0];
-            let mut out = vec![0.0f32; b_dim * q_dim * t_dim];
-            for b in 0..b_dim {
-                for q in 0..q_dim {
-                    let s_base = (b * q_dim + q) * t_dim;
-                    for e in 0..t_dim {
-                        let w_max = w_dim.min(e + 1);
-                        let mut sum_p = 0.0f32;
-                        for w in 0..w_max {
-                            sum_p += sd[s_base + (e - w)];
-                        }
-                        let p_oob = (1.0 - sum_p).max(0.0);
-                        let mut max_t = f32::NEG_INFINITY;
-                        if p_oob > 0.0 {
-                            max_t = p_oob.ln() + oob_val;
-                        }
-                        for w in 0..w_max {
-                            let s = e - w;
-                            let p = sd[s_base + s];
-                            if p > 0.0 {
-                                let t = p.ln() + bn[(b * t_dim + s) * w_dim + w];
-                                if t > max_t {
-                                    max_t = t;
-                                }
-                            }
-                        }
-                        if max_t.is_finite() {
-                            let mut acc = if p_oob > 0.0 {
-                                (p_oob.ln() + oob_val - max_t).exp()
-                            } else {
-                                0.0
-                            };
-                            for w in 0..w_max {
-                                let s = e - w;
-                                let p = sd[s_base + s];
-                                if p > 0.0 {
-                                    let t = p.ln() + bn[(b * t_dim + s) * w_dim + w];
-                                    acc += (t - max_t).exp();
-                                }
-                            }
-                            out[s_base + e] = max_t + acc.ln();
-                        }
-                    }
-                }
-            }
-            from_f32(out, [b_dim, q_dim, t_dim])
+            forward(start, band, outside, legal, false).0
         }
 
-        fn span_band_backward_start(
-            start_dist: NdArrayTensor,
+        fn span_band_saved(
+            start: NdArrayTensor,
             band: NdArrayTensor,
-            oob: NdArrayTensor,
-            out: NdArrayTensor,
-            grad_out: NdArrayTensor,
-        ) -> NdArrayTensor {
-            let [b_dim, q_dim, t_dim] = start_dist.shape().dims();
-            let [_, _, w_dim] = band.shape().dims();
-            let sd = to_f32(&start_dist);
-            let bn = to_f32(&band);
-            let oob_val = to_f32(&oob)[0];
-            let l_out = to_f32(&out);
-            let g_out = to_f32(&grad_out);
-            let mut g_start = vec![0.0f32; b_dim * q_dim * t_dim];
-            for b in 0..b_dim {
-                for q in 0..q_dim {
-                    let s_base = (b * q_dim + q) * t_dim;
-                    for e in 0..t_dim {
-                        let w_max = w_dim.min(e + 1);
-                        let mut sum_p = 0.0f32;
-                        for w in 0..w_max {
-                            sum_p += sd[s_base + (e - w)];
+            outside: NdArrayTensor,
+            legal: NdArrayTensor,
+        ) -> (NdArrayTensor, NdArrayTensor) {
+            let (output, outside_mass) = forward(start, band, outside, legal, true);
+            (
+                output,
+                outside_mass.expect("tracked span band saves the outside log mass"),
+            )
+        }
+
+        fn span_band_backward(
+            start: NdArrayTensor,
+            band: NdArrayTensor,
+            outside: NdArrayTensor,
+            legal: NdArrayTensor,
+            output: NdArrayTensor,
+            outside_mass: NdArrayTensor,
+            gradient: NdArrayTensor,
+        ) -> (NdArrayTensor, NdArrayTensor, NdArrayTensor) {
+            let [rows, slots, tokens] = legal.shape().dims();
+            let width = band.shape()[2];
+            let (start, band, outside, legal) = (
+                values(&start),
+                values(&band),
+                values(&outside)[0],
+                values(&legal),
+            );
+            let (output, outside_mass, gradient) =
+                (values(&output), values(&outside_mass), values(&gradient));
+            let mut start_gradient = vec![0.0; start.len()];
+            let mut band_gradient = vec![0.0; band.len()];
+            let mut outside_gradient = 0.0;
+            for query in 0..rows * slots {
+                let row = query / slots;
+                let start_base = query * (tokens + 1);
+                let end_base = query * tokens;
+                let active_end = |i| legal[i] != 0.0 && output[i] != f32::NEG_INFINITY;
+                let scan = |sign: f32| {
+                    scans(tokens, |end| {
+                        let i = end_base + end;
+                        if active_end(i) && gradient[i] * sign > 0.0 {
+                            gradient[i].abs().ln() + (outside - output[i])
+                        } else {
+                            f32::NEG_INFINITY
                         }
-                        let oob_active = sum_p < 1.0;
-                        let g = g_out[s_base + e];
-                        if g == 0.0 {
+                    })
+                };
+                let (positive_before, positive_after) = scan(1.0);
+                let (negative_before, negative_after) = scan(-1.0);
+                for token in 0..=tokens {
+                    let p = start[start_base + token];
+                    if p == f32::NEG_INFINITY {
+                        continue;
+                    }
+                    let from = (token + width).min(tokens);
+                    let mut adjoint = signed_mass(
+                        p,
+                        log_add(positive_before[token], positive_after[from]),
+                        log_add(negative_before[token], negative_after[from]),
+                    );
+                    for end in token..from {
+                        let i = end_base + end;
+                        if !active_end(i) || gradient[i] == 0.0 {
                             continue;
                         }
-                        let l = l_out[s_base + e];
-                        let oob_exp = (oob_val - l).min(80.0).exp();
-                        for w in 0..w_max {
-                            let s = e - w;
-                            let b_idx = (b * t_dim + s) * w_dim + w;
-                            let b_exp = (bn[b_idx] - l).min(80.0).exp();
-                            g_start[s_base + s] += g * (b_exp - if oob_active { oob_exp } else { 0.0 });
-                        }
+                        let cell = (row * tokens + token) * width + end - token;
+                        let contribution = gradient[i] * (p + band[cell] - output[i]).exp();
+                        adjoint += contribution;
+                        band_gradient[cell] += contribution;
+                    }
+                    start_gradient[start_base + token] = adjoint;
+                }
+                for end in 0..tokens {
+                    let i = end_base + end;
+                    if active_end(i) && gradient[i] != 0.0 && outside_mass[i] != f32::NEG_INFINITY {
+                        outside_gradient +=
+                            gradient[i] * (outside_mass[i] + outside - output[i]).exp();
                     }
                 }
             }
-            from_f32(g_start, [b_dim, q_dim, t_dim])
-        }
-
-        fn span_band_backward_band(
-            start_dist: NdArrayTensor,
-            band: NdArrayTensor,
-            out: NdArrayTensor,
-            grad_out: NdArrayTensor,
-        ) -> NdArrayTensor {
-            let [b_dim, q_dim, t_dim] = start_dist.shape().dims();
-            let [_, _, w_dim] = band.shape().dims();
-            let sd = to_f32(&start_dist);
-            let bn = to_f32(&band);
-            let l_out = to_f32(&out);
-            let g_out = to_f32(&grad_out);
-            let mut g_band = vec![0.0f32; b_dim * t_dim * w_dim];
-            for b in 0..b_dim {
-                for q in 0..q_dim {
-                    let s_base = (b * q_dim + q) * t_dim;
-                    for e in 0..t_dim {
-                        let w_max = w_dim.min(e + 1);
-                        let g = g_out[s_base + e];
-                        if g == 0.0 {
-                            continue;
-                        }
-                        let l = l_out[s_base + e];
-                        for w in 0..w_max {
-                            let s = e - w;
-                            let p = sd[s_base + s];
-                            if p > 0.0 {
-                                let b_idx = (b * t_dim + s) * w_dim + w;
-                                g_band[b_idx] += g * (p.ln() + bn[b_idx] - l).exp();
-                            }
-                        }
-                    }
-                }
-            }
-            from_f32(g_band, [b_dim, t_dim, w_dim])
-        }
-
-        fn span_band_backward_oob(
-            start_dist: NdArrayTensor,
-            band: NdArrayTensor,
-            oob: NdArrayTensor,
-            out: NdArrayTensor,
-            grad_out: NdArrayTensor,
-        ) -> NdArrayTensor {
-            let [b_dim, q_dim, t_dim] = start_dist.shape().dims();
-            let [_, _, w_dim] = band.shape().dims();
-            let sd = to_f32(&start_dist);
-            let oob_val = to_f32(&oob)[0];
-            let l_out = to_f32(&out);
-            let g_out = to_f32(&grad_out);
-            let mut g_oob = 0.0f32;
-            for b in 0..b_dim {
-                for q in 0..q_dim {
-                    let s_base = (b * q_dim + q) * t_dim;
-                    for e in 0..t_dim {
-                        let w_max = w_dim.min(e + 1);
-                        let mut sum_p = 0.0f32;
-                        for w in 0..w_max {
-                            sum_p += sd[s_base + (e - w)];
-                        }
-                        let p_oob = (1.0 - sum_p).max(0.0);
-                        let g = g_out[s_base + e];
-                        if p_oob > 0.0 && g != 0.0 {
-                            g_oob += g * (p_oob.ln() + oob_val - l_out[s_base + e]).exp();
-                        }
-                    }
-                }
-            }
-            from_f32(vec![g_oob], [1])
+            (
+                tensor(start_gradient, [rows, slots, tokens + 1]),
+                tensor(band_gradient, [rows, tokens, width]),
+                tensor(vec![outside_gradient], [1]),
+            )
         }
     }
 }
@@ -653,7 +907,14 @@ mod ndarray_impl {
 struct SpanBandBackward;
 
 impl<B: Backend + SpanBandOps> Backward<B, 3> for SpanBandBackward {
-    type State = (FloatTensor<B>, FloatTensor<B>, FloatTensor<B>, FloatTensor<B>);
+    type State = (
+        FloatTensor<B>,
+        FloatTensor<B>,
+        FloatTensor<B>,
+        FloatTensor<B>,
+        FloatTensor<B>,
+        FloatTensor<B>,
+    );
 
     fn backward(
         self,
@@ -661,86 +922,70 @@ impl<B: Backend + SpanBandOps> Backward<B, 3> for SpanBandBackward {
         grads: &mut Gradients,
         _checkpointer: &mut Checkpointer,
     ) {
-        let (start_dist, band, oob, out) = ops.state;
-        let grad_out = grads.consume::<B>(&ops.node);
-        if let Some(node) = &ops.parents[0] {
-            grads.register::<B>(
-                node.id,
-                B::span_band_backward_start(
-                    start_dist.clone(),
-                    band.clone(),
-                    oob.clone(),
-                    out.clone(),
-                    grad_out.clone(),
-                ),
-            );
-        }
-        if let Some(node) = &ops.parents[1] {
-            grads.register::<B>(
-                node.id,
-                B::span_band_backward_band(
-                    start_dist.clone(),
-                    band.clone(),
-                    out.clone(),
-                    grad_out.clone(),
-                ),
-            );
-        }
-        if let Some(node) = &ops.parents[2] {
-            grads.register::<B>(
-                node.id,
-                B::span_band_backward_oob(start_dist, band, oob, out, grad_out),
-            );
+        let (start, band, outside, legal, output, outside_mass) = ops.state;
+        let upstream = grads.consume::<B>(&ops.node);
+        let (ds, db, doob) =
+            B::span_band_backward(start, band, outside, legal, output, outside_mass, upstream);
+        for (parent, gradient) in ops.parents.into_iter().zip([ds, db, doob]) {
+            if let Some(parent) = parent {
+                grads.register::<B>(parent.id, gradient);
+            }
         }
     }
 }
 
 impl<B: Backend + SpanBandOps, C: CheckpointStrategy> SpanBandOps for Autodiff<B, C> {
     fn span_band_forward(
-        start_dist: FloatTensor<Self>,
+        start: FloatTensor<Self>,
         band: FloatTensor<Self>,
-        oob: FloatTensor<Self>,
+        outside: FloatTensor<Self>,
+        legal: FloatTensor<Self>,
     ) -> FloatTensor<Self> {
-        let parents = [start_dist.node(), band.node(), oob.node()];
-        let (s_p, b_p, o_p) = (
-            start_dist.into_primitive(),
+        let parents = [start.node(), band.node(), outside.node()];
+        let (start, band, outside, legal) = (
+            start.into_primitive(),
             band.into_primitive(),
-            oob.into_primitive(),
+            outside.into_primitive(),
+            legal.into_primitive(),
         );
-        let out = B::span_band_forward(s_p.clone(), b_p.clone(), o_p.clone());
-        match SpanBandBackward.prepare::<C>(parents).compute_bound().stateful() {
-            OpsKind::Tracked(prep) => prep.finish((s_p, b_p, o_p, out.clone()), out),
-            OpsKind::UnTracked(prep) => prep.finish(out),
+        match SpanBandBackward
+            .prepare::<C>(parents)
+            .compute_bound()
+            .stateful()
+        {
+            OpsKind::Tracked(prep) => {
+                let (output, outside_mass) =
+                    B::span_band_saved(start.clone(), band.clone(), outside.clone(), legal.clone());
+                prep.finish(
+                    (start, band, outside, legal, output.clone(), outside_mass),
+                    output,
+                )
+            }
+            OpsKind::UnTracked(prep) => {
+                prep.finish(B::span_band_forward(start, band, outside, legal))
+            }
         }
     }
 
-    fn span_band_backward_start(
-        _start_dist: FloatTensor<Self>,
+    fn span_band_saved(
+        _start: FloatTensor<Self>,
         _band: FloatTensor<Self>,
-        _oob: FloatTensor<Self>,
-        _out: FloatTensor<Self>,
-        _grad_out: FloatTensor<Self>,
-    ) -> FloatTensor<Self> {
-        unreachable!("second-order derivative of span_band_forward is not used")
+        _outside: FloatTensor<Self>,
+        _legal: FloatTensor<Self>,
+    ) -> (FloatTensor<Self>, FloatTensor<Self>) {
+        unreachable!("saved span-band values come from the plain backend")
     }
 
-    fn span_band_backward_band(
-        _start_dist: FloatTensor<Self>,
+    fn span_band_backward(
+        _start: FloatTensor<Self>,
         _band: FloatTensor<Self>,
-        _out: FloatTensor<Self>,
-        _grad_out: FloatTensor<Self>,
-    ) -> FloatTensor<Self> {
-        unreachable!("second-order derivative of span_band_forward is not used")
-    }
-
-    fn span_band_backward_oob(
-        _start_dist: FloatTensor<Self>,
-        _band: FloatTensor<Self>,
-        _oob: FloatTensor<Self>,
-        _out: FloatTensor<Self>,
-        _grad_out: FloatTensor<Self>,
-    ) -> FloatTensor<Self> {
-        unreachable!("second-order derivative of span_band_forward is not used")
+        _outside: FloatTensor<Self>,
+        _legal: FloatTensor<Self>,
+        _output: FloatTensor<Self>,
+        _outside_mass: FloatTensor<Self>,
+        _gradient: FloatTensor<Self>,
+    ) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
+        unreachable!("second-order span-band derivatives are not used")
     }
 }
 
@@ -748,149 +993,331 @@ impl<B: Backend + SpanBandOps, C: CheckpointStrategy> SpanBandOps for Autodiff<B
 mod tests {
     use super::*;
     use burn::prelude::Device;
-    use burn::tensor::TensorData;
+    use burn::tensor::{TensorData, activation::log_softmax};
 
-    fn host<const D: usize>(t: Tensor<D>) -> Vec<f32> {
-        t.into_data().try_into_vec::<f32>().unwrap()
+    struct SpanCase {
+        shape: [usize; 3],
+        width: usize,
+        logits: Vec<f32>,
+        fixed: Vec<bool>,
+        observed: Vec<f32>,
+        legal: Vec<bool>,
+        band: Vec<f32>,
+        oob: f32,
+        upstream: Vec<f32>,
+    }
+
+    fn span_case() -> SpanCase {
+        let (rows, slots, tokens, width) = (2, 4, 37, 5);
+        let mut logits = vec![f32::NEG_INFINITY; rows * slots * (tokens + 1)];
+        let mut observed = logits.clone();
+        let mut legal = vec![false; rows * slots * tokens];
+        let set_logits = |logits: &mut [f32], owner: usize, points: &[(usize, f32)]| {
+            for &(token, logit) in points {
+                logits[owner * (tokens + 1) + token] = logit;
+            }
+        };
+        let fixed = vec![false, true, true, true, false, false, false, true];
+        for (owner, range) in [0..18, 19..36, 0..18, 19..36, 0..36, 26..36, 0..0, 29..36]
+            .into_iter()
+            .enumerate()
+        {
+            legal[owner * tokens..][..tokens][range].fill(true);
+        }
+        set_logits(
+            &mut logits,
+            0,
+            &[(0, -0.5), (2, 0.3), (8, 0.9), (16, -1.7), (tokens, -0.2)],
+        );
+        set_logits(
+            &mut observed,
+            1,
+            &[(20, (2.0f32 / 3.0).ln()), (21, (1.0f32 / 3.0).ln())],
+        );
+        set_logits(&mut observed, 2, &[(tokens, 0.0)]);
+        // Owner 3 is a revealed inactive start. Its alias list is empty.
+        set_logits(
+            &mut logits,
+            4,
+            &[(0, -105.0), (32, 0.0), (35, -106.0), (tokens, -110.0)],
+        );
+        set_logits(
+            &mut logits,
+            5,
+            &[(30, 0.0), (31, -4.0), (34, -139.0), (tokens, -114.0)],
+        );
+        set_logits(&mut logits, 6, &[(0, 1.0), (tokens, 0.0)]);
+        set_logits(&mut observed, 7, &[(31, 0.0)]);
+        for (owner, &is_fixed) in fixed.iter().enumerate() {
+            if is_fixed {
+                set_logits(&mut logits, owner, &[(0, 0.4), (tokens, -0.2)]);
+            }
+        }
+        let mut band = vec![f32::NAN; rows * tokens * width];
+        for row in 0..rows {
+            for start in 0..tokens {
+                for offset in 0..width {
+                    let end = start + offset;
+                    let usable = end < tokens
+                        && (0..slots).any(|slot| {
+                            let query = row * slots + slot;
+                            let start_at = query * (tokens + 1) + start;
+                            let log = if fixed[query] {
+                                observed[start_at]
+                            } else {
+                                logits[start_at]
+                            };
+                            legal[query * tokens + end] && log != f32::NEG_INFINITY
+                        });
+                    if usable {
+                        band[(row * tokens + start) * width + offset] =
+                            ((row * tokens + start * 3 + offset * 7) % 17) as f32 * 0.19 - 1.7;
+                    }
+                }
+            }
+        }
+        band[(tokens + 34) * width] = 141.0;
+        band[(tokens + 31) * width] = -132.0;
+        let upstream = (0..rows * slots * tokens)
+            .map(|i| ((i * 13 + 19) % 23) as f32 * 0.13 - 1.25)
+            .collect();
+        SpanCase {
+            shape: [rows, slots, tokens],
+            width,
+            logits,
+            fixed,
+            observed,
+            legal,
+            band,
+            oob: 108.0,
+            upstream,
+        }
+    }
+
+    struct Expected {
+        output: Vec<f64>,
+        log_mass: Vec<f64>,
+        logits: Vec<f64>,
+        band: Vec<f64>,
+        outside: f64,
+    }
+
+    fn oracle(case: &SpanCase, log_p: &[f64]) -> Expected {
+        let [rows, slots, tokens] = case.shape;
+        let width = case.width;
+        let mut expected = Expected {
+            output: vec![0.0; rows * slots * tokens],
+            log_mass: vec![0.0; log_p.len()],
+            logits: vec![0.0; log_p.len()],
+            band: vec![0.0; case.band.len()],
+            outside: 0.0,
+        };
+        for query in 0..rows * slots {
+            let start_base = query * (tokens + 1);
+            let mut cotangent = 0.0;
+            for end in 0..tokens {
+                let at = query * tokens + end;
+                if !case.legal[at] {
+                    continue;
+                }
+                let g = f64::from(case.upstream[at]);
+                cotangent += g;
+                let pairs = (0..=tokens)
+                    .filter(|&token| log_p[start_base + token].is_finite())
+                    .map(|token| {
+                        let cell = (token <= end && end - token < width)
+                            .then(|| ((query / slots) * tokens + token) * width + end - token);
+                        let score = cell.map_or(f64::from(case.oob), |at| f64::from(case.band[at]));
+                        (token, cell, log_p[start_base + token] + score)
+                    })
+                    .collect::<Vec<_>>();
+                if pairs.is_empty() {
+                    expected.output[at] = f64::from(case.oob);
+                    expected.outside += g;
+                    continue;
+                }
+                let max = pairs
+                    .iter()
+                    .map(|(_, _, score)| *score)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let total = pairs
+                    .iter()
+                    .map(|(_, _, score)| (score - max).exp())
+                    .sum::<f64>();
+                expected.output[at] = max + total.ln();
+                for (token, cell, score) in pairs {
+                    let derivative = g * (score - max).exp() / total;
+                    expected.log_mass[start_base + token] += derivative;
+                    if let Some(cell) = cell {
+                        expected.band[cell] += derivative;
+                    } else {
+                        expected.outside += derivative;
+                    }
+                }
+            }
+            if !case.fixed[query] {
+                for token in 0..=tokens {
+                    let at = start_base + token;
+                    expected.logits[at] = expected.log_mass[at] - log_p[at].exp() * cotangent;
+                }
+            }
+        }
+        expected
+    }
+
+    fn read<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
+        tensor.inner().into_data().try_into_vec::<f32>().unwrap()
+    }
+
+    fn close(name: &str, actual: &[f32], expected: &[f64]) {
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+            let error = (f64::from(a) - e).abs();
+            let tolerance = 64.0 * f64::from(f32::EPSILON) * (1.0 + e.abs());
+            assert!(
+                a.is_finite() && error <= tolerance,
+                "{name}[{i}]: {a} versus {e}, tolerance {tolerance}"
+            );
+        }
     }
 
     #[test]
-    fn h148_span_band_exact_forward_backward_and_neutrality_ndarray() {
+    fn h157_span_band_log_tail_forward_and_signed_vjp_match_f64_ndarray() {
+        let case = span_case();
+        let [rows, slots, tokens] = case.shape;
+        let start_shape = [rows, slots, tokens + 1];
         let device = Device::ndarray().autodiff();
-        let (b, q, t, w) = (2usize, 3usize, 6usize, 3usize);
+        let raw =
+            Tensor::<3>::from_data(TensorData::new(case.logits.clone(), start_shape), &device)
+                .require_grad();
+        let observed =
+            Tensor::<3>::from_data(TensorData::new(case.observed.clone(), start_shape), &device);
+        let fixed = Tensor::<3, Bool>::from_data(
+            TensorData::new(case.fixed.clone(), [rows, slots, 1]),
+            &device,
+        )
+        .expand(start_shape);
+        let prepared = log_softmax(raw.clone(), 2).mask_where(fixed, observed);
+        let independently_normalized = case
+            .logits
+            .chunks_exact(tokens + 1)
+            .enumerate()
+            .flat_map(|(owner, row)| {
+                if case.fixed[owner] {
+                    return case.observed[owner * (tokens + 1)..][..tokens + 1]
+                        .iter()
+                        .map(|&x| f64::from(x))
+                        .collect::<Vec<_>>();
+                }
+                let top = row
+                    .iter()
+                    .map(|&x| f64::from(x))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let log_total = top
+                    + row
+                        .iter()
+                        .map(|&x| (f64::from(x) - top).exp())
+                        .sum::<f64>()
+                        .ln();
+                row.iter().map(|&x| f64::from(x) - log_total).collect()
+            })
+            .collect::<Vec<_>>();
+        let starts = read(prepared.clone());
+        assert_eq!(
+            starts[4 * (tokens + 1) + 32].exp(),
+            1.0,
+            "FP32 rounds the in-band mass to one"
+        );
+        assert!(
+            starts[4 * (tokens + 1)].is_finite(),
+            "the after-score tail still exists in log space"
+        );
 
-        // 1. Exact neutrality when band == 0 and oob == 0 (for any valid start_dist, incl. NONE mass).
-        let raw_p = Tensor::<3>::random([b, q, t + 1], burn::tensor::Distribution::Uniform(0.1, 1.0), &device);
-        let p_full = raw_p.clone() / raw_p.sum_dim(2);
-        let p = p_full.slice([0..b, 0..q, 0..t]).detach().require_grad();
-        let zero_band = Tensor::<3>::zeros([b, t, w], &device);
-        let zero_oob = Tensor::<1>::zeros([1], &device);
-        let neutral = banded_span_bias(p.clone(), zero_band, zero_oob);
-        let max_neutral = neutral.abs().max().into_scalar::<f32>();
-        assert!(max_neutral < 1e-6, "expected exact neutrality at band=0, oob=0, got {max_neutral}");
-
-        // 2. Exact revealed one-hot start s0 = 1: in-band [1, 2, 3] read band[1, 0..3], out-of-band [0, 4, 5] read oob.
-        let mut one_hot = vec![0.0f32; t];
-        one_hot[1] = 1.0;
-        let p1 = Tensor::<3>::from_data(TensorData::new(one_hot, [1, 1, t]), &device);
-        let band1_data: Vec<f32> = (0..t * w).map(|i| (i as f32) * 0.17 - 1.2).collect();
-        let band1 = Tensor::<3>::from_data(TensorData::new(band1_data.clone(), [1, t, w]), &device);
-        let oob1 = Tensor::<1>::from_floats([-2.5f32], &device);
-        let out1 = host(banded_span_bias(p1, band1, oob1));
-        assert!((out1[0] - (-2.5)).abs() < 1e-6);
-        for d in 0..w {
-            assert!((out1[1 + d] - band1_data[1 * w + d]).abs() < 1e-6);
-        }
-        assert!((out1[4] - (-2.5)).abs() < 1e-6);
-        assert!((out1[5] - (-2.5)).abs() < 1e-6);
-
-        // 3. Exact finite-difference gradient check wrt start_dist, band, and oob.
-        let band = Tensor::<3>::random([b, t, w], burn::tensor::Distribution::Normal(-0.3, 0.8), &device)
-            .detach()
+        for ambient in [false, true] {
+            let law = if ambient {
+                prepared.clone().detach().require_grad()
+            } else {
+                prepared.clone()
+            };
+            let band = Tensor::<3>::from_data(
+                TensorData::new(case.band.clone(), [rows, tokens, case.width]),
+                &device,
+            )
             .require_grad();
-        let oob = Tensor::<1>::from_floats([-1.1f32], &device).detach().require_grad();
-        let weight = Tensor::<3>::random([b, q, t], burn::tensor::Distribution::Normal(0.0, 1.0), &device).detach();
-        let out = banded_span_bias(p.clone(), band.clone(), oob.clone());
-        let loss = (out * weight.clone()).sum();
-        let grads = loss.backward();
-        let gp = host(p.grad(&grads).unwrap());
-        let gb = host(band.grad(&grads).unwrap());
-        let go = host(oob.grad(&grads).unwrap())[0];
-
-        let p_vec = host(p.clone().inner());
-        let b_vec = host(band.clone().inner());
-        let o_val = host(oob.clone().inner())[0];
-        let w_vec = host(weight.inner());
-        let eval_loss = |pv: &[f32], bv: &[f32], ov: f32| -> f64 {
-            let pt = Tensor::<3>::from_data(TensorData::new(pv.to_vec(), [b, q, t]), &Device::ndarray());
-            let bt = Tensor::<3>::from_data(TensorData::new(bv.to_vec(), [b, t, w]), &Device::ndarray());
-            let ot = Tensor::<1>::from_floats([ov], &Device::ndarray());
-            let ov_out = host(banded_span_bias(pt, bt, ot));
-            ov_out.iter().zip(&w_vec).map(|(&x, &y)| f64::from(x) * f64::from(y)).sum()
-        };
-        let eps = 1e-3f32;
-        let fd_o = ((eval_loss(&p_vec, &b_vec, o_val + eps) - eval_loss(&p_vec, &b_vec, o_val - eps)) / (2.0 * f64::from(eps))) as f32;
-        assert!((go - fd_o).abs() < 1e-3, "oob grad mismatch: analytic {go} vs fd {fd_o}");
-        for i in 0..p_vec.len() {
-            let mut plus = p_vec.clone();
-            let mut minus = p_vec.clone();
-            plus[i] += eps;
-            minus[i] -= eps;
-            let fd = ((eval_loss(&plus, &b_vec, o_val) - eval_loss(&minus, &b_vec, o_val)) / (2.0 * f64::from(eps))) as f32;
-            assert!((gp[i] - fd).abs() < 2e-3, "start_dist grad[{i}] mismatch: analytic {} vs fd {fd}", gp[i]);
+            let oob = Tensor::<1>::from_floats([case.oob], &device).require_grad();
+            let legal = Tensor::<3, Bool>::from_data(
+                TensorData::new(case.legal.clone(), case.shape),
+                &device,
+            );
+            let upstream =
+                Tensor::<3>::from_data(TensorData::new(case.upstream.clone(), case.shape), &device);
+            let expected = if ambient {
+                oracle(
+                    &case,
+                    &starts.iter().copied().map(f64::from).collect::<Vec<_>>(),
+                )
+            } else {
+                oracle(&case, &independently_normalized)
+            };
+            let output = banded_span_bias(law.clone(), band.clone(), oob.clone(), legal);
+            close("end bias", &read(output.clone()), &expected.output);
+            assert!(
+                expected.output[4 * tokens + 32] > 1.0,
+                "the scored tiny tails affect a near-certain start"
+            );
+            let grads = (output * upstream).sum().backward();
+            if ambient {
+                close(
+                    "log mass",
+                    &read(law.grad(&grads).unwrap()),
+                    &expected.log_mass,
+                );
+            } else {
+                let actual = read(raw.grad(&grads).unwrap());
+                close("logits", &actual, &expected.logits);
+                for (owner, row) in actual.chunks_exact(tokens + 1).enumerate() {
+                    if case.fixed[owner] || owner == 6 {
+                        assert!(row.iter().all(|&x| x == 0.0));
+                    }
+                }
+            }
+            close("band", &read(band.grad(&grads).unwrap()), &expected.band);
+            close(
+                "tied outside",
+                &read(oob.grad(&grads).unwrap()),
+                &[expected.outside],
+            );
         }
-        for i in 0..b_vec.len() {
-            let mut plus = b_vec.clone();
-            let mut minus = b_vec.clone();
-            plus[i] += eps;
-            minus[i] -= eps;
-            let fd = ((eval_loss(&p_vec, &plus, o_val) - eval_loss(&p_vec, &minus, o_val)) / (2.0 * f64::from(eps))) as f32;
-            assert!((gb[i] - fd).abs() < 2e-3, "band grad[{i}] mismatch: analytic {} vs fd {fd}", gb[i]);
-        }
-
-        // 4. Extreme dynamic-range & zero-gradient regression checks (pre-launch critic audit):
-        // (a) p = 1e-35, band = 100, oob = 0 -> exact log-sum-exp = ln(1e-35 * e^100 + 1) = 19.40952
-        let p_tiny = Tensor::<3>::from_data(TensorData::new(vec![1e-35f32], [1, 1, 1]), &device).require_grad();
-        let b_big = Tensor::<3>::from_data(TensorData::new(vec![100.0f32], [1, 1, 1]), &device).require_grad();
-        let o_zero = Tensor::<1>::from_floats([0.0f32], &device).require_grad();
-        let out_tiny = banded_span_bias(p_tiny.clone(), b_big.clone(), o_zero.clone());
-        let val_tiny = host(out_tiny.clone().inner())[0];
-        let expected_tiny = ((1e-35f64).ln() + 100.0f64).exp().ln_1p() as f32;
-        assert!((val_tiny - expected_tiny).abs() < 1e-4, "log-sum-exp mismatch: {val_tiny} vs {expected_tiny}");
-        let grads_tiny = out_tiny.sum().backward();
-        assert!(host(b_big.grad(&grads_tiny).unwrap())[0].is_finite());
-        assert!(host(o_zero.grad(&grads_tiny).unwrap())[0].is_finite());
-        assert!(host(p_tiny.grad(&grads_tiny).unwrap())[0].is_finite());
-
-        // (b) p = 0, band = 100, oob = 0, upstream grad = 0 -> exact 0 output & 0 finite grads (no 0*inf NaN)
-        let p_zero = Tensor::<3>::from_data(TensorData::new(vec![0.0f32], [1, 1, 1]), &device).require_grad();
-        let b_big2 = Tensor::<3>::from_data(TensorData::new(vec![100.0f32], [1, 1, 1]), &device).require_grad();
-        let o_zero2 = Tensor::<1>::from_floats([0.0f32], &device).require_grad();
-        let out_zero = banded_span_bias(p_zero.clone(), b_big2.clone(), o_zero2.clone());
-        assert_eq!(host(out_zero.clone().inner())[0], 0.0);
-        let grads_zero = (out_zero * Tensor::<3>::zeros([1, 1, 1], &device)).sum().backward();
-        assert_eq!(host(p_zero.grad(&grads_zero).unwrap())[0], 0.0);
-        assert_eq!(host(b_big2.grad(&grads_zero).unwrap())[0], 0.0);
-        assert_eq!(host(o_zero2.grad(&grads_zero).unwrap())[0], 0.0);
     }
 
     #[test]
-    #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-    fn h148_span_band_cuda_matches_ndarray_gpu() {
-        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-        let cpu = Device::ndarray().autodiff();
-        let gpu = dre_core::gpu_device().autodiff();
-        let (b, q, t, w) = (2usize, 16usize, 48usize, 28usize);
-
-        let raw_p = Tensor::<3>::random([b, q, t + 1], burn::tensor::Distribution::Uniform(0.05, 1.0), &cpu);
-        let p_vec = host((raw_p.clone() / raw_p.sum_dim(2)).slice([0..b, 0..q, 0..t]).inner());
-        let band_vec = host(Tensor::<3>::random([b, t, w], burn::tensor::Distribution::Normal(-0.4, 0.9), &cpu).inner());
-        let oob_vec = vec![-1.35f32];
-        let weight_vec = host(Tensor::<3>::random([b, q, t], burn::tensor::Distribution::Normal(0.0, 1.0), &cpu).inner());
-
-        let run = |dev: &Device| {
-            let p = Tensor::<3>::from_data(TensorData::new(p_vec.clone(), [b, q, t]), dev).require_grad();
-            let band = Tensor::<3>::from_data(TensorData::new(band_vec.clone(), [b, t, w]), dev).require_grad();
-            let oob = Tensor::<1>::from_data(TensorData::new(oob_vec.clone(), [1]), dev).require_grad();
-            let weight = Tensor::<3>::from_data(TensorData::new(weight_vec.clone(), [b, q, t]), dev);
-            let out = banded_span_bias(p.clone(), band.clone(), oob.clone());
-            let out_v = host(out.clone().inner());
-            let grads = (out * weight).sum().backward();
-            (
-                out_v,
-                host(p.grad(&grads).unwrap()),
-                host(band.grad(&grads).unwrap()),
-                host(oob.grad(&grads).unwrap()),
-            )
-        };
-        let (co, cp, cb, cu) = run(&cpu);
-        let (go, gp, gb, gu) = run(&gpu);
-        let max_diff = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
-        };
-        assert!(max_diff(&co, &go) < 1e-4, "forward max diff {}", max_diff(&co, &go));
-        assert!(max_diff(&cp, &gp) < 1e-4, "grad_start max diff {}", max_diff(&cp, &gp));
-        assert!(max_diff(&cb, &gb) < 1e-4, "grad_band max diff {}", max_diff(&cb, &gb));
-        assert!(max_diff(&cu, &gu) < 1e-4, "grad_oob max diff {}", max_diff(&cu, &gu));
+    fn h157_span_band_zero_scores_and_no_legal_ends_ndarray() {
+        let device = Device::ndarray();
+        let logits = Tensor::<3>::from_data(
+            TensorData::new(vec![0.0f32, -1.0, -30.0, -2.0], [1, 1, 4]),
+            &device,
+        );
+        let normalized = log_softmax(logits, 2);
+        let output = banded_span_bias(
+            normalized.clone(),
+            Tensor::zeros([1, 3, 2], &device),
+            Tensor::zeros([1], &device),
+            Tensor::<3, Bool>::from_data(TensorData::new(vec![true; 3], [1, 1, 3]), &device),
+        );
+        close("neutral", &read(output), &[0.0; 3]);
+        let masked = banded_span_bias(
+            normalized,
+            Tensor::full([1, 3, 2], f32::NAN, &device),
+            Tensor::full([1], f32::NAN, &device),
+            Tensor::<3, Bool>::from_data(TensorData::new(vec![false; 3], [1, 1, 3]), &device),
+        );
+        assert_eq!(read(masked), vec![0.0; 3]);
+        let empty = banded_span_bias(
+            Tensor::zeros([1, 1, 1], &device),
+            Tensor::zeros([1, 0, 2], &device),
+            Tensor::zeros([1], &device),
+            Tensor::<3, Bool>::from_data(TensorData::new(Vec::<bool>::new(), [1, 1, 0]), &device),
+        );
+        assert_eq!(empty.dims(), [1, 1, 0]);
     }
 }
