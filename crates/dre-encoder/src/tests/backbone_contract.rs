@@ -34,7 +34,7 @@ fn backbone_contract_default_encoder() {
         ("LocalGlobalRelayAttention", 2),
         ("WaveletDyn", 3),
         ("BidirKronHola", 3),
-        ("OhcStage", 15),
+        ("OhcStage", 17),
         ("OhcReadout", 2),
         ("StreamInit", 1),
         ("RelayStreamInit", 1),

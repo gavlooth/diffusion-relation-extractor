@@ -118,11 +118,11 @@ impl ParameterCounts {
                 .stages
                 .iter()
                 .enumerate()
-                .map(|(index, stage)| StageParameterCount {
+                .map(|(index, block)| StageParameterCount {
                     stage: index + 1,
-                    kind: stage.operator.kind(),
-                    ohc: stage.ohc.num_params(),
-                    operator: stage.operator.num_params(),
+                    kind: block.operator.kind(),
+                    ohc: block.ohc.num_params() + block.relay_ohc.num_params(),
+                    operator: block.operator.num_params(),
                 })
                 .collect(),
             early_readout: backbone.early_readout.num_params(),

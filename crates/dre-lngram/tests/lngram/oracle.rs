@@ -1,7 +1,6 @@
-//! Independent `f64` reference of one Lngram module, written per position from the equations in
-//! `docs/references/lngram.md`: a scalar reverse-mode tape gives the chain-rule gradients of the readout path,
-//! and the counterfactual surrogate of the discretizer is computed directly from the App. A formulas using the
-//! per-position upstream gradients `g = ∂L/∂e`.
+//! Independent f64 reference for the centered Lngram encoder. A scalar reverse-mode tape gives the
+//! chain-rule gradients of the readout path. The discretizer surrogate applies the App. A formulas in
+//! docs/references/lngram.md to each gram using its accumulated readout gradient.
 
 use std::collections::HashMap;
 
@@ -220,7 +219,7 @@ pub struct Evaluation {
     pub logits: Vec<f64>,
     /// Route symbols `[B, T, R]`.
     pub symbols: Vec<i64>,
-    /// Per order: global row or `-1`, `[B, T, R]`.
+    /// Per order: global row at the left center or `-1`, `[B, T, R]`.
     pub addresses: Vec<Vec<i64>>,
     /// Chain-rule gradients with the addresses held fixed (no discretizer gradient).
     pub chain: Gradients,
@@ -284,9 +283,15 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
     };
     let symbol = |p: usize, r: usize| symbols[p * routes + r];
 
-    // Exact suffix addresses; -1 without a full n-gram inside the document.
+    // Each ordered gram has one address at its left center. For odd orders this is its only center.
     let tokens = batch.tokens;
-    let full = |p: usize, order: usize| valid[p] && (p % tokens) as i64 - batch.starts[p] >= order as i64 - 1;
+    let first_symbol = |p: usize, order: usize| {
+        let t = (p % tokens) as i64;
+        let left = (order - 1) / 2;
+        let right = order / 2;
+        (t - left as i64 >= batch.starts[p] && t + right as i64 <= batch.ends[p])
+            .then(|| p - left)
+    };
     let addresses: Vec<Vec<i64>> = model
         .orders
         .iter()
@@ -294,11 +299,11 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
             (0..positions * routes)
                 .map(|pr| {
                     let (p, r) = (pr / routes, pr % routes);
-                    if !full(p, order) {
+                    let Some(first) = first_symbol(p, order) else {
                         return -1;
-                    }
+                    };
                     let local: i64 =
-                        (0..order).map(|i| symbol(p + i + 1 - order, r) * alphabet.pow(i as u32)).sum();
+                        (0..order).map(|i| symbol(first + i, r) * alphabet.pow(i as u32)).sum();
                     r as i64 * alphabet.pow(order as u32) + local
                 })
                 .collect()
@@ -336,22 +341,28 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
         let query = tape.rms_norm(u_of(p), &leaves.query_gamma, model.epsilon);
         let mut sum: Option<Vec<Var>> = None;
         for (order_memory, &order) in memory.iter().zip(&model.orders) {
-            if !full(p, order) {
-                continue;
+            let t = (p % tokens) as i64;
+            let previous = (order % 2 == 0 && t > batch.starts[p]).then(|| p - 1);
+            let centers: Vec<_> = [Some(p), previous].into_iter().flatten()
+                .filter(|&center| first_symbol(center, order).is_some())
+                .collect();
+            let fraction = 1.0 / centers.len().max(1) as f64;
+            for center in centers {
+                let key = tape.linear(&order_memory[center], &leaves.key_weight, &leaves.key_bias);
+                let value = tape.linear(&order_memory[center], &leaves.value_weight, &leaves.value_bias);
+                let key = tape.rms_norm(&key, &leaves.key_gamma, model.epsilon);
+                let score = tape.dot(&query, &key);
+                let score = tape.scale(score, 1.0 / (d as f64).sqrt());
+                let gate = tape.sigmoid(score);
+                let gate = tape.scale(gate, fraction);
+                let gated: Vec<Var> = value.iter().map(|&v| tape.mul(gate, v)).collect();
+                sum = Some(match sum {
+                    None => gated,
+                    Some(previous) => previous.iter().zip(&gated).map(|(&a, &b)| tape.add(a, b)).collect(),
+                });
             }
-            let key = tape.linear(&order_memory[p], &leaves.key_weight, &leaves.key_bias);
-            let value = tape.linear(&order_memory[p], &leaves.value_weight, &leaves.value_bias);
-            let key = tape.rms_norm(&key, &leaves.key_gamma, model.epsilon);
-            let score = tape.dot(&query, &key);
-            let score = tape.scale(score, 1.0 / (d as f64).sqrt());
-            let gate = tape.sigmoid(score);
-            let gated: Vec<Var> = value.iter().map(|&v| tape.mul(gate, v)).collect();
-            sum = Some(match sum {
-                None => gated,
-                Some(previous) => previous.iter().zip(&gated).map(|(&a, &b)| tape.add(a, b)).collect(),
-            });
         }
-        // A valid prefix still participates in smoothing, even without an order to read.
+        // Every real token participates in smoothing, even without an order to read.
         readout[p] = Some(sum.unwrap_or_else(|| vec![tape.leaf(0.0); d]));
     }
 
@@ -403,7 +414,7 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
     let loss = tape.sum(&loss_terms);
     let chain_grads = tape.backward(&[(loss, 1.0)]);
 
-    // Counterfactual surrogate for the discretizer logits (App. A), from g = ∂L/∂e at full positions.
+    // The surrogate uses the gradient of each complete gram, summed across its center queries.
     let mut dz = vec![0.0; positions * width];
     let tau = model.temperature;
     for (o, &order) in model.orders.iter().enumerate() {
@@ -413,18 +424,16 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
                 + slots.iter().enumerate().map(|(i, &a)| (a * alphabet.pow(i as u32)) as usize).sum::<usize>()
         };
         for p in 0..positions {
-            if !full(p, order) {
-                continue;
-            }
+            let Some(first) = first_symbol(p, order) else { continue };
             for r in 0..routes {
                 let g: Vec<f64> = (0..dm).map(|c| chain_grads[memory[o][p][r * dm + c].0]).collect();
-                let slots: Vec<i64> = (0..order).map(|i| symbol(p + i + 1 - order, r)).collect();
+                let slots: Vec<i64> = (0..order).map(|i| symbol(first + i, r)).collect();
                 let project = |slots: &[i64]| -> f64 {
                     let row = row_of(r, slots);
                     (0..dm).map(|c| g[c] * table[row * dm + c]).sum()
                 };
                 for i in 0..order {
-                    let s = p + i + 1 - order;
+                    let s = first + i;
                     let probability = |j: usize| sigmoid(tau * logits[(s * routes + r) * bits + j]);
                     match model.surrogate {
                         Surrogate::OneBit => {

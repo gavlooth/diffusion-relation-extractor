@@ -6,7 +6,7 @@ use std::path::Path;
 use burn::optim::ModuleOptimizer;
 use serde::{Deserialize, Serialize};
 use crate::{RelationExtractor, RelationExtractorConfig};
-use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, save_bundle_with_inventory};
+use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, read_written_pack, save_bundle_with_inventory};
 use super::production_circuit_optimizer::{CIRCUIT_MOMENTUM_FILE, CircuitMomentum};
 
 pub const RESUME_FILE: &str = "resume.json";
@@ -138,10 +138,11 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     if temp.exists() { std::fs::remove_dir_all(&temp).map_err(|e| error(&temp, e))?; }
     let (mut manifest,weights) = save_bundle_with_inventory(&temp, model, config, tokenizer,
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
-    manifest.files.extend(write_training_state(&temp, optimizer, momentum, resume)?);
+    let (state_files,optimizer_pack)=write_training_state(&temp, optimizer, momentum, resume)?;
+    manifest.files.extend(state_files);
     let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
         .expect("saved optimizer checksum").sha256;
-    let inventory=write_optimizer_inventory_with_weights(&temp,&weights,optimizer_sha256)?;
+    let inventory=write_optimizer_inventory_with_weights(&temp,&weights,optimizer_pack,optimizer_sha256)?;
     manifest.files.push(inventory);
     manifest.ablation_switches.insert("source_query_formula".into(), crate::config::SOURCE_QUERY_FORMULA.into());
     for key in ["max_slots", "max_calls"] {
@@ -163,15 +164,18 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     commit(&temp, &root.join(name))
 }
 
-fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, momentum: &CircuitMomentum, resume: &ResumeState) -> Result<Vec<FileChecksum>, BundleError> {
+fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, momentum: &CircuitMomentum, resume: &ResumeState)
+    -> Result<(Vec<FileChecksum>,burn::store::burn_pack::Reader), BundleError> {
     resume.validate().map_err(BundleError::Format)?;
     optimizer.save(temp.join(OPTIMIZER_FILE)).map_err(|e| BundleError::Weights(format!("optimizer: {e:?}")))?;
     let path = temp.join(RESUME_FILE);
     std::fs::write(&path, serde_json::to_vec_pretty(resume).map_err(|e| BundleError::Json(path.clone(), e.to_string()))?)
         .map_err(|e| error(&path, e))?;
     momentum.save(temp).map_err(BundleError::Format)?;
-    let mut files = Vec::new();
-    for name in [OPTIMIZER_FILE, RESUME_FILE, CIRCUIT_MOMENTUM_FILE] {
+    // This is the completed optimizer file in the save's private temporary directory.
+    let (optimizer_sha256,optimizer_pack)=unsafe {read_written_pack(&temp.join(OPTIMIZER_FILE))}?;
+    let mut files = vec![FileChecksum{file:OPTIMIZER_FILE.into(),sha256:optimizer_sha256}];
+    for name in [RESUME_FILE, CIRCUIT_MOMENTUM_FILE] {
         files.push(FileChecksum { file: name.into(), sha256: checksum(&temp.join(name))? });
     }
     if let Some(transfer) = &resume.tensor_transfer {
@@ -180,7 +184,7 @@ fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, momentum: &Cir
             .map_err(|e| error(&path, e))?;
         files.push(FileChecksum { file: TRANSFER_FILE.into(), sha256: checksum(&path)? });
     }
-    Ok(files)
+    Ok((files,optimizer_pack))
 }
 
 
@@ -212,16 +216,16 @@ pub(crate) fn write_optimizer_inventory(dir:&Path)->Result<FileChecksum,BundleEr
     use super::checkpoint_bundle::WEIGHTS_FILE;
     let weights=Reader::from_file_exact(dir.join(WEIGHTS_FILE))
         .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
-    write_optimizer_inventory_with_weights(dir,&weights,&checksum(&dir.join(OPTIMIZER_FILE))?)
+    let path=dir.join(OPTIMIZER_FILE);
+    let optimizer=Reader::from_file_exact(&path).map_err(|error|BundleError::Weights(error.to_string()))?;
+    let optimizer_hash=checksum(&path)?;
+    write_optimizer_inventory_with_weights(dir,&weights,optimizer,&optimizer_hash)
 }
 
 fn write_optimizer_inventory_with_weights(
-    dir:&Path,weights:&[burn::store::burn_pack::Tensor],optimizer_sha256:&str,
+    dir:&Path,weights:&[burn::store::burn_pack::Tensor],optimizer:burn::store::burn_pack::Reader,optimizer_sha256:&str,
 )->Result<FileChecksum,BundleError> {
-    use burn::store::burn_pack::Reader;
     use super::checkpoint_bundle::validate_native_optimizer_inventory;
-    let optimizer=Reader::from_file_exact(dir.join(OPTIMIZER_FILE))
-        .map_err(|error|BundleError::Weights(error.to_string()))?;
     let paths=optimizer.metadata().clone();
     let scalars=optimizer.scalars().clone();
     let moments=optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
@@ -264,7 +268,7 @@ mod tests {
             recorded_options:json!({"steps":10}),tensor_transfer:Some(transfer.clone()),nonfinite_gradient_retries:0,
             nonfinite_gradient_failures:0,failed_batch:None,skipped_batches:Vec::new()};
         let momentum = CircuitMomentum::zeros(4,&device);
-        let files = write_training_state(&root,&optimizer,&momentum,&state).unwrap();
+        let (files,_) = write_training_state(&root,&optimizer,&momentum,&state).unwrap();
         for file in &files {assert_eq!(file.sha256,checksum(&root.join(&file.file)).unwrap());}
         assert_eq!(files.len(),4);
         assert!(CircuitMomentum::load(&root,4,&device).is_ok());

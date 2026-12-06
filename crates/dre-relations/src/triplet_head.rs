@@ -249,11 +249,13 @@ impl TripletDenoiserConfig {
             inactive_endpoint:embedding.init([4,h],device),
             // Extra adaptation (AGENTS.md "Faithful first"): replace the averaged R19 linear
             // field projections with a generous 3-layer MLP over all five un-averaged field
-            // embeddings plus their revealed and soft-mask strength scalars (5H + 10 -> 2H -> 2H -> H)
+            // embeddings plus revealed, strength, supplied and entropy scalars (5H + 20 -> 2H -> 2H -> H)
             // so start/end identity and cross-field conditioning survive into the slot query.
-            field_query_in:LinearConfig::new(5*h+10,2*h).init(device),
+            field_query_in:LinearConfig::new(5*h+4*CHAIN_FIELDS,2*h).init(device),
             field_query_mid:LinearConfig::new(2*h,2*h).init(device),
             field_query_out:LinearConfig::new(2*h,h).init(device),
+            endpoint_interaction_out:LinearConfig::new(endpoint_interaction_width(h),h)
+                .with_bias(false).with_initializer(Initializer::Zeros).init(device),
             slot_contrast:LinearConfig::new(2*h,h).init(device),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             soft_evidence:Initializer::Zeros.init([2],device),
@@ -290,10 +292,12 @@ impl TripletDenoiserConfig {
                 layer.bias=Some(Initializer::Zeros.init([h],device));
                 layer
             },
-            pointer_head:PointerHead::new(h,device),
-            chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(device),
+            pointer_head:PointerHead::new(h,device).with_precision(self.precision),
+            chain_circuit:ChainCircuitConfig::new(h)
+                .with_states(self.circuit_states).with_gate_groups(groups).with_precision(self.precision)
+                .init(device),
             gate_head:GateHead {transition:gate(groups*groups),initial:gate(groups)},
-            source_query:embedding.init([h],device), source_query_position:field(),
+            source_query_position:field(),
             // Generous learned count head (replaces R04 fixed 7-feature basis and R05 flat means):
             // 4-head learned attention pooling over document tokens and slots -> 256-wide projections,
             // 512-wide state MLP -> 64-dim latent scored against a learned 64 -> 256 -> 64 count-value MLP.
@@ -354,6 +358,8 @@ pub struct TripletDenoiser {
     pub relation_mask:Param<Tensor<1>>,
     pub inactive_endpoint:Param<Tensor<2>>,
     pub field_query_in:Linear,pub field_query_mid:Linear,pub field_query_out:Linear,
+    /// Projects the joint token and offset moment into a residual endpoint embedding.
+    pub endpoint_interaction_out:Linear,
     /// Leave-one-out document slot contrast (2H -> H) before SparseGlobalAttention1 so each slot
     /// sees its own field state contrasted against the other slots in its document before reading
     /// the source text (breaks duplicate slot collapse at O(Q·H) cost).
@@ -387,7 +393,7 @@ pub struct TripletDenoiser {
     pub grassmann_flow:GrassmannFlow,
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
-    pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
+    pub source_query_position:Linear,
     /// The count network: 4-head attention pooling over document tokens and slots, generous
     /// projections and 512-wide state MLP, learned count-value MLP, and scalar group gates.
     pub count_doc_pool:Linear,pub count_slot_pool:Linear,
@@ -548,26 +554,19 @@ impl TripletDenoiser {
         Ok(())
     }
 
-    fn slot_hidden(&self,slots:&SlotTensors,cache:&TripletSourceCache,reference:&FieldReference,query:Tensor<3>)->Tensor<3>{
-        let [batch,queries,_]=query.dims();let device=query.device();
+    fn slot_hidden(&self,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
+        reference:&FieldReference,query:Tensor<3>)->Tensor<3>{
+        let [batch,queries,_]=query.dims();
         if queries==0 {return query;}
         let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
-        let outside_chunks:Vec<_>=ranges.iter().map(|range|slots.outside_document(range.clone())).collect();
+        let outside_chunks:Vec<_>=ranges.iter().map(|range|context.attention_outside.clone().slice([0..batch,range.clone()])).collect();
         let early=Tensor::cat(ranges.iter().zip(&outside_chunks).map(|(range,outside)|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,outside.clone())).collect(),1);
         let mixed=self.graph.forward(early,slots).mask_fill(invalid.clone(),0.0);
         let relay_outside=if cache.relay_slots_per_document>0 {
-            let r=cache.relay_slots_per_document;let width=cache.relay_docs_per_row*r;
-            let mut mask=vec![true;batch*queries*width];
-            for row in 0..batch {
-                for q in 0..queries {
-                    if let Some(slot)=reference.owner_slot(row*queries+q) {
-                        let base=(row*queries+q)*width+slot.document*r;
-                        mask[base..base+r].fill(false);
-                    }
-                }
-            }
-            Some(crate::plan::boolean(mask,[batch,queries,width],&device))
+            let r=cache.relay_slots_per_document;let docs=cache.relay_docs_per_row;
+            Some(context.relay_documents_outside.clone().unsqueeze_dim::<4>(3)
+                .expand([batch,queries,docs,r]).reshape([batch,queries,docs*r]))
         } else { None };
         let attended=Tensor::cat(ranges.iter().zip(outside_chunks).map(|(range,outside)|{
             let mask=match &relay_outside {
@@ -645,8 +644,8 @@ impl TripletDenoiser {
         HeadOutputs {
             relations:relations.clone(),no_relation,relation_log_potential,endpoint_log_potential:pointer.token,
             byte_conditionals:ByteConditionals {queries:projection.query,source:projection.source},
-            transition_log_gates:self.gate_head.transition.forward(hidden.clone()).reshape([batch,queries,groups,groups]),
-            initial_log_gates:self.gate_head.initial.forward(hidden.clone()),
+            transition_log_gates:project(&self.gate_head.transition,hidden.clone(),self.mixed).reshape([batch,queries,groups,groups]),
+            initial_log_gates:project(&self.gate_head.initial,hidden.clone(),self.mixed),
             virtual_evidence:None,
         }
     }
@@ -1115,8 +1114,8 @@ impl TripletDenoiser {
         }
         let pooled=Tensor::cat(pools,0);
         let extra=Tensor::cat(extra,0);
-        let projected=Tensor::cat(vec![self.count_document.forward(pooled.clone().slice([0..batch,0..pool_in])),
-            self.count_slot.forward(pooled.slice([0..batch,pool_in..2*pool_in]))],1);
+        let projected=Tensor::cat(vec![project(&self.count_document,pooled.clone().slice([0..batch,0..pool_in]),self.mixed),
+            project(&self.count_slot,pooled.slice([0..batch,pool_in..2*pool_in]),self.mixed)],1);
         let projected=match pooled_mask {Some(mask)=>projected*mask,None=>projected};
         // n̂ enters on a log scale of its own; the operational ceiling bounds the support only and
         // never rescales what the residual reads.
@@ -1125,11 +1124,12 @@ impl TripletDenoiser {
         let gates=sigmoid(self.count_gates.val()).select(0,groups).reshape([1,COUNT_SCALARS]);
         let scalars=crate::plan::float(inputs.iter().flat_map(|input|input.scalars.iter().copied()).collect::<Vec<_>>(),[batch,COUNT_SCALARS],device)*gates;
         // Generous state vector scored against the learned Fourier count-value MLP (replaces R04 fixed basis).
-        let state=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(
-            Tensor::cat(vec![projected,extra,n_hat,scalars],1))))));
+        let first=gelu(project(&self.count_first,Tensor::cat(vec![projected,extra,n_hat,scalars],1),self.mixed));
+        let second=gelu(project(&self.count_second,first,self.mixed));
+        let state=project(&self.count_output,second,self.mixed);
         let fourier=crate::plan::float((0..width).flat_map(|missing|crate::pointer::position_features(missing,COUNT_VALUE_DIM)).collect::<Vec<_>>(),
             [width,COUNT_VALUE_DIM],device);
-        let value_embeddings=self.count_value_out.forward(gelu(self.count_value_in.forward(fourier)));
+        let value_embeddings=project(&self.count_value_out,gelu(project(&self.count_value_in,fourier,self.mixed)),self.mixed);
         let residual=state.matmul(value_embeddings.transpose());
         let prior_logits=crate::plan::float(inputs.iter().flat_map(|input|(0..width).map(|missing|
             input.prior_log_masses.get(missing).map_or(COUNT_PADDING_LOG_MASS,|&mass|mass as f32))).collect::<Vec<_>>(),[batch,width],device);
@@ -1149,12 +1149,16 @@ impl TripletDenoiser {
         let device=context.values.device();let no_relation=state.no_relation;
         let revealed=state.revealed_mask().float();
         let column=|value:&Tensor<3>,field:usize|value.clone().slice([0..batch,0..queries,field..field+1]);
+        let (relation_value,token_value,byte_value,inactive_value)=state.revealed_inputs();
+        let closed=column(&relation_value,no_relation).equal_elem(1.0)
+            .bool_or(inactive_value.clone().equal_elem(1.0).any_dim(2));
         // Detached values on this step's device kind (a first pass may run without autodiff).
         let mask=state.soft_mask().map(|mask|mask.for_device(device.is_autodiff()));let mask=mask.as_ref();
         let lambda=match mask {
             Some(mask)=>{
                 if mask.relation.dims()!=[batch,queries,labels]||mask.byte.dims()!=[batch,queries,4,classes]
-                    ||mask.token.iter().any(|token|token.dims()!=[batch,queries,width]) {
+                    ||mask.token.iter().any(|token|token.dims()!=[batch,queries,width])
+                    ||mask.endpoint_interactions.dims()!=[batch,queries,4,endpoint_interaction_width(h)] {
                     return Err("soft mask differs from the slot set".into());
                 }
                 let present=Tensor::<1>::from_floats(mask.present.iter().map(|&present|if present {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device)
@@ -1162,15 +1166,14 @@ impl TripletDenoiser {
                 let entropy=mask.entropy.clone();
                 let lambda=Tensor::cat(vec![soft_mask_strength(&self.soft_mask_relation,entropy.clone().slice([0..batch,0..queries,0..1])),
                     soft_mask_strength(&self.soft_mask_endpoint,entropy.slice([0..batch,0..queries,1..5]))],2);
-                Some(lambda*present*(revealed.clone().neg()+1.0))
+                Some((lambda*present*(revealed.clone().neg()+1.0)).mask_fill(closed,0.0))
             }
             None=>None,
         };
         // The sign-test path (decision 3) closes the input mixture and keeps λ as evidence strength.
         let input=lambda.as_ref().filter(|_|!mask.is_some_and(|mask|mask.input_closed));
         let strength=|field:usize|input.map_or_else(||Tensor::<3>::zeros([batch,queries,1],&device),|lambda|column(lambda,field));
-        let (relation_value,token_value,byte_value,inactive_value)=state.revealed_inputs();
-        let identity=self.source_query_position.forward(reference.positions())+self.source_query.val().reshape([1,1,h]);
+        let identity=self.source_query_position.forward(reference.positions());
         // A hidden field's E_MASK weight is (1 − r)(1 − λ) = 1 − r − λ, since λ = 0 where r = 1.
         let (r,l)=(column(&revealed,0),strength(0));
         let relation_mass=match mask {Some(mask)=>relation_value*r.clone()+mask.relation.clone()*l.clone(),None=>relation_value*r.clone()};
@@ -1178,26 +1181,36 @@ impl TripletDenoiser {
             +relation_mass.matmul(relations.clone().unsqueeze_dim::<3>(0));
         let packed_source=context.products.prepare(context.values.clone());
         let masks=self.pointer_head.masks.val();
+        let revealed_interactions=revealed_endpoint_interactions(state,reference,context);
+        let rank=endpoint_interaction_width(h);
         let mut endpoints=Vec::with_capacity(4);
         for field in 0..4{
             let (r,l)=(column(&revealed,field+1),strength(field+1));
             let byte=|bytes:&Tensor<4>|bytes.clone().slice([0..batch,0..queries,field..field+1,0..classes]).reshape([batch,queries,classes]);
             let (mut token,mut bytes,mut inactive)=(token_value[field].clone()*r.clone(),byte(&byte_value)*r.clone(),column(&inactive_value,field)*r.clone());
+            let interaction=|moments:&Tensor<4>|moments.clone().narrow(2,field,1).reshape([batch,queries,rank]);
+            let mut joint=interaction(&revealed_interactions)*r.clone();
             if let Some(mask)=mask {
                 token=token+mask.token[field].clone()*l.clone();bytes=bytes+byte(&mask.byte)*l.clone();
                 inactive=inactive+column(&mask.inactive,field)*l.clone();
+                joint=joint+interaction(&mask.endpoint_interactions)*l.clone();
             }
             endpoints.push(masks.clone().slice([field..field+1]).reshape([1,1,h])*((r+l).neg()+1.0)
                 +packed_source.expected(token)
                 +inactive*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
-                +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0)));
+                +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0))
+                +project(&self.endpoint_interaction_out,joint,self.mixed));
         }
         let [s0,s1,o0,o1]:[Tensor<3>;4]=endpoints.try_into().expect("four endpoint embeddings");
         let start_embeddings=[s0.clone(),o0.clone()];
         let start_revealed=[column(&revealed,1),column(&revealed,3)];
         let start_token_revealed=[token_value[0].clone(),token_value[2].clone()];
         let input_lambda=input.cloned().unwrap_or_else(||Tensor::zeros([batch,queries,5],&device));
-        let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda],2);
+        let supplied=crate::plan::boolean(state.supplied_indices().iter().flatten().map(Option::is_some).collect(),
+            [batch,queries,CHAIN_FIELDS],&device).float();
+        let entropy=mask.filter(|mask|!mask.input_closed)
+            .map_or_else(||Tensor::zeros([batch,queries,CHAIN_FIELDS],&device),|mask|mask.entropy.clone());
+        let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda,supplied,entropy],2);
         let field_query=project(&self.field_query_out,
             gelu(project(&self.field_query_mid,
                 gelu(project(&self.field_query_in,field_input,self.mixed)),
@@ -1236,7 +1249,7 @@ impl TripletDenoiser {
         let query=identity+field_query+contrast+self.step_bias.val().reshape([1,1,h]);
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
-        let hidden=self.slot_hidden(&reference.slots(slots),cache,reference,query);
+        let hidden=self.slot_hidden(&reference.slots(slots),cache,context,reference,query);
         let plain_domains=predictions.map(|_|domains.without_autodiff());
         let mut heads=if let Some((model,context))=predictions {
             model.project_heads(&cache.without_autodiff(),context,&relations.clone().inner(),plain_domains.as_ref().unwrap(),hidden.clone().inner(),
@@ -1398,6 +1411,80 @@ pub fn soft_mask_strength(parameters:&[Param<Tensor<1>>;3],entropy:Tensor<3>)->T
     sigmoid((entropy.neg()-centre)*steepness)*scale
 }
 
+// Square-root width keeps the moment cheap while retaining several source and offset channels.
+pub(crate) fn endpoint_interaction_width(hidden:usize)->usize {
+    let root=hidden.isqrt();
+    root+usize::from(root*root!=hidden)
+}
+
+fn endpoint_interaction_basis(tokens:&Tensor<2>,offsets:&Tensor<2>,token:Vec<i32>,byte:Vec<i32>)->Tensor<2> {
+    let count=token.len();
+    let device=tokens.device();
+    tokens.clone().select(0,int(token,[count],&device))*offsets.clone().select(0,int(byte,[count],&device))
+}
+
+/// Keep only the exact moment of token channels times offset channels. Invalid aliases, NONE
+/// and inactive have no interaction. Chunk legal aliases so no slot carries a hidden vector
+/// for each token/offset pair.
+fn soft_endpoint_interactions(log_aliases:&[Tensor<4>;4],context:&SourcePointerContext)->Tensor<4>{
+    let [batch,queries,width,classes]=log_aliases[0].dims();
+    let rank=endpoint_interaction_width(context.values.dims()[2]);
+    let tokens=context.values.clone().inner().narrow(2,0,rank);
+    let device=tokens.device();
+    if queries==0 {return Tensor::zeros([batch,0,4,rank],&device);}
+    let offsets=context.offset_features.clone().inner().narrow(1,0,rank);
+    // At most 32 MiB for one FP32 gathered mass array at production query counts.
+    let tile=(32*1024*1024/(queries*std::mem::size_of::<f32>())).max(1);
+    let rows=(0..batch).map(|row|{
+        let tokens=tokens.clone().narrow(0,row,1).reshape([width,rank]);
+        let logs=log_aliases.each_ref().map(|value|value.clone().inner().narrow(0,row,1).reshape([queries,width*classes]));
+        let mut moments=std::array::from_fn::<_,4,_>(|_|Tensor::zeros([queries,rank],&device));
+        let aliases=context.token_offsets[row].iter().enumerate().flat_map(|(token,metadata)|
+            metadata.iter().flat_map(move |metadata|metadata.valid_offsets.iter().map(move |&byte|(token,byte))))
+            .collect::<Vec<_>>();
+        for points in aliases.chunks(tile) {
+            let at=int(points.iter().map(|&(token,byte)|(token*classes+byte) as i32).collect(),[points.len()],&device);
+            let basis=endpoint_interaction_basis(&tokens,&offsets,
+                points.iter().map(|&(token,_)|token as i32).collect(),
+                points.iter().map(|&(_,byte)|byte as i32).collect());
+            for (moment,law) in moments.iter_mut().zip(&logs) {
+                *moment=moment.clone()+law.clone().select(1,at.clone()).exp().matmul(basis.clone());
+            }
+        }
+        Tensor::stack::<3>(moments.into_iter().collect(),1)
+    }).collect();
+    Tensor::stack::<4>(rows,0)
+}
+
+fn revealed_endpoint_interactions(state:&MaskedState,reference:&FieldReference,context:&SourcePointerContext)->Tensor<4>{
+    let [batch,queries,_]=reference.positions().dims();
+    let width=context.none+1;
+    let rank=endpoint_interaction_width(context.values.dims()[2]);
+    let offsets=context.offset_features.clone().narrow(1,0,rank);
+    let device=offsets.device();
+    if queries==0 {return Tensor::zeros([batch,0,4,rank],&device);}
+    let tokens=context.values.clone().narrow(2,0,rank).reshape([batch*width,rank]);
+    let mut moment=Tensor::<2>::zeros([batch*queries*4,rank],&device);
+    let points=(0..state.owners()).flat_map(|owner|(0..4).flat_map(move |field|{
+        let value=state.supplied_indices()[owner][field+1].or(state.revealed_indices()[owner][field+1]);
+        let aliases=value.map_or(&[] as &[crate::pointer::PointerEndpoint],|value|reference.aliases(owner,value));
+        aliases.iter().filter(move |point|point.token!=context.none).map(move |point|
+            ((owner*4+field) as i32,(owner/queries*width+point.token) as i32,point.byte_offset as i32,1.0/aliases.len() as f32))
+    })).collect::<Vec<_>>();
+    // A tile holds one FP32 feature row per selected alias, then scatters the moments.
+    let tile=(32*1024*1024/(rank*std::mem::size_of::<f32>())).max(1);
+    for points in points.chunks(tile) {
+        let count=points.len();
+        let targets=int(points.iter().map(|&(owner,..)|owner).collect(),[count],&device);
+        let basis=endpoint_interaction_basis(&tokens,&offsets,
+            points.iter().map(|&(_,token,..)|token).collect(),
+            points.iter().map(|&(_,_,byte,_)|byte).collect());
+        let share=crate::plan::float(points.iter().map(|&(..,mass)|mass).collect(),[count,1],&device);
+        moment=moment.select_assign(0,targets,basis*share,burn::tensor::IndexingUpdateOp::Add);
+    }
+    moment.reshape([batch,queries,4,rank])
+}
+
 /// Full legal canonical distributions from the circuit. Alias probabilities
 /// also determine the token and byte moments of the expected input embedding;
 /// entropy and virtual evidence both read the canonical (alias-summed) law.
@@ -1416,6 +1503,8 @@ pub struct SoftMask {
     pub inactive:Tensor<3>,
     /// Σ_t μ(t) P(c | t) `[B,Q,4,C]`.
     pub byte:Tensor<4>,
+    /// Joint moments of legal token and byte aliases `[B,Q,4,rank]`.
+    pub(crate) endpoint_interactions:Tensor<4>,
     /// Entropy of each field's full marginal `[B,Q,5]`.
     pub entropy:Tensor<3>,
     pub present:Arc<Vec<bool>>,
@@ -1464,6 +1553,7 @@ impl SoftMask {
             evidence_canonical:evidence_canonical.try_into().expect("four endpoints"),
             token:token.try_into().expect("four endpoints"),inactive:log_inactive.exp(),
             byte:Tensor::cat(byte,2),
+            endpoint_interactions:soft_endpoint_interactions(&marginals.log_aliases,context),
             entropy:Tensor::cat(entropies,2),present:Arc::new(context.slot_documents.iter().flat_map(|row|row.iter().map(Option::is_some)).collect()),input_closed:false}
     }
 
@@ -1483,11 +1573,12 @@ impl SoftMask {
                     .mask_fill(missing.clone().expand([batch,queries,classes]),0.0)
             }
         };
-        let classes=self.byte.dims()[3];
+        let classes=self.byte.dims()[3];let rank=self.endpoint_interactions.dims()[3];
         Self {relation:gather(self.relation.clone()),evidence_relation:gather(self.evidence_relation.clone()),
             evidence_canonical:self.evidence_canonical.clone().map(gather),
             token:self.token.clone().map(gather),inactive:gather(self.inactive.clone()),
             byte:gather(self.byte.clone().reshape([batch,old_queries,4*classes])).reshape([batch,queries,4,classes]),
+            endpoint_interactions:gather(self.endpoint_interactions.clone().reshape([batch,old_queries,4*rank])).reshape([batch,queries,4,rank]),
             entropy:gather(self.entropy.clone()),
             present:Arc::new(old_for_new.iter().enumerate().flat_map(|(row,map)|map.iter().map(move |old|
                 old.is_some_and(|old|self.present[row*old_queries+old]))).collect()),input_closed:self.input_closed}
@@ -1509,6 +1600,7 @@ impl SoftMask {
             token:self.token.clone().map(|token|token*f3.clone()),
             inactive:self.inactive.clone()*f3.clone(),
             byte:self.byte.clone()*flags.clone().reshape([batch,queries,1,1]),
+            endpoint_interactions:self.endpoint_interactions.clone()*flags.reshape([batch,queries,1,1]),
             entropy:self.entropy.clone()*f3,
             present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
     }
@@ -1524,7 +1616,8 @@ impl SoftMask {
         let mix=|new:Tensor<3>,old:Tensor<3>,flag:Tensor<3>|new*(flag.clone().neg()+1.0)+old*flag;
         let classes=self.byte.dims()[3];let width=self.token[0].dims()[2];
         let endpoint_flags=Tensor::cat((1..5).map(flags).collect(),2);
-        let byte_flags=endpoint_flags.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]);
+        let flags4=endpoint_flags.clone().unsqueeze_dim::<4>(3);
+        let byte_flags=flags4.clone().expand([batch,queries,4,classes]);
         let choose_logs=|old:&Tensor<3>,new:&Tensor<3>,field| {
             old.clone().mask_where(flags(field).equal_elem(1.0).expand(old.dims()),new.clone())
         };
@@ -1534,6 +1627,7 @@ impl SoftMask {
             token:std::array::from_fn(|field|mix(self.token[field].clone(),other.token[field].clone(),flags(field+1).expand([batch,queries,width]))),
             inactive:mix(self.inactive.clone(),other.inactive.clone(),endpoint_flags),
             byte:self.byte.clone()*(byte_flags.clone().neg()+1.0)+other.byte.clone()*byte_flags,
+            endpoint_interactions:self.endpoint_interactions.clone()*(flags4.clone().neg()+1.0)+other.endpoint_interactions.clone()*flags4,
             entropy:mix(self.entropy.clone(),other.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
             present:self.present.clone(),input_closed:self.input_closed}
     }
@@ -1553,7 +1647,9 @@ impl SoftMask {
         Self {relation:mix(&self.relation,&other.relation),evidence_relation:choose_logs(&self.evidence_relation,&other.evidence_relation),
             evidence_canonical:std::array::from_fn(|f|choose_logs(&self.evidence_canonical[f],&other.evidence_canonical[f])),
             token:std::array::from_fn(|f|mix(&self.token[f],&other.token[f])),inactive:mix(&self.inactive,&other.inactive),
-            byte:self.byte.clone()*(f4.clone().neg()+1.0)+other.byte.clone()*f4,entropy:mix(&self.entropy,&other.entropy),
+            byte:self.byte.clone()*(f4.clone().neg()+1.0)+other.byte.clone()*f4.clone(),
+            endpoint_interactions:self.endpoint_interactions.clone()*(f4.clone().neg()+1.0)+other.endpoint_interactions.clone()*f4,
+            entropy:mix(&self.entropy,&other.entropy),
             present:Arc::new(self.present.iter().zip(other.present.iter()).zip(take).map(|((&old,&new),&take)|if take {new} else {old}).collect()),
             input_closed:self.input_closed}
     }
@@ -1566,7 +1662,8 @@ impl SoftMask {
             evidence_canonical:self.evidence_canonical.clone().map(|p|lift(p,autodiff)),
             token:self.token.clone().map(|token|lift(token,autodiff)),
             inactive:lift(self.inactive.clone(),autodiff),
-            byte:lift(self.byte.clone(),autodiff),entropy:lift(self.entropy.clone(),autodiff),
+            byte:lift(self.byte.clone(),autodiff),endpoint_interactions:lift(self.endpoint_interactions.clone(),autodiff),
+            entropy:lift(self.entropy.clone(),autodiff),
             present:self.present.clone(),input_closed:self.input_closed}
     }
     /// The soft-evidence sign test's input path (decision 3): same mask, input mixture closed.

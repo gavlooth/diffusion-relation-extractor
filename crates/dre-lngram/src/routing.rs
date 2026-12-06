@@ -37,7 +37,7 @@ pub(super) fn memory_with_surrogate(
     scale: f64,
 ) -> Tensor<4> {
     assert_eq!(probabilities.dtype(), DType::F32);
-    let bounds = layout.tables(LayoutTableKey::LngramBounds, |host, device| {
+    let limits = layout.tables(LayoutTableKey::LngramBounds, |host, device| {
         let (start, end) = host.limits_host();
         let count = host.batch() * host.tokens();
         LayoutTables { indices: vec![
@@ -46,7 +46,7 @@ pub(super) fn memory_with_surrogate(
         ], constants: vec![] }
     });
     let index = |i: usize| {
-        let value = bounds.indices[i].clone().reshape([layout.host.batch(), layout.host.tokens()]);
+        let value = limits.indices[i].clone().reshape([layout.host.batch(), layout.host.tokens()]);
         if probabilities.device().is_autodiff() { value.autodiff() } else { value }
     };
     Tensor::from_dispatch(Dispatch::ngram_memory_with_surrogate(
@@ -118,10 +118,13 @@ fn address_kernel(symbols: &View<i32>, orders: &View<i32>, out: &mut View<i32>, 
     if index >= orders.shape(0)*batch*time*routes { terminate!(); }
     let r = index%routes; let t = index/routes%time; let b = index/(routes*time)%batch;
     let n = index/(routes*time*batch); let order = orders[n*orders.stride(0)] as usize;
+    let left = (order - 1usize) / 2usize;
     let mut slot = 0usize; let mut stride = 1i32; let mut address = 0i32;
     while slot < order {
-        let lag = order-1usize-slot;
-        if t >= lag { address += symbols[ix3(symbols,b,t-lag,r)]*stride; }
+        if t + slot >= left {
+            let source = t + slot - left;
+            if source < time { address += symbols[ix3(symbols, b, source, r)] * stride; }
+        }
         if slot+1usize < order { stride *= alphabet as i32; }
         slot += 1;
     }
@@ -152,13 +155,16 @@ fn vjp_kernel(
         total[bit] = 0.0f32;
         if comptime!(expectation) { probabilities[bit] = p[ix4(p, b, source, r, bit)]; }
     }
+    let left = (order - 1usize) / 2usize;
+    let right = order - 1usize - left;
     let mut stride = 1usize;
     for slot in 0usize..order {
-        let t = source + order - 1usize - slot;
+        if source + left < slot { break; }
+        let t = source + left - slot;
         if t < time {
             let first = start[b * start.stride(0) + t * start.stride(1)];
             let last = end[b * end.stride(0) + t * end.stride(1)];
-            if t as i32 - first >= order as i32 - 1i32 && t as i32 <= last {
+            if t as i32 - first >= left as i32 && last - t as i32 >= right as i32 {
                 let address = local[ix3(local, b, t, r)] as usize;
                 let table_row = r * rows + address;
                 for c in 0usize..table.shape(1) {

@@ -118,7 +118,7 @@ fn sparse_endpoint_masses_from_totals(bank: &FieldBank, entries: &[AliasEntry], 
 }
 
 /// Leaf rows `[P,S]` of one field for a list of (slot, specification).
-fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], evidence: &[ChainEvidence], field: usize, specs: &[(usize, Leaf)],
+fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], field: usize, specs: &[(usize, Leaf)],
     masks: &[&[usize]], endpoint_masks: &[&[PointerEndpoint]]) -> Tensor<2> {
     let bank = &banks[field];
     let [documents, slots, classes] = bank.potential.dims();
@@ -133,11 +133,10 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
         _ => None,
     }).collect();
     let sparse: Vec<AliasEntry> = specs.iter().filter_map(|&(slot, spec)| match spec {
-        Leaf::EndpointSet(d, m) if paired_slot(&evidence[d], slot) => Some((d, slot, endpoint_masks[m], false)),
+        Leaf::EndpointSet(d, m) => Some((d, slot, endpoint_masks[m], false)),
         _ => None,
     }).collect();
     let dense: Vec<AliasEntry> = specs.iter().filter_map(|&(slot, spec)| match spec {
-        Leaf::EndpointSet(d, m) if !paired_slot(&evidence[d], slot) => Some((d, slot, endpoint_masks[m], false)),
         Leaf::EndpointExcept(d, m) => Some((d, slot, endpoint_masks[m], true)),
         _ => None,
     }).collect();
@@ -167,14 +166,14 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
     let mut next_point = next_complement + complements.len();
     let mut next_sparse = next_point + points.len();
     let mut next_dense = next_sparse + sparse.len();
-    let order: Vec<usize> = specs.iter().map(|&(slot, spec)| {
+    let order: Vec<usize> = specs.iter().map(|&(_, spec)| {
         let next = match spec {
             Leaf::Plain(_) => &mut next_plain,
             Leaf::Value(..) => &mut next_value,
             Leaf::Except(..) => &mut next_complement,
             Leaf::EndpointValue(..) => &mut next_point,
-            Leaf::EndpointSet(d, _) if paired_slot(&evidence[d], slot) => &mut next_sparse,
-            Leaf::EndpointSet(..) | Leaf::EndpointExcept(..) => &mut next_dense,
+            Leaf::EndpointSet(..) => &mut next_sparse,
+            Leaf::EndpointExcept(..) => &mut next_dense,
         };
         *next += 1;
         *next - 1
@@ -471,7 +470,7 @@ impl<'a> Rows<'a> {
                 return Leaf::EndpointExcept(document, self.endpoint_masks.len() - 1);
             }
             FieldEvidence::Values(tokens) => {
-                let [_, _, positive_tokens, bytes] = self.banks[field].byte_log_probabilities.as_ref().unwrap().dims();
+                let [_, _, positive_tokens, bytes] = self.banks[field].byte_law.as_ref().unwrap().dims();
                 // The inactive class belongs only to the EMPTY branch; it has no byte aliases.
                 tokens.iter().copied().filter(|&token| token < positive_tokens).flat_map(|token| (0..bytes).map(move |byte_offset|
                     PointerEndpoint {token, byte_offset})).filter(|p| !excluded.contains(p)).collect()
@@ -534,7 +533,7 @@ impl<'a> Rows<'a> {
         let fields = [2 * segment - 1, 2 * segment];
         self.geometry[document].as_ref().is_none_or(|geometry| geometry.allows(pair))
             && fields.into_iter().zip(pair).all(|(field, point)| {
-                let [documents, _, tokens, bytes] = self.banks[field].byte_log_probabilities.as_ref().unwrap().dims();
+                let [documents, _, tokens, bytes] = self.banks[field].byte_law.as_ref().unwrap().dims();
                 document < documents && point.token < tokens && point.byte_offset < bytes
                     && allowed_endpoint(evidence, self.slot, field, point)
             })
@@ -652,7 +651,7 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
     leaves: &[Tensor<3>; CHAIN_FIELDS]) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
     let _setup = dre_core::profile::columns(dre_core::profile::Column::ProgramSetup, 0);
-    let none = PointerEndpoint { token: call.byte_log_probabilities[0].dims()[2] - 1, byte_offset: 0 };
+    let none = PointerEndpoint { token: call.byte_dims(0)[2] - 1, byte_offset: 0 };
     let geometry: Vec<_> = evidence.iter().enumerate().map(|(document, evidence)|
         (evidence.ordered_endpoints && call.counts[document] != 0).then(|| {
             let raw: BTreeMap<_, _> = call.endpoint_coordinates(document).into_iter().collect();
@@ -691,7 +690,7 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
                 endpoint_masks.extend(rows.endpoint_masks.iter().map(Vec::as_slice));
                 lengths.push(rows.specs[segment].len());
             }
-            let all = leaf_rows(banks, leaves, evidence, fields[segment][side], &specs, &masks, &endpoint_masks);
+            let all = leaf_rows(banks, leaves, fields[segment][side], &specs, &masks, &endpoint_masks);
             let states = all.dims()[1];
             let mut start = 0;
             for (part, length) in cut.iter_mut().zip(lengths) {

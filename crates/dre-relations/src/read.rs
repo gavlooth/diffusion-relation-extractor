@@ -34,32 +34,24 @@ pub fn exact_read(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, outside: Tensor<3, B
     read_weights(q, k, outside).matmul(v.cast(DType::F32))
 }
 
-fn materialized_read_mask(outside:Tensor<3,Bool>,shape:[usize;4])->Tensor<4,Bool> {
-    debug_assert_eq!(outside.dims(),[shape[0],shape[2],shape[3]]);
-    // Keep the same full mask for forward and backward, without zero-stride head broadcasts.
-    // Flattening repeated query/key blocks forces physical storage; restoring shape is a view.
-    outside.unsqueeze_dim::<4>(1).expand(shape)
-        .reshape([shape.iter().product::<usize>()]).reshape(shape)
-}
-
 /// Exact FP32 attention weights, `[B, H, C, T]` (masked keys get exactly 0). The slot-chunk axis is not a
 /// second token axis; scores are materialized per chunk as counted by spec §6.6.
 pub fn read_weights(q: Tensor<4>, k: Tensor<4>, outside: Tensor<3, Bool>) -> Tensor<4> {
-    let [b, heads, c, head_dim] = q.dims();
-    let t = k.dims()[2];
+    let [b, _, c, head_dim] = q.dims();
+    debug_assert_eq!(outside.dims(), [b, c, k.dims()[2]]);
     let scores = q.cast(DType::F32).matmul(k.cast(DType::F32).swap_dims(2, 3)).mul_scalar(1.0 / (head_dim as f64).sqrt());
-    let mask = materialized_read_mask(outside,[b,heads,c,t]);
-    softmax(scores.mask_fill(mask, f32::NEG_INFINITY), 3)
+    // Both mask_fill passes broadcast the singleton head axis, retaining one mask per row.
+    softmax(scores.mask_fill(outside.unsqueeze_dim::<4>(1), f32::NEG_INFINITY), 3)
 }
 
 #[cfg(test)]
 mod mask_tests {
     use super::*;
     const B:usize=2;
-    const H:usize=8;
+    const H:usize=2;
     const C:usize=3;
     const T:usize=5;
-    const D:usize=64;
+    const D:usize=4;
     fn outside_values()->Vec<bool> {
         let ranges=[[(0,2),(2,5),(2,5)],[(0,3),(0,3),(3,5)]];
         let mut values=Vec::with_capacity(B*C*T);
@@ -145,29 +137,27 @@ mod mask_tests {
         for field in 0..3 {close(&actual.1[field],&expected.1[field],"query/key/value gradient");}
     }
     #[test]
-    fn exp004_s1_s2_eight_head_masks_are_dense_and_read_gradients_match_oracle_cpu() {
-        let device=Device::ndarray();
-        let outside=materialized_read_mask(mask(&device),[B,H,C,T]);
-        assert_eq!(outside.to_data().try_to_vec_as::<bool>().unwrap(),dense_mask_values());
-        let primitive=outside.try_into_primitive::<burn::backend::NdArray>().expect("NdArray bool primitive");
-        let burn::backend::ndarray::NdArrayTensor::Bool(storage)=primitive else {panic!("expected bool storage");};
-        assert_eq!(storage.view().strides(),&[(H*C*T) as isize,(C*T) as isize,T as isize,1]);
+    fn wave5b_shared_head_mask_preserves_sparse_read_values_and_gradients_cpu() {
+        let device=Device::cpu();
+        let outside=mask(&device).unsqueeze_dim::<4>(1);
+        assert_eq!(outside.dims(),[B,1,C,T]);
+        assert_eq!(outside.to_data().try_to_vec_as::<bool>().unwrap(),outside_values());
         compare_reads(&device.autodiff());
     }
     #[cfg(feature="cuda")]
     #[test]
     #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
-    fn exp004_cuda_s1_s2_dense_masks_preserve_full_read_values_and_gradients() {
+    fn exp004_cuda_s1_s2_shared_mask_preserves_full_read_values_and_gradients() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         use burn::backend::{fusion::Fusion,wgpu::CubeBackend};
         let device=dre_core::gpu_device().autodiff();
-        let outside=materialized_read_mask(mask(&device),[B,H,C,T]);
+        let outside=mask(&device).unsqueeze_dim::<4>(1);
         let fused=outside.clone().inner().try_into_primitive::<Fusion<CubeBackend>>().expect("fused Cube bool mask");
         let physical=fused.client.clone().resolve_tensor_bool::<CubeBackend>(fused);
-        assert_eq!(physical.meta.strides().to_vec(),vec![H*C*T,C*T,T,1]);
+        assert_eq!(physical.meta.strides().to_vec()[0],C*T);
         assert!(physical.is_contiguous());
-        assert!(physical.handle.size() as usize>=B*H*C*T*physical.dtype.size());
-        assert_eq!(outside.to_data().try_to_vec_as::<bool>().unwrap(),dense_mask_values());
+        assert_eq!(outside.dims(),[B,1,C,T]);
+        assert_eq!(outside.to_data().try_to_vec_as::<bool>().unwrap(),outside_values());
         compare_reads(&device);
     }
 }

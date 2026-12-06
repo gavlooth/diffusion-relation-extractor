@@ -420,6 +420,45 @@ mod range_attention_tests {
         }
     }
 
+    #[cfg(feature = "cpu-kernel")]
+    #[test]
+    fn wave5c_tiled_relay_read_matches_ndarray_cpu() {
+        let docs = DocumentLayout::packed(vec![vec![3, 19], vec![1], vec![]], 24).with_document_padding(4);
+        let sample = |device: Device| {
+            let device = device.autodiff();
+            let layout = BatchLayout::new(docs.clone(), &device);
+            let inputs: [Tensor<4>; 5] = std::array::from_fn(|field| {
+                let relay = field == 0 || field >= 3;
+                let (rows, length) = if relay { (docs.document_capacity(), RELAYS) }
+                    else { (docs.batch(), docs.tokens()) };
+                let storage = (0..rows * length * HEADS * WIDTH).map(|i| {
+                    let token = i / (HEADS * WIDTH) % length;
+                    let row = i / (length * HEADS * WIDTH);
+                    if live(&docs, relay, row, token) { ((i * 13 + field * 7) as f32 * 0.09).sin() * 0.5 }
+                    else { f32::NAN }
+                }).collect::<Vec<_>>();
+                Tensor::<4>::from_data(TensorData::new(storage, [rows, length, HEADS, WIDTH]), &device)
+                    .swap_dims(1, 2).require_grad()
+            });
+            let [q, k, v, rk, rv] = inputs.clone();
+            let output = relay_read(q, k, v, rk, rv, &layout);
+            let shape = output.dims();
+            let upstream = Tensor::<4>::from_data(TensorData::new(
+                (0..shape.iter().product::<usize>()).map(|i| (((i * 17) % 31) as f32 - 15.0) / 17.0)
+                    .collect::<Vec<_>>(), shape,
+            ), &device);
+            let mut observed = vec![host(&output)];
+            let grads = (output * upstream).sum().backward();
+            observed.extend(inputs.iter().map(|input| host(&input.grad(&grads).expect("relay input gradient"))));
+            observed
+        };
+        let expected = sample(Device::ndarray());
+        let actual = sample(Device::cpu());
+        for (i, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            compare(actual, expected, false, &format!("relay read {i}"));
+        }
+    }
+
     #[test]
     fn range_indexed_relay_read_ndarray_matches_f64() {
         let device = Device::ndarray().autodiff();

@@ -388,7 +388,7 @@ fn relay_stage_pair_carries_far_token_information_on(device: Device) {
 fn hybrid_source_attention_forced_split_matches_forward_and_backward_oracle() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
-    let (tokens, heads, documents) = (32usize, 3usize, 1usize);
+    let (tokens, heads, documents) = (crate::relay_attention_kernel::QUERY_TILE_ROWS, 3usize, 1usize);
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
     let make = |n: usize, seed: usize| -> Vec<f32> {
         (0..n).map(|i| ((i * 31 + seed) as f32 * 0.0021).sin()).collect()
@@ -427,7 +427,7 @@ fn hybrid_source_attention_forced_split_matches_forward_and_backward_oracle() {
     device.sync().unwrap();
 
     let (split_dispatches, geometry) = dispatch.dispatch_stats();
-    assert_eq!(split_dispatches, 2, "expected forward and shared source-backward split launches");
+    assert_eq!(split_dispatches, 4, "expected split launches for forward, correction, source and relay gradients");
     assert_eq!(geometry.logical_groups, 3);
     assert_eq!((geometry.x, geometry.y, geometry.excess_groups), (2, 2, 1));
 

@@ -31,7 +31,7 @@ use burn::optim::{AdamW,AdamWConfig,ModuleOptimizer,Optimizer};
 use std::sync::LazyLock;
 
 static STOP:AtomicBool=AtomicBool::new(false);
-pub(crate) const CIRCUIT_EXECUTION_IDENTITY: &str = "h149_role_indexed_edges_and_position_residual";
+pub(crate) const CIRCUIT_EXECUTION_IDENTITY: &str = crate::config::CIRCUIT_POLICY;
 pub(crate) const CONTENT_SUPERVISION_POLICY: &str = "h152_exact_gold_alias_union_v1";
 unsafe extern "C" {fn signal(number:i32,handler:extern "C" fn(i32))->usize;}
 extern "C" fn stop(_:i32){STOP.store(true,Ordering::Relaxed);}
@@ -208,8 +208,8 @@ static AUXILIARY_NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
         .expect("count and same-entity parameter paths")
 });
 static NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
-    ParamGroup::from_regex(r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink)$|\.cache\.(gate|sink)$|\.embedding\.table\.weight$)")
-        .expect("normalization, bias, scale, cache and embedding parameter paths")
+    ParamGroup::from_regex(r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$|\.embedding\.table\.weight$|^denoiser\.span_pair_[^.]+$)")
+        .expect("normalization, bias, scale, cache, embedding and span prior parameter paths")
         .exclude((*SOFT_MASK).clone()).exclude((*GATES).clone())
         .exclude((*REMASK).clone()).exclude((*AUXILIARY_NO_DECAY).clone())
 });
@@ -236,6 +236,15 @@ pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleO
 }
 pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
     production_optimizer_with_rates(config).0
+}
+fn parameter_group_description(config:&OptimizerConfig)->Value {
+    json!({"network":"AdamW, schedule, weight decay, global clip",
+        "soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
+        "gate_head":"AdamW 1e-3 after warm-up, outside the clip",
+        "remask":"AdamW 1e-3 after warm-up, zero weight decay, outside the clip",
+        "auxiliary_no_decay":"count and same-entity AdamW, scheduled rate, zero weight decay, outside the clip",
+        "no_decay":"normalization, biases, scales, cache gate and sink, token embeddings, and span prior scalars, scheduled rate and global clip",
+        "lngram_tables_reference_rule":config.lngram_tables_reference_rule,"intrinsic":"Eq.(9)"})
 }
 /// Parameters outside the global `w(t)` clip: the soft-mask scalars, κ, gate head, H139 remask MLP,
 /// count head, and same-entity linker (WP-2.5: prevents dense low-t inverse-time spikes from crushing
@@ -311,13 +320,20 @@ fn open_phase_log(path:&Path)->Result<(PhaseSink,SharedPhaseLog),String>{
         let mut state=output.lock();
         if state.error.is_some(){return;}
         let result=(||->Result<(),String>{
-            if record.phase=="denoising_metrics" {
-                let values=record.values.expect("denoising_pass metric event values");
+            if matches!(record.phase,"denoising_metrics"|"role_argument_metrics") {
+                let values=record.values.expect("denoising metric event values");
+                let metrics=if record.phase=="denoising_metrics" {denoising_values_report(values)} else {
+                    let [nll,roles,negative_only_without_slots]=values else {
+                        return Err("role argument metrics require NLL, role count and empty negative-only document count".into());
+                    };
+                    json!({"pointer_role_nll":nll,"pointer_role_targets":roles,
+                        "negative_only_documents_without_slots":negative_only_without_slots})
+                };
                 let value=json!({"kind":record.kind,"phase":record.phase,"id":record.id,"session_id":record.session_id,
                     "process_id":record.process_id,"step":record.context.step,"microbatch":record.context.microbatch,
                     "denoising_pass":record.context.denoising_pass,"unix_time":record.unix_time,"synchronized":record.synchronized,
                     "total_readback_calls":record.total_readback_calls,"total_readback_seconds":record.total_readback_seconds,
-                    "metrics":denoising_values_report(values)});
+                    "metrics":metrics});
                 serde_json::to_writer(&mut state.file,&value).map_err(|error|error.to_string())?;
             } else {
                 serde_json::to_writer(&mut state.file,record).map_err(|error|error.to_string())?;
@@ -547,9 +563,9 @@ fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
 }
 /// Validation extraction batches reuse the microbatch budget `max_padded_tokens`.
 fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    tokenizer:&TokenizerFiles,device:&Device,limits:crate::extract::ExtractionLimits,max_padded_tokens:usize)->Result<Value,String> {
-    let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
-    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device,limits,max_padded_tokens)
+    tokenizer:&Arc<dre_text::SentencePieceTokenizer>,device:&Device,limits:crate::extract::ExtractionLimits,
+    max_padded_tokens:usize)->Result<Value,String> {
+    crate::eval::production_validation::extraction_validation(model,config,examples,Arc::clone(tokenizer),device,limits,max_padded_tokens)
 }
 pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
@@ -631,6 +647,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let mut config=RelationExtractorConfig::for_tokenizer(text,ontology);
         config.encoder=config.encoder.with_precision(options.precision);
         config.denoiser.precision=options.precision;
+        config.span_prior.precision=options.precision;
         config.denoiser.slot_chunk=options.slot_chunk;config.train.optimizer.learning_rate=options.learning_rate;
         config.train.optimizer.warmup_steps=options.warmup_steps;config.train.freeze_encoder=options.freeze_encoder;
         config.train.max_document_tokens=config.encoder.max_tokens;
@@ -647,7 +664,11 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         (config,model,files,tokenizer,state,momentum)
     };
     drop(load_phase);
+    let tokenizer=Arc::new(tokenizer);
     apply_denoiser_precision(&mut config,&mut model,options.precision,&device);
+    config.span_prior.precision=options.precision;
+    model.mention_head.set_precision(options.precision);
+    model.same_entity_linker.set_precision(options.precision);
     let mut momentum=momentum;
     let phase_transition=enter_phase(&mut config.train,&mut momentum,options.phase,state.next_step);
     let schedule_end=schedule_end(&config.train.optimizer,state.total_steps,options);
@@ -700,12 +721,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"circuit_steps":circuit_steps,"step_rows":crate::config::CIRCUIT_STEP,
             "accumulation_target_variables":crate::config::CIRCUIT_ACCUMULATION,
             "flow_normalization":"per-sequence averages over the updates since the last step: sum of w(t_d) F_d / D, reach sum of rho_d / D; physical microbatches summed"},
-        "parameter_groups":{"network":"AdamW, schedule, weight decay, global clip","soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
-            "gate_head":"AdamW 1e-3 after warm-up, outside the clip",
-            "remask":"AdamW 1e-3 after warm-up, zero weight decay, outside the clip",
-            "auxiliary_no_decay":"count and same-entity AdamW, scheduled rate, zero weight decay, outside the clip",
-            "no_decay":"normalization, biases, scales, cache gate and sink, and token embeddings, scheduled rate and global clip",
-            "lngram_tables_reference_rule":config.train.optimizer.lngram_tables_reference_rule,"intrinsic":"Eq.(9)"},
+        "parameter_groups":parameter_group_description(&config.train.optimizer),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
@@ -918,14 +934,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if validate{
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
-            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain,options.extraction_limits()?,options.max_padded_tokens)?;
+            let report=validation(&model.valid(),&config,&heldout,&tokenizer,&plain,options.extraction_limits()?,options.max_padded_tokens)?;
             let selection_score=report["selection_score"].as_f64().ok_or("validation report lacks numeric selection_score")?;
             let best=state.record_selection(selection_score);
             log(&mut metrics,json!({"kind":"validation","step":state.next_step,"selection_score":selection_score,"report":report}))?;
             if options.checked_diagnostics&&!checked.is_empty(){
-                let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
                 let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
-                    tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain,options.extraction_limits()?,options.max_padded_tokens)?;
+                    Arc::clone(&tokenizer),crate::extract::ExtractionMode::ProposedEntities,&plain,
+                    options.extraction_limits()?,options.max_padded_tokens)?;
                 log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;
             }
             if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
@@ -1452,6 +1468,28 @@ mod parameter_group_tests {
     }
 
     #[test]
+    fn wave5b_span_and_count_scalars_skip_weight_decay_and_log_their_groups() {
+        let id=ParamId::from(1u64);
+        for path in [
+            "denoiser.span_pair_strength",
+            "denoiser.span_pair_oob_before",
+            "denoiser.span_pair_oob_wide",
+            "mention_head.start_prior_strength",
+            "mention_head.end_prior_strength",
+            "mention_head.object_start_prior_strength",
+            "mention_head.object_end_prior_strength",
+            "relation_definition_norm.gamma",
+        ] {assert!(NO_DECAY.matches(&id,Some(path)),"{path}");}
+        assert!(AUXILIARY_NO_DECAY.matches(&id,Some("denoiser.count_gates")));
+        assert!(!NO_DECAY.matches(&id,Some("denoiser.count_gates")));
+        assert!(!NO_DECAY.matches(&id,Some("mention_head.first.weight")));
+        let groups=parameter_group_description(&OptimizerConfig::new());
+        assert!(groups["remask"].as_str().unwrap().contains("zero weight decay"));
+        assert!(groups["auxiliary_no_decay"].as_str().unwrap().contains("count and same-entity"));
+        assert!(groups["no_decay"].as_str().unwrap().contains("span prior scalars"));
+    }
+
+    #[test]
     fn wave4b_indefinite_phase_change_keeps_the_configured_warmup() {
         let optimizer=OptimizerConfig::new().with_schedule_start(80).with_warmup_steps(4);
         let indefinite=ProductionOptions{steps:20,train_indefinitely:true,..ProductionOptions::default()};
@@ -1629,15 +1667,14 @@ mod parameter_group_tests {
         let gate_delta=&circuit.transition_gate_delta;
         let gate_bias=gate_delta.bias.as_ref().unwrap();
         assert!(gates.contains(&gate_delta.weight.id)&&gates.contains(&gate_bias.id));
-        assert!(!gates.contains(&circuit.transition_log_delta.id));
+        assert!(!gates.contains(&circuit.transition.id));
         let mut grads=GradientsParams::new();
         let ones=|dims:[usize;2]|Tensor::<2>::ones(dims,&device)*1e3;
         let head=model.denoiser.relation_head.weight.val();grads.register(model.denoiser.relation_head.weight.id,ones(head.dims()));
         let gate=model.denoiser.gate_head.initial.weight.val();grads.register(model.denoiser.gate_head.initial.weight.id,ones(gate.dims()));
         grads.register(gate_delta.weight.id,ones(gate_delta.weight.val().dims()));
         grads.register(gate_bias.id,Tensor::<1>::ones(gate_bias.val().dims(),&device)*1e3);
-        grads.register(circuit.transition.id,ones(circuit.transition.val().dims()));
-        grads.register(circuit.transition_log_delta.id,Tensor::<3>::ones(circuit.transition_log_delta.val().dims(),&device)*1e3);
+        grads.register(circuit.transition.id,Tensor::<3>::ones(circuit.transition.val().dims(),&device)*1e3);
         grads.register(model.denoiser.soft_evidence.id,Tensor::<1>::ones([2],&device));
         let position_layers=std::iter::once(&circuit.endpoint_position_hidden).chain(&circuit.endpoint_position_out);
         for layer in position_layers.clone() {
@@ -1649,19 +1686,16 @@ mod parameter_group_tests {
         let (grads,_,norm,unclipped_norm)=clip_neural_gradients_with_group_norms(&model,circuit,grads,1.0,&unclipped);
         assert!(unclipped_norm.is_finite()&&unclipped_norm>0.0);
         assert!(norm>1.0);
-        assert!(grads.get::<2>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
+        assert!(grads.get::<3>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
         let host2=|id|grads.get::<2>(id).unwrap().into_data().to_vec::<f32>().unwrap();
         assert!(host2(model.denoiser.gate_head.initial.weight.id).iter().all(|&g|g==1e3),"the gate head is outside the clip");
         assert!(host2(gate_delta.weight.id).iter().all(|&g|g==1e3));
         assert!(grads.get::<1>(gate_bias.id).unwrap().into_data().to_vec::<f32>().unwrap().iter().all(|&g|g==1e3));
         assert!(host2(model.denoiser.relation_head.weight.id).iter().all(|&g|g<1e3),"the network is clipped");
-        let weights=grads.get::<3>(circuit.transition_log_delta.id).unwrap().into_data().to_vec::<f32>().unwrap();
-        assert!(weights.iter().all(|&g|0.0<g&&g<1e3),"the role transition weights use the neural clip");
         assert_eq!(grads.get::<1>(model.denoiser.soft_evidence.id).unwrap().into_data().to_vec::<f32>().unwrap(),vec![1.0,1.0]);
         let kept=retain_gradients(&model,grads,&circuit_first_parameters(&model));
         assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.initial.weight.id).is_none());
         assert!(kept.get::<2>(gate_delta.weight.id).is_none()&&kept.get::<1>(gate_bias.id).is_none());
-        assert!(kept.get::<3>(circuit.transition_log_delta.id).is_none());
         for layer in position_layers {
             assert!(kept.get::<2>(layer.weight.id).is_some());
             if let Some(bias)=&layer.bias {assert!(kept.get::<1>(bias.id).is_some());}

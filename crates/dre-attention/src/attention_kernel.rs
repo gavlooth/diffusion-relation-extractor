@@ -2,8 +2,8 @@ use burn::backend::{Backend, AutodiffBackend, backend_extension, autodiff::{Auto
 use burn::backend::TensorMetadata;
 use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
-use cubecl::frontend::{Array, Shared, Tensor as CubeTensorView};
-use crate::LOCAL_ATTENTION_RADIUS;
+use cubecl::frontend::{Shared, Tensor as CubeTensorView};
+use crate::relay_attention_kernel::{AttentionTile, key_backward_kernel, relay_forward_kernel, relay_query_backward_kernel};
 
 fn attention_cube_count_with_limits(cubes: usize, max_x: u32, max_y: u32) -> CubeCount {
     let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
@@ -71,8 +71,6 @@ impl Drop for TestDispatchLimitGuard {
 
 pub(super) fn attention_cube_count(client: &Client, cubes: usize) -> CubeCount {
     let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
-    assert!(client.properties().hardware.max_shared_memory_size >= 2 * 32 * 64 * 4,
-        "attention backward needs 16 KiB of workgroup shared memory");
     #[cfg(test)]
     let max_x = {
         let test_limit = TEST_MAX_X.load(std::sync::atomic::Ordering::Relaxed);
@@ -112,311 +110,43 @@ pub(crate) trait AttentionKernelOps: Backend {
 }
 
 
-#[cube(launch)]
-fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &mut CubeTensorView<F>, normalization: &mut CubeTensorView<f32>, #[define(F, I)] _dtypes: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2);
-    let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS as usize;
-    let groups = q.shape(0) * heads * tiles;
-    if cube >= groups { terminate!(); }
-    let b = cube / (heads * tiles);
-    let head = (cube / tiles) % heads;
-    let tile = cube % tiles;
-    let query_base = tile * 32usize;
-    let query = query_base + UNIT_POS_X as usize;
-    let query_valid = query < tokens;
-    let mut start = I::cast_from(0u32);
-    let mut end = I::cast_from(0u32);
-    if query_valid {
-        start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]);
-        end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
-    }
-    let mut shared_k = Shared::<[f32]>::new_slice(32usize * 64usize);
-    let mut shared_v = Shared::<[f32]>::new_slice(32usize * 64usize);
-    let window_lo = if query_base > LOCAL_ATTENTION_RADIUS { query_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
-    let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
-    let window_hi = if last_query + LOCAL_ATTENTION_RADIUS < tokens { last_query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
-    let mut q_vec = Array::<f32>::new(64usize);
-    let mut acc = Array::<f32>::new(64usize);
-    let query_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
-    let mut dim = 0usize;
-    while dim < 64usize {
-        acc[dim] = f32::cast_from(0.0_f32);
-        q_vec[dim] = if query_valid { f32::cast_from(q[query_offset + dim * q.stride(3)]) } else { f32::cast_from(0.0_f32) };
-        dim += 1usize;
-    }
-    // The first eligible score initializes the maximum; no finite score floor is valid.
-    let mut maximum = f32::cast_from(0.0_f32);
-    let mut total = f32::cast_from(0.0_f32);
-    let mut key_base = window_lo;
-    while key_base <= window_hi {
-        let mut load = UNIT_POS_X as usize;
-        while load < 32usize * 64usize {
-            let key = key_base + load / 64usize;
-            let component = load % 64usize;
-            let offset = b * k.stride(0) + head * k.stride(1) + key * k.stride(2) + component * k.stride(3);
-            let value_offset = b * v.stride(0) + head * v.stride(1) + key * v.stride(2) + component * v.stride(3);
-            if key < tokens {
-                shared_k[load] = f32::cast_from(k[offset]);
-                shared_v[load] = f32::cast_from(v[value_offset]);
-            } else {
-                shared_k[load] = f32::cast_from(0.0_f32);
-                shared_v[load] = f32::cast_from(0.0_f32);
-            }
-            load += CUBE_DIM_X as usize;
-        }
-        sync_cube();
-        let mut tile_key = 0usize;
-        while tile_key < 32usize {
-            let key = key_base + tile_key;
-            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= key {
-                let mut dot = f32::cast_from(0.0_f32);
-                dim = 0usize;
-                while dim < 64usize { dot += q_vec[dim] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
-                let score = dot * f32::cast_from(0.125_f32);
-                let next_max = if total == f32::cast_from(0.0_f32) || score > maximum { score } else { maximum };
-                let alpha = if total == f32::cast_from(0.0_f32) { f32::cast_from(0.0_f32) } else { (maximum - next_max).exp() };
-                let probability = (score - next_max).exp();
-                total = total * alpha + probability;
-                dim = 0usize;
-                while dim < 64usize { acc[dim] = acc[dim] * alpha + probability * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
-                maximum = next_max;
-            }
-            tile_key += 1usize;
-        }
-        sync_cube();
-        key_base += 32usize;
-    }
-    if query_valid {
-        let row = (b * heads + head) * tokens + query;
-        let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
-        let total_offset = normalization_offset + normalization.stride(3);
-        let output = row * 64usize;
-        if end < start {
-            dim = 0usize; while dim < 64usize { o[output + dim] = F::cast_from(f32::cast_from(0.0_f32)); dim += 1usize; }
-            normalization[normalization_offset] = f32::cast_from(0.0_f32);
-            normalization[total_offset] = f32::cast_from(1.0_f32);
-        } else {
-            dim = 0usize; while dim < 64usize { o[output + dim] = F::cast_from(acc[dim] / total); dim += 1usize; }
-            // Keep the small normalizer separate: maximum + ln(total) loses it at extreme scores.
-            normalization[normalization_offset] = maximum;
-            normalization[total_offset] = total;
-        }
-    }
-}
-
 // Cache the original ordered FP32 dot once per query/head. Keep the scalar
 // multiply/add expression and dimension order: no reduction tree or altered FMA policy.
 #[cube(launch)]
-fn backward_correction_kernel<F: Float>(o: &CubeTensorView<F>, grad: &CubeTensorView<F>, delta: &mut CubeTensorView<f32>, #[define(F)] _dtype: ElemType) {
-    let heads = o.shape(1); let tokens = o.shape(2);
-    let tiles = (tokens + 31usize) / 32usize;
+fn backward_correction_kernel<F: Float>(o: &CubeTensorView<F>, grad: &CubeTensorView<F>, delta: &mut CubeTensorView<f32>, #[define(F)] _dtype: ElemType, #[comptime] rows: usize, #[comptime] parallel: bool) {
+    let heads = o.shape(1);
+    let tokens = o.shape(2);
+    let tiles = (tokens + rows - 1usize) / rows;
     let cube = CUBE_POS as usize;
     if cube >= o.shape(0) * heads * tiles { terminate!(); }
     let b = cube / (heads * tiles);
     let head = (cube / tiles) % heads;
-    let query = (cube % tiles) * 32usize + UNIT_POS_X as usize;
-    if query >= tokens { terminate!(); }
-    let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
-    let oo = b * o.stride(0) + head * o.stride(1) + query * o.stride(2);
-    let mut correction = f32::cast_from(0.0_f32);
-    let mut dim = 0usize;
-    while dim < 64usize {
-        correction += f32::cast_from(grad[go + dim * grad.stride(3)]) * f32::cast_from(o[oo + dim * o.stride(3)]);
-        dim += 1usize;
-    }
-    let output_offset = b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2);
-    delta[output_offset] = correction;
-}
-
-#[cube(launch)]
-fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2);
-    let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS as usize;
-    let groups = q.shape(0) * heads * tiles;
-    if cube >= groups { terminate!(); }
-    let b = cube / (heads * tiles);
-    let head = (cube / tiles) % heads;
-    let query_tile = cube % tiles;
-    let query_base = query_tile * 32usize;
-    let query = query_base + UNIT_POS_X as usize;
-    let query_valid = query < tokens;
-    let mut start = I::cast_from(0u32);
-    let mut end = I::cast_from(0u32);
-    if query_valid {
-        start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]);
-        end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
-    }
-    let mut shared_k = Shared::<[f32]>::new_slice(32usize * 64usize);
-    let mut shared_v = Shared::<[f32]>::new_slice(32usize * 64usize);
-    let row = (b * heads + head) * tokens + query;
-    let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
-    let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
-    let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
-    let mut correction = f32::cast_from(0.0_f32);
-    let mut norm_max = f32::cast_from(0.0_f32);
-    let mut norm_total = f32::cast_from(1.0_f32);
-    if query_valid {
-        correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
-        norm_max = normalization[normalization_offset];
-        norm_total = normalization[normalization_offset + normalization.stride(3)];
-    }
-    let window_lo = if query_base > LOCAL_ATTENTION_RADIUS { query_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
-    let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
-    let window_hi = if last_query + LOCAL_ATTENTION_RADIUS < tokens { last_query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
-    let mut q_vec = Array::<f32>::new(64usize);
-    let mut g_vec = Array::<f32>::new(64usize);
-    let mut accum = Array::<f32>::new(64usize);
-    let mut dim = 0usize;
-    while dim < 64usize {
-        accum[dim] = f32::cast_from(0.0_f32);
-        if query_valid {
-            q_vec[dim] = f32::cast_from(q[qo + dim * q.stride(3)]);
-            g_vec[dim] = f32::cast_from(grad[go + dim * grad.stride(3)]);
-        } else {
-            q_vec[dim] = f32::cast_from(0.0_f32);
-            g_vec[dim] = f32::cast_from(0.0_f32);
-        }
-        dim += 1usize;
-    }
-    let mut key_base = window_lo;
-    while key_base <= window_hi {
-        let mut load = UNIT_POS_X as usize;
-        while load < 32usize * 64usize {
-            let key = key_base + load / 64usize;
-            let component = load % 64usize;
-            let offset = b * k.stride(0) + head * k.stride(1) + key * k.stride(2) + component * k.stride(3);
-            let value_offset = b * v.stride(0) + head * v.stride(1) + key * v.stride(2) + component * v.stride(3);
-            if key < tokens { shared_k[load] = f32::cast_from(k[offset]); shared_v[load] = f32::cast_from(v[value_offset]); }
-            else { shared_k[load] = f32::cast_from(0.0_f32); shared_v[load] = f32::cast_from(0.0_f32); }
-            load += CUBE_DIM_X as usize;
-        }
-        sync_cube();
-        let mut tile_key = 0usize;
-        while tile_key < 32usize {
-            let key = key_base + tile_key;
-            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= key {
-                let mut dot = f32::cast_from(0.0_f32); dim = 0usize;
-                while dim < 64usize { dot += q_vec[dim] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
-                let probability = (dot * f32::cast_from(0.125_f32) - norm_max).exp() / norm_total;
-                let mut dv = f32::cast_from(0.0_f32); dim = 0usize;
-                while dim < 64usize { dv += g_vec[dim] * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
-                let ds = probability * (dv - correction) * f32::cast_from(0.125_f32);
-                dim = 0usize;
-                while dim < 64usize { accum[dim] += ds * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
-            }
-            tile_key += 1usize;
-        }
-        sync_cube();
-        key_base += 32usize;
-    }
-    if query_valid { dim = 0usize; while dim < 64usize { dq[row * 64usize + dim] = F::cast_from(accum[dim]); dim += 1usize; } }
-}
-
-// Half a query tile for each of Q and dO leaves one full value tile within 16 KiB.
-const KEY_BACKWARD_QUERY_ROWS: usize = 32 / 2;
-
-#[cube(launch)]
-pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dk: &mut CubeTensorView<F>, dv: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2);
-    let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS as usize;
-    let groups = q.shape(0) * heads * tiles;
-    if cube >= groups { terminate!(); }
-    let b = cube / (heads * tiles);
-    let head = (cube / tiles) % heads;
-    let key_tile = cube % tiles;
-    let key_base = key_tile * 32usize;
+    let base = (cube % tiles) * rows;
     let lane = UNIT_POS_X as usize;
-    let token = key_base + lane;
-    let key_valid = token < tokens;
-    let mut first_query = tokens;
-    let mut stop_query = tokens;
-    if key_valid {
-        // Membership in a packed document is symmetric between the query and key.
-        let first = doc_start[b * doc_start.stride(0) + token * doc_start.stride(1)];
-        let last = doc_end[b * doc_end.stride(0) + token * doc_end.stride(1)];
-        if last >= first {
-            first_query = u32::cast_from(first) as usize;
-            stop_query = u32::cast_from(last) as usize + 1usize;
+    let mut shared_grad = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
+    let mut shared_output = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
+    let mut index = lane;
+    while index < rows * 64usize {
+        let query = base + index / 64usize;
+        let dim = index % 64usize;
+        if query < tokens {
+            let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2) + dim * grad.stride(3);
+            let oo = b * o.stride(0) + head * o.stride(1) + query * o.stride(2) + dim * o.stride(3);
+            shared_grad[index] = f32::cast_from(grad[go]);
+            shared_output[index] = f32::cast_from(o[oo]);
         }
+        index += CUBE_DIM_X as usize;
     }
-    let mut key_vector = Array::<f32>::new(64usize);
-    // At a fixed component, CUDA lanes access distinct shared-memory banks.
-    let mut shared_value = Shared::<[f32]>::new_slice(64usize * 32usize);
-    let mut dim = 0usize;
-    while dim < 64usize {
-        if key_valid {
-            let offset = b * k.stride(0) + head * k.stride(1) + token * k.stride(2) + dim * k.stride(3);
-            let value_offset = b * v.stride(0) + head * v.stride(1) + token * v.stride(2) + dim * v.stride(3);
-            key_vector[dim] = f32::cast_from(k[offset]);
-            shared_value[dim * 32usize + lane] = f32::cast_from(v[value_offset]);
-        } else {
-            key_vector[dim] = f32::cast_from(0.0_f32);
-            shared_value[dim * 32usize + lane] = f32::cast_from(0.0_f32);
+    if comptime!(parallel) { sync_cube(); }
+    let query = base + lane;
+    if lane < rows && query < tokens {
+        let mut correction = 0.0f32;
+        for dim in 0usize..64usize {
+            let at = lane * 64usize + dim;
+            correction += shared_grad[at] * shared_output[at];
         }
-        dim += 1usize;
-    }
-    let mut shared_q = Shared::<[f32]>::new_slice(KEY_BACKWARD_QUERY_ROWS * 64usize);
-    let mut shared_grad = Shared::<[f32]>::new_slice(KEY_BACKWARD_QUERY_ROWS * 64usize);
-    let mut accum_k = Array::<f32>::new(64usize);
-    let mut accum_v = Array::<f32>::new(64usize);
-    dim = 0usize;
-    while dim < 64usize { accum_k[dim] = f32::cast_from(0.0_f32); accum_v[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
-    let query_lo = if key_base > LOCAL_ATTENTION_RADIUS { key_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
-    let last_key = if key_base + 31usize < tokens { key_base + 31usize } else { tokens - 1usize };
-    let query_hi = if last_key + LOCAL_ATTENTION_RADIUS < tokens { last_key + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
-    let mut query_base = query_lo;
-    while query_base <= query_hi {
-        let mut load = lane;
-        while load < KEY_BACKWARD_QUERY_ROWS * 64usize {
-            let query = query_base + load / 64usize;
-            let component = load % 64usize;
-            if query < tokens {
-                let q_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2) + component * q.stride(3);
-                let grad_base = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
-                shared_q[load] = f32::cast_from(q[q_offset]);
-                shared_grad[load] = f32::cast_from(grad[grad_base + component * grad.stride(3)]);
-            } else {
-                shared_q[load] = f32::cast_from(0.0_f32);
-                shared_grad[load] = f32::cast_from(0.0_f32);
-            }
-            load += CUBE_DIM_X as usize;
-        }
-        sync_cube();
-        let mut query_lane = 0usize;
-        while query_lane < KEY_BACKWARD_QUERY_ROWS {
-            let query = query_base + query_lane;
-            if query >= first_query && query < stop_query && token + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= token {
-                let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
-                let mut dot = f32::cast_from(0.0_f32);
-                let correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
-                let mut grad_value = f32::cast_from(0.0_f32);
-                dim = 0usize;
-                while dim < 64usize {
-                    dot += shared_q[query_lane * 64usize + dim] * key_vector[dim];
-                    grad_value += shared_grad[query_lane * 64usize + dim] * shared_value[dim * 32usize + lane];
-                    dim += 1usize;
-                }
-                let probability = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
-                let ds = probability * (grad_value - correction) * f32::cast_from(0.125_f32);
-                dim = 0usize;
-                while dim < 64usize {
-                    accum_k[dim] += ds * shared_q[query_lane * 64usize + dim];
-                    accum_v[dim] += probability * shared_grad[query_lane * 64usize + dim];
-                    dim += 1usize;
-                }
-            }
-            query_lane += 1usize;
-        }
-        sync_cube();
-        query_base += KEY_BACKWARD_QUERY_ROWS;
-    }
-    if key_valid {
-        let output = ((b * heads + head) * tokens + token) * 64usize;
-        dim = 0usize;
-        while dim < 64usize { dk[output + dim] = F::cast_from(accum_k[dim]); dv[output + dim] = F::cast_from(accum_v[dim]); dim += 1usize; }
+        let dst = b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2);
+        delta[dst] = correction;
     }
 }
 
@@ -431,13 +161,22 @@ pub(super) fn dense_zeros(reference: &CubeTensor, shape: Shape) -> CubeTensor {
 fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor) -> (CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
     assert_eq!(width, 64);
-    let groups = batch * heads * tokens.div_ceil(32);
+    let tile = AttentionTile::for_device(&q.device);
+    let groups = batch * heads * tokens.div_ceil(tile.rows);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
     let int_dtype = starts.dtype;
     let output = dense_zeros(&q, q.shape());
     let normalization = CubeBackend::float_zeros(Shape::new([batch, heads, tokens, 2]), &device, burn::tensor::DType::F32.into());
-    let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32);
-    forward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)]);
+    let count = attention_cube_count(&client, groups);
+    let float_type = dtype_to_storage_type(dtype);
+    relay_forward_kernel::launch(
+        &client, count, tile.dim(),
+        q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(),
+        q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(),
+        starts.clone().into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
+        output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(),
+        [float_type, float_type, dtype_to_storage_type(int_dtype)], false, false, tile.rows, tile.columns,
+    );
     (output, normalization)
 }
 
@@ -447,8 +186,9 @@ fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor,
 pub(super) fn backward_correction_cube(o: &CubeTensor, grad: &CubeTensor) -> CubeTensor {
     let [batch, heads, tokens, width] = o.shape().dims::<4>(); assert_eq!(width, 64);
     let delta = CubeBackend::float_empty(Shape::new([batch, heads, tokens]), &o.device, burn::tensor::DType::F32.into());
-    let count = attention_cube_count(&o.client, batch * heads * tokens.div_ceil(32));
-    backward_correction_kernel::launch(&o.client, count, CubeDim::new_1d(32), o.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), dtype_to_storage_type(o.dtype));
+    let tile = AttentionTile::for_device(&o.device);
+    let count = attention_cube_count(&o.client, batch * heads * tokens.div_ceil(tile.rows));
+    backward_correction_kernel::launch(&o.client, count, tile.dim(), o.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), dtype_to_storage_type(o.dtype), tile.rows, tile.columns > 1);
     delta
 }
 
@@ -457,10 +197,26 @@ fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor
     let client = q.client.clone(); let dtype = q.dtype;
     let dq = dense_zeros(&q, q.shape()); let dk = dense_zeros(&q, k.shape()); let dv = dense_zeros(&q, v.shape());
     let delta = backward_correction_cube(&o, &grad);
-    let groups = batch * heads * tokens.div_ceil(32);
-    let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32); let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(starts.dtype)];
-    query_backward_kernel::launch(&client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types);
-    key_backward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types);
+    let tile = AttentionTile::for_device(&q.device);
+    let groups = batch * heads * tokens.div_ceil(tile.rows);
+    let count = attention_cube_count(&client, groups);
+    let dim = tile.dim();
+    let float_type = dtype_to_storage_type(dtype);
+    let types = [float_type, float_type, dtype_to_storage_type(starts.dtype)];
+    relay_query_backward_kernel::launch(
+        &client, count.clone(), dim,
+        q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(),
+        q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(),
+        starts.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(),
+        delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(),
+        dq.clone().into_tensor_arg(), None.into(), types, false, false, tile.rows, tile.columns,
+    );
+    key_backward_kernel::launch(
+        &client, count, dim,
+        q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
+        delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(),
+        dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types, true, false, tile.rows, tile.columns,
+    );
     (dq, dk, dv)
 }
 
@@ -524,6 +280,7 @@ mod dispatch_tests {
 #[cfg(all(test, any(feature = "cpu-kernel", feature = "cuda")))]
 mod correction_tests {
     use super::*;
+    use crate::LOCAL_ATTENTION_RADIUS;
     use burn::backend::DispatchDevice;
     use burn::prelude::{Device, TensorData};
     use burn::tensor::DType;
@@ -631,13 +388,14 @@ mod correction_tests {
         let dk = dense_zeros(&k, k.shape());
         let dv = dense_zeros(&v, v.shape());
         let client = q.client.clone();
-        let count = attention_cube_count(&client, tokens.div_ceil(32));
+        let tile = AttentionTile::for_device(&q.device);
+        let count = attention_cube_count(&client, tokens.div_ceil(tile.rows));
         key_backward_kernel::launch(
-            &client, count, CubeDim::new_1d(32),
+            &client, count, tile.dim(),
             q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
             delta.into_tensor_arg(), normalization.into_tensor_arg(), upstream.into_tensor_arg(),
             dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(),
-            [dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::I32)],
+            [dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::F32), dtype_to_storage_type(DType::I32)], true, false, tile.rows, tile.columns,
         );
 
         let actual_k = values(dk);

@@ -10,11 +10,11 @@
 //! ℓ_ij  = W_o · MLP(x_ij),   links of a document = the expected-F1 set of the pairs' sigmoid(ℓ_ij)
 //! ```
 //!
-//! `g_ij` are exact text match, Unicode full case folding, scalar-character trigram Jaccard, acronym match,
-//! and a one-hot token-gap bucket. Unicode normalization is unary host metadata; pair comparisons and
-//! sorted-set intersections run on the GPU. Every term is exactly symmetric under swapping the mentions.
-//! Simplification R21 (design choice): exact/case-folded match, trigram Jaccard, acronym, and gap
-//! features are hand-built lexical proxies; none is a hard equivalence rule or full mention model.
+//! `g_ij` contains exact and folded text match, trigram Jaccard, acronym match, token gap, token and
+//! byte overlap, the shared single-token flag, and folded alphanumeric text and set comparisons.
+//! Unicode normalization is unary host metadata. Pair comparisons and sorted-set intersections run
+//! on the GPU and are symmetric under swapping the mentions.
+//! Simplification R21 (design choice): these lexical and overlap features are inputs to the learned linker.
 //! Only requested pairs are scored in fixed tiles of `pair_chunk` pairs.
 //!
 //! Predicted links are grouped into entities as connected components; each entity keeps the original byte spans
@@ -35,13 +35,20 @@ use crate::plan::{DISTANCE_BUCKETS, distance_bucket};
 #[path = "same_entity_features.rs"]
 mod text_features;
 
-/// Lexical features (exact, case-folded, character 3-gram Jaccard, acronym) plus the one-hot token-gap bucket.
-pub const LINK_HOST_FEATURES: usize = 4 + DISTANCE_BUCKETS;
+/// Lexical and overlap features alongside the one-hot token gap.
+pub const LINK_HOST_FEATURES: usize = LEGACY_LINK_FEATURES + 6;
+const LEGACY_LINK_FEATURES: usize = 4 + DISTANCE_BUCKETS;
 const EXACT: usize = 0;
 const CASEFOLD: usize = 1;
 const JACCARD: usize = 2;
 const ACRONYM: usize = 3;
 const GAP: usize = 4;
+const TOKEN_OVERLAP: usize = LEGACY_LINK_FEATURES;
+const BYTE_OVERLAP: usize = TOKEN_OVERLAP + 1;
+const SAME_TOKEN: usize = BYTE_OVERLAP + 1;
+const COMPACT_MATCH: usize = SAME_TOKEN + 1;
+const WORD_OVERLAP: usize = COMPACT_MATCH + 1;
+const CHARACTER_OVERLAP: usize = WORD_OVERLAP + 1;
 
 /// One mention of the physical batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +120,11 @@ struct MentionText {
     short_form: Option<String>,
     /// Folded initials of all words and of the words starting with an uppercase letter or digit (≥ 2 words).
     initials: Option<(String, String)>,
+    /// Full case-folded text with only alphanumeric characters retained.
+    compact: String,
+    /// Distinct folded alphanumeric word runs and characters.
+    words: Vec<String>,
+    characters: Vec<char>,
 }
 
 impl MentionText {
@@ -124,8 +136,9 @@ impl MentionText {
         grams.dedup();
         let words: Vec<&str> =
             text.split(|c: char| c.is_whitespace() || c == '-').filter(|word| !word.is_empty()).collect();
+        let compact: String = characters.iter().copied().filter(|c| c.is_alphanumeric()).collect();
         let short_form = (words.len() == 1)
-            .then(|| folded.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+            .then(|| compact.clone())
             .filter(|compact| compact.chars().count() >= 2);
         let initials = (words.len() >= 2).then(|| {
             let first = |word: &&str| word.chars().next().filter(|c| c.is_alphanumeric());
@@ -134,7 +147,14 @@ impl MentionText {
                 words.iter().filter_map(first).filter(|c| c.is_uppercase() || c.is_numeric()).collect();
             (caseless::default_case_fold_str(&all), caseless::default_case_fold_str(&capitalized))
         });
-        Self { folded, grams, short_form, initials }
+        let mut words = folded.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+        words.sort_unstable();
+        words.dedup();
+        let mut characters = compact.chars().collect::<Vec<_>>();
+        characters.sort_unstable();
+        characters.dedup();
+        Self { folded, grams, short_form, initials, compact, words, characters }
     }
 
     #[cfg(any(test, feature = "cpu-oracle"))]
@@ -148,40 +168,45 @@ impl MentionText {
     }
 }
 
-/// `|A ∩ B| / |A ∪ B|` of the 3-gram sets; texts shorter than 3 characters are one whole-text item.
 #[cfg(any(test, feature = "cpu-oracle"))]
-fn trigram_jaccard(a: &MentionText, b: &MentionText) -> f32 {
-    match (a.grams.is_empty(), b.grams.is_empty()) {
-        (true, true) => f32::from(u8::from(a.folded == b.folded)),
-        (true, false) | (false, true) => 0.0,
-        (false, false) => {
-            let (mut i, mut j, mut shared) = (0, 0, 0usize);
-            while i < a.grams.len() && j < b.grams.len() {
-                match a.grams[i].cmp(&b.grams[j]) {
-                    std::cmp::Ordering::Less => i += 1,
-                    std::cmp::Ordering::Greater => j += 1,
-                    std::cmp::Ordering::Equal => {
-                        shared += 1;
-                        i += 1;
-                        j += 1;
-                    }
-                }
-            }
-            shared as f32 / (a.grams.len() + b.grams.len() - shared) as f32
+fn set_jaccard<T: Ord>(a:&[T],b:&[T],empty:f32)->f32{
+    if a.is_empty() && b.is_empty() {return empty;}
+    let (mut i,mut j,mut shared)=(0,0,0);
+    while i<a.len() && j<b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less=>i+=1,
+            std::cmp::Ordering::Greater=>j+=1,
+            std::cmp::Ordering::Equal=>{shared+=1;i+=1;j+=1;}
         }
     }
+    shared as f32/(a.len()+b.len()-shared) as f32
+}
+
+#[cfg(any(test, feature = "cpu-oracle"))]
+fn interval_iou(a:(usize,usize),b:(usize,usize))->f32{
+    let intersection=a.1.min(b.1).saturating_sub(a.0.max(b.0));
+    if intersection==0 {return 0.0;}
+    intersection as f32/(a.1.max(b.1)-a.0.min(b.0)) as f32
 }
 
 /// The symmetric host features `g_ij` of two mentions.
 #[cfg(any(test, feature = "cpu-oracle"))]
 fn pair_host_features(a: &LinkMention, b: &LinkMention, text_a: &MentionText, text_b: &MentionText) -> [f32; LINK_HOST_FEATURES] {
     let mut features = [0.0f32; LINK_HOST_FEATURES];
-    features[EXACT] = f32::from(u8::from(a.text == b.text));
-    features[CASEFOLD] = f32::from(u8::from(text_a.folded == text_b.folded));
-    features[JACCARD] = trigram_jaccard(text_a, text_b);
-    features[ACRONYM] = f32::from(u8::from(text_a.abbreviates(text_b) || text_b.abbreviates(text_a)));
+    let flag=|yes|f32::from(u8::from(yes));
+    features[EXACT] = flag(a.text == b.text);
+    features[CASEFOLD] = flag(text_a.folded == text_b.folded);
+    // Texts shorter than three characters preserve the whole-text comparison.
+    features[JACCARD] = set_jaccard(&text_a.grams,&text_b.grams,features[CASEFOLD]);
+    features[ACRONYM] = flag(text_a.abbreviates(text_b) || text_b.abbreviates(text_a));
     let gap = a.token_start.max(b.token_start).saturating_sub(a.token_end.min(b.token_end));
     features[GAP + distance_bucket(gap)] = 1.0;
+    features[TOKEN_OVERLAP]=interval_iou((a.token_start,a.token_end),(b.token_start,b.token_end));
+    features[BYTE_OVERLAP]=interval_iou((a.byte_start,a.byte_end),(b.byte_start,b.byte_end));
+    features[SAME_TOKEN]=flag(a.token_start==b.token_start && a.token_end==b.token_end && a.token_end-a.token_start==1);
+    features[COMPACT_MATCH]=flag(!text_a.compact.is_empty() && text_a.compact==text_b.compact);
+    features[WORD_OVERLAP]=set_jaccard(&text_a.words,&text_b.words,0.0);
+    features[CHARACTER_OVERLAP]=set_jaccard(&text_a.characters,&text_b.characters,0.0);
     features
 }
 
@@ -350,6 +375,7 @@ pub struct PreparedLinkMentions {
 }
 
 impl SameEntityLinker {
+    pub fn set_precision(&mut self,precision:dre_core::Precision) {self.mlp.set_precision(precision);}
     /// Link logits `[P]` of every pair of `batch`. `source: [B, T, h]`; `type_probabilities: [N_mentions, types]`
     /// is required exactly when the linker was built with entity types. An empty pair list gives `[0]`.
     pub fn forward(&self, source: Tensor<3>, batch: &LinkBatch, type_probabilities: Option<Tensor<2>>) -> Tensor<1> {
@@ -604,28 +630,53 @@ pub struct LinkedEntities {
 /// joint law established by that training. Under this assumption an F1-optimal set holds the most
 /// probable pairs (Lewis 1995, the probability ranking principle for F), so only its size k is chosen. With A the true links among the k and
 /// B the rest, E[F1_k] = E[2A / (k + A + B)] for k ≥ 1, and 1/(k + s) = ∫₀¹ x^{k+s−1} dx gives
-/// E[F1_k] = 2 ∫₀¹ x^k G(x) Σ_{i<k} p_i / (1 − p_i + p_i x) dx, G(x) = Π_i (1 − p_i + p_i x): a
-/// polynomial of degree k + n − 1 ≤ 2n − 1, which n-point Gauss–Legendre integrates exactly.
+/// E[F1_k] = 2 ∫₀¹ x^k G(x) Σ_{i<k} p_i / (1 − p_i + p_i x) dx, G(x) = Π_i (1 − p_i + p_i x).
+/// The count law evaluates the integral by adding each coefficient's contribution to its decision size.
 /// E[F1_0] = P(no true link) = G(0): an empty decision against no true link scores 1, as in the
 /// inclusion decision (`extract::decision`). Ties keep the smaller k.
 pub fn decided_links(probabilities: &[f64]) -> usize {
-    let n = probabilities.len();
-    if n == 0 { return 0; }
-    let mut expected = vec![0.0; n + 1];
-    expected[0] = probabilities.iter().map(|&p| 1.0 - p).product();
-    for (x, weight) in gauss_legendre(n) {
-        let log_g = probabilities.iter().map(|&p| (1.0 - p + p * x).ln()).sum::<f64>();
-        let mut partial = 0.0;
-        for (k, &p) in probabilities.iter().enumerate() {
-            partial += p / (1.0 - p + p * x);
-            expected[k + 1] += 2.0 * weight * ((k + 1) as f64 * x.ln() + log_g).exp() * partial;
-        }
+    let scores=link_f1_by_size(probabilities);
+    (0..scores.len()).fold(0,|best,k|if scores[k]>scores[best] {k}else{best})
+}
+
+fn link_f1_by_size(probabilities:&[f64])->Vec<f64>{
+    let n=probabilities.len();
+    let mut count=vec![0.0;n+1];
+    count[0]=1.0;
+    for (i,&p) in probabilities.iter().enumerate() {
+        for size in (1..=i+1).rev() {count[size]=count[size]*(1.0-p)+count[size-1]*p;}
+        count[0]*=1.0-p;
     }
-    (0..=n).fold(0, |best, k| if expected[k] > expected[best] { k } else { best })
+    let mut scores=Vec::with_capacity(n+1);
+    scores.push(count[0]);
+    let mut included=vec![0.0;n+1];
+    for (i,&p) in probabilities.iter().enumerate() {
+        // Divide the total-count polynomial by this Bernoulli factor. Use the
+        // larger coefficient as denominator so each recurrence has gain <= 1.
+        if p>0.0 {
+            let absent=1.0-p;
+            let mut previous=0.0;
+            if absent>=p {
+                for size in 1..=n {
+                    previous=((count[size-1]-p*previous)/absent).max(0.0);
+                    included[size]+=p*previous;
+                }
+            }else{
+                for size in (1..=n).rev() {
+                    previous=((count[size]-absent*previous)/p).max(0.0);
+                    included[size]+=p*previous;
+                }
+            }
+        }
+        let k=i+1;
+        scores.push((1..=n).map(|size|2.0*included[size]/(k+size) as f64).sum());
+    }
+    scores
 }
 
 /// Gauss–Legendre nodes and weights of `n` points on [0, 1] (Newton on P_n from the
 /// cos(π(i + 3/4)/(n + 1/2)) start).
+#[cfg(test)]
 fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     (0..n).map(|i| {
         let mut z = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
@@ -686,6 +737,10 @@ pub fn link_groups(batch: &LinkBatch, probabilities: &[f32]) -> LinkedEntities {
 }
 
 #[cfg(test)]
+#[path = "same_entity_tests.rs"]
+mod wave5b_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -740,7 +795,7 @@ mod tests {
     fn features(a: &str, b: &str) -> [f32; LINK_HOST_FEATURES] {
         let batch = LinkBatch::with_pairs(vec![mention(0, 0, (0, 2), (0, 1), a), mention(0, 0, (5, 6), (9, 10), b)], vec![(0, 1)])
             .unwrap();
-        batch.host_features(0).try_into().unwrap()
+        batch.host_features(0)
     }
 
     #[test]
@@ -865,7 +920,7 @@ mod tests {
         .unwrap();
         for pair in 0..batch.pair_count() {
             assert!(batch.host_features(pair).iter().all(|v| v.is_finite()));
-            assert_eq!(batch.host_features(pair)[GAP..].iter().sum::<f32>(), 1.0, "one gap bucket per pair");
+            assert_eq!(batch.host_features(pair)[GAP..LEGACY_LINK_FEATURES].iter().sum::<f32>(), 1.0, "one gap bucket per pair");
         }
         let types = Tensor::<2>::from_data(TensorData::new(vec![1.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5], [4, 2]), &device);
         let targets = link_targets(&batch, &[Some(0), Some(0), Some(1), Some(1)]);

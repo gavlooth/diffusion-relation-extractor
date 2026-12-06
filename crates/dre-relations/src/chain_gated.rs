@@ -13,7 +13,7 @@ use burn::prelude::{Shape, Tensor};
 use burn::tensor::DType;
 use cubecl::features::Plane as PlaneFeature;
 
-use crate::chain_log_product::LogProductRight;
+use crate::chain_log_product::{LogProductParts,LogProductRight,repair_entry,threshold};
 use crate::cube_address::circuit_address_type;
 
 /// Elements of the [G, rows, S] partial product one call may form (256 MiB in FP32).
@@ -42,7 +42,7 @@ impl GroupedTransition {
         }
     }
 
-    fn partials(&self, message: Tensor<2>, transposed: bool) -> Tensor<3> {
+    fn parts(&self, message: Tensor<2>, transposed: bool) -> LogProductParts {
         let [rows, _] = message.dims();
         let grouped = message
             .reshape([rows, self.groups, self.width])
@@ -52,7 +52,7 @@ impl GroupedTransition {
         } else {
             &self.forward
         };
-        operand.product(grouped)
+        operand.prepare(grouped)
     }
 
     pub fn product(&self, message: Tensor<2>, gates: Tensor<3>, transposed: bool) -> Tensor<2> {
@@ -62,11 +62,10 @@ impl GroupedTransition {
         }
         let per = (GATED_ELEMENTS / (self.groups * states).max(1)).max(1);
         let one = |message, gates: Tensor<3>| {
-            let partials = self.partials(message, transposed);
+            let LogProductParts {a,b,mass,left,right}=self.parts(message,transposed);
             Tensor::from_dispatch(<burn::backend::Dispatch as GatedSweepOps>::gated_message(
-                partials.into_dispatch(),
-                gates.into_dispatch(),
-                transposed,
+                a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),
+                gates.into_dispatch(),transposed,
             ))
         };
         if rows <= per {
@@ -99,7 +98,9 @@ impl GroupedTransition {
         }
         let per = (GATED_ELEMENTS / (self.groups * states).max(1)).max(1);
         let one = |message, shifted: Tensor<3>, source: Tensor<2>, gates: Tensor<3>, normaliser: Tensor<2>| {
-            let partials = self.partials(message, true);
+            // Both the backward message and the gate gradient read the same
+            // group partials. Recover them once for the two consumers.
+            let partials = self.parts(message,true).recover();
             let (moved, gradient) = <burn::backend::Dispatch as GatedSweepOps>::gated_adjoint(
                 partials.into_dispatch(), shifted.into_dispatch(), source.into_dispatch(),
                 gates.into_dispatch(), row_groups.clone().into_dispatch(), normaliser.into_dispatch(),
@@ -128,21 +129,26 @@ pub(crate) fn normalisers(gates: Tensor<3>, row_groups: Tensor<3>) -> Tensor<2> 
     )
 }
 
-fn message_meta(partials: &TensorSpec, _gates: &TensorSpec, _transposed: &bool) -> TensorSpec {
+fn message_shape(partials: &TensorSpec) -> TensorSpec {
     TensorSpec::new(
         Shape::new([partials.shape[1], partials.shape[2]]),
         partials.dtype,
     )
 }
+
+fn message_meta(_a:&TensorSpec,_b:&TensorSpec,mass:&TensorSpec,_left:&TensorSpec,_right:&TensorSpec,
+    _gates:&TensorSpec,_transposed:&bool)->TensorSpec {
+    message_shape(mass)
+}
 fn adjoint_meta(
     partials: &TensorSpec,
-    shifted: &TensorSpec,
+    _shifted: &TensorSpec,
     _source: &TensorSpec,
     gates: &TensorSpec,
     _row_groups: &TensorSpec,
     _normaliser: &TensorSpec,
 ) -> (TensorSpec, TensorSpec) {
-    (message_meta(partials, shifted, &true), gates.clone())
+    (message_shape(partials), gates.clone())
 }
 fn normaliser_meta(gates: &TensorSpec, row_groups: &TensorSpec) -> TensorSpec {
     TensorSpec::new(Shape::new([gates.shape[0], row_groups.shape[2]]), gates.dtype)
@@ -151,7 +157,8 @@ fn normaliser_meta(gates: &TensorSpec, row_groups: &TensorSpec) -> TensorSpec {
 #[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Fusion)]
 trait GatedSweepOps: Backend {
     #[fusion(meta = message_meta)]
-    fn gated_message(partials: FloatTensor<Self>, gates: FloatTensor<Self>, transposed: bool)
+    fn gated_message(a:FloatTensor<Self>,b:FloatTensor<Self>,mass:FloatTensor<Self>,left:FloatTensor<Self>,right:FloatTensor<Self>,
+        gates:FloatTensor<Self>,transposed:bool)
         -> FloatTensor<Self>;
     #[fusion(meta = adjoint_meta)]
     fn gated_adjoint(
@@ -173,6 +180,12 @@ fn index3(tensor: &View<f32>, a: usize, b: usize, c: usize) -> usize {
 }
 
 #[cube]
+fn gate_value(gates:&View<f32>,row:usize,input:usize,output:usize,#[comptime] transposed:bool)->f32 {
+    if comptime!(transposed) {gates[index3(gates,row,output,input)]}
+    else {gates[index3(gates,row,input,output)]}
+}
+
+#[cube]
 fn contribution(
     partials: &View<f32>,
     gates: &View<f32>,
@@ -182,12 +195,7 @@ fn contribution(
     output: usize,
     #[comptime] transposed: bool,
 ) -> f32 {
-    let gate = if comptime!(transposed) {
-        gates[index3(gates, row, output, input)]
-    } else {
-        gates[index3(gates, row, input, output)]
-    };
-    partials[index3(partials, input, row, state)] + gate
+    partials[index3(partials, input, row, state)] + gate_value(gates,row,input,output,transposed)
 }
 
 /// Add one log term to a running maximum and shifted sum. Empty terms never
@@ -224,6 +232,30 @@ fn reduce_gated_kernel(
     }
     let dst = row * moved.stride(0) + state * moved.stride(1);
     moved[dst] = sum.ln() + top;
+}
+
+/// A pure message has only one consumer. Recover each group term inside its
+/// reduction so the [G,rows,S] repaired tensor never goes to global memory.
+#[cube(launch,address_type="dynamic")]
+fn repair_reduce_gated_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,left:&View<f32>,right:&View<f32>,
+    gates:&View<f32>,moved:&mut View<f32>,limit:f32,#[comptime] transposed:bool) {
+    let idx=ABSOLUTE_POS as usize;
+    let (groups,rows,states)=(mass.shape(0),mass.shape(1),mass.shape(2));
+    if idx>=rows*states {terminate!();}
+    let row=idx/states;
+    let state=idx%states;
+    let group=state/(states/groups);
+    let mut top=f32::cast_from(f32::NEG_INFINITY);
+    let mut sum=0.0f32;
+    for input in 0usize..groups {
+        let (part,_repaired)=repair_entry(a,b,mass,left,right,input,row,state,limit,0.0f32,false);
+        let term=part+gate_value(gates,row,input,group,transposed);
+        let (next_top,next_sum)=add_log_term(top,sum,term);
+        top=next_top;
+        sum=next_sum;
+    }
+    let dst=row*moved.stride(0)+state*moved.stride(1);
+    moved[dst]=sum.ln()+top;
 }
 
 /// Each lane reads its source state at stride one. Role banks are interleaved
@@ -317,8 +349,19 @@ fn reduce_cube(partials: &CubeTensor, gates: CubeTensor, transposed: bool) -> Cu
 }
 
 impl GatedSweepOps for CubeBackend {
-    fn gated_message(partials: CubeTensor, gates: CubeTensor, transposed: bool) -> CubeTensor {
-        reduce_cube(&partials, gates, transposed)
+    fn gated_message(a:CubeTensor,b:CubeTensor,mass:CubeTensor,left:CubeTensor,right:CubeTensor,
+        gates:CubeTensor,transposed:bool)->CubeTensor {
+        let [_,rows,states]=mass.shape().dims();
+        let moved=Self::float_empty(Shape::new([rows,states]),&a.device,DType::F32.into());
+        let count=rows*states;
+        if count>0 {
+            let limit=threshold(a.shape()[2]);
+            repair_reduce_gated_kernel::launch(&a.client,grid(&a,count,256),CubeDim::new_1d(256),
+                circuit_address_type([&a,&b,&mass,&left,&right,&gates,&moved]).max(AddressType::from_len(count)),
+                a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),left.into_tensor_arg(),right.into_tensor_arg(),
+                gates.into_tensor_arg(),moved.clone().into_tensor_arg(),limit,transposed);
+        }
+        moved
     }
 
     fn gated_adjoint(
@@ -401,7 +444,10 @@ mod ndarray_impl {
     }
 
     impl GatedSweepOps for NdArray {
-        fn gated_message(partials: NdArrayTensor, gates: NdArrayTensor, transposed: bool) -> NdArrayTensor {
+        fn gated_message(a:NdArrayTensor,b:NdArrayTensor,mass:NdArrayTensor,left:NdArrayTensor,right:NdArrayTensor,
+            gates:NdArrayTensor,transposed:bool)->NdArrayTensor {
+            let [a,b,mass,left,right]=[a,b,mass,left,right].map(Tensor::<3>::from_primitive::<NdArray>);
+            let partials=primitive(LogProductParts{a,b,mass,left,right}.recover());
             let by_group = contributions(partials, gates, transposed);
             let [groups, rows, _, width] = by_group.dims();
             primitive(log_sum_dim(by_group, 0).reshape([rows, groups * width]))
@@ -461,6 +507,23 @@ mod tests {
             assert_eq!(f64::from(actual), expected);
         } else {
             assert!((f64::from(actual) - expected).abs() <= 2e-6 * (1.0 + expected.abs()), "{actual} versus {expected}");
+        }
+    }
+
+    #[test]
+    fn wave5a_fused_gate_repair_keeps_off_peak_message_cpu() {
+        for device in [Device::ndarray(),Device::cpu()] {
+            let absent=f32::NEG_INFINITY;
+            let weights=float(vec![
+                0.0,absent,-310.0,absent,
+                0.0,absent,0.0,absent,
+                absent,absent,absent,absent,
+                absent,absent,absent,absent,
+            ],[4,4],&device);
+            let transfer=GroupedTransition::new(weights,2);
+            let source=float(vec![0.0,absent,absent,absent],[1,4],&device);
+            let gates=Tensor::zeros([1,2,2],&device);
+            assert_eq!(host(transfer.product(source,gates,false)),[0.0,absent,-310.0,absent]);
         }
     }
 

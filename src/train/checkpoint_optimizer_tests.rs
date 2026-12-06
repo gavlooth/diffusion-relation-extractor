@@ -1,6 +1,7 @@
 use super::*;
 use burn::store::{bridge, burn_pack::{Scalar, Tensor as PackTensor, Writer}};
 use burn::tensor::TensorData;
+use dre_relations::chain_circuit::CHAIN_FIELDS;
 use super::super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE};
 
 fn tensor(name:&str,id:u64) -> PackTensor {
@@ -107,6 +108,30 @@ fn optimizer_real_saved_bundle_passes_training_inventory() {
 }
 
 #[test]
+fn native_intrinsic_inventory_checks_every_edge_row() {
+    let states=2;
+    let shape=[CHAIN_FIELDS,states,states];
+    let values=[0.25_f32.ln(),0.75_f32.ln()].repeat(CHAIN_FIELDS*states);
+    let transition=|values|bridge::from_data(TensorData::new(values,shape),INTRINSIC_PARAMETERS[1].into(),Some(8));
+    let initial=bridge::from_data(TensorData::new(vec![0.5_f32.ln();states],[states]),INTRINSIC_PARAMETERS[0].into(),Some(7));
+    let mut intrinsic=vec![initial,transition(values.clone())];
+    validate_intrinsic_weights(&intrinsic).unwrap();
+    intrinsic.push(tensor(RETIRED_TRANSITION_RESIDUAL,9));
+    assert!(validate_intrinsic_weights(&intrinsic).unwrap_err().to_string().contains("retired transition residual"));
+    intrinsic.pop();
+    intrinsic[1]=bridge::from_data(TensorData::new(values[..states*states].to_vec(),[states,states]),
+        INTRINSIC_PARAMETERS[1].into(),Some(8));
+    assert!(validate_intrinsic_weights(&intrinsic).is_err());
+    let mut values=values;
+    // Keep the last edge's total probability mass unchanged while breaking its two rows.
+    let edge=(CHAIN_FIELDS-1)*states*states;
+    values[edge]=0.5_f32.ln();
+    values[edge+states+1]=0.5_f32.ln();
+    intrinsic[1]=transition(values);
+    assert!(validate_intrinsic_weights(&intrinsic).unwrap_err().to_string().contains("row is not normalized"));
+}
+
+#[test]
 fn native_momentum_registers_match_current_optimizer_and_reject_stopped_or_partial_layouts() {
     use super::super::production_circuit_optimizer::CircuitMomentum;
     use burn::store::ModuleSnapshot;
@@ -133,17 +158,22 @@ fn native_momentum_registers_match_current_optimizer_and_reject_stopped_or_parti
     let mut anonymous=registers.clone();anonymous[0].param_id=None;
     assert!(validate_native_circuit_momentum(&anonymous,2).is_err());
     let transition=registers.iter().position(|tensor|tensor.name=="positive.transition").unwrap();
-    let mut wrong_shape=registers.clone();
-    wrong_shape[transition]=bridge::from_data(TensorData::new(vec![0.0_f32;4],[4]),
-        registers[transition].name.clone(),registers[transition].param_id);
-    assert!(validate_native_circuit_momentum(&wrong_shape,2).is_err());
+    for (name,shape) in [("positive.transition",vec![2,2]),("pending.negative.transition",vec![CHAIN_FIELDS,2]),
+        ("reach.transition",vec![CHAIN_FIELDS,2,2]),("pending.reach.transition",vec![2,2])] {
+        let index=registers.iter().position(|tensor|tensor.name==name).unwrap();
+        let mut wrong_shape=registers.clone();
+        wrong_shape[index]=bridge::from_data(TensorData::new(vec![0.0_f32;shape.iter().product()],shape),
+            name.into(),registers[index].param_id);
+        assert!(validate_native_circuit_momentum(&wrong_shape,2).is_err(),"{name}");
+    }
+    let transition_shape=[CHAIN_FIELDS,2,2];
     let mut wrong_dtype=registers.clone();
-    wrong_dtype[transition]=bridge::from_data(TensorData::new(vec![0.0_f32;4],[2,2]).convert_dtype(burn::tensor::DType::F16),
+    wrong_dtype[transition]=bridge::from_data(TensorData::new(vec![0.0_f32;CHAIN_FIELDS*4],transition_shape).convert_dtype(burn::tensor::DType::F16),
         registers[transition].name.clone(),registers[transition].param_id);
     assert!(validate_native_circuit_momentum(&wrong_dtype,2).is_err());
     for invalid in [-1.0_f32,f32::NAN,f32::INFINITY] {
         let mut values=registers.clone();
-        values[transition]=bridge::from_data(TensorData::new(vec![invalid;4],[2,2]),
+        values[transition]=bridge::from_data(TensorData::new(vec![invalid;CHAIN_FIELDS*4],transition_shape),
             registers[transition].name.clone(),registers[transition].param_id);
         assert!(validate_native_circuit_momentum(&values,2).is_err());
     }

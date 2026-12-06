@@ -540,6 +540,10 @@ impl MaskedState {
                 entropy: soft(5, RowColumns::Features, &|mask| &mask.entropy),
                 byte: transfer_state_tensor(&transfers, [batch, queries, 4, reference.classes], &device, RowColumns::Features,
                     |state| state.soft_mask.as_ref().map(|mask| &mask.byte)).expect("a transferred soft mask"),
+                endpoint_interactions: transfer_state_tensor(
+                    &transfers, [batch, queries, 4, first.endpoint_interactions.dims()[3]], &device, RowColumns::Features,
+                    |state| state.soft_mask.as_ref().map(|mask| &mask.endpoint_interactions),
+                ).expect("transferred soft endpoint interactions"),
                 present: Arc::new(present),
                 input_closed: first.input_closed,
             });
@@ -940,6 +944,7 @@ mod tests {
             evidence_canonical:std::array::from_fn(|_|Tensor::zeros([2,2,reference.maximum_support()],&device)),
             token:std::array::from_fn(|_|token.clone()),
             inactive:Tensor::zeros([2,2,4],&device),byte:Tensor::zeros([2,2,4,context.byte_classes],&device),
+            endpoint_interactions: Tensor::ones([2,2,4,1],&device)*0.25,
             entropy:Tensor::zeros([2,2,5],&device),present:Arc::new(vec![true,true,true,false]),input_closed:false,
         });
         let layout=DocumentLayout::one_document_per_row(&[1],1);
@@ -956,6 +961,7 @@ mod tests {
             &moved.soft_mask().unwrap().token[0]] {
             assert_eq!(values(token.clone()),[0.4,0.6]);
         }
+        assert_eq!(values(moved.soft_mask().unwrap().endpoint_interactions.clone().reshape([1,1,4])),[0.25;4]);
         let round_trip=MaskedState::from_document_rows(&plan,&domains,&reference,5,4,&[(&moved,&[(0,1)])]).unwrap();
         assert_eq!(round_trip.owner_conditioning(2),state.owner_conditioning(2));
         assert_eq!(round_trip.mention_aliases[1],state.mention_aliases[1]);

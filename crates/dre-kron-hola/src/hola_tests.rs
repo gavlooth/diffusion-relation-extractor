@@ -353,3 +353,9 @@ fn hola_gpu_every_buffer_and_vjp_matches_cpu_on_padded_and_model_shapes() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+fn wave5c_hola_split_query_lifetimes_and_all_vjps_cube_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable the CubeCL CPU runtime for this kernel test");
+    source_vjp_case(Device::new(cpu).autodiff());
+}

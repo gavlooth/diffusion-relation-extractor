@@ -1,9 +1,9 @@
 //! Latent n-gram lookup memory (Lngram, single table), spec §3.3.
 //!
 //! Hidden states are discretized into `routes` symbols of `bits_per_route` bits each. For every n-gram order the
-//! suffix of route symbols ending at a position addresses one exact row of that order's table (no hashing). The
-//! rows are read out through shared key/value projections with context-aware sigmoid gates, then optionally
-//! smoothed by a depthwise 3-tap convolution that looks both ways inside the document.
+//! ordered run of adjacent route symbols addresses one exact row of that order's table. The rows are read out
+//! through shared key/value projections with context-aware sigmoid gates, then optionally smoothed using adjacent
+//! tokens in the same document. The bidirectional encoder reads each gram at its central token or central pair.
 //!
 //! Equations, the counterfactual surrogate gradient of the discretizer and every adaptation of the paper are
 //! documented in `docs/references/lngram.md`.
@@ -58,7 +58,7 @@ pub struct LngramConfig {
     /// Depthwise 3-tap bidirectional smoothing of the readout (`Y = V + SiLU(conv(RMSNorm(V)))`).
     #[config(default = true)]
     pub smoothing: bool,
-    /// Distance between smoothing taps; `None` uses the largest order, as the paper's dilation.
+    /// Distance between smoothing taps. The encoder default uses the immediately adjacent tokens.
     #[config(default = "None")]
     pub smoothing_dilation: Option<usize>,
     /// Discretizer gradient rule.
@@ -122,7 +122,7 @@ impl LngramConfig {
         let smoothing = self.smoothing.then(|| Smoothing {
             norm: norm(),
             weight: Initializer::Zeros.init([3, self.d_model], device),
-            dilation: self.smoothing_dilation.unwrap_or(sorted[sorted.len() - 1]),
+            dilation: self.smoothing_dilation.unwrap_or(1),
         });
         Lngram {
             mixed: self.precision == dre_core::Precision::Bf16Mixed,
@@ -164,7 +164,7 @@ pub struct Lngram {
     pub discretizer_norm: RmsNorm,
     /// `W_q: [d_model, routes · bits_per_route]`, no bias.
     pub discretizer: Linear,
-    /// One table per entry of `orders`, `[routes · K^n, memory_dim]`, row `g = r·K^n + Σ_i a_{t−n+1+i,r} K^i`.
+    /// One table per order, `[routes · K^n, memory_dim]`, with the first symbol at radix power zero.
     pub tables: Vec<Embedding>,
     /// `W_K, b_K: routes · memory_dim → d_model`, shared across orders.
     pub key: Linear,
@@ -200,8 +200,8 @@ pub struct Smoothing {
 pub struct RouteCodes {
     /// Route symbols `a_{t,r} ∈ [0, K)`, `[B, T, R]`.
     pub symbols: Tensor<3, Int>,
-    /// Per order (same order as [`Lngram::orders`]): global table row `g^{(n)}_{t,r}`, or `-1` where the position
-    /// has no full n-gram inside its document (prefix positions and padding), `[B, T, R]`.
+    /// Exact table rows at each gram's left center, in [`Lngram::orders`] order, shaped `[B,T,R]`.
+    /// Missing windows and padding use `-1`. An even-order gram also serves the next token as its right center.
     pub addresses: Vec<Tensor<3, Int>>,
 }
 
@@ -227,12 +227,10 @@ impl Lngram {
         let addresses = routing::addresses(&symbols, &self.orders, self.alphabet(), layout);
 
         let mut memories = Vec::with_capacity(self.orders.len());
-        let mut missing_orders = Vec::with_capacity(self.orders.len());
         for (index, (table, &order)) in self.tables.iter().zip(&self.orders).enumerate() {
             let rows = self.alphabet().pow(order as u32);
             let local = addresses.clone().slice_dim(0, index..index + 1).reshape([batch, tokens, self.routes]);
             let table = table.weight.val();
-            let missing=full_ngram(layout,order).bool_not().reshape([batch,tokens,1,1]);
             let memory = lookup(table.clone(), local.clone(), rows, order, layout);
             let memory = match &probabilities {
                 Some(probabilities) => {
@@ -253,7 +251,6 @@ impl Lngram {
                 None => memory,
             };
             memories.push(memory);
-            missing_orders.push(missing);
         }
         let memory: Tensor<4> = Tensor::stack::<5>(memories, 2).reshape([
             batch,
@@ -262,7 +259,7 @@ impl Lngram {
             self.routes * self.memory_dim,
         ]);
 
-        let readout = self.read_memory(u, memory, Tensor::cat(missing_orders, 2));
+        let readout = self.read_memory(u, memory, layout);
         let output = match &self.smoothing {
             Some(smoothing) => readout.clone() + smoothing.forward(readout, layout),
             None => readout,
@@ -270,20 +267,41 @@ impl Lngram {
         output.mask_fill(padding,0.0)
     }
 
-    fn read_memory(&self, input: Tensor<3>, memory: Tensor<4>, missing: Tensor<4, Bool>) -> Tensor<3> {
-        let [batch, tokens, d_model] = input.dims();
-        let key = self
-            .key_norm
-            .forward(dre_core::project(&self.key, memory.clone(), self.mixed));
+    fn read_memory(&self, input: Tensor<3>, memory: Tensor<4>, layout: &BatchLayout) -> Tensor<3> {
+        let [batch, tokens, width] = input.dims();
+        let key = self.key_norm.forward(dre_core::project(&self.key, memory.clone(), self.mixed));
         let value = dre_core::project(&self.value, memory, self.mixed);
-        let query = self.query_norm.forward(input).unsqueeze_dim::<4>(2);
-        let gates = sigmoid((query * key).sum_dim(3).div_scalar((d_model as f64).sqrt()));
-        // A missing order has no readout, including the biases from both projections.
-        let missing = missing.expand([batch, tokens, self.orders.len(), d_model]);
-        (gates * value)
-            .mask_fill(missing, 0.0)
-            .sum_dim(2)
-            .reshape([batch, tokens, d_model])
+        let query = self.query_norm.forward(input);
+        let right_query = self.orders.iter().any(|order| order % 2 == 0)
+            .then(|| shift_earlier_float(query.clone(), 1));
+        let trailing = layout.doc_end.clone() - layout.doc_start.clone() - layout.position_ids.clone();
+        let scale = (width as f64).sqrt();
+        self.orders.iter().enumerate()
+            .map(|(index, &order)| {
+                let (left, right) = window_reach(order);
+                let fits_left = window_fits(layout, &trailing, left, right);
+                let missing = fits_left.clone().unsqueeze_dim::<3>(2).bool_not();
+                let range = index..index + 1;
+                let key = key.clone().slice_dim(2, range.clone()).reshape([batch, tokens, width]);
+                let value = value.clone().slice_dim(2, range).reshape([batch, tokens, width]);
+                let read = |query: Tensor<3>| {
+                    let gate = sigmoid((query * key.clone()).sum_dim(2).div_scalar(scale));
+                    (gate * value.clone()).mask_fill(missing.clone(), 0.0)
+                };
+                let at_left = read(query.clone());
+                if let Some(right_query) = right_query.as_ref().filter(|_| order % 2 == 0) {
+                    // Both centers read the same ordered gram. Move the query to the gram before
+                    // gating, then return that value to the right center. Each table row is projected once.
+                    let at_right = shift_later_float(read(right_query.clone()), 1);
+                    let fits_right = window_fits(layout, &trailing, left + 1, right - 1);
+                    let has_two = fits_left.bool_and(fits_right).float().unsqueeze_dim::<3>(2);
+                    (at_left + at_right) / (has_two + 1.0)
+                } else {
+                    at_left
+                }
+            })
+            .reduce(|sum, order| sum + order)
+            .expect("Lngram has at least one order")
     }
 
     /// Discretizer logits `z = RMSNorm(u) W_q`, `[B, T, routes · bits_per_route]`; bit `j` of route `r` is
@@ -366,14 +384,22 @@ impl Smoothing {
     }
 }
 
-/// `true` where position `t` ends a full n-gram inside its document: `t − doc_start ≥ n − 1` and `t` is not
-/// padding, `[B, T]`.
+fn window_reach(order: usize) -> (usize, usize) {
+    assert!(order > 0, "n-gram orders start at 1");
+    let left = (order - 1) / 2;
+    (left, order - 1 - left)
+}
+
+fn window_fits(layout: &BatchLayout, trailing: &Tensor<2, Int>, left: usize, right: usize) -> Tensor<2, Bool> {
+    layout.position_ids.clone().greater_equal_elem(left as i64)
+        .bool_and(trailing.clone().greater_equal_elem(right as i64))
+}
+
+/// Positions at the left center of a complete document-local n-gram, shaped [B,T].
 pub fn full_ngram(layout: &BatchLayout, order: usize) -> Tensor<2, Bool> {
-    if order <= 1 {
-        return layout.invalid.clone().squeeze_dim::<2>(2).bool_not();
-    }
-    // Padding has document-local position zero, as does each real document's first token.
-    layout.position_ids.clone().greater_equal_elem(order as i64 - 1)
+    let (left, right) = window_reach(order);
+    let trailing = layout.doc_end.clone() - layout.doc_start.clone() - layout.position_ids.clone();
+    window_fits(layout, &trailing, left, right)
 }
 
 /// Position index of every token, `[B, T]`.
@@ -389,11 +415,12 @@ fn lookup(table: Tensor<2>, local: Tensor<3, Int>, rows: usize, order: usize, la
     let [batch, tokens, routes] = local.dims();
     let memory_dim = table.dims()[1];
     let entries = layout.tables(dre_core::LayoutTableKey::LngramPositions(order), |host, device| {
+        let (left, right) = window_reach(order);
         let mut positions = Vec::new();
         for (row, docs) in host.documents_per_row().iter().enumerate() {
             let mut first = row * tokens;
             for &length in docs {
-                positions.extend((order - 1..length).map(|offset| (first + offset) as i32));
+                positions.extend((left..length.saturating_sub(right)).map(|offset| (first + offset) as i32));
                 first += length;
             }
         }
@@ -468,22 +495,14 @@ fn missing_ngram_orders_cannot_read_projection_biases_cpu() {
     module.key.bias = Some(Param::from_tensor(Tensor::from_data([1.0f32], &device)));
     module.value.bias = Some(Param::from_tensor(Tensor::from_data([2.0f32], &device)));
     let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![3, 2]], 6), &device);
-    let missing = Tensor::cat(
-        module
-            .orders
-            .iter()
-            .map(|&order| full_ngram(&layout, order).bool_not().reshape([1, 6, 1, 1]))
-            .collect(),
-        2,
-    );
     let readout = module.read_memory(
         Tensor::zeros([1, 6, 1], &device),
         Tensor::zeros([1, 6, 2, 1], &device),
-        missing,
+        &layout,
     );
     // With zero query, each legal order contributes sigmoid(0) * 2.
     let values = readout.to_data().try_to_vec_as::<f32>().unwrap();
-    assert_eq!(values, [0.0, 1.0, 2.0, 0.0, 1.0, 0.0]);
+    assert_eq!(values, [1.0, 2.0, 1.0, 1.0, 1.0, 0.0]);
     let gradients = readout.sum().backward();
     let gradient = module
         .value
@@ -493,7 +512,7 @@ fn missing_ngram_orders_cannot_read_projection_biases_cpu() {
         .grad(&gradients)
         .unwrap()
         .into_scalar::<f32>();
-    assert_eq!(gradient, 2.0);
+    assert_eq!(gradient, 3.0);
 }
 
 #[cfg(test)]
@@ -503,9 +522,9 @@ fn wave4c_packed_lookup_skips_prefix_and_padding_cpu() {
     let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2, 2]], 5), &device);
     let table = Tensor::<2>::from_data([[0.0f32], [1.0], [3.0], [7.0]], &device).require_grad();
     // Row 99 is outside the table. Every occurrence is an incomplete gram.
-    let local = Tensor::<3, Int>::from_data([[[99], [2], [99], [2], [99]]], &device);
+    let local = Tensor::<3, Int>::from_data([[[2], [99], [2], [99], [99]]], &device);
     let memory = lookup(table.clone(), local.clone(), 4, 2, &layout);
-    assert_eq!(memory.to_data().try_to_vec_as::<f32>().unwrap(), [0., 3., 0., 3., 0.]);
+    assert_eq!(memory.to_data().try_to_vec_as::<f32>().unwrap(), [3., 0., 3., 0., 0.]);
     let gradients = memory.sum().backward();
     assert_eq!(table.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), [0., 0., 2., 0.]);
     let empty = lookup(table.clone(), local, 4, 3, &layout);

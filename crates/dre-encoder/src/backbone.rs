@@ -209,8 +209,9 @@ impl Backbone15Config {
         let source_only_relay = (!a5).then(|| blocks.iter().rposition(|config|
             matches!(config, BlockOperatorConfig::LocalGlobalRelaySparse(_)))).flatten();
         let stages = blocks.into_iter().enumerate().map(|(index, config)| {
-            // Preserve wrapper-before-operator initialization order.
-            let ohc = self.ohc.clone().with_precision(self.precision).init(device);
+            let mixing = self.ohc.clone().with_precision(self.precision);
+            let ohc = mixing.init(device);
+            let relay_ohc = (config.kind() == OperatorKind::LocalGlobalRelaySparse).then(|| mixing.init(device));
             let operator = match &config {
                 BlockOperatorConfig::LocalGlobalRelaySparse(relay) if Some(index) == source_only_relay =>
                     StageOperator::LocalGlobalRelaySparse(relay.clone().with_precision(self.precision).init_source_only(device)),
@@ -220,6 +221,7 @@ impl Backbone15Config {
             };
             BackboneStage {
                 ohc,
+                relay_ohc,
                 operator,
             }
         }).collect();
@@ -322,6 +324,8 @@ impl StageOperator {
 #[derive(Module, Debug)]
 pub struct BackboneStage {
     pub ohc: OhcStage,
+    /// Independent stream mixer used by the relay sidecar in hybrid blocks.
+    pub relay_ohc: Option<OhcStage>,
     pub operator: StageOperator,
 }
 
@@ -350,14 +354,15 @@ impl BackboneStage {
         match &self.operator {
             StageOperator::LocalGlobalRelaySparse(operator) => {
                 let source_read = self.ohc.read(streams);
-                let relay_read = operator.updates_relays().then(|| self.ohc.read(relays.clone()));
+                let relay_ohc = self.relay_ohc.as_ref().expect("hybrid block requires a relay mixer");
+                let relay_read = operator.updates_relays().then(|| relay_ohc.read(relays.clone()));
                 let relay_work = relay_read.as_ref().map_or_else(
-                    || self.ohc.read_work(relays.clone()), |read| read.work.clone());
+                    || relay_ohc.read_work(relays.clone()), |read| read.work.clone());
                 let (source_result, updated_relays) = operator.forward_with_relay_write(
                     source_read.work.clone(), relay_work, layout, |update| {
                         let read = relay_read.expect("relay update requires outgoing write weights");
-                        let fresh = mask_relay_streams(self.ohc.write(read, update), layout);
-                        (self.ohc.read_work(fresh.clone()), fresh)
+                        let fresh = mask_relay_streams(relay_ohc.write(read, update), layout);
+                        (relay_ohc.read_work(fresh.clone()), fresh)
                     });
                 let source = self.ohc.write(source_read, mask_source_work(source_result, layout));
                 (mask_source_streams(source, layout), updated_relays.unwrap_or(relays))
@@ -473,10 +478,12 @@ mod tests {
         let operator = config.init_last_update(&device);
         let base = BackboneStage {
             ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+            relay_ohc: Some(OhcStageConfig::new().with_d_model(4).init(&device)),
             operator: StageOperator::LocalGlobalRelaySparse(operator.clone().into_source_only()),
         };
         let upgraded = BackboneStage {
             ohc: base.ohc.clone(),
+            relay_ohc: base.relay_ohc.clone(),
             operator: StageOperator::LocalGlobalRelaySparse(operator),
         };
         let input = |shape: [usize; 4]| {
@@ -547,6 +554,7 @@ mod tests {
         );
         let block = BackboneStage {
             ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+            relay_ohc: Some(OhcStageConfig::new().with_d_model(4).init(&device)),
             operator: StageOperator::LocalGlobalRelaySparse(
                 LocalGlobalRelayAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4).init(&device),
             ),
@@ -573,6 +581,7 @@ mod tests {
             let operator = if index == A5_FINAL_RELAY_BLOCK { config.init_last_update(&device) }
                 else { config.init(&device) };
             let block = BackboneStage { ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+                relay_ohc: Some(OhcStageConfig::new().with_d_model(4).init(&device)),
                 operator: StageOperator::LocalGlobalRelaySparse(operator) };
             let source = Tensor::ones([1, 27, 4, 4], &device);
             let changed = source.clone().slice_assign([0..1,25..26], Tensor::full([1,1,4,4], -2.0, &device));
@@ -582,6 +591,30 @@ mod tests {
             assert_ne!(before[..16], after[..16], "block {index} did not broadcast past the local window");
             assert_eq!(before[26*16..], after[26*16..], "block {index} crossed documents");
         }
+    }
+
+    #[test]
+    fn wave5c_relay_mixer_updates_independently_of_source_mixer_cpu() {
+        let device = Device::ndarray().autodiff();
+        device.seed(621);
+        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![3, 1]], 5), &device);
+        let config = OhcStageConfig::new().with_d_model(4);
+        let block = BackboneStage {
+            ohc: config.init(&device),
+            relay_ohc: Some(config.init(&device)),
+            operator: StageOperator::LocalGlobalRelaySparse(
+                LocalGlobalRelayAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4).init(&device),
+            ),
+        };
+        let mixer = block.relay_ohc.as_ref().unwrap();
+        assert_ne!(block.ohc.gate_projection.weight.id, mixer.gate_projection.weight.id);
+        let source = Tensor::full([1, 5, 4, 4], 0.75, &device);
+        let relays = Tensor::ones([2, 16, 4, 4], &device);
+        let (_, updated) = block.forward_with_relays(source, relays, &layout);
+        let gradients = updated.sum().backward();
+        assert!(block.ohc.write_scale.grad(&gradients).is_none());
+        let relay_gradient = mixer.write_scale.grad(&gradients).unwrap().into_scalar::<f32>();
+        assert!(relay_gradient.is_finite() && relay_gradient.abs() > 0.0);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use burn::module::{Param,ParamId};
 use burn::nn::{Initializer,Linear,LinearConfig,RmsNorm,RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::{DType, activation::softmax};
-use dre_core::BatchLayout;
+use dre_core::{BatchLayout, Precision};
 use dre_encoder::{Encoder,EncoderOutput,StageOperator};
 use dre_relations::{SameEntityLinker,SameEntityLinkerConfig};
 use dre_relations::triplet_head::TripletDenoiser;
@@ -21,22 +21,38 @@ pub struct EncoderBankProjection {
     early: Linear,
     final_bank: Linear,
     relay_norm: RmsNorm,
+    mixed: bool,
 }
 
 impl EncoderBankProjection {
-    fn new(encoder_width: usize, hidden: usize, device: &Device) -> Self {
-        let project = || {
-            LinearConfig::new(encoder_width - hidden, hidden)
-                .with_bias(false)
-                .init(device)
+    fn new(encoder_width: usize, hidden: usize, precision: Precision, device: &Device) -> Self {
+        assert!(encoder_width >= hidden && hidden > 0);
+        let map = || Linear {
+            weight: Param::uninitialized(ParamId::new(), move |device, require_grad| {
+                // Start with the residual lift folded into a trainable full-width matrix.
+                let leading = Tensor::<2>::eye(hidden, device);
+                let added = encoder_width - hidden;
+                let weight = if added == 0 {
+                    leading
+                } else {
+                    let limit = 1.0 / (added as f64).sqrt();
+                    let tail = Tensor::random([added, hidden], burn::tensor::Distribution::Uniform(-limit, limit), device);
+                    Tensor::cat(vec![leading, tail], 0)
+                };
+                weight.set_require_grad(require_grad)
+            }, device.clone(), true, [encoder_width, hidden].into()),
+            bias: None,
         };
-        Self { early: project(), final_bank: project(), relay_norm: RmsNormConfig::new(4 * encoder_width).init(device) }
+        Self {
+            early: map(),
+            final_bank: map(),
+            relay_norm: RmsNormConfig::new(4 * encoder_width).init(device),
+            mixed: precision == Precision::Bf16Mixed,
+        }
     }
 
-    fn project(bank: Tensor<3>, map: &Linear) -> Tensor<3> {
-        let [added, hidden] = map.weight.dims();
-        assert_eq!(bank.dims()[2], hidden + added, "encoder bank width");
-        bank.clone().narrow(2, 0, hidden) + map.forward(bank.narrow(2, hidden, added))
+    fn project(&self, bank: Tensor<3>, map: &Linear) -> Tensor<3> {
+        dre_core::project(map, bank, self.mixed)
     }
 
     fn forward(&self, raw: EncoderOutput) -> EncoderOutput {
@@ -44,8 +60,8 @@ impl EncoderBankProjection {
         let [documents, relays, streams, width] = shape;
         let flat = raw.relays_final.cast(DType::F32).reshape([documents, relays, streams * width]);
         EncoderOutput {
-            h_early: Self::project(raw.h_early, &self.early),
-            h_final: Self::project(raw.h_final, &self.final_bank),
+            h_early: self.project(raw.h_early, &self.early),
+            h_final: self.project(raw.h_final, &self.final_bank),
             relays_final: self.relay_norm.forward(flat).reshape(shape),
         }
     }
@@ -54,7 +70,7 @@ impl EncoderBankProjection {
 #[derive(Module,Debug)]
 pub struct RelationExtractor {
     pub encoder:Encoder,
-    /// Independent residual maps from the added encoder channels into each head bank.
+    /// Independent full-width maps from the encoder into each head bank.
     pub encoder_bank_projection:EncoderBankProjection,
     /// Learned token attention pooling + affine RmsNorm for relation definitions (replaces flat mean + *0.02).
     pub relation_definition_pool:Linear,
@@ -89,7 +105,7 @@ impl RelationExtractorConfig {
         let definition_norm=RmsNormConfig::new(self.denoiser.hidden);
         Ok(RelationExtractor {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
-            encoder_bank_projection:EncoderBankProjection::new(self.encoder.embedding.d_model,self.denoiser.hidden,device),
+            encoder_bank_projection:EncoderBankProjection::new(self.encoder.embedding.d_model, self.denoiser.hidden, self.encoder.precision, device),
             relation_definition_pool:LinearConfig::new(self.denoiser.hidden,RELATION_DEFINITION_HEADS).with_bias(false).init(device),
             relation_definition_norm:RmsNorm {
                 gamma:Initializer::Constant{value:f64::from(RELATION_DEFINITION_GAIN_INITIAL)}
@@ -182,7 +198,7 @@ impl RelationExtractor {
         let embedded = self.encoder.embedding.forward(&inventory.input, layout);
         let streams = self.encoder.stream_init.forward(embedded, layout);
         let bank = self.encoder.backbone.forward_final(streams, layout);
-        EncoderBankProjection::project(bank, &self.encoder_bank_projection.final_bank)
+        self.encoder_bank_projection.project(bank, &self.encoder_bank_projection.final_bank)
     }
     /// Learned per-definition max-shifted attention pooling, RmsNorm and projection over backbone `h_final`.
     pub fn pool_relation_definitions(&self,h_final:Tensor<3>,inventory:&PreparedRelationInventory)->Tensor<2> {
@@ -240,9 +256,12 @@ mod tests {
     #[test]
     fn h159_bridge_banks_keep_the_residual_lift_and_independent_gradients_cpu() {
         let device = Device::ndarray().autodiff();
-        let mut projection = EncoderBankProjection::new(6, 4, &device);
+        let mut projection = EncoderBankProjection::new(6, 4, Precision::Fp32, &device);
         let old_weight = vec![0.25f32, -0.5, 1.0, 0.0, 0.5, 0.25, -1.0, 2.0];
-        let copy = || Param::from_tensor(Tensor::from_data(TensorData::new(old_weight.clone(), [2, 4]), &device));
+        let copy = || Param::from_tensor(Tensor::cat(vec![
+            Tensor::eye(4, &device),
+            Tensor::from_data(TensorData::new(old_weight.clone(), [2, 4]), &device),
+        ], 0));
         projection.early.weight = copy();
         projection.final_bank.weight = copy();
         assert_ne!(projection.early.weight.id, projection.final_bank.weight.id);
@@ -259,8 +278,8 @@ mod tests {
         let gradients = (output.h_early.sum() + output.h_final.sum() * 3.0).backward();
         let early = projection.early.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap();
         let final_bank = projection.final_bank.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap();
-        assert_eq!(early, [vec![0.5; 4], vec![-1.0; 4]].concat());
-        assert_eq!(final_bank, [vec![-3.0; 4], vec![6.0; 4]].concat());
+        assert_eq!(early, [1.0, 2.0, -3.0, 4.0, 0.5, -1.0].into_iter().flat_map(|x| [x; 4]).collect::<Vec<_>>());
+        assert_eq!(final_bank, [12.0, 9.0, 6.0, 3.0, -3.0, 6.0].into_iter().flat_map(|x| [x; 4]).collect::<Vec<_>>());
 
         let frozen = projection.set_require_grad(false);
         assert!(!frozen.early.weight.val().is_require_grad());
@@ -268,9 +287,32 @@ mod tests {
     }
 
     #[test]
+    fn wave5c_full_bank_projects_and_trains_leading_channels_mixed_cpu() {
+        let device = Device::cpu().autodiff();
+        let mut projection = EncoderBankProjection::new(640, 512, Precision::Bf16Mixed, &device);
+        let leading = projection.early.weight.val().slice_dim(0, 0..512);
+        assert_eq!((leading - Tensor::eye(512, &device)).abs().max().into_scalar::<f32>(), 0.0);
+        let mut weight = vec![0.0f32; 640 * 512];
+        weight[1] = 2.0;
+        weight[639 * 512 + 1] = -0.5;
+        projection.early.weight = Param::from_tensor(Tensor::from_data(TensorData::new(weight, [640, 512]), &device));
+        let input = Tensor::<3>::ones([1, 1, 640], &device).require_grad();
+        let output = projection.project(input.clone(), &projection.early);
+        assert_eq!(output.dtype(), DType::F32);
+        assert_eq!(output.clone().slice_dim(2, 1..2).into_scalar::<f32>(), 1.5);
+        let gradient = output.sum().backward();
+        let dx = input.grad(&gradient).unwrap().to_data().to_vec::<f32>().unwrap();
+        assert_eq!(dx[0], 2.0);
+        assert_eq!(dx[639], -0.5);
+        let dw = projection.early.weight.grad(&gradient).unwrap();
+        assert_eq!(dw.dims(), [640, 512]);
+        assert_eq!(dw.min().into_scalar::<f32>(), 1.0);
+    }
+
+    #[test]
     fn wave4c_normalizes_each_relay_across_all_streams_cpu() {
         let device = Device::ndarray();
-        let projection = EncoderBankProjection::new(2, 1, &device);
+        let projection = EncoderBankProjection::new(2, 1, Precision::Fp32, &device);
         let raw = Tensor::<4>::from_data(TensorData::new(
             vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [2, 1, 4, 2]), &device);

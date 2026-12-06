@@ -145,9 +145,12 @@ impl Expected {
         let terminal_hybrid = config.schedule.iter().rposition(|kind| *kind == OperatorKind::LocalGlobalRelaySparse);
         let a4 = config.schedule.len() == crate::STAGE_COUNT;
         for (index, block) in config.operator_configs().unwrap().iter().enumerate() {
-            let stage = format!("{prefix}.stages.{index}");
-            self.ohc_stage(&format!("{stage}.ohc"), config.d_model);
-            let operator = format!("{stage}.operator");
+            let block_path = format!("{prefix}.stages.{index}");
+            self.ohc_stage(&format!("{block_path}.ohc"), config.d_model);
+            if block.kind() == OperatorKind::LocalGlobalRelaySparse {
+                self.ohc_stage(&format!("{block_path}.relay_ohc"), config.d_model);
+            }
+            let operator = format!("{block_path}.operator");
             match block {
                 BlockOperatorConfig::LocalAttention(config) => self.local_attention(&format!("{operator}.LocalAttention"), config),
                 BlockOperatorConfig::LocalGlobalRelaySparse(config) => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d, a4 && Some(index) == terminal_hybrid),
@@ -211,7 +214,7 @@ fn a5_growth_mixed_operator_shapes_match_every_parameter() {
     expected.stream_init("stream_init", config.backbone.d_model);
     expected.backbone("backbone", &config.backbone);
     expected.check("A5 encoder", &encoder);
-    for (module, count) in [("LocalAttention", 1), ("LocalGlobalRelayAttention", 4), ("Lngram", 3), ("BidirKronHola", 5), ("SwiGluStage", 4), ("OhcStage", 20)] {
+    for (module, count) in [("LocalAttention", 1), ("LocalGlobalRelayAttention", 4), ("Lngram", 3), ("BidirKronHola", 5), ("SwiGluStage", 4), ("OhcStage", 24)] {
         assert_eq!(module_count(&encoder, module), count, "{module} inventory");
     }
     let counts = encoder.parameter_counts();

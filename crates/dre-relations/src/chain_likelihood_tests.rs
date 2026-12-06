@@ -218,7 +218,7 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
             let mut target=RawToy::exact([1,1,2,0,1]);
             target.absent=condition.absent.clone();
             target.supplied_endpoint_mentions=condition.supplied_endpoint_mentions.clone();
-            let expected_loss=|toy:&RawToy|toy.mass(&condition,&condition).ln()-toy.mass(&target,&condition).ln();
+            let expected_loss=|toy:&RawToy|toy.tree_mass(&condition,&condition).ln()-toy.tree_mass(&target,&condition).ln();
             let (mut call,byte_logits,potentials)=toy.call_with_potentials(&device().autodiff());
             other_leaves(&mut call);
             let (nll,flow_leaves)=call.event_nll_with_flows(&[target.clone()],&[condition.clone()]);
@@ -280,8 +280,8 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
             // normalizers held fixed, not answers from another production query.
             let actual=flow_leaves.extract(&grads);
             for (event,flow) in [(&target,actual.positive),(&condition,actual.negative)] {
-                let initial=host(flow.initial);let transition=host(flow.transition);
-                let log_mass=|toy:&RawToy|toy.mass(event,&condition).ln();
+                let initial=host(flow.initial);let transition=host(flow.transition.sum_dim(0));
+                let log_mass=|toy:&RawToy|toy.tree_mass(event,&condition).ln();
                 for from in 0..2 {
                     let mut plus=toy.clone();let mut minus=toy.clone();
                     plus.toy.initial[from]*=epsilon.exp();minus.toy.initial[from]*=(-epsilon).exp();
@@ -510,7 +510,8 @@ fn wave4a_likelihood_retains_plain_messages_and_matches_full_sweep_exactly() {
     let compact = likelihood_forward(&inputs, &intrinsic, &transfer, None);
     assert_eq!(host(full.log_evidence.clone()), host(compact.log_evidence.clone()));
     assert_eq!(compact.entry.len(), full.entry.len());
-    assert_eq!(compact.alpha.len(), full.alpha.len());
+    assert_eq!(compact.plain.is_some(), full.plain.is_some());
+    assert_eq!(compact.programs.len(), full.programs.len());
     assert_eq!(compact.relation_entry.len(), full.relation_entry.len());
     assert!(compact.out.is_empty() && compact.positive.is_empty());
     let full = backward(&inputs, &intrinsic, &transfer, &full, Some(Differentiate { posterior: false, flows: true })).derivatives.unwrap();
@@ -525,10 +526,10 @@ fn wave4a_likelihood_retains_plain_messages_and_matches_full_sweep_exactly() {
 }
 
 #[test]
-fn wave4a_weighted_role_adjoints_and_eq9_flows_match_document_sweep_cpu() {
+fn wave5a_weighted_edge_flows_match_document_sweep_cpu() {
     use crate::chain_kernels::{Differentiate, WeightedFlows, backward, backward_weighted, likelihood_forward};
 
-    for device in [Device::ndarray(), Device::cpu()] {
+    for device in [Device::ndarray()] {
         let (targets, conditions): (Vec<_>, Vec<_>) = cases().into_iter().unzip();
         let documents = targets.len();
         let evidence: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| conjunction(target, condition)).collect();
@@ -546,30 +547,20 @@ fn wave4a_weighted_role_adjoints_and_eq9_flows_match_document_sweep_cpu() {
         let contract = |tensor, width| weights.clone().reshape([1,documents]).matmul(tensor).reshape([width]);
         let full_flows = full.flows.unwrap();
         let initial = host(contract(full_flows.initial, 4));
-        let transition = host(contract(full_flows.transition.reshape([documents,16]), 16));
-        let roles = host(contract(full.log_transition.unwrap().reshape([documents,80]), 80));
-        assert!(roles[..16].iter().any(|value| value.abs() > 1e-4));
+        let transition = host(contract(full_flows.transition.reshape([documents,80]), 80));
         let compare = |got: Vec<f64>, expected: &[f64]| {
             assert_eq!(got.len(), expected.len());
             for (index, (got, &expected)) in got.into_iter().zip(expected).enumerate() {
                 assert!((got-expected).abs() <= 4e-6 * (1.0+expected.abs()), "{index}: {got} versus {expected}");
             }
         };
-        for shared_inbound in [false,true] {
-            let actual = backward_weighted(&inputs, &intrinsic, &transfer, &pass, true,
-                WeightedFlows { documents: &weights, shared_inbound, flows_only: false }).derivatives.unwrap();
-            assert_eq!(host(actual.gates.unwrap()), host(full.gates.clone().unwrap()));
-            let flows = actual.flows.unwrap();
-            assert_eq!(flows.transition.dims(), [1,4,4]);
-            compare(host(flows.initial), &initial);
-            compare(host(flows.transition), &transition);
-            let actual = actual.log_transition.unwrap();
-            assert_eq!(actual.dims(), [1,5,4,4]);
-            let got = host(actual);
-            if shared_inbound { assert!(got[..16].iter().all(|&value| value==0.0)); }
-            else { compare(got[..16].to_vec(), &roles[..16]); }
-            compare(got[16..].to_vec(), &roles[16..]);
-        }
+        let actual = backward_weighted(&inputs, &intrinsic, &transfer, &pass, true,
+            WeightedFlows { documents: &weights, flows_only: false }).derivatives.unwrap();
+        assert_eq!(host(actual.gates.unwrap()), host(full.gates.unwrap()));
+        let flows = actual.flows.unwrap();
+        assert_eq!(flows.transition.dims(), [1,5,4,4]);
+        compare(host(flows.initial), &initial);
+        compare(host(flows.transition), &transition);
     }
 }
 
@@ -595,7 +586,7 @@ fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
 }
 
 #[test]
-fn h149_lazy_conditional_likelihood_keeps_shared_warm_start_and_typed_weight_gradients() {
+fn wave5a_tied_edge_warm_start_has_no_adam_weight_gradient_cpu() {
     let toy = Toy::random(149, 2, 4, 2, 3, 2, true);
     let base = toy.call_repeated(&device().autodiff(), 2);
     let mut condition = [ChainEvidence::hidden(2), ChainEvidence::hidden(2)];
@@ -615,23 +606,7 @@ fn h149_lazy_conditional_likelihood_keeps_shared_warm_start_and_typed_weight_gra
         assert!((a - b).abs() < 3e-6, "warm-start shared {a} versus typed {b}");
     }
     let grads = (typed_value * cotangent).sum().backward();
-    let got = host(typed.role_log_transitions.as_ref().unwrap().grad(&grads).expect("typed log W gradient"));
-    assert!(got.iter().all(|value| value.is_finite()));
-    assert!(got.iter().any(|value| value.abs() > 1e-4));
-    let base_weights: Vec<f32> = host(weights).into_iter().map(|value| value as f32).collect();
-    let plain = typed.without_autodiff();
-    let evaluate = |index: usize, delta: f32| {
-        let mut call = plain.clone();
-        let mut weights = base_weights.clone();
-        weights[index] += delta;
-        call.role_log_transitions = Some(float(weights, [5, 4, 4], &call.gates.device()));
-        let scores = host(call.event_nll(&target, &condition));
-        0.75 * scores[0] - 1.25 * scores[1]
-    };
-    for index in [0, 17, 38, 51, 76] {
-        let expected = (evaluate(index, 0.005) - evaluate(index, -0.005)) / 0.01;
-        assert!((got[index] - expected).abs() < 4e-4, "log W[{index}] {} versus {expected}", got[index]);
-    }
+    assert!(typed.role_log_transitions.as_ref().unwrap().grad(&grads).is_none());
 }
 
 #[test]

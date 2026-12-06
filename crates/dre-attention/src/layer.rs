@@ -89,7 +89,8 @@ impl LocalAttention {
 /// unrotated; the global relay slots are not assigned synthetic source-token positions.
 /// Physical padding uses position zero and is removed after rotation; relay projections are not rotated.
 pub(crate) fn rotate_document_sources(rotary:&RotaryEncoding,q:Tensor<4>,k:Tensor<4>,layout:&BatchLayout)->(Tensor<4>,Tensor<4>) {
-    let [batch,heads,tokens,width]=q.dims();
+    let [batch,_,tokens,width]=q.dims();
+    assert!(width > 0 && width % 2 == 0);
     assert_eq!(k.dims(),q.dims());
     // Every encoder attention block uses the same fixed rotary base and document positions.
     let tables = layout.tables(dre_core::LayoutTableKey::Rotary(width), |_, _| {
@@ -102,25 +103,10 @@ pub(crate) fn rotate_document_sources(rotary:&RotaryEncoding,q:Tensor<4>,k:Tenso
             .reshape([batch * tokens * (width / 2)]);
         dre_core::LayoutTables { indices: vec![], constants: vec![flatten(0), flatten(1)] }
     });
-    let autodiff = q.device().is_autodiff();
-    let coefficient = |component: usize| {
-        let values = tables.constants[component].clone();
-        let values = if autodiff { values.autodiff() } else { values };
-        values.reshape([batch, 1, tokens, width / 2, 1])
-    };
+    let coefficient = |component: usize| tables.constants[component].clone().reshape([batch, tokens, width / 2]);
     let (cosine, sine) = (coefficient(0), coefficient(1));
-    let invalid = layout.invalid.clone().reshape([batch, 1, tokens, 1]);
-    let rotate = |input: Tensor<4>| {
-        let pairs = input.mask_fill(invalid.clone(), 0.0).reshape([batch, heads, tokens, width / 2, 2]);
-        let even = pairs.clone().slice_dim(4, 0..1);
-        let odd = pairs.slice_dim(4, 1..2);
-        let real = even.clone() * cosine.clone() - odd.clone() * sine.clone();
-        let imaginary = odd * cosine.clone() + even * sine.clone();
-        Tensor::cat(vec![real, imaginary], 4)
-            .reshape([batch, heads, tokens, width])
-            .mask_fill(invalid.clone(), 0.0)
-    };
-    (rotate(q),rotate(k))
+    let rotate = |input| crate::rotary::rotate(input, cosine.clone(), sine.clone(), layout.doc_end.clone());
+    (rotate(q), rotate(k))
 }
 
 #[cfg(test)]
@@ -168,5 +154,71 @@ mod padding_tests {
         for (dirty,clean) in dirty.2.iter().zip(&clean.2) {match (dirty,clean) {
             (Some(dirty),Some(clean))=>close(dirty,clean),(None,None)=>{},_=>panic!("parameter gradient presence changed"),
         }}
+    }
+}
+
+#[cfg(all(test, feature = "cpu-kernel"))]
+#[test]
+fn wave5c_rotary_forward_and_inverse_gradient_match_tensor_formula_cpu() {
+    use dre_core::DocumentLayout;
+
+    let [batch, heads, time, width] = [2usize, 3, 11, 8];
+    let docs = DocumentLayout::packed(vec![vec![3, 6], vec![7]], time);
+    let lengths = [9, 7];
+    let read = |device: Device, original_formula: bool, checkpoint: bool| {
+        let device = device.autodiff();
+        let device = if checkpoint { device.gradient_checkpointing() } else { device };
+        let layout_device = if checkpoint { Device::cpu() } else { device.clone() };
+        let layout = BatchLayout::new(docs.clone(), &layout_device);
+        let rotary = RotaryEncodingConfig::new(ROTARY_MAX_TOKENS, width).init(&device);
+        let input = |salt: usize| {
+            let storage = (0..batch * time * heads * width).map(|i| {
+                let b = i / (time * heads * width);
+                let t = i / (heads * width) % time;
+                if t >= lengths[b] { f32::NAN }
+                else { (((i * 17 + salt) % 31) as f32 - 15.0) / 17.0 }
+            }).collect::<Vec<_>>();
+            Tensor::<4>::from_data(TensorData::new(storage, [batch, time, heads, width]), &device)
+                .swap_dims(1, 2).require_grad()
+        };
+        let q = input(0);
+        let k = input(7);
+        let [first, second] = if original_formula {
+            let coefficients = rotary.freq_complex
+                .select(0, layout.position_ids.clone().reshape([batch * time]))
+                .reshape([batch, 1, time, width, 2]);
+            let invalid = layout.invalid.clone().reshape([batch, 1, time, 1]);
+            let rotate = |x: Tensor<4>| {
+                let clean = x.mask_fill(invalid.clone(), 0.0).reshape([batch, heads, time, width / 2, 2]);
+                let even = clean.clone().slice_dim(4, 0..1);
+                let odd = clean.slice_dim(4, 1..2);
+                let pairs = Tensor::cat(vec![even.clone(), odd.clone().neg(), odd, even], 4)
+                    .reshape([batch, heads, time, width, 2]);
+                (pairs * coefficients.clone()).sum_dim(4).reshape([batch, heads, time, width])
+                    .mask_fill(invalid.clone(), 0.0)
+            };
+            [rotate(q.clone()), rotate(k.clone())]
+        } else {
+            let (first, second) = rotate_document_sources(&rotary, q.clone(), k.clone(), &layout);
+            [first, second]
+        };
+        let upstream = |salt: usize| Tensor::<4>::from_data(TensorData::new(
+            (0..batch * heads * time * width).map(|i| (((i * 13 + salt) % 41) as f32 - 20.0) / 19.0)
+                .collect::<Vec<_>>(), [batch, heads, time, width],
+        ), &device);
+        let gradients = ((first.clone() * upstream(2)).sum() + (second.clone() * upstream(3)).sum()).backward();
+        [first, second, q.grad(&gradients).unwrap(), k.grad(&gradients).unwrap()]
+            .map(|tensor| tensor.into_data().try_to_vec::<f32>().unwrap())
+    };
+    let expected = read(Device::ndarray(), true, false);
+    for actual in [read(Device::ndarray(), false, false), read(Device::cpu(), false, false), read(Device::cpu(), false, true)] {
+        for (result, reference) in actual.iter().zip(&expected) {
+            for (i, (&x, &y)) in result.iter().zip(reference).enumerate() {
+                let b = i / (heads * time * width);
+                let t = i / width % time;
+                if t >= lengths[b] { assert_eq!(x, 0.0, "padding component {i}"); }
+                else { assert!((x - y).abs() <= 2e-6, "rotary component {i}: {x} != {y}"); }
+            }
+        }
     }
 }

@@ -127,23 +127,52 @@ impl Toy {
         frontier
     }
 
-    /// Explicit f64 matrix-product oracle. EMPTY retains its relation state.
-    pub fn probability(&self,sequence:&[Tuple])->f64 {
-        assert_eq!(sequence.len(),self.slots);let mut message=self.initial_law();
-        for (slot,tuple) in sequence.iter().enumerate() {
-            if slot>0 {message=self.step(slot,&message);}
-            for z in 0..self.states {message[z]*=self.leaf(slot,0,z,tuple[0]);}
-            if tuple[0]==0 {continue;}
-            for field in 1..CHAIN_FIELDS {
-                message=self.step(slot,&message);
-                for z in 0..self.states {message[z]*=self.leaf(slot,field,z,tuple[field]);}
-            }
+    /// Explicit f64 tree oracle with tied transition matrices and gate logits.
+    pub fn tree_probability(&self, sequence: &[Tuple]) -> f64 {
+        assert_eq!(sequence.len(), self.slots);
+        let mut roots = self.initial_law();
+        for (slot, tuple) in sequence.iter().enumerate() {
+            roots = self.advance_roots(slot, &roots, tuple);
         }
-        message.iter().sum()
+        roots.into_iter().sum()
     }
 
-    fn step(&self, slot: usize, message: &[f64]) -> Vec<f64> {
-        (0..self.states).map(|to| (0..self.states).map(|from| message[from] * self.transfer(slot, from, to)).sum()).collect()
+    pub fn advance_roots(&self, slot: usize, roots: &[f64], tuple: &Tuple) -> Vec<f64> {
+        self.advance_roots_with_leaves(slot, roots, tuple, |field, state, value| {
+            self.leaf(slot, field, state, value)
+        })
+    }
+
+    fn advance_roots_with_leaves(
+        &self,
+        slot: usize,
+        roots: &[f64],
+        tuple: &Tuple,
+        leaf: impl Fn(usize, usize, usize) -> f64,
+    ) -> Vec<f64> {
+        (0..self.states).map(|root| {
+            // Edge 0 passes mass between fact roots. The first root instead reads ρ.
+            let incoming = if slot == 0 {
+                roots[root]
+            } else {
+                (0..self.states).map(|previous| roots[previous] * self.transfer(slot, previous, root)).sum()
+            };
+            let relation_mass = incoming * leaf(0, root, tuple[0]);
+            if tuple[0] == 0 {
+                return relation_mass;
+            }
+            // Edges 1–2 form the subject arm and edges 3–4 form the object arm.
+            let role_mass = |start_field: usize| {
+                let end_field = start_field + 1;
+                (0..self.states).map(|start| {
+                    let end_mass = (0..self.states).map(|end| {
+                        self.transfer(slot, start, end) * leaf(end_field, end, tuple[end_field])
+                    }).sum::<f64>();
+                    self.transfer(slot, root, start) * leaf(start_field, start, tuple[start_field]) * end_mass
+                }).sum::<f64>()
+            };
+            relation_mass * role_mass(1) * role_mass(3)
+        }).collect()
     }
 
     /// Soft-evidence weight of a sequence under a conditioning state: fields hidden
@@ -185,9 +214,9 @@ impl Toy {
     }
 
     /// log Σ_{x ∈ evidence} P(x) · soft weight under `condition`.
-    pub fn log_mass(&self, evidence: &ChainEvidence, condition: &ChainEvidence) -> f64 {
+    pub fn tree_log_mass(&self, evidence: &ChainEvidence, condition: &ChainEvidence) -> f64 {
         self.sequences().iter().filter(|s| Self::contains(evidence, s))
-            .map(|s| self.probability(s) * self.soft_weight(s, condition)).sum::<f64>().ln()
+            .map(|s| self.tree_probability(s) * self.soft_weight(s, condition)).sum::<f64>().ln()
     }
 
     /// The device call for this toy as one document in one row.
@@ -308,16 +337,10 @@ impl RawToy {
         };
         score(value).exp()/(0..4).map(|v|score(v).exp()).sum::<f64>()
     }
-    pub fn probability(&self,tuple:&Tuple)->f64 {
-        let mut message=self.toy.initial_law();
-        for z in 0..self.toy.states {message[z]*=self.leaf(0,z,tuple[0]);}
-        if tuple[0]!=0 {
-            for field in 1..5 {
-                message=(0..self.toy.states).map(|to|(0..self.toy.states)
-                    .map(|from|message[from]*self.toy.transfer(0,from,to)).sum::<f64>()*self.leaf(field,to,tuple[field])).collect();
-            }
-        }
-        message.iter().sum()
+    pub fn tree_probability(&self, tuple: &Tuple) -> f64 {
+        self.toy.advance_roots_with_leaves(0, &self.toy.initial_law(), tuple, |field, state, value| {
+            self.leaf(field, state, value)
+        }).into_iter().sum()
     }
     pub fn contains(evidence:&ChainEvidence,tuple:&Tuple)->bool {
         assert_eq!(evidence.fields.len(),1);
@@ -343,14 +366,14 @@ impl RawToy {
                 +if field==0 {0.0}else{self.byte_soft[field-1][tuple[field]]}}
         }).sum::<f64>().exp()
     }
-    pub fn mass(&self,event:&ChainEvidence,condition:&ChainEvidence)->f64 {
+    pub fn tree_mass(&self,event:&ChainEvidence,condition:&ChainEvidence)->f64 {
         self.tuples().iter().filter(|tuple|Self::contains(event,tuple))
-            .map(|tuple|self.probability(tuple)*self.soft_weight(tuple,condition)).sum()
+            .map(|tuple|self.tree_probability(tuple)*self.soft_weight(tuple,condition)).sum()
     }
-    pub fn law(&self,condition:&ChainEvidence)->Vec<(Tuple,f64)> {
-        let total=self.mass(condition,condition);
+    pub fn tree_law(&self,condition:&ChainEvidence)->Vec<(Tuple,f64)> {
+        let total=self.tree_mass(condition,condition);
         self.tuples().into_iter().filter(|tuple|Self::contains(condition,tuple))
-            .map(|tuple|{let probability=self.probability(&tuple)*self.soft_weight(&tuple,condition)/total;(tuple,probability)}).collect()
+            .map(|tuple|{let probability=self.tree_probability(&tuple)*self.soft_weight(&tuple,condition)/total;(tuple,probability)}).collect()
     }
     pub fn exact(tuple:Tuple)->ChainEvidence {
         let mut evidence=ChainEvidence::hidden(1);
@@ -447,7 +470,7 @@ fn ordered_mass(
             last = Some(next);
         }
         true
-    }).map(|sequence| toy.probability(sequence) * toy.soft_weight(sequence, condition)).sum()
+    }).map(|sequence| toy.tree_probability(sequence) * toy.soft_weight(sequence, condition)).sum()
 }
 
 #[test]
@@ -461,7 +484,7 @@ fn ordered_enumeration_respects_empty_aliases_and_evidence() {
     assert_eq!(mass(&[a, empty, a]), 0.0);
     assert_eq!(mass(&[b, empty, a]), 0.0);
     let placements = [[a, empty, b], [empty, a, b], [a, b, empty]];
-    let expected: f64 = placements.iter().map(|s| toy.probability(s) * toy.soft_weight(s, &hidden)).sum();
+    let expected: f64 = placements.iter().map(|s| toy.tree_probability(s) * toy.soft_weight(s, &hidden)).sum();
     let set_mass = ordered_mass(&toy, &hidden, |x| x, |s| placements.iter().any(|p| s == p));
     assert!(expected > 0.0 && (set_mass - expected).abs() < 1e-14);
     assert!(mass(&[empty; 3]) > 0.0);
@@ -494,14 +517,7 @@ fn ordered_prefix_mass(toy: &Toy, key: impl Fn(Tuple) -> Tuple, weight: impl Fn(
     let mut messages = vec![vec![0.0; toy.states]; tuples.len()];
     for slot in 0..toy.slots {
         let advance = |input: &[f64], tuple: Tuple| {
-            let mut out = if slot == 0 { input.to_vec() } else { toy.step(slot, input) };
-            let fields = if tuple == empty { 1 } else { CHAIN_FIELDS };
-            for (field, value) in tuple.into_iter().take(fields).enumerate() {
-                if field != 0 { out = toy.step(slot, &out); }
-                for (state, p) in out.iter_mut().enumerate() {
-                    *p *= toy.leaf(slot, field, state, value);
-                }
-            }
+            let mut out = toy.advance_roots(slot, input, &tuple);
             let factor = weight(slot, tuple);
             for p in &mut out { *p *= factor; }
             out
@@ -615,7 +631,7 @@ fn ordered_sampler_matches_enumerated_branch_boundaries() {
         for u in uniforms {
             let branch = |tuple| ordered.iter().filter(|s| {
                 s.starts_with(&prefix) && s[prefix.len()] == tuple
-            }).map(|s| toy.probability(s)).sum::<f64>();
+            }).map(|s| toy.tree_probability(s)).sum::<f64>();
             let mut target = u * [empty, a, b].into_iter().map(branch).sum::<f64>();
             let expected = [empty, a, b].into_iter().find(|&tuple| {
                 let p = branch(tuple);

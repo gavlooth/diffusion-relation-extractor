@@ -14,8 +14,13 @@ fn one_row(base:&ChainCall,held:&ChainCall,condition:&[ChainEvidence],field:usiz
     call.potentials[field]=call.potentials[field].clone().slice_assign(slice.clone(),held.potentials[field].clone().slice(slice.clone()));
     if field!=RELATION {
         let f=field-1;
-        call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone().slice_assign(slice.clone(),
-            held.byte_log_probabilities[f].clone().slice(slice.clone()));
+        if let Some(laws)=call.query_source.as_mut().and_then(|source|source.laws.as_mut()) {
+            let held_laws=held.query_source.as_ref().and_then(|source|source.laws.as_ref()).unwrap();
+            laws[f].query=laws[f].query.clone().slice_assign(slice.clone(),held_laws[f].query.clone().slice(slice.clone()));
+        }else{
+            call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone().slice_assign(slice.clone(),
+                held.byte_log_probabilities[f].clone().slice(slice.clone()));
+        }
     }
     let mut evidence=condition.to_vec();evidence[d].fields[s][field]=FieldEvidence::Hidden;
     let (_,relation,aliases)=call.log_posteriors_between(&evidence,condition,None,None);
@@ -203,11 +208,11 @@ fn near(actual:&[f32],expected:&[f32],what:&str) {
 }
 
 #[test]
-fn h149_typed_edges_drive_queries_and_backward_draws_cpu() {
+fn wave5a_tree_typed_edges_drive_queries_and_backward_draws_cpu() {
     let device=device();
     let mut call=Toy::random(17,2,2,2,2,2,false).call(&device);
     // The W preferences flip on edges 0 and 3. E flips on edges 1 and 4.
-    // Thus each slot starts at relation state 0, then visits states 1, 1, 0, 1.
+    // The roots alternate, and both endpoint branches start from each slot's root.
     let edge_weights=[[-40.0,0.0,0.0,-40.0],[0.0;4],[0.0,-40.0,-40.0,0.0],
         [-40.0,0.0,0.0,-40.0],[0.0;4]];
     let edge_gates=[[0.0;4],[-40.0,0.0,0.0,-40.0],[0.0;4],[0.0;4],
@@ -222,11 +227,11 @@ fn h149_typed_edges_drive_queries_and_backward_draws_cpu() {
 
     let mut condition=ChainEvidence::hidden(2);
     for fields in &mut condition.fields {fields[RELATION]=FieldEvidence::Values(vec![1]);}
-    condition.set_slot_endpoint_pairs(1,0,vec![[point(1,0),point(1,0)]]);
+    condition.set_slot_endpoint_pairs(1,0,vec![[point(0,0),point(0,0)]]);
     let pass=call.condition_pass(&[condition.clone()]);
     for seed in 0..4 {
         let draw=call.sample(&pass,&ChainUniforms::from_seed(seed,call.documents()));
-        assert_eq!(draw.documents[0].facts,vec![[1,1,1,0,1];2]);
+        assert_eq!(draw.documents[0].facts,vec![[1,1,1,1,0],[1,0,0,0,1]]);
     }
 
     let queries=(0..2).map(|slot| {
@@ -244,6 +249,33 @@ fn h149_typed_edges_drive_queries_and_backward_draws_cpu() {
     for relation in answers.relation {
         near(&relation.into_iter().map(|p|p as f32).collect::<Vec<_>>(),&[0.0,1.0],"typed-edge relation law");
     }
+}
+
+#[test]
+fn wave5a_tree_draws_independent_roles_given_the_root_cpu() {
+    let mut toy=Toy::random(113,1,2,2,2,2,false);
+    for fields in &mut toy.potential {fields[0].fill(0.0);}
+    for table in &mut toy.table {for row in table {row.fill(0.0);}}
+    let call=toy.call(&Device::cpu());
+    let pass=call.condition_pass(&[ChainEvidence::hidden(1)]);
+    let mut frequencies=[[0;2];2];
+    let mut empty=0;
+    for branch in [0.25,0.75] {
+        for subject in [0.25,0.75] {
+            for object in [0.25,0.75] {
+                let mut stream=vec![0.25;ChainUniforms::per_document(1)];
+                stream[1]=branch;
+                stream[1+11]=subject;
+                stream[1+4]=object;
+                let draw=call.sample(&pass,&ChainUniforms{documents:vec![stream]});
+                let fact=draw.documents[0].facts[0];
+                if fact[RELATION]==call.no_relation {empty+=1;}
+                else {frequencies[fact[1]][fact[3]]+=1;}
+            }
+        }
+    }
+    assert_eq!(empty,4);
+    assert_eq!(frequencies,[[1;2];2]);
 }
 
 #[test]
@@ -277,7 +309,7 @@ fn h152_circuit_queries_preserve_compact_role_pairs_cpu() {
 }
 
 #[test]
-fn h152_circuit_left_out_keeps_the_held_end_pair_cpu() {
+fn wave5a_tree_left_out_keeps_the_held_end_pair_cpu() {
     let call=documents(&[2,2],2,4,3,&device());
     let mut condition=ChainEvidence::hidden(2);
     condition.fields[1][RELATION]=FieldEvidence::Values(vec![1]);
@@ -334,6 +366,26 @@ fn packed_alias_case(device:&Device)->(crate::pointer::SourcePointerContext,Fiel
         initial_log_gates:Tensor::zeros([1,slots,2],device),virtual_evidence:None,
     };
     (context,reference,heads)
+}
+
+#[test]
+fn wave5a_token_marginals_match_explicit_byte_laws_cpu() {
+    let device=Device::cpu();
+    let (context,_,heads)=packed_alias_case(&device);
+    let circuit=ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
+    let call=circuit.call(&context,&heads,0.1);
+    let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2)];
+    condition[0].ordered_endpoints=true;
+    condition[0].fields[1][1]=FieldEvidence::EndpointValues(vec![point(0,2),point(1,0)]);
+    condition[1].set_slot_endpoint_pairs(0,0,vec![[point(2,0),point(2,2)]]);
+    let pass=call.condition_pass(&condition);
+    let reduced=pass.token_marginals();
+    assert!(pass.swept.get().is_none(),"token marginals do not build byte laws");
+    let explicit=call.field_marginals(&pass.evidence_posterior());
+    near(&values(reduced.relation),&values(explicit.relation),"packed relation marginals");
+    for (a,b) in reduced.endpoints.into_iter().zip(explicit.endpoints) {
+        near(&values(a),&values(b),"packed endpoint marginals");
+    }
 }
 
 #[test]
@@ -413,7 +465,7 @@ fn wave4a_batched_held_margins_match_dense_laws_with_aliases_and_none_cpu() {
 }
 
 #[test]
-fn h158_ordered_pair_draws_and_slot_queries_use_raw_byte_order_cpu() {
+fn wave5a_tree_ordered_pair_draws_and_slot_queries_use_raw_byte_order_cpu() {
     use crate::pointer::SourceToken;
     use std::sync::Arc;
 
@@ -496,14 +548,21 @@ fn h158_streaming_ordered_pair_ffbs_keeps_the_keyed_draw_across_chunks_cpu() {
 
 #[test]
 fn h158_streaming_ordered_pair_byte_draws_match_the_copied_bank_cpu() {
+    use crate::chain_circuit::{ByteLaw, FactoredByteLaw};
     let device=Device::cpu();
-    let law=float(vec![-0.1,-1.7,-2.3,-0.5,-1.9,-4.0,-0.7,-2.6],[1,1,4,2],&device);
+    let factored=FactoredByteLaw {
+        query:float(vec![0.1,-0.3],[1,1,2],&device),
+        source:float(vec![-0.1,-1.7,-2.3,-0.5,-1.9,-4.0,-0.7,-2.6],[1,4,2],&device),
+        outside:crate::plan::boolean(vec![false;8],[1,4,2],&device),
+        tilt:None,
+    };
+    let dense=ByteLaw::Factored(factored.clone()).rows(&[(0,0)]).reshape([1,1,4,2]);
     let temperature=0.4;
     let bank=|log_bytes|DrawBank{
         event:vec![-0.2,-0.4,-0.7,-1.0],table:Vec::new(),log_bytes:Some(log_bytes),byte_sum:None,table_rows:1,
     };
-    let reference=bank(DrawBytes::Copied(host(law.clone()/f64::from(temperature))));
-    let streamed=bank(DrawBytes::ByRow{tensor:law,temperature});
+    let reference=bank(DrawBytes{law:ByteLaw::Dense(dense),temperature});
+    let streamed=bank(DrawBytes{law:ByteLaw::Factored(factored),temperature});
     let points=[point(3,0),point(1,1),point(0,0),point(1,0),point(0,0)];
     for except in [false,true] {
         for u in [0.0,0.2,0.5,0.999] {
@@ -561,7 +620,7 @@ fn h158_streaming_ordered_pair_ffbs_matches_explicit_pair_choices_cpu() {
 /// conditional byte law `[1,V,C]`.
 fn one_entry(bank:&FieldBank,d:usize,s:usize,points:&[PointerEndpoint],except:bool)->(Tensor<3>,Tensor<3>) {
     let [_,_,classes]=bank.potential.dims();
-    let bytes=bank.byte_log_probabilities.clone().unwrap();
+    let bytes=bank.byte_law.as_ref().unwrap().dense();
     let c=bytes.dims()[3];
     let mut selected=vec![except;classes*c];
     for point in points {selected[point.token*c+point.byte_offset]=!except;}
@@ -596,7 +655,7 @@ fn alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu(){
         let (token,masses,table)=endpoint_derivatives(bank,&entries,derivative.clone());
         let (token,masses)=(values(token),values(masses));
         let mut expected_table=Tensor::<3>::zeros([documents,classes,states],&device());
-        let c=bank.byte_log_probabilities.as_ref().unwrap().dims()[3];
+        let c=bank.byte_law.as_ref().unwrap().dims()[3];
         for (e,&(d,s,points,except)) in entries.iter().enumerate() {
             let (event,conditional)=one_entry(bank,d,s,points,except);
             let table_d=bank.table.clone().slice([d..d+1]);
@@ -624,8 +683,9 @@ fn singleton_alias_leaves_match_dense_product_bitwise_cpu() {
     let states = bank.table.dims()[2];
     // Cover a shifted term small enough to use the log-space repair, and an impossible byte.
     bank.table = bank.table.slice_assign([0..1, 0..1, 0..1], Tensor::full([1, 1, 1], -120.0, &device));
-    bank.byte_log_probabilities = bank.byte_log_probabilities.take().map(|log| {
-        log.slice_assign([1..2, 0..1, 0..1, 2..3], Tensor::full([1, 1, 1, 1], f32::NEG_INFINITY, &device))
+    bank.byte_law = bank.byte_law.take().map(|log| {
+        ByteLaw::Dense(log.dense().slice_assign([1..2, 0..1, 0..1, 2..3],
+            Tensor::full([1, 1, 1, 1], f32::NEG_INFINITY, &device)))
     });
     let single = [point(0, 0)];
     let impossible = [point(0, 2)];
@@ -916,7 +976,7 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
 
 /// The toy's mass in f64 summed over its sequences inside `evidence` and accepted by `keep`.
 fn enumerated(toy:&Toy,evidence:&ChainEvidence,keep:&dyn Fn(&[crate::chain_oracle::Tuple])->bool)->f64 {
-    toy.sequences().iter().filter(|s|Toy::contains(evidence,s)&&keep(s)).map(|s|toy.probability(s)).sum::<f64>().ln()
+    toy.sequences().iter().filter(|s|Toy::contains(evidence,s)&&keep(s)).map(|s|toy.tree_probability(s)).sum::<f64>().ln()
 }
 
 /// β after slot `after` at `state` in f64: the mass of every continuation inside `evidence` from
@@ -925,21 +985,13 @@ fn enumerated_suffix(toy:&Toy,evidence:&ChainEvidence,after:usize,state:usize)->
     let (tuples,rest)=(toy.tuples(),toy.slots-after-1);
     let fits=|slot:usize,tuple:&crate::chain_oracle::Tuple|evidence.fields[slot].iter().enumerate()
         .all(|(field,value)|match value {FieldEvidence::Values(values)=>values.contains(&tuple[field]),_=>true});
-    let step=|slot:usize,message:&[f64]|(0..toy.states).map(|to|(0..toy.states).map(|from|message[from]*toy.transfer(slot,from,to)).sum()).collect::<Vec<f64>>();
     let mut total=0.0;
     for code in 0..tuples.len().pow(rest as u32) {
         let tail=(0..rest).map(|k|tuples[code/tuples.len().pow(k as u32)%tuples.len()]).collect::<Vec<_>>();
         if !tail.iter().enumerate().all(|(k,tuple)|fits(after+1+k,tuple)) {continue;}
         let mut message=vec![0.0;toy.states];message[state]=1.0;
         for (k,tuple) in tail.iter().enumerate() {
-            let slot=after+1+k;
-            message=step(slot,&message);
-            for (z,mass) in message.iter_mut().enumerate() {*mass*=toy.leaf(slot,0,z,tuple[0]);}
-            if tuple[0]==0 {continue;}
-            for field in 1..CHAIN_FIELDS {
-                message=step(slot,&message);
-                for (z,mass) in message.iter_mut().enumerate() {*mass*=toy.leaf(slot,field,z,tuple[field]);}
-            }
+            message=toy.advance_roots(after+1+k,&message,tuple);
         }
         total+=message.iter().sum::<f64>();
     }

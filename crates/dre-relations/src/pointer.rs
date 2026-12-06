@@ -1,8 +1,12 @@
 //! EXP-004: four full-source token boundaries with exact in-piece UTF-8 byte offsets.
+use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_extension, tensor::FloatTensor,
+    autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients,
+        ops::{Backward, Ops, OpsKind}}};
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, softmax};
+use dre_core::{Precision, project};
 use crate::plan::{SlotPlan, boolean, float};
 
 pub const SUBJECT_START: usize = 0;
@@ -45,6 +49,8 @@ pub struct SourcePointerContext {
     pub values: Tensor<3>,
     pub outside: Tensor<3, Bool>,
     pub(crate) query_missing: Tensor<3,Bool>,
+    pub(crate) attention_outside: Tensor<3,Bool>,
+    pub(crate) relay_documents_outside: Tensor<3,Bool>,
     source_missing: Tensor<3,Bool>,
     pub byte_outside: Tensor<3, Bool>,
     pub offset_features: Tensor<2>,
@@ -131,7 +137,7 @@ impl SourcePointerContext {
         }
         let source_missing=boolean(token_offsets.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,t,1],&device);
         let (h_final,values)=Self::source_values(h_final,none_embedding,source_missing.clone());
-        let (outside, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
+        let (outside, slot_documents, query_missing, attention_outside, relay_documents_outside) = Self::slot_tensors(plan, &device);
         let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
         let document_ranges = std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
             (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect());
@@ -141,6 +147,8 @@ impl SourcePointerContext {
             values,
             outside,
             query_missing,
+            attention_outside,
+            relay_documents_outside,
             source_missing,
             byte_outside: boolean(byte_outside, [b, t + 1, byte_classes], &device),
             offset_features: float(features, [byte_classes, h], &device),
@@ -181,9 +189,10 @@ impl SourcePointerContext {
             return Err("a slot set must keep the context's documents".into());
         }
         let mut context=self.clone();
-        let (outside,slot_documents,query_missing)=Self::slot_tensors(plan,&self.h_final.device());
+        let (outside,slot_documents,query_missing,attention_outside,relay_documents_outside)=Self::slot_tensors(plan,&self.h_final.device());
         context.products=Self::products(&slot_documents,&self.document_ranges,self.none,&self.values);
         (context.outside,context.slot_documents,context.query_missing)=(outside,slot_documents,query_missing);
+        (context.attention_outside,context.relay_documents_outside)=(attention_outside,relay_documents_outside);
         Ok(context)
     }
 
@@ -206,13 +215,15 @@ impl SourcePointerContext {
         let values = self.values.clone().select(0, indices.clone());
         let document_ranges = std::sync::Arc::new(rows.iter()
             .map(|&row| self.document_ranges[row].clone()).collect());
-        let (outside, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
+        let (outside, slot_documents, query_missing, attention_outside, relay_documents_outside) = Self::slot_tensors(plan, &device);
         let products = Self::products(&slot_documents, &document_ranges, self.none, &values);
         Ok(Self {
             h_final: self.h_final.clone().select(0, indices.clone()),
             values,
             outside,
             query_missing,
+            attention_outside,
+            relay_documents_outside,
             source_missing: self.source_missing.clone().select(0, indices.clone()),
             byte_outside: self.byte_outside.clone().select(0, indices),
             offset_features: self.offset_features.clone(),
@@ -235,7 +246,7 @@ impl SourcePointerContext {
     }
 
     fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>,
-        std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,Tensor<3,Bool>) {
+        std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,Tensor<3,Bool>,Tensor<3,Bool>,Tensor<3,Bool>) {
         let (b, m, t) = (plan.batch(), plan.slots_per_row(), plan.tokens());
         let mut outside = vec![true; b * m * (t + 1)];
         let mut documents = vec![vec![None; m]; b];
@@ -251,8 +262,16 @@ impl SourcePointerContext {
             }
         }
         let query_missing=boolean(documents.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,m,1],device);
-        (boolean(outside, [b, m, t + 1], device),
-            std::sync::Arc::new(documents.into_iter().map(std::sync::Arc::new).collect()),query_missing)
+        let outside=boolean(outside, [b, m, t + 1], device);
+        // The attention kernel expects at least one key even for discarded padding queries.
+        let attention_outside=if t==0||m==0 {boolean(Vec::new(),[b,m,t],device)}else{
+            outside.clone().narrow(2,0,t).bool_and(query_missing.clone().bool_not().expand([b,m,t]))
+        };
+        let docs=(0..b).map(|row|plan.documents_in_row(row)).max().unwrap_or(0);
+        let relay_documents_outside=boolean(documents.iter().flatten().flat_map(|&owner|
+            (0..docs).map(move |doc|owner!=Some(doc))).collect(),[b,m,docs],device);
+        (outside,std::sync::Arc::new(documents.into_iter().map(std::sync::Arc::new).collect()),
+            query_missing,attention_outside,relay_documents_outside)
     }
 
     #[cfg(test)]
@@ -268,10 +287,10 @@ impl SourcePointerContext {
                 return Err("reused source pointer context must preserve every document range".into());
             }
         }
-        let (outside, slot_documents, query_missing) = Self::slot_tensors(plan, &self.values.device());
+        let (outside, slot_documents, query_missing, attention_outside, relay_documents_outside) = Self::slot_tensors(plan, &self.values.device());
         let products = Self::products(&slot_documents, &self.document_ranges, self.none, &self.values);
         Ok(Self {h_final: self.h_final.clone(), values: self.values.clone(), outside,
-            query_missing,
+            query_missing,attention_outside,relay_documents_outside,
             source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
@@ -285,6 +304,8 @@ impl SourcePointerContext {
         context.outside = self.outside.clone().inner();
         context.source_missing = self.source_missing.clone().inner();
         context.query_missing=self.query_missing.clone().inner();
+        context.attention_outside=self.attention_outside.clone().inner();
+        context.relay_documents_outside=self.relay_documents_outside.clone().inner();
         context.byte_outside = self.byte_outside.clone().inner();
         context.offset_features = self.offset_features.clone().inner();
         context
@@ -359,6 +380,7 @@ pub struct PointerHead {
     pub hidden_start_byte_scale: Param<Tensor<1>>,
     pub masks: Param<Tensor<2>>,
     pub none: Param<Tensor<1>>,
+    mixed: bool,
 }
 
 impl PointerHead {
@@ -377,7 +399,13 @@ impl PointerHead {
             byte_source:Linear{weight:Param::from_tensor(Tensor::<2>::eye(hidden,device)),bias:None},
             hidden_start_byte_scale:Initializer::Ones.init([2],device),
             masks: embedding.init([POINTER_FIELDS, hidden], device), none: embedding.init([hidden], device),
+            mixed: false,
         }
+    }
+
+    pub(crate) fn with_precision(mut self, precision: Precision) -> Self {
+        self.mixed = precision == Precision::Bf16Mixed;
+        self
     }
 
 
@@ -401,36 +429,49 @@ impl PointerHead {
         let query_missing=context.query_missing.clone();
         let hidden=hidden.mask_fill(query_missing.clone(),0.0);
         let score = |head: &Linear, query: Tensor<3>, field: usize| {
-            let mut logits = products.scores(head.forward(query)) / (h as f64).sqrt();
+            let mut logits = products.scores(project(head, query, self.mixed)) / (h as f64).sqrt();
             if let Some(priors) = token_priors {
                 logits = logits + priors[field].clone().unsqueeze_dim::<3>(1);
             }
             logits.mask_fill(outside.clone(), f32::NEG_INFINITY)
         };
-        let expected_start=|logits:Tensor<3>,role:usize|{
+        let query_offsets = |head: &Linear, hidden: Tensor<3>| {
+            project(head, hidden, self.mixed).matmul(context.offset_features.clone().transpose().unsqueeze_dim::<3>(0))
+                / (h as f64).sqrt()
+        };
+        let byte_count=byte_source.source_byte_count;
+        let supported_bytes = byte_source.byte_logits.clone().narrow(2,0,byte_count)
+            .mask_fill(context.byte_outside.clone().narrow(2,0,byte_count), f32::NEG_INFINITY)
+            .narrow(1, 0, context.none);
+        let expected_start=|logits:Tensor<3>, offsets:Tensor<3>,role:usize|{
             let scale=self.hidden_start_byte_scale.val().slice([role..role+1]).reshape([1,1,1]);
-            let values=context.values.clone()+byte_source.expected_offset.clone()*scale;
-            context.products.prepare(values).expected(softmax(logits,2).mask_fill(query_missing.clone(),0.0))
+            let weights=softmax(logits,2).mask_fill(query_missing.clone(),0.0);
+            let bytes=expected_start_bytes(weights.clone().narrow(2, 0, context.none), offsets.narrow(2,0,byte_count), supported_bytes.clone());
+            products.expected(weights)+bytes.matmul(context.offset_features.clone().narrow(0,0,byte_count).unsqueeze_dim::<3>(0))*scale
         };
         let subject_start = score(&self.subject_start_query, hidden.clone(), SUBJECT_START);
-        let expected_subject_start = expected_start(subject_start.clone(),0);
+        let subject_start_bytes=query_offsets(&self.subject_start_byte_query, hidden.clone());
+        let expected_subject_start = expected_start(subject_start.clone(),subject_start_bytes.clone(),0);
         let effective_subject_start = start_embeddings[0].clone() * start_revealed[0].clone()
             + expected_subject_start * (start_revealed[0].clone().neg() + 1.0);
-        let subject_end_hidden = (hidden.clone() + self.subject_end_out.forward(gelu(self.subject_end_in.forward(
-            Tensor::cat(vec![hidden.clone(), effective_subject_start, start_revealed[0].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
+        let subject_end_input=Tensor::cat(vec![hidden.clone(), effective_subject_start, start_revealed[0].clone()], 2);
+        let subject_end_hidden = (hidden.clone()+project(&self.subject_end_out,
+            gelu(project(&self.subject_end_in,subject_end_input,self.mixed)),self.mixed)).mask_fill(query_missing.clone(),0.0);
         let subject_end = score(&self.subject_end_query, subject_end_hidden.clone(), SUBJECT_END);
         let object_start = score(&self.object_start_query, hidden.clone(), OBJECT_START);
-        let expected_object_start = expected_start(object_start.clone(),1);
+        let object_start_bytes=query_offsets(&self.object_start_byte_query, hidden.clone());
+        let expected_object_start = expected_start(object_start.clone(),object_start_bytes.clone(),1);
         let effective_object_start = start_embeddings[1].clone() * start_revealed[1].clone()
             + expected_object_start * (start_revealed[1].clone().neg() + 1.0);
-        let object_end_hidden = (hidden.clone() + self.object_end_out.forward(gelu(self.object_end_in.forward(
-            Tensor::cat(vec![hidden.clone(), effective_object_start, start_revealed[1].clone()], 2))))).mask_fill(query_missing.clone(), 0.0);
+        let object_end_input=Tensor::cat(vec![hidden.clone(), effective_object_start, start_revealed[1].clone()], 2);
+        let object_end_hidden = (hidden+project(&self.object_end_out,
+            gelu(project(&self.object_end_in,object_end_input,self.mixed)),self.mixed)).mask_fill(query_missing.clone(),0.0);
         let object_end = score(&self.object_end_query, object_end_hidden.clone(), OBJECT_END);
         let token = [subject_start, subject_end, object_start, object_end];
         if let Some(profile) = token_profile { profile.finish_many(token.iter()); }
         let byte_queries = [
-            self.subject_start_byte_query.forward(hidden.clone()), self.subject_end_byte_query.forward(subject_end_hidden),
-            self.object_start_byte_query.forward(hidden), self.object_end_byte_query.forward(object_end_hidden),
+            subject_start_bytes, query_offsets(&self.subject_end_byte_query,subject_end_hidden),
+            object_start_bytes, query_offsets(&self.object_end_byte_query,object_end_hidden),
         ].map(|query|query.mask_fill(query_missing.clone(),0.0));
         let token=token.map(|logits|logits.mask_fill(query_missing.clone(),0.0));
         if let Some(profile) = profile { profile.finish_many(token.iter().chain(byte_queries.iter())); }
@@ -456,7 +497,7 @@ pub struct ByteProjection {
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedPointerSource {
     pub byte_logits:Tensor<3>,
-    expected_offset:Tensor<3>,
+    source_byte_count:usize,
 }
 
 impl ByteProjection {
@@ -465,30 +506,140 @@ impl ByteProjection {
         let offsets=context.offset_features.clone();
         // Apply the source map on the shared offset basis to avoid a hidden-by-hidden product
         // for every source token. The conditioned circuit still uses the per-field query below.
-        let keys=offsets.clone().matmul(pointer.byte_source.weight.val().transpose()).transpose();
+        let transposed=Linear{weight:pointer.byte_source.weight.clone().map(Tensor::transpose),bias:None};
+        let keys=project(&transposed,offsets,pointer.mixed).transpose();
         let byte_logits=(context.values.clone().reshape([rows*width,hidden]).matmul(keys)/(hidden as f64).sqrt())
             .reshape([rows,width,context.byte_classes]);
-        let outside=context.byte_outside.clone();
-        let probabilities=softmax(byte_logits.clone().mask_fill(outside.clone(),f32::NEG_INFINITY)
-            .mask_fill(outside.clone().all_dim(2),0.0),2).mask_fill(outside,0.0);
-        // Positive NONE retains its own token embedding and has no hidden offset adjustment.
-        let positions=Tensor::<1,Int>::arange(0..width as i64,&context.values.device());
-        let none=positions.equal_elem(context.none as i64).reshape([1,width,1]);
-        let expected_offset=probabilities.matmul(offsets.unsqueeze_dim::<3>(0)).mask_fill(none,0.0);
-        PreparedPointerSource{byte_logits,expected_offset}
+        let source_byte_count=context.token_offsets.iter().flat_map(|row|row.iter())
+            .filter_map(Option::as_ref).flat_map(|token|token.valid_offsets.iter().copied())
+            .max().map_or(1,|offset|offset+1);
+        PreparedPointerSource{byte_logits,source_byte_count}
     }
 
     pub(crate) fn new(byte_queries: &[Tensor<3>; POINTER_FIELDS], context: &SourcePointerContext,
         source:&PreparedPointerSource) -> Self {
-        let hidden=context.values.dims()[2];
         let owners = byte_queries[0].dims()[0] * byte_queries[0].dims()[1];
         let classes = context.byte_classes;
-        let offsets = context.offset_features.clone().transpose();
-        let scale = (hidden as f64).sqrt();
         Self {
-            query: Tensor::cat(byte_queries.iter().map(|query| query.clone().reshape([owners, hidden])
-                .matmul(offsets.clone()) / scale).collect(), 0).reshape([POINTER_FIELDS, owners, classes]),
+            query: Tensor::stack(byte_queries.iter().map(|query| query.clone().reshape([owners, classes])).collect(), 0),
             source:source.byte_logits.clone(),
+        }
+    }
+}
+
+// Each probability tile uses at most 32 MiB per FP32 array at production shapes.
+const START_BYTE_TILE_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(test)]
+thread_local! {
+    static TEST_START_BYTE_TILE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+fn start_byte_tile(weights: &Tensor<3>, classes: usize) -> usize {
+    #[cfg(test)]
+    if let Some(tile)=TEST_START_BYTE_TILE.with(std::cell::Cell::get) {return tile;}
+    let [batch, slots, _] = weights.dims();
+    (START_BYTE_TILE_BYTES / (batch * slots * classes * std::mem::size_of::<f32>()).max(1)).max(1)
+}
+
+fn conditioned_start_bytes(query: &Tensor<3>, source: Tensor<3>) -> Tensor<4> {
+    let excluded = source.clone().equal_elem(f32::NEG_INFINITY);
+    let missing = excluded.clone().all_dim(2).unsqueeze_dim::<4>(1);
+    let logits = query.clone().unsqueeze_dim::<4>(2) + source.unsqueeze_dim::<4>(1);
+    softmax(logits.mask_fill(missing,0.0),3).mask_fill(excluded.unsqueeze_dim::<4>(1),0.0)
+}
+
+fn start_byte_expectation(weights: &Tensor<3>, query: &Tensor<3>, source: &Tensor<3>) -> Tensor<3> {
+    let [batch, slots, tokens] = weights.dims();
+    let classes = query.dims()[2];
+    let mut expected = Tensor::zeros([batch,slots,classes],&weights.device());
+    if slots==0 {return expected;}
+    let tile=start_byte_tile(weights,classes);
+    for from in (0..tokens).step_by(tile) {
+        let count=tile.min(tokens-from);
+        let bytes=conditioned_start_bytes(query,source.clone().narrow(1,from,count));
+        let weights=weights.clone().narrow(2,from,count).unsqueeze_dim::<4>(3);
+        expected=expected+(bytes*weights).sum_dim(2).squeeze_dim::<3>(2);
+    }
+    expected
+}
+
+/// Return the per-slot offset law with no joint slot/token/byte tensor kept for backward.
+fn expected_start_bytes(weights: Tensor<3>, query: Tensor<3>, source: Tensor<3>) -> Tensor<3> {
+    if weights.dims()[2]==0 || weights.dims()[1]==0 {
+        return Tensor::zeros(query.dims(),&query.device());
+    }
+    Tensor::from_dispatch(<burn::backend::Dispatch as StartByteExpectationOps>::start_bytes(
+        weights.into_dispatch(),query.into_dispatch(),source.into_dispatch()))
+}
+
+#[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff)]
+trait StartByteExpectationOps: Backend {
+    fn start_bytes(weights:FloatTensor<Self>,query:FloatTensor<Self>,source:FloatTensor<Self>) -> FloatTensor<Self>;
+}
+
+fn expect_bytes<B:Backend>(weights:FloatTensor<B>,query:FloatTensor<B>,source:FloatTensor<B>) -> FloatTensor<B>
+where DispatchTensor:DispatchKindConversion<B> {
+    let [weights,query,source]=[weights,query,source].map(Tensor::<3>::from_primitive::<B>);
+    start_byte_expectation(&weights,&query,&source).try_into_primitive::<B>().expect("start byte backend")
+}
+
+impl StartByteExpectationOps for burn::backend::Cube {
+    fn start_bytes(weights:FloatTensor<Self>,query:FloatTensor<Self>,source:FloatTensor<Self>) -> FloatTensor<Self> {
+        expect_bytes::<Self>(weights,query,source)
+    }
+}
+
+#[cfg(any(test, feature = "cpu-oracle"))]
+impl StartByteExpectationOps for burn::backend::NdArray {
+    fn start_bytes(weights:FloatTensor<Self>,query:FloatTensor<Self>,source:FloatTensor<Self>) -> FloatTensor<Self> {
+        expect_bytes::<Self>(weights,query,source)
+    }
+}
+
+#[derive(Debug)]
+struct StartByteBackward;
+impl<B:Backend> Backward<B,3> for StartByteBackward where DispatchTensor:DispatchKindConversion<B> {
+    type State = [Tensor<3>;3];
+    fn backward(self,ops:Ops<Self::State,3>,grads:&mut Gradients,_checkpointer:&mut Checkpointer) {
+        let [weights,query,source]=ops.state;
+        let tokens=weights.dims()[2];
+        let tile=start_byte_tile(&weights,query.dims()[2]);
+        let output=Tensor::<3>::from_primitive::<B>(grads.consume::<B>(&ops.node)).unsqueeze_dim::<4>(2);
+        let mut token_gradient=Vec::new();
+        let mut query_gradient=Tensor::zeros(query.dims(),&query.device());
+        let mut source_gradient=Vec::new();
+        for from in (0..tokens).step_by(tile) {
+            let count=tile.min(tokens-from);
+            let p=conditioned_start_bytes(&query,source.clone().narrow(1,from,count));
+            let projected=(p.clone()*output.clone()).sum_dim(3);
+            let derivative=(output.clone()-projected.clone())*p
+                *weights.clone().narrow(2,from,count).unsqueeze_dim::<4>(3);
+            if ops.parents[0].is_some() {token_gradient.push(projected.squeeze_dim::<3>(3));}
+            if ops.parents[1].is_some() {query_gradient=query_gradient+derivative.clone().sum_dim(2).squeeze_dim::<3>(2);}
+            if ops.parents[2].is_some() {source_gradient.push(derivative.sum_dim(1).squeeze_dim::<3>(1));}
+        }
+        let values = [
+            ops.parents[0].as_ref().map(|_| Tensor::cat(token_gradient,2)),
+            ops.parents[1].as_ref().map(|_| query_gradient),
+            ops.parents[2].as_ref().map(|_| Tensor::cat(source_gradient,1)),
+        ];
+        for (parent,gradient) in ops.parents.iter().zip(values) {
+            if let (Some(parent),Some(gradient))=(parent,gradient) {
+                grads.register::<B>(parent.id,gradient.try_into_primitive::<B>().expect("start byte gradient backend"));
+            }
+        }
+    }
+}
+
+impl<B:Backend,C:CheckpointStrategy> StartByteExpectationOps for Autodiff<B,C> where DispatchTensor:DispatchKindConversion<B> {
+    fn start_bytes(weights:FloatTensor<Self>,query:FloatTensor<Self>,source:FloatTensor<Self>) -> FloatTensor<Self> {
+        let (weights,weight_guard)=weights.into_parts();
+        let (query,query_guard)=query.into_parts();
+        let (source,source_guard)=source.into_parts();
+        let saved=[weights,query,source].map(Tensor::<3>::from_primitive::<B>);
+        let value=start_byte_expectation(&saved[0],&saved[1],&saved[2]).try_into_primitive::<B>().expect("start byte backend");
+        match StartByteBackward.prepare::<C>([weight_guard,query_guard,source_guard]).compute_bound().stateful() {
+            OpsKind::Tracked(prep)=>prep.finish(saved,value),
+            OpsKind::UnTracked(prep)=>prep.finish(value),
         }
     }
 }
@@ -499,7 +650,7 @@ mod tests {
 
     #[test]
     fn h160_head_byte_source_identity_and_valid_offset_expectation_cpu() {
-        let device=Device::ndarray();
+        let device=Device::cpu();
         let layout=dre_core::DocumentLayout::one_document_per_row(&[1],2);
         let plan=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
         let context=SourcePointerContext::new(&plan,float(vec![1.0,0.3,4.0,5.0],[1,2,2],&device),
@@ -516,11 +667,15 @@ mod tests {
         let masses=offsets.each_ref().map(|offset|((offset[0]+0.3*offset[1])/2.0_f64.sqrt()).exp());
         let expected=(0..2).map(|feature|(masses[0]*offsets[0][feature]+masses[1]*offsets[1][feature])
             /(masses[0]+masses[1])).collect::<Vec<_>>();
-        let actual=values(&prepared.expected_offset);
+        let source=prepared.byte_logits.clone().mask_fill(context.byte_outside.clone(),f32::NEG_INFINITY).narrow(1,0,context.none);
+        let weights=float(vec![1.0,0.0,0.0,1.0],[1,2,2],&device);
+        let offsets=expected_start_bytes(weights,Tensor::zeros([1,2,context.byte_classes],&device),source)
+            .matmul(context.offset_features.clone().unsqueeze_dim::<3>(0));
+        let actual=values(&offsets);
         for (&value,reference) in actual[..2].iter().zip(expected) {
             assert!((f64::from(value)-reference).abs()<2e-6);
         }
-        assert_eq!(actual[2..],[0.0;4]);
+        assert_eq!(actual[2..],[0.0;2]);
     }
 
     #[test]
@@ -553,6 +708,37 @@ mod tests {
         assert!((lifted[0]-explicit).abs()<1e-6);
         assert!(fresh_hidden[0]>lifted[0]);
         assert_eq!(features(&pointer,1.0),fresh_visible);
+    }
+
+    #[test]
+    fn wave5b_slot_conditioned_start_byte_expectation_and_gradient_cpu() {
+        let device=Device::cpu().autodiff();
+        let weights=float(vec![0.7,0.3,0.0,0.7,0.3,0.0],[1,2,3],&device).require_grad();
+        let query=float(vec![3.0,0.0,-3.0,-3.0,0.0,3.0],[1,2,3],&device).require_grad();
+        let source=float(vec![0.2,f32::NEG_INFINITY,0.8,0.5,-0.5,0.1,f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY],
+            [1,3,3],&device).require_grad();
+        let upstream=float(vec![0.8,0.2,-0.5,-0.3,0.7,0.4],[1,2,3],&device);
+        let direct=(conditioned_start_bytes(&query,source.clone())*weights.clone().unsqueeze_dim::<4>(3))
+            .sum_dim(2).squeeze_dim::<3>(2);
+        let streamed=TEST_START_BYTE_TILE.with(|tile|{
+            let previous=tile.replace(Some(1));
+            let expected=expected_start_bytes(weights.clone(),query.clone(),source.clone());
+            let gradients=(expected.clone()*upstream.clone()).sum().backward();
+            tile.set(previous);
+            (expected,gradients)
+        });
+        let expected=(direct.clone()*upstream).sum().backward();
+        let host=|tensor:&Tensor<3>|tensor.clone().inner().to_data().try_to_vec_as::<f32>().unwrap();
+        let actual=host(&streamed.0);
+        let same=|a:&[f32],b:Vec<f32>|{
+            assert_eq!(a.len(),b.len());
+            for (&a,b) in a.iter().zip(b) {assert!((a-b).abs()<2e-6,"{a} != {b}");}
+        };
+        same(&actual,host(&direct));
+        assert!(actual[0]>0.9&&actual[5]>0.9);
+        for input in [&weights,&query,&source] {
+            same(&host(&input.grad(&streamed.1).unwrap()),host(&input.grad(&expected).unwrap()));
+        }
     }
 
     #[test]

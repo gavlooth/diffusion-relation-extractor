@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! a' = a + W_o · Σ_{j ∈ N(i)} softmax_j(q_i·k_j / √head_dim) v_j,     q, k, v = W_{q,k,v} RMSNorm(a)
-//! â  = a' + W_2 · SiLU(W_1 · RMSNorm(a'))                             W_1: [h, d_graph], W_2: [d_graph, h]
+//! â  = a' + W_2 · (SiLU(W_i · RMSNorm(a')) ⊙ W_g · RMSNorm(a'))     W_i, W_g: [h, 2·d_graph], W_2: [2·d_graph, h]
 //! ```
 //!
 //! `N(i)` contains every other real slot of the same document exactly once.
@@ -30,7 +30,7 @@ pub struct GraphMixerConfig {
     pub heads: usize,
     #[config(default = 64)]
     pub head_dim: usize,
-    /// `d_graph`: width of the nonlinear relation update.
+    /// `d_graph`: reference width, doubled for the SwiGLU relation update.
     #[config(default = 512)]
     pub graph_hidden: usize,
     #[config(default = "Precision::Fp32")]
@@ -40,6 +40,7 @@ pub struct GraphMixerConfig {
 impl GraphMixerConfig {
     pub fn init(&self, device: &Device) -> GraphMixer {
         let width = self.heads * self.head_dim;
+        let update_width = 2 * self.graph_hidden;
         GraphMixer {
             norm: RmsNormConfig::new(self.hidden).init(device),
             query: LinearConfig::new(self.hidden, width).init(device),
@@ -48,8 +49,9 @@ impl GraphMixerConfig {
             gate: LinearConfig::new(self.hidden, self.heads).with_initializer(Initializer::Zeros).init(device),
             output: LinearConfig::new(width, self.hidden).init(device),
             update_norm: RmsNormConfig::new(self.hidden).init(device),
-            update_in: LinearConfig::new(self.hidden, self.graph_hidden).init(device),
-            update_out: LinearConfig::new(self.graph_hidden, self.hidden).init(device),
+            update_in: LinearConfig::new(self.hidden, update_width).init(device),
+            update_gate: LinearConfig::new(self.hidden, update_width).init(device),
+            update_out: LinearConfig::new(update_width, self.hidden).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
             mixed: self.precision == Precision::Bf16Mixed,
@@ -70,6 +72,7 @@ pub struct GraphMixer {
     pub output: Linear,
     pub update_norm: RmsNorm,
     pub update_in: Linear,
+    pub update_gate: Linear,
     pub update_out: Linear,
     heads: usize,
     head_dim: usize,
@@ -128,7 +131,9 @@ impl GraphMixer {
     }
 
     fn update(&self, x: Tensor<3>) -> Tensor<3> {
-        let hidden = silu(project(&self.update_in, self.update_norm.forward(x.clone()), self.mixed));
+        let normalized = self.update_norm.forward(x.clone());
+        let hidden = silu(project(&self.update_in, normalized.clone(), self.mixed))
+            * project(&self.update_gate, normalized, self.mixed);
         x + project(&self.update_out, hidden, self.mixed)
     }
 }
@@ -146,6 +151,39 @@ fn mix_with_own(own: Tensor<3>, attended: Tensor<3>, gate: Tensor<3>, own_only: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave5b_graph_swiglu_doubles_width_and_preserves_a_warm_start_cpu() {
+        let device = Device::cpu();
+        let mut graph = GraphMixerConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+            .with_graph_hidden(4).init(&device);
+        assert_eq!(graph.update_in.weight.val().dims(), [4, 8]);
+        assert_eq!(graph.update_gate.weight.val().dims(), [4, 8]);
+        assert_eq!(graph.update_out.weight.val().dims(), [8, 4]);
+        let linear = |weight: Tensor<2>, bias: Tensor<1>| Linear {
+            weight: burn::module::Param::from_tensor(weight),
+            bias: Some(burn::module::Param::from_tensor(bias)),
+        };
+        let weight = Tensor::<1, Int>::arange(0..16, &device).float().reshape([4, 4]) / 16.0;
+        let bias = Tensor::<1, Int>::arange(0..4, &device).float() / 4.0;
+        let input = Tensor::<1, Int>::arange(0..8, &device).float().reshape([1, 2, 4]) / 8.0;
+        let old_in = linear(weight.clone(), bias.clone());
+        let old_out = linear(weight.clone(), bias.clone());
+        let expected = input.clone()
+            + old_out.forward(silu(old_in.forward(graph.update_norm.forward(input.clone()))));
+
+        graph.update_in = linear(Tensor::cat(vec![weight.clone(), Tensor::ones([4, 4], &device)], 1),
+            Tensor::cat(vec![bias.clone(), Tensor::zeros([4], &device)], 0));
+        graph.update_gate = linear(Tensor::zeros([4, 8], &device), Tensor::ones([8], &device));
+        graph.update_out = linear(Tensor::cat(vec![weight, Tensor::zeros([4, 4], &device)], 0), bias);
+        let read = |tensor: Tensor<3>| tensor.to_data().try_to_vec_as::<f32>().unwrap();
+        let actual = read(graph.update(input.clone()));
+        for (a, e) in actual.iter().zip(read(expected)) {
+            assert!((*a - e).abs() < 1e-6, "{a} != {e}");
+        }
+        graph.update_gate.bias = Some(burn::module::Param::from_tensor(Tensor::zeros([8], &device)));
+        assert_ne!(actual, read(graph.update(input)));
+    }
 
     #[test]
     fn h151_off_diagonal_own_mix_has_exact_value_and_gradient_cpu() {

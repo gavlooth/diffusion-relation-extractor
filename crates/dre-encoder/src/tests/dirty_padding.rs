@@ -124,6 +124,7 @@ fn exp004_backbone_dirty_streams_preserve_banks_and_actual_gradients_cpu() {
     let model = Backbone15 {
         stages: (0..15).map(|_| BackboneStage {
             ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+            relay_ohc: None,
             operator: StageOperator::SwiGlu(SwiGluStageConfig::new().with_d_model(4).with_d_ff(8).init(&device)),
         }).collect(),
         early_readout: OhcReadoutConfig::new().with_d_model(4).init(&device),

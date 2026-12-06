@@ -38,6 +38,103 @@ fn fixture(device:&Device)->Fixture {
     let relations=float((0..LABELS*2).map(|i|((i*7%13) as f32-6.0)/7.0).collect(),[LABELS,2],device);
     Fixture {head,plan,cache,context,domains,reference,hidden,relations}
 }
+
+fn grounding_fixture(device:&Device,precision:Precision)->Fixture {
+    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).with_precision(precision).init(device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],3),device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let features=float(vec![1.0,0.2,0.3,0.4,-0.5,1.0,0.7,0.1,0.2,-0.4,0.8,0.4],[1,3,4],device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"abcdef",
+            token_offsets:&[(0,2),(2,4),(4,6)]}
+    ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features,None,&layout);
+    let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let hidden=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+    let relations=float((0..LABELS*4).map(|i|((i*7%13) as f32-6.0)/7.0).collect(),[LABELS,4],device);
+    Fixture {head,plan,cache,context,domains,reference,hidden,relations}
+}
+
+#[test]
+fn wave5b_joint_endpoint_interaction_distinguishes_crossed_aliases_cpu() {
+    let device=Device::cpu();
+    let Fixture{head,context,reference,mut hidden,..}=grounding_fixture(&device,Precision::Fp32);
+    let width=context.none+1;
+    let classes=context.byte_classes;
+    let laws=|a:usize,b:usize|->[Tensor<4>;4]{
+        let mut mass=vec![0.0;2*width*classes];
+        mass[a]=0.5;
+        mass[classes+b]=0.5;
+        let law=float(mass,[1,2,width,classes],&device).log();
+        std::array::from_fn(|_|law.clone())
+    };
+    let same=laws(0,2);
+    let crossed=laws(2,0);
+    for axis in [2,3] {
+        assert_eq!(values(&same[0].clone().exp().sum_dim(axis)),values(&crossed[0].clone().exp().sum_dim(axis)));
+    }
+    let left=soft_endpoint_interactions(&same,&context);
+    let right=soft_endpoint_interactions(&crossed,&context);
+    assert!(values(&left).iter().zip(values(&right)).any(|(a,b)|(a-b).abs()>1e-3));
+    let centre=reference.boundary_index(0,2).unwrap();
+    hidden.reveal(0,1,centre).unwrap();
+    let revealed=revealed_endpoint_interactions(&hidden,&reference,&context);
+    close_named("revealed aliases and their soft law",&values(&revealed)[..2],&values(&right)[..2],1e-6);
+    assert!(values(&head.endpoint_interaction_out.weight.val()).iter().all(|&weight|weight==0.0));
+}
+
+#[test]
+fn wave5b_field_query_reads_supplied_and_entropy_and_clears_closed_strength_cpu() {
+    let device=Device::cpu();
+    device.seed(41);
+    let mut fixture=grounding_fixture(&device,Precision::Fp32);
+    let hidden=4;
+    let extra=5*hidden+2*CHAIN_FIELDS;
+    let width=5*hidden+4*CHAIN_FIELDS;
+    let mut weights=vec![0.0;width*2*hidden];
+    weights[extra*2*hidden]=2.0;
+    weights[(extra+CHAIN_FIELDS)*2*hidden+1]=-2.0;
+    set(&mut fixture.head.field_query_in.weight,float(weights,[width,2*hidden],&device));
+    let base=fixture.run(&fixture.hidden);
+    let mask=fixture.soft_mask(&fixture.marginals(),&base.heads.byte_conditionals);
+    let mut revealed=fixture.hidden.clone();
+    revealed.reveal(0,0,0).unwrap();
+    let supplied=fixture.hidden.clone().with_supplied(&[Some(FieldConstraint{
+        values:FieldAssignment{relation:0,endpoints:[PointerEndpoint{token:0,byte_offset:0};4]},
+        known:[true,false,false,false,false],
+    }),None],&fixture.reference,&fixture.domains).unwrap();
+    let changed=|a:&Tensor<3>,b:&Tensor<3>|values(a).iter().zip(values(b)).any(|(a,b)|(a-b).abs()>1e-5);
+    assert!(changed(&fixture.run(&revealed).hidden,&fixture.run(&supplied).hidden));
+    let read=fixture.run(&fixture.hidden.clone().with_soft_mask(mask.clone()));
+    let mut higher=mask.clone();
+    higher.entropy=higher.entropy.clone()+0.75;
+    assert!(changed(&read.hidden,&fixture.run(&fixture.hidden.clone().with_soft_mask(higher)).hidden));
+    let mut closed=fixture.hidden.clone();
+    closed.reveal(0,0,NO_RELATION).unwrap();
+    let strengths=values(fixture.run(&closed.with_soft_mask(mask)).soft_mask_strength.as_ref().unwrap());
+    assert_eq!(&strengths[..CHAIN_FIELDS],&[0.0;CHAIN_FIELDS]);
+    assert!(strengths[CHAIN_FIELDS..].iter().all(|&strength|strength>0.0));
+}
+
+#[test]
+fn wave5b_mixed_head_keeps_pointer_gates_and_count_logs_in_f32_cpu() {
+    use burn::tensor::DType;
+    let device=Device::cpu();
+    let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=grounding_fixture(&device,Precision::Bf16Mixed);
+    let prior=[CountPriorInput::h070_document(0,0,"klue","en",30,4).unwrap()];
+    let (step,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,
+        &hidden,&reference,1.0,&prior,false).unwrap();
+    for tensor in step.heads.endpoint_log_potential.iter().chain([&step.heads.relation_log_potential,
+        &step.heads.initial_log_gates,&step.heads.byte_conditionals.queries,&step.heads.byte_conditionals.source]){
+        assert_eq!(tensor.dtype(),DType::F32);
+        assert!(values(tensor).iter().all(|value|value.is_finite()));
+    }
+    let logs=&step.missing_count_laws.as_ref().unwrap()[0].log_probabilities;
+    assert_eq!(logs.dtype(),DType::F32);
+    assert!(values(logs).iter().all(|value|value.is_finite()));
+}
 impl Fixture {
     fn run(&self,state:&MaskedState)->NetworkOutputs {
         let device=self.context.values.device();
@@ -188,12 +285,13 @@ fn h149_wiring_step_matches_shared_circuit_at_zero_residual_cpu() {
     let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(&device),&fixture.cache,&fixture.context,
         &fixture.relations,&fixture.domains,&fixture.hidden,&fixture.reference,0.65).unwrap();
     let typed=&step.call;
-    let shared=fixture.head.chain_circuit.call(&fixture.context,&step.heads,0.65);
+    let mut shared=fixture.head.chain_circuit.call(&fixture.context,&step.heads,0.65);
     assert_eq!(typed.gates.dims(),[1,2,5,GROUPS,GROUPS]);
     assert_eq!(values(&typed.gates),values(&shared.gates.clone().expand([1,2,5,GROUPS,GROUPS])));
     let states=fixture.head.chain_circuit.states();
     let shared_weights=shared.log_transition.clone().unsqueeze_dim::<3>(0).expand([5,states,states]);
     assert_eq!(values(typed.role_log_transitions.as_ref().unwrap()),values(&shared_weights));
+    shared.role_log_transitions=None;
 
     let condition=[ChainEvidence::hidden(2)];
     let mut target=condition.clone();
@@ -206,7 +304,7 @@ fn h149_wiring_step_matches_shared_circuit_at_zero_residual_cpu() {
 }
 
 #[test]
-fn h149_wiring_step_registers_typed_gate_and_weight_gradients_cpu() {
+fn h149_wiring_step_differentiates_neural_gates_and_excludes_intrinsic_weights_cpu() {
     let device=Device::cpu().autodiff();
     let mut fixture=fixture(&device);
     set(&mut fixture.head.chain_circuit.endpoint_projection[0].weight,
@@ -222,11 +320,10 @@ fn h149_wiring_step_registers_typed_gate_and_weight_gradients_cpu() {
     let gradients=loss.sum().backward();
     let circuit=&fixture.head.chain_circuit;
     let gates=circuit.transition_gate_delta.bias.as_ref().unwrap().grad(&gradients).expect("typed gate gradient");
-    let weights=circuit.transition_log_delta.grad(&gradients).expect("typed log W gradient");
-    for gradient in [values(&gates),values(&weights)] {
-        assert!(gradient.iter().all(|value|value.is_finite()));
-        assert!(gradient.iter().any(|value|value.abs()>1e-5));
-    }
+    assert!(circuit.transition.grad(&gradients).is_none());
+    let gradient=values(&gates);
+    assert!(gradient.iter().all(|value|value.is_finite()));
+    assert!(gradient.iter().any(|value|value.abs()>1e-5));
 }
 
 #[test]
@@ -597,12 +694,12 @@ fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
             for (index,variable) in variables.iter().enumerate() { if revealed(index) {variable(&mut evidence);} }
             evidence};
         let hidden=ChainEvidence::hidden(2);
-        let full=toy.log_mass(&evidence(&|_|true),&hidden);
+        let full=toy.tree_log_mass(&evidence(&|_|true),&hidden);
         // Mask terms grouped by size: Σ over masks of size k of −log p(x₀^M | x₀^{¬M}).
         let mut by_size=vec![0.0;n+1];
         for mask in 0..1usize<<n {
             let condition=evidence(&|index|mask>>index&1==0);
-            by_size[mask.count_ones() as usize]+=toy.log_mass(&condition,&hidden)-full;
+            by_size[mask.count_ones() as usize]+=toy.tree_log_mass(&condition,&hidden)-full;
         }
         let points=4000;
         let bound=(0..points).map(|index|{let t=(index as f64+0.5)/points as f64;
@@ -816,13 +913,14 @@ fn wave4b_soft_mask_remaps_log_laws_and_hides_newborns(){
     let device=Device::ndarray();
     let t=|columns:usize|float((1..=4*columns).map(|x|x as f32).collect(),[2,2,columns],&device);
     let mask=SoftMask {relation:t(3),evidence_relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),
-        byte:t(8).reshape([2,2,4,2]),evidence_canonical:std::array::from_fn(|_|t(3)),
+        byte:t(8).reshape([2,2,4,2]),endpoint_interactions:t(8).reshape([2,2,4,2]),evidence_canonical:std::array::from_fn(|_|t(3)),
         entropy:t(5),present:Arc::new(vec![true,true,true,false]),input_closed:true};
     let remapped=mask.remap(&[vec![Some(1),None,Some(0)],vec![None,Some(0),None]]);
     assert_eq!(&*remapped.present,&[true,false,true,false,true,false]);assert!(remapped.input_closed);
     for (old,new) in [(mask.relation,remapped.relation),(mask.evidence_relation,remapped.evidence_relation),(mask.inactive,remapped.inactive),
         (mask.entropy,remapped.entropy),
-        (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8]))].into_iter()
+        (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8])),
+        (mask.endpoint_interactions.reshape([2,2,8]),remapped.endpoint_interactions.reshape([2,3,8]))].into_iter()
         .chain(mask.token.into_iter().zip(remapped.token))
         .chain(mask.evidence_canonical.into_iter().zip(remapped.evidence_canonical)){
         let width=old.dims()[2];let old=values(&old);let new=values(&new);

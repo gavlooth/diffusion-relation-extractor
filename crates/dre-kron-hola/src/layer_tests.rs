@@ -215,3 +215,9 @@ fn fresh_decay_scales_are_in_the_log_of_the_initial_interval_cpu() {
         assert!(value.is_finite() && value>=0.0 && value<=(16.0f32.ln() as f64));
     }
 }
+
+#[test]
+fn wave5c_kron_hola_fused_layer_forward_and_gradients_cube_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable the CubeCL CPU runtime for this kernel test");
+    whole_layer_gate(Device::new(cpu).autodiff());
+}

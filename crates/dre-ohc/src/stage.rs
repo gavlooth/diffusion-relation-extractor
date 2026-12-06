@@ -185,7 +185,8 @@ impl OhcStage {
         );
 
         let flat = streams.clone().reshape([batch, tokens, STREAMS * width]);
-        let mean_square = flat.clone().square().mean_dim(2);
+        let stream_mean_square = streams.clone().square().mean_dim(3);
+        let mean_square = stream_mean_square.clone().mean_dim(2).squeeze_dim::<3>(3);
         let zero = mean_square.clone().equal_elem(0.0);
         // Never differentiate sqrt at zero. This selects only its undefined intermediate:
         // active nonzero inputs still use exactly RMS(x) + eps, while at zero the
@@ -198,10 +199,12 @@ impl OhcStage {
             projected.clone().narrow(2, 0, STREAMS) * self.read_scale.val().unsqueeze::<3>()
                 + self.read_bias.val().unsqueeze::<3>(),
         ) + READ_WEIGHT_FLOOR;
-        let work = (self.stream_norm.forward(streams.clone())
-            * read_weights.clone().unsqueeze_dim::<4>(3))
-        .sum_dim(2)
-        .squeeze_dim::<3>(2);
+        // Fold the per-stream normalization into the four read weights. The norm
+        // gain is shared across streams, so apply it to the resulting channel vector.
+        let stream_rms = (stream_mean_square.squeeze_dim::<3>(3) + self.stream_norm.epsilon).sqrt();
+        let weighted = read_weights.clone() / stream_rms;
+        let work = weighted.unsqueeze_dim::<4>(2).matmul(streams.clone()).squeeze_dim::<3>(2)
+            * self.stream_norm.gamma.val().unsqueeze::<3>();
         (projected, read_weights, work)
     }
 
@@ -213,8 +216,7 @@ impl OhcStage {
             "operator output must have the shape of its input"
         );
         let mixed = read.mix.matmul(read.streams);
-        let write =
-            read.write_weights.unsqueeze_dim::<4>(3) * self.write_scale.val().unsqueeze::<4>();
+        let write = (read.write_weights * self.write_scale.val().unsqueeze::<3>()).unsqueeze_dim::<4>(3);
         let streams = mixed + write * operator_output.unsqueeze_dim::<4>(2);
         if self.mixed { streams.cast(burn::tensor::DType::BF16) } else { streams }
     }
@@ -234,6 +236,24 @@ impl OhcStage {
 #[cfg(test)]
 mod initial_read_tests {
     use super::*;
+
+    #[test]
+    fn wave5c_weighted_read_matches_per_stream_normalization_cpu() {
+        let device = Device::ndarray().autodiff();
+        device.seed(641);
+        let block = OhcStageConfig::new().with_d_model(3).init(&device);
+        let values = [0.0f32, 0.0, 0.0, 0.1, 0.2, 0.3, -1.0, 0.2, 0.3, 1.0, -0.5, 0.1];
+        let input = Tensor::<4>::from_data(TensorData::new(values.to_vec(), [1, 1, STREAMS, 3]), &device).require_grad();
+        let read = block.read(input.clone());
+        let oracle = (block.stream_norm.forward(input.clone()) * read.read_weights.unsqueeze_dim::<4>(3))
+            .sum_dim(2).squeeze_dim::<3>(2);
+        let first = read.work.clone().into_data().try_into_vec::<f32>().unwrap();
+        let second = oracle.clone().into_data().try_into_vec::<f32>().unwrap();
+        assert!(first.iter().zip(second).all(|(a, b)| (a - b).abs() < 1e-6));
+        let grad = (read.work - oracle).sum().backward();
+        let dx = input.grad(&grad).unwrap().abs().max().into_scalar::<f32>();
+        assert!(dx < 1e-5, "stream gradient difference {dx}");
+    }
 
     #[test]
     fn wave4c_unit_sum_initial_read_weights_cpu() {
