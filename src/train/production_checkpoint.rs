@@ -59,7 +59,8 @@ impl ResumeState {
     }
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 || self.accumulation == 0 || self.batch_documents == 0
-            || self.packing_policy != super::production_packing::PACKING_POLICY
+            || !matches!(self.packing_policy.as_str(),
+                super::production_packing::PACKING_POLICY | super::production_packing::PREVIOUS_PACKING_POLICY)
             || !self.elapsed_seconds.is_finite() || self.elapsed_seconds < 0.0 {
             return Err("invalid native triplet resume state".into());
         }

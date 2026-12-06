@@ -216,7 +216,7 @@ impl Toy {
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
             groups, rows: 1, queries: slots, temperature: self.temperature as f32, byte_sums: None,
             byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([1,slots,self.width(),1],device)),
-            query_source:None,
+            query_source:None,endpoint_layout:None,
         }
     }
 }

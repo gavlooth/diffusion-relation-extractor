@@ -1,23 +1,25 @@
 //! Deterministic CPU planning for physical microbatches with token and candidate capacity limits.
 //!
-//! Logical batches retain every document and candidate. This planner changes physical placement only:
-//! documents above row targets get their own rows; only physical-budget exceptions stand alone.
+//! Logical batches retain every document and candidate. Documents above row targets get their own
+//! rows. An individual document exceeding the token budget is a planning error.
 
 use serde::{Deserialize, Serialize};
 
 fn padded_length(longest:usize,length_bucket:usize,max_tokens:usize)->usize {
-    longest.div_ceil(length_bucket.max(1)).saturating_mul(length_bucket.max(1)).min(max_tokens).max(longest)
+    longest.div_ceil(length_bucket).saturating_mul(length_bucket).min(max_tokens)
 }
 
 /// Checkpoint identity: bump whenever physical ordering or RNG partition policy changes.
-pub const PACKING_POLICY: &str = "triplet_source_rows_v1";
+pub const PACKING_POLICY: &str = "triplet_source_rows_length_grouped_v2";
+/// Earlier packing identity accepted when reading saved inference weights.
+pub(super) const PREVIOUS_PACKING_POLICY: &str = "triplet_source_rows_v1";
 
 /// Serializable physical limits, compared exactly when restoring a production checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MicrobatchLimits {
     pub row_tokens: usize,
     pub row_slots: usize,
-    /// Maximum B*T after execution-axis padding, including genuinely empty power-of-two rows.
+    /// Maximum token cells for both the packed encoder and unpacked document batches.
     pub max_padded_tokens: usize,
     /// Maximum B*Q after execution-axis padding. Both physical budgets must hold.
     pub max_padded_slots: usize,
@@ -34,8 +36,8 @@ pub struct PlannedMicrobatch {
     pub tokens: usize,
     /// Padded execution slot axis M; zero for an all-zero-query physical microbatch.
     pub slots_per_row: usize,
-    /// The plan contains a one-document row exceeding a row target or physical budget.
-    /// Row-target exceptions can share physical batches; physical-budget exceptions cannot.
+    /// The plan contains a one-document row exceeding a row target or the query budget.
+    /// Row-target exceptions can share physical batches.
     pub oversized_document: bool,
 }
 
@@ -47,7 +49,28 @@ struct PackedRow {
 }
 
 struct PhysicalGroup {
-    rows:Vec<usize>,tokens:usize,slots_per_row:usize,oversized_document:bool,
+    rows:Vec<usize>,shape:GroupShape,oversized_document:bool,
+}
+
+#[derive(Clone,Copy)]
+struct GroupShape {
+    rows:usize,
+    tokens:usize,
+    slots:usize,
+    documents:usize,
+    longest_document:usize,
+}
+
+impl GroupShape {
+    fn joined(self,other:Self)->Self {
+        Self {rows:self.rows+other.rows,tokens:self.tokens.max(other.tokens),slots:self.slots.max(other.slots),
+            documents:self.documents+other.documents,longest_document:self.longest_document.max(other.longest_document)}
+    }
+
+    fn fits(self,limits:&MicrobatchLimits)->bool {
+        within_physical_limits(shape_bucket(self.rows),self.tokens,self.slots,limits)
+            && self.documents<=limits.max_padded_tokens/self.longest_document
+    }
 }
 
 /// Upper power-of-two shape bucket. Saturation preserves the final usize range without overflow.
@@ -60,13 +83,9 @@ fn within_physical_limits(rows: usize, tokens: usize, slots: usize, limits: &Mic
     rows <= limits.max_padded_tokens / tokens && (slots == 0 || rows <= limits.max_padded_slots / slots)
 }
 
-/// First-fit decreasing in the dominant normalized token/slot resource, then first-fit rows into
-/// physical batches of one power-of-two token and slot shape class; source-query execution pads both
-/// axes, then regroups whole rows within BOTH B*T and B*Q budgets. Document count is not an
-/// independent normal-path limit: short documents can share rows and physical batches until either
-/// padded budget is exhausted. Row-target exceptions retain their own rows; physical-budget
-/// exceptions are isolated single documents; no candidate or label is dropped. Allocation replay
-/// may split further.
+/// Sort by document length before packing and group nearby power-of-two lengths together.
+/// Pack whole rows within the encoder token and query budgets and the unpacked document token budget.
+/// Row-target exceptions retain their own rows. Allocation replay may split further.
 pub fn plan_query_microbatches(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits)->Result<Vec<PlannedMicrobatch>,String> {
     if lengths.len() != candidates.len() {
         return Err(format!("{} token lengths but {} candidate counts", lengths.len(), candidates.len()));
@@ -80,43 +99,40 @@ pub fn plan_query_microbatches(lengths:&[usize],candidates:&[usize],limits:&Micr
         if length == 0 || length > limits.max_document_tokens {
             return Err(format!("document {index} has {length} tokens, outside encoder range 1..={}", limits.max_document_tokens));
         }
+        if length > limits.max_padded_tokens {
+            return Err(format!("document {index} has {length} tokens, exceeding the microbatch token budget {}",limits.max_padded_tokens));
+        }
     }
+    let padded=|tokens|padded_length(tokens,limits.length_bucket,limits.max_document_tokens.min(limits.max_padded_tokens));
+    let length_class=|index:usize|shape_bucket(padded(lengths[index]));
+    let mut order:Vec<_>=(0..lengths.len()).collect();
+    order.sort_unstable_by_key(|&index|(std::cmp::Reverse(lengths[index]),std::cmp::Reverse(candidates[index]),index));
+    Ok(order.chunk_by(|&a,&b|length_class(a)==length_class(b)).flat_map(|group|
+        plan_length_group(group,lengths,candidates,limits,&padded)).collect())
+}
+
+fn plan_length_group(order:&[usize],lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits,
+    padded:&impl Fn(usize)->usize)->Vec<PlannedMicrobatch> {
     let token_capacity = limits.row_tokens.min(limits.max_document_tokens).min(limits.max_padded_tokens);
     let slot_capacity = limits.row_slots.min(limits.max_padded_slots);
-    let padded=|tokens|padded_length(tokens,256,limits.max_document_tokens.div_ceil(256)*256);
     let padded_slots=dre_relations::query_axis_bucket;
-    let fits=|rows,tokens,slots|within_physical_limits(shape_bucket(rows),tokens,slots,limits);
-    let mut order: Vec<_> = (0..lengths.len()).collect();
-    // u128 cross-products give exact normalized comparisons for 32/64-bit usize, without floats.
-    let dominant = |index: usize| {
-        (lengths[index] as u128 * limits.row_slots as u128).max(candidates[index] as u128 * limits.row_tokens as u128)
-    };
-    order.sort_unstable_by(|&a, &b| {
-        dominant(b).cmp(&dominant(a))
-            .then(lengths[b].cmp(&lengths[a]))
-            .then(candidates[b].cmp(&candidates[a]))
-            .then(a.cmp(&b))
-    });
     let mut rows: Vec<PackedRow> = Vec::new();
-    for index in order {
+    for &index in order {
         let tokens = lengths[index];
         let slots = candidates[index];
         let oversized = tokens > token_capacity || slots > slot_capacity
-            || !fits(1,padded(tokens),padded_slots(slots));
-        if oversized {
-            rows.push(PackedRow { documents: vec![index], tokens, slots, oversized: true });
-            continue;
-        }
+            || !within_physical_limits(1,padded(tokens),padded_slots(slots),limits);
         let destination = rows.iter_mut().find(|row| {
-            !row.oversized && tokens <= token_capacity - row.tokens && slots <= slot_capacity - row.slots
-                && fits(1,padded(row.tokens+tokens),padded_slots(row.slots+slots))
+            !oversized && !row.oversized && tokens <= token_capacity - row.tokens && slots <= slot_capacity - row.slots
+                && GroupShape {rows:1,tokens:padded(row.tokens+tokens),slots:padded_slots(row.slots+slots),
+                    documents:row.documents.len()+1,longest_document:lengths[row.documents[0]]}.fits(limits)
         });
         if let Some(row) = destination {
             row.tokens += tokens;
             row.slots += slots;
             row.documents.push(index);
         } else {
-            rows.push(PackedRow { documents: vec![index], tokens, slots, oversized: false });
+            rows.push(PackedRow { documents: vec![index], tokens, slots, oversized });
         }
     }
     // Dense rows first within similar shape classes. Original indices break all remaining ties.
@@ -130,37 +146,34 @@ pub fn plan_query_microbatches(lengths:&[usize],candidates:&[usize],limits:&Micr
     let mut physical:Vec<PhysicalGroup>=Vec::new();
     let mut descending:Vec<PhysicalGroup>=Vec::new();
     for (index,row) in rows.iter().enumerate() {
-        let tokens=padded(row.tokens);let slots=padded_slots(row.slots);
+        let shape=GroupShape {rows:1,tokens:padded(row.tokens),slots:padded_slots(row.slots),
+            documents:row.documents.len(),longest_document:lengths[row.documents[0]]};
         // Keep a second, most-constrained-first placement: local padding savings can otherwise
         // strand a dense row when B rounds up at the next power-of-two boundary.
-        if let Some(batch)=descending.iter_mut().find(|batch|fits(
-            batch.rows.len()+1,batch.tokens.max(tokens),batch.slots_per_row.max(slots))) {
-            batch.tokens=batch.tokens.max(tokens);batch.slots_per_row=batch.slots_per_row.max(slots);
+        if let Some(batch)=descending.iter_mut().find(|batch|batch.shape.joined(shape).fits(limits)) {
+            batch.shape=batch.shape.joined(shape);
             batch.oversized_document|=row.oversized;batch.rows.push(index);
         } else {
-            descending.push(PhysicalGroup {rows:vec![index],tokens,slots_per_row:slots,oversized_document:row.oversized});
+            descending.push(PhysicalGroup {rows:vec![index],shape,oversized_document:row.oversized});
         }
-        let key=(shape_bucket(tokens),shape_bucket(slots));
-        if fits(1,tokens,slots) {
-            let destination=physical.iter_mut().find(|batch| {
-                (shape_bucket(batch.tokens),shape_bucket(batch.slots_per_row))==key
-                    &&fits(batch.rows.len()+1,batch.tokens.max(tokens),batch.slots_per_row.max(slots))
-            });
-            if let Some(batch)=destination {
-                batch.tokens=batch.tokens.max(tokens);batch.slots_per_row=batch.slots_per_row.max(slots);
-                batch.oversized_document|=row.oversized;batch.rows.push(index);
-                continue;
-            }
+        let shape_key=|shape:GroupShape|(shape_bucket(shape.tokens),shape_bucket(shape.slots));
+        let destination=physical.iter_mut().find(|batch| {
+            shape_key(batch.shape)==shape_key(shape) && batch.shape.joined(shape).fits(limits)
+        });
+        if let Some(batch)=destination {
+            batch.shape=batch.shape.joined(shape);
+            batch.oversized_document|=row.oversized;batch.rows.push(index);
+        } else {
+            physical.push(PhysicalGroup {rows:vec![index],shape,oversized_document:row.oversized});
         }
-        physical.push(PhysicalGroup {rows:vec![index],tokens,slots_per_row:slots,oversized_document:row.oversized});
     }
     regroup_query_rows(&mut physical,limits);
     if query_group_cost(&descending)<query_group_cost(&physical) {physical=descending;}
-    Ok(physical.into_iter().map(|group| {
+    physical.into_iter().map(|group| {
         let mut placement=group.rows.into_iter().map(|index|std::mem::take(&mut rows[index].documents)).collect::<Vec<_>>();
         placement.resize_with(shape_bucket(placement.len()),Vec::new);
-        PlannedMicrobatch {placement,tokens:group.tokens,slots_per_row:group.slots_per_row,oversized_document:group.oversized_document}
-    }).collect())
+        PlannedMicrobatch {placement,tokens:group.shape.tokens,slots_per_row:group.shape.slots,oversized_document:group.oversized_document}
+    }).collect()
 }
 
 /// Merge the cheapest additional padded source/query rectangle first. No row is repacked or split.
@@ -170,19 +183,17 @@ fn regroup_query_rows(physical:&mut Vec<PhysicalGroup>,limits:&MicrobatchLimits)
         let mut best=None;
         for left in 0..physical.len() {
             for right in left+1..physical.len() {
-                let a=&physical[left];let b=&physical[right];
-                let rows=a.rows.len()+b.rows.len();
-                let tokens=a.tokens.max(b.tokens);let slots=a.slots_per_row.max(b.slots_per_row);
-                let padded_rows=shape_bucket(rows);
-                if !within_physical_limits(padded_rows,tokens,slots,limits) {continue;}
-                let next_volume=padded_rows as u128*tokens as u128*slots.max(1) as u128;
+                let a=physical[left].shape;let b=physical[right].shape;
+                let joined=a.joined(b);
+                if !joined.fits(limits) {continue;}
+                let next_volume=query_group_volume(joined);
                 let previous_volume=query_group_volume(a).saturating_add(query_group_volume(b));
-                let added_slots=(padded_rows as u128*slots as u128).saturating_sub(
-                    shape_bucket(a.rows.len()) as u128*a.slots_per_row as u128
-                        +shape_bucket(b.rows.len()) as u128*b.slots_per_row as u128);
-                let added_tokens=(padded_rows as u128*tokens as u128).saturating_sub(
-                    shape_bucket(a.rows.len()) as u128*a.tokens as u128
-                        +shape_bucket(b.rows.len()) as u128*b.tokens as u128);
+                let added_slots=(shape_bucket(joined.rows) as u128*joined.slots as u128).saturating_sub(
+                    shape_bucket(a.rows) as u128*a.slots as u128
+                        +shape_bucket(b.rows) as u128*b.slots as u128);
+                let added_tokens=(shape_bucket(joined.rows) as u128*joined.tokens as u128).saturating_sub(
+                    shape_bucket(a.rows) as u128*a.tokens as u128
+                        +shape_bucket(b.rows) as u128*b.tokens as u128);
                 let candidate=(next_volume>previous_volume,std::cmp::Reverse(previous_volume.saturating_sub(next_volume)),
                     next_volume.saturating_sub(previous_volume),added_slots,added_tokens,left,right);
                 if best.is_none_or(|current|candidate<current) {best=Some(candidate);}
@@ -191,24 +202,24 @@ fn regroup_query_rows(physical:&mut Vec<PhysicalGroup>,limits:&MicrobatchLimits)
         let Some((_,_,_,_,_,left,right))=best else {break;};
         let merged=physical.remove(right);
         let destination=&mut physical[left];
-        destination.tokens=destination.tokens.max(merged.tokens);
-        destination.slots_per_row=destination.slots_per_row.max(merged.slots_per_row);
+        destination.shape=destination.shape.joined(merged.shape);
         destination.oversized_document|=merged.oversized_document;
         destination.rows.extend(merged.rows);
     }
 }
 
-fn query_group_volume(group:&PhysicalGroup)->u128 {
-    shape_bucket(group.rows.len()) as u128*group.tokens as u128*group.slots_per_row.max(1) as u128
+fn query_group_volume(shape:GroupShape)->u128 {
+    shape_bucket(shape.rows) as u128*shape.tokens as u128*shape.slots.max(1) as u128
 }
 
 /// Compare complete placements, never sacrifice fewer encoder passes for a local padding saving.
 fn query_group_cost(groups:&[PhysicalGroup])->(usize,u128,u128,u128) {
     let (volume,queries,tokens)=groups.iter().fold((0u128,0u128,0u128),|(volume,queries,tokens),group| {
-        let rows=shape_bucket(group.rows.len()) as u128;
-        (volume.saturating_add(query_group_volume(group)),
-            queries.saturating_add(rows*group.slots_per_row as u128),
-            tokens.saturating_add(rows*group.tokens as u128))
+        let shape=group.shape;
+        let rows=shape_bucket(shape.rows) as u128;
+        (volume.saturating_add(query_group_volume(shape)),
+            queries.saturating_add(rows*shape.slots as u128),
+            tokens.saturating_add(rows*shape.tokens as u128))
     });
     (groups.len(),volume,queries,tokens)
 }
@@ -232,6 +243,9 @@ mod budget_tests {
             assert!(rows.is_power_of_two());
             assert!(rows*plan.tokens<=limits.max_padded_tokens,"padded token budget: {plan:?}");
             assert!(rows*plan.slots_per_row<=limits.max_padded_slots,"padded query budget: {plan:?}");
+            let documents=plan.placement.iter().flatten().copied().collect::<Vec<_>>();
+            let longest=documents.iter().map(|&index|lengths[index]).max().unwrap();
+            assert!(documents.len()*longest<=limits.max_padded_tokens,"unpacked token budget: {plan:?}");
             for row in &plan.placement {
                 assert!(row.iter().map(|&index|lengths[index]).sum::<usize>()<=plan.tokens);
                 assert!(row.iter().map(|&index|queries[index]).sum::<usize>()<=plan.slots_per_row);
@@ -253,13 +267,49 @@ mod budget_tests {
     fn token_budget_checks_power_of_two_padding_even_when_query_budget_has_room_cpu() {
         let plans=plan(&[600;5],512,&limits());
         assert_eq!(plans.len(),2);
-        assert!(plans.iter().any(|plan|plan.placement.len()==4&&plan.tokens==768));
+        let tokens=600usize.div_ceil(limits().length_bucket)*limits().length_bucket;
+        assert!(plans.iter().any(|plan|plan.placement.len()==4&&plan.tokens==tokens));
         let padded_rows=8;
         assert!(padded_rows*512<=limits().max_padded_slots);
-        assert!(padded_rows*768>limits().max_padded_tokens);
+        assert!(padded_rows*tokens>limits().max_padded_tokens);
         let padded=plan(&[600;3],512,&limits());
         assert_eq!(padded.len(),1);assert_eq!(padded[0].placement.len(),4);
         assert_eq!(padded[0].placement.iter().filter(|row|row.is_empty()).count(),1);
+    }
+
+    #[test]
+    fn token_padding_respects_length_bucket_and_caps_cpu() {
+        assert_eq!(plan(&[65],64,&limits())[0].tokens,96);
+        let wider=MicrobatchLimits {length_bucket:128,..limits()};
+        assert_eq!(plan(&[65],64,&wider)[0].tokens,128);
+        let near_budget=MicrobatchLimits {max_padded_tokens:105,..wider};
+        assert_eq!(plan(&[103],64,&near_budget)[0].tokens,105);
+        let error=plan_query_microbatches(&[106],&[64],&near_budget).unwrap_err();
+        assert!(error.contains("106 tokens, exceeding the microbatch token budget 105"));
+    }
+
+    #[test]
+    fn unpacked_token_budget_applies_within_rows_and_across_rows_cpu() {
+        // All three documents fit in one packed encoder row of 1024 tokens.
+        // Unpacking it would take 3 × 510, beyond the token budget.
+        let packed_row=MicrobatchLimits {row_tokens:1056,max_padded_tokens:1056,..limits()};
+        let plans=plan(&[510,257,257],64,&packed_row);
+        assert_eq!(plans.len(),2);
+        assert!(plans.iter().any(|plan|plan.placement==vec![vec![0,1]]));
+
+        // Two legal packed rows fit B=2, T=768. Together their unpacked rows take 4 × 511.
+        let packed_batch=MicrobatchLimits {row_tokens:768,max_padded_tokens:1536,..limits()};
+        let plans=plan(&[511,257,257,257],64,&packed_batch);
+        assert_eq!(plans.len(),2);
+        assert!(plans.iter().all(|plan|plan.placement[0].len()==2));
+    }
+
+    #[test]
+    fn length_groups_keep_distant_documents_from_padding_each_other_cpu() {
+        let plans=plan(&[43,130,44,174,42,140],64,&limits());
+        assert_eq!(plans.len(),2);
+        assert_eq!(plans[0].placement,vec![vec![3,5,1]]);
+        assert_eq!(plans[1].placement,vec![vec![2,0,4]]);
     }
 
     #[test]

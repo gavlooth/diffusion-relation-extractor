@@ -271,6 +271,47 @@ pub struct MaskedState {
     mention_aliases:Vec<Option<Vec<[PointerEndpoint;2]>>>,
 }
 
+struct StateRowTransfer<'a> {
+    state: &'a MaskedState,
+    source: Tensor<1, Int>,
+    target: Tensor<1, Int>,
+    count: usize,
+}
+
+fn transfer_state_tensor<const D: usize>(
+    transfers: &[StateRowTransfer<'_>],
+    dims: [usize; D],
+    device: &Device,
+    field: impl Fn(&MaskedState) -> Option<&Tensor<D>>,
+) -> Option<Tensor<D>> {
+    let columns = dims[2..].iter().product();
+    let mut values = Vec::new();
+    let mut indices = Vec::new();
+    let plain = device.clone().without_autodiff();
+    for transfer in transfers {
+        let Some(tensor) = field(transfer.state) else { continue; };
+        let old_columns = tensor.dims()[2..].iter().product();
+        let picked = tensor.clone().inner().reshape([transfer.state.owners(), old_columns])
+            .select(0, transfer.source.clone());
+        // Canonical endpoint axes have the widest support of the current set of documents.
+        let picked = match old_columns.cmp(&columns) {
+            std::cmp::Ordering::Less => {
+                let padding = Tensor::zeros([transfer.count, columns - old_columns], (&plain, picked.dtype()));
+                Tensor::cat(vec![picked, padding], 1)
+            }
+            std::cmp::Ordering::Greater => picked.narrow(1, 0, columns),
+            std::cmp::Ordering::Equal => picked,
+        };
+        values.push(picked);
+        indices.push(transfer.target.clone());
+    }
+    if values.is_empty() { return None; }
+    let result = Tensor::<2>::zeros([dims[0] * dims[1], columns], (&plain, values[0].dtype()))
+        .select_assign(0, Tensor::cat(indices, 0), Tensor::cat(values, 0), IndexingUpdateOp::Assign)
+        .reshape(dims);
+    Some(if device.is_autodiff() { result.autodiff().detach() } else { result })
+}
+
 impl MaskedState {
     /// Every field hidden, no soft mask (call 1 and the zero branch of training).
     pub fn hidden(plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference,labels:usize,no_relation:usize)->Result<Self,String> {
@@ -337,6 +378,111 @@ impl MaskedState {
             next.held_byte_queries=bytes;
         }
         next.mention_aliases=self.mention_aliases.clone();
+        Ok(next)
+    }
+
+    /// Gather or join document rows, using (source row, destination row) pairs for each state.
+    /// Existing logical slots keep their values and saved laws. Newborn and padding storage is zero.
+    pub fn from_document_rows(
+        plan: &SlotPlan,
+        domains: &RelationDomains,
+        reference: &FieldReference,
+        labels: usize,
+        no_relation: usize,
+        inputs: &[(&Self, &[(usize, usize)])],
+    ) -> Result<Self, String> {
+        let mut next = Self::hidden(plan, domains, reference, labels, no_relation)?;
+        let device = next.device();
+        let plain = device.clone().without_autodiff();
+        let [batch, queries] = [reference.batch, reference.queries];
+        let mut occupied = vec![false; batch];
+        let mut present = vec![false; next.owners()];
+        let mut transfers = Vec::with_capacity(inputs.len());
+        for &(state, rows) in inputs {
+            let old = &state.reference;
+            if (old.width, old.classes, state.labels, state.no_relation) != (reference.width, reference.classes, labels, no_relation) {
+                return Err("document rows must share the source token, byte and relation axes".into());
+            }
+            let (mut source, mut target) = (Vec::new(), Vec::new());
+            for &(from, to) in rows {
+                if from >= old.batch || to >= batch || std::mem::replace(&mut occupied[to], true) {
+                    return Err("invalid or duplicate destination document row".into());
+                }
+                let old_docs = &old.row_documents[from];
+                let new_docs = &reference.row_documents[to];
+                let same_support = old_docs.len() == new_docs.len() && old_docs.iter().zip(new_docs).all(|(&a, &b)| {
+                    old.documents[a].boundaries == reference.documents[b].boundaries
+                        && old.documents[a].aliases == reference.documents[b].aliases
+                });
+                if !same_support { return Err("document row changed its endpoint supports".into()); }
+                for (&a, &b) in old_docs.iter().zip(new_docs) {
+                    next.mention_aliases[b] = state.mention_aliases[a].clone();
+                }
+                let first = from * old.queries;
+                let old_slots = &old.owners[first..first + old.queries];
+                for (query, old_slot) in old_slots.iter().map_while(Option::as_ref).enumerate() {
+                    let a = first + query;
+                    let b = to * queries + query;
+                    if plan.slot(to, query).is_none_or(|slot| {
+                        (old_slot.document, old_slot.logical_id) != (slot.document, slot.logical_id)
+                            || state.relation_supports[a] != next.relation_supports[b]
+                    }) {
+                        return Err("document row changed the identity or support of an existing slot".into());
+                    }
+                    next.revealed[b] = state.revealed[a];
+                    next.supplied[b] = state.supplied[a];
+                    next.held[b] = state.held[a];
+                    present[b] = state.soft_mask.as_ref().is_some_and(|mask| mask.present[a]);
+                    source.push(a as i32);
+                    target.push(b as i32);
+                }
+            }
+            let count = source.len();
+            if count > 0 {
+                transfers.push(StateRowTransfer { state, source: int(source, [count], &plain),
+                    target: int(target, [count], &plain), count });
+            }
+        }
+        let held = |channels, field: fn(&Self) -> Option<&Tensor<3>>| {
+            transfer_state_tensor(&transfers, [batch, queries, channels], &device, field)
+        };
+        next.held_relation = held(labels, |state| state.held_relation.as_ref());
+        let fields = |channels, field: fn(&Self) -> Option<&[Tensor<3>; 4]>| {
+            // Both the held and the resulting layouts have all four endpoint laws together.
+            transfer_state_tensor(&transfers, [batch, queries, channels], &device, |state| field(state).map(|p| &p[0]))
+                .map(|first| {
+                    let at = |i| transfer_state_tensor(&transfers, [batch, queries, channels], &device,
+                        |state| field(state).map(|p| &p[i])).expect("the four held endpoint laws have the same owners");
+                    [first, at(1), at(2), at(3)]
+                })
+        };
+        next.held_endpoints = fields(reference.width, |state| state.held_endpoints.as_ref());
+        next.held_byte_queries = fields(reference.classes, |state| state.held_byte_queries.as_ref());
+        next.held_byte_sums = fields(reference.width, |state| state.held_byte_sums.as_ref());
+        if let Some(first) = transfers.iter().find_map(|part| part.state.soft_mask.as_ref()) {
+            if transfers.iter().filter_map(|part| part.state.soft_mask.as_ref())
+                .any(|mask| mask.input_closed != first.input_closed)
+            {
+                return Err("document rows have different soft input settings".into());
+            }
+            let soft = |channels, field: &dyn Fn(&SoftMask) -> &Tensor<3>| {
+                transfer_state_tensor(&transfers, [batch, queries, channels], &device,
+                    |state| state.soft_mask.as_ref().map(field)).expect("a transferred soft mask")
+            };
+            next.soft_mask = Some(SoftMask {
+                relation: soft(labels, &|mask| &mask.relation),
+                evidence_relation: soft(labels, &|mask| &mask.evidence_relation),
+                evidence_canonical: std::array::from_fn(|i| soft(reference.maximum, &|mask| &mask.evidence_canonical[i])),
+                token: std::array::from_fn(|i| soft(reference.width, &|mask| &mask.token[i])),
+                inactive: soft(4, &|mask| &mask.inactive),
+                evidence_inactive: soft(4, &|mask| &mask.evidence_inactive),
+                entropy: soft(5, &|mask| &mask.entropy),
+                byte: transfer_state_tensor(&transfers, [batch, queries, 4, reference.classes], &device,
+                    |state| state.soft_mask.as_ref().map(|mask| &mask.byte)).expect("a transferred soft mask"),
+                present: Arc::new(present),
+                input_closed: first.input_closed,
+            });
+        }
         Ok(next)
     }
     /// Hidden state with the fields flagged in `reveal` revealed at their canonical value in
@@ -532,7 +678,7 @@ impl MaskedState {
                 let owner=document.row*queries+slot;
                 std::array::from_fn(|field|self.held[owner][field]&&self.revealed[owner][field].is_some())
             }).collect()).collect(),
-            byte_sums:self.held_byte_sums.clone().or_else(||step.call.byte_sums().cloned()),
+            byte_sums:self.held_byte_sums.clone().or_else(||step.call.byte_sums()),
         }
     }
     fn device(&self)->Device { self.reference.positions.device() }

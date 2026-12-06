@@ -458,7 +458,13 @@ impl ChainCall {
 
     /// Σ_t sign_t ℓ_t per document through the likelihood operation; with `flows` the
     /// zero log-ω perturbation of each term, whose gradient is that term's signed flows.
-    fn likelihood(&self, terms: Vec<Term>, masked: bool, flows: bool) -> (Tensor<1>, Vec<Tensor<1>>) {
+    fn likelihood(&self, mut terms: Vec<Term>, masked: bool, flows: bool) -> (Tensor<1>, Vec<Tensor<1>>) {
+        if let Some(layout)=self.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis()) {
+            for term in &mut terms {
+                term.evidence=layout.evidence(&term.evidence);
+                term.condition=layout.evidence(&term.condition);
+            }
+        }
         let call = self.conditioned_bytes(&terms.first().expect("a likelihood term").condition);
         let device = call.gates.device();
         let (documents, slots, states) = call.dims();
@@ -477,7 +483,7 @@ impl ChainCall {
         if call.virtual_evidence.is_none() { inputs.extend((0..CHAIN_FIELDS + 1).map(|_| placeholder())); }
         inputs.extend(call.byte_log_probabilities.iter().map(|t| t.clone().into_dispatch()));
         if let Some(sums) = &call.byte_sums {
-            inputs.extend(sums.iter().map(|t| call.to_chain(t.clone()).into_dispatch()));
+            inputs.extend(sums.iter().map(|t| t.clone().into_dispatch()));
         } else { inputs.extend((0..4).map(|_| placeholder())); }
         let perturbations: Vec<Tensor<1>> = if flows {
             assert_eq!(terms.len(), 2, "flows of the condition and joint terms");
@@ -485,8 +491,7 @@ impl ChainCall {
         } else { Vec::new() };
         inputs.extend(perturbations.iter().map(|t| t.clone().into_dispatch()));
         if !flows { inputs.extend((0..2).map(|_| placeholder())); }
-        // Every tensor is now in document layout, including byte sums. Rebuild with
-        // identity owner coordinates so its ordinary bank gathering uses that layout.
+        // All event coordinates and tensors are now in document layout.
         let owners = call.documents.iter().enumerate().map(|(d, document)| ChainDocument {
             row: d, source_document: document.source_document, slots: (0..call.counts[d]).collect(),
         }).collect();
@@ -541,7 +546,9 @@ impl ChainCall {
         let device = self.gates.device();
         let states = self.dims().2;
         let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [1, weights.len()], &device);
-        let (_, derivatives) = self.conditioned_bytes(condition).derivatives(evidence, condition, false, true, None);
+        let evidence=self.compact_evidence(evidence);
+        let condition=self.compact_evidence(condition);
+        let (_, derivatives) = self.conditioned_bytes(&condition).derivatives(&evidence, &condition, false, true, None);
         unpack(weights.matmul(derivatives.flows.expect("flows")).reshape([packed_flows(states)]), states)
     }
 
@@ -591,7 +598,7 @@ fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> 
         documents: likelihood.documents.clone(), counts: likelihood.counts.clone(), no_relation:likelihood.no_relation, potentials, tables, gates,
         initial_gates, virtual_evidence, log_initial, log_transition,
         groups: likelihood.groups, rows: likelihood.rows, queries: likelihood.queries, temperature: likelihood.temperature,
-        byte_sums, byte_log_probabilities, query_source: None,
+        byte_sums, byte_log_probabilities, query_source: None, endpoint_layout:None,
     }
 }
 

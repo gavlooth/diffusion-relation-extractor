@@ -15,6 +15,7 @@ use crate::plan::{boolean,int};
 /// posterior queries reuse the kept forward sweep and one backward sweep.
 pub struct ConditionPass {
     condition: Vec<ChainEvidence>,
+    physical_condition: Option<Vec<ChainEvidence>>,
     /// The pass's evidence is its condition: its sweep is the condition's posterior sweep.
     own: bool,
     call: ChainCall,
@@ -67,7 +68,7 @@ impl ConditionPass {
         let banks=(call.dims().1>0).then(||call.banks(condition));
         let inputs=match &banks {Some(banks)=>call.inputs_with(evidence,condition,banks,None),None=>call.inputs(evidence,condition)};
         let forward=forward(&inputs,&intrinsic,&transfer,true);
-        Self {call,banks,inputs,transfer,forward,own:evidence==condition,condition:condition.to_vec(),generic_draw:OnceCell::new(),
+        Self {call,banks,inputs,transfer,forward,own:evidence==condition,condition:condition.to_vec(),physical_condition:None,generic_draw:OnceCell::new(),
             swept:OnceCell::new(),posterior:OnceCell::new(),right:OnceCell::new()}
     }
 
@@ -104,8 +105,8 @@ impl ConditionPass {
             let device=call.gates.device();
             let relation=Tensor::full([call.rows,call.queries,call.potentials[0].dims()[2]],f32::NEG_INFINITY,&device);
             let aliases=call.byte_log_probabilities.each_ref().map(|value|{
-                let [_,_,tokens,bytes]=value.dims();
-                Tensor::full([call.rows,call.queries,tokens,bytes],f32::NEG_INFINITY,&device)
+                let [_,_,_,bytes]=value.dims();
+                Tensor::full([call.rows,call.queries,call.physical_endpoint_width(),bytes],f32::NEG_INFINITY,&device)
             });
             (Tensor::zeros([documents],&device),relation,aliases)
         } else {
@@ -113,7 +114,7 @@ impl ConditionPass {
             let (relation,aliases)=call.in_rows(relation,aliases);
             (self.forward.log_evidence.clone(),relation,aliases)
         };
-        EvidencePosterior{evidence:self.condition.clone(),log_evidence,log_relation,log_aliases}
+        EvidencePosterior{evidence:self.physical_condition.as_ref().unwrap_or(&self.condition).clone(),log_evidence,log_relation,log_aliases}
     }
 
     /// The inputs of `call` under `evidence` and this pass's condition, where `call` and
@@ -215,13 +216,12 @@ impl ConditionPass {
         if at.len()!=base.counts.len()||at.iter().zip(&base.counts).any(|(a,&n)|a.len()!=n){
             return Err("invalid held marginal row selection".into());
         }
-        let device=base.gates.device();let (documents,_,states)=base.dims();let r=base.potentials[0].dims()[2];
-        let queries=base.queries;
+        let device=base.gates.device();let (documents,slots,states)=base.dims();let r=base.potentials[0].dims()[2];
         let fields=(0..CHAIN_FIELDS).filter(|&f|at.iter().flatten().any(|flags|flags[f])).collect::<Vec<_>>();
-        // (field, document, slot, head-layout row) of every requested row, field by field.
-        let rows=fields.iter().flat_map(|&field|base.documents.iter().enumerate().flat_map(move |(d,doc)|doc.slots.iter().enumerate()
-            .filter(move |&(s,_)|at[d][s][field]).map(move |(s,&q)|(field,d,s,doc.row*queries+q)))).collect::<Vec<_>>();
-        let none=|columns:usize|Tensor::<2>::full([base.rows*queries,columns],f32::NEG_INFINITY,&device);
+        // (field, document, slot, document-layout row) of every requested row, field by field.
+        let rows=fields.iter().flat_map(|&field|base.counts.iter().enumerate().flat_map(move |(d,&count)|(0..count)
+            .filter(move |&s|at[d][s][field]).map(move |s|(field,d,s,d*slots+s)))).collect::<Vec<_>>();
+        let none=|columns:usize|Tensor::<2>::full([documents*slots,columns],f32::NEG_INFINITY,&device);
         let mut laws=fields.iter().map(|&field|(field,none(r),
             base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();none(t*c)})))
             .collect::<Vec<_>>();
@@ -283,9 +283,11 @@ impl ConditionPass {
                 }
             }
         }
-        Ok(laws.into_iter().map(|(field,relation,aliases)|(field,relation.reshape([base.rows,queries,r]),
-            std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();aliases[f].clone().reshape([base.rows,queries,t,c])})))
-            .collect())
+        Ok(laws.into_iter().map(|(field,relation,aliases)|{
+            let aliases=std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();aliases[f].clone().reshape([documents,slots,t,c])});
+            let (relation,aliases)=base.in_rows(relation.reshape([documents,slots,r]),aliases);
+            (field,relation,aliases)
+        }).collect())
     }
 }
 
@@ -324,8 +326,11 @@ impl ChainUniforms {
 
 impl ChainCall {
     pub fn condition_pass(&self,condition:&[ChainEvidence])->ConditionPass {
-        let call=self.without_autodiff().conditioned_bytes(condition);
-        ConditionPass::new(call,condition,condition)
+        let compact=self.compact_evidence(condition);
+        let call=self.without_autodiff().conditioned_bytes(&compact);
+        let mut pass=ConditionPass::new(call,&compact,&compact);
+        if matches!(&compact,std::borrow::Cow::Owned(_)) {pass.physical_condition=Some(condition.to_vec());}
+        pass
     }
 
     /// Queries of `condition` with one slot of document `document` under its own evidence and
@@ -345,11 +350,17 @@ impl ChainCall {
     pub fn slot_queries(&self,condition:&[ChainEvidence],document:usize,log_evidence:&[SlotQuery],laws:&[SlotQuery])->SlotAnswers {
         use crate::chain_kernels::{add_messages,Layout,log_total,slot_program,weigh};
         let plain_call=self.without_autodiff();
-        let pass=ConditionPass::new(plain_call.conditioned_bytes(condition),condition,condition);
+        let condition=plain_call.compact_evidence(condition);
+        let pass=ConditionPass::new(plain_call.conditioned_bytes(&condition),&condition,&condition);
         let log_condition=host(pass.forward.log_evidence.clone());
         if log_evidence.is_empty()&&laws.is_empty() {return SlotAnswers{log_condition,log_evidence:Vec::new(),relation:Vec::new()};}
         assert!(log_evidence.iter().chain(laws).all(|query|query.slot<plain_call.counts[document]),"a query slot outside its document");
-        let queries=log_evidence;
+        let compact_fields=|fields:&[FieldEvidence;CHAIN_FIELDS]|plain_call.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis())
+            .map_or_else(||fields.clone(),|layout|layout.fields(document,fields));
+        let compact_queries=|queries:&[SlotQuery]|queries.iter().map(|q|SlotQuery{slot:q.slot,
+            evidence:compact_fields(&q.evidence),condition:compact_fields(&q.condition)}).collect::<Vec<_>>();
+        let queries=compact_queries(log_evidence);
+        let laws=compact_queries(laws);
         let (documents,_,states)=plain_call.dims();
         let labels=plain_call.potentials[RELATION].dims()[2];
         let device=plain_call.gates.device();
@@ -433,9 +444,7 @@ impl ChainCall {
 
     /// Chain-layout relation and alias log laws `[Dd,Qm,·]` in head layout `[rows,queries,·]`.
     fn in_rows(&self,relation:Tensor<3>,aliases:[Tensor<4>;4])->(Tensor<3>,[Tensor<4>;4]){
-        let (d,q,_)=self.dims();
-        (self.to_rows(relation),aliases.map(|p|{let [_,_,t,c]=p.dims();
-            self.to_rows(p.reshape([d,q,t*c])).reshape([self.rows,self.queries,t,c])}))
+        (self.to_rows(relation),aliases.map(|p|self.unpack_endpoint_rows(p,f32::NEG_INFINITY)))
     }
 
     pub fn marginals(&self,condition:&[ChainEvidence])->FieldMarginals {
@@ -507,6 +516,10 @@ impl ChainCall {
     /// `[Dd,Qm,X]` log masses per chain document back to the head's `[rows,queries,X]`; slots of
     /// no document stay −∞.
     fn to_rows(&self, values: Tensor<3>) -> Tensor<3> {
+        self.to_rows_with_fill(values,f32::NEG_INFINITY)
+    }
+
+    pub(crate) fn to_rows_with_fill(&self, values: Tensor<3>, fill: f32) -> Tensor<3> {
         let (documents, slots, _) = self.dims();
         let classes = values.dims()[2];
         let device = values.device();
@@ -519,14 +532,15 @@ impl ChainCall {
         }
         let count = source.len();
         let picked = values.reshape([documents * slots, classes]).select(0, int(source, [count], &device));
-        Tensor::<2>::full([self.rows * self.queries, classes], f32::NEG_INFINITY, &device)
+        Tensor::<2>::full([self.rows * self.queries, classes], fill, &device)
             .select_assign(0, int(target, [count], &device), picked, IndexingUpdateOp::Assign)
             .reshape([self.rows, self.queries, classes])
     }
 
     fn proposal_event(&self,d:usize,s:usize,f:usize,sample:&DocumentSample)->FieldEvidence {
         let token=sample.facts[s][f];
-        if f==RELATION||token==self.potentials[f].dims()[2] {return FieldEvidence::Values(vec![token]);}
+        if f==RELATION {return FieldEvidence::Values(vec![token]);}
+        if token==self.physical_endpoint_width() {return FieldEvidence::Values(vec![self.potentials[f].dims()[2]]);}
         let point=sample.endpoints[s][f-1];
         if let Some(source)=&self.query_source {
             let doc=&self.documents[d];let tokens=&source.tokens[doc.row];
@@ -534,12 +548,13 @@ impl ChainCall {
                 let raw=metadata.start+point.byte_offset;
                 return FieldEvidence::EndpointValues(tokens.iter().enumerate().filter_map(|(token,t)| {
                     let t=t.as_ref()?;let byte_offset=raw.checked_sub(t.start)?;
-                    (t.document==doc.source_document&&t.valid_offsets.binary_search(&byte_offset).is_ok())
-                        .then_some(PointerEndpoint{token,byte_offset})
+                    if t.document!=doc.source_document||t.valid_offsets.binary_search(&byte_offset).is_err(){return None;}
+                    let point=PointerEndpoint{token,byte_offset};
+                    self.endpoint_layout.as_ref().map_or(Some(point),|layout|layout.point(d,point))
                 }).collect());
             }
         }
-        FieldEvidence::EndpointValues(vec![point])
+        FieldEvidence::EndpointValues(self.endpoint_layout.as_ref().map_or(Some(point),|layout|layout.point(d,point)).into_iter().collect())
     }
 
     fn proposal_log_probability(&self,posterior:&HostPosterior,d:usize,s:usize,f:usize,event:&FieldEvidence)->f64 {
@@ -566,16 +581,15 @@ impl ChainCall {
             return call;
         }
         let f=field-1;
-        let mut potential=held.endpoints[f].clone().inner()/f64::from(self.temperature);
+        let mut potential=self.pack_endpoint_rows(held.endpoints[f].clone().inner(),f32::NEG_INFINITY)/f64::from(self.temperature);
         if let Some(sums)=call.byte_sums.as_mut(){
-            sums[f]=held.byte_sums.as_ref().expect("tempered held law requires byte sums")[f].clone().inner();
+            sums[f]=self.pack_endpoint_rows(held.byte_sums.as_ref().expect("tempered held law requires byte sums")[f].clone().inner(),0.0);
             potential=potential+sums[f].clone();
         }
-        call.potentials[field]=self.to_chain(potential);
+        call.potentials[field]=potential;
         if let Some(source)=&self.query_source {
-            let log=byte_log_law(held.byte_queries[f].clone().inner(),source.source.clone(),source.outside.clone());
-            let [r,q,t,c]=log.dims();let (d,s,_)=self.dims();
-            call.byte_log_probabilities[f]=self.to_chain(log.reshape([r,q,t*c])).reshape([d,s,t,c]);
+            let query=self.to_chain(held.byte_queries[f].clone().inner());
+            call.byte_log_probabilities[f]=byte_log_law(query,source.source.clone(),source.outside.clone());
         }else{
             assert_eq!(self.byte_log_probabilities[f].dims()[3],1,"held byte queries need source metadata");
         }
@@ -605,9 +619,9 @@ impl ChainCall {
                 end:pick3(&v.end),byte_factors:v.byte_factors.as_ref().map(|factors|factors.each_ref().map(pick4))}),
             log_initial:self.log_initial.clone(),log_transition:self.log_transition.clone(),
             groups:self.groups,no_relation:self.no_relation,rows:n,queries:width,temperature:self.temperature,
-            byte_sums:self.byte_sums.as_ref().map(|sums|sums.each_ref().map(|sum|pick3(&self.to_chain(sum.clone())))),
+            byte_sums:self.byte_sums.as_ref().map(|sums|sums.each_ref().map(pick3)),
             byte_log_probabilities:self.byte_log_probabilities.each_ref().map(pick4),
-            query_source:None,
+            query_source:None,endpoint_layout:None,
         }
     }
 
@@ -818,7 +832,7 @@ impl ChainCall {
         let mut draws=Vec::with_capacity(documents);
         for d in 0..documents {
             let count=call.counts[d];let u=&uniforms.documents[d];assert!(u.len()>=1+24*count);
-            let inactive=crate::pointer::PointerEndpoint {token:call.potentials[1].dims()[2],byte_offset:0};
+            let inactive=crate::pointer::PointerEndpoint {token:call.physical_endpoint_width(),byte_offset:0};
             let mut facts=vec![[call.no_relation,inactive.token,inactive.token,inactive.token,inactive.token];count];
             let mut endpoints=vec![[inactive;4];count];
             if count==0 {draws.push(DocumentSample {count:0,facts,endpoints});continue;}
@@ -869,6 +883,9 @@ impl ChainCall {
                                     };
                                     (token,byte)
                                 }
+                            };
+                            let token=if field==RELATION {token}else{
+                                call.endpoint_layout.as_ref().map_or(token,|layout|layout.physical_token(d,token))
                             };
                             facts[slot][field]=token;
                             if field!=RELATION {endpoints[slot][field-1]=PointerEndpoint{token,byte_offset:byte};}

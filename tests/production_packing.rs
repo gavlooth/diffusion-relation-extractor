@@ -34,7 +34,7 @@ fn exp004_execution_buckets_count_padding_against_both_physical_budgets() {
     assert_eq!(plans.len(),3,"two Q128 rows exceed the padded Q budget even though 65+65 fits");
     let mut seen=Vec::new();
     for plan in &plans {
-        assert_eq!(plan.tokens,512);assert_eq!(plan.slots_per_row,128);
+        assert_eq!(plan.tokens,320);assert_eq!(plan.slots_per_row,128);
         assert!(!plan.oversized_document);
         assert_eq!(plan.placement.len(),1);
         seen.extend(plan.placement.iter().flatten().copied());
@@ -48,11 +48,11 @@ fn exp004_packed_real_query_inventories_survive_execution_padding() {
     let limits=limits();
     let plans=plan_query_microbatches(&[100,100,100],&[17,19,23],&limits).unwrap();
     assert_eq!(plans.len(),1);assert_eq!(plans[0].placement.len(),1);
-    assert_eq!(plans[0].tokens,512);assert_eq!(plans[0].slots_per_row,64);
+    assert_eq!(plans[0].tokens,320);assert_eq!(plans[0].slots_per_row,64);
     let indices=&plans[0].placement[0];
     let queries=[17,19,23];
     assert_eq!(indices.iter().map(|&index|queries[index]).sum::<usize>(),59);
-    let host=dre_core::DocumentLayout::packed(vec![indices.iter().map(|_|100).collect()],512);
+    let host=dre_core::DocumentLayout::packed(vec![indices.iter().map(|_|100).collect()],plans[0].tokens);
     let real=vec![indices.iter().map(|&index|queries[index]).collect()];
     let plan=dre_relations::SlotPlan::queries(&host,&real).unwrap().with_slot_padding(64);
     assert_eq!(plan.slot_count(),59);assert_eq!(plan.slots_per_row(),64);
@@ -60,7 +60,7 @@ fn exp004_packed_real_query_inventories_survive_execution_padding() {
         assert_eq!(plan.rows()[0].iter().filter(|slot|slot.document==document).count(),queries[index]);
     }
     let empty=plan_query_microbatches(&[100],&[0],&limits).unwrap();
-    assert_eq!((empty[0].tokens,empty[0].slots_per_row),(256,0));
+    assert_eq!((empty[0].tokens,empty[0].slots_per_row),(128,0));
 }
 
 fn assert_query_inventory(lengths:&[usize],queries:&[usize],limits:&MicrobatchLimits,plans:&[PlannedMicrobatch]) {
@@ -77,11 +77,15 @@ fn assert_query_inventory(lengths:&[usize],queries:&[usize],limits:&MicrobatchLi
             real_t=real_t.max(tokens);real_q=real_q.max(slots);
             for &index in row {seen[index]+=1;}
         }
-        assert_eq!(plan.tokens,real_t.div_ceil(256)*256);
+        let padded_tokens=(real_t.div_ceil(limits.length_bucket)*limits.length_bucket)
+            .min(limits.max_document_tokens.min(limits.max_padded_tokens));
+        assert_eq!(plan.tokens,padded_tokens);
         assert_eq!(plan.slots_per_row,dre_relations::query_axis_bucket(real_q));
-        let fits=plan.placement.len()<=limits.max_padded_tokens/plan.tokens
-            &&(plan.slots_per_row==0||plan.placement.len()<=limits.max_padded_slots/plan.slots_per_row);
-        if !fits {
+        assert!(plan.placement.len()<=limits.max_padded_tokens/plan.tokens);
+        let documents=plan.placement.iter().flatten().collect::<Vec<_>>();
+        let longest=documents.iter().map(|&&index|lengths[index]).max().unwrap();
+        assert!(documents.len()<=limits.max_padded_tokens/longest);
+        if plan.slots_per_row!=0&&plan.placement.len()>limits.max_padded_slots/plan.slots_per_row {
             assert!(plan.oversized_document);assert_eq!(plan.placement.len(),1);assert_eq!(plan.placement[0].len(),1);
         }
     }
@@ -89,7 +93,7 @@ fn assert_query_inventory(lengths:&[usize],queries:&[usize],limits:&MicrobatchLi
 }
 
 #[test]
-fn exp004_cross_shape_regrouping_reaches_two_smoke_class_batches_without_query_loss() {
+fn exp004_cross_shape_regrouping_keeps_dense_smoke_rows_and_isolates_the_short_outlier() {
     // Per-row values reproduce the saved smoke group totals and shape classes, not individual documents.
     let mut first_lengths=vec![506,506,480];first_lengths.extend([477;11]);first_lengths.extend([455,504,469]);
     let mut first_queries=vec![260,258,196,175];first_queries.extend([167;10]);first_queries.extend([81,25,9]);
@@ -98,11 +102,11 @@ fn exp004_cross_shape_regrouping_reaches_two_smoke_class_batches_without_query_l
     let mut limits=limits();limits.row_slots=2048;limits.max_padded_slots=8192;
     for (lengths,queries,mut shapes,dense_members) in [
         (first_lengths,first_queries,vec![(2,512,512),(16,512,256)],vec![0,1]),
-        (second_lengths,second_queries,vec![(4,512,2048),(16,512,512)],vec![0,1,2,3]),
+        (second_lengths,second_queries,vec![(1,64,128),(4,512,2048),(16,512,512)],vec![0,1,2,3]),
     ] {
         let plans=plan_query_microbatches(&lengths,&queries,&limits).unwrap();
         assert_query_inventory(&lengths,&queries,&limits,&plans);
-        assert_eq!(plans.len(),2);
+        assert_eq!(plans.len(),shapes.len());
         assert!(plans.iter().flat_map(|plan|&plan.placement).all(|row|row.len()<=1));
         let mut actual=plans.iter().map(|plan|(plan.placement.len(),plan.tokens,plan.slots_per_row)).collect::<Vec<_>>();
         actual.sort_unstable();shapes.sort_unstable();assert_eq!(actual,shapes);
@@ -110,8 +114,9 @@ fn exp004_cross_shape_regrouping_reaches_two_smoke_class_batches_without_query_l
         let mut members=dense.placement.iter().flatten().copied().collect::<Vec<_>>();
         members.sort_unstable();
         assert_eq!(members,dense_members,"the densest row shares its batch with the next-highest query rows");
-        let sparse=plans.iter().find(|plan|!plan.placement.iter().flatten().any(|&index|index==0)).unwrap();
-        assert_eq!(sparse.placement.iter().filter(|row|!row.is_empty()).count(),lengths.len()-dense_members.len(),
+        let sparse_rows=plans.iter().filter(|plan|!plan.placement.iter().flatten().any(|&index|index==0))
+            .flat_map(|plan|&plan.placement).filter(|row|!row.is_empty()).count();
+        assert_eq!(sparse_rows,lengths.len()-dense_members.len(),
             "all remaining rows must stay non-empty before physical batch padding");
         assert_eq!(plans,plan_query_microbatches(&lengths,&queries,&limits).unwrap());
     }
@@ -147,7 +152,7 @@ fn exp004_padded_batch_rows_are_empty_and_count_against_token_and_query_budgets(
     assert_query_inventory(&lengths,&queries,&limits,&plans);
     assert_eq!(plans.len(),1);assert_eq!(plans[0].placement.len(),4);
     assert_eq!(plans[0].placement[3],Vec::<usize>::new());
-    limits.max_padded_tokens=1536;
+    limits.max_padded_tokens=1152;
     let token_split=plan_query_microbatches(&lengths,&queries,&limits).unwrap();
     assert_query_inventory(&lengths,&queries,&limits,&token_split);
     assert_eq!(token_split.len(),2,"three real rows fit, but four execution rows exceed token budget");
@@ -164,7 +169,7 @@ fn dense_8896_latent_queries_survive_reduced_physical_budget_cpu() {
     use std::collections::BTreeSet;
 
     // Generic planner stress, not recovered documents or the production Q formula:
-    // preserve the 8,896 latent-query B16/T512/Q1024 shape while changing physical grouping.
+    // Preserve all 8,896 latent queries while changing physical grouping.
     let lengths=[350;16];
     let queries=[556;16];
     assert_eq!(queries.iter().sum::<usize>(),8896);
@@ -172,7 +177,7 @@ fn dense_8896_latent_queries_survive_reduced_physical_budget_cpu() {
     let original=plan_query_microbatches(&lengths,&queries,&limits).unwrap();
     assert_query_inventory(&lengths,&queries,&limits,&original);
     assert_eq!(original.len(),1);
-    assert_eq!((original[0].placement.len(),original[0].tokens,original[0].slots_per_row),(16,512,1024));
+    assert_eq!((original[0].placement.len(),original[0].tokens,original[0].slots_per_row),(16,384,1024));
 
     let inventory=|physical:&[PlannedMicrobatch]| {
         let mut result=BTreeSet::new();
@@ -208,7 +213,7 @@ fn dense_8896_latent_queries_survive_reduced_physical_budget_cpu() {
     assert_eq!(smaller.len(),2);
     for batch in &smaller {
         assert!(batch.placement.len()*batch.slots_per_row<=8192);
-        assert_eq!((batch.placement.len(),batch.tokens,batch.slots_per_row),(8,512,1024));
+        assert_eq!((batch.placement.len(),batch.tokens,batch.slots_per_row),(8,384,1024));
     }
     assert_eq!(inventory(&smaller),before,"every latent query identity must survive physical replanning");
 }
