@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::config::OntologyConfig;
 use crate::data::Record;
 use crate::text::{TokenizedSource, raw_to_tokens};
-use super::production_recovery::{RecoveryJournal, document_identity};
+use super::production_recovery::RecoveryJournal;
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
 const SOURCES: [(&str, f64); 5] = [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)];
@@ -680,25 +680,22 @@ impl LoaderCore {
         }
         let recovered = RecoveryJournal::read(state.config.allocation_recovery.as_deref())?;
         state.allocation_recovery.merge(recovered)?;
+        if !state.allocation_recovery.skipped_documents.is_empty() {
+            return Err(format!(
+                "refusing to silently drop {} document(s) recorded in allocation_recovery.skipped_documents; fix the OOM cause and clear skipped_documents before resuming",
+                state.allocation_recovery.skipped_documents.len()
+            ));
+        }
+        // `cached_inventory` above already verified every shard's (canonical path, size, mtime) -> sha256
+        // against `state.shards`, avoiding a redundant single-threaded multi-GB re-hash on restart.
         let mut readers = Vec::new();
-        let mut buffer = [0u8; 65536];
         for (i, (shard, position)) in state.shards.iter().zip(&state.positions).enumerate() {
             if position.shard_index != i || position.byte_offset > shard.bytes || position.line_offset > shard.records {
                 return Err("invalid committed shard position".into());
             }
-            let mut file = File::open(&shard.path).map_err(|e| format!("{}: {e}", shard.path.display()))?;
+            let file = File::open(&shard.path).map_err(|e| format!("{}: {e}", shard.path.display()))?;
             let length = file.metadata().map_err(|e| e.to_string())?.len();
             if length != shard.bytes { return Err(changed(&shard.path, format!("now has {length} bytes"), shard.bytes, &shard.sha256)); }
-            let mut hash = Sha256::new();
-            loop {
-                let count = file.read(&mut buffer).map_err(|e| format!("{}: {e}", shard.path.display()))?;
-                if count == 0 { break; }
-                hash.update(&buffer[..count]);
-            }
-            let current = format!("{:x}", hash.finalize());
-            if current != shard.sha256 {
-                return Err(changed(&shard.path, format!("now has sha256 {current}"), shard.bytes, &shard.sha256));
-            }
             readers.push(BufReader::new(file));
         }
         let mut language_weights = vec![0.0; state.shards.len()];
@@ -741,11 +738,10 @@ impl LoaderCore {
         for (reader, position) in readers.iter_mut().zip(&state.positions) {
             reader.seek(SeekFrom::Start(position.byte_offset)).map_err(|e| e.to_string())?;
         }
-        if !state.allocation_recovery.skipped_documents.is_empty() || pool.trusted.is_some() {
+        if pool.trusted.is_some() {
             let mut retained = Vec::with_capacity(bucket.len());
             for item in bucket {
-                if !record_partition_skip(&mut state,&item.example,pool.trusted.as_deref())
-                    && !record_allocation_skip(&mut state, &item.example) {
+                if !record_partition_skip(&mut state,&item.example,pool.trusted.as_deref()) {
                     retained.push(item);
                     continue;
                 }
@@ -887,7 +883,6 @@ impl LoaderCore {
                 *self.state.realized.skipped.entry("no_annotated_candidates_unknown_not_negative".into()).or_default() += 1;
                 continue;
             }
-            if record_allocation_skip(&mut self.state, &example) { continue; }
             let tokens = example.tokenized.len() as u64;
             self.state.positions[index].documents += 1;
             self.state.positions[index].tokens += tokens;
@@ -957,16 +952,6 @@ fn record_partition_skip(state:&mut LoaderState,example:&ProductionExample,inven
     if !inventory.is_some_and(|inventory|inventory.excludes_training(&example.record)) {return false;}
     *state.realized.skipped.entry("held_out_trusted_scoring_text".into()).or_default() += 1;
     *state.realized.excluded_scoring_records.entry(example.record.sha256()).or_default() += 1;
-    true
-}
-
-fn record_allocation_skip(state: &mut LoaderState, example: &ProductionExample) -> bool {
-    if state.allocation_recovery.skipped_documents.is_empty() { return false; }
-    let hash = document_identity(example);
-    let Some(reason) = state.allocation_recovery.skipped_documents.get(&hash) else { return false; };
-    eprintln!("{}", serde_json::json!({"kind":"oom_document_skip","document_hash":hash,"reason":reason,
-        "source":example.record.source,"language":example.record.language,"tokens":example.tokenized.len()}));
-    *state.realized.skipped.entry("allocator_refusal_single_document".into()).or_default() += 1;
     true
 }
 

@@ -1119,7 +1119,7 @@ fn relations_once_per_update_equal_a_pass_per_microbatch(device:Device,real_enco
         relations.add(objective.relation_gradient.take());
         objective
     }).collect::<Vec<_>>();
-    let encoder=relations.backward(model).expect("the definitions receive a gradient");
+    let encoder=relations.backward(model,definitions).expect("the definitions receive a gradient");
     let mismatches=Mismatches::new(2e-5);
     for (micro,(a,b)) in reference.iter().zip(&once).enumerate() {
         mismatches.close(&host(a.total.clone().inner()),&host(b.total.clone().inner()),&format!("microbatch {micro} total"));

@@ -198,8 +198,9 @@ impl RecoveryJournal {
 
     fn record(&mut self, active: &ActiveBatch, reason: &str) -> serde_json::Value {
         if let Some(document) = &active.single_document {
-            self.skipped_documents.insert(document.clone(), reason.into());
-            serde_json::json!({"kind":"oom_recovery","action":"exclude_irreducible_document_on_replay",
+            // AGENTS.md Cost before build (2026-12-04): never permanently drop a document on OOM;
+            // emit diagnostics and halt cleanly so the defect is fixed before training resumes.
+            serde_json::json!({"kind":"oom_halt","action":"halt_irreducible_document",
                 "step":active.step,"batch_hash":active.hash,"document_hash":document,"reason":reason})
         } else {
             let limit = (active.documents / 2).max(1);
@@ -640,7 +641,7 @@ mod tests {
         assert_eq!(RecoveryJournal::read(Some(&path)).unwrap().batches["batch"].max_documents, 4);
         execute(true);
         let saved = RecoveryJournal::read(Some(&path)).unwrap();
-        assert!(saved.skipped_documents.contains_key("document"));
+        assert!(saved.skipped_documents.is_empty(), "single-document OOM must halt without silently dropping a document");
         assert_eq!(saved.batches["batch"].max_documents, 4);
         fs::remove_dir_all(root).unwrap();
     }

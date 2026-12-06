@@ -252,6 +252,7 @@ impl SourcePointerContext {
         context.h_final = self.h_final.clone().inner();
         context.values = self.values.clone().inner();
         context.outside = self.outside.clone().inner();
+        context.source_missing = self.source_missing.clone().inner();
         context.query_missing=self.query_missing.clone().inner();
         context.byte_outside = self.byte_outside.clone().inner();
         context.offset_features = self.offset_features.clone().inner();

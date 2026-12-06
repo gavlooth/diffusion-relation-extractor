@@ -180,12 +180,13 @@ fn fresh_process_policy_persists_progressive_plans_without_reusing_accumulators_
                 assert_eq!(saved,previous,"execution faults must not change allocation recovery");
                 break;
             }
-            assert!(saved.has_progressed_from(&previous),"exit70 must always carry durable replay progress");
             if expected_documents>1 {
+                assert!(saved.has_progressed_from(&previous),"splittable exit70 must carry durable replay progress");
                 assert_eq!(saved.batches.values().next().unwrap().max_documents,expected_documents/2);
                 assert!(saved.skipped_documents.is_empty(),"splitting must never exclude a document");
             } else {
-                assert_eq!(saved.skipped_documents.len(),1,"only the clean fresh-process singleton refusal can exclude");
+                assert!(!saved.has_progressed_from(&previous),"singleton OOM must halt cleanly without silent document exclusion");
+                assert!(saved.skipped_documents.is_empty(),"singleton OOM must never exclude a document");
             }
             previous=saved;
         }

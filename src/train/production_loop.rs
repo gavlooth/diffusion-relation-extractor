@@ -145,25 +145,30 @@ pub(crate) fn seed(base:u64,step:usize,micro:usize)->u64 {
     x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb);x^(x>>31)
 }
 
-/// Rates of the parameter groups outside the network's schedule (soft-mask scalars and κ, gate
-/// head), set from the update's step before every optimizer step.
-static GROUP_RATES:[AtomicU64;2]=[AtomicU64::new(0),AtomicU64::new(0)];
+/// Per-optimizer-instance rates for parameter groups outside the network's schedule
+/// (soft-mask scalars and κ, gate head), updated before every optimizer step without
+/// process-global mutable state.
+#[derive(Clone, Default)]
+pub(crate) struct GroupRates(Arc<[AtomicU64;2]>);
+impl GroupRates {
+    fn new()->Self {Self(Arc::new([AtomicU64::new(0),AtomicU64::new(0)]))}
+    fn set(&self,optimizer:&OptimizerConfig,step:usize,total_steps:usize)->[f64;2] {
+        let rates=[optimizer.constant_rate_at(optimizer.soft_mask_learning_rate,step,total_steps),
+            optimizer.constant_rate_at(GATE_LEARNING_RATE,step,total_steps)];
+        for (slot,rate) in self.0.iter().zip(rates) {slot.store(rate.to_bits(),Ordering::Relaxed);}
+        rates
+    }
+}
 /// The registered own/forward mix of own-trajectory exposure (H070; production_triplet's draw).
 pub(crate) const REGISTERED_OWN_PROBABILITY:f64=0.5;
 const SOFT_MASK_GROUP:usize=0;const GATE_GROUP:usize=1;
-fn set_group_rates(optimizer:&OptimizerConfig,step:usize,total_steps:usize)->[f64;2] {
-    let rates=[optimizer.constant_rate_at(optimizer.soft_mask_learning_rate,step,total_steps),
-        optimizer.constant_rate_at(GATE_LEARNING_RATE,step,total_steps)];
-    for (slot,rate) in GROUP_RATES.iter().zip(rates) {slot.store(rate.to_bits(),Ordering::Relaxed);}
-    rates
-}
 /// AdamW at its group's warm-up-then-constant rate instead of the network's schedule.
 #[derive(Clone)]
-struct GroupAdamW(AdamW,usize);
+struct GroupAdamW(AdamW,Arc<[AtomicU64;2]>,usize);
 impl Optimizer for GroupAdamW {
     type State<const D:usize>=<AdamW as Optimizer>::State<D>;
     fn step<const D:usize>(&self,_scheduled:f64,tensor:Tensor<D>,grad:Tensor<D>,state:Option<Self::State<D>>)->(Tensor<D>,Option<Self::State<D>>) {
-        self.0.step(f64::from_bits(GROUP_RATES[self.1].load(Ordering::Relaxed)),tensor,grad,state)
+        self.0.step(f64::from_bits(self.1[self.2].load(Ordering::Relaxed)),tensor,grad,state)
     }
     fn to_device<const D:usize>(state:Self::State<D>,device:&Device)->Self::State<D> {AdamW::to_device(state,device)}
 }
@@ -185,16 +190,20 @@ static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^deno
 /// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars and the
 /// gate head at their own rates without weight decay outside the clip, and the encoder's Lngram
 /// tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
-pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
+pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleOptimizer,GroupRates) {
+    let rates=GroupRates::new();
     let adam=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
         .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
     let optimizer=adam.init()
-        .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),SOFT_MASK_GROUP),None)
-        .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),GATE_GROUP),None);
-    if !config.lngram_tables_reference_rule {return optimizer;}
+        .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),SOFT_MASK_GROUP),None)
+        .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None);
+    if !config.lngram_tables_reference_rule {return (optimizer,rates);}
     static TABLES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
         r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$").expect("Lngram parameter paths"));
-    optimizer.with_group((*TABLES).clone(),LngramTableAdamW(adam.with_weight_decay(crate::config::LNGRAM_TABLE_WEIGHT_DECAY as f32).build()),None)
+    (optimizer.with_group((*TABLES).clone(),LngramTableAdamW(adam.with_weight_decay(crate::config::LNGRAM_TABLE_WEIGHT_DECAY as f32).build()),None),rates)
+}
+pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
+    production_optimizer_with_rates(config).0
 }
 /// Parameters outside the global clip: the soft-mask scalars, κ and the gate head.
 // Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, and router parameters use separate un-decayed rates outside the neural global clip; the observed ~1e-3 clip scale drove these Adam gradients into ε's regime.
@@ -581,9 +590,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut checked_negatives=options.checked_training_negatives.as_ref()
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
     let checked_negative_count=checked_negatives.as_ref().map_or(0,|input|input.assertions);
+    // `freeze_encoder` freezes only the source encoder backbone and its bank projection;
+    // head-side relation definition adaptation (`pool`, `norm`, `projection`) stays trainable.
     model.encoder=model.encoder.set_require_grad(!config.train.freeze_encoder);
     model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(!config.train.freeze_encoder);
-    model.relation_definition_projection=model.relation_definition_projection.set_require_grad(!config.train.freeze_encoder);
+    model.relation_definition_pool=model.relation_definition_pool.set_require_grad(true);
+    model.relation_definition_norm=model.relation_definition_norm.set_require_grad(true);
+    model.relation_definition_projection=model.relation_definition_projection.set_require_grad(true);
     let limits=options.packing_limits(&config);
     let data_phase=profile::phase("data_setup",||device.clone());
     let mut loader=if state.loader.is_null(){Loader::new(loader_config.clone(),&config.ontology)?}else{
@@ -601,7 +614,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     state.validation_identity=identity;
     drop(data_phase);
     let pad=tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
-    let mut optimizer=production_optimizer(&config.train.optimizer);
+    let (mut optimizer,optimizer_rates)=production_optimizer_with_rates(&config.train.optimizer);
     if latest.exists(){let _phase=profile::phase("optimizer.load",||device.clone());
         optimizer=optimizer.load(latest.join(OPTIMIZER_FILE)).map_err(|e|format!("optimizer load: {e:?}"))?;}
     std::fs::create_dir_all(&options.output).map_err(|e|e.to_string())?;
@@ -626,6 +639,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "max_calls":max_calls,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"replay_batch":replay.as_ref().map(|(path,_)|path),
         "readback_count_unit":"wrapped logical host download calls"}))?;
+    // Prepare static relation definitions once per run (and cache raw backbone h_final when frozen).
+    let relation_inventory={let _phase=profile::phase("relation_inventory",||device.clone());
+        model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?};
+    let cached_frozen_relation_h=config.train.freeze_encoder.then(||{
+        let _phase=profile::phase("relation_backbone_cache",||device.clone());
+        model.encode_relation_backbone(&relation_inventory).detach()
+    });
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     let fail_at_step=std::env::var(FAIL_FIRST_BATCH_AT_STEP).ok().map(|value|value.parse::<usize>()
         .map_err(|error|format!("{FAIL_FIRST_BATCH_AT_STEP}={value}: {error}"))).transpose()?;
@@ -659,8 +679,6 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             recovery.journal().batches.get(&hash),
             |_|max_slots,plan_query_microbatches)?;
         drop(planning_phase);
-        let relation_inventory={let _phase=profile::phase("relation_inventory",||device.clone());
-            model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?};
         let mut retried=state.failed_batch.is_some();
         let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
         let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
@@ -672,10 +690,16 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];
             let mut objective_failure=injected.then(||FailureKind::Injected.error(format_args!(
                 "injected failure of the first batch at step {step} ({FAIL_FIRST_BATCH_AT_STEP})")));
-            // Once per attempt, outside any microbatch: a retried attempt starts from fresh
-            // definitions and an empty gradient sum, and a failed attempt's sum is dropped with it.
+            // Share detached definition values across microbatches (releasing backbone activations
+            // before source training); head-side pooling/norm/projection always stay trainable.
+            let encode_relations=|model:&RelationExtractor|{
+                match &cached_frozen_relation_h {
+                    Some(h_final)=>model.pool_relation_definitions(h_final.clone(),&relation_inventory),
+                    None=>model.encode_prepared_relations(&relation_inventory),
+                }
+            };
             let mut relations=(!injected).then(||{let _phase=profile::phase("relation_encoder",||device.clone());
-                UpdateRelations::new(model.encode_prepared_relations(&relation_inventory),config.train.freeze_encoder)});
+                UpdateRelations::new(encode_relations(&model),false)});
             for (micro,physical) in plans.iter().enumerate().take(if injected {0} else {plans.len()}){
                 let relations=relations.as_mut().expect("an attempt that runs microbatches encodes the definitions");
                 let _micro_context=profile::phase_scope(Some(micro),None);
@@ -716,11 +740,11 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 }
                 check_phase_log(&phase_log)?;
             }
-            // The definitions' encoder backward, once, on every microbatch's gradient. Skipped when
-            // the attempt failed: its gradients are discarded and the batch retried or skipped.
+            // The definitions' backward, once, on every microbatch's summed leaf gradient.
             if objective_failure.is_none()&&let Some(relations)=relations.take(){
                 let _phase=profile::phase("relation_encoder.backward",||device.clone());
-                let grads={let _component=dre_core::profile::component("relation_backward",||device.clone());relations.backward(&model)};
+                let grads={let _component=dre_core::profile::component("relation_backward",||device.clone());
+                    relations.backward(&model,||encode_relations(&model))};
                 if let Some(grads)=grads {recovery.accumulate_microbatch(&model,&mut accumulated,grads);}
             }
             drop(relations);
@@ -781,7 +805,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             state.nonfinite_gradient_retries+=1;retried=true;
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
-        let group_rates=set_group_rates(&config.train.optimizer,step,state.total_steps);
+        let group_rates=optimizer_rates.set(&config.train.optimizer,step,state.total_steps);
         {let _phase=profile::phase("optimizer",||device.clone());
             model=optimizer.step(rate,model,grads);
             if let Some(update)=circuit_update {model=update.apply(model);}
@@ -876,7 +900,9 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
         model.encoder=model.encoder.set_require_grad(false);
         model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(false);
-        model.relation_definition_projection=model.relation_definition_projection.set_require_grad(false);
+        model.relation_definition_pool=model.relation_definition_pool.set_require_grad(true);
+        model.relation_definition_norm=model.relation_definition_norm.set_require_grad(true);
+        model.relation_definition_projection=model.relation_definition_projection.set_require_grad(true);
         let pad=bundle.tokenizer.special_id("<pad>").ok_or("profiling tokenizer has no <pad>")?;
         let mut examples={
             let _phase=profile::phase("profile.cohort_select",||device.clone());
@@ -916,8 +942,9 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "checkpoint":latest,"profile_phase_sync":options.profile_phase_sync,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
+        let cached_relation_h=model.encode_relation_backbone(&relation_inventory).detach();
         device.seed(seed(options.seed,0,0));
-        let relations=model.encode_prepared_relations(&relation_inventory);
+        let relations=model.pool_relation_definitions(cached_relation_h,&relation_inventory);
         let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relations,&device,false)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner());
@@ -1147,7 +1174,6 @@ mod phase_telemetry_tests {
         let excluded=super::super::production_data::prepare_example(pending_record,&tokenizer,&labels,old_config.max_tokens).unwrap().unwrap();
         let mut disk=RecoveryJournal::default();
         disk.batches.insert("disk-only".into(),BatchRecovery{step:18,max_documents:1,reason:"retained disk replay".into()});
-        disk.skipped_documents.insert(document_identity(&excluded),"retained irreducible exclusion".into());
         let bytes=serde_json::to_vec_pretty(&disk).unwrap();
         let old_path=previous.join(JOURNAL_FILE);let new_path=current.join(JOURNAL_FILE);
         std::fs::write(&old_path,&bytes).unwrap();
@@ -1158,14 +1184,18 @@ mod phase_telemetry_tests {
         let mut expected=saved.clone();expected.config=requested.clone();assert_eq!(relocated,expected);
         assert_eq!(std::fs::read(&old_path).unwrap(),bytes);assert_eq!(std::fs::read(&new_path).unwrap(),bytes);
         let mut uninterrupted=Loader::restore(old_config.clone(),&ontology,saved.clone()).unwrap();
-        let mut restored=Loader::restore(requested.clone(),&ontology,relocated).unwrap();
+        let mut restored=Loader::restore(requested.clone(),&ontology,relocated.clone()).unwrap();
         assert!(restored.allocation_recovery().batches.contains_key("checkpoint-only"));
         assert!(restored.allocation_recovery().batches.contains_key("disk-only"));
-        assert!(restored.allocation_recovery().skipped_documents.contains_key(&document_identity(&excluded)));
+        // Verify WP-0.2: a journal attempting to permanently drop a document is refused cleanly.
+        let mut dropping_disk=disk.clone();
+        dropping_disk.skipped_documents.insert(document_identity(&excluded),"irreducible refusal".into());
+        std::fs::write(&new_path,serde_json::to_vec_pretty(&dropping_disk).unwrap()).unwrap();
+        assert!(matches!(Loader::restore(requested.clone(),&ontology,relocated), Err(ref e) if e.contains("refusing to silently drop")));
+        std::fs::write(&new_path,&bytes).unwrap();
         for _ in 0..3{
             let left=uninterrupted.next_batch().unwrap();let right=restored.next_batch().unwrap();
             assert_eq!(left.iter().map(|example|example.record.clone()).collect::<Vec<_>>(),right.iter().map(|example|example.record.clone()).collect::<Vec<_>>());
-            assert!(right.iter().all(|example|example.record.id!=excluded.record.id));
             let left=uninterrupted.snapshot();let mut right=restored.snapshot();right.config=left.config.clone();
             assert_eq!(left,right,"relocation must retain pending references, recovery accounting, RNG and all loader clocks");
         }
@@ -1346,8 +1376,11 @@ mod parameter_group_tests {
         let kept=retain_gradients(&model,grads,&circuit_first_parameters(&model));
         assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.initial.weight.id).is_none());
         let optimizer=OptimizerConfig::new().with_warmup_steps(4);
-        assert_eq!(set_group_rates(&optimizer,0,100),[optimizer.soft_mask_learning_rate/4.0,GATE_LEARNING_RATE/4.0]);
-        assert_eq!(set_group_rates(&optimizer,50,100),[optimizer.soft_mask_learning_rate,GATE_LEARNING_RATE]);
+        let rates_a=GroupRates::new();
+        let rates_b=GroupRates::new();
+        assert_eq!(rates_a.set(&optimizer,0,100),[optimizer.soft_mask_learning_rate/4.0,GATE_LEARNING_RATE/4.0]);
+        assert_eq!(rates_b.set(&optimizer,50,100),[optimizer.soft_mask_learning_rate,GATE_LEARNING_RATE]);
+        assert_eq!(f64::from_bits(rates_a.0[SOFT_MASK_GROUP].load(Ordering::Relaxed)),optimizer.soft_mask_learning_rate/4.0,"per-optimizer rates stay isolated");
         let transition=|model:&RelationExtractor|model.denoiser.gate_head.transition.weight.val().into_data().to_vec::<f32>().unwrap();
         let mut grid=model.clone();
         grid.denoiser.gate_head.transition.weight=grid.denoiser.gate_head.transition.weight.clone().map(|value|value.ones_like());

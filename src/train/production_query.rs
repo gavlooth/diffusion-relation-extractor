@@ -183,15 +183,17 @@ impl JointObjective {
 }
 
 /// The relation definitions, encoded once per update attempt. Every microbatch reads the same
-/// encoder output through one gradient leaf; the encoder's backward runs once, on the sum of the
-/// microbatches' gradients in that leaf. Σ_m Jᵀg_m = Jᵀ Σ_m g_m: the same gradients as one encoder
-/// pass per microbatch, up to f32 summation order. Frozen definitions carry no gradient.
-pub(crate) struct UpdateRelations {encoded:Tensor<2>,leaf:Tensor<2>,gradient:Option<Tensor<2>>}
+/// detached definition values through one gradient leaf; the definition activations are released
+/// before source microbatches run, and rebuilt once on the summed leaf gradient at the end of the
+/// update (`Σ_m Jᵀg_m = Jᵀ Σ_m g_m`). Frozen-backbone runs cache the encoder backbone `h_final`
+/// once per run and recompute only the lightweight head-side pooling/norm/projection.
+pub(crate) struct UpdateRelations {leaf:Tensor<2>,gradient:Option<Tensor<2>>}
 impl UpdateRelations {
-    /// `encoded`: the definitions through the encoder (`RelationExtractor::encode_prepared_relations`).
+    /// `encoded`: the definitions through the encoder/pooling (`RelationExtractor::encode_prepared_relations`
+    /// or `pool_relation_definitions`). Releases the definition activation graph immediately.
     pub(crate) fn new(encoded:Tensor<2>,frozen:bool)->Self {
-        let leaf=if frozen||!encoded.is_tracked() {encoded.clone().detach()} else {encoded.clone().detach().require_grad()};
-        Self {encoded,leaf,gradient:None}
+        let leaf=if frozen||!encoded.is_tracked() {encoded.detach()} else {encoded.detach().require_grad()};
+        Self {leaf,gradient:None}
     }
     /// The definitions every objective of the update reads.
     pub(crate) fn leaf(&self)->&Tensor<2> {&self.leaf}
@@ -201,11 +203,12 @@ impl UpdateRelations {
             self.gradient=Some(match self.gradient.take() {Some(sum)=>sum+gradient,None=>gradient});
         }
     }
-    /// The encoder's backward on the summed leaf gradient: its parameters' gradients, None when no
-    /// microbatch gave one.
-    pub(crate) fn backward(self,model:&RelationExtractor)->Option<GradientsParams> {
+    /// Recompute the definition graph once on the summed leaf gradient: returns parameter gradients,
+    /// or `None` when no microbatch produced a leaf gradient.
+    pub(crate) fn backward<F:FnOnce()->Tensor<2>>(self,model:&RelationExtractor,recompute:F)->Option<GradientsParams> {
         let gradient=self.gradient?;
-        Some(GradientsParams::from_grads((self.encoded*gradient).sum().backward(),model))
+        let encoded=recompute();
+        Some(GradientsParams::from_grads((encoded*gradient).sum().backward(),model))
     }
 }
 pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {

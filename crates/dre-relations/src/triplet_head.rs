@@ -97,8 +97,8 @@ pub struct CountLawInput {
     pub prior_log_masses:Vec<f64>,
 }
 
-/// The prior log mass of padding past a row's support in a batched count law: no mass after the softmax.
-const COUNT_PADDING_LOG_MASS:f32=-1e30;
+/// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
+const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
 const REMASK_FEATURES_PER_FIELD:usize=7;
 
 fn held_remask_features(log_p:f64)->[f32;2] {

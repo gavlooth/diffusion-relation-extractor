@@ -34,7 +34,12 @@ pub struct PreparedRelationInventory {
     input:Tensor<2,Int>,
     layout:BatchLayout,
     owners:Tensor<1,Int>,
-    counts:Tensor<2>,
+    /// Per-definition flat token gather indices `[count * longest]` and invalid mask `[count, longest]`
+    /// for numerically stable per-definition max-shifted softmax without clamping.
+    gather_indices:Tensor<1,Int>,
+    gather_invalid:Tensor<2,Bool>,
+    count:usize,
+    longest:usize,
 }
 #[derive(Debug,Serialize)]
 pub struct ParameterInventory {
@@ -126,34 +131,56 @@ impl RelationExtractor {
         let rows=lengths.len();
         let mut ids=vec![pad as i32;rows*tokens];
         let mut owners=vec![0i32;rows*tokens];
+        let mut gather_indices=vec![0i32;inventory*longest];
+        let mut gather_invalid=vec![true;inventory*longest];
         for (index,(sequence,&(row,start))) in sequences.iter().zip(&placements).enumerate(){
             let owner=i32::try_from(index).map_err(|_|"relation inventory exceeds tensor index range")?;
             for (column,&id) in sequence.iter().enumerate(){
-                ids[row*tokens+start+column]=id as i32;owners[row*tokens+start+column]=owner;
+                let flat=row*tokens+start+column;
+                ids[flat]=id as i32;owners[flat]=owner;
+                gather_indices[index*longest+column]=i32::try_from(flat).map_err(|_|"relation token index overflow")?;
+                gather_invalid[index*longest+column]=false;
             }
         }
         let layout=BatchLayout::new(dre_core::DocumentLayout::packed(lengths,tokens),device);
         let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[rows,tokens]),device);
         let owners=Tensor::<1,Int>::from_data(TensorData::new(owners,[rows*tokens]),device);
-        let counts=Tensor::<2>::from_data(TensorData::new(sequences.iter().map(|s|s.len() as f32).collect::<Vec<_>>(),[inventory,1]),device);
-        Ok(PreparedRelationInventory {input,layout,owners,counts})
+        let gather_indices=Tensor::<1,Int>::from_data(TensorData::new(gather_indices,[inventory*longest]),device);
+        let gather_invalid=Tensor::<2,Bool>::from_bool(TensorData::new(gather_invalid,[inventory,longest]),device);
+        Ok(PreparedRelationInventory {input,layout,owners,gather_indices,gather_invalid,count:inventory,longest})
     }
-    /// The definitions through the encoder, learned attention-pooled per definition, RmsNormed and projected.
-    pub fn encode_prepared_relations(&self,inventory:&PreparedRelationInventory)->Tensor<2> {
-        let encoded=self.encode(&inventory.input,&inventory.layout);
-        let [rows,tokens,hidden]=encoded.h_final.dims();
-        let count=inventory.counts.dims()[0];
-        let device=&inventory.input.device();
-        let flat_h=encoded.h_final.reshape([rows*tokens,hidden]);
+    /// Run only the source encoder backbone on the prepared relation definitions (`h_final [rows, tokens, hidden]`).
+    /// When `freeze_encoder == true`, callers can cache this detached tensor once per run.
+    pub fn encode_relation_backbone(&self,inventory:&PreparedRelationInventory)->Tensor<3> {
+        self.encode(&inventory.input,&inventory.layout).h_final
+    }
+    /// Learned per-definition max-shifted attention pooling, RmsNorm and projection over backbone `h_final`.
+    pub fn pool_relation_definitions(&self,h_final:Tensor<3>,inventory:&PreparedRelationInventory)->Tensor<2> {
+        let [rows,tokens,hidden]=h_final.dims();
+        let count=inventory.count;
+        let device=&h_final.device();
+        let flat_h=h_final.reshape([rows*tokens,hidden]);
         let invalid=inventory.layout.valid.clone().reshape([rows*tokens]).lower_elem(0.5);
-        let scores=self.relation_definition_pool.forward(flat_h.clone()).reshape([rows*tokens]).clamp(-20.0,20.0);
-        let weights=scores.exp().mask_fill(invalid,0.0);
+        let scores=self.relation_definition_pool.forward(flat_h.clone()).reshape([rows*tokens]);
+        // Exact per-definition max-shifted softmax: invariant under arbitrary constant score shifts,
+        // no hard clamp, and zero NaN backward on padded positions.
+        let def_max=scores.clone().select(0,inventory.gather_indices.clone())
+            .reshape([count,inventory.longest])
+            .mask_fill(inventory.gather_invalid.clone(),f32::NEG_INFINITY)
+            .max_dim(1).squeeze_dim::<1>(1);
+        let shifted=(scores-def_max.select(0,inventory.owners.clone())).mask_fill(invalid.clone(),0.0);
+        let weights=shifted.exp().mask_fill(invalid,0.0);
         let weight_sums=Tensor::<1>::zeros([count],device)
             .select_assign(0,inventory.owners.clone(),weights.clone(),IndexingUpdateOp::Add).clamp_min(1e-12);
         let norm_weights=(weights/weight_sums.select(0,inventory.owners.clone())).reshape([rows*tokens,1]);
         let pooled=Tensor::<2>::zeros([count,hidden],device)
             .select_assign(0,inventory.owners.clone(),flat_h*norm_weights,IndexingUpdateOp::Add);
         self.relation_definition_projection.forward(self.relation_definition_norm.forward(pooled))
+    }
+    /// The definitions through the encoder, learned attention-pooled per definition, RmsNormed and projected.
+    pub fn encode_prepared_relations(&self,inventory:&PreparedRelationInventory)->Tensor<2> {
+        let h_final=self.encode_relation_backbone(inventory);
+        self.pool_relation_definitions(h_final,inventory)
     }
     /// Single-call consumers use the same prepared-inventory implementation.
     pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
@@ -217,5 +244,44 @@ mod tests {
         assert_eq!(cache.relay_docs_per_row,2);
         assert_eq!(cache.projected_relays.unwrap().dims(),[3,16,hidden]);
         device.sync().unwrap();
+    }
+
+    #[test]
+    fn pool_relation_definitions_is_shift_invariant_and_trains_under_frozen_backbone_cpu() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            crate::config::TextConfig::new("fixture.model".into(),"0".repeat(64),32),
+            crate::OntologyConfig::synthetic(),
+        );
+        let device=Device::ndarray().autodiff();
+        let mut model=config.init(&device).unwrap();
+        let hidden=config.denoiser.hidden;
+        let layout=BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2,3]],6),&device);
+        let owners=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,0,1,1,1,0],[6]),&device);
+        let gather_indices=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,1,0,2,3,4],[6]),&device);
+        let gather_invalid=Tensor::<2,Bool>::from_bool(TensorData::new(vec![false,false,true,false,false,false],[2,3]),&device);
+        let inventory=PreparedRelationInventory {
+            input:Tensor::<2,Int>::zeros([1,6],&device),
+            layout,owners,gather_indices,gather_invalid,count:2,longest:3,
+        };
+        let h=Tensor::<3>::random([1,6,hidden],burn::tensor::Distribution::Normal(0.0,1.0),&device).detach();
+        let base=model.pool_relation_definitions(h.clone(),&inventory);
+        // Shift relation_definition_pool bias by +100.0: exact max-shifted softmax must be invariant.
+        let shifted_bias=(model.relation_definition_pool.bias.as_ref().unwrap().val()+100.0).detach();
+        model.relation_definition_pool.bias=Some(Param::from_tensor(shifted_bias));
+        let shifted=model.pool_relation_definitions(h.clone(),&inventory);
+        let diff=(base.clone()-shifted).abs().max().into_scalar::<f32>();
+        assert!(diff<1e-5,"pool_relation_definitions must be invariant under +100 score shift, got {diff}");
+        // Frozen backbone h (detached) must still train pool, norm, and projection cleanly.
+        let grads=base.powf_scalar(2.0).sum().backward();
+        let pool_g=model.relation_definition_pool.weight.grad(&grads).expect("pool grad");
+        let norm_g=model.relation_definition_norm.gamma.grad(&grads).expect("norm grad");
+        let proj_g=model.relation_definition_projection.weight.grad(&grads).expect("proj grad");
+        for (name,val) in [
+            ("pool",pool_g.powf_scalar(2.0).sum().into_scalar::<f32>()),
+            ("norm",norm_g.powf_scalar(2.0).sum().into_scalar::<f32>()),
+            ("proj",proj_g.powf_scalar(2.0).sum().into_scalar::<f32>()),
+        ] {
+            assert!(val.is_finite()&&val>0.0,"expected finite nonzero {name} gradient under frozen backbone, got {val}");
+        }
     }
 }

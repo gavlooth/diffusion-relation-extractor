@@ -132,7 +132,7 @@ impl MemoryGuard {
                     // Do not continue allocating if protection itself becomes unavailable.
                     emergency_exit();
                 }
-                thread::park_timeout(Duration::from_secs(1));
+                thread::park_timeout(Duration::from_millis(100));
             }
         }).map_err(|error| error.to_string())?;
         Ok(Self { minimum, checkpoint, finish, handle: Some(handle) })

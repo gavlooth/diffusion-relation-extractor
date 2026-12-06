@@ -685,7 +685,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let normalizer=examples.len().max(1) as f64;
     let labels=relations.dims()[0];
     let no_relation=config.no_relation_label();
-    let relations=if config.train.freeze_encoder{relations.detach()}else{relations};
+    // Keep `relations` as provided by the caller (`UpdateRelations::leaf` stays tracked so
+    // head-side `relation_definition_pool`/`norm`/`projection` train even when `freeze_encoder` is true).
+    let relations=relations.clone();
     let mut batch=Vec::new();
     for (packed,indices) in physical.placement.iter().enumerate(){
         let mut first_token=0;
