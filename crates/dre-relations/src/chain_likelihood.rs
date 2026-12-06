@@ -17,6 +17,7 @@ use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, Doc
     Intrinsic, Transfer, ValueRows, backward, complement_derivatives, complement_log_masses, endpoint_derivatives, endpoint_log_masses,
     finite_shift, forward, likelihood_forward, log_add, log_scatter, log_total, safe_log};
 use crate::chain_log_product::{log_product_derivative, log_product_derivative_with_total, log_product_masses_with_total};
+use crate::chain_partial::{paired_slot, sparse_endpoint_masses};
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
@@ -35,6 +36,8 @@ pub(crate) struct Likelihood {
     temperature: f32,
     virtual_evidence: bool,
     byte_sums: bool,
+    role_log_transitions: bool,
+    endpoint_order: Option<EndpointOrder>,
     terms: Vec<Term>,
     /// ψ of fields revealed in each term's condition carry no gradient (S2 A.1).
     masked: bool,
@@ -62,13 +65,14 @@ impl std::fmt::Debug for SharedCondition {
 
 /// Inputs: potentials ×5, tables ×5, transition/start gates, intrinsic log ρ/W,
 /// soft evidence ×5, byte log probabilities ×4, gathered tempered byte sums ×4,
-/// and the two flow perturbations. Absent inputs are `[1]` zeros.
+/// the two flow perturbations, and optional role log weights. Absent inputs are `[1]` zeros.
 const OMEGA: usize = 12;
 const VIRTUAL: usize = 14;
 const BYTES: usize = 19;
 const BYTE_SUMS: usize = 23;
 const FLOWS: usize = 27;
-const INPUTS: usize = 29;
+const ROLE_WEIGHTS: usize = 29;
+const INPUTS: usize = 30;
 
 /// Packed Eq. (9) flows: log W `[S·S]`, then log ρ `[S]`.
 fn packed_flows(states: usize) -> usize { states * states + states }
@@ -106,12 +110,13 @@ impl EventFlowLeaves {
 struct InputDerivatives {
     potentials: [Tensor<3>; CHAIN_FIELDS],
     tables: [Tensor<3>; CHAIN_FIELDS],
-    gates: Tensor<4>,
+    gates: Tensor<5>,
     initial_gates: Tensor<2>,
     bytes: [Option<Tensor<4>>; 4],
     byte_sums: [Option<Tensor<3>>; 4],
     virtual_evidence: Option<[Tensor<3>; CHAIN_FIELDS]>,
     flows: Option<Tensor<2>>,
+    role_log_transitions: Option<Tensor<4>>,
 }
 
 struct FieldDerivatives {
@@ -125,12 +130,11 @@ struct FieldDerivatives {
 /// Moves each plain slot's alias-set leaf derivative (`plain_aliases`, the leaf `inputs_with` builds)
 /// out of the token-level leaves `[D,Q,S]` into the field's alias-set entries, as a slot program's;
 /// returns the slots moved `[D,Q,1]`.
-fn plain_alias_rows(evidence: &[ChainEvidence], inputs: &ChainInputs, leaves: &Tensor<3>, field: usize,
+fn plain_alias_rows(evidence: &[ChainEvidence], leaves: &Tensor<3>, field: usize,
     rows: &mut Option<EndpointComplementDerivatives>) -> Option<Tensor<3, Bool>> {
     let [documents, slots, states] = leaves.dims();
     let device = leaves.device();
-    let plain: Vec<bool> = inputs.programs.iter().map(Option::is_none).collect();
-    let entries = if field == RELATION { Vec::new() } else { plain_aliases(evidence, &plain, field) };
+    let entries = if field == RELATION { Vec::new() } else { plain_aliases(evidence, field) };
     if entries.is_empty() { return None; }
     let flat: Vec<usize> = entries.iter().map(|&(d, slot, _, _)| d * slots + slot).collect();
     let moved = leaves.clone().reshape([documents * slots, states])
@@ -146,6 +150,26 @@ fn plain_alias_rows(evidence: &[ChainEvidence], inputs: &ChainInputs, leaves: &T
     let mut replaced = vec![false; documents * slots];
     for &at in &flat { replaced[at] = true; }
     Some(crate::plan::boolean(replaced, [documents, slots, 1], &device))
+}
+
+fn endpoint_batches<'a>(rows: &'a EndpointComplementDerivatives, evidence: &[ChainEvidence])
+    -> impl Iterator<Item = (bool, Vec<AliasEntry<'a>>, Tensor<2>)> {
+    let mut dense = Vec::new();
+    let mut sparse = Vec::new();
+    for (index, (d, q, points, except)) in rows.entries.iter().enumerate() {
+        let structured = !*except && paired_slot(&evidence[*d], *q);
+        let batch = if structured { &mut sparse } else { &mut dense };
+        batch.push((index, (*d, *q, points.as_slice(), *except)));
+    }
+    [(false, dense), (true, sparse)].into_iter().filter(|(_, batch)| !batch.is_empty())
+        .map(move |(sparse, batch)| {
+            let (indices, entries): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+            let derivative = if entries.len() == rows.entries.len() { rows.derivative.clone() } else {
+                let at = crate::plan::int(indices.iter().map(|&i| i as i32).collect(), [indices.len()], &rows.derivative.device());
+                rows.derivative.clone().select(0, at)
+            };
+            (sparse, entries, derivative)
+        })
 }
 
 impl ChainCall {
@@ -181,6 +205,7 @@ impl ChainCall {
                 byte_sums: [None, None, None, None],
                 virtual_evidence: self.virtual_evidence.as_ref().map(|v| v.values.each_ref().map(zero)),
                 flows: flows.then(|| Tensor::zeros([documents, packed_flows(states)], &device)),
+                role_log_transitions: None,
             });
         }
         let mut inputs = self.inputs_with(evidence, condition, banks, None);
@@ -206,7 +231,7 @@ impl ChainCall {
         let mut endpoint_rows = derivatives.endpoint_complements;
         let mut endpoint_values = derivatives.endpoint_values;
         let aliases: [Option<Tensor<3, Bool>>; CHAIN_FIELDS] = std::array::from_fn(|field|
-            plain_alias_rows(evidence, inputs, &derivatives.leaves[field], field, &mut endpoint_rows[field]));
+            plain_alias_rows(evidence, &derivatives.leaves[field], field, &mut endpoint_rows[field]));
         let field = |field: usize| {
             let bank = &banks[field];
             let classes = classes[field];
@@ -296,33 +321,56 @@ impl ChainCall {
                 sum_derivative = Some(token.neg());
             }
             if let Some(endpoint) = endpoint_rows[field].take() {
-                // Every alias-set entry at once (one product derivative per document).
                 let count = endpoint.entries.len();
-                let entries: Vec<AliasEntry> = endpoint.entries.iter()
-                    .map(|(d, q, points, except)| (*d, *q, points.as_slice(), *except)).collect();
-                let (entry_token, masses, entry_table) = endpoint_derivatives(bank, &entries, endpoint.derivative.clone());
+                let byte_classes = self.byte_log_probabilities[field - 1].dims()[3];
+                let add = burn::tensor::IndexingUpdateOp::Add;
+                let slot_at = |entries: &[AliasEntry]| crate::plan::int(
+                    entries.iter().map(|(d, q, _, _)| (d * slots + q) as i32).collect(), [entries.len()], &device);
+                for (sparse, entries, incoming) in endpoint_batches(&endpoint, evidence) {
+                    let (token, mass) = if sparse {
+                        let mut table_rows = Some(table.reshape([documents * classes, states]));
+                        let mut indices = Vec::new();
+                        let mut parts = Vec::new();
+                        sparse_endpoint_masses(bank, &entries, incoming, false, |points, mass| {
+                            let at = crate::plan::int(points.iter().map(|&(d, _, p)| (d * classes + p.token) as i32)
+                                .collect(), [points.len()], &device);
+                            table_rows = Some(table_rows.take().expect("table gradient").select_assign(0, at, mass.clone(), add));
+                            indices.extend(points.iter().map(|&(d, q, p)| ((d * slots + q) * classes + p.token) * byte_classes + p.byte_offset));
+                            parts.push(mass.sum_dim(1).reshape([points.len()]));
+                        });
+                        table = table_rows.expect("table gradient").reshape([documents, classes, states]);
+                        if parts.is_empty() { continue; }
+                        let at = crate::plan::int(indices.iter().map(|&i| i as i32).collect(), [indices.len()], &device);
+                        let mass = Tensor::<1>::zeros([documents * slots * classes * byte_classes], &device)
+                            .select_assign(0, at, Tensor::cat(parts, 0), add)
+                            .reshape([documents, slots, classes, byte_classes]);
+                        (mass.clone().sum_dim(3).reshape([documents, slots, classes]), mass)
+                    } else {
+                        let (token, mass, entry_table) = endpoint_derivatives(bank, &entries, incoming);
+                        table = table + entry_table;
+                        let at = slot_at(&entries);
+                        let token = Tensor::<2>::zeros([documents * slots, classes], &device)
+                            .select_assign(0, at.clone(), token, add).reshape([documents, slots, classes]);
+                        let mass = Tensor::<2>::zeros([documents * slots, classes * byte_classes], &device)
+                            .select_assign(0, at, mass.reshape([entries.len(), classes * byte_classes]), add)
+                            .reshape([documents, slots, classes, byte_classes]);
+                        (token, mass)
+                    };
+                    score = score + token.clone();
+                    sum_derivative = Some(match sum_derivative.take() {
+                        Some(sum) => sum - token,
+                        None => token.neg(),
+                    });
+                    let scaled = mass / f64::from(self.temperature);
+                    byte_derivative = Some(match byte_derivative.take() {
+                        Some(prev) => prev + scaled,
+                        None => scaled,
+                    });
+                }
                 let at = crate::plan::int(endpoint.entries.iter().map(|(d, q, _, _)| (d * slots + q) as i32).collect(),
                     [count], &device);
-                let add = burn::tensor::IndexingUpdateOp::Add;
-                let token = Tensor::<2>::zeros([documents * slots, classes], &device)
-                    .select_assign(0, at.clone(), entry_token.clone(), add).reshape([documents, slots, classes]);
-                score = score + token.clone();
-                sum_derivative = Some(match sum_derivative.take() {
-                    Some(sum) => sum - token,
-                    None => token.neg(),
-                });
-                table = table + entry_table;
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
-                    .select_assign(0, at.clone(), endpoint.derivative.neg(), add).reshape([documents, slots, states]);
-                let byte_classes = self.byte_log_probabilities[field - 1].dims()[3];
-                let mass = Tensor::<2>::zeros([documents * slots, classes * byte_classes], &device)
-                    .select_assign(0, at, masses.reshape([count, classes * byte_classes]), add)
-                    .reshape([documents, slots, classes, byte_classes]);
-                let scaled = mass / f64::from(self.temperature);
-                byte_derivative = Some(match byte_derivative.take() {
-                    Some(prev) => prev + scaled,
-                    None => scaled,
-                });
+                    .select_assign(0, at, endpoint.derivative.neg(), add).reshape([documents, slots, states]);
             }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = match (&empty_mass, &bank.empty_normaliser) {
@@ -362,6 +410,7 @@ impl ChainCall {
             byte_sums: std::array::from_fn(|field| fields[field + 1].byte_sum.clone()),
             gates: derivatives.gates.expect("gate derivatives"), initial_gates: derivatives.initial_gates.expect("initial gate derivatives"),
             virtual_evidence, flows: derivatives.flows.map(pack),
+            role_log_transitions: derivatives.log_transition,
         }
     }
 
@@ -384,7 +433,7 @@ impl ChainCall {
             let (event, _) = self.leaf_event(bank, evidence, field, &padded);
             let mut sets = derivatives.endpoint_complements[field].take();
             let leaf = derivatives.leaves[field].clone();
-            let leaf = match plain_alias_rows(evidence, inputs, &leaf, field, &mut sets) {
+            let leaf = match plain_alias_rows(evidence, &leaf, field, &mut sets) {
                 Some(moved) => leaf.mask_fill(moved.expand([documents, slots, states]), f32::NEG_INFINITY),
                 None => leaf,
             };
@@ -427,11 +476,23 @@ impl ChainCall {
                 aliases = log_add(aliases, log_scatter(masses, &at, rows * classes * byte_classes).reshape([documents, slots, classes, byte_classes]));
             }
             if let Some(sets) = sets {
-                let entries: Vec<AliasEntry> = sets.entries.iter().map(|(d, q, points, except)| (*d, *q, points.as_slice(), *except)).collect();
-                let (_, masses) = endpoint_log_masses(bank, &entries, sets.derivative);
-                let at = entries.iter().map(|&(d, q, _, _)| d * slots + q).collect::<Vec<_>>();
-                aliases = log_add(aliases, log_scatter(masses.reshape([at.len(), classes * byte_classes]), &at, rows)
-                    .reshape([documents, slots, classes, byte_classes]));
+                for (sparse, entries, incoming) in endpoint_batches(&sets, evidence) {
+                    let masses = if sparse {
+                        let mut indices = Vec::new();
+                        let mut parts = Vec::new();
+                        sparse_endpoint_masses(bank, &entries, incoming, true, |points, mass| {
+                            indices.extend(points.iter().map(|&(d, q, p)| ((d * slots + q) * classes + p.token) * byte_classes + p.byte_offset));
+                            parts.push(log_total(mass).reshape([points.len(), 1]));
+                        });
+                        if parts.is_empty() { continue; }
+                        log_scatter(Tensor::cat(parts, 0), &indices, rows * classes * byte_classes)
+                    } else {
+                        let (_, masses) = endpoint_log_masses(bank, &entries, incoming);
+                        let at = entries.iter().map(|&(d, q, _, _)| d * slots + q).collect::<Vec<_>>();
+                        log_scatter(masses.reshape([at.len(), classes * byte_classes]), &at, rows)
+                    };
+                    aliases = log_add(aliases, masses.reshape([documents, slots, classes, byte_classes]));
+                }
             }
             (token, Some(aliases))
         };
@@ -532,6 +593,7 @@ impl ChainCall {
         } else { Vec::new() };
         inputs.extend(perturbations.iter().map(|t| t.clone().into_dispatch()));
         if !flows { inputs.extend((0..2).map(|_| placeholder())); }
+        inputs.push(call.role_log_transitions.as_ref().map_or_else(placeholder, |t| t.clone().into_dispatch()));
         // All event coordinates and tensors are now in document layout.
         let owners = call.documents.iter().enumerate().map(|(d, document)| ChainDocument {
             row: d, source_document: document.source_document, slots: (0..call.counts[d]).collect(),
@@ -539,13 +601,14 @@ impl ChainCall {
         let likelihood = Arc::new(Likelihood {
             documents: owners, counts: call.counts.clone(), no_relation: call.no_relation, groups: call.groups,
             rows: documents, queries: slots, temperature: call.temperature, virtual_evidence: call.virtual_evidence.is_some(),
-            byte_sums: call.byte_sums.is_some(), terms, masked, flows, shared_condition,
+            byte_sums: call.byte_sums.is_some(), role_log_transitions: call.role_log_transitions.is_some(),
+            endpoint_order: call.endpoint_order.clone(), terms, masked, flows, shared_condition,
         });
         let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19,
-            a20, a21, a22, a23, a24, a25, a26, a27, a28]: [DispatchTensor; INPUTS] =
+            a20, a21, a22, a23, a24, a25, a26, a27, a28, a29]: [DispatchTensor; INPUTS] =
             inputs.try_into().unwrap_or_else(|_| unreachable!("every likelihood input"));
         let value = <burn::backend::Dispatch as LikelihoodOps>::chain_likelihood(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12,
-            a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, likelihood);
+            a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, likelihood);
         (Tensor::from_dispatch(value), perturbations)
     }
 
@@ -671,11 +734,15 @@ fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> 
         for _ in 0..4 { inputs.next().expect("byte sum placeholder"); }
         None
     };
+    let role_log_transitions = likelihood.role_log_transitions.then(|| {
+        Tensor::from_primitive::<B>(inputs.nth(2).expect("role log weights"))
+    });
     ChainCall {
         documents: likelihood.documents.clone(), counts: likelihood.counts.clone(), no_relation:likelihood.no_relation, potentials, tables, gates,
         initial_gates, virtual_evidence, log_initial, log_transition,
         groups: likelihood.groups, rows: likelihood.rows, queries: likelihood.queries, temperature: likelihood.temperature,
         byte_sums, byte_log_probabilities, query_source: None, endpoint_layout:None,
+        endpoint_order: likelihood.endpoint_order.clone(), role_log_transitions,
     }
 }
 
@@ -716,7 +783,7 @@ fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) ->
     primitive::<B, 1>(value.expect("a term"))
 }
 
-/// The extension takes bare tensors only: 29 arguments in the order above.
+/// The extension takes bare tensors only, in the order above.
 #[backend_extension(Cube, NdArray: cfg(any(test, feature = "cpu-oracle")), Autodiff)]
 trait LikelihoodOps: Backend {
     #[allow(clippy::too_many_arguments)]
@@ -725,11 +792,11 @@ trait LikelihoodOps: Backend {
         a9: FloatTensor<Self>, a10: FloatTensor<Self>, a11: FloatTensor<Self>, a12: FloatTensor<Self>, a13: FloatTensor<Self>,
         a14: FloatTensor<Self>, a15: FloatTensor<Self>, a16: FloatTensor<Self>, a17: FloatTensor<Self>, a18: FloatTensor<Self>,
         a19: FloatTensor<Self>, a20: FloatTensor<Self>, a21: FloatTensor<Self>, a22: FloatTensor<Self>, a23: FloatTensor<Self>,
-        a24: FloatTensor<Self>, a25: FloatTensor<Self>, a26: FloatTensor<Self>, a27: FloatTensor<Self>, a28: FloatTensor<Self>,
+        a24: FloatTensor<Self>, a25: FloatTensor<Self>, a26: FloatTensor<Self>, a27: FloatTensor<Self>, a28: FloatTensor<Self>, a29: FloatTensor<Self>,
         likelihood: Arc<Likelihood>) -> FloatTensor<Self>;
 }
 
-/// `chain_likelihood` of one backend with the 29 inputs gathered into a list for `$body`.
+/// `chain_likelihood` of one backend with the inputs gathered into a list for `$body`.
 macro_rules! chain_likelihood {
     (|$inputs:ident, $likelihood:ident| $body:expr) => {
         fn chain_likelihood(a0: FloatTensor<Self>, a1: FloatTensor<Self>, a2: FloatTensor<Self>, a3: FloatTensor<Self>,
@@ -737,10 +804,10 @@ macro_rules! chain_likelihood {
             a9: FloatTensor<Self>, a10: FloatTensor<Self>, a11: FloatTensor<Self>, a12: FloatTensor<Self>, a13: FloatTensor<Self>,
             a14: FloatTensor<Self>, a15: FloatTensor<Self>, a16: FloatTensor<Self>, a17: FloatTensor<Self>, a18: FloatTensor<Self>,
             a19: FloatTensor<Self>, a20: FloatTensor<Self>, a21: FloatTensor<Self>, a22: FloatTensor<Self>, a23: FloatTensor<Self>,
-            a24: FloatTensor<Self>, a25: FloatTensor<Self>, a26: FloatTensor<Self>, a27: FloatTensor<Self>, a28: FloatTensor<Self>,
+            a24: FloatTensor<Self>, a25: FloatTensor<Self>, a26: FloatTensor<Self>, a27: FloatTensor<Self>, a28: FloatTensor<Self>, a29: FloatTensor<Self>,
             $likelihood: Arc<Likelihood>) -> FloatTensor<Self> {
             let $inputs = vec![a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20,
-                a21, a22, a23, a24, a25, a26, a27, a28];
+                a21, a22, a23, a24, a25, a26, a27, a28, a29];
             $body
         }
     };
@@ -880,6 +947,10 @@ fn derivatives_from_messages(call: &ChainCall, likelihood: &Likelihood, input_sh
             // Each term has its own flow leaf: apply its original per-document
             // cotangent after its sign, before releasing the document flow rows.
             let gradient = weight.clone().reshape([1, documents]).matmul(tensor);
+            let gradient = match derivatives[index].take() {
+                Some(Derivative::Reduced { gradient: previous, .. }) => previous + gradient,
+                _ => gradient,
+            };
             derivatives[index] = Some(Derivative::Reduced { gradient, shape });
             return;
         }
@@ -952,12 +1023,20 @@ fn derivatives_from_messages(call: &ChainCall, likelihood: &Likelihood, input_sh
             let packed = flows.dims()[1];
             add(FLOWS + t, flows, vec![packed], true, term.sign);
         }
+        if let Some(roles) = d.role_log_transitions {
+            let [_, edges, from, to] = roles.dims();
+            add(ROLE_WEIGHTS, roles.reshape([documents, edges * from * to]),
+                vec![edges, from, to], true, term.sign);
+        }
     }
     debug_assert!(derivatives[OMEGA..OMEGA + 2].iter().all(Option::is_none));
     for idx in (BYTES..BYTES + 4).chain(BYTE_SUMS..BYTE_SUMS + 4) {
         if derivatives[idx].is_none() {
             derivatives[idx] = Some(Derivative::Zero { shape: input_shapes[idx].clone() });
         }
+    }
+    if likelihood.role_log_transitions && derivatives[ROLE_WEIGHTS].is_none() {
+        derivatives[ROLE_WEIGHTS] = Some(Derivative::Zero { shape: input_shapes[ROLE_WEIGHTS].clone() });
     }
     (value.expect("a term"), derivatives)
 }

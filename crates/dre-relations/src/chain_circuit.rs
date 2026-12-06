@@ -27,6 +27,7 @@ use endpoints::EndpointLayout;
 /// Fields of a slot in chain order.
 pub const CHAIN_FIELDS: usize = 5;
 pub const RELATION: usize = 0;
+const FIELD_EDGES: usize = CHAIN_FIELDS - 1;
 
 #[derive(Config, Debug)]
 pub struct ChainCircuitConfig {
@@ -49,26 +50,41 @@ impl ChainCircuitConfig {
         ChainCircuit {
             initial: Param::from_tensor(Tensor::full([self.states], uniform, device)),
             transition: Param::from_tensor(Tensor::full([self.states, self.states], uniform, device)),
+            transition_log_delta: Initializer::Zeros.init([FIELD_EDGES, self.states, self.states], device),
+            transition_gate_delta: LinearConfig::new(self.hidden, FIELD_EDGES * self.gate_groups * self.gate_groups)
+                .with_initializer(Initializer::Zeros).init(device),
             relation_projection: projection(),
             endpoint_projection: std::array::from_fn(|_| projection()),
+            endpoint_position_hidden: LinearConfig::new(2 * self.hidden, self.hidden).init(device),
+            endpoint_position_out: std::array::from_fn(|_| {
+                LinearConfig::new(self.hidden, self.states).with_bias(false)
+                    .with_initializer(Initializer::Zeros).init(device)
+            }),
             gate_groups: self.gate_groups,
         }
     }
 }
 
 // Simplification R13 (design choice): inter-slot and within-slot dependencies pass through one finite S-state chain; it supplies no exact global all-different/duplicate constraint.
-/// Intrinsic ω (ρ, W; trained by Eq.(9)) and the leaf projections
-/// w^R, w^f (trained with the network).
+/// Intrinsic ω (ρ and the shared W trained by Eq. (9)), role residuals,
+/// and the neural projections of the relation and endpoint leaves.
 #[derive(Module, Debug)]
 pub struct ChainCircuit {
     /// log ρ `[S]`, normalised.
     pub initial: Param<Tensor<1>>,
     /// log W `[S,S]`, rows normalised; every positive-state edge.
     pub transition: Param<Tensor<2>>,
+    /// H149 extra adaptation: neural log-weight residuals over the shared W, [4,S,S].
+    pub transition_log_delta: Param<Tensor<3>>,
+    /// H149 gate-logit residuals for the four edges inside a slot.
+    pub transition_gate_delta: Linear,
     /// w^R: H → S, applied to the encoded relation definitions.
     pub relation_projection: Linear,
     /// w^f for s₀, s₁, o₀, o₁: H → S, applied to the encoder's source values.
     pub endpoint_projection: [Linear; 4],
+    /// H149 extra adaptation: local source position and token features jointly shape π.
+    pub endpoint_position_hidden: Linear,
+    pub endpoint_position_out: [Linear; 4],
     pub gate_groups: usize,
 }
 
@@ -150,12 +166,34 @@ pub struct ChainEvidence {
     pub slot_absent: Vec<Vec<TupleSet>>,
     /// Joint allowed start/end byte endpoints, restricted as pairs for each positive slot.
     pub supplied_endpoint_mentions: Option<Vec<[PointerEndpoint;2]>>,
+    /// Positive pair unions in slot order, then subject and object order. A missing union imposes
+    /// no restriction. An empty union excludes the positive event and does not stand for EMPTY.
+    pub slot_endpoint_pairs: Vec<[Option<Vec<[PointerEndpoint; 2]>>; 2]>,
+    /// Restrict complete positive spans to ordered endpoints. NONE remains an incomplete outcome.
+    /// Wide all-hidden rows can have O(tokens) disjoint rectangles per slot.
+    pub ordered_endpoints: bool,
 }
 
 impl ChainEvidence {
     /// Every field hidden, nothing known about the count.
     pub fn hidden(slots:usize)->Self {
-        Self { fields: vec![std::array::from_fn(|_| FieldEvidence::Hidden); slots], absent: Vec::new(), slot_absent: Vec::new(), supplied_endpoint_mentions: None }
+        Self { fields: vec![std::array::from_fn(|_| FieldEvidence::Hidden); slots], absent: Vec::new(),
+            slot_absent: Vec::new(), supplied_endpoint_mentions: None, slot_endpoint_pairs: Vec::new(),
+            ordered_endpoints: false }
+    }
+
+    pub fn endpoint_pairs(&self, slot: usize, role: usize) -> Option<&[[PointerEndpoint; 2]]> {
+        self.slot_endpoint_pairs.get(slot).and_then(|pairs| pairs[role].as_deref())
+    }
+
+    pub fn set_slot_endpoint_pairs(&mut self, slot: usize, role: usize, mut pairs: Vec<[PointerEndpoint; 2]>) {
+        assert!(slot < self.fields.len() && role < 2, "endpoint pair slot or role is outside evidence");
+        pairs.sort_unstable();
+        pairs.dedup();
+        if self.slot_endpoint_pairs.is_empty() {
+            self.slot_endpoint_pairs.resize_with(self.fields.len(), || [None, None]);
+        }
+        self.slot_endpoint_pairs[slot][role] = Some(pairs);
     }
     /// The tuples slot `slot` alone may not hold (besides `absent`).
     pub fn slot_absent(&self, slot: usize) -> &[TupleSet] {
@@ -307,13 +345,15 @@ pub struct ChainCall {
     pub(crate) potentials: [Tensor<3>; CHAIN_FIELDS],
     /// log π (unnormalised, its normaliser cancels in Eq. (10)) `[Dd,V_f,S]`.
     pub(crate) tables: [Tensor<3>; CHAIN_FIELDS],
-    /// Transition log-gates `[Dd,Qm,G,G]`.
-    pub(crate) gates: Tensor<4>,
+    /// Transition log-gates `[Dd,Qm,1|5,G,G]`. A single bank is shared by all edges.
+    pub(crate) gates: Tensor<5>,
     pub(crate) initial_gates: Tensor<2>,
     pub(crate) virtual_evidence: Option<VirtualEvidence>,
     /// Stored ω, detached: log ρ and log W.
     pub(crate) log_initial: Tensor<1>,
     pub(crate) log_transition: Tensor<2>,
+    /// Typed log weights before each edge's normalizer, `[5,S,S]`.
+    pub(crate) role_log_transitions: Option<Tensor<3>>,
     pub(crate) groups: usize,
     pub(crate) no_relation: usize,
     /// Physical rows and slots per row of the head's tensors; γ of this call.
@@ -328,6 +368,34 @@ pub struct ChainCall {
     /// Only queries use source metadata (for canonical aliases and held byte rows).
     pub(crate) query_source: Option<QuerySource>,
     pub(crate) endpoint_layout: Option<EndpointLayout>,
+    pub(crate) endpoint_order: Option<EndpointOrder>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EndpointOrder {
+    tokens: Arc<Vec<Arc<Vec<Option<crate::pointer::SourceToken>>>>>,
+    ranges: Vec<(usize, usize, usize)>,
+}
+
+impl EndpointOrder {
+    pub(crate) fn new(tokens: Arc<Vec<Arc<Vec<Option<crate::pointer::SourceToken>>>>>,
+        ranges: Vec<(usize, usize, usize)>) -> Self {
+        Self { tokens, ranges }
+    }
+
+    pub(crate) fn subset(&self, documents: &[usize]) -> Self {
+        Self { tokens: self.tokens.clone(), ranges: documents.iter().map(|&d| self.ranges[d]).collect() }
+    }
+
+    fn coordinates(&self, document: usize) -> Vec<(PointerEndpoint, usize)> {
+        let (row, first, last) = self.ranges[document];
+        (first..=last).flat_map(|token| {
+            let source = self.tokens[row][token].as_ref().expect("a real document token");
+            source.valid_offsets.iter().copied().map(move |byte_offset| {
+                (PointerEndpoint { token: token - first, byte_offset }, source.start + byte_offset)
+            })
+        }).collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -411,6 +479,31 @@ impl ChainCircuit {
         self.call_with_source(encoder, heads, temperature, None)
     }
 
+    /// H149 logits in edge order. Edge zero uses the shared affine unchanged.
+    pub fn edge_log_gates(&self, hidden: &Tensor<3>, shared: &Tensor<4>) -> Tensor<5> {
+        let [rows, queries, groups, _] = shared.dims();
+        let shared = shared.clone().unsqueeze_dim::<5>(2);
+        let shape = [rows, queries, FIELD_EDGES, groups, groups];
+        let residual = if queries == 0 {
+            Tensor::zeros(shape, &hidden.device())
+        } else {
+            self.transition_gate_delta.forward(hidden.clone()).reshape(shape)
+        };
+        Tensor::cat(vec![shared.clone(), shared.expand(shape) + residual], 2)
+    }
+
+    /// A typed call using the head's pre-projection slot features.
+    pub fn call_with_slot_hidden(&self, encoder: &SourcePointerContext, heads: &HeadOutputs,
+        temperature: f32, hidden: &Tensor<3>) -> ChainCall {
+        self.call_with_source_and_hidden(encoder, heads, temperature, None, hidden)
+    }
+
+    pub(crate) fn call_with_source_and_hidden(&self, encoder: &SourcePointerContext, heads: &HeadOutputs,
+        temperature: f32, projected: Option<&ProjectedChainSource>, hidden: &Tensor<3>) -> ChainCall {
+        let gates = self.edge_log_gates(hidden, &heads.transition_log_gates);
+        self.call_with_gates(encoder, heads, temperature, projected, gates, true)
+    }
+
     pub(crate) fn project_source(&self, encoder: &SourcePointerContext, relations: &Tensor<2>) -> ProjectedChainSource {
         let documents = chain_documents(encoder);
         let layout = call_endpoint_layout(encoder, &documents);
@@ -428,13 +521,30 @@ impl ChainCircuit {
             .mask_fill(source_padding.clone(), 0.0);
         let relation_table = self.relation_projection.forward(relations.clone()).unsqueeze_dim::<3>(0)
             .expand([documents, relation_classes, self.states()]);
+        // Local positions restart at each packed document. NONE has no source position.
+        let positions = crate::plan::float((0..layout.width - 1)
+            .flat_map(|token| crate::pointer::position_features(token, hidden))
+            .chain(std::iter::repeat_n(0.0, hidden)).collect(),
+            [1, layout.width, hidden], &values.device()).expand([documents, layout.width, hidden])
+            .mask_fill(source_padding.clone(), 0.0);
+        let positioned = burn::tensor::activation::gelu(
+            self.endpoint_position_hidden.forward(Tensor::cat(vec![values.clone(), positions], 2)),
+        );
         std::array::from_fn(|field| if field == RELATION { relation_table.clone() } else {
-            self.endpoint_projection[field - 1].forward(values.clone()).mask_fill(source_padding.clone(), f32::NEG_INFINITY)
+            (self.endpoint_projection[field - 1].forward(values.clone())
+                + self.endpoint_position_out[field - 1].forward(positioned.clone()))
+                .mask_fill(source_padding.clone(), f32::NEG_INFINITY)
         })
     }
 
     pub(crate) fn call_with_source(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32,
         projected: Option<&ProjectedChainSource>) -> ChainCall {
+        self.call_with_gates(encoder, heads, temperature, projected,
+            heads.transition_log_gates.clone().unsqueeze_dim::<5>(2), false)
+    }
+
+    fn call_with_gates(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32,
+        projected: Option<&ProjectedChainSource>, gates: Tensor<5>, typed: bool) -> ChainCall {
         assert!(temperature > 0.0 && temperature.is_finite());
         let device = heads.relation_log_potential.device();
         let [rows, queries, relations] = heads.relation_log_potential.dims();
@@ -444,6 +554,18 @@ impl ChainCircuit {
         let documents = chain_documents(encoder);
         let endpoint_layout = call_endpoint_layout(encoder, &documents);
         let positions = endpoint_layout.width;
+        let log_transition = self.transition.val().detach();
+        let role_log_transitions = typed.then(|| {
+            let base = log_transition.clone().unsqueeze_dim::<3>(0);
+            Tensor::cat(vec![base.clone(),
+                base.expand([FIELD_EDGES, states, states]) + self.transition_log_delta.val()], 0)
+        });
+        let edges = gates.dims()[2];
+        let endpoint_order = Some(EndpointOrder::new(encoder.token_offsets.clone(),
+            documents.iter().map(|doc| {
+                let (first, last) = encoder.document_ranges[doc.row][doc.source_document];
+                (doc.row, first, last)
+            }).collect()));
         if queries==0 {
             let count=documents.len();let byte_classes=encoder.byte_classes;
             let potentials=std::array::from_fn(|field|if field==RELATION {Tensor::zeros([count,0,relations],&device)}
@@ -452,10 +574,10 @@ impl ChainCircuit {
                 else {Tensor::zeros([count,positions,states],&device)});
             let byte_log_probabilities=std::array::from_fn(|_|Tensor::zeros([count,0,positions,byte_classes],&device));
             return ChainCall {documents,counts:vec![0;count],potentials,tables,
-                gates:Tensor::zeros([count,0,groups,groups],&device),initial_gates:Tensor::zeros([count,states],&device),
-                virtual_evidence:None,log_initial:self.initial.val().detach(),log_transition:self.transition.val().detach(),
+                gates:Tensor::zeros([count,0,edges,groups,groups],&device),initial_gates:Tensor::zeros([count,states],&device),
+                virtual_evidence:None,log_initial:self.initial.val().detach(),log_transition,role_log_transitions,
                 groups,no_relation:heads.no_relation,rows,queries,temperature,byte_sums:None,
-                byte_log_probabilities,query_source:None,endpoint_layout:Some(endpoint_layout)};
+                byte_log_probabilities,query_source:None,endpoint_layout:Some(endpoint_layout),endpoint_order};
         }
         let counts: Vec<usize> = documents.iter().map(|document| document.slots.len()).collect();
         let slots = counts.iter().copied().max().unwrap_or(0);
@@ -499,9 +621,9 @@ impl ChainCircuit {
         // Eq. (11) gates are invariant to a constant added to a source group's row (it cancels in the
         // normaliser n): exponentiate each row after moving its largest entry to zero, so no learned
         // value leaves f32's exponential range. The shift carries no gradient (its derivative is zero).
-        let log_gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
-            .reshape([count, slots, groups, groups]);
-        let gates = log_gates.clone() - log_gates.max_dim(3).detach();
+        let log_gates = gates.reshape([rows * queries, edges * groups * groups]).select(0, index.clone())
+            .reshape([count, slots, edges, groups, groups]);
+        let gates = log_gates.clone() - log_gates.max_dim(4).detach();
         let first = int(documents.iter().map(|document| i32::try_from(document.row * queries + document.slots.first().copied().unwrap_or(0))
             .expect("slot index fits i32")).collect(), [count], &device);
         let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups]).select(0, first);
@@ -534,11 +656,11 @@ impl ChainCircuit {
             }
         });
         ChainCall { documents, counts, potentials, tables, gates, initial_gates, virtual_evidence,
-            log_initial: self.initial.val().detach(), log_transition: self.transition.val().detach(),
+            log_initial: self.initial.val().detach(), log_transition,role_log_transitions,
             groups,no_relation:heads.no_relation,
             rows, queries, temperature, byte_sums,byte_log_probabilities,
             query_source:Some(QuerySource {source:source.inner(), outside:outside.inner(),tokens:encoder.token_offsets.clone()}),
-            endpoint_layout:Some(endpoint_layout) }
+            endpoint_layout:Some(endpoint_layout),endpoint_order }
     }
 }
 
@@ -557,17 +679,30 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
             | (FieldEvidence::EndpointValues(points), FieldEvidence::Values(tokens)) =>
                 FieldEvidence::EndpointValues(points.iter().copied().filter(|point| tokens.contains(&point.token)).collect()),
         })).collect();
-    let supplied_endpoint_mentions = match (&target.supplied_endpoint_mentions, &condition.supplied_endpoint_mentions) {
-        (Some(a), Some(b)) => { assert_eq!(a, b, "one supplied endpoint mention set per document"); Some(a.clone()) }
-        (a, b) => a.clone().or_else(|| b.clone()),
+    let pairs = |a: Option<&[[PointerEndpoint; 2]]>, b: Option<&[[PointerEndpoint; 2]]>| match (a, b) {
+        (Some(a), Some(b)) => {
+            let allowed = b.iter().copied().collect::<std::collections::BTreeSet<_>>();
+            Some(a.iter().copied().filter(|pair| allowed.contains(pair)).collect())
+        }
+        (Some(one), None) | (None, Some(one)) => Some(one.to_vec()),
+        (None, None) => None,
     };
+    let supplied_endpoint_mentions = pairs(target.supplied_endpoint_mentions.as_deref(),
+        condition.supplied_endpoint_mentions.as_deref());
     let slots = target.fields.len();
     let slot_absent = if target.slot_absent.is_empty() && condition.slot_absent.is_empty() { Vec::new() } else {
         (0..slots).map(|slot| target.slot_absent(slot).iter().chain(condition.slot_absent(slot)).cloned().collect()).collect()
     };
+    let slot_endpoint_pairs = if target.slot_endpoint_pairs.is_empty() && condition.slot_endpoint_pairs.is_empty() {
+        Vec::new()
+    } else {
+        (0..slots).map(|slot| std::array::from_fn(|role|
+            pairs(target.endpoint_pairs(slot, role), condition.endpoint_pairs(slot, role)))).collect()
+    };
     ChainEvidence { fields,
         absent: target.absent.iter().chain(&condition.absent).cloned().collect(),
-        slot_absent, supplied_endpoint_mentions }
+        slot_absent, supplied_endpoint_mentions, slot_endpoint_pairs,
+        ordered_endpoints: target.ordered_endpoints || condition.ordered_endpoints }
 }
 
 /// One field's leaf ingredients under a condition: log ψ/γ (gradient-masked where
@@ -749,7 +884,22 @@ impl ChainCall {
         Intrinsic::from_parameters(self.log_initial.clone(), self.log_transition.clone())
     }
 
-    pub(crate) fn transfer(&self, intrinsic: &Intrinsic) -> Transfer { Transfer::new(intrinsic.log_transition.clone(), self.groups) }
+    pub(crate) fn transfer(&self, intrinsic: &Intrinsic) -> Transfer {
+        match &self.role_log_transitions {
+            Some(weights) => Transfer::new_typed(weights.clone(), self.groups),
+            None => Transfer::new(intrinsic.log_transition.clone(), self.groups),
+        }
+    }
+
+    pub(crate) fn endpoint_coordinates(&self, document: usize) -> Vec<(PointerEndpoint, usize)> {
+        if let Some(order) = &self.endpoint_order {
+            return order.coordinates(document);
+        }
+        // Tensor-only fixtures use disjoint byte ranges for their token classes.
+        let [_, _, tokens, bytes] = self.byte_log_probabilities[0].dims();
+        (0..tokens.saturating_sub(1)).flat_map(|token| (0..bytes).map(move |byte_offset|
+            (PointerEndpoint { token, byte_offset }, token * bytes + byte_offset))).collect()
+    }
 
     /// Host masks of one evidence list: per field `revealed [Dd,Qm]` and `allowed [Dd,Qm,V]`.
     pub(crate) fn field_masks(&self, evidence: &[ChainEvidence], field: usize) -> (Tensor<3, Bool>, Tensor<3, Bool>) {
@@ -885,7 +1035,8 @@ impl ChainCall {
         if let Some(soft)=&bank.soft {leaf=leaf+soft.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1]);}
         let blocked=boolean((0..documents*slots).map(|flat| {
             let (d,s)=(flat/slots,flat%slots);
-            s>=self.counts[d]||(0..CHAIN_FIELDS).any(|f|match &evidence[d].fields[s][f] {
+            s>=self.counts[d] || (0..2).any(|role| evidence[d].endpoint_pairs(s, role).is_some())
+                || (0..CHAIN_FIELDS).any(|f|match &evidence[d].fields[s][f] {
                 FieldEvidence::Hidden=>false,
                 FieldEvidence::Values(values)=>!values.contains(&if f==RELATION {self.no_relation}else{self.potentials[f].dims()[2]}),
                 FieldEvidence::EndpointValues(_)=>true,
@@ -926,9 +1077,10 @@ impl ChainCall {
         assert_eq!(condition.len(), documents, "one condition per chain document");
         for (evidence, &count) in evidence.iter().zip(&self.counts) {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document slots");
+            assert!(evidence.slot_endpoint_pairs.is_empty() || evidence.slot_endpoint_pairs.len() == count,
+                "endpoint pair evidence covers the document slots");
         }
         let padded = self.padded();
-        let plain: Vec<bool> = (0..slots).map(|slot| !crate::chain_partial::program_slot(self, evidence, slot)).collect();
         let mut totals = Vec::with_capacity(CHAIN_FIELDS);
         let leaves = std::array::from_fn(|field| match reuse {
             Some((base, changed)) if changed != field => {
@@ -946,7 +1098,7 @@ impl ChainCall {
                 };
                 let leaf = (total.clone() - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0);
                 totals.push(total);
-                with_alias_leaves(leaf, bank, evidence, &plain, field)
+                with_alias_leaves(leaf, bank, evidence, field)
             }
         });
         let event_totals = totals.try_into().expect("one event total per field");
@@ -966,12 +1118,14 @@ impl ChainCall {
                 values: v.values.each_ref().map(plain),
                 byte_factors:v.byte_factors.as_ref().map(|f| f.select(0..self.documents.len(), plain, plain)) }),
             log_initial: plain(&self.log_initial), log_transition: plain(&self.log_transition),
+            role_log_transitions: self.role_log_transitions.as_ref().map(plain),
             no_relation:self.no_relation,
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
             byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(plain)),
             byte_log_probabilities:self.byte_log_probabilities.each_ref().map(plain),
             query_source:self.query_source.clone(),
             endpoint_layout:self.endpoint_layout.clone(),
+            endpoint_order:self.endpoint_order.clone(),
         }
     }
 
@@ -1014,11 +1168,13 @@ impl ChainCall {
                 let table=self.tables[f].clone().select(0,index.clone());
                 if f!=RELATION && let Some(tokens)=&tokens {table.select(1,tokens.clone())} else {table}
             }),
-            gates: pick4(&self.gates), initial_gates: pick2(&self.initial_gates),
+            gates: self.gates.clone().select(0, index.clone()).slice([0..listed.len(), 0..width]),
+            initial_gates: pick2(&self.initial_gates),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
                 values: std::array::from_fn(|f|if f==RELATION {pick3(&v.values[f])} else {endpoint3(&v.values[f])}),
                 byte_factors: v.byte_factors.as_ref().map(|f| f.select(listed.iter().copied(), pick3, endpoint4)) }),
             log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
+            role_log_transitions: self.role_log_transitions.clone(),
             no_relation: self.no_relation, groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
             byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(endpoint3)),
             byte_log_probabilities: self.byte_log_probabilities.each_ref().map(endpoint4),
@@ -1030,15 +1186,18 @@ impl ChainCall {
                 QuerySource {source:value,outside,tokens:source.tokens.clone()}
             }),
             endpoint_layout,
+            endpoint_order: self.endpoint_order.as_ref().map(|order| order.subset(listed)),
         }
     }
 }
 
-/// The alias sets `(document, slot, aliases, false)` of `field` in the slots `plain` marks.
-pub(crate) fn plain_aliases<'a>(evidence: &'a [ChainEvidence], plain: &[bool], field: usize) -> Vec<AliasEntry<'a>> {
+/// The alias sets of a field in document slots without a pair or exclusion program.
+pub(crate) fn plain_aliases(evidence: &[ChainEvidence], field: usize) -> Vec<AliasEntry<'_>> {
     evidence.iter().enumerate().flat_map(|(document, evidence)| evidence.fields.iter().enumerate()
         .filter_map(move |(slot, fields)| match &fields[field] {
-            FieldEvidence::EndpointValues(points) if plain[slot] => Some((document, slot, points.as_slice(), false)),
+            FieldEvidence::EndpointValues(points) if !crate::chain_partial::program_document(evidence, slot) => {
+                Some((document, slot, points.as_slice(), false))
+            }
             _ => None,
         })).collect()
 }
@@ -1046,9 +1205,9 @@ pub(crate) fn plain_aliases<'a>(evidence: &'a [ChainEvidence], plain: &[bool], f
 /// `leaf [D,Q,S]` of `field` with each plain slot's alias-set leaf replaced by its exact leaf
 /// (`endpoint_leaves`: the aliases' own bytes), where the token-level leaf would sum every byte of
 /// each allowed token. The same leaf a slot program gives the set (`Leaf::EndpointSet`).
-fn with_alias_leaves(leaf: Tensor<3>, bank: &FieldBank, evidence: &[ChainEvidence], plain: &[bool], field: usize) -> Tensor<3> {
+fn with_alias_leaves(leaf: Tensor<3>, bank: &FieldBank, evidence: &[ChainEvidence], field: usize) -> Tensor<3> {
     if field == RELATION { return leaf; }
-    let entries = plain_aliases(evidence, plain, field);
+    let entries = plain_aliases(evidence, field);
     if entries.is_empty() { return leaf; }
     let _alias = dre_core::profile::columns(dre_core::profile::Column::AliasLeaves, 0);
     let [documents, slots, states] = leaf.dims();

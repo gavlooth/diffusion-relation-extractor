@@ -138,6 +138,12 @@ impl EndpointLayout {
                         .supplied_endpoint_mentions
                         .as_ref()
                         .map(|mentions| pairs(mentions)),
+                    slot_endpoint_pairs: e
+                        .slot_endpoint_pairs
+                        .iter()
+                        .map(|roles| roles.each_ref().map(|role| role.as_deref().map(pairs)))
+                        .collect(),
+                    ordered_endpoints: e.ordered_endpoints,
                 }
             })
             .collect()

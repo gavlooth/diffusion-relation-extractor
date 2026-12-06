@@ -203,7 +203,7 @@ impl Toy {
             let classes = self.table[field].len();
             float(flat3(&self.table[field]), [1, classes, states], device)
         });
-        let gates = float(self.gates.iter().flatten().flatten().map(|&v| v as f32).collect(), [1, slots, groups, groups], device);
+        let gates = float(self.gates.iter().flatten().flatten().map(|&v| v as f32).collect(), [1, slots, 1, groups, groups], device);
         let initial_gates = float((0..states).map(|z| self.initial_gates[z / width] as f32).collect(), [1, states], device);
         let virtual_evidence = self.virtual_values.as_ref().map(|values| VirtualEvidence {
             values: std::array::from_fn(|field| float(flat3(&values[field]), [1, slots, values[field][0].len()], device)),
@@ -214,9 +214,10 @@ impl Toy {
             potentials, tables, gates, initial_gates, virtual_evidence,
             log_initial: float(self.initial.iter().map(|p| p.ln() as f32).collect(), [states], device),
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
+            role_log_transitions:None,
             groups, rows: 1, queries: slots, temperature: self.temperature as f32, byte_sums: None,
             byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([1,slots,self.width(),1],device)),
-            query_source:None,endpoint_layout:None,
+            query_source:None,endpoint_layout:None,endpoint_order:None,
         }
     }
 }
