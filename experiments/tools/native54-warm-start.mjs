@@ -143,12 +143,22 @@ function measure(arm, side, draw) {
 async function score() {
   const candidateSpec = {...specification.candidate};
   let warmSourceSpec;
+  let warmSourceTrainingManifest;
   if (specification.replay_receipt) {
     const replay = await admitDeployment();
     candidateSpec.step = replay.source_step + specification.updates;
     const warmSummary = join(specification.control.run, 'validation', String(replay.source_step), 'summary.json');
     if (await Bun.file(warmSummary).exists() && (await read(warmSummary)).complete) {
-      warmSourceSpec = {...specification.control, step:replay.source_step, manifest_sha256:replay.source_manifest_sha256};
+      const evaluatedPath = join(specification.control.run, 'snapshots', String(replay.source_step), 'manifest.json');
+      const evaluatedBytes = await readFile(evaluatedPath);
+      const trainingOnly = new Set(['optimizer.bpk', 'optimizer_inventory.json', 'resume.json']);
+      const inference = bundle => ({...bundle, files:bundle.files.filter(member=>!trainingOnly.has(member.file))
+        .sort((left,right)=>left.file.localeCompare(right.file))});
+      const paused = await read(join(replay.source, 'manifest.json'));
+      requireThat(JSON.stringify(inference(JSON.parse(evaluatedBytes))) === JSON.stringify(inference(paused)),
+        'The evaluated and paused warm-source bundles differ in inference state');
+      warmSourceSpec = {...specification.control, step:replay.source_step, manifest_sha256:hash(evaluatedBytes)};
+      warmSourceTrainingManifest = replay.source_manifest_sha256;
     }
   }
   const [control, candidate] = await Promise.all([loadArm(specification.control,false),loadArm(candidateSpec,true)]);
@@ -195,7 +205,8 @@ async function score() {
   return {verdict:'NOT_MEASURED',scope:'paired document comparison across training checkpoints',
     reason:'The optimizer updates also change shared weights. A same-checkpoint intervention and matched continuation are separate tests.',
     control:summarize(control),candidate:summarize(candidate),historical,paired_terminal_delta:pairWith(control),
-    warm_source:warmSource?{...summarize(warmSource),paired_terminal_delta:pairWith(warmSource)}:null};
+    warm_source:warmSource?{...summarize(warmSource),training_manifest:warmSourceTrainingManifest,
+      paired_terminal_delta:pairWith(warmSource)}:null};
 }
 
 requireThat(testIndex === '0' || testIndex === '1', 'Expected test index 0 or 1');
