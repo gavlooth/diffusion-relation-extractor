@@ -173,7 +173,7 @@ fn random_model(rng: &mut Rng, d: usize, routes: usize, bits: usize, memory_dim:
         key_gamma: rng.normals(d, 1.0, 0.1),
         smoothing_gamma: Some(rng.normals(d, 1.0, 0.1)),
         smoothing_weight: Some(rng.normals(3 * d, 0.0, 0.5)),
-        dilation: 3,
+        dilation: 1,
         orders,
         epsilon: 1e-6,
         temperature: 1.0,
@@ -343,8 +343,8 @@ fn run_oracle_comparison(surrogate: Surrogate, device: Device, precision: dre_co
 // ---------------------------------------------------------------- tests
 
 /// Symbols and addresses for every combination of the declared space (spec sizes `R=64, K=16`, `n∈{2,3}`): the
-/// round trip recovers the symbols, distinct suffixes get distinct rows and the rows fill `[0, R·K^n)` exactly.
-/// Positions before the first full n-gram of each packed document and padding get no row.
+/// round trip recovers the symbols, distinct n-grams get distinct rows and the rows fill `[0, R·K^n)` exactly.
+/// Only positions at the left center of a complete document-local n-gram get a row.
 #[test]
 fn lngram_address_space_round_trip() {
     let device = cpu().without_autodiff();
@@ -395,11 +395,13 @@ fn lngram_address_space_round_trip() {
         for (address_tensor, &order) in codes.addresses.iter().zip(&lngram.orders) {
             let addresses = host_int(address_tensor);
             let rows = alphabet.pow(order as u32);
+            let left = (order - 1) / 2;
+            let right = order / 2;
             for p in 0..2 * tokens {
                 let t = (p % tokens) as i64;
                 for r in 0..routes {
                     let address = addresses[p * routes + r];
-                    if ends[p] < starts[p] || t - starts[p] < order as i64 - 1 {
+                    if t - (left as i64) < starts[p] || t + (right as i64) > ends[p] {
                         assert_eq!(address, -1, "position {p} has no full {order}-gram");
                         continue;
                     }
@@ -407,7 +409,7 @@ fn lngram_address_space_round_trip() {
                     assert_eq!(address / rows, r as i64, "route of address at {p}");
                     let mut local = address % rows;
                     for i in 0..order {
-                        let source = p + i + 1 - order;
+                        let source = p - left + i;
                         assert_eq!(local % alphabet, symbols[source * routes + r], "digit {i} at {p}");
                         local /= alphabet;
                     }
@@ -416,14 +418,14 @@ fn lngram_address_space_round_trip() {
             if order == order_in_full {
                 let mut last: Vec<i64> = (0..combinations)
                     .flat_map(|k| {
-                        let p = k * order + order - 1;
+                        let p = k * order + left;
                         addresses[p * routes..(p + 1) * routes].to_vec()
                     })
                     .collect();
                 last.sort_unstable();
                 let expected: Vec<i64> = (0..routes as i64 * rows).collect();
                 assert_eq!(last, expected, "order {order}: rows must cover [0, R·K^n) once (no aliasing)");
-                println!("order {order}: {} distinct suffixes -> {} distinct rows", last.len(), expected.len());
+                println!("order {order}: {} distinct n-grams yield {} distinct rows", last.len(), expected.len());
             }
         }
     }
@@ -563,14 +565,19 @@ fn lngram_adamw_step_changes_only_indexed_rows() {
 }
 
 /// G5 toy task (reference initialization: zero tables, zero smoothing taps): regress a target that depends on the
-/// bigram of token identities. With zero tables every counterfactual row difference is zero, so the discretizer
+/// neighboring bigrams of token identities. With zero tables every counterfactual row difference is zero, so the discretizer
 /// gradient is exactly 0 at step 0; once the tables learn, the surrogate gives it a finite nonzero gradient.
 #[test]
 fn lngram_toy_task_discretizer_gradient() {
     let device = cpu();
     let mut rng = Rng(2026);
     let d = 32;
-    let mut lngram = LngramConfig::new().with_d_model(d).with_routes(8).with_memory_dim(4).init(&device);
+    let mut lngram = LngramConfig::new()
+        .with_d_model(d)
+        .with_routes(8)
+        .with_memory_dim(4)
+        .with_orders(vec![2])
+        .init(&device);
     let rows = vec![vec![10, 14], vec![24], vec![7, 9, 8], vec![24]];
     let (batch, tokens, vocabulary) = (rows.len(), 24, 6);
     let layout = DocumentLayout::packed(rows, tokens);
@@ -586,10 +593,19 @@ fn lngram_toy_task_discretizer_gradient() {
             continue;
         }
         u[p * d..(p + 1) * d].copy_from_slice(&embeddings[ids[p] * d..(ids[p] + 1) * d]);
-        if (p % tokens) as i64 > starts[p] {
-            let pair = ids[p - 1] * vocabulary + ids[p];
-            target[p * d..(p + 1) * d].copy_from_slice(&pair_targets[pair * d..(pair + 1) * d]);
-            mask[p * d..(p + 1) * d].iter_mut().for_each(|m| *m = 1.0);
+        let t = (p % tokens) as i64;
+        let partners = [
+            (t > starts[p]).then(|| ids[p - 1] * vocabulary + ids[p]),
+            (t < ends[p]).then(|| ids[p] * vocabulary + ids[p + 1]),
+        ];
+        let count = partners.iter().flatten().count();
+        if count > 0 {
+            for pair in partners.into_iter().flatten() {
+                for channel in 0..d {
+                    target[p * d + channel] += pair_targets[pair * d + channel] / count as f64;
+                }
+            }
+            mask[p * d..(p + 1) * d].fill(1.0);
         }
     }
     let count: f64 = mask.iter().sum();
@@ -702,7 +718,6 @@ fn exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_
     let device=cpu();device.seed(2732);
     let host_layout=DocumentLayout::packed(vec![vec![1,2],vec![2],vec![],vec![]],5).with_document_padding(4);
     let metadata=host_layout.document_metadata_host();
-    let position_ids=metadata.position_ids;
     let valid=metadata.source_valid;
     let layout=BatchLayout::new(host_layout,&device);
     let clean=(0..4*5*4).map(|index|if valid[index/4]==0.0 {0.0}
@@ -722,10 +737,10 @@ fn exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_
             let actual=cpu_lngram_pass(&dirty_module,&layout,&dirty,&device);
             assert_eq!(actual.0,expected.0);
             check_f32_parity(&actual.1,&expected.1);
-            for (position,(&active,&local)) in valid.iter().zip(&position_ids).enumerate() {
+            for position in 0..valid.len() {
                 let values=&actual.0[position*4..(position+1)*4];
-                if has_bigram && active!=0.0 && local==1 {
-                    assert!(values.iter().any(|&value|value!=0.0),"the second token can read its bigram");
+                if has_bigram && metadata.doc_end[position] > metadata.doc_start[position] {
+                    assert!(values.iter().any(|&value|value!=0.0),"both tokens can read their bigram");
                 }else{
                     assert!(values.iter().all(|&value|value==0.0),"missing orders contribute no projection bias");
                 }
