@@ -398,11 +398,11 @@ fn ohc_mixer_at_init_is_near_identity_rotation() {
             distance > 0.0 && distance < 0.2,
             "Q at init should be near, not exactly, I: {distance}"
         );
-        // Reference gate values at init: read weights ≈ σ(0) = 0.5, write weights ≈ 2σ(0) = 1.
+        // Each stream initially contributes about a quarter of the read and receives a full write.
         assert!(
             host(read.read_weights)
                 .iter()
-                .all(|a| (a - 0.5).abs() < 0.05)
+                .all(|a| (a - 1.0 / STREAMS as f64).abs() < 0.05)
         );
         assert!(
             host(read.write_weights)

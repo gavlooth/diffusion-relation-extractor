@@ -291,6 +291,10 @@ pub struct DocumentMetadata {
 pub enum LayoutTableKey {
     Wavelet(usize),
     KronReversal,
+    Rotary(usize),
+    LngramBits(usize),
+    LngramPositions(usize),
+    KronDocuments,
     LngramOrders(Vec<usize>),
     LngramBounds,
 }
@@ -311,6 +315,8 @@ pub struct BatchLayout {
     pub doc_end: Tensor<2, Int>,
     /// `1.0` at valid positions, `0.0` at padding, `[B, T, 1]`.
     pub valid: Tensor<3>,
+    /// Padding positions shared by all token operators, [B, T, 1].
+    pub invalid: Tensor<3, Bool>,
     /// Document-local source positions, `[B,T]`; source padding uses position 0 and remains masked.
     pub position_ids: Tensor<2, Int>,
     /// Flattened real-document IDs per source position, `[B,T]`; source padding is -1.
@@ -329,11 +335,13 @@ impl BatchLayout {
     pub fn new(host: DocumentLayout, device: &Device) -> Self {
         let metadata = host.document_metadata_host();
         let (batch, tokens, documents) = (host.batch(), host.tokens(), host.document_capacity());
+        let valid = Tensor::<3>::from_data(TensorData::new(metadata.source_valid, [batch, tokens, 1]), device);
         Self {
             host,
             doc_start: Tensor::from_data(TensorData::new(metadata.doc_start, [batch, tokens]), device),
             doc_end: Tensor::from_data(TensorData::new(metadata.doc_end, [batch, tokens]), device),
-            valid: Tensor::from_data(TensorData::new(metadata.source_valid, [batch, tokens, 1]), device),
+            invalid: valid.clone().equal_elem(0.0),
+            valid,
             position_ids: Tensor::from_data(TensorData::new(metadata.position_ids, [batch, tokens]), device),
             document_id: Tensor::from_data(TensorData::new(metadata.document_id, [batch, tokens]), device),
             document_rows: Tensor::from_data(TensorData::new(metadata.document_rows, [documents]), device),
@@ -361,7 +369,7 @@ impl BatchLayout {
     pub fn without_autodiff(&self) -> Self {
         Self {
             host: self.host.clone(), doc_start: self.doc_start.clone().inner(), doc_end: self.doc_end.clone().inner(),
-            valid: self.valid.clone().inner(), position_ids: self.position_ids.clone().inner(),
+            invalid: self.invalid.clone().inner(), valid: self.valid.clone().inner(), position_ids: self.position_ids.clone().inner(),
             document_id: self.document_id.clone().inner(), document_rows: self.document_rows.clone().inner(),
             document_start: self.document_start.clone().inner(), document_end: self.document_end.clone().inner(),
             document_valid: self.document_valid.clone().inner(), document_outside: self.document_outside.clone().inner(),
@@ -372,7 +380,7 @@ impl BatchLayout {
     pub fn with_autodiff(&self) -> Self {
         Self {
             host: self.host.clone(), doc_start: self.doc_start.clone().autodiff(), doc_end: self.doc_end.clone().autodiff(),
-            valid: self.valid.clone().autodiff(), position_ids: self.position_ids.clone().autodiff(),
+            invalid: self.invalid.clone().autodiff(), valid: self.valid.clone().autodiff(), position_ids: self.position_ids.clone().autodiff(),
             document_id: self.document_id.clone().autodiff(), document_rows: self.document_rows.clone().autodiff(),
             document_start: self.document_start.clone().autodiff(), document_end: self.document_end.clone().autodiff(),
             document_valid: self.document_valid.clone().autodiff(), document_outside: self.document_outside.clone().autodiff(),

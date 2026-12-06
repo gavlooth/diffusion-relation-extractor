@@ -58,7 +58,7 @@ impl StreamInit {
             width, d_model,
             "feature width {width} differs from the configured {d_model}"
         );
-        let padding=layout.valid.clone().equal_elem(0.0);
+        let padding=layout.invalid.clone();
         // Select before trainable multiplication: zero upstream gradients cannot cancel NaN inputs.
         let features=features.mask_fill(padding.clone().expand([batch,tokens,width]),0.0);
         let streams = features.cast(burn::tensor::DType::F32).unsqueeze_dim::<4>(2) * self.scales.val().unsqueeze::<4>()

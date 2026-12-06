@@ -1,4 +1,4 @@
-//! F32 KronLSTM recurrence, one 64-lane workgroup per batch/head.
+//! F32 KronLSTM recurrence, one 64-lane workgroup per scan row and head.
 //! Each lane owns one value column. Backward replays a bounded chunk from a
 //! boundary checkpoint; it never reconstructs a state by dividing by alpha.
 //! `erase` and `write` are sigmoid-activated affine gates, including their
@@ -9,13 +9,102 @@
 //! widths (32, 64, 1) are powers of two, so a pitched CUDA allocation has no row
 //! padding; `empty` asserts it.
 use burn::backend::{TensorMetadata, ops::FloatTensorOps};
-use burn::{prelude::Shape, tensor::DType};
+use burn::{prelude::{Shape, Tensor as BurnTensor}, tensor::DType};
+use cubecl::features::Plane as PlaneFeature;
 use burn_cubecl::{CubeBackend, tensor::CubeTensor};
 use cubecl::frontend::Tensor as View;
 use cubecl::prelude::*;
 
 const K: usize = 32;
 const V: usize = 64;
+
+/// Give each real document its own scan row. Grouping by length keeps the
+/// number of gathered token positions below twice the real token count.
+pub(crate) fn scan_documents(
+    q: BurnTensor<4>, k: BurnTensor<4>, v: BurnTensor<4>, alpha: BurnTensor<4>,
+    erase: BurnTensor<4>, write: BurnTensor<4>, layout: &dre_core::BatchLayout,
+    tile: usize,
+) -> crate::kron_ops::ScanOutput {
+    use crate::kron_ops::{ScanOutput, scan};
+    use burn::tensor::TensorData;
+    use std::collections::BTreeMap;
+
+    let [batch, time, heads, _] = q.dims();
+    let documents = layout.host.documents_per_row();
+    if documents.iter().all(|row| row.len() == 1) || documents.iter().all(Vec::is_empty) {
+        let valid = layout.valid.clone().reshape([batch, time]);
+        let reset = valid.zeros_like();
+        return scan(q, k, v, alpha, erase, write, valid, reset, tile);
+    }
+
+    let mut groups = BTreeMap::<usize, Vec<(usize, usize)>>::new();
+    for (row, lengths) in documents.iter().enumerate() {
+        let mut start = row * time;
+        for &length in lengths {
+            groups.entry(length.next_power_of_two()).or_default().push((start, length));
+            start += length;
+        }
+    }
+    let tables = layout.tables(dre_core::LayoutTableKey::KronDocuments, |_, device| {
+        let mut indices = Vec::new();
+        let mut constants = Vec::new();
+        let mut restore = vec![0i32; batch * time];
+        let mut offset = 0usize;
+        for docs in groups.values() {
+            let width = docs.iter().map(|&(_, length)| length).max().unwrap();
+            let size = docs.len() * width;
+            let mut source = vec![0i32; size];
+            let mut valid = vec![0.0f32; size];
+            for (doc, &(start, length)) in docs.iter().enumerate() {
+                for t in 0..length {
+                    let i = doc * width + t;
+                    source[i] = i32::try_from(start + t).unwrap();
+                    restore[start + t] = i32::try_from(offset + i).unwrap();
+                    valid[i] = 1.0;
+                }
+            }
+            indices.push(BurnTensor::from_data(TensorData::new(source, [size]), device));
+            constants.push(BurnTensor::from_data(TensorData::new(valid, [size]), device));
+            offset += size;
+        }
+        indices.push(BurnTensor::from_data(TensorData::new(restore, [batch * time]), device));
+        dre_core::LayoutTables { indices, constants }
+    });
+    let strategy = q.gradient_checkpointing_strategy();
+    let index = |i: usize| {
+        let tensor = tables.indices[i].clone();
+        if let Some(strategy) = strategy {
+            tensor.autodiff().with_gradient_checkpointing_strategy(strategy)
+        } else { tensor }
+    };
+    let mut hidden = Vec::new();
+    let mut surprises = Vec::new();
+    for (g, docs) in groups.values().enumerate() {
+        let source = index(g);
+        let size = source.dims()[0];
+        let n = docs.len();
+        let width = size / n;
+        let pack = |x: &BurnTensor<4>| {
+            let channels = x.dims()[3];
+            x.clone().reshape([batch * time, heads, channels]).select(0, source.clone())
+                .reshape([n, width, heads, channels])
+        };
+        let valid = tables.constants[g].clone().reshape([n, width]);
+        let valid = if let Some(strategy) = strategy {
+            valid.autodiff().with_gradient_checkpointing_strategy(strategy)
+        } else { valid };
+        // Every row starts with a zero state; no interior token resets it.
+        let reset = valid.zeros_like();
+        let result = scan(pack(&q), pack(&k), pack(&v), pack(&alpha), pack(&erase), pack(&write),
+            valid, reset, tile.min(width));
+        hidden.push(result.hidden.reshape([size, heads, V]));
+        surprises.push(result.surprise.reshape([size, heads, 1]));
+    }
+    let restore = index(groups.len());
+    let unpack = |parts, channels| BurnTensor::<3>::cat(parts, 0).select(0, restore.clone())
+        .reshape([batch, time, heads, channels]).mask_fill(layout.invalid.clone().unsqueeze_dim::<4>(3), 0.0);
+    ScanOutput { hidden: unpack(hidden, V), surprise: unpack(surprises, 1) }
+}
 
 #[cube]
 pub(super) fn ix(x: &View<f32>, b: usize, t: usize, h: usize, i: usize) -> usize {
@@ -36,6 +125,7 @@ fn forward_kernel(
     mut checkpoint: ComptimeOption<&mut View<f32>>,
     mut auxiliary: ComptimeOption<&mut View<f32>>,
     #[comptime] chunk: usize,
+    #[comptime] plane_width: usize,
 ) {
     let j = UNIT_POS as usize;
     let head = CUBE_POS as usize;
@@ -50,7 +140,8 @@ fn forward_kernel(
     let output_len = q.shape(0) * time * heads * V;
     let packed_stride = packed.stride(0);
     let mut state = Array::<f32>::new(K);
-    let mut reduction = Shared::<[f32]>::new_slice(V * 2);
+    let partials = comptime!(V / plane_width);
+    let mut reduction = Shared::<[f32]>::new_slice(partials * 2);
     let mut i = 0usize;
     while i < K {
         state[i] = 0.0f32;
@@ -64,7 +155,8 @@ fn forward_kernel(
                 let stride = checkpoint.stride(0);
                 i = 0;
                 while i < K {
-                    checkpoint[(((head * chunks + t / chunk) * K + i) * V + j) * stride] = state[i];
+                    let dst = (((head * chunks + t / chunk) * K + i) * V + j) * stride;
+                    checkpoint[dst] = state[i];
                     i += 1;
                 }
             }
@@ -89,21 +181,34 @@ fn forward_kernel(
                 i += 1;
             }
         }
-        reduction[j] = bilinear;
-        reduction[V + j] = value * value;
+        let mut value_square = value * value;
+        if comptime!(plane_width > 1) {
+            bilinear = plane_sum(bilinear);
+            value_square = plane_sum(value_square);
+        }
+        if j % plane_width == 0usize {
+            let partial = j / plane_width;
+            reduction[partial] = bilinear;
+            reduction[partials + partial] = value_square;
+        }
         sync_cube();
-        let mut stride = 32usize;
-        while stride > 0 {
+        let mut stride = (partials / 2).runtime();
+        while stride > 1usize {
             if j < stride {
                 reduction[j] += reduction[j + stride];
-                reduction[V + j] += reduction[V + j + stride];
+                reduction[partials + j] += reduction[partials + j + stride];
             }
             sync_cube();
             stride /= 2;
         }
-        let p = reduction[0];
+        let mut p = reduction[0usize];
+        let mut norm_square = reduction[partials];
+        if comptime!(partials > 1) {
+            p += reduction[1usize];
+            norm_square += reduction[partials + 1usize];
+        }
         let key_norm = f32::sqrt(key_square);
-        let value_norm = f32::sqrt(reduction[V]);
+        let value_norm = f32::sqrt(norm_square);
         let mut correction = 0.0f32;
         if active {
             correction = write[ix(write, b, t, h, 0)] - erase[ix(erase, b, t, h, 0)] * p;
@@ -120,17 +225,23 @@ fn forward_kernel(
             }
         }
         let token = (b * time + t) * heads + h;
-        packed[(token * V + j) * packed_stride] = output / f32::sqrt(K as f32);
+        let dst = (token * V + j) * packed_stride;
+        packed[dst] = output / f32::sqrt(K as f32);
         if j == 0 {
             #[comptime]
             if let ComptimeOption::Some(auxiliary) = auxiliary.as_mut() {
                 let stride = auxiliary.stride(0);
-                auxiliary[(token * 4) * stride] = correction;
-                auxiliary[(token * 4 + 1) * stride] = p;
-                auxiliary[(token * 4 + 2) * stride] = key_norm;
-                auxiliary[(token * 4 + 3) * stride] = value_norm;
+                let dst = (token * 4) * stride;
+                auxiliary[dst] = correction;
+                let dst = (token * 4 + 1) * stride;
+                auxiliary[dst] = p;
+                let dst = (token * 4 + 2) * stride;
+                auxiliary[dst] = key_norm;
+                let dst = (token * 4 + 3) * stride;
+                auxiliary[dst] = value_norm;
             }
-            packed[(output_len + token) * packed_stride] = f32::abs(correction) * key_norm * value_norm;
+            let dst = (output_len + token) * packed_stride;
+            packed[dst] = f32::abs(correction) * key_norm * value_norm;
         }
         t += 1;
     }
@@ -156,6 +267,7 @@ fn backward_kernel(
     de: &mut View<f32>,
     dw: &mut View<f32>,
     #[comptime] chunk: usize,
+    #[comptime] plane_width: usize,
 ) {
     let j = UNIT_POS as usize;
     let head = CUBE_POS as usize;
@@ -171,9 +283,9 @@ fn backward_kernel(
     let replay_stride = replay.stride(0);
     let mut state = Array::<f32>::new(K);
     let mut adjoint = Array::<f32>::new(K);
-    let mut scalar = Shared::<[f32]>::new_slice(V);
-    // Three channel gradients reduced over the value columns (24 KiB).
-    let mut channels = Shared::<[f32]>::new_slice(3 * K * V);
+    let partials = comptime!(V / plane_width);
+    let mut scalar = Shared::<[f32]>::new_slice(partials);
+    let mut channels = Shared::<[f32]>::new_slice(3 * K * partials);
     let mut i = 0usize;
     while i < K {
         adjoint[i] = 0.0f32;
@@ -197,7 +309,8 @@ fn backward_kernel(
             i = 0;
             while i < K {
                 // This value column is read and written by this invocation only.
-                replay[(((head * chunk + r) * K + i) * V + j) * replay_stride] = state[i];
+                let dst = (((head * chunk + r) * K + i) * V + j) * replay_stride;
+                replay[dst] = state[i];
                 if active {
                     let bar = if restarting {
                         0.0f32
@@ -237,10 +350,11 @@ fn backward_kernel(
                     i += 1;
                 }
             }
-            scalar[j] = dr;
+            if comptime!(plane_width > 1) { dr = plane_sum(dr); }
+            if j % plane_width == 0usize { scalar[j / plane_width] = dr; }
             sync_cube();
-            let mut stride = 32usize;
-            while stride > 0 {
+            let mut stride = (partials / 2).runtime();
+            while stride > 1usize {
                 if j < stride {
                     scalar[j] += scalar[j + stride];
                 }
@@ -253,7 +367,9 @@ fn backward_kernel(
             } else if correction < 0.0f32 {
                 sign = -1.0f32;
             }
-            dr = scalar[0] + score_grad * sign * key_norm * value_norm;
+            dr = scalar[0usize];
+            if comptime!(partials > 1) { dr += scalar[1usize]; }
+            dr += score_grad * sign * key_norm * value_norm;
             let mut key_score_scale = 0.0f32;
             let mut value_score_scale = 0.0f32;
             if key_norm > 0.0f32 {
@@ -284,18 +400,26 @@ fn backward_kernel(
                         adjoint[i] = decay * dbar;
                     }
                 }
-                channels[i * V + j] = query_grad;
-                channels[(K + i) * V + j] = key_grad;
-                channels[(2 * K + i) * V + j] = decay_grad;
+                if comptime!(plane_width > 1) {
+                    query_grad = plane_sum(query_grad);
+                    key_grad = plane_sum(key_grad);
+                    decay_grad = plane_sum(decay_grad);
+                }
+                if j % plane_width == 0usize {
+                    let partial = j / plane_width;
+                    channels[i * partials + partial] = query_grad;
+                    channels[(K + i) * partials + partial] = key_grad;
+                    channels[(2 * K + i) * partials + partial] = decay_grad;
+                }
                 i += 1;
             }
             sync_cube();
-            stride = 32usize;
-            while stride > 0 {
+            stride = (partials / 2).runtime();
+            while stride > 1usize {
                 if j < stride {
                     i = 0;
                     while i < 3 * K {
-                        channels[i * V + j] += channels[i * V + j + stride];
+                        channels[i * partials + j] += channels[i * partials + j + stride];
                         i += 1;
                     }
                 }
@@ -304,13 +428,21 @@ fn backward_kernel(
             }
             if j < K {
                 let key_index = token * K + j;
-                dq[key_index] = channels[j * V];
+                let mut query_total = channels[j * partials];
+                let mut key_total = channels[(K + j) * partials];
+                let mut decay_total = channels[(2 * K + j) * partials];
+                if comptime!(partials > 1) {
+                    query_total += channels[j * partials + 1usize];
+                    key_total += channels[(K + j) * partials + 1usize];
+                    decay_total += channels[(2 * K + j) * partials + 1usize];
+                }
+                dq[key_index] = query_total;
                 let mut direct = 0.0f32;
                 if active {
                     direct = key_score_scale * k[ix(k, b, t, h, j)];
                 }
-                dk[key_index] = channels[(K + j) * V] + direct;
-                da[key_index] = channels[(2 * K + j) * V];
+                dk[key_index] = key_total + direct;
+                da[key_index] = decay_total;
             }
             let value_index = token * V + j;
             dv[value_index] = value_grad + value_score_scale * value;
@@ -323,6 +455,17 @@ fn backward_kernel(
         }
     }
 }
+// The portable reduction uses one shared slot per lane. A fixed-size hardware
+// plane combines its lanes in registers and writes only its subtotal.
+fn reduction_plane_width(q: &CubeTensor) -> usize {
+    let properties = q.client.properties();
+    let width = properties.hardware.plane_size_min;
+    if properties.features.plane.contains(PlaneFeature::Ops)
+        && width == properties.hardware.plane_size_max && matches!(width, 32 | 64) {
+        width as usize
+    } else { 1 }
+}
+
 fn checked_elements(dims: &[usize]) -> usize {
     let elements = dims
         .iter()
@@ -414,7 +557,7 @@ pub(crate) fn run_scan(
         valid.into_tensor_arg(), reset.into_tensor_arg(), packed.clone().into_tensor_arg(),
         saved.as_ref().map(|(checkpoint, _)| checkpoint.clone().into_tensor_arg()).into(),
         saved.as_ref().map(|(_, auxiliary)| auxiliary.clone().into_tensor_arg()).into(),
-        tile,
+        tile, reduction_plane_width(&q),
     );
     (packed, saved)
 }
@@ -455,7 +598,7 @@ pub(crate) fn run_backward(
         reset.into_tensor_arg(), checkpoint.into_tensor_arg(), auxiliary.into_tensor_arg(),
         upstream.into_tensor_arg(), replay.into_tensor_arg(), dq.clone().into_tensor_arg(),
         dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), da.clone().into_tensor_arg(),
-        de.clone().into_tensor_arg(), dw.clone().into_tensor_arg(), tile,
+        de.clone().into_tensor_arg(), dw.clone().into_tensor_arg(), tile, reduction_plane_width(&q),
     );
     (dq, dk, dv, da, de, dw)
 }

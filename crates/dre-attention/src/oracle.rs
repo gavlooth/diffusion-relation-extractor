@@ -105,5 +105,5 @@ pub(crate) fn burn_source_oracle(
             start = end;
         }
     }
-    output.mask_fill(layout.valid.clone().equal_elem(0.0).reshape([batch, 1, tokens, 1]), 0.0).cast(dtype)
+    output.mask_fill(layout.invalid.clone().reshape([batch, 1, tokens, 1]), 0.0).cast(dtype)
 }

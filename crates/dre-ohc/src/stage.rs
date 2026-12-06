@@ -79,7 +79,7 @@ impl OhcStageConfig {
                     max: limit,
                 })
                 .init(device),
-            read_bias: Initializer::Zeros.init([STREAMS], device),
+            read_bias: Initializer::Constant { value: -((STREAMS - 1) as f64).ln() }.init([STREAMS], device),
             write_bias: Initializer::Zeros.init([STREAMS], device),
             mix_bias: Initializer::Zeros.init([ROTATION_LOGITS], device),
             read_scale: Initializer::Constant {
@@ -147,6 +147,32 @@ pub struct OhcRead {
 impl OhcStage {
     /// Gates from the streams and the operator input `u_t = Σ_s a_ts RMSNorm(X_ts)`.
     pub fn read(&self, streams: Tensor<4>) -> OhcRead {
+        let streams = streams.cast(burn::tensor::DType::F32);
+        let (projected, read_weights, work) = self.project_read(&streams);
+        let write_weights = sigmoid(
+            projected.clone().narrow(2, STREAMS, STREAMS)
+                * self.write_gate_scale.val().unsqueeze::<3>()
+                + self.write_bias.val().unsqueeze::<3>(),
+        ) * 2.0;
+        let mix_logits = projected.narrow(2, 2 * STREAMS, ROTATION_LOGITS) * self.mix_scale
+            + self.mix_bias.val().unsqueeze::<3>();
+        let mix = self.rotation.rotation(mix_logits);
+
+        OhcRead {
+            work,
+            streams,
+            mix,
+            read_weights,
+            write_weights,
+        }
+    }
+
+    /// Read freshly written relays for the source broadcast.
+    pub fn read_work(&self, streams: Tensor<4>) -> Tensor<3> {
+        self.project_read(&streams.cast(burn::tensor::DType::F32)).2
+    }
+
+    fn project_read(&self, streams: &Tensor<4>) -> (Tensor<3>, Tensor<3>, Tensor<3>) {
         let [batch, tokens, stream_count, width] = streams.dims();
         assert_eq!(
             stream_count, STREAMS,
@@ -158,7 +184,7 @@ impl OhcStage {
             self.d_model
         );
 
-        let flat = streams.clone().cast(burn::tensor::DType::F32).reshape([batch, tokens, STREAMS * width]);
+        let flat = streams.clone().reshape([batch, tokens, STREAMS * width]);
         let mean_square = flat.clone().square().mean_dim(2);
         let zero = mean_square.clone().equal_elem(0.0);
         // Never differentiate sqrt at zero. This selects only its undefined intermediate:
@@ -172,26 +198,11 @@ impl OhcStage {
             projected.clone().narrow(2, 0, STREAMS) * self.read_scale.val().unsqueeze::<3>()
                 + self.read_bias.val().unsqueeze::<3>(),
         ) + READ_WEIGHT_FLOOR;
-        let write_weights = sigmoid(
-            projected.clone().narrow(2, STREAMS, STREAMS)
-                * self.write_gate_scale.val().unsqueeze::<3>()
-                + self.write_bias.val().unsqueeze::<3>(),
-        ) * 2.0;
-        let mix_logits = projected.narrow(2, 2 * STREAMS, ROTATION_LOGITS) * self.mix_scale
-            + self.mix_bias.val().unsqueeze::<3>();
-        let mix = self.rotation.rotation(mix_logits);
-
-        let work = (self.stream_norm.forward(streams.clone().cast(burn::tensor::DType::F32))
+        let work = (self.stream_norm.forward(streams.clone())
             * read_weights.clone().unsqueeze_dim::<4>(3))
         .sum_dim(2)
         .squeeze_dim::<3>(2);
-        OhcRead {
-            work,
-            streams,
-            mix,
-            read_weights,
-            write_weights,
-        }
+        (projected, read_weights, work)
     }
 
     /// `X' = Q X + γ b fᵀ` with `f` the operator output `[B, T, d]` for `read.work`.
@@ -201,7 +212,7 @@ impl OhcStage {
             read.work.dims(),
             "operator output must have the shape of its input"
         );
-        let mixed = read.mix.matmul(read.streams.cast(burn::tensor::DType::F32));
+        let mixed = read.mix.matmul(read.streams);
         let write =
             read.write_weights.unsqueeze_dim::<4>(3) * self.write_scale.val().unsqueeze::<4>();
         let streams = mixed + write * operator_output.unsqueeze_dim::<4>(2);
@@ -217,5 +228,23 @@ impl OhcStage {
         let read = self.read(streams);
         let output = operator(read.work.clone());
         self.write(read, output)
+    }
+}
+
+#[cfg(test)]
+mod initial_read_tests {
+    use super::*;
+
+    #[test]
+    fn wave4c_unit_sum_initial_read_weights_cpu() {
+        let device = Device::ndarray();
+        let block = OhcStageConfig::new().with_d_model(4).init(&device);
+        let biases = block.read_bias.val().into_data().try_into_vec::<f32>().unwrap();
+        let expected = -((STREAMS - 1) as f32).ln();
+        assert!(biases.iter().all(|bias| (bias - expected).abs() < 1e-6));
+        let input = Tensor::zeros([1, 1, STREAMS, 4], &device);
+        let weights = block.read(input).read_weights.into_data().try_into_vec::<f32>().unwrap();
+        let floor = READ_WEIGHT_FLOOR as f32 * STREAMS as f32;
+        assert!((weights.iter().sum::<f32>() - floor - 1.0).abs() < 1e-6);
     }
 }

@@ -103,7 +103,7 @@ mod tests {
             let rms = ((f64::from(values[0]).powi(2) + f64::from(values[1]).powi(2)) / 2.0
                 + config.norm_epsilon).sqrt();
             for channel in 0..2 {
-                let expected = STREAMS as f64 * (0.5 + READ_WEIGHT_FLOOR) * f64::from(values[channel]) / rms;
+                let expected = (1.0 + STREAMS as f64 * READ_WEIGHT_FLOOR) * f64::from(values[channel]) / rms;
                 assert!((f64::from(actual[2 * slot + channel]) - expected).abs() < 1e-6);
             }
         }

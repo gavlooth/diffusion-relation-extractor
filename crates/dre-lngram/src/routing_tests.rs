@@ -107,9 +107,8 @@ fn lngram_batched_addresses_preserve_lookup_and_counterfactual_adjoints_cuda() {
             scale,
         );
         let values=output.to_data().try_to_vec_as::<f32>().unwrap();
-        let zero = 0.0f32 * scale as f32;
         assert!(values.iter().zip(&lookup).all(|(&actual, &base)| {
-            actual.to_bits() == (base + zero).to_bits()
+            actual.to_bits() == base.to_bits()
         }));
         let grads=(output*Tensor::from_data(TensorData::new(upstream.clone(),[3,8,2,3]),&device)).sum().backward();
         assert!(table_tensor.grad(&grads).is_none(),"private counterfactual tables must not receive adjoints");

@@ -240,7 +240,7 @@ impl WaveletDyn {
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let [batch, tokens, channels] = u.dims();
         let group_width = channels / self.groups;
-        let padding = layout.valid.clone().lower_elem(0.5).expand([batch, tokens, channels]);
+        let padding = layout.invalid.clone().expand([batch, tokens, channels]);
         let u = u.mask_fill(padding, 0.0);
 
         let bands = undecimated_bands(dre_core::project(&self.input, u.clone(), self.mixed), layout, self.levels);

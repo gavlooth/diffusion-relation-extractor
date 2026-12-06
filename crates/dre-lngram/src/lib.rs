@@ -215,11 +215,11 @@ impl Lngram {
     /// padded outputs are exactly zero.
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let [batch, tokens, d_model] = u.dims();
-        let padding=layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]);
+        let padding=layout.invalid.clone().expand([batch,tokens,d_model]);
         let u=u.mask_fill(padding.clone(),0.0);
         let logits = self.discretizer_logits(u.clone());
         let bits = self.bits(logits.clone());
-        let symbols = self.symbols(bits);
+        let symbols = self.symbols(bits, layout);
         // Bit probabilities only exist to carry the surrogate gradient; inference skips them.
         let probabilities = logits.is_tracked().then(|| {
             sigmoid(logits.reshape([batch, tokens, self.routes, self.bits_per_route]).mul_scalar(self.surrogate_temperature))
@@ -233,9 +233,7 @@ impl Lngram {
             let local = addresses.clone().slice_dim(0, index..index + 1).reshape([batch, tokens, self.routes]);
             let table = table.weight.val();
             let missing=full_ngram(layout,order).bool_not().reshape([batch,tokens,1,1]);
-            let memory = lookup(table.clone(), local.clone().reshape([batch * tokens, self.routes]), rows)
-                .reshape([batch, tokens, self.routes, self.memory_dim])
-                .mask_fill(missing.clone().expand([batch,tokens,self.routes,self.memory_dim]),0.0);
+            let memory = lookup(table.clone(), local.clone(), rows, order, layout);
             let memory = match &probabilities {
                 Some(probabilities) => {
                     // Disabling retention also detaches this private copy. Plain detach preserves a
@@ -291,15 +289,15 @@ impl Lngram {
     /// Discretizer logits `z = RMSNorm(u) W_q`, `[B, T, routes · bits_per_route]`; bit `j` of route `r` is
     /// channel `r · bits_per_route + j`.
     pub fn discretizer_logits(&self, u: Tensor<3>) -> Tensor<3> {
-        self.discretizer.forward(self.discretizer_norm.forward(u))
+        dre_core::project(&self.discretizer, self.discretizer_norm.forward(u), self.mixed)
     }
 
     /// Route symbols and per-order table rows of a batch (no gradient).
     pub fn route_codes(&self, u: Tensor<3>, layout: &BatchLayout) -> RouteCodes {
         let [batch, tokens, d_model] = u.dims();
-        let u=u.mask_fill(layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]),0.0);
+        let u=u.mask_fill(layout.invalid.clone().expand([batch,tokens,d_model]),0.0);
         let device = u.device();
-        let symbols = self.symbols(self.bits(self.discretizer_logits(u.detach())));
+        let symbols = self.symbols(self.bits(self.discretizer_logits(u.detach())), layout);
         let local = routing::addresses(&symbols, &self.orders, self.alphabet(), layout);
         let addresses = self
             .orders
@@ -328,14 +326,16 @@ impl Lngram {
     }
 
     /// `a_{t,r} = Σ_j 2^j b_{t,r,j}`, `[B, T, R]`.
-    fn symbols(&self, bits: Tensor<4, Int>) -> Tensor<3, Int> {
+    fn symbols(&self, bits: Tensor<4, Int>, layout: &BatchLayout) -> Tensor<3, Int> {
         let [batch, tokens, routes, width] = bits.dims();
-        let weights = Tensor::<1, Int>::from_data(
-            TensorData::new((0..width).map(|bit| 1i64 << bit).collect::<Vec<_>>(), [width]),
-            &bits.device(),
-        )
-        .reshape([1, 1, 1, width]);
-        (bits * weights).sum_dim(3).reshape([batch, tokens, routes]).cast(burn::tensor::DType::I32)
+        let tables = layout.tables(dre_core::LayoutTableKey::LngramBits(width), |_, device| {
+            let weights = (0..width).map(|bit| 1i32 << bit).collect::<Vec<_>>();
+            let weights = Tensor::from_data(TensorData::new(weights, [width]), (device, burn::tensor::DType::I32));
+            dre_core::LayoutTables { indices: vec![weights], constants: vec![] }
+        });
+        let weights = tables.indices[0].clone();
+        let weights = if bits.device().is_autodiff() { weights.autodiff() } else { weights };
+        (bits.cast(burn::tensor::DType::I32) * weights.reshape([1, 1, 1, width])).sum_dim(3).reshape([batch, tokens, routes]).cast(burn::tensor::DType::I32)
     }
 
 }
@@ -345,7 +345,7 @@ impl Smoothing {
     pub fn forward(&self, readout: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let [batch, tokens, d_model] = readout.dims();
         let device = readout.device();
-        let padding=layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]);
+        let padding=layout.invalid.clone().expand([batch,tokens,d_model]);
         let normed = self.norm.forward(readout.mask_fill(padding.clone(),0.0));
         let weight = self.weight.val();
         let tap = |row: usize| weight.clone().slice_dim(0, row..row + 1).reshape([1, 1, d_model]);
@@ -369,8 +369,11 @@ impl Smoothing {
 /// `true` where position `t` ends a full n-gram inside its document: `t − doc_start ≥ n − 1` and `t` is not
 /// padding, `[B, T]`.
 pub fn full_ngram(layout: &BatchLayout, order: usize) -> Tensor<2, Bool> {
+    if order <= 1 {
+        return layout.invalid.clone().squeeze_dim::<2>(2).bool_not();
+    }
+    // Padding has document-local position zero, as does each real document's first token.
     layout.position_ids.clone().greater_equal_elem(order as i64 - 1)
-        .bool_and(layout.valid.clone().squeeze_dim::<2>(2).greater_elem(0.5))
 }
 
 /// Position index of every token, `[B, T]`.
@@ -382,11 +385,43 @@ fn positions(batch: usize, tokens: usize, device: &Device) -> Tensor<2, Int> {
 
 /// Rows `table[r · rows + local[p, r]]` for local addresses `[P, R]` into a `[R · rows, d_m]` table, `[P, R, d_m]`.
 /// Gathering per route (axis 1 of `[R, rows, d_m]`) keeps the backward scatter parallel over routes and row width.
-fn lookup(table: Tensor<2>, local: Tensor<2, Int>, rows: usize) -> Tensor<3> {
-    let [_, memory_dim] = table.dims();
-    let [count, routes] = local.dims();
+fn lookup(table: Tensor<2>, local: Tensor<3, Int>, rows: usize, order: usize, layout: &BatchLayout) -> Tensor<4> {
+    let [batch, tokens, routes] = local.dims();
+    let memory_dim = table.dims()[1];
+    let entries = layout.tables(dre_core::LayoutTableKey::LngramPositions(order), |host, device| {
+        let mut positions = Vec::new();
+        for (row, docs) in host.documents_per_row().iter().enumerate() {
+            let mut first = row * tokens;
+            for &length in docs {
+                positions.extend((order - 1..length).map(|offset| (first + offset) as i32));
+                first += length;
+            }
+        }
+        let count = positions.len();
+        let indices = if count == 0 { vec![] } else {
+            vec![Tensor::from_data(TensorData::new(positions, [count]), (device, burn::tensor::DType::I32))]
+        };
+        dre_core::LayoutTables { indices, constants: vec![] }
+    });
+    let device = table.device();
+    let Some(positions) = entries.indices.first().cloned() else {
+        // Keep the table's zero adjoint even if this batch has no complete gram.
+        let zero = table.slice([0..1, 0..1])
+            .mask_fill(Tensor::<2, Bool>::full([1, 1], true, &device), 0.0);
+        return zero.reshape([1, 1, 1, 1]).expand([batch, tokens, routes, memory_dim]);
+    };
+    let count = positions.dims()[0];
+    let positions = if device.is_autodiff() { positions.autodiff() } else { positions };
+    let shape = [batch * tokens, routes, memory_dim];
+    let local = local.reshape([batch * tokens, routes]);
+    let complete = count == batch * tokens;
+    let local = if complete { local } else { local.select(0, positions.clone()) };
     let index = local.swap_dims(0, 1).unsqueeze_dim::<3>(2).expand([routes, count, memory_dim]);
-    table.reshape([routes, rows, memory_dim]).gather(1, index).swap_dims(0, 1)
+    let selected = table.reshape([routes, rows, memory_dim]).gather(1, index).swap_dims(0, 1);
+    let memory = if complete { selected } else {
+        Tensor::zeros(shape, &device).select_assign(0, positions, selected, burn::tensor::IndexingUpdateOp::Assign)
+    };
+    memory.reshape([batch, tokens, routes, memory_dim])
 }
 
 /// `y[t] = x[t − steps]` along axis 1, zero for `t < steps`.
@@ -461,3 +496,43 @@ fn missing_ngram_orders_cannot_read_projection_biases_cpu() {
     assert_eq!(gradient, 2.0);
 }
 
+#[cfg(test)]
+#[test]
+fn wave4c_packed_lookup_skips_prefix_and_padding_cpu() {
+    let device = Device::ndarray().autodiff();
+    let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2, 2]], 5), &device);
+    let table = Tensor::<2>::from_data([[0.0f32], [1.0], [3.0], [7.0]], &device).require_grad();
+    // Row 99 is outside the table. Every occurrence is an incomplete gram.
+    let local = Tensor::<3, Int>::from_data([[[99], [2], [99], [2], [99]]], &device);
+    let memory = lookup(table.clone(), local.clone(), 4, 2, &layout);
+    assert_eq!(memory.to_data().try_to_vec_as::<f32>().unwrap(), [0., 3., 0., 3., 0.]);
+    let gradients = memory.sum().backward();
+    assert_eq!(table.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), [0., 0., 2., 0.]);
+    let empty = lookup(table.clone(), local, 4, 3, &layout);
+    assert_eq!(empty.to_data().try_to_vec_as::<f32>().unwrap(), [0.; 5]);
+    let gradients = empty.sum().backward();
+    assert_eq!(table.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), [0.; 4]);
+}
+
+#[cfg(test)]
+#[test]
+fn wave4c_route_and_counterfactual_gradients_cube_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable burn/cpu to run the routing kernel parity test");
+    let device = Device::new(cpu).autodiff();
+    let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![1]], 1), &device);
+    let symbols = Tensor::<3, Int>::from_data([[[3]]], &device);
+    let local = routing::addresses(&symbols, &[1], 4, &layout).reshape([1, 1, 1]);
+    assert_eq!(local.clone().into_scalar::<i32>(), 3);
+    let table = Tensor::<2>::from_data([[0.0f32], [2.0], [3.0], [7.0]], &device);
+    for (expectation, expected) in [(false, [8.0, 10.0]), (true, [6.0, 7.0])] {
+        let p = Tensor::<4>::from_data([[[[0.25f32, 0.5]]]], &device).require_grad();
+        let memory = lookup(table.clone(), local.clone(), 4, 1, &layout).require_grad();
+        let output = routing::memory_with_surrogate(
+            memory.clone(), table.clone(), local.clone(), &symbols, &p, &layout, 1, expectation, 1.0,
+        );
+        assert_eq!(output.clone().into_scalar::<f32>(), 7.0);
+        let gradients = output.mul_scalar(2.0).sum().backward();
+        assert_eq!(p.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(), expected);
+        assert_eq!(memory.grad(&gradients).unwrap().into_scalar::<f32>(), 2.0);
+    }
+}

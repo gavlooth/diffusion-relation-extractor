@@ -62,7 +62,7 @@ impl LocalAttention {
         assert_eq!([batch, tokens, width], [layout.host.batch(), layout.host.tokens(), self.d]);
         assert_eq!(self.heads * self.head_dim, self.d);
         let shape = [batch, tokens, self.heads, self.head_dim];
-        let invalid=layout.valid.clone().lower_elem(0.5);
+        let invalid=layout.invalid.clone();
         let u=u.mask_fill(invalid.clone(),0.0);
         let q = dre_core::project(&self.query, u.clone(), self.mixed).reshape(shape).swap_dims(1, 2);
         let k = dre_core::project(&self.key, u.clone(), self.mixed).reshape(shape).swap_dims(1, 2);
@@ -91,16 +91,34 @@ impl LocalAttention {
 pub(crate) fn rotate_document_sources(rotary:&RotaryEncoding,q:Tensor<4>,k:Tensor<4>,layout:&BatchLayout)->(Tensor<4>,Tensor<4>) {
     let [batch,heads,tokens,width]=q.dims();
     assert_eq!(k.dims(),q.dims());
-    let coefficients=rotary.freq_complex.clone().select(0,layout.position_ids.clone().reshape([batch*tokens]))
-        .reshape([batch,1,tokens,width,2]);
-    let invalid=layout.valid.clone().lower_elem(0.5).reshape([batch,1,tokens,1]);
-    let rotate=|input:Tensor<4>| {
-        let clean=input.mask_fill(invalid.clone(),0.0).reshape([batch,heads,tokens,width/2,2]);
-        let even=clean.clone().slice([0..batch,0..heads,0..tokens,0..width/2,0..1]);
-        let odd=clean.slice([0..batch,0..heads,0..tokens,0..width/2,1..2]);
-        let paired=Tensor::cat(vec![even.clone(),odd.clone().neg(),odd,even],4)
-            .reshape([batch,heads,tokens,width,2]);
-        (paired*coefficients.clone()).sum_dim(4).reshape([batch,heads,tokens,width]).mask_fill(invalid.clone(),0.0)
+    // Every encoder attention block uses the same fixed rotary base and document positions.
+    let tables = layout.tables(dre_core::LayoutTableKey::Rotary(width), |_, _| {
+        let positions = layout.position_ids.clone().inner().reshape([batch * tokens]);
+        let pairs = rotary.freq_complex.clone().inner().select(0, positions)
+            .reshape([batch * tokens, width / 2, 2, 2])
+            .slice_dim(2, 0..1)
+            .reshape([batch * tokens, width / 2, 2]);
+        let flatten = |component: usize| pairs.clone().slice_dim(2, component..component + 1)
+            .reshape([batch * tokens * (width / 2)]);
+        dre_core::LayoutTables { indices: vec![], constants: vec![flatten(0), flatten(1)] }
+    });
+    let autodiff = q.device().is_autodiff();
+    let coefficient = |component: usize| {
+        let values = tables.constants[component].clone();
+        let values = if autodiff { values.autodiff() } else { values };
+        values.reshape([batch, 1, tokens, width / 2, 1])
+    };
+    let (cosine, sine) = (coefficient(0), coefficient(1));
+    let invalid = layout.invalid.clone().reshape([batch, 1, tokens, 1]);
+    let rotate = |input: Tensor<4>| {
+        let pairs = input.mask_fill(invalid.clone(), 0.0).reshape([batch, heads, tokens, width / 2, 2]);
+        let even = pairs.clone().slice_dim(4, 0..1);
+        let odd = pairs.slice_dim(4, 1..2);
+        let real = even.clone() * cosine.clone() - odd.clone() * sine.clone();
+        let imaginary = odd * cosine.clone() + even * sine.clone();
+        Tensor::cat(vec![real, imaginary], 4)
+            .reshape([batch, heads, tokens, width])
+            .mask_fill(invalid.clone(), 0.0)
     };
     (rotate(q),rotate(k))
 }

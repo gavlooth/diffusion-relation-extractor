@@ -43,16 +43,13 @@ pub struct BidirKronHolaConfig {
     /// Logical chunks begin at each document's own directional position zero.
     #[config(default = 256)]
     pub local_span: usize,
-    /// Actual backbone depth, used for the residual output initializer.
-    #[config(default = 20)]
-    pub encoder_depth: usize,
     #[config(default = 1e-5)]
     pub norm_epsilon: f64,
 }
 
 impl BidirKronHolaConfig {
     pub fn init(&self, device: &Device) -> BidirKronHola {
-        assert!(self.d_model > 0 && self.heads > 0 && self.encoder_depth > 0);
+        assert!(self.d_model > 0 && self.heads > 0);
         assert_eq!(self.key_dim, 32, "Kron scan requires key32");
         assert_eq!(self.value_dim, 64, "Kron scan requires value64");
         assert!(self.conv_width > 0 && (1..=16).contains(&self.numerical_tile));
@@ -65,7 +62,7 @@ impl BidirKronHolaConfig {
             output: LinearConfig::new(2 * self.heads * self.value_dim, self.d_model)
                 .with_bias(false)
                 .with_initializer(Initializer::Normal {
-                    mean: 0.0, std: 0.02 / (2.0 * self.encoder_depth as f64).sqrt(),
+                    mean: 0.0, std: 0.02,
                 }).init(device),
             mixed: self.precision == dre_core::Precision::Bf16Mixed,
             numerical_tile: self.numerical_tile,
@@ -165,7 +162,7 @@ impl Direction {
         }
     }
 
-    fn forward(&self, input: Tensor<3>, layout: &BatchLayout, reset: Tensor<2>, plan: &HolaPlan, tile: usize) -> Tensor<3> {
+    fn forward(&self, input: Tensor<3>, layout: &BatchLayout, plan: &HolaPlan, tile: usize) -> Tensor<3> {
         let [batch, tokens, _] = input.dims();
         let project = |layer: &Linear| dre_core::project(layer, input.clone(), self.mixed);
         let raw_q = silu(causal_depthwise(project(&self.q), self.q_conv.val(), layout))
@@ -181,9 +178,9 @@ impl Direction {
         let write = sigmoid(project(&self.write)).reshape([batch, tokens, self.heads, 1]);
         // Scan owns the sole recurrent query scale. Cache Q/K use ORIGINAL,
         // pre-floor convolved+SiLU features and separate learned RMS parameters.
-        let recurrent = crate::kron_ops::scan(
+        let recurrent = crate::kron::scan_documents(
             l2_floor(raw_q.clone()), l2_floor(raw_k.clone()), l2_floor(raw_v.clone()),
-            alpha, erase, write, layout.valid.clone().squeeze_dim::<2>(2), reset, tile,
+            alpha, erase, write, layout, tile,
         );
         let exact = crate::hola_ops::read(
             self.cache.q_norm.forward(raw_q), self.cache.k_norm.forward(raw_k), raw_v,
@@ -193,7 +190,6 @@ impl Direction {
         // Pinned Kron order: sigmoid affine gate, THEN learned RMS per value head.
         let gated = mixed * sigmoid(project(&self.output_gate)).reshape([batch, tokens, self.heads, self.value_dim]);
         self.norm.forward(gated).reshape([batch, tokens, self.heads * self.value_dim])
-            .mask_fill(layout.valid.clone().lower_elem(0.5), 0.0)
     }
 }
 
@@ -201,18 +197,16 @@ impl BidirKronHola {
     pub fn forward(&self, input: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let [batch, tokens, _] = input.dims();
         assert_eq!([batch, tokens], [layout.host.batch(), layout.host.tokens()]);
-        let invalid = layout.valid.clone().lower_elem(0.5);
+        let invalid = layout.invalid.clone();
         let input = input.mask_fill(invalid.clone(), 0.0);
         let ranges = document_ranges(layout);
         // This plan contains topology only. Each read independently selects memory
         // from its own directional surprise/features, with no shared cache state.
         let plan = HolaPlan::new(&ranges, tokens, self.local_span, self.cache_capacity, &input.device());
-        let reset = layout.position_ids.clone().equal_elem(0)
-            .bool_and(layout.valid.clone().squeeze_dim::<2>(2).greater_elem(0.5)).float();
         let reverse_index = reversal_indices(layout);
         let reversed = reverse_documents(input.clone(), reverse_index.clone());
-        let forward = self.forward.forward(input, layout, reset.clone(), &plan, self.numerical_tile);
-        let reverse = self.reverse.forward(reversed, layout, reset, &plan, self.numerical_tile);
+        let forward = self.forward.forward(input, layout, &plan, self.numerical_tile);
+        let reverse = self.reverse.forward(reversed, layout, &plan, self.numerical_tile);
         let reverse = reverse_documents(reverse, reverse_index);
         // A single projection of the concatenated 256+256 directions is exactly
         // two directional projections summed, without two redundant 512 tensors.

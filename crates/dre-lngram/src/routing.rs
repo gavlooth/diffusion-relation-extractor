@@ -1,8 +1,8 @@
 //! Batched exact addresses and counterfactual probability adjoints.
 //! All table operands of the surrogate are private graph-free views. Only the
 //! probability operand participates in its VJP; the hard lookup owns table VJPs.
-//! The surrogate contributes a broadcast zero to the lookup. The lookup
-//! gradient and the counterfactual probability gradient are computed separately.
+//! The forward returns the lookup storage. The backward supplies separate
+//! adjoints to the hard lookup and the bit probabilities.
 use burn::backend::{Backend, AutodiffBackend, Dispatch, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -131,47 +131,79 @@ fn address_kernel(symbols: &View<i32>, orders: &View<i32>, out: &mut View<i32>, 
 // Gather the adjoint by original probability owner. This avoids atomics and
 // sums every lag/order contribution exactly, including repeated source routes.
 #[cube(launch)]
-fn vjp_kernel(g: &View<f32>, p: &View<f32>, table: &View<f32>, symbols: &View<i32>, local: &View<i32>, start: &View<i32>, end: &View<i32>, out: &mut View<f32>, order: usize, #[comptime] expectation: bool) {
-    let index = ABSOLUTE_POS as usize; let time = p.shape(1); let routes = p.shape(2); let width = p.shape(3); let dim = table.shape(1);
-    if index >= p.shape(0)*time*routes*width { terminate!(); }
-    let bit = index%width; let r = index/width%routes; let source = index/(width*routes)%time; let b = index/(width*routes*time);
-    let alphabet = 1usize<<width; let rows = power(alphabet,order); let symbol = symbols[ix3(symbols,b,source,r)] as usize;
-    let mut total = 0.0f32; let mut slot = 0usize;
-    while slot < order {
-        let t = source+order-1usize-slot;
+fn vjp_kernel(
+    g: &View<f32>, p: &View<f32>, table: &View<f32>, symbols: &View<i32>, local: &View<i32>,
+    start: &View<i32>, end: &View<i32>, out: &mut View<f32>,
+    order: usize, #[comptime] width: usize, #[comptime] expectation: bool,
+) {
+    let owner = ABSOLUTE_POS as usize;
+    let time = p.shape(1);
+    let routes = p.shape(2);
+    if owner >= p.shape(0) * time * routes { terminate!(); }
+    let r = owner % routes;
+    let source = owner / routes % time;
+    let b = owner / (routes * time);
+    let alphabet = 1usize << width;
+    let rows = power(alphabet, order);
+    let symbol = symbols[ix3(symbols, b, source, r)] as usize;
+    let mut total = Array::<f32>::new(width);
+    let mut probabilities = Array::<f32>::new(width);
+    for bit in 0usize..width {
+        total[bit] = 0.0f32;
+        if comptime!(expectation) { probabilities[bit] = p[ix4(p, b, source, r, bit)]; }
+    }
+    let mut stride = 1usize;
+    for slot in 0usize..order {
+        let t = source + order - 1usize - slot;
         if t < time {
-            let first = start[b*start.stride(0)+t*start.stride(1)]; let last = end[b*end.stride(0)+t*end.stride(1)];
-            if t as i32-first >= order as i32-1i32 && t as i32 <= last {
-                let stride = power(alphabet,slot); let address = local[ix3(local,b,t,r)] as usize; let mut c = 0usize;
-                while c < dim {
-                    let mut derivative = 0.0f32;
+            let first = start[b * start.stride(0) + t * start.stride(1)];
+            let last = end[b * end.stride(0) + t * end.stride(1)];
+            if t as i32 - first >= order as i32 - 1i32 && t as i32 <= last {
+                let address = local[ix3(local, b, t, r)] as usize;
+                let table_row = r * rows + address;
+                for c in 0usize..table.shape(1) {
+                    let upstream = g[ix4(g, b, t, r, c)];
+                    let component = c * table.stride(1);
                     if comptime!(expectation) {
-                        let mut code = 0usize;
-                        while code < alphabet {
-                            let mut probability = (2i32*((code>>bit)&1usize) as i32-1i32) as f32; let mut j = 0usize;
-                            while j < width {
-                                if j != bit {
-                                    let prob = p[ix4(p,b,source,r,j)]; let beta = ((code>>j)&1usize) as f32;
-                                    probability *= (1.0f32-prob)+beta*(2.0f32*prob-1.0f32);
-                                }
-                                j += 1;
+                        for code in 0usize..alphabet {
+                            let candidate = table_row - symbol * stride + code * stride;
+                            let value = table[candidate * table.stride(0) + component];
+                            let mut prefix = Array::<f32>::new(width);
+                            let mut product = 1.0f32;
+                            for bit in 0usize..width {
+                                prefix[bit] = product;
+                                let on = ((code >> bit) & 1usize) != 0usize;
+                                product *= if on { probabilities[bit] } else { 1.0f32 - probabilities[bit] };
                             }
-                            let candidate = address-symbol*stride+code*stride;
-                            derivative += probability*table[(r*rows+candidate)*table.stride(0)+c*table.stride(1)]; code += 1;
+                            let mut suffix = 1.0f32;
+                            for reverse in 0usize..width {
+                                let bit = width - 1usize - reverse;
+                                let on = ((code >> bit) & 1usize) != 0usize;
+                                let signed = if on { suffix } else { -suffix };
+                                total[bit] += upstream * (prefix[bit] * signed * value);
+                                suffix *= if on { probabilities[bit] } else { 1.0f32 - probabilities[bit] };
+                            }
                         }
                     } else {
-                        let sign = 2i32*((symbol>>bit)&1usize) as i32-1i32;
-                        let flipped = (address as i32-sign*((1usize<<bit)*stride) as i32) as usize;
-                        derivative = (table[(r*rows+address)*table.stride(0)+c*table.stride(1)]-table[(r*rows+flipped)*table.stride(0)+c*table.stride(1)])*sign as f32;
+                        let current = table[table_row * table.stride(0) + component];
+                        for bit in 0usize..width {
+                            let step = (1usize << bit) * stride;
+                            let on = ((symbol >> bit) & 1usize) != 0usize;
+                            let flipped = if on { table_row - step } else { table_row + step };
+                            let alternative = table[flipped * table.stride(0) + component];
+                            let derivative = if on { current - alternative } else { alternative - current };
+                            total[bit] += upstream * derivative;
+                        }
                     }
-                    total += g[ix4(g,b,t,r,c)]*derivative; c += 1;
                 }
             }
         }
-        slot += 1;
+        stride *= alphabet;
     }
-    let destination = b*out.stride(0)+source*out.stride(1)+r*out.stride(2)+bit*out.stride(3);
-    out[destination] = total;
+    for bit in 0usize..width {
+        let dst = b * out.stride(0) + source * out.stride(1) + r * out.stride(2) + bit * out.stride(3);
+        out[dst] = total[bit];
+    }
 }
 fn launch_grid(groups: usize, max_x: u32, max_y: u32) -> (u32, u32) {
     // Use the fewest rows and shrink their width to minimize idle groups.
@@ -215,17 +247,16 @@ impl RoutingOps for CubeBackend {
         _end: CubeTensor,
         _order: usize,
         _expectation: bool,
-        scale: f64,
+        _scale: f64,
     ) -> CubeTensor {
-        // Keep the original addition of 0 * scale, including its signed-zero behavior.
-        let zero = Self::float_zeros(Shape::new([1, 1, 1, 1]), &memory.device, DType::F32.into());
-        Self::float_add(memory, Self::float_mul_scalar(zero, scale.into()))
+        memory
     }
     fn ngram_surrogate_vjp(g: CubeTensor, p: CubeTensor, table: CubeTensor, symbols: CubeTensor, local: CubeTensor, start: CubeTensor, end: CubeTensor, order: usize, expectation: bool) -> CubeTensor {
         let out=Self::float_empty(p.shape(),&p.device,DType::F32.into());
         if out.shape().num_elements()>0 {
             let client=p.client.clone();
-            vjp_kernel::launch(&client,cubes(&client,out.shape().num_elements()),CubeDim::new_1d(256),g.into_tensor_arg(),p.into_tensor_arg(),table.into_tensor_arg(),symbols.into_tensor_arg(),local.into_tensor_arg(),start.into_tensor_arg(),end.into_tensor_arg(),out.clone().into_tensor_arg(),order,expectation);
+            let width = p.shape()[3];
+            vjp_kernel::launch(&client,cubes(&client,out.shape().num_elements() / width),CubeDim::new_1d(256),g.into_tensor_arg(),p.into_tensor_arg(),table.into_tensor_arg(),symbols.into_tensor_arg(),local.into_tensor_arg(),start.into_tensor_arg(),end.into_tensor_arg(),out.clone().into_tensor_arg(),order,width,expectation);
         } out
     }
 }

@@ -22,11 +22,11 @@ fn close(label: &str, actual: &[f32], expected: &[f64]) {
     }
 }
 
-fn check(device: Device, relays: bool, kernel: bool) {
+fn check(device: Device, relays: bool, kernel: bool, lengths: &[usize]) {
     assert_eq!(LOCAL_ATTENTION_RADIUS, 24);
     // Nonmultiple-32 physical lengths, packed documents starting at offset 7,
     // a wholly padded row, and an inactive physical relay document.
-    for tokens in [31usize, 33, 67] {
+    for &tokens in lengths {
         for sparse in [false, true] {
             if sparse && tokens != 67 { continue; }
             let host_layout = DocumentLayout::packed(vec![vec![7, tokens - 10], vec![tokens - 6], vec![]], tokens)
@@ -152,25 +152,25 @@ fn check(device: Device, relays: bool, kernel: bool) {
 }
 
 #[test]
-fn fixed_radius_local_cpu_oracle() { check(Device::ndarray().autodiff(), false, false); }
+fn fixed_radius_local_cpu_oracle() { check(Device::ndarray().autodiff(), false, false, &[31, 33, 67]); }
 
 #[test]
-fn fixed_radius_relay_cpu_oracle() { check(Device::ndarray().autodiff(), true, false); }
-
-#[cfg(feature = "cpu-kernel")]
-#[test]
-fn fixed_radius_local_cpu_kernel() { check(Device::cpu().autodiff(), false, true); }
+fn fixed_radius_relay_cpu_oracle() { check(Device::ndarray().autodiff(), true, false, &[31, 33, 67]); }
 
 #[cfg(feature = "cpu-kernel")]
 #[test]
-fn fixed_radius_relay_cpu_kernel() { check(Device::cpu().autodiff(), true, true); }
+fn fixed_radius_local_cpu_kernel() { check(Device::cpu().autodiff(), false, true, &[31, 33, 67]); }
+
+#[cfg(feature = "cpu-kernel")]
+#[test]
+fn fixed_radius_relay_cpu_kernel() { check(Device::cpu().autodiff(), true, true, &[31, 33, 67]); }
 
 #[cfg(feature = "cuda")]
 #[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1 and an exclusive GPU window"]
 fn fixed_radius_local_cuda_kernel() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    check(dre_core::gpu_device().autodiff(), false, true);
+    check(dre_core::gpu_device().autodiff(), false, true, &[31, 33, 67]);
 }
 
 #[cfg(feature = "cuda")]
@@ -178,5 +178,20 @@ fn fixed_radius_local_cuda_kernel() {
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1 and an exclusive GPU window"]
 fn fixed_radius_relay_cuda_kernel() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    check(dre_core::gpu_device().autodiff(), true, true);
+    check(dre_core::gpu_device().autodiff(), true, true, &[31, 33, 67]);
+}
+
+#[test]
+fn wave4c_packed_attention_values_and_gradients_ndarray() {
+    for relays in [false, true] {
+        check(Device::ndarray().autodiff(), relays, false, &[13]);
+    }
+}
+
+#[cfg(feature = "cpu-kernel")]
+#[test]
+fn wave4c_packed_attention_values_and_gradients_cube_cpu() {
+    for relays in [false, true] {
+        check(Device::cpu().autodiff(), relays, true, &[13]);
+    }
 }

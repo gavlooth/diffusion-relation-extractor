@@ -11,7 +11,7 @@
 //! `auxiliary` always, `expiry` for an odd head count), and a consumer reads them
 //! through their tensor metadata.
 use std::{cell::RefCell, ops::Range, rc::Rc};
-use burn::prelude::*;
+use burn::prelude::{Device, Shape};
 use burn::tensor::{DType, Tensor, TensorData};
 use burn::backend::{TensorMetadata, ops::FloatTensorOps, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
@@ -309,7 +309,7 @@ fn logit(q: &View<f32>, k: &View<f32>, b: usize, t: usize, s: usize, h: usize) -
 
 #[cube(launch)]
 fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
-    sink: &View<f32>, schedule: &View<f32>, output: &mut View<f32>, stats: ComptimeOption<&mut View<f32>>,
+    sink: &View<f32>, schedule: &View<f32>, output: &mut View<f32>, mut stats: ComptimeOption<&mut View<f32>>,
     #[comptime] capacity: usize, #[comptime] span: usize) {
     let lane = UNIT_POS as usize;
     let token = CUBE_POS as usize;
@@ -320,13 +320,15 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     let b = token / (heads * time);
     if b >= q.shape(0) { terminate!(); }
     let valid = active(map, b, t);
+    let first_slot = if metadata(map, b, t, 2usize) < 0.0f32 { capacity.runtime() } else { 0usize };
+    let last_slot = if valid { capacity + (t - metadata(map, b, t, 0usize) as usize) + 1usize } else { first_slot };
     let mut probabilities = Shared::<[f32]>::new_slice(capacity + span);
     let mut positions = Shared::<[f32]>::new_slice(capacity + span);
     let mut reduction = Shared::<[f32]>::new_slice(V);
     let sink_logit = sink[h * sink.stride(0)];
     let mut maximum = sink_logit;
-    let mut i = lane;
-    while i < capacity + span {
+    let mut i = first_slot + lane;
+    while i < last_slot {
         let p = source(schedule, map, b, t, h, heads, i, capacity);
         positions[i] = p;
         let mut score: f32 = f32::new(-3.402823466e38f32);
@@ -345,8 +347,8 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     maximum = reduction[0];
     sync_cube();
     let mut total = 0.0f32;
-    i = lane;
-    while i < capacity + span {
+    i = first_slot + lane;
+    while i < last_slot {
         let mut weight = 0.0f32;
         if valid && positions[i] >= 0.0f32 { weight = f32::exp(probabilities[i] - maximum); }
         probabilities[i] = weight;
@@ -362,11 +364,11 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
         sync_cube(); stride /= 2;
     }
     let inverse = 1.0f32 / reduction[0];
-    i = lane;
-    while i < capacity + span { probabilities[i] *= inverse; i += V; }
+    i = first_slot + lane;
+    while i < last_slot { probabilities[i] *= inverse; i += V; }
     sync_cube();
     #[comptime]
-    if let ComptimeOption::Some(stats) = stats {
+    if let ComptimeOption::Some(stats) = stats.as_mut() {
         if lane == 0 {
             let row = b * stats.stride(0) + t * stats.stride(1) + h * stats.stride(2);
             stats[row] = maximum;
@@ -376,8 +378,8 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     }
     let mut result = 0.0f32;
     if valid {
-        i = 0usize;
-        while i < capacity + span {
+        i = first_slot;
+        while i < last_slot {
             if positions[i] >= 0.0f32 { result += probabilities[i] * v[ix(v, b, positions[i] as usize, h, lane)]; }
             i += 1;
         }
@@ -401,6 +403,8 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
     let b = token / (heads * time);
     if b >= q.shape(0) { terminate!(); }
     let valid = active(map, b, t);
+    let first_slot = if metadata(map, b, t, 2usize) < 0.0f32 { capacity.runtime() } else { 0usize };
+    let last_slot = if valid { capacity + (t - metadata(map, b, t, 0usize) as usize) + 1usize } else { first_slot };
     let mut reduction = Shared::<[f32]>::new_slice(V);
     let mut derivatives = Shared::<[f32]>::new_slice(capacity + span);
     let mut positions = Shared::<[f32]>::new_slice(capacity + span);
@@ -424,8 +428,8 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
         let next = row + auxiliary.stride(3);
         auxiliary[next] = ds;
     }
-    let mut i = lane;
-    while i < capacity + span {
+    let mut i = first_slot + lane;
+    while i < last_slot {
         let p = source(schedule, map, b, t, h, heads, i, capacity);
         positions[i] = p;
         let mut derivative = 0.0f32;
@@ -444,8 +448,8 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
     if lane < K {
         let mut result = 0.0f32;
         if valid {
-            i = 0usize;
-            while i < capacity + span {
+            i = first_slot;
+            while i < last_slot {
                 if positions[i] >= 0.0f32 { result += derivatives[i] * k[ix(k, b, positions[i] as usize, h, lane)]; }
                 i += 1;
             }

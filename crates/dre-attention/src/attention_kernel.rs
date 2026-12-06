@@ -331,6 +331,17 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
     let lane = UNIT_POS_X as usize;
     let token = key_base + lane;
     let key_valid = token < tokens;
+    let mut first_query = tokens;
+    let mut stop_query = tokens;
+    if key_valid {
+        // Membership in a packed document is symmetric between the query and key.
+        let first = doc_start[b * doc_start.stride(0) + token * doc_start.stride(1)];
+        let last = doc_end[b * doc_end.stride(0) + token * doc_end.stride(1)];
+        if last >= first {
+            first_query = u32::cast_from(first) as usize;
+            stop_query = u32::cast_from(last) as usize + 1usize;
+        }
+    }
     let mut key_vector = Array::<f32>::new(64usize);
     // At a fixed component, CUDA lanes access distinct shared-memory banks.
     let mut shared_value = Shared::<[f32]>::new_slice(64usize * 32usize);
@@ -377,7 +388,7 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
         let mut query_lane = 0usize;
         while query_lane < KEY_BACKWARD_QUERY_ROWS {
             let query = query_base + query_lane;
-            if key_valid && query < tokens && token + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= token && I::cast_from(token as u32) >= I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]) && I::cast_from(token as u32) <= I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]) {
+            if query >= first_query && query < stop_query && token + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= token {
                 let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
                 let mut dot = f32::cast_from(0.0_f32);
                 let correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];

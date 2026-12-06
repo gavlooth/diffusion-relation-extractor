@@ -140,7 +140,16 @@ fn kron_floor_tiny_and_zero_vectors_have_finite_exact_vjp_cpu() {
 
 #[test]
 fn kron_hola_document_relative_cache_packing_and_dirty_padding_cpu() {
-    let device = Device::ndarray().autodiff();
+    packed_document_gradients(Device::ndarray().autodiff());
+}
+
+#[test]
+fn wave4c_kron_packed_documents_cube_cpu() {
+    let cpu = cubecl::Device::cpu().expect("enable the CubeCL CPU runtime for this kernel test");
+    packed_document_gradients(Device::new(cpu).autodiff());
+}
+
+fn packed_document_gradients(device: Device) {
     let (config, layer) = fixture(&device);
     let tokens = 12;
     let documents = vec![vec![7,3],vec![4],vec![]];
@@ -154,16 +163,23 @@ fn kron_hola_document_relative_cache_packing_and_dirty_padding_cpu() {
     let expected = reference::forward(&input_values, &documents, tokens, &Weights::capture(&layer), &config);
     close("dirty packed oracle", &host(packed.clone()), &expected, 3e-6, 2e-4);
     let gradients = packed.clone().square().sum().backward();
-    assert!(host(input.grad(&gradients).unwrap()).iter().all(|x| x.is_finite()));
+    let packed_grad = host(input.grad(&gradients).unwrap());
+    assert!(packed_grad.iter().all(|x| x.is_finite()));
     let mut separate_values = vec![0.0;3*tokens*8];
     for (row,start,destination,length) in [(0,0,0,7),(0,7,1,3),(1,0,2,4)] {
         separate_values[destination*tokens*8..(destination*tokens+length)*8]
             .copy_from_slice(&input_values[(row*tokens+start)*8..(row*tokens+start+length)*8]);
     }
     let separate_layout = BatchLayout::new(DocumentLayout::packed(vec![vec![7],vec![3],vec![4]],tokens),&device);
-    let separate = host(layer.forward(tensor(&separate_values,[3,tokens,8],&device),&separate_layout));
+    let separate_input = tensor(&separate_values, [3, tokens, 8], &device).require_grad();
+    let separate = layer.forward(separate_input.clone(), &separate_layout);
+    let separate_grads = separate.clone().square().sum().backward();
+    let separate_grad = host(separate_input.grad(&separate_grads).unwrap());
+    let separate = host(separate);
     let packed = host(packed);
     for (row,start,destination,length) in [(0,0,0,7),(0,7,1,3),(1,0,2,4)] {
+        close("packed vs separate input gradients", &packed_grad[(row*tokens+start)*8..(row*tokens+start+length)*8],
+            &separate_grad[destination*tokens*8..(destination*tokens+length)*8], 4e-6, 3e-4);
         close("packed vs separate directional caches", &packed[(row*tokens+start)*8..(row*tokens+start+length)*8],
             &separate[destination*tokens*8..(destination*tokens+length)*8], 3e-6, 2e-4);
     }

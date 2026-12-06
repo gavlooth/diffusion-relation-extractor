@@ -65,7 +65,7 @@ impl FactorizedEmbedding {
         );
         // Select before the trainable projection: multiplying a dirty lookup by zero afterward
         // leaves NaNs in both the output and the projection's weight gradient.
-        let invalid = layout.valid.clone().equal_elem(0.0);
+        let invalid = layout.invalid.clone();
         let embedded = self.table.forward(input_ids.clone());
         let shape = embedded.dims();
         let embedded = embedded.mask_fill(invalid.clone().expand(shape), 0.0);

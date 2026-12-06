@@ -250,7 +250,6 @@ fn relay_forward_kernel<F: Float, O: Float, I: Int>(
     let mut shared_k = Shared::<[f32]>::new_slice(32usize * 64usize);
     let mut shared_v = Shared::<[f32]>::new_slice(32usize * 64usize);
     let mut q_vec = Array::<f32>::new(64usize);
-    let g_vec = Array::<f32>::new(64usize);
     let mut accum = Array::<f32>::new(64usize);
     let qo = offset4(q, lane.row, lane.head, lane.query);
     let mut dim = 0usize;
@@ -260,7 +259,7 @@ fn relay_forward_kernel<F: Float, O: Float, I: Int>(
         dim += 1usize;
     }
     let (maximum, total) = scan_keys(k, v, lane.source_row, lane.head, lane.tile_first_key, lane.tile_stop_key,
-        lane.first_key, lane.stop_key, lane.active, &q_vec, &g_vec, &mut accum, &mut shared_k, &mut shared_v,
+        lane.first_key, lane.stop_key, lane.active, &q_vec, &q_vec, &mut accum, &mut shared_k, &mut shared_v,
         0.0f32, 0.0f32, 0.0f32, false);
     if comptime!(!read) {
         if lane.active {
@@ -272,7 +271,7 @@ fn relay_forward_kernel<F: Float, O: Float, I: Int>(
             }
         }
     }
-    let (maximum, total) = scan_relay_keys(rk, rv, ids, ends, &lane, &q_vec, &g_vec, &mut accum,
+    let (maximum, total) = scan_relay_keys(rk, rv, ids, ends, &lane, &q_vec, &q_vec, &mut accum,
         &mut shared_k, &mut shared_v, maximum, total, 0.0f32, read, false);
 
     if lane.query < lane.stop_query {
@@ -471,67 +470,82 @@ fn relay_read_key_backward_kernel<F: Float, I: Int>(
 
 #[cube(launch)]
 fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, delta: &CubeTensorView<f32>, grad: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_row: &CubeTensorView<I>, relay_start: &CubeTensorView<I>, relay_end: &CubeTensorView<I>, normalization: &CubeTensorView<f32>, drk: &mut CubeTensorView<F>, drv: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2); let group = CUBE_POS as usize;
-    let groups = rk.shape(0) * heads * 16usize;
-    if group >= groups { terminate!(); }
-    let slot = group % 16usize; let head = (group / 16usize) % heads; let document = group / (16usize * heads);
+    let group = CUBE_POS as usize;
+    let heads = q.shape(1);
+    if group >= rk.shape(0) * heads { terminate!(); }
+    let head = group % heads;
+    let document = group / heads;
+    let start = relay_start[document * relay_start.stride(0)];
+    let end = relay_end[document * relay_end.stride(0)];
+    if end < start { terminate!(); }
     let row = u32::cast_from(doc_row[document * doc_row.stride(0)]) as usize;
-    let start = u32::cast_from(relay_start[document * relay_start.stride(0)]) as usize;
-    let end = u32::cast_from(relay_end[document * relay_end.stride(0)]) as usize;
     let lane = UNIT_POS_X as usize;
-    let mut dk0 = f32::cast_from(0.0_f32); let mut dk1 = f32::cast_from(0.0_f32);
-    let mut dv0 = f32::cast_from(0.0_f32); let mut dv1 = f32::cast_from(0.0_f32);
-    let kb = document * rk.stride(0) + head * rk.stride(1) + slot * rk.stride(2);
-    let vb = document * rv.stride(0) + head * rv.stride(1) + slot * rv.stride(2);
-    // Hold this relay slot's 64-dim K and V in registers across the 32 lanes (2 dims/lane)
-    // and reduce dot/gv cooperatively across lanes instead of 32x redundant global scans.
-    let rk0 = f32::cast_from(rk[kb + lane * rk.stride(3)]);
-    let rk1 = f32::cast_from(rk[kb + (lane + 32usize) * rk.stride(3)]);
-    let rv0 = f32::cast_from(rv[vb + lane * rv.stride(3)]);
-    let rv1 = f32::cast_from(rv[vb + (lane + 32usize) * rv.stride(3)]);
-    let mut shared_dot = Shared::<[f32]>::new_slice(32usize);
-    let mut shared_gv = Shared::<[f32]>::new_slice(32usize);
-    let mut query = start;
-    while query <= end {
-        if query < tokens {
-            let qbase = row * q.stride(0) + head * q.stride(1) + query * q.stride(2);
-            let normalization_offset = row * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
-            let grad_base = row * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
-            let q0 = f32::cast_from(q[qbase + lane * q.stride(3)]);
-            let q1 = f32::cast_from(q[qbase + (lane + 32usize) * q.stride(3)]);
-            let g0 = f32::cast_from(grad[grad_base + lane * grad.stride(3)]);
-            let g1 = f32::cast_from(grad[grad_base + (lane + 32usize) * grad.stride(3)]);
-            shared_dot[lane] = q0 * rk0 + q1 * rk1;
-            shared_gv[lane] = g0 * rv0 + g1 * rv1;
-            sync_cube();
-            let mut stride: usize = 16usize.runtime();
-            while stride > 0usize {
-                if lane < stride {
-                    shared_dot[lane] = shared_dot[lane] + shared_dot[lane + stride];
-                    shared_gv[lane] = shared_gv[lane] + shared_gv[lane + stride];
-                }
-                sync_cube();
-                stride /= 2usize;
-            }
-            let dot = shared_dot[0usize];
-            let gv = shared_gv[0usize];
-            let correction = delta[row * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
-            let p = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
-            let ds = p * (gv - correction) * f32::cast_from(0.125_f32);
-            dk0 += ds * q0;
-            dk1 += ds * q1;
-            dv0 += p * g0;
-            dv1 += p * g1;
-            sync_cube();
-        }
-        query += 1usize;
+    let slot = lane / 16usize;
+    let column = lane % 16usize;
+    let kb = offset4(rk, document, head, slot);
+    let vb = offset4(rv, document, head, slot);
+    let mut keys = Shared::<[f32]>::new_slice(16usize * 64usize);
+    let mut values = Shared::<[f32]>::new_slice(16usize * 64usize);
+    let mut key_sum = Array::<f32>::new(4usize);
+    let mut value_sum = Array::<f32>::new(4usize);
+    for part in 0usize..4usize {
+        let dim = column + part * 16usize;
+        keys[slot * 64usize + dim] = f32::cast_from(rk[kb + dim * rk.stride(3)]);
+        values[slot * 64usize + dim] = f32::cast_from(rv[vb + dim * rv.stride(3)]);
+        key_sum[part] = 0.0f32;
+        value_sum[part] = 0.0f32;
     }
-    let drk_stride = drk.stride(3);
-    let drv_stride = drv.stride(3);
-    let drk_base = document * drk.stride(0) + head * drk.stride(1) + slot * drk.stride(2);
-    let drv_base = document * drv.stride(0) + head * drv.stride(1) + slot * drv.stride(2);
-    drk[drk_base + lane * drk_stride] = F::cast_from(dk0); drk[drk_base + (lane + 32usize) * drk_stride] = F::cast_from(dk1);
-    drv[drv_base + lane * drv_stride] = F::cast_from(dv0); drv[drv_base + (lane + 32usize) * drv_stride] = F::cast_from(dv1);
+
+    // Each lane scores one query/relay pair, then accumulates four relay components.
+    let mut queries = Shared::<[f32]>::new_slice(16usize * 64usize);
+    let mut upstream = Shared::<[f32]>::new_slice(16usize * 64usize);
+    let mut weights = Shared::<[f32]>::new_slice(16usize * 16usize);
+    let mut score_grads = Shared::<[f32]>::new_slice(16usize * 16usize);
+    let stop = u32::cast_from(end) as usize + 1usize;
+    let mut base = u32::cast_from(start) as usize;
+    while base < stop {
+        let count = min_index(16usize, stop - base);
+        let mut i = lane;
+        while i < count * 64usize {
+            let query = base + i / 64usize;
+            let dim = i % 64usize;
+            queries[i] = f32::cast_from(q[offset4(q, row, head, query) + dim * q.stride(3)]);
+            upstream[i] = f32::cast_from(grad[offset4(grad, row, head, query) + dim * grad.stride(3)]);
+            i += 256usize;
+        }
+        sync_cube();
+        if column < count {
+            let mut dot = 0.0f32;
+            let mut product = 0.0f32;
+            for dim in 0usize..64usize {
+                dot += queries[column * 64usize + dim] * keys[slot * 64usize + dim];
+                product += upstream[column * 64usize + dim] * values[slot * 64usize + dim];
+            }
+            let query = base + column;
+            let n = offset4(normalization, row, head, query);
+            let weight = (dot * 0.125f32 - normalization[n]).exp() / normalization[n + normalization.stride(3)];
+            weights[lane] = weight;
+            score_grads[lane] = weight * (product - delta[offset4(delta, row, head, query)]) * 0.125f32;
+        }
+        sync_cube();
+        for at in 0usize..count {
+            let pair = slot * 16usize + at;
+            for part in 0usize..4usize {
+                let i = at * 64usize + column + part * 16usize;
+                key_sum[part] += score_grads[pair] * queries[i];
+                value_sum[part] += weights[pair] * upstream[i];
+            }
+        }
+        sync_cube();
+        base += 16usize;
+    }
+    for part in 0usize..4usize {
+        let dim = column + part * 16usize;
+        let dst_k = document * drk.stride(0) + head * drk.stride(1) + slot * drk.stride(2) + dim * drk.stride(3);
+        let dst_v = document * drv.stride(0) + head * drv.stride(1) + slot * drv.stride(2) + dim * drv.stride(3);
+        drk[dst_k] = F::cast_from(key_sum[part]);
+        drv[dst_v] = F::cast_from(value_sum[part]);
+    }
 }
 fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, cross_q: CubeTensor, rk: CubeTensor, rv: CubeTensor, ids: CubeTensor, starts: CubeTensor, ends: CubeTensor, _rows: CubeTensor, _relay_starts: CubeTensor, _relay_ends: CubeTensor) -> (CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
@@ -583,7 +597,7 @@ fn relay_backward_cube(
         delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types,
     );
     relay_key_backward_kernel::launch(
-        &client, super::attention_kernel::attention_cube_count(&client, documents * heads * 16), dim,
+        &client, super::attention_kernel::attention_cube_count(&client, documents * heads), CubeDim::new_1d(256),
         cross_q.into_tensor_arg(), delta.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         rows.into_tensor_arg(), relay_starts.into_tensor_arg(), relay_ends.into_tensor_arg(), normalization.into_tensor_arg(),
         drk.clone().into_tensor_arg(), drv.clone().into_tensor_arg(), types,

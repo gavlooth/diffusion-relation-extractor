@@ -30,10 +30,9 @@ const BANK_WEIGHTS: [&str; 2] = [
     "encoder_bank_projection.early.weight",
     "encoder_bank_projection.final_bank.weight",
 ];
-const DEFINITION_SCORES: [&str; 2] = [
-    "relation_definition_pool.weight",
-    "relation_definition_pool.bias",
-];
+const DEFINITION_WEIGHT: &str = "relation_definition_pool.weight";
+const RETIRED_DEFINITION_BIAS: &str = "relation_definition_pool.bias";
+const RELAY_NORM: &str = "encoder_bank_projection.relay_norm.gamma";
 const TERMINAL_RELAY: [&str; 4] = [
     "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_query.weight",
     "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_query.bias",
@@ -252,20 +251,28 @@ impl<'a> H159Plan<'a> {
                 TensorTransfer::Copy.check(current, fresh)?;
             }
         }
-        let scores = count(&DEFINITION_SCORES);
-        let scalar_pool = source.get(DEFINITION_SCORES[0]).is_some_and(|t| t.shape.last() == Some(&1));
-        if scores == 1 || (native && scores == 0) {
-            return Err(invalid("source definition scores lack a weight or bias"));
+        let weight = source.get(DEFINITION_WEIGHT);
+        let bias = source.get(RETIRED_DEFINITION_BIAS);
+        let norm = source.get(RELAY_NORM);
+        let has_pool = bias.is_some() || norm.is_some();
+        if weight.is_some() != has_pool || (native && weight.is_none()) {
+            return Err(invalid("source has incomplete definition pooling parameters"));
         }
-        for name in DEFINITION_SCORES {
-            let fresh = target(name)?;
-            if let Some(old) = source.get(name) {
-                let lift = if scalar_pool { TensorTransfer::RepeatDefinitionHeads } else { TensorTransfer::Copy };
-                lift.check(old, fresh)?;
-                if scalar_pool {
-                    lifts.insert(name, (old, lift));
+        if let Some(old) = weight {
+            if let Some(bias) = bias {
+                if old.shape.len() != 2 || bias.shape.as_slice() != [old.shape[1]] || bias.dtype != old.dtype {
+                    return Err(invalid("legacy definition bias differs from its weight"));
                 }
             }
+            let scalar_pool = old.shape.last() == Some(&1);
+            let transfer = if scalar_pool { TensorTransfer::RepeatDefinitionHeads } else { TensorTransfer::Copy };
+            transfer.check(old, target(DEFINITION_WEIGHT)?)?;
+            if scalar_pool {
+                lifts.insert(DEFINITION_WEIGHT, (old, transfer));
+            }
+        }
+        if let Some(current) = norm {
+            TensorTransfer::Copy.check(current, target(RELAY_NORM)?)?;
         }
         let relay = count(&TERMINAL_RELAY);
         if relay != 0 && relay != TERMINAL_RELAY.len() {
@@ -326,6 +333,13 @@ fn initial_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
 }
 
 fn introduced_parameter_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
+    if fresh.name == RELAY_NORM {
+        if fresh.shape.len() != 1 || fresh.shape[0] == 0 || !float_dtype(fresh.dtype) {
+            return Err(invalid("relay normalization requires a floating point gain vector"));
+        }
+        return Ok(TensorData::new(vec![1.0f32; fresh.shape[0]], fresh.shape.clone())
+            .convert_dtype(fresh.dtype).into_bytes());
+    }
     if fresh.name == BYTE_SOURCE {
         let [input, output] = fresh.shape.as_slice() else {
             return Err(invalid("byte source projection must be a matrix"));
@@ -627,6 +641,7 @@ pub fn convert_migrate(
         == Some(crate::config::TRIPLET_MODEL);
     let native_h149 = original.ablation_switches.get(CIRCUIT_UPGRADE).map(String::as_str) == Some(CIRCUIT_EXECUTION_IDENTITY);
     check_h149_schema(&source_by_name, &fresh_tensors, native_h149)?;
+    policy_changed |= !source_by_name.contains_key(RELAY_NORM);
     let h159 = H159Plan::new(&source_by_name, &fresh_tensors, native)?;
     let reset_set: BTreeSet<&str> = options.reset.iter().map(String::as_str).collect();
     let head = head_transfers(&source_by_name, &fresh_tensors, &reset_set)?;
@@ -799,6 +814,8 @@ pub fn convert_migrate(
         "policy_changed": policy_changed,
         "pending_circuit_cleared": pending_cleared,
         "h149_new_circuit_tensors": h149_initialized,
+        "relay_norm_gain_initialized_to_one": added_names.iter().any(|name| name == RELAY_NORM),
+        "definition_score_bias_dropped": dropped_names.iter().any(|name| name == RETIRED_DEFINITION_BIAS),
         "h159_mapped_tensors": h159_mapped,
         "h159_new_terminal_relay_tensors": if h159.add_terminal_relay { &TERMINAL_RELAY[..] } else { &[] },
         "head_mapped_tensors": head_mapped,
@@ -1220,17 +1237,63 @@ mod tests {
     }
 
     #[test]
+    fn wave4c_migrate_adds_unit_relay_gain_and_preserves_trained_read_bias_cpu() {
+        let mut next_id = 20;
+        let fresh = tensor(RELAY_NORM, 2, &[8], &[0.0; 8]);
+        let (gain, origin) = copy_or_initialize_parameter(fresh, None, &mut next_id).unwrap();
+        assert!(matches!(origin, ParameterOrigin::Added));
+        assert_eq!(values(&gain), [1.0; 8]);
+        let name = "encoder.backbone.stages.18.ohc.read_bias";
+        let old = tensor(name, 3, &[4], &[-0.2, 0.1, 0.0, 0.3]);
+        let fresh = tensor(name, 4, &[4], &[-3.0f32.ln(); 4]);
+        let (copy, origin) = copy_or_initialize_parameter(fresh, Some(&old), &mut next_id).unwrap();
+        assert!(matches!(origin, ParameterOrigin::Copied));
+        assert_eq!(copy.param_id, old.param_id);
+        assert_eq!(values(&copy), values(&old));
+    }
+
+    #[test]
+    fn wave4c_migrate_removes_only_the_obsolete_definition_bias_cpu() {
+        let mut target = vec![
+            tensor(BANK_WEIGHTS[0], 1, &[1, 2], &[0.5; 2]),
+            tensor(BANK_WEIGHTS[1], 2, &[1, 2], &[0.5; 2]),
+            tensor(DEFINITION_WEIGHT, 3, &[2, 4], &[0.25; 8]),
+            tensor(RELAY_NORM, 4, &[8], &[1.0; 8]),
+        ];
+        target.extend(TERMINAL_RELAY.iter().enumerate().map(|(i, name)|
+            tensor(name, 10 + i as u64, &[2], &[0.125; 2])));
+        let mut source = target.iter().filter(|t| t.name != RELAY_NORM)
+            .map(|t| (t.name.clone(), t.clone())).collect::<BTreeMap<_, _>>();
+        source.insert(RETIRED_DEFINITION_BIAS.into(), tensor(RETIRED_DEFINITION_BIAS, 20, &[4], &[0.75; 4]));
+        let plan = H159Plan::new(&source, &target, true).unwrap();
+        assert!(plan.lifts.is_empty());
+        let target_names = target.iter().map(|t| t.name.as_str()).collect::<BTreeSet<_>>();
+        let dropped = source.keys().map(String::as_str)
+            .filter(|name| !target_names.contains(name)).collect::<Vec<_>>();
+        assert_eq!(dropped, [RETIRED_DEFINITION_BIAS]);
+
+        let weight = &source[DEFINITION_WEIGHT];
+        let bias = &source[RETIRED_DEFINITION_BIAS];
+        let adam = saved_adam(&[weight, bias]);
+        let kept = BTreeSet::from([weight.param_id.unwrap()]);
+        let (adam, copied, removed) = adam.copy_unchanged(&kept).unwrap();
+        assert_eq!((copied, removed), (1, 1));
+        assert_eq!(adam.paths.len(), 1);
+        assert!(adam.paths.contains_key(&weight.param_id.unwrap().to_string()));
+    }
+
+    #[test]
     fn h159_migrate_preserves_bridge_weights_and_adam_clocks_cpu() {
         let source = [
             tensor(SHARED_BANK, 1, &[1, 2], &[-0.0, 0.75]),
-            tensor(DEFINITION_SCORES[0], 2, &[2, 1], &[-0.5, 1.0]),
-            tensor(DEFINITION_SCORES[1], 3, &[1], &[0.25]),
+            tensor(DEFINITION_WEIGHT, 2, &[2, 1], &[-0.5, 1.0]),
+            tensor(RETIRED_DEFINITION_BIAS, 3, &[1], &[0.25]),
         ].into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
         let target = [
             tensor(BANK_WEIGHTS[0], 11, &[1, 2], &[0.0; 2]),
             tensor(BANK_WEIGHTS[1], 12, &[1, 2], &[0.0; 2]),
-            tensor(DEFINITION_SCORES[0], 13, &[2, 4], &[0.0; 8]),
-            tensor(DEFINITION_SCORES[1], 14, &[4], &[0.0; 4]),
+            tensor(DEFINITION_WEIGHT, 13, &[2, 4], &[0.0; 8]),
+            tensor(RELAY_NORM, 14, &[8], &[1.0; 8]),
             tensor(TERMINAL_RELAY[0], 15, &[2, 2], &[0.125; 4]),
             tensor(TERMINAL_RELAY[1], 16, &[2], &[0.5; 2]),
             tensor(TERMINAL_RELAY[2], 17, &[2, 2], &[0.5; 4]),
@@ -1238,9 +1301,9 @@ mod tests {
         ];
         let plan = H159Plan::new(&source, &target, true).unwrap();
         assert!(plan.add_terminal_relay);
-        assert_eq!(plan.lifts.len(), 4);
+        assert_eq!(plan.lifts.len(), 3);
         let mut source_adam = AdamState::default();
-        for name in [SHARED_BANK, DEFINITION_SCORES[0]] {
+        for name in [SHARED_BANK, DEFINITION_WEIGHT] {
             let weight = &source[name];
             let id = weight.param_id.unwrap();
             source_adam.paths.insert(id.to_string(), name.into());
@@ -1268,10 +1331,7 @@ mod tests {
                     transfer,
                 };
                 model.push(parameter.tensor().unwrap());
-                assert_eq!(
-                    adam.copy_lifted(&parameter, &source_adam).unwrap(),
-                    fresh.name != DEFINITION_SCORES[1],
-                );
+                assert!(adam.copy_lifted(&parameter, &source_adam).unwrap());
             } else {
                 model.push(Tensor::new(fresh.name.clone(), fresh.dtype, fresh.shape.to_vec(), Some(id),
                     initial_bytes(fresh).unwrap()));
@@ -1298,7 +1358,7 @@ mod tests {
             assert_eq!(&map.to_bytes().unwrap()[..], &source[SHARED_BANK].to_bytes().unwrap()[..]);
         }
         assert_eq!(values(&model[2]), [vec![-0.5; 4], vec![1.0; 4]].concat());
-        assert_eq!(values(&model[3]), [0.25; 4]);
+        assert_eq!(values(&model[3]), [1.0; 8]);
         for index in 4..6 {
             assert_eq!(values(&model[index]), values(&target[index]));
         }
@@ -1315,14 +1375,14 @@ mod tests {
         let mut target = vec![
             tensor(BANK_WEIGHTS[0], 11, &[1, 2], &[0.0; 2]),
             tensor(BANK_WEIGHTS[1], 12, &[1, 2], &[0.0; 2]),
-            tensor(DEFINITION_SCORES[0], 13, &[2, 4], &[0.0; 8]),
-            tensor(DEFINITION_SCORES[1], 14, &[4], &[0.0; 4]),
+            tensor(DEFINITION_WEIGHT, 13, &[2, 4], &[0.0; 8]),
+            tensor(RELAY_NORM, 14, &[8], &[1.0; 8]),
         ];
         target.extend(TERMINAL_RELAY.iter().enumerate().map(|(index, name)| {
             tensor(name, index as u64 + 15, &[2], &[0.0; 2])
         }));
         let mut source = target.iter().map(|t| (t.name.clone(), t.clone())).collect::<BTreeMap<_, _>>();
-        for name in [BANK_WEIGHTS[0], DEFINITION_SCORES[1], TERMINAL_RELAY[0]] {
+        for name in [BANK_WEIGHTS[0], DEFINITION_WEIGHT, TERMINAL_RELAY[0]] {
             let removed = source.remove(name).unwrap();
             assert!(H159Plan::new(&source, &target, true).is_err(), "accepted missing {name}");
             source.insert(name.into(), removed);

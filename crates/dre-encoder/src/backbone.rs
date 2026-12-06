@@ -9,12 +9,13 @@
 //! ```
 //!
 //! The early bank is read out after block 5, and the final bank after the last block.
-//! The last A5 hybrid adds its relay update to the incoming sidecar, which the head reads directly.
+//! Each A5 hybrid broadcasts its freshly written relay streams to its source tokens.
 //!
 //! Padding is selected away before every oHC read/readout and before writing operator branches.
 //! This is a forward and adjoint contract: arithmetic `NaN * 0` masking after a projection is too late.
 
-use burn::module::{ModuleMapper, Param};
+#[cfg(test)]
+use burn::module::Param;
 use burn::prelude::*;
 use dre_attention::{LocalAttention, LocalAttentionConfig, LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
 use dre_core::BatchLayout;
@@ -35,12 +36,12 @@ pub const FINAL_BANK_STAGE: usize = STAGE_COUNT;
 /// Source padding is excluded before oHC normalization and trainable mixing.
 fn mask_source_streams(streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
     let shape = streams.dims();
-    streams.mask_fill(layout.valid.clone().equal_elem(0.0).unsqueeze_dim::<4>(3).expand(shape), 0.0)
+    streams.mask_fill(layout.invalid.clone().unsqueeze_dim::<4>(3).expand(shape), 0.0)
 }
 
 fn mask_source_work(work: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
     let shape = work.dims();
-    work.mask_fill(layout.valid.clone().equal_elem(0.0).expand(shape), 0.0)
+    work.mask_fill(layout.invalid.clone().expand(shape), 0.0)
 }
 
 /// Inactive relay documents have no trainable contribution, including learned initialization offsets.
@@ -109,54 +110,17 @@ impl BlockOperatorConfig {
         }
     }
 
-    pub(crate) fn init(&self, precision: dre_core::Precision, encoder_depth: usize, device: &Device) -> StageOperator {
+    pub(crate) fn init(&self, precision: dre_core::Precision, device: &Device) -> StageOperator {
         match self {
             Self::LocalAttention(config) => StageOperator::LocalAttention(config.clone().with_precision(precision).init(device)),
             Self::LocalGlobalRelaySparse(config) => StageOperator::LocalGlobalRelaySparse(config.clone().with_precision(precision).init(device)),
             Self::Wavelet(config) => StageOperator::Wavelet(config.clone().with_precision(precision).init(device)),
             Self::Lngram(config) => StageOperator::Lngram(config.clone().with_precision(precision).init(device)),
             Self::KronHolaBidir(config) => StageOperator::KronHolaBidir(config.clone()
-                .with_encoder_depth(encoder_depth).with_precision(precision).init(device)),
+                .with_precision(precision).init(device)),
             Self::SwiGlu(config) => StageOperator::SwiGlu(config.clone().with_precision(precision).init(device)),
         }
     }
-}
-
-/// Start the final A5 relay update at zero while keeping both projections trainable.
-fn zero_relay_output(operator: LocalGlobalRelayAttention) -> LocalGlobalRelayAttention {
-    #[derive(Default)]
-    struct ZeroRelayOutput {
-        in_output: bool,
-        zeroed: usize,
-    }
-
-    impl ModuleMapper for ZeroRelayOutput {
-        fn enter_module(&mut self, name: &str, _: &str) {
-            if name == "relay_output" {
-                self.in_output = true;
-            }
-        }
-
-        fn exit_module(&mut self, name: &str, _: &str) {
-            if name == "relay_output" {
-                self.in_output = false;
-            }
-        }
-
-        fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-            if self.in_output {
-                self.zeroed += 1;
-                param.map(|value| value.zeros_like()).set_require_grad(true)
-            } else {
-                param
-            }
-        }
-    }
-
-    let mut mapper = ZeroRelayOutput::default();
-    let operator = operator.map(&mut mapper);
-    assert_eq!(mapper.zeroed, 2, "last A5 relay projection has a weight and bias");
-    operator
 }
 
 #[derive(Config, Debug)]
@@ -246,18 +210,17 @@ impl Backbone15Config {
             matches!(config, BlockOperatorConfig::LocalGlobalRelaySparse(_)))).flatten();
         let stages = blocks.into_iter().enumerate().map(|(index, config)| {
             // Preserve wrapper-before-operator initialization order.
-            let ohc = self.ohc.clone().with_precision(dre_core::Precision::Fp32).init(device);
+            let ohc = self.ohc.clone().with_precision(self.precision).init(device);
             let operator = match &config {
                 BlockOperatorConfig::LocalGlobalRelaySparse(relay) if Some(index) == source_only_relay =>
                     StageOperator::LocalGlobalRelaySparse(relay.clone().with_precision(self.precision).init_source_only(device)),
                 BlockOperatorConfig::LocalGlobalRelaySparse(relay) if a5 && index == A5_FINAL_RELAY_BLOCK =>
-                    StageOperator::LocalGlobalRelaySparse(zero_relay_output(relay.clone().with_precision(self.precision).init(device))),
-                _ => config.init(self.precision, self.schedule.len(), device),
+                    StageOperator::LocalGlobalRelaySparse(relay.clone().with_precision(self.precision).init_last_update(device)),
+                _ => config.init(self.precision, device),
             };
             BackboneStage {
                 ohc,
                 operator,
-                add_to_incoming_relays: a5 && index == A5_FINAL_RELAY_BLOCK,
             }
         }).collect();
         Ok(Backbone15 {
@@ -277,8 +240,7 @@ impl Backbone15Config {
             OperatorKind::LocalGlobalRelaySparse => BlockOperatorConfig::LocalGlobalRelaySparse(self.relay_attention.clone()),
             OperatorKind::Wavelet => BlockOperatorConfig::Wavelet(self.wavelet.clone()),
             OperatorKind::Lngram => BlockOperatorConfig::Lngram(self.lngram.clone()),
-            OperatorKind::KronHola => BlockOperatorConfig::KronHolaBidir(self.kron_hola.clone()
-                .with_encoder_depth(self.schedule.len())),
+            OperatorKind::KronHola => BlockOperatorConfig::KronHolaBidir(self.kron_hola.clone()),
             OperatorKind::SwiGlu => BlockOperatorConfig::SwiGlu(self.swiglu.clone()),
         }).collect())
     }
@@ -302,13 +264,7 @@ impl Backbone15Config {
                 blocks.push(original[donor].clone());
             }
         }
-        for block in &mut blocks {
-            if let BlockOperatorConfig::KronHolaBidir(config) = block {
-                config.encoder_depth = A5_BLOCK_COUNT;
-            }
-        }
         let grown = self.clone().with_schedule(a5_schedule())
-            .with_kron_hola(self.kron_hola.clone().with_encoder_depth(A5_BLOCK_COUNT))
             .with_block_configs(Some(blocks));
         grown.validate()?;
         Ok(grown)
@@ -367,7 +323,6 @@ impl StageOperator {
 pub struct BackboneStage {
     pub ohc: OhcStage,
     pub operator: StageOperator,
-    pub(crate) add_to_incoming_relays: bool,
 }
 
 impl BackboneStage {
@@ -395,31 +350,17 @@ impl BackboneStage {
         match &self.operator {
             StageOperator::LocalGlobalRelaySparse(operator) => {
                 let source_read = self.ohc.read(streams);
-                let relay_read = self.ohc.read(relays.clone());
-                let (source_result, relay_result) =
-                    operator.forward(source_read.work.clone(), relay_read.work.clone(), layout);
-                let source_result = mask_source_work(source_result, layout);
-                let relays = match relay_result {
-                    Some(relay_result) => {
-                        let relay_shape = relay_result.dims();
-                        let relay_result = relay_result.mask_fill(
-                            layout.document_valid.clone().equal_elem(0.0).expand(relay_shape), 0.0,
-                        );
-                        let updated = if self.add_to_incoming_relays {
-                            // The old final hybrid returned the incoming sidecar. Retain it and
-                            // add only the learned write so a zero output is a neutral lift.
-                            let write = relay_read.write_weights.unsqueeze_dim::<4>(3)
-                                * self.ohc.write_scale.val().unsqueeze::<4>();
-                            relays.cast(burn::tensor::DType::F32) + write * relay_result.unsqueeze_dim::<4>(2)
-                        } else {
-                            self.ohc.write(relay_read, relay_result)
-                        };
-                        mask_relay_streams(updated, layout)
-                    }
-                    // The last A4 hybrid keeps its incoming sidecar.
-                    None => relays,
-                };
-                (mask_source_streams(self.ohc.write(source_read, source_result), layout), relays)
+                let relay_read = operator.updates_relays().then(|| self.ohc.read(relays.clone()));
+                let relay_work = relay_read.as_ref().map_or_else(
+                    || self.ohc.read_work(relays.clone()), |read| read.work.clone());
+                let (source_result, updated_relays) = operator.forward_with_relay_write(
+                    source_read.work.clone(), relay_work, layout, |update| {
+                        let read = relay_read.expect("relay update requires outgoing write weights");
+                        let fresh = mask_relay_streams(self.ohc.write(read, update), layout);
+                        (self.ohc.read_work(fresh.clone()), fresh)
+                    });
+                let source = self.ohc.write(source_read, mask_source_work(source_result, layout));
+                (mask_source_streams(source, layout), updated_relays.unwrap_or(relays))
             }
             _ => (self.forward_masked(streams, layout), relays),
         }
@@ -472,32 +413,37 @@ impl Backbone15 {
     /// Runs the backbone with an existing relay state that persists across calls.
     pub fn forward_observed_with_relays(
         &self,
-        mut streams: Tensor<4>,
-        mut relays: Tensor<4>,
+        streams: Tensor<4>,
+        relays: Tensor<4>,
         layout: &BatchLayout,
         mut observe: impl FnMut(usize, &Tensor<4>),
     ) -> BackboneOutput {
-        streams = mask_source_streams(streams, layout);
-        relays = mask_relay_streams(relays, layout);
         let mut h_early = None;
-        for (index, stage) in self.stages.iter().enumerate() {
-            (streams, relays) = stage.forward_with_relays_masked(streams, relays, layout);
-            let number = index + 1;
-            observe(number, &streams);
+        let (h_final, relays_final) = self.run_blocks(streams, relays, layout, |number, streams| {
+            observe(number, streams);
             if number == EARLY_BANK_STAGE {
-                h_early = Some(mask_source_work(
-                    self.early_readout.readout(streams.clone()), layout,
-                ));
+                h_early = Some(mask_source_work(self.early_readout.readout(streams.clone()), layout));
             }
+        });
+        BackboneOutput { h_early: h_early.expect("missing early bank"), h_final, relays_final }
+    }
+
+    /// Relation definitions consume only the final source bank.
+    pub fn forward_final(&self, streams: Tensor<4>, layout: &BatchLayout) -> Tensor<3> {
+        let relays = self.relay_init.forward(layout.host.document_capacity());
+        self.run_blocks(streams, relays, layout, |_, _| {}).0
+    }
+
+    fn run_blocks(&self, streams: Tensor<4>, relays: Tensor<4>, layout: &BatchLayout,
+        mut observe: impl FnMut(usize, &Tensor<4>)) -> (Tensor<3>, Tensor<4>) {
+        let mut streams = mask_source_streams(streams, layout);
+        let mut relays = mask_relay_streams(relays, layout);
+        for (index, block) in self.stages.iter().enumerate() {
+            (streams, relays) = block.forward_with_relays_masked(streams, relays, layout);
+            observe(index + 1, &streams);
         }
         assert!(matches!(self.stages.len(), STAGE_COUNT | A5_BLOCK_COUNT), "the backbone has 15 or 20 blocks");
-        BackboneOutput {
-            h_early: h_early.expect("the early bank stage is inside the backbone"),
-            h_final: mask_source_work(
-                self.final_readout.readout(streams), layout,
-            ),
-            relays_final: relays,
-        }
+        (mask_source_work(self.final_readout.readout(streams), layout), relays)
     }
 }
 
@@ -513,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn h159_final_block_relay_starts_neutral_and_keeps_output_gradients_cpu() {
+    fn h159_final_block_relay_starts_small_and_keeps_output_gradients_cpu() {
         let device = Device::ndarray().autodiff();
         device.seed(159);
         let layout = BatchLayout::new(
@@ -524,16 +470,14 @@ mod tests {
             .with_d(4)
             .with_heads(1)
             .with_head_dim(4);
-        let operator = zero_relay_output(config.init(&device));
+        let operator = config.init_last_update(&device);
         let base = BackboneStage {
             ohc: OhcStageConfig::new().with_d_model(4).init(&device),
             operator: StageOperator::LocalGlobalRelaySparse(operator.clone().into_source_only()),
-            add_to_incoming_relays: false,
         };
         let upgraded = BackboneStage {
             ohc: base.ohc.clone(),
             operator: StageOperator::LocalGlobalRelaySparse(operator),
-            add_to_incoming_relays: true,
         };
         let input = |shape: [usize; 4]| {
             Tensor::from_data(
@@ -550,8 +494,8 @@ mod tests {
         let relays = input([3, 16, 4, 4]);
         let (old_source, old_relays) = base.forward_with_relays(source.clone(), relays.clone(), &layout);
         let (source, relays) = upgraded.forward_with_relays(source, relays, &layout);
-        assert_eq!(host(source), host(old_source));
-        assert_eq!(host(relays.clone()), host(old_relays));
+        assert_ne!(host(source.clone()), host(old_source));
+        assert_ne!(host(relays), host(old_relays));
 
         struct RelayOutputGradients<'a> {
             gradients: &'a Gradients,
@@ -574,7 +518,11 @@ mod tests {
 
             fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
                 if self.in_output {
-                    assert!(host(param.val()).iter().all(|&value| value == 0.0));
+                    if D == 2 {
+                        let values = host(param.val());
+                        assert!(values.iter().any(|&v| v != 0.0));
+                        assert!(values.iter().all(|v| v.abs() < 0.01));
+                    }
                     let gradient = host(param.grad(self.gradients).expect("relay output gradient"));
                     assert!(gradient.iter().all(|value| value.is_finite()));
                     assert!(gradient.iter().any(|&value| value != 0.0));
@@ -583,7 +531,7 @@ mod tests {
             }
         }
 
-        let gradients = relays.sum().backward();
+        let gradients = source.square().sum().backward();
         let mut visitor = RelayOutputGradients { gradients: &gradients, in_output: false, seen: 0 };
         upgraded.operator.visit(&mut visitor);
         assert_eq!(visitor.seen, 2);
@@ -602,7 +550,6 @@ mod tests {
             operator: StageOperator::LocalGlobalRelaySparse(
                 LocalGlobalRelayAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4).init(&device),
             ),
-            add_to_incoming_relays: true,
         };
         let source = Tensor::ones([1, 4, 4, 4], &device);
         let changed = source.clone().slice_assign([0..1, 1..2], Tensor::full([1, 1, 4, 4], -2.0, &device));
@@ -613,6 +560,28 @@ mod tests {
         assert_ne!(before[..per_document], after[..per_document]);
         assert_eq!(before[per_document..], after[per_document..]);
         assert!(after[2 * per_document..].iter().all(|&value| value == 0.0));
+    }
+
+    #[test]
+    fn wave4c_block5_and_block18_broadcast_distant_source_in_one_call_cpu() {
+        let device = Device::ndarray();
+        device.seed(485);
+        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![26, 1]], 27), &device);
+        let config = LocalGlobalRelayAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4);
+        for index in [5, A5_FINAL_RELAY_BLOCK] {
+            assert_eq!(a5_schedule()[index], OperatorKind::LocalGlobalRelaySparse);
+            let operator = if index == A5_FINAL_RELAY_BLOCK { config.init_last_update(&device) }
+                else { config.init(&device) };
+            let block = BackboneStage { ohc: OhcStageConfig::new().with_d_model(4).init(&device),
+                operator: StageOperator::LocalGlobalRelaySparse(operator) };
+            let source = Tensor::ones([1, 27, 4, 4], &device);
+            let changed = source.clone().slice_assign([0..1,25..26], Tensor::full([1,1,4,4], -2.0, &device));
+            let relays = Tensor::zeros([2,16,4,4], &device);
+            let before = host(block.forward_with_relays(source, relays.clone(), &layout).0);
+            let after = host(block.forward_with_relays(changed, relays, &layout).0);
+            assert_ne!(before[..16], after[..16], "block {index} did not broadcast past the local window");
+            assert_eq!(before[26*16..], after[26*16..], "block {index} crossed documents");
+        }
     }
 
     #[test]
