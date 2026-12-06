@@ -207,16 +207,24 @@ static AUXILIARY_NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
     ParamGroup::from_regex(r"^(denoiser\.count_|same_entity_linker\.)")
         .expect("count and same-entity parameter paths")
 });
+static NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
+    ParamGroup::from_regex(r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink)$|\.cache\.(gate|sink)$|\.embedding\.table\.weight$)")
+        .expect("normalization, bias, scale, cache and embedding parameter paths")
+        .exclude((*SOFT_MASK).clone()).exclude((*GATES).clone())
+        .exclude((*REMASK).clone()).exclude((*AUXILIARY_NO_DECAY).clone())
+});
 /// Parameter groups (plan §A3.3), installed before moments load so a native resume keeps every
 /// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars, the
 /// gate head and H139 revision MLP at their own rates without weight decay outside the clip,
-/// the count head and same-entity linker at the network rate without decay, and the encoder's
-/// Lngram tables. The chain's initial law and shared transition weights take Eq.(9).
+/// the count head, same-entity linker, normalization scales, biases and token embedding table
+/// at the network rate without decay, and the encoder's Lngram tables.
+/// The chain's initial law and shared transition weights take Eq.(9).
 pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleOptimizer,GroupRates) {
     let rates=GroupRates::new();
     let adam=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
         .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
     let optimizer=adam.init()
+        .with_group((*NO_DECAY).clone(),adam.clone().with_weight_decay(0.0).build(),None)
         .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),SOFT_MASK_GROUP),None)
         .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
         .with_group((*REMASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
@@ -352,6 +360,21 @@ pub(crate) fn enter_phase(train:&mut crate::config::TrainConfig,momentum:&mut Ci
         "circuit_momentum":"pending flows, momentum buffers and T of the previous phase dropped","dropped_circuit_steps":momentum.steps()});
     train.phase=phase;train.optimizer.schedule_start=next_step;*momentum=momentum.cleared();
     Some(record)
+}
+
+fn schedule_end(optimizer:&OptimizerConfig,stored_end:usize,options:&ProductionOptions)->usize {
+    let remaining=stored_end.saturating_sub(optimizer.schedule_start);
+    if options.train_indefinitely && remaining<=optimizer.warmup_steps {
+        optimizer.schedule_start.saturating_add(options.steps.max(optimizer.warmup_steps.saturating_add(1)))
+    }else{stored_end}
+}
+
+fn apply_denoiser_precision(config:&mut RelationExtractorConfig,model:&mut RelationExtractor,precision:Precision,device:&Device){
+    if config.denoiser.precision==precision {return;}
+    config.denoiser.precision=precision;
+    // Load the existing parameter IDs and values into modules initialized with the requested precision.
+    let record=model.denoiser.clone().into_record();
+    model.denoiser=config.denoiser.init_with_relay_width(config.encoder.embedding.d_model,device).load_record(record);
 }
 
 /// Environment variable naming a step whose first drawn batch fails on every attempt, so a dry
@@ -607,6 +630,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let text=TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
         let mut config=RelationExtractorConfig::for_tokenizer(text,ontology);
         config.encoder=config.encoder.with_precision(options.precision);
+        config.denoiser.precision=options.precision;
         config.denoiser.slot_chunk=options.slot_chunk;config.train.optimizer.learning_rate=options.learning_rate;
         config.train.optimizer.warmup_steps=options.warmup_steps;config.train.freeze_encoder=options.freeze_encoder;
         config.train.max_document_tokens=config.encoder.max_tokens;
@@ -623,8 +647,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         (config,model,files,tokenizer,state,momentum)
     };
     drop(load_phase);
+    apply_denoiser_precision(&mut config,&mut model,options.precision,&device);
     let mut momentum=momentum;
     let phase_transition=enter_phase(&mut config.train,&mut momentum,options.phase,state.next_step);
+    let schedule_end=schedule_end(&config.train.optimizer,state.total_steps,options);
     config.validate().map_err(|e|e.to_string())?;
     model=phase_gates(model,config.train.phase);
     let mut checked_negatives=options.checked_training_negatives.as_ref()
@@ -668,13 +694,18 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "content_supervision_policy":CONTENT_SUPERVISION_POLICY,
         "validation_identity":state.validation_identity,"slot_memory_ceiling":max_slots,
         "loaded_checked_negative_assertions":checked_negative_count,"phase":config.train.phase,"phase_transition":phase_transition,
-        "schedule_start":config.train.optimizer.schedule_start,
+        "schedule_start":config.train.optimizer.schedule_start,"schedule_end":schedule_end,
+        "denoiser_precision":config.denoiser.precision,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
             "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"circuit_steps":circuit_steps,"step_rows":crate::config::CIRCUIT_STEP,
             "accumulation_target_variables":crate::config::CIRCUIT_ACCUMULATION,
             "flow_normalization":"per-sequence averages over the updates since the last step: sum of w(t_d) F_d / D, reach sum of rho_d / D; physical microbatches summed"},
         "parameter_groups":{"network":"AdamW, schedule, weight decay, global clip","soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
-            "gate_head":"AdamW 1e-3 after warm-up, outside the clip","intrinsic":"Eq.(9)"},
+            "gate_head":"AdamW 1e-3 after warm-up, outside the clip",
+            "remask":"AdamW 1e-3 after warm-up, zero weight decay, outside the clip",
+            "auxiliary_no_decay":"count and same-entity AdamW, scheduled rate, zero weight decay, outside the clip",
+            "no_decay":"normalization, biases, scales, cache gate and sink, and token embeddings, scheduled rate and global clip",
+            "lngram_tables_reference_rule":config.train.optimizer.lngram_tables_reference_rule,"intrinsic":"Eq.(9)"},
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
@@ -723,7 +754,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             |_|max_slots,plan_query_microbatches)?;
         drop(planning_phase);
         let mut retried=state.failed_batch.is_some();
-        let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
+        let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,schedule_end);
         let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
         // The injected failure skips the microbatches, so its two attempts cost no objective.
         let injected=failing_batch.as_ref()==Some(&hash)&&fail_at_step==Some(step);
@@ -850,8 +881,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;
             state.nonfinite_gradient_retries+=1;retried=true;
         };
-        let rate=state.learning_rate(&config.train.optimizer,step);
-        let group_rates=optimizer_rates.set(&config.train.optimizer,step,state.total_steps);
+        let rate=config.train.optimizer.learning_rate_at(step,schedule_end);
+        let group_rates=optimizer_rates.set(&config.train.optimizer,step,schedule_end);
         {let _phase=profile::phase("optimizer",||device.clone());
             model=optimizer.step(rate,model,grads);
             if let Some(update)=circuit_update {model=update.apply(model);}
@@ -1395,6 +1426,58 @@ mod parameter_group_tests {
         fn enter_module(&mut self,name:&str,_kind:&str) {self.path.push(name.into());}
         fn exit_module(&mut self,_name:&str,_kind:&str) {self.path.pop();}
         fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {self.found.push((self.path.join("."),parameter.id));}
+    }
+
+    #[test]
+    fn wave4b_zero_decay_matches_encoder_paths_without_overriding_auxiliary_groups() {
+        let id=ParamId::from(1u64);
+        for path in [
+            "encoder.backbone.stages.1.operator.Kron.forward.decay_bias",
+            "encoder.backbone.stages.1.operator.Kron.cache.gate",
+            "encoder.backbone.stages.1.operator.Kron.cache.sink",
+            "encoder.backbone.stages.1.operator.Kron.norm.gamma",
+            "encoder.backbone.stages.1.operator.Kron.decay_scale",
+            "encoder.backbone.stages.1.operator.Kron.output_gate.bias",
+            "encoder.backbone.embedding.table.weight",
+        ] {assert!(NO_DECAY.matches(&id,Some(path)),"{path}");}
+        for path in [
+            "encoder.backbone.stages.1.operator.Kron.output_gate.weight",
+            "encoder.backbone.stages.1.operator.Lngram.tables.0.weight",
+            "denoiser.gate_head.initial.bias",
+            "denoiser.chain_circuit.transition_gate_delta.bias",
+            "denoiser.remask_out.bias",
+            "denoiser.count_output.bias",
+            "same_entity_linker.score.bias",
+        ] {assert!(!NO_DECAY.matches(&id,Some(path)),"{path}");}
+    }
+
+    #[test]
+    fn wave4b_indefinite_phase_change_keeps_the_configured_warmup() {
+        let optimizer=OptimizerConfig::new().with_schedule_start(80).with_warmup_steps(4);
+        let indefinite=ProductionOptions{steps:20,train_indefinitely:true,..ProductionOptions::default()};
+        let end=schedule_end(&optimizer,20,&indefinite);
+        assert_eq!(end,100);
+        assert_eq!(optimizer.learning_rate_at(80,end),optimizer.learning_rate/4.0);
+        assert_eq!(optimizer.learning_rate_at(83,end),optimizer.learning_rate);
+        assert_eq!(schedule_end(&optimizer,200,&indefinite),200);
+        let finite=ProductionOptions{train_indefinitely:false,..indefinite};
+        assert_eq!(schedule_end(&optimizer,83,&finite),83);
+    }
+
+    #[test]
+    fn wave4b_resume_precision_preserves_existing_parameter_ids_and_weights_cpu(){
+        let (_,mut config)=super::source_training::exp004_tests::example();
+        let device=Device::cpu().autodiff();
+        let mut model=config.init(&device).unwrap();
+        let mut before=Paths{path:Vec::new(),found:Vec::new()};
+        model.denoiser.visit(&mut before);
+        let relation=model.denoiser.relation_head.weight.val().inner().into_data();
+        apply_denoiser_precision(&mut config,&mut model,Precision::Bf16Mixed,&device);
+        let mut after=Paths{path:Vec::new(),found:Vec::new()};
+        model.denoiser.visit(&mut after);
+        assert_eq!(before.found,after.found);
+        assert_eq!(model.denoiser.relation_head.weight.val().inner().into_data(),relation);
+        assert_eq!(config.denoiser.precision,Precision::Bf16Mixed);
     }
 
     #[test]

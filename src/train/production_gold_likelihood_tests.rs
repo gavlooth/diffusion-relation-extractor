@@ -8,6 +8,38 @@ thread_local! {
     pub(crate) static ONE_AT_A_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[test]
+fn wave4b_gold_diagnostic_rectangles_are_a_disjoint_exact_product_cpu() {
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let [a,b,c,d,e,f]=[point(0,0),point(0,1),point(1,0),point(1,1),point(2,0),point(2,1)];
+    let fact=GoldTriplet::new([0,1,1],vec![[a,d],[a,e],[b,d],[b,e],[c,f]],vec![[d,f],[e,f]]);
+    let mut condition=ChainEvidence::hidden(1);
+    condition.fields[0][1]=FieldEvidence::EndpointValues(vec![a,b]);
+    let points=|fields:&[FieldEvidence;CHAIN_FIELDS],field:usize|match &fields[field] {
+        FieldEvidence::EndpointValues(points)=>points.clone(),
+        _=>panic!("a diagnostic rectangle has exact endpoints"),
+    };
+    let queries=fact_slot_queries(&condition,0,&fact);
+    assert_eq!(queries.len(),1);
+    assert_eq!(queries[0].condition,condition.fields[0]);
+    let check=|condition:&ChainEvidence|{
+        let mut tuples=BTreeSet::new();
+        for query in fact_slot_queries(condition,0,&fact) {
+            for ss in points(&query.evidence,1) {for se in points(&query.evidence,2) {
+                for os in points(&query.evidence,3) {for oe in points(&query.evidence,4) {
+                    assert!(tuples.insert([ss,se,os,oe]));
+                }}
+            }}
+        }
+        let expected=(0..fact.alias_count()).map(|index|fact.assignment(index)).filter(|assignment| {
+            assignment.endpoints.iter().enumerate().all(|(field,&point)|endpoint_in(&condition.fields[0][field+1],point))
+        }).map(|assignment|assignment.endpoints).collect::<BTreeSet<_>>();
+        assert_eq!(tuples,expected);
+    };
+    check(&condition);
+    check(&ChainEvidence::hidden(1));
+}
+
 /// Element `index` of a per-document log mass.
 fn scalar(tensor:Tensor<1>,index:usize)->Result<f64,String>{
     let values=tensor.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
@@ -19,8 +51,8 @@ fn scalar(tensor:Tensor<1>,index:usize)->Result<f64,String>{
 fn score_at(step:&TripletStep,circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,fact:&GoldTriplet,slot:usize)
     ->Result<TargetScore,String>{
     let mut sum=f64::NEG_INFINITY;
-    for alias in &fact.alternatives {
-        let assignment=GoldTriplet::assignment(alias);
+    for alias in 0..fact.alias_count() {
+        let assignment=fact.assignment(alias);
         let mut target=evidence.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
         target[document].fields[slot][0]=FieldEvidence::Values(vec![assignment.relation]);
         if assignment.relation!=step.no_relation {
@@ -39,7 +71,7 @@ fn score_at(step:&TripletStep,circuit:&ChainCall,evidence:&[ChainEvidence],docum
 
 /// `owner`: the physical owner of chain position `slot` of `document`. One marginal per point.
 fn reveal_curve(circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,owner:usize,slot:usize,fact:&GoldTriplet,alias:usize)->Result<[Reveal;5],String>{
-    let endpoints=GoldTriplet::assignment(&fact.alternatives[alias]).endpoints;
+    let endpoints=fact.assignment(alias).endpoints;
     let condition=&evidence[document];
     let mut evidence=evidence.to_vec();
     let mut curve=[Reveal::default();5];
@@ -77,7 +109,8 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     evidence[document]=condition;
     let positions=fact_positions(placed_facts(state,row*queries..row*queries+slots,&run.gold,&run.order,None,PLACEMENT_SEED,run.key),run.gold.len());
-    let cost_positions=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,document,&run.gold)?,run.gold.len());
+    let cost_positions=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,document,&run.gold,
+        step.call.marginals(&evidence))?,run.gold.len());
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
     let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
@@ -142,8 +175,8 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val()).unwrap();
     let domains=RelationDomains::all(&plan,3,no_relation,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
-        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
+        test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let key=7;
@@ -154,7 +187,7 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         result:DocumentGoldLikelihood::default(),queries:GoldQueries::default()};
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
     let shown=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
-        &[None,None,Some(GoldTriplet::assignment(&gold[first].alternatives[0]))],&[[false;5],[false;5],[true;5]]).unwrap();
+        &[None,None,Some(gold[first].assignment(0))],&[[false;5],[false;5],[true;5]]).unwrap();
     // The run's decoding temperature (config default 0.1), so the untempered law the report saves
     // can be told from the tempered one decoding uses.
     let temperature=0.1f32;
@@ -198,7 +231,8 @@ fn report_places_gold_by_training_placement_and_keeps_the_cost_matched_score_cpu
         let raw=state.to_chain_evidence(std::slice::from_ref(doc)).pop().expect("single document");
         let evidence=vec![supplied_condition(raw,state,doc,step.hidden.dims()[1])];
         // The cost-matched slots are the detached one-to-one cost matching's on this frame.
-        let cost_matched=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,0,&gold).unwrap(),gold.len()).into_iter()
+        let cost_matched=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,0,&gold,
+            step.call.marginals(&evidence)).unwrap(),gold.len()).into_iter()
             .map(|position|position.map(|(slot,_)|slot)).collect::<Vec<_>>();
         assert_eq!(call.targets.iter().map(|target|target.cost_matched.as_ref().map(|score|score.slot)).collect::<Vec<_>>(),cost_matched);
         assert!(cost_matched[0].is_some()&&cost_matched[0]!=cost_matched[1],"one slot per fact");

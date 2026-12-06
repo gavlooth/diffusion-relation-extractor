@@ -39,12 +39,8 @@ fn h154_label_regression_complete_aliases_and_supplied_fields_cpu() {
         tokens: [1, 1, 1, 3, 3],
         bytes: [0, 1, 0, 1],
     };
-    let gold = GoldTriplet {
-        entity_triple: [0, 1, 1],
-        label: 1,
-        alternatives: vec![first, second.clone()],
-    };
-    let assignment = GoldTriplet::assignment(&second);
+    let gold = test_gold([0, 1, 1], vec![first, second.clone()]);
+    let assignment = second.assignment();
     let constraints = [
         Some(FieldConstraint {
             values: assignment.clone(),
@@ -112,6 +108,39 @@ fn remask_loss_has_opposing_gradients_only_on_labelled_reveals_cpu(){
     assert!(gradient[2..].iter().all(|&value|value==0.0));
 }
 
+#[test]
+fn wave4b_plain_pre_keeps_revision_parameter_gradients_cpu() {
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+    let device=Device::cpu().autodiff();
+    device.seed(139);
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
+    let output_shape=head.remask_out.weight.dims();
+    head.remask_out.weight=burn::module::Param::from_tensor(Tensor::<2>::zeros(output_shape,&device).detach()).set_require_grad(true);
+    let state=shown_state(2,&[Some(RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}.assignment())],
+        &[[true,false,false,false,false]]).detached_for(false);
+    let plain=device.clone().without_autodiff();
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&plain);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&plain);
+    let detached=head.valid();
+    let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)],
+    }],detached.pointer_head.none.val()).unwrap();
+    let cache=detached.prepare(features.clone(),features,None,&layout);
+    let domains=RelationDomains::all(&plan,2,1,&plain);
+    let definitions=Tensor::zeros([2,2],&plain);
+    let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,4).unwrap();
+    let (step,pass)=detached.step_with_count_inputs(&plan,&plan.tensors(&plain),&cache,&context,&definitions,&domains,
+        &state,state.reference(),1.0,&[prior],false).unwrap();
+    assert!(!step.hidden.device().is_autodiff());
+    let logits=head.remask_logits_for_owners(&step,&state,&pass.unwrap(),&state.held_rows(&step),&[0]).unwrap();
+    let gradients=remask_loss(logits,&[[Some(true),None,None,None,None]]).sum().backward();
+    let output_bias=head.remask_out.bias.as_ref().unwrap().val();
+    assert_eq!(host(output_bias.grad(&gradients).unwrap()),vec![-0.5,0.0,0.0,0.0,0.0]);
+    assert!(head.pointer_head.none.val().grad(&gradients).is_none());
+}
+
 
 /// H089 tier 1: own-state coverage is the forward branch's. A slot covers a fact when its revealed
 /// fields are consistent with one of the fact's aliases; one slot covers at most one fact; a
@@ -121,9 +150,9 @@ fn remask_loss_has_opposing_gradients_only_on_labelled_reveals_cpu(){
 fn own_state_coverage_matches_forward_branch_cpu(){
     let device=Device::cpu().autodiff();
     let no_relation=2;
-    let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
-        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
-    let fact0=GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
+        test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
+    let fact0=gold[0].assignment(0);
     let state=|slots:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]]|{
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
         let plan=SlotPlan::queries(&layout.host,&[vec![slots]]).unwrap();
@@ -163,8 +192,8 @@ fn own_state_coverage_matches_forward_branch_cpu(){
 #[test]
 fn repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu(){
     let point=|token:usize,byte:usize|PointerEndpoint{token,byte_offset:byte};
-    let gold=vec![GoldTriplet{entity_triple:[0,1,1],label:1,alternatives:vec![RawAlternative{tokens:[1,0,1,3,4],bytes:[0,0,0,0]},RawAlternative{tokens:[1,2,2,3,4],bytes:[0,1,0,0]}]},
-        GoldTriplet{entity_triple:[2,3,2],label:2,alternatives:vec![RawAlternative{tokens:[2,5,5,6,6],bytes:[0,0,0,0]}]}];
+    let gold=vec![test_gold([0,1,1], vec![RawAlternative{tokens:[1,0,1,3,4],bytes:[0,0,0,0]},RawAlternative{tokens:[1,2,2,3,4],bytes:[0,1,0,0]}]),
+        test_gold([2,3,2], vec![RawAlternative{tokens:[2,5,5,6,6],bytes:[0,0,0,0]}])];
     let (no_relation,none)=(0,9);
     let condition=ChainEvidence::hidden(4);
     let placed=vec![Some((0,0)),None,None,None];
@@ -201,9 +230,8 @@ fn h152_target_role_pair_projection_and_singleton_cpu() {
         bytes: [subject[0].byte_offset, subject[1].byte_offset, object[0].byte_offset, object[1].byte_offset],
     };
     let gold = [
-        GoldTriplet { entity_triple: [0, 1, 1], label: 1,
-            alternatives: subjects.into_iter().chain([subjects[0]]).map(|pair| alternative(1, pair)).collect() },
-        GoldTriplet { entity_triple: [2, 1, 2], label: 2, alternatives: vec![alternative(2, subjects[1])] },
+        test_gold([0, 1, 1], subjects.into_iter().chain([subjects[0]]).map(|pair| alternative(1, pair)).collect()),
+        test_gold([2, 1, 2], vec![alternative(2, subjects[1])]),
     ];
     let mut condition = ChainEvidence::hidden(2);
     condition.supplied_endpoint_mentions = Some(vec![subjects[0], subjects[1], object]);
@@ -264,7 +292,7 @@ fn h152_target_exact_event_and_token_diagnostic_oracle_cpu() {
     condition.fields[0][3] = exact(object[0]);
     let target = content_target(&condition, &[Some((0, 0))], &gold, Vec::new(), true, no_relation, context.none).unwrap().joint;
     assert_eq!(target.endpoint_pairs(0, 0), Some(subject_pairs.as_slice()));
-    for selected in 0..gold[0].alternatives.len() {
+    for selected in 0..gold[0].alias_count() {
         let same_target = content_target(&condition, &[Some((0, selected))], &gold, Vec::new(), true, no_relation, context.none).unwrap();
         assert_eq!(target, same_target.joint);
     }
@@ -314,6 +342,84 @@ fn h152_target_exact_event_and_token_diagnostic_oracle_cpu() {
 }
 
 #[test]
+fn wave4b_rank_one_alias_support_uses_separate_endpoints_cpu() {
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let starts=[point(0,1),point(1,0)];
+    let ends=[point(1,1),point(2,0)];
+    let subject=starts.into_iter().flat_map(|start|ends.map(|end|[start,end])).collect();
+    let object=[point(2,0),point(2,1)];
+    let gold=[GoldTriplet::new([0,1,1],subject,vec![object])];
+    let condition=ChainEvidence::hidden(1);
+    let target=content_target(&condition,&[Some((0,0))],&gold,Vec::new(),true,0,3).unwrap();
+    assert!(target.joint.slot_endpoint_pairs.is_empty());
+    assert_eq!(target.joint.fields[0][1],FieldEvidence::EndpointValues(starts.to_vec()));
+    assert_eq!(target.joint.fields[0][2],FieldEvidence::EndpointValues(ends.to_vec()));
+    assert_eq!(target.positive_fields,CHAIN_FIELDS);
+}
+
+#[test]
+fn wave4b_factored_alias_draws_keep_the_legacy_tuple_order_cpu() {
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let pairs=|t|vec![[point(t+1,0),point(t+2,1)],[point(t,1),point(t+1,2)],[point(t,0),point(t+1,2)]];
+    let fact=GoldTriplet::new([0,1,1],pairs(0),pairs(3));
+    let mut legacy=Vec::new();
+    for (s,&[ss,se]) in fact.subject_aliases.iter().enumerate() {
+        for (o,&[os,oe]) in fact.object_aliases.iter().enumerate() {
+            legacy.push((RawAlternative{
+                tokens:[1,ss.token,se.token,os.token,oe.token],
+                bytes:[ss.byte_offset,se.byte_offset,os.byte_offset,oe.byte_offset],
+            },[s,o]));
+        }
+    }
+    legacy.sort_unstable();
+    assert_eq!(fact.subject_aliases.len()+fact.object_aliases.len(),6);
+    assert_eq!(fact.alias_count(),legacy.len());
+    for (rank,(alias,indices)) in legacy.iter().enumerate() {
+        assert_eq!(fact.alias_rank(*indices),rank);
+        assert_eq!(fact.assignment(rank).endpoints,alias.assignment().endpoints);
+    }
+    let subjects=[0,1];
+    let objects=[0,2];
+    for (rank,(_,indices)) in legacy.iter().filter(|(_,indices)|subjects.contains(&indices[0])&&objects.contains(&indices[1])).enumerate() {
+        assert_eq!(fact.alias_indices(rank,&subjects,&objects),*indices);
+    }
+}
+
+#[test]
+fn wave4b_exposure_compaction_trims_tokens_and_keeps_none_and_relays_cpu() {
+    let device=Device::cpu();
+    let layout=DocumentLayout::one_document_per_row(&[3,1,1,1,1],3);
+    let plan=SlotPlan::queries(&layout,&vec![vec![0];5]).unwrap();
+    let documents=std::array::from_fn::<_,5,_>(|row|SourcePointerDocument{
+        row,document:0,first_token:0,text:if row==0 {"abc"} else {"a"},
+        token_offsets:if row==0 {&[(0,1),(1,2),(2,3)]} else {&[(0,1)]},
+    });
+    let source=SourcePointerContext::new(&plan,Tensor::zeros([5,3,2],&device),&documents,Tensor::ones([2],&device)).unwrap();
+    let domains=(0..5).map(|row|(row,0,vec![0,1])).collect::<Vec<_>>();
+    let all=ExposureRows::new((0..5).collect(),&layout,&source,&domains,&documents).unwrap();
+    assert!(!compact_exposure(&all,&[0,1,2,3],&[1;5],&documents));
+    assert!(compact_exposure(&all,&[0,1,2,3],&[1,1,1,1,2],&documents));
+    assert!(compact_exposure(&all,&[1,2,3,4],&[1;5],&documents));
+    let short=ExposureRows::new(vec![1,2,3,4],&layout,&source,&domains,&documents).unwrap();
+    assert_eq!(short.source.none,1);
+    assert_eq!(short.source.byte_classes,source.byte_classes);
+    assert_eq!(short.source.values.dims(),[4,2,2]);
+    use dre_relations::sparse_global_attention::SourceBank;
+    let bank=|width|SourceBank{key:Tensor::zeros([5,1,width,2],&device),value:Tensor::zeros([5,1,width,2],&device)};
+    let cache=TripletSourceCache {
+        early_bank:bank(3),final_bank:bank(5),relay_slots_per_document:2,relay_docs_per_row:1,
+        projected_relays:None,doc_offsets:(0..5).collect(),
+        token_priors:Some(std::array::from_fn(|_|Tensor::<2>::from_floats([[0.5,0.0,0.0,2.0]],&device).expand([5,4]))),
+        span_band:Some(Tensor::zeros([5,3,2],&device)),prepared_extraction:None,
+    };
+    let picked=exposure_cache(&cache,&short);
+    assert_eq!(picked.early_bank.key.dims(),[4,1,1,2]);
+    assert_eq!(picked.final_bank.key.dims(),[4,1,3,2]);
+    assert_eq!(picked.span_band.unwrap().dims(),[4,1,2]);
+    assert_eq!(host(picked.token_priors.unwrap()[0].clone()),[0.5,2.0].repeat(4));
+}
+
+#[test]
 fn trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu(){
     let (mut example,config)=example();
     assert!(example.trusted_facts.is_none());
@@ -327,9 +433,9 @@ fn trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu(){
 
 #[test]
 fn absent_products_are_disjoint_from_gold_and_each_other() {
-    let gold = GoldTriplet { entity_triple: [0, 1, 3], label: 3, alternatives: vec![
+    let gold = test_gold([0, 1, 3], vec![
         RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0; 4] },
-    ]};
+    ]);
     let span=|start,end,offset|[PointerEndpoint{token:start,byte_offset:0},PointerEndpoint{token:end,byte_offset:offset}];
     let sets = vec![
         TupleSet { relations: vec![3], subjects: vec![span(1,2,0),span(7,8,0)], objects: vec![span(5,6,0),span(9,10,0)] },
@@ -367,7 +473,7 @@ fn time_and_masks_are_keyed_by_the_document_cpu() {
 
 #[test]
 fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
-    let gold=(0..32).map(|label|GoldTriplet{entity_triple:[0,1,label],label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
+    let gold=(0..32).map(|label|test_gold([0,1,label], vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}])).collect::<Vec<_>>();
     let order=creation_order(gold.len(),331,7);
     let coarse=forward_slots(&gold,&order,0.8,331,7);let fine=forward_slots(&gold,&order,0.2,331,7);
     assert!(!coarse.is_empty() && coarse.len()<fine.len() && fine.len()<gold.len());
@@ -382,7 +488,7 @@ fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
 /// forward corruption hides it, and the attached decision receives the hidden reveal range.
 #[test]
 fn h158_due_zero_forward_rows_reconstruct_keyed_reveal_levels_cpu(){
-    let gold=(0..32).map(|label|GoldTriplet{entity_triple:[0,1,label],label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
+    let gold=(0..32).map(|label|test_gold([0,1,label], vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}])).collect::<Vec<_>>();
     let order=creation_order(gold.len(),331,7);
     for level in [0.8,0.5,0.2] {
         let survivors=forward_slots(&gold,&order,level,331,7);
@@ -430,13 +536,9 @@ fn h154_label_regression_partial_placement_and_complete_witness_cpu() {
         tokens,
         bytes: [0, 1, 0, 1],
     };
-    let gold = [GoldTriplet {
-        entity_triple: [0, 1, 0],
-        label: 0,
-        alternatives: vec![alternative([0, 0, 0, 1, 1]), alternative([0, 0, 1, 1, 1])],
-    }];
-    let fact = GoldTriplet::assignment(&gold[0].alternatives[0]);
-    let alias = GoldTriplet::assignment(&gold[0].alternatives[1]);
+    let gold = [test_gold([0, 1, 0], vec![alternative([0, 0, 0, 1, 1]), alternative([0, 0, 1, 1, 1])])];
+    let fact = gold[0].assignment(0);
+    let alias = gold[0].assignment(1);
     let order = [(0, 0.5)];
     let (seed, key) = (331, 7);
     let unknown = FieldAssignment {
@@ -450,7 +552,7 @@ fn h154_label_regression_partial_placement_and_complete_witness_cpu() {
         "at capacity the content matcher uses the only slot"
     );
     let mut targets = [[None; CHAIN_FIELDS]; 1];
-    partial_remask_targets(&state, 0..1, &placed, &gold, &mut targets).unwrap();
+    partial_remask_targets(&state, 0..1, &placed, &gold, &[], &mut targets).unwrap();
     assert_eq!(
         targets, [[None; CHAIN_FIELDS]; 1],
         "an unknown partial fact stays unscored"
@@ -465,7 +567,7 @@ fn h154_label_regression_partial_placement_and_complete_witness_cpu() {
     let placed = placed_facts(&state, 0..2, &gold, &order, None, seed, key);
     assert!(matches!(placed.as_slice(), [Some((0, _)), None]));
     let mut targets = [[None; CHAIN_FIELDS]; 2];
-    partial_remask_targets(&state, 0..2, &placed, &gold, &mut targets).unwrap();
+    partial_remask_targets(&state, 0..2, &placed, &gold, &[], &mut targets).unwrap();
     assert_eq!(
         targets,
         [[Some(false), None, None, None, None], [None; CHAIN_FIELDS]],
@@ -499,7 +601,7 @@ fn h154_label_regression_partial_placement_and_complete_witness_cpu() {
     );
     let placed = placed_facts(&state, 0..4, &gold, &order, None, seed, key);
     let mut targets = [[None; CHAIN_FIELDS]; 4];
-    partial_remask_targets(&state, 0..4, &placed, &gold, &mut targets).unwrap();
+    partial_remask_targets(&state, 0..4, &placed, &gold, &[], &mut targets).unwrap();
     assert_eq!(
         targets,
         [
@@ -520,19 +622,11 @@ fn h154_label_regression_uses_final_augmenting_assignment_cpu() {
         bytes: [0, 1, 0, 1],
     };
     let gold = [
-        GoldTriplet {
-            entity_triple: [0, 1, 0],
-            label: 0,
-            alternatives: vec![alternative([0, 0, 0, 1, 1])],
-        },
-        GoldTriplet {
-            entity_triple: [0, 1, 1],
-            label: 1,
-            alternatives: vec![alternative([1, 0, 0, 1, 1])],
-        },
+        test_gold([0, 1, 0], vec![alternative([0, 0, 0, 1, 1])]),
+        test_gold([0, 1, 1], vec![alternative([1, 0, 0, 1, 1])]),
     ];
-    let fact = GoldTriplet::assignment(&gold[0].alternatives[0]);
-    let reversed = GoldTriplet::assignment(&alternative([0, 1, 1, 0, 0]));
+    let fact = gold[0].assignment(0);
+    let reversed = alternative([0, 1, 1, 0, 0]).assignment();
     let state = supplied_state(
         3,
         &[Some(fact.clone()), Some(reversed)],
@@ -555,7 +649,7 @@ fn h154_label_regression_uses_final_augmenting_assignment_cpu() {
         "augmentation moves the original keeper to fact 1"
     );
     let mut targets = [[None; CHAIN_FIELDS]; 2];
-    partial_remask_targets(&state, 0..2, &placed, &gold, &mut targets).unwrap();
+    partial_remask_targets(&state, 0..2, &placed, &gold, &[], &mut targets).unwrap();
     assert_eq!(
         targets,
         [[None, Some(false), None, None, None], [None; CHAIN_FIELDS]],
@@ -564,9 +658,29 @@ fn h154_label_regression_uses_final_augmenting_assignment_cpu() {
 }
 
 #[test]
-fn h154_label_regression_complete_newborn_displacement_cpu() {
+fn wave4b_partial_remask_labels_checked_and_invalid_spans_cpu() {
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let subject=[point(0,0),point(0,1)];
+    let object=[point(1,0),point(1,1)];
+    let gold=[GoldTriplet::new([0,1,0],vec![subject],vec![object])];
+    let [ss,se]=subject;
+    let [os,oe]=object;
+    let assign=|relation,a,b|Some(FieldAssignment{relation,endpoints:[a,b,os,oe]});
+    let state=shown_state(3,&[assign(1,ss,se),assign(0,oe,ss),assign(0,ss,point(2,0)),assign(0,ss,oe)],
+        &[[true;CHAIN_FIELDS];4]);
+    let absent=[TupleSet{relations:vec![1],subjects:vec![subject],objects:vec![object]}];
+    let mut targets=[[None;CHAIN_FIELDS];4];
+    partial_remask_targets(&state,0..4,&[None;4],&gold,&absent,&mut targets).unwrap();
+    assert_eq!(targets[0],[Some(true);CHAIN_FIELDS]);
+    assert_eq!(targets[1],[None,Some(true),Some(true),None,None]);
+    assert_eq!(targets[2],[None,None,Some(true),None,None]);
+    assert_eq!(targets[3],[None,None,Some(true),None,None]);
+}
+
+#[test]
+fn wave4b_h154_complete_remask_targets_precede_newborn_displacement_cpu() {
     use dre_relations::field_state::FieldConstraint;
-    let device = Device::ndarray();
+    let device = Device::cpu();
     let layout = DocumentLayout::one_document_per_row(&[2, 2], 2);
     let documents = std::array::from_fn::<_, 2, _>(|row| SourcePointerDocument {
         row,
@@ -588,15 +702,11 @@ fn h154_label_regression_complete_newborn_displacement_cpu() {
         let reference = FieldReference::new(&plan, &context).unwrap();
         (plan, domains, reference)
     };
-    let gold = [GoldTriplet {
-        entity_triple: [0, 1, 0],
-        label: 0,
-        alternatives: vec![RawAlternative {
+    let gold = [test_gold([0, 1, 0], vec![RawAlternative {
             tokens: [0, 0, 0, 1, 1],
             bytes: [0, 1, 0, 1],
-        }],
-    }];
-    let fact = GoldTriplet::assignment(&gold[0].alternatives[0]);
+        }])];
+    let fact = gold[0].assignment(0);
     let mut prediction = fact.clone();
     prediction.endpoints[0] = PointerEndpoint {
         token: 1,
@@ -670,9 +780,8 @@ fn h154_label_regression_complete_newborn_displacement_cpu() {
     assert_eq!(content.joint.fields[0][0], FieldEvidence::Values(vec![1]));
     let mut targets = [[None; CHAIN_FIELDS]; 2];
     complete_remask_targets(
-        &expanded,
-        post_owner,
-        &placed,
+        &state,
+        pre_owner..pre_owner+1,
         &gold,
         &mut targets[pre_owner..pre_owner + 1],
     )
@@ -681,9 +790,9 @@ fn h154_label_regression_complete_newborn_displacement_cpu() {
         targets,
         [
             [None; CHAIN_FIELDS],
-            [Some(true), Some(true), None, None, None]
+            [Some(false), Some(true), None, None, None]
         ],
-        "the existing logit is trained toward the post-opening EMPTY assignment and skips the supplied field"
+        "the existing slot keeps its correct relation and reopens its wrong boundary"
     );
 }
 
@@ -695,8 +804,8 @@ fn h154_label_regression_complete_newborn_displacement_cpu() {
 fn forward_rows_teach_newborn_slots_the_deleted_facts_in_lifetime_order_cpu(){
     let labels=33;
     // Two aliases per fact at the same raw boundaries.
-    let gold=(0..labels-1).map(|label|GoldTriplet{entity_triple:[0,1,label],label,alternatives:vec![
-        RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]},RawAlternative{tokens:[label,0,1,1,1],bytes:[0,0,0,1]}]}).collect::<Vec<_>>();
+    let gold=(0..labels-1).map(|label|test_gold([0,1,label], vec![
+        RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]},RawAlternative{tokens:[label,0,1,1,1],bytes:[0,0,0,1]}])).collect::<Vec<_>>();
     let (seed,key,level)=(331,7,0.8);
     let order=creation_order(gold.len(),seed,key);
     assert!(order.windows(2).all(|pair|pair[0].1>=pair[1].1),"highest lifetime first");
@@ -711,7 +820,7 @@ fn forward_rows_teach_newborn_slots_the_deleted_facts_in_lifetime_order_cpu(){
     for slots in [kept,kept+1,gold.len(),gold.len()+2] {
         let (mut assignments,mut reveal)=(vec![None;slots],vec![[false;5];slots]);
         for (slot,survivor) in survivors.iter().enumerate(){
-            assignments[slot]=Some(GoldTriplet::assignment(&gold[survivor.fact].alternatives[survivor.alias]));
+            assignments[slot]=Some(gold[survivor.fact].assignment(survivor.alias));
             reveal[slot]=survivor.reveal;
         }
         let placed=placed_facts(&shown_state(labels,&assignments,&reveal),0..slots,&gold,&order,Some(survivors.as_slice()),seed,key);
@@ -734,10 +843,10 @@ fn own_rows_keep_consistent_slots_and_fill_hidden_slots_in_lifetime_order_cpu(){
     let (labels,seed)=(5,331);
     let one=|tokens:[usize;5]|RawAlternative{tokens,bytes:[0,1,0,1]};
     // Subject "a" with object "b", or the reverse; fact 4's object is also mentioned as "ab".
-    let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![one([0,0,0,1,1])]},GoldTriplet{entity_triple:[1,0,0],label:0,alternatives:vec![one([0,1,1,0,0])]},
-        GoldTriplet{entity_triple:[0,1,1],label:1,alternatives:vec![one([1,0,0,1,1])]},GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![one([1,1,1,0,0])]},
-        GoldTriplet{entity_triple:[0,1,2],label:2,alternatives:vec![one([2,0,0,1,1]),one([2,0,0,0,1])]}];
-    let value=|fact:usize,alias:usize|GoldTriplet::assignment(&gold[fact].alternatives[alias]);
+    let gold=vec![test_gold([0,1,0], vec![one([0,0,0,1,1])]),test_gold([1,0,0], vec![one([0,1,1,0,0])]),
+        test_gold([0,1,1], vec![one([1,0,0,1,1])]),test_gold([1,0,1], vec![one([1,1,1,0,0])]),
+        test_gold([0,1,2], vec![one([2,0,0,1,1]),one([2,0,0,0,1])])];
+    let value=|fact:usize,alias:usize|gold[fact].assignment(alias);
     let relation_only=[true,false,false,false,false];
     let other=FieldAssignment{relation:3,endpoints:value(0,0).endpoints};
     let empty=FieldAssignment{relation:labels-1,endpoints:value(0,0).endpoints};
@@ -781,11 +890,11 @@ fn slots_that_hold_different_facts_each_get_one_in_either_lifetime_order_cpu(){
     let labels=5;
     let one=|tokens:[usize;5]|RawAlternative{tokens,bytes:[0,1,0,1]};
     // Subject "a" and object "b" under relations 0 and 1.
-    let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![one([0,0,0,1,1])]},GoldTriplet{entity_triple:[0,1,1],label:1,alternatives:vec![one([1,0,0,1,1])]}];
-    let fact=GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let gold=vec![test_gold([0,1,0], vec![one([0,0,0,1,1])]),test_gold([0,1,1], vec![one([1,0,0,1,1])])];
+    let fact=gold[0].assignment(0);
     // A relation no fact has, and an assignment whose object starts at "a", where no fact's does.
     let other=FieldAssignment{relation:3,endpoints:fact.endpoints};
-    let reversed=GoldTriplet::assignment(&one([0,1,1,0,0]));
+    let reversed=one([0,1,1,0,0]).assignment();
     let (relation,subject,object)=([true,false,false,false,false],[false,true,false,false,false],[false,false,false,true,false]);
     let supplied=|known:[bool;5]|Some(FieldConstraint{values:fact.clone(),known});
     // In both rows slot 1 is given relation 0 (fact 0 alone) and shows an object start of neither fact, so it keeps nothing.
@@ -809,8 +918,8 @@ fn slots_that_hold_different_facts_each_get_one_in_either_lifetime_order_cpu(){
 #[test]
 fn rows_without_supplied_values_give_the_k_th_free_slot_the_k_th_waiting_fact_cpu(){
     let (labels,seed)=(8,331);
-    let gold=(0..6).map(|label|GoldTriplet{entity_triple:[0,1,label],label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
-    let whole=GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let gold=(0..6).map(|label|test_gold([0,1,label], vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}])).collect::<Vec<_>>();
+    let whole=gold[0].assignment(0);
     let other=FieldAssignment{relation:6,endpoints:whole.endpoints};
     for key in 0..8u64 {
         let order=creation_order(gold.len(),seed,key);
@@ -836,13 +945,13 @@ fn placement_reads_no_model_output_and_repeats_under_the_same_key_cpu(){
     use dre_relations::triplet_head::TripletDenoiserConfig;
     let device=Device::cpu().autodiff();
     let no_relation=2;
-    let one=|tokens:[usize;5]|GoldTriplet{entity_triple:[0,1,tokens[0]],label:tokens[0],alternatives:vec![RawAlternative{tokens,bytes:[0,1,0,1]}]};
+    let one=|tokens:[usize;5]|test_gold([0,1,tokens[0]], vec![RawAlternative{tokens,bytes:[0,1,0,1]}]);
     let gold=vec![one([0,0,0,1,1]),one([1,1,1,0,0]),one([1,0,0,1,1]),one([0,1,1,0,0])];
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![4]]).unwrap();
     let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
-    let shown=GoldTriplet::assignment(&gold[1].alternatives[0]);
+    let shown=gold[1].assignment(0);
     let mut placements=Vec::new();
     for head_seed in [73,91] {
         device.seed(head_seed);
@@ -884,13 +993,13 @@ fn placement_reads_no_model_output_and_repeats_under_the_same_key_cpu(){
 #[test]
 fn gold_triplets_sort_in_canonical_source_order_with_aligned_identities_cpu(){
     let mut gold = vec![
-        GoldTriplet { entity_triple: [2, 0, 1], label: 1, alternatives: vec![RawAlternative { tokens: [1, 3, 4, 0, 1], bytes: [0, 0, 0, 0] }] },
-        GoldTriplet { entity_triple: [1, 2, 2], label: 2, alternatives: vec![RawAlternative { tokens: [2, 0, 1, 3, 4], bytes: [0, 0, 0, 0] }] },
-        GoldTriplet { entity_triple: [0, 2, 1], label: 1, alternatives: vec![RawAlternative { tokens: [1, 0, 1, 3, 4], bytes: [0, 0, 0, 0] }] },
-        GoldTriplet { entity_triple: [3, 4, 1], label: 1, alternatives: vec![
+        test_gold([2, 0, 1], vec![RawAlternative { tokens: [1, 3, 4, 0, 1], bytes: [0, 0, 0, 0] }]),
+        test_gold([1, 2, 2], vec![RawAlternative { tokens: [2, 0, 1, 3, 4], bytes: [0, 0, 0, 0] }]),
+        test_gold([0, 2, 1], vec![RawAlternative { tokens: [1, 0, 1, 3, 4], bytes: [0, 0, 0, 0] }]),
+        test_gold([3, 4, 1], vec![
             RawAlternative { tokens: [1, 5, 6, 7, 8], bytes: [0, 0, 0, 0] },
             RawAlternative { tokens: [1, 0, 0, 1, 2], bytes: [0, 1, 0, 0] },
-        ] },
+        ]),
     ];
     gold.sort_unstable_by_key(GoldTriplet::source_order_key);
     let ordered: Vec<[usize; 3]> = gold.iter().map(|f| f.entity_triple).collect();
@@ -931,20 +1040,21 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     }],head.pointer_head.none.val()).unwrap();
     let domains=RelationDomains::all(&plan,3,no_relation,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let mut gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
-        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let gold=vec![test_gold([0,1,0], vec![
+        RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]},
+        RawAlternative{tokens:[0,0,1,1,1],bytes:[0,0,0,1]}]),
+        test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
     // A later alias at the same raw boundary is still this fact, not another identity.
-    gold[0].alternatives.push(RawAlternative{tokens:[0,0,1,1,1],bytes:[0,0,0,1]});
-    let dup=GoldTriplet::assignment(&gold[0].alternatives[1]);
+    let dup=gold[0].assignment(1);
     let state=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
         &[Some(dup.clone()),Some(dup),None],&[[true;5],[true;5],[false;5]]).unwrap();
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
-    let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,std::slice::from_ref(&prior),true).unwrap();
+    let (pre,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,std::slice::from_ref(&prior),true).unwrap();
     let plain_state=state.detached_for(false);
-    let plain=head.valid().step_with_count_inputs(&plan,&plan.tensors(&device).without_autodiff(),
-        &plain_source_cache(&cache),&context.without_autodiff(),&relations.clone().inner(),&domains,
+    let (plain,_)=head.valid().step_with_count_inputs(&plan,&plan.tensors(&device).without_autodiff(),
+        &cache.without_autodiff(),&context.without_autodiff(),&relations.clone().inner(),&domains,
         &plain_state,plain_state.reference(),1.0,&[prior],false).unwrap();
     assert_eq!(host(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().inner()),
         host(plain.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone()));
@@ -1029,10 +1139,10 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
 /// remain in the unit-weight conditional remainder; own rows have no forward term.
 #[test]
 fn forward_hidden_partition_keeps_newborns_and_exclusions_at_unit_weight_cpu(){
-    let gold=vec![GoldTriplet{entity_triple:[0,1,1],label:1,alternatives:vec![
+    let gold=vec![test_gold([0,1,1], vec![
         RawAlternative{tokens:[1,0,0,1,1],bytes:[0,1,0,1]},
-        RawAlternative{tokens:[1,0,1,1,1],bytes:[0,0,0,1]}]},
-        GoldTriplet{entity_triple:[1,0,2],label:2,alternatives:vec![RawAlternative{tokens:[2,1,1,0,0],bytes:[0,1,0,1]}]}];
+        RawAlternative{tokens:[1,0,1,1,1],bytes:[0,0,0,1]}]),
+        test_gold([1,0,2], vec![RawAlternative{tokens:[2,1,1,0,0],bytes:[0,1,0,1]}])];
     let mut condition=ChainEvidence::hidden(3);
     condition.fields[0][0]=FieldEvidence::Values(vec![1]);
     let negative=TupleSet{relations:vec![2],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
@@ -1093,9 +1203,9 @@ fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
     // The first slot has soft endpoint evidence, and the second stays completely hidden.
     let soft=pre.soft_mask(&pre.own_canonical_marginals(&hidden,&reference).unwrap(),&reference).kept(&[true,false]);
     let clean=RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]};
-    let clean_assignment=GoldTriplet::assignment(&clean);
+    let clean_assignment=clean.assignment();
     let hidden_clean=RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]};
-    let hidden_ends=GoldTriplet::assignment(&hidden_clean).endpoints;
+    let hidden_ends=hidden_clean.assignment().endpoints;
     let mut prediction=clean_assignment.clone();
     prediction.endpoints[1]=PointerEndpoint{token:1,byte_offset:1};
     let supplied=[Some(FieldConstraint{values:clean_assignment.clone(),known:[true,false,false,false,false]}),None];
@@ -1114,8 +1224,8 @@ fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
     assert_eq!(observed.fields[0][0],condition.fields[0][0]);
     assert!(matches!(observed.fields[0][1],FieldEvidence::EndpointValues(_)));
     assert!(matches!(observed.fields[0][2],FieldEvidence::EndpointValues(_)));
-    let gold=[GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![clean]},
-        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![hidden_clean]}];
+    let gold=[test_gold([0,1,0], vec![clean]),
+        test_gold([1,0,1], vec![hidden_clean])];
     let target=content_target(&condition,&[Some((0,0)),Some((1,0))],&gold,Vec::new(),false,2,context.none).unwrap();
     assert_eq!(target.positive_fields,9);
     let mut expected_target=expected_condition.clone();
@@ -1161,8 +1271,8 @@ fn forward_hidden_chain_rule_matches_neural_gradients_and_intrinsic_flows_cpu(){
     let marginals=pre.own_canonical_marginals(&hidden,&reference).unwrap();
     let state=hidden.with_soft_mask(pre.soft_mask(&marginals,&reference));
     let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
-    let gold=vec![GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
-        GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
+        test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
     let condition=ChainEvidence::hidden(3);
     let negative=TupleSet{relations:vec![1],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
         let target=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,2,context.none).unwrap();
@@ -1712,8 +1822,7 @@ fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
         (&old_mask.inactive, &new_mask.inactive),
         (&old_mask.entropy, &new_mask.entropy),
     ].into_iter().chain(old_mask.token.iter().zip(&new_mask.token))
-        .chain(old_mask.evidence_canonical.iter().zip(&new_mask.evidence_canonical))
-        .chain(old_mask.positive_canonical.iter().zip(&new_mask.positive_canonical)) {
+        .chain(old_mask.evidence_canonical.iter().zip(&new_mask.evidence_canonical)) {
         check.close(&host(a.clone()), &host(b.clone()), "pre-opening soft-mask row");
     }
     check.close(&host(old_mask.byte.clone()), &host(new_mask.byte.clone()), "soft-mask bytes");

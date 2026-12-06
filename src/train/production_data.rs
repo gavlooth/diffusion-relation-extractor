@@ -1039,6 +1039,7 @@ pub fn training_shards(config: &LoaderConfig) -> Result<Vec<Shard>> {
 /// tokenizer, length limit and filters (allocation-recovery exclusions aside, which a scan must not
 /// apply). Returns the documents the filters drop, by reason.
 pub fn scan_shard(config: &LoaderConfig, ontology: &OntologyConfig, path: &Path, mut visit: impl FnMut(DocumentSize)) -> Result<ScanSkips> {
+    let no_relation=ontology.no_relation_index().ok_or("training scan requires NO_RELATION")?;
     let pool = TokenizerPool::new(config, ontology, TrustedFactSplit::Training)?;
     let mut reader = BufReader::with_capacity(1 << 20, File::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
     let mut skips = ScanSkips::default();
@@ -1054,7 +1055,7 @@ pub fn scan_shard(config: &LoaderConfig, ontology: &OntologyConfig, path: &Path,
         } else if example.candidate_pairs.is_empty() && example.trusted_facts.is_none() {
             skips.no_annotated_candidates += 1;
         } else {
-            let facts = example.gold.chunk_by(|a, b| (a.subject, a.object, a.label) == (b.subject, b.object, b.label)).count();
+            let facts = positive_fact_count(&example.gold,no_relation);
             visit(DocumentSize { place: DocumentPlace { path: path.to_owned(), byte_offset, id: example.record.id },
                 tokens: example.tokenized.len(), facts, candidate_pairs: example.candidate_pairs.len() });
         }
@@ -1071,6 +1072,27 @@ pub fn scan_shard(config: &LoaderConfig, ontology: &OntologyConfig, path: &Path,
     }
     for reply in replies { take(reply, &mut skips)?; }
     Ok(skips)
+}
+
+fn positive_fact_count(gold:&[GoldRelation],no_relation:usize)->usize {
+    gold.chunk_by(|a,b|(a.subject,a.object,a.label)==(b.subject,b.object,b.label))
+        .filter(|rows|rows[0].label!=no_relation).count()
+}
+
+#[cfg(test)]
+#[test]
+fn wave4b_scan_shard_excludes_no_relation_and_counts_colabels_once() {
+    let gold=|subject,object,label,evidence|GoldRelation{row:0,document:0,subject,object,label,evidence};
+    let rows=[
+        gold(0,1,0,None),
+        gold(0,1,1,None),
+        gold(0,1,1,Some(TokenSpan::new(0,1))),
+        gold(0,1,2,None),
+        gold(1,0,1,None),
+        gold(1,2,0,None),
+    ];
+    assert_eq!(positive_fact_count(&rows,0),3);
+    assert_eq!(positive_fact_count(&rows[..1],0),0);
 }
 
 /// The listed documents, in list order, read from their shards and prepared by the loader's own pool.

@@ -12,6 +12,7 @@ use crate::pointer::SourcePointerContext;
 pub struct RelationDomains {
     pub(crate) rows: Vec<Vec<(std::ops::Range<usize>, usize)>>,
     pub(crate) labels: Vec<Vec<usize>>,
+    document_label_counts: Vec<Vec<usize>>,
     excluded_table: Tensor<2, Bool>,
     query_domains: Tensor<1, Int>,
     pub(crate) shape: [usize; 3],
@@ -88,7 +89,9 @@ impl RelationDomains {
             rows.push(ranges);
         }
         let (excluded_table, query_domains) = build_mask_tables(&rows, &sets, plan.batch(), plan.slots_per_row(), labels, device);
-        Ok(Self {rows,labels:sets,excluded_table,query_domains,shape:[plan.batch(),plan.slots_per_row(),labels]})
+        let document_label_counts=(0..plan.batch()).map(|row|(0..plan.documents_in_row(row))
+            .map(|document|supplied.get(&(row,document)).map_or(1,Vec::len)).collect()).collect();
+        Ok(Self {rows,labels:sets,document_label_counts,excluded_table,query_domains,shape:[plan.batch(),plan.slots_per_row(),labels]})
     }
 
     /// An explicit single-schema domain for mathematical and diagnostic consumers.
@@ -113,8 +116,11 @@ impl RelationDomains {
         }).collect();
         let sets=vec![vec![no_relation],(0..labels).collect::<Vec<_>>()];
         let (excluded_table, query_domains) = build_mask_tables(&rows, &sets, batch, queries, labels, &device);
-        Self {rows,labels:sets,excluded_table,query_domains,shape:[batch,queries,labels]}
+        let document_label_counts=context.document_ranges.iter().map(|documents|vec![labels;documents.len()]).collect();
+        Self {rows,labels:sets,document_label_counts,excluded_table,query_domains,shape:[batch,queries,labels]}
     }
+
+    pub(crate) fn document_label_counts(&self) -> &[Vec<usize>] {&self.document_label_counts}
 
     pub fn labels(&self, row: usize, query: usize) -> &[usize] {
         let domain = self.rows[row].iter().find(|(range, _)| range.contains(&query))
