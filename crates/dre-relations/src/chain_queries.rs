@@ -2,7 +2,7 @@
 //! endpoints are exact (token, byte) aliases; canonical events sum aliases.
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
-use std::{borrow::Cow,cell::OnceCell};
+use std::{borrow::Cow,cell::{OnceCell,Ref,RefCell}};
 use crate::chain_circuit::*;
 use crate::chain_kernels::{Boundary, ChainInputs, Forward, Transfer, backward, forward, log_masses, Leaf, SlotProgram};
 use crate::chain_gated::GATED_ELEMENTS;
@@ -27,7 +27,8 @@ pub struct ConditionPass {
     generic_draw: OnceCell<GenericDraw>,
     /// The condition's relation and alias laws in chain layout (`swept_posterior`).
     swept: OnceCell<(Tensor<3>,[Tensor<4>;4])>,
-    posterior: OnceCell<HostPosterior>,
+    proposal_aliases: OnceCell<Vec<Vec<(usize,PointerEndpoint)>>>,
+    scored: RefCell<Option<ScoredProposal>>,
     right: OnceCell<Vec<(Tensor<2>,Tensor<1>)>>,
 }
 
@@ -64,10 +65,10 @@ fn held_margin_rows(alias_bytes_per_row:usize)->Result<usize,String> {
     Ok(rows)
 }
 
-/// A posterior's log masses on the host.
-struct HostPosterior {
-    log_relation: Vec<f64>,
-    log_aliases: [Vec<f64>;4],
+struct ScoredProposal {
+    sample: ChainSample,
+    events: Vec<Vec<[FieldEvidence; CHAIN_FIELDS]>>,
+    scores: Vec<Vec<[f64; CHAIN_FIELDS]>>,
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
@@ -113,7 +114,7 @@ impl ConditionPass {
         let inputs=match &banks {Some(banks)=>call.inputs_with(evidence,condition,banks,None),None=>call.inputs(evidence,condition)};
         let forward=forward(&inputs,&intrinsic,&transfer,true);
         Self {call,banks,inputs,transfer,forward,own:evidence==condition,condition:condition.to_vec(),physical_condition:None,generic_draw:OnceCell::new(),
-            swept:OnceCell::new(),posterior:OnceCell::new(),right:OnceCell::new()}
+            swept:OnceCell::new(),proposal_aliases:OnceCell::new(),scored:RefCell::new(None),right:OnceCell::new()}
     }
 
     /// The β messages entering each slot's EMPTY branch: from the posterior's backward sweep when
@@ -226,11 +227,106 @@ impl ConditionPass {
         masses.chunks(d*q).map(<[f64]>::to_vec).collect()
     }
 
-    fn posterior(&self)->&HostPosterior {
-        self.posterior.get_or_init(||{
-            let (relation,aliases)=self.swept_posterior().clone();
-            HostPosterior {log_relation:host(relation),log_aliases:aliases.map(host)}
-        })
+    fn proposal_event(&self, d:usize, s:usize, field:usize, sample:&DocumentSample)->FieldEvidence {
+        let call=&self.call;
+        let token=sample.facts[s][field];
+        if field==RELATION {return FieldEvidence::Values(vec![token]);}
+        if token==call.physical_endpoint_width() {
+            return FieldEvidence::Values(vec![call.potentials[field].dims()[2]]);
+        }
+        let point=sample.endpoints[s][field-1];
+        if let Some(source)=&call.query_source {
+            let doc=&call.documents[d];
+            if let Some(metadata)=source.tokens[doc.row].get(point.token).and_then(Option::as_ref) {
+                let raw=metadata.start+point.byte_offset;
+                let aliases=self.proposal_aliases.get_or_init(|| {
+                    assert!(call.endpoint_order.is_some(),"proposal aliases need source document ranges");
+                    call.counts.iter().enumerate().map(|(d,&slots)| {
+                        if slots==0 {return Vec::new();}
+                        let mut aliases=call.endpoint_coordinates(d).into_iter().map(|(point,raw)|(raw,point)).collect::<Vec<_>>();
+                        aliases.sort_unstable();
+                        aliases.dedup();
+                        aliases
+                    }).collect()
+                });
+                let aliases=&aliases[d];
+                let first=aliases.partition_point(|&(boundary,_)|boundary<raw);
+                return FieldEvidence::EndpointValues(aliases[first..].iter().take_while(|(boundary,_)|*boundary==raw)
+                    .map(|&(_,point)|point).collect());
+            }
+        }
+        FieldEvidence::EndpointValues(call.endpoint_layout.as_ref().map_or(Some(point),|layout|layout.point(d,point)).into_iter().collect())
+    }
+
+    fn scored_proposal(&self, sample:&ChainSample)->Ref<'_,ScoredProposal> {
+        let changed=self.scored.borrow().as_ref().is_none_or(|scored|scored.sample!=*sample);
+        if changed {
+            assert_eq!(sample.documents.len(),self.call.counts.len());
+            let events=sample.documents.iter().zip(&self.call.counts).enumerate().map(|(d,(draw,&slots))| {
+                (0..slots).map(|s|std::array::from_fn(|field|self.proposal_event(d,s,field,draw)))
+                    .collect::<Vec<_>>()
+            }).collect::<Vec<_>>();
+            let scores=self.score_proposal_events(&events);
+            self.scored.replace(Some(ScoredProposal{sample:sample.clone(),events,scores}));
+        }
+        Ref::map(self.scored.borrow(),|scored|scored.as_ref().expect("a scored proposal"))
+    }
+
+    /// Gather only the selected aliases and reduce their log masses on the device.
+    fn score_proposal_events(&self, events:&[Vec<[FieldEvidence;CHAIN_FIELDS]>])->Vec<Vec<[f64;CHAIN_FIELDS]>> {
+        if events.iter().all(Vec::is_empty) {return events.iter().map(|_|Vec::new()).collect();}
+        use crate::chain_kernels::{finite_shift,safe_log};
+        let (relation,aliases)=self.swept_posterior();
+        let device=relation.device();
+        let mut positions:[Vec<i32>;CHAIN_FIELDS]=Default::default();
+        let mut destinations:[Vec<i32>;CHAIN_FIELDS]=Default::default();
+        let mut index=0;
+        for (d,slots) in events.iter().enumerate() {
+            for (s,fields) in slots.iter().enumerate() {
+                for (field,event) in fields.iter().enumerate() {
+                    match event {
+                        FieldEvidence::Values(values)=>{
+                            let value=if field==RELATION {values[0]}else{self.call.no_relation};
+                            positions[RELATION].extend([d as i32,s as i32,value as i32]);
+                            destinations[RELATION].push(index);
+                        }
+                        FieldEvidence::EndpointValues(points)=>{
+                            for point in points {
+                                positions[field].extend([d as i32,s as i32,point.token as i32,point.byte_offset as i32]);
+                                destinations[field].push(index);
+                            }
+                        }
+                        FieldEvidence::Hidden=>unreachable!("a proposal has a value"),
+                    }
+                    index+=1;
+                }
+            }
+        }
+        let count=index as usize;
+        let mut gathered=Vec::<Tensor<1>>::new();
+        let mut owners=Vec::new();
+        for (field,(positions,destinations)) in positions.into_iter().zip(destinations).enumerate() {
+            if destinations.is_empty() {continue;}
+            let entries=destinations.len();
+            let values=if field==RELATION {
+                relation.clone().gather_nd(int(positions,[entries,3],&device))
+            } else {
+                aliases[field-1].clone().gather_nd(int(positions,[entries,4],&device))
+            };
+            gathered.push(values);
+            owners.extend(destinations);
+        }
+        let entries=owners.len();
+        let owners=int(owners,[entries],&device);
+        let values=Tensor::cat(gathered,0);
+        let top=finite_shift(Tensor::<1>::full([count],f32::NEG_INFINITY,(&device,values.dtype()))
+            .select_assign(0,owners.clone(),values.clone(),IndexingUpdateOp::Max));
+        let mass=(values-top.clone().select(0,owners.clone())).exp();
+        let sums=Tensor::<1>::zeros([count],(&device,top.dtype())).select_assign(0,owners,mass,IndexingUpdateOp::Add);
+        let flat=host(safe_log(sums)+top);
+        let mut rows=flat.chunks_exact(CHAIN_FIELDS);
+        events.iter().map(|slots|rows.by_ref().take(slots.len())
+            .map(|row|row.try_into().expect("one score per field")).collect()).collect()
     }
 
     /// The held-row conditional law at each requested row and field (`at[d][s][f]`) of the
@@ -258,15 +354,18 @@ impl ConditionPass {
         let mut result=base.counts.iter().map(|&slots|vec![[None;CHAIN_FIELDS];slots]).collect::<Vec<_>>();
         if !at.iter().flatten().any(|flags|flags.iter().any(|&selected|selected)) {return Ok(result);}
         // Account for the four picked byte laws, their posterior laws, and concurrent values
-        // in normalization and alias reduction. Consume every chunk before queuing the next.
+        // in normalization and alias reduction. Retain only the three scalars for each answer.
         let alias_bytes=base.byte_log_probabilities.iter().map(|p|
             p.dims()[2..].iter().product::<usize>()*p.dtype().size()).sum::<usize>();
         let alias_rows=held_margin_rows(alias_bytes)?;
         let group_rows=self.left_out_group_rows(ChainCall::HELD_ROW_ELEMENTS).min(alias_rows);
+        let mut summaries=Vec::new();
+        let mut owners=Vec::new();
         self.visit_left_out_chunks(&at,held,group_rows,|field,d,slots,z,relation,aliases|{
             let count=relation.dims()[0];
             let device=relation.device();
             let law=if field==RELATION {
+                drop(aliases);
                 relation.reshape([count,base.potentials[RELATION].dims()[2]])
             } else {
                 let alias=aliases.into_iter().nth(field-1).expect("one law for each endpoint");
@@ -309,13 +408,18 @@ impl ConditionPass {
             let held=law.clone().gather(1,index.clone());
             let alternatives=law.scatter(1,index,Tensor::full([count,1],f32::NEG_INFINITY,&device),IndexingUpdateOp::Assign)
                 .max_dim(1);
-            let rows=host(Tensor::cat(vec![z.reshape([count,1]),held,alternatives],1));
-            for (&slot,values) in slots.iter().zip(rows.chunks_exact(3)) {
-                if !values[0].is_finite(){return Err("held evidence has zero mass".into());}
-                result[d][slot][field]=Some((values[1] as f32,values[2] as f32));
-            }
+            summaries.push(Tensor::cat(vec![z.reshape([count,1]),held,alternatives],1).narrow(0,0,slots.len()));
+            owners.extend(slots.iter().map(|&slot|(d,slot,field)));
+            // Dispatch the chunk before recording another so fusion can reclaim its byte
+            // buffers. The device can keep running while the host prepares the next chunk.
+            device.flush().map_err(|error|format!("held margin dispatch: {error}"))?;
             Ok(())
         })?;
+        let rows=host(Tensor::cat(summaries,0));
+        for ((d,slot,field),values) in owners.into_iter().zip(rows.chunks_exact(3)) {
+            if !values[0].is_finite(){return Err("held evidence has zero mass".into());}
+            result[d][slot][field]=Some((values[1] as f32,values[2] as f32));
+        }
         Ok(result)
     }
 
@@ -646,43 +750,6 @@ impl ChainCall {
             .reshape([self.rows, self.queries, classes])
     }
 
-    fn proposal_event(&self,d:usize,s:usize,f:usize,sample:&DocumentSample)->FieldEvidence {
-        let token=sample.facts[s][f];
-        if f==RELATION {return FieldEvidence::Values(vec![token]);}
-        if token==self.physical_endpoint_width() {return FieldEvidence::Values(vec![self.potentials[f].dims()[2]]);}
-        let point=sample.endpoints[s][f-1];
-        if let Some(source)=&self.query_source {
-            let doc=&self.documents[d];let tokens=&source.tokens[doc.row];
-            if let Some(metadata)=tokens.get(point.token).and_then(Option::as_ref) {
-                let raw=metadata.start+point.byte_offset;
-                return FieldEvidence::EndpointValues(tokens.iter().enumerate().filter_map(|(token,t)| {
-                    let t=t.as_ref()?;let byte_offset=raw.checked_sub(t.start)?;
-                    if t.document!=doc.source_document||t.valid_offsets.binary_search(&byte_offset).is_err(){return None;}
-                    let point=PointerEndpoint{token,byte_offset};
-                    self.endpoint_layout.as_ref().map_or(Some(point),|layout|layout.point(d,point))
-                }).collect());
-            }
-        }
-        FieldEvidence::EndpointValues(self.endpoint_layout.as_ref().map_or(Some(point),|layout|layout.point(d,point)).into_iter().collect())
-    }
-
-    fn proposal_log_probability(&self,posterior:&HostPosterior,d:usize,s:usize,f:usize,event:&FieldEvidence)->f64 {
-        let row=d*self.dims().1+s;
-        match event {
-            FieldEvidence::Values(v)=>{
-                let index=if f==RELATION {v[0]}else{self.no_relation};
-                posterior.log_relation[row*self.potentials[0].dims()[2]+index]
-            }
-            FieldEvidence::EndpointValues(points)=>{
-                let [_,_,t,c]=self.byte_log_probabilities[f-1].dims();
-                let logs=points.iter().map(|p|posterior.log_aliases[f-1][(row*t+p.token)*c+p.byte_offset]).collect::<Vec<_>>();
-                let top=logs.iter().copied().fold(f64::NEG_INFINITY,f64::max);
-                if top==f64::NEG_INFINITY {top} else {top+logs.iter().map(|l|(l-top).exp()).sum::<f64>().ln()}
-            }
-            FieldEvidence::Hidden=>unreachable!("a proposal has a value"),
-        }
-    }
-
     fn held_field(&self,held:&HeldRows,field:usize)->Self {
         let mut call=self.clone();
         if field==RELATION {
@@ -796,19 +863,11 @@ impl ChainCall {
 
     /// Log probability of each proposed canonical event, including local EMPTY.
     pub fn proposal_log_probabilities(&self,pass:&ConditionPass,proposal:&ChainSample)->FieldLogProbabilities {
-        let call=&pass.call;
-        let mut confidence:Vec<_>=call.counts.iter().map(|&n|vec![[None;CHAIN_FIELDS];n]).collect();
-        if call.dims().1==0{return confidence;}
-        let law=pass.posterior();
-        for field in 0..CHAIN_FIELDS {
-            for (d,sample) in proposal.documents.iter().enumerate(){for s in 0..call.counts[d]{
-                if pass.condition[d].fields[s][field]==FieldEvidence::Hidden{
-                    let event=call.proposal_event(d,s,field,sample);
-                    confidence[d][s][field]=Some(call.proposal_log_probability(law,d,s,field,&event));
-                }
-            }}
-        }
-        confidence
+        let scored=pass.scored_proposal(proposal);
+        scored.scores.iter().zip(&pass.condition).map(|(scores,condition)| {
+            scores.iter().zip(&condition.fields).map(|(score,fields)|std::array::from_fn(|field|
+                (fields[field]==FieldEvidence::Hidden).then_some(score[field]))).collect()
+        }).collect()
     }
 
     /// Log P(held value | all other observations) under the saved field law. Every
@@ -849,9 +908,10 @@ impl ChainCall {
         let call=&base.call;
         let mut result:Vec<_>=candidates.iter().map(|list|vec![0.0;list.len()]).collect();
         if candidates.iter().all(Vec::is_empty){return result;}
+        let scored=base.scored_proposal(proposal);
         let mut all=base.condition.clone();
         for (d,list) in candidates.iter().enumerate(){for at in list{
-            all[d].fields[at.slot][at.field]=call.proposal_event(d,at.slot,at.field,&proposal.documents[d]);
+            all[d].fields[at.slot][at.field]=scored.events[d][at.slot][at.field].clone();
         }}
         let joint=ConditionPass::new(call.clone(),&all,&base.condition);
         let log_z=host(joint.forward.log_evidence.clone());
@@ -868,7 +928,7 @@ impl ChainCall {
         let denominators=joint.replacement_partitions(&variants);
         for (&field,denom) in fields.iter().zip(&denominators) {
             for (d,list) in candidates.iter().enumerate(){for (i,at) in list.iter().enumerate().filter(|(_,at)|at.field==field){
-                let alone=call.proposal_log_probability(base.posterior(),d,at.slot,field,&all[d].fields[at.slot][field]);
+                let alone=scored.scores[d][at.slot][field];
                 result[d][i]=(log_z[d]-denom[d*call.dims().1+at.slot]-alone).abs();
             }}
         }

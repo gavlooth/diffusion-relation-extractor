@@ -19,15 +19,16 @@ fn fixture(device:&Device,far:bool)->(Tensor<3>,Tensor<3>,Tensor<3>){
     (a,b,d)
 }
 fn oracle(a:&Tensor<3>,b:&Tensor<3>,d:&Tensor<3>)->(Vec<f64>,Vec<f64>,Vec<f64>){
-    let ([docs,rows,values],columns)=(a.dims(),b.dims()[2]);let (a,b,d)=(host(a.clone()),host(b.clone()),host(d.clone()));
+    let ([docs,rows,values],[tables,_,columns])=(a.dims(),b.dims());let (a,b,d)=(host(a.clone()),host(b.clone()),host(d.clone()));
     let mut total=vec![0.0;docs*rows*columns];let mut da=vec![0.0;a.len()];let mut db=vec![0.0;b.len()];
     for doc in 0..docs{for q in 0..rows{for z in 0..columns{
-        let term=|v|a[(doc*rows+q)*values+v]+b[(doc*values+v)*columns+z];
+        let table_doc=if tables==1 {0} else {doc};
+        let term=|v|a[(doc*rows+q)*values+v]+b[(table_doc*values+v)*columns+z];
         let top=(0..values).map(term).fold(f64::NEG_INFINITY,f64::max);
         let n=if top==f64::NEG_INFINITY{top}else{top+(0..values).map(|v|(term(v)-top).exp()).sum::<f64>().ln()};
         let index=(doc*rows+q)*columns+z;total[index]=n;
         if n.is_finite(){for v in 0..values{
-            let share=d[index]*(term(v)-n).exp();da[(doc*rows+q)*values+v]+=share;db[(doc*values+v)*columns+z]+=share;
+            let share=d[index]*(term(v)-n).exp();da[(doc*rows+q)*values+v]+=share;db[(table_doc*values+v)*columns+z]+=share;
         }}
     }}}
     (total,da,db)
@@ -126,7 +127,7 @@ fn cases(device:&Device){
     let a=tensor(vec![0.0;2],[1,1,2],device);let b=tensor(vec![0.0;6],[1,2,3],device);
     let t=threshold(2);let mass=tensor(vec![t/2.0,t,t*2.0],[1,1,3],device);
     let (left,right)=(a.clone().max_dim(2),b.clone().max_dim(1));
-    let result=Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),true));
+    let result=Tensor::<3>::from_dispatch(<burn::backend::Dispatch as RepairOps>::repair(a.into_dispatch(),b.into_dispatch(),mass.into_dispatch(),left.into_dispatch(),right.into_dispatch(),true,false));
     close(&host(result),&[2.0f64.ln(),2.0f64.ln(),(2.0*f64::from(t)).ln(),1.0,1.0,0.0],1e-5);
     let a=tensor(vec![f32::NAN,0.0],[1,1,2],device);let b=tensor(vec![0.0;2],[1,2,1],device);
     assert!(host(log_product(a,b))[0].is_nan(),"NaN is not replaced by an empty or ordinary law");
@@ -151,6 +152,70 @@ fn shared_table_and_saved_totals_keep_rare_and_padded_rows_cpu() {
     assert_eq!(host(masses),host(log_product_masses(a.clone(),repeated.clone(),log_d.clone())));
     let (a1,b1)=log_product_derivative_with_total(a.clone(),repeated.clone(),log_d.clone().exp(),expected);
     let (a2,b2)=log_product_derivative(a,repeated,log_d.exp());
-    assert_eq!(host(a1),host(a2));
-    assert_eq!(host(b1),host(b2));
+    close(&host(a1),&host(a2),1e-5);
+    close(&host(b1),&host(b2),1e-5);
+}
+
+#[test]
+fn wave4a_broadcast_adjoint_repair_preserves_all_document_gradients_cpu() {
+    for device in [Device::ndarray(), Device::cpu()] {
+        let empty=f32::NEG_INFINITY;
+        let a=tensor(vec![
+            0.0,-120.0,-135.0, -100.0,0.0,-143.0, empty,empty,empty, 0.0,1.0,-1.0,
+            0.0,-190.0,-180.0, -120.0,0.0,-123.0, 0.0,-2.0,-3.0, -200.0,0.0,-116.0,
+            0.0,-170.0,-144.0, -140.0,0.0,-120.0, -10.0,-3.0,0.0, 0.0,-150.0,-125.0,
+        ],[3,4,3],&device);
+        let b=tensor(vec![-150.0,0.0,-200.0,0.0,-160.0,-200.0],[1,2,3],&device).swap_dims(1,2);
+        let d=tensor((0..24).map(|i|(i as f32-9.0)/13.0).collect(),[3,4,2],&device);
+        let (expected,da,db)=oracle(&a,&b,&d);
+        let total=log_product(a.clone(),b.clone());
+        close(&host(total.clone()),&expected,1e-5);
+        let (actual_a,actual_b)=log_product_derivative(a.clone(),b.clone(),d.clone());
+        assert_eq!(actual_b.dims(),[1,3,2]);
+        close(&host(actual_a),&da,2e-4);
+        close(&host(actual_b),&db,2e-4);
+        let (actual_a,actual_b)=log_product_derivative_with_total(a.clone(),b.clone(),d.clone(),total);
+        close(&host(actual_a),&da,2e-4);
+        close(&host(actual_b),&db,2e-4);
+
+        let device=device.autodiff();
+        let attached=|t: Tensor<3>| {
+            let shape=t.dims();
+            tensor(host(t).into_iter().map(|value|value as f32).collect(),shape,&device)
+        };
+        let (a,b,d)=(attached(a).require_grad(),attached(b).require_grad(),attached(d));
+        let grads=(finite_shift(log_product(a.clone(),b.clone()))*d).sum().backward();
+        assert_eq!(b.grad(&grads).unwrap().dims(),[1,3,2]);
+        close(&host(a.grad(&grads).unwrap()),&da,2e-4);
+        close(&host(b.grad(&grads).unwrap()),&db,2e-4);
+    }
+}
+
+#[test]
+fn wave4a_saved_total_adjoints_keep_precision_and_finite_shares_cpu() {
+    for device in [Device::ndarray(), Device::cpu()] {
+        // The large shared offset rounds ln(sum(exp(...))) out of the stored f32 totals.
+        let a=tensor(vec![1.0e8,1.0e8,-1.0e8,-1.0e8],[1,2,2],&device);
+        let b=tensor(vec![-0.5,-1.0,-2.0,0.3],[1,2,2],&device);
+        let d=tensor(vec![0.4,-0.6,0.9,1.1],[1,2,2],&device);
+        let (_,da,db)=oracle(&a,&b,&d);
+        let total=log_product(a.clone(),b.clone());
+        assert_eq!(host(total.clone()),vec![1.0e8,1.0e8,-1.0e8,-1.0e8]);
+        let (saved_a,saved_b)=log_product_derivative_with_total(a.clone(),b.clone(),d.clone(),total);
+        let (fresh_a,fresh_b)=log_product_derivative(a,b,d);
+        close(&host(saved_a.clone()),&da,2e-5);
+        close(&host(saved_b.clone()),&db,2e-5);
+        close(&host(saved_a),&host(fresh_a),2e-5);
+        close(&host(saved_b),&host(fresh_b),2e-5);
+
+        // d divided by the shifted mass overflows while both exact shares are finite.
+        let a=tensor(vec![0.0,-60.0],[1,1,2],&device);
+        let b=tensor(vec![-60.0,0.0],[1,2,1],&device);
+        let d=tensor(vec![1.0e32],[1,1,1],&device);
+        let (_,da,db)=oracle(&a,&b,&d);
+        let total=log_product(a.clone(),b.clone());
+        let (actual_a,actual_b)=log_product_derivative_with_total(a,b,d,total);
+        close(&host(actual_a),&da,2e-5);
+        close(&host(actual_b),&db,2e-5);
+    }
 }
