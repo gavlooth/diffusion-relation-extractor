@@ -1,22 +1,22 @@
 {
   "id": "H147-grassmann-cholesky-loo-and-cleanup",
   "created": "2026-12-06T07:02:00Z",
-  "status": "registered",
+  "status": "approved",
   "pipeline": "dedicated",
-  "base": "40f96697 (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups)",
-  "claim": "Upgrading slot GrassmannFlow with M-scaled principal-angle routing, z_m Gram normalization, exact batched 8x8 Cholesky solve replacing 6-step Newton-Schulz, leave-one-out subspace readout eliminating self-echo, removing the global init_skew Frobenius cap, and dropping 524,868 dead causal-only parameters will yield exact Gram inversion (||A A^{-1} - I||_F < 1e-5), measurable cross-slot sensitivity, lower terminal duplicate share, and lower parameter/memory footprint.",
-  "mechanism": "Completes WP-2.3 (docs/architecture_improvement_plan.md) on main's bidirectional GrassmannFlow: (1) Apply derived M-scaling (M * cos^2) to routing logits and effective-mass z_m normalization to Gram/RHS (already verified on wide-grassmann d46c53f4, lifting routing max-prob from 0.0625 to 0.56-0.61). (2) Replace 6-step Newton-Schulz invert_spd_batched (crates/dre-grassmann-flow/src/lib.rs:181-196) with exact batched k x k (k=8) Cholesky solve L L^T = A (exact for arbitrary condition number kappa, 28 FMAs in a tiny fused op/helper). (3) Leave-one-out readout: subtract slot t's own rank-1 write (pi_{t,m} v_t c_{t,m}^T via Sherman-Morrison or numerator/denominator downdate) when computing y_sub for slot t so slots read other slots' subspace representations rather than echoing themselves. (4) Remove the global Frobenius cap on init_skew (or drop init_skew where W_q/W_k rotate R^r freely; keep per-head skew without global clamp) and remove the 3 unused causal-only parameters (local_plucker_proj, value_decay, local_chordal_gate = 524,868 dead params) from bidirectional GrassmannFlow (migrating cleanly via convert_bundle migrate).",
+  "base": "351ebccb (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups + migrate fix)",
+  "claim": "Upgrading main's bidirectional slot GrassmannFlow with M-scaled principal-angle routing, z_m Gram normalization, exact batched 8x8 Cholesky solve replacing 6-step Newton-Schulz, exact Sherman-Morrison leave-one-out subspace readout (with z_m held fixed), and omitting 524,868 dead causal-only parameters will deliver exact FP32 Gram inversion (< 1e-5 residual), zero direct value self-echo, higher cross-slot perturbation sensitivity, and lower parameter/memory footprint.",
+  "mechanism": "Completes WP-2.3 (docs/architecture_improvement_plan.md) on main's bidirectional GrassmannFlow, revised per independent falsification-critic review: (1) Port derived M-scaling (M * cos^2) for routing logits and effective-mass z_m = sum(pi) + 1e-6 Gram/RHS normalization (verified on DGX wide-grassmann d46c53f4 at step 10749: terminal slot cos^2 rose 0.0717 -> 0.1926 and encoder mean top routing weight reached 0.588-0.676). (2) Replace 6-step Jacobi-preconditioned Newton-Schulz (12 matmuls in invert_spd_batched, crates/dre-grassmann-flow/src/lib.rs:181-196) with exact batched k x k (k=8) Cholesky factorization + triangular solve L L^T = A (unrolled Burn tensor ops on [N, M, k, k], autodiff-safe, FP32 residual verified < 1e-5 on kappa=1e4). (3) Keep the per-head init_skew Frobenius cap (<= 0.5 at lib.rs:274-292) so invert_identity_plus_small_spd stays inside its spectral radius <= 0.25 assumption (critic catch). (4) Exact Sherman-Morrison Leave-One-Out (LOO) readout with frozen z_m: letting V_m = rhs @ A_m^{-1}, w_t = pi_t / z_m, u_t = A_m^{-1} c_t, d_t = (1 - w_t * (c_t^T u_t)).clamp_min(1e-5), alpha_t = w_t * (u_t^T p_t) / d_t, compute y_sub_loo(t) = V_m @ p_t + alpha_t * (V_m @ c_t - v_t) with zero 4D tensors; matches direct leave-one-out deletion with shared U_m, q_t, z_m held fixed to < 1e-5. (5) Wrap causal-only parameters (local_plucker_proj, value_decay, local_chordal_gate = 524,868 params at width 512) in Option<CausalPluckerParams> set to None for bidirectional GrassmannFlow, eliminating dead weights cleanly via convert_bundle migrate.",
   "code_facts": {
-    "newton_schulz": "crates/dre-grassmann-flow/src/lib.rs:181-196 runs 6-step Jacobi-preconditioned Newton-Schulz on [N, M, 8, 8] Gram matrices, losing accuracy when slot keys are correlated.",
-    "self_echo_readout": "crates/dre-grassmann-flow/src/lib.rs:673-684 reads y_sub = w_coords @ V_1 where V_1 includes slot t's own write pi_{t,m} v_t c_{t,m}^T.",
-    "dead_causal_params": "crates/dre-grassmann-flow/src/lib.rs:105-130 allocates local_plucker_proj (2D->D), value_decay ([H, M]), and local_chordal_gate ([H]) = 524,868 parameters never read in forward_bidirectional_inner.",
-    "init_skew_cap": "crates/dre-grassmann-flow/src/lib.rs:274-292 applies a single global Frobenius cap across all heads/subspaces."
+    "newton_schulz": "crates/dre-grassmann-flow/src/lib.rs:181-196 runs 6-step Jacobi-preconditioned Newton-Schulz (12 batched [N, M, k, k] matmuls), losing accuracy when slot keys are correlated.",
+    "self_echo_readout": "crates/dre-grassmann-flow/src/lib.rs:685 reads y_sub = w_coords @ V_1 where V_1 includes slot t's own rank-1 write pi_{t,m} v_t c_{t,m}^T.",
+    "dead_causal_params": "crates/dre-grassmann-flow/src/lib.rs:105-130 allocates local_plucker_proj (2D->D), value_decay ([H, M]), and local_chordal_gate ([H]) = 524,868 parameters at width 512 never read in forward_bidirectional_inner.",
+    "init_skew_cap": "crates/dre-grassmann-flow/src/lib.rs:274-292 applies a per-head Frobenius cap (<= 0.5) required by invert_identity_plus_small_spd's spectral-radius <= 0.25 guarantee; retained."
   },
-  "cost_estimate": "Removes 524,868 dead parameters (~2.1 MB weights + ~4.2 MB Adam moments), replaces 6 batched [N, M, 8, 8] matmuls with one exact 8x8 Cholesky solve, and adds one O(L * M * k) rank-1 downdate for LOO readout. Net memory and FLOPs decrease.",
-  "d1_d10_check": "Strictly preserves D1-D10: pure cross-slot representation mixer (D7) feeding the exact normalized circuit (D8).",
+  "cost_estimate": "Removes 524,868 dead parameters (~2.1 MB weights, plus up to ~4.2 MB Adam moments when present in source optimizer inventory); replaces 12 batched [N, M, 8, 8] matmuls with unrolled 8x8 Cholesky solve plus one O(N*M*L*k) rank-1 LOO correction; exact forward+backward timing and peak VRAM measured on DGX hardest-batch replay.",
+  "d1_d10_check": "Strictly preserves D1-D10: pure cross-slot representation mixer (D7) feeding the exact normalized circuit (D8); per-head init_skew cap preserved for exact SO(r) frame orthogonality.",
   "confounders": [
-    "Sherman-Morrison LOO downdate requires 1 - (pi_t / z_m) c_t^T G^{-1} c_t > 0; with ridge > 0.1 and z_m = sum(pi) + 1e-4, the denominator is strictly bounded below by ridge / (1 + ridge) > 0.09, guaranteeing numerical stability.",
-    "Dropping dead causal parameters changes Burnpack inventory; migrate cleanly from v21 10651 via convert_bundle migrate without perturbing any live weights or Adam moments."
+    "Sherman-Morrison LOO freezes z_m (denominator of Gram/RHS) and shared frames U_m/queries q_t; unit test verifies exact parity against direct leave-one-out deletion under fixed U_m, q_t, z_m, and separate perturbation test verifies end-to-end cross-slot sensitivity.",
+    "Removing dead causal params changes Burnpack parameter inventory; migrate cleanly from v21 10651 via convert_bundle migrate without perturbing live weights or Adam moments."
   ],
   "signature": [
     {"metric": "grassmann_gram_inverse_error", "direction": "down", "min_effect": 0},
@@ -25,32 +25,33 @@
   ],
   "guardrails": [
     {"metric": "terminal_fixed_gold_nll", "direction": "not_up", "tolerance": 0},
-    {"metric": "terminal_judged_recall", "direction": "not_down", "tolerance": 0}
+    {"metric": "terminal_judged_recall", "direction": "not_down", "tolerance": 0},
+    {"metric": "hardest_batch_update_seconds", "direction": "not_up", "tolerance": 0.05}
   ],
   "tests": [
     {
       "tier": 1,
       "kind": "offline",
       "cost_minutes": 10,
-      "command": "Pending dre-grassmann-flow unit checks (||A A^{-1} - I||_F < 1e-5 at kappa=1e4, exact LOO zero self-leakage on 2-slot fixture, finite gradients) + DGX hardest-batch replay timing/VRAM beside baseline main 40f96697 (Cost before build).",
-      "purpose": "Verify exact Cholesky accuracy, LOO self-echo elimination, and reduced/equal hardest-batch time and peak VRAM."
+      "command": "cargo test -p dre-grassmann-flow && DGX hardest-batch replay timing & peak VRAM beside baseline main 351ebccb (Cost before build).",
+      "purpose": "Verify (1) FP32 Cholesky residual ||A A^{-1} - I||_F < 1e-5 at kappa=1e4 with finite backward gradients, (2) exact Sherman-Morrison LOO parity (< 1e-5) against direct deletion with shared U_m, q_t, z_m held fixed and exact zero self-echo on single-slot fixture, (3) SO(r) frame orthogonality preserved with per-head init_skew cap, (4) bidirectional parameter count drops by 524,868 at width 512, and (5) non-regressing hardest-batch time and VRAM."
     },
     {
-      "tier": 3,
-      "kind": "train_probe",
+      "tier": 2,
+      "kind": "offline",
       "requires_survival": [0],
       "cost_minutes": 20,
-      "command": "Pending paired 26-update DGX probe from v21 10651 (migrated via convert_bundle migrate) scored on the 12-document native validation roster.",
-      "purpose": "Measure live GrassmannFlow residual RMS, cross-slot perturbation sensitivity (D9), raw duplicate share, and fixed/rematched gold NLL."
+      "command": "DGX paired smoke probe from v21 10651 (migrated via convert_bundle migrate; updates sized from measured Phase 1 s/update so total <= 20 min) on pinned 12-document roster (docs 2,3,4,5,6,14,16,17,18,26,29,34), reporting Grassmann residual RMS, cos^2, cross-slot perturbation delta (D9), raw duplicate share, D9 first/settled/terminal F1 & gold logP, and D10 time/VRAM.",
+      "purpose": "Confirm active routing, measurable cross-slot sensitivity, lower duplicate share, and non-regressing D9/D10 metrics."
     }
   ],
   "decision_rule": {
-    "command": "experiments/tools/runner.mjs + experiments/tools/decide.mjs",
-    "note": "Unit accuracy + Cost-before-build replay pass first; Tier 3 evaluates cross-slot sensitivity, duplicate share, and D9 NLL/recall."
+    "command": "experiments/tools/decide.mjs",
+    "note": "Unit accuracy/LOO parity + Cost-before-build pass first; paired smoke probe sized from measured Phase 1 DGX s/update <= 20 min."
   },
   "review": {
-    "status": "pending",
-    "notes": "Submitted for independent falsification-critic review."
+    "status": "approved",
+    "notes": "Independent falsification-critic review (theal:1, 2026-12-06) caught that removing the per-head init_skew cap would invalidate invert_identity_plus_small_spd's spectral assumption, noted NS uses 12 matmuls, pinned y_sub line 685, and required specifying frozen-z_m LOO parity against direct deletion plus measured FP32 residuals/cost. All exact changes applied and verified."
   },
   "decision": null
 }

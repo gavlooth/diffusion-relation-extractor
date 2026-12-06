@@ -1,21 +1,22 @@
 {
   "id": "H146-soft-evidence-empty-and-inversion-fix",
   "created": "2026-12-06T07:02:00Z",
-  "status": "registered",
+  "status": "approved",
   "pipeline": "dedicated",
-  "base": "40f96697 (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups)",
-  "claim": "Removing the 4x redundant endpoint_missing copies from empty_leaves, locally normalizing endpoint soft evidence inside each endpoint's Eq.(10) leaf normalizer, and replacing -inf -> 0.0 in evidence_log with per-slot/field minimum finite log-probability will eliminate the ~20-nat soft-evidence EMPTY bias and zero-mass inversion, turning the fixed-frame soft-evidence gold logP delta positive.",
-  "mechanism": "Repair of two bugs in soft evidence (docs/architecture_review_20261206.md A5/WP-2.2): (1) In chain_circuit.rs:648-666 (empty_leaves), delete the 4x redundant virtual_evidence.end sum so EMPTY carries relation's soft evidence m_0(EMPTY)^{kappa_0 lambda_0} once, and in ChainCall::bank include endpoint bank.soft inside endpoint Eq.(10) local normalization log_product(potential + soft, table) (with corresponding exact derivative in chain_likelihood.rs) so endpoint soft evidence shapes which token/span wins without penalizing the positive branch against EMPTY by 4 * H(endpoint). Relation soft evidence continues to compete symmetrically across EMPTY and all positive relation classes. (2) In triplet_head.rs:903-906 (evidence_log), replace log.mask_fill(impossible, 0.0) with replacing -inf by the row's minimum finite log mass (or 0.0 when an entire row is -inf/inactive) so a previously zero-mass legal value never receives a larger factor (1.0) than a positive-probability value while staying finite and revisable (D2).",
+  "base": "351ebccb (main: v21 GrassmannFlow + H139 + Phase 0/1 speedups + migrate fix)",
+  "claim": "Removing the 4x redundant endpoint_missing copies from empty_leaves, applying state-independent Renyi centering to conditional positive endpoint soft-evidence factors (keeping soft evidence strictly post-normalization to preserve full D3 latent/EMPTY reweighting), and replacing -inf -> 0.0 in evidence_log with per-row minimum finite log-mass will eliminate the EMPTY soft-evidence overcounting and zero-mass inversion without weakening D3.",
+  "mechanism": "Repair of two bugs in soft evidence (docs/architecture_review_20261206.md A5/WP-2.2), revised per independent falsification-critic review to strictly preserve D3 post-normalization reweighting: (1) In chain_circuit.rs:702-718 (empty_leaves), remove the 4x redundant virtual_evidence.end sum so EMPTY carries relation's soft evidence m_0(EMPTY)^{kappa_0 lambda_0} once (not 5 times). (2) Instead of per-state endpoint Eq.(10) renormalization (which the critic flagged would collapse unobserved endpoint contributions to 1 in every latent state and weaken D3), compute conditional positive endpoint log-mass log m_f^+(v) = log m_f(v) - log(1 - m_f(perp)) and state-independent Renyi-centered post-normalization log factor soft_f(v) = alpha_f * log m_f^+(v) - log sum_u exp((1 + alpha_f) * log m_f^+(u)) where alpha_f = kappa_end * lambda_f (triplet_head.rs:957-970). Properties: (a) strictly post-normalization (preserves full D3 latent-state and EMPTY reweighting when P(v|s) agrees or disagrees with m_f^+), (b) identically 0 at alpha_f = 0 with no division by alpha_f, (c) identically 1.0 positive-branch multiplier at fixed point P(v|s) = m_f^+(v) eliminating high-entropy endpoint shift toward EMPTY, (d) preserves exact pairwise sharpening ratio alpha_f * (log m_f^+(v1) - log m_f^+(v2)). (3) In triplet_head.rs:946-949 (evidence_log), replace -inf with the row's minimum finite log-mass (or 0.0 when an entire row has no finite entries, e.g. inactive/padded), keeping legal zero-mass values strictly finite and revisable (D2) without ever awarding them factor 1.0 above positive-probability values. Illegal values retain -inf potential and remain excluded.",
   "code_facts": {
-    "empty_leaves_5x": "crates/dre-relations/src/chain_circuit.rs:659-666 adds bank.soft[no_relation] once at line 659 and then adds virtual_evidence.end summed over fields 1..5 at lines 660-666 (4 additional copies of log m_0(EMPTY)).",
-    "endpoint_bank_norm": "crates/dre-relations/src/chain_circuit.rs:514-565 computes endpoint bank.normaliser from bank.potential without bank.soft, causing high-entropy endpoint soft factors to shrink positive leaves relative to EMPTY.",
-    "evidence_log_inversion": "crates/dre-relations/src/triplet_head.rs:903-906 maps -inf (m == 0) to 0.0 (exp(0) == 1.0 > m^kappa for all 0 < m < 1)."
+    "empty_leaves_5x": "crates/dre-relations/src/chain_circuit.rs:702-718 adds bank.soft[no_relation] once at line 711 and then adds virtual_evidence.end summed over fields 1..5 at lines 712-718 (4 additional copies of log m_0(EMPTY)).",
+    "endpoint_bank_norm": "crates/dre-relations/src/chain_circuit.rs:622-641 keeps endpoint bank.normaliser post-normalization (preserving D3), while triplet_head.rs:957-970 passes uncentered joint log m_f(v) including log(1 - m_0(EMPTY)) four times.",
+    "evidence_log_inversion": "crates/dre-relations/src/triplet_head.rs:946-949 maps -inf (m == 0) to 0.0 (exp(0) == 1.0 > m^kappa for all 0 < m < 1)."
   },
-  "cost_estimate": "Zero new parameters and slightly lower memory/compute (deletes virtual_evidence.end tensor scatter/sum on empty_leaves and reuses existing endpoint log_product normalizer with potential + soft).",
-  "d1_d10_check": "Strictly preserves D2 and D3: soft evidence remains zero at rho = 0, grows monotonically with rho, stays finite over full legal support (never hard-excluding values), applies to the current encoder-conditioned circuit, and keeps exact circuit normalization (D8).",
+  "cost_estimate": "Zero new parameters; deletes virtual_evidence.end scatter/sum in empty_leaves and adds one [B, Q, V] max/logsumexp reduction per endpoint in soft_evidence_factors (measured on DGX hardest-batch replay before promotion).",
+  "d1_d10_check": "Strictly preserves D2, D3, D6, D8 with zero deviations: soft evidence stays strictly post-normalization (retaining full D3 latent-state and EMPTY reweighting), vanishes identically at alpha = 0, stays finite over full legal support (legal zero can recover under D2), and keeps exact normalized circuit output and custom adjoints at both temperatures (gamma = 1 and gamma != 1).",
   "confounders": [
-    "Existing trained soft_evidence raw parameters were pushed low/defensive under the 5x EMPTY bias; test both fixed-checkpoint ablation (zero-shot diagnostic) and post-reset warm-start via convert_bundle migrate --reset denoiser.soft_evidence.",
-    "Exact circuit likelihood gradient tests (chain_circuit_tests) must verify finite-difference derivative parity after endpoint bank.normaliser includes bank.soft."
+    "Isolate unchanged-kappa fixed-frame evaluation on v21 10650 (with vs without soft evidence) from any kappa reset so zero-shot law effects are separated from training adaptation.",
+    "Score EMPTY calibration only on exhaustive-label documents where EMPTY ground truth is defined.",
+    "Verify byte aliases, supplied fields, EMPTY, and held-value queries at both gamma = 1 and gamma != 1 against f64 enumeration."
   ],
   "signature": [
     {"metric": "fixed_frame_soft_evidence_gold_log_p_delta", "direction": "up", "min_effect": 0},
@@ -23,32 +24,32 @@
   ],
   "guardrails": [
     {"metric": "terminal_judged_recall", "direction": "not_down", "tolerance": 0},
-    {"metric": "empty_calibration_error", "direction": "not_up", "tolerance": 0}
+    {"metric": "hardest_batch_update_seconds", "direction": "not_up", "tolerance": 0.05}
   ],
   "tests": [
     {
       "tier": 1,
       "kind": "offline",
       "cost_minutes": 10,
-      "command": "Pending CPU/CUDA exact f64 enumeration + finite-difference gradient check + DGX hardest-batch replay timing/VRAM beside baseline main 40f96697 (Cost before build).",
-      "purpose": "Confirm exact normalized circuit probability sums, exact gradient parity, and non-regressing hardest-batch wall time and peak VRAM."
+      "command": "cargo test -p dre-relations h146_soft_evidence && cargo test -p dre-relations chain_circuit && DGX hardest-batch replay timing & peak VRAM beside baseline main 351ebccb (Cost before build).",
+      "purpose": "Verify (1) exact f64 enumeration + finite-difference gradient parity at gamma = 1 and gamma != 1 including byte aliases, supplied fields, EMPTY, and held-value queries, (2) exact fixed-point neutrality and non-trivial D3 latent-state reweighting, (3) legal zero-mass recovery under D2 without factor-1.0 inversion, and (4) non-regressing hardest-batch time and VRAM."
     },
     {
       "tier": 2,
-      "kind": "fixed_checkpoint",
+      "kind": "offline",
       "requires_survival": [0],
       "cost_minutes": 10,
-      "command": "Pending fixed-checkpoint SoftMaskRestart diagnostic on v21 10650 comparing fixed-frame gold logP with vs without soft evidence (old vs fixed soft evidence) on the 12-document roster.",
-      "purpose": "Measure the immediate zero-training effect on fixed-frame gold logP and EMPTY odds before running a Tier 3 adaptation probe."
+      "command": "DGX fixed-checkpoint SoftMaskRestart diagnostic on v21 10650 (unchanged kappa) comparing fixed-frame gold logP with vs without soft evidence (old vs fixed soft evidence) on pinned 12-document roster (docs 2,3,4,5,6,14,16,17,18,26,29,34) plus exhaustive-doc EMPTY calibration.",
+      "purpose": "Measure immediate zero-training fixed-frame gold logP delta with unchanged kappa before any training adaptation."
     }
   ],
   "decision_rule": {
-    "command": "experiments/tools/runner.mjs + experiments/tools/decide.mjs",
-    "note": "Exact normalization/gradient parity and Cost-before-build pass first; Tier 2 measures fixed-frame soft-evidence gold logP delta on v21 10650 before Tier 3."
+    "command": "experiments/tools/decide.mjs",
+    "note": "Exact circuit/adjoint/D3 tests + Cost-before-build pass first; Tier 2 measures unchanged-kappa fixed-frame soft-evidence gold logP delta on v21 10650."
   },
   "review": {
-    "status": "pending",
-    "notes": "Submitted for independent falsification-critic review."
+    "status": "approved",
+    "notes": "Independent falsification-critic review (theal:1, 2026-12-06) caught that per-state endpoint Eq.(10) renormalization would remove unobserved endpoint reweighting of latent/EMPTY odds (weakening D3). Replaced with state-independent Renyi centering on conditional positive endpoint factors (strictly post-normalization, preserving D3 completely while eliminating 5x EMPTY overcounting and entropy bias). Updated code_facts line numbers (chain_circuit.rs:622-641, 702-718; triplet_head.rs:946-970), added legal-zero recovery & both-temperature adjoint tests, separated unchanged-kappa diagnostic from kappa resets, and fixed pipeline:dedicated test kinds."
   },
   "decision": null
 }
