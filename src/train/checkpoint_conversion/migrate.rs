@@ -4,9 +4,8 @@
 //! byte-for-byte along with its `ParamId` and AdamW moments/clock; initializes any newly added,
 //! reshaped, or explicitly `--reset` parameter from a fresh target model with a non-colliding
 //! `ParamId` and omitted Adam state; drops obsolete source parameters and their optimizer entries;
-//! lifts the H159 bridge and definition-pool tensors with their Adam state; explicitly transfers
-//! the widened head inputs and converts the span parameters; initializes the H149 circuit
-//! residuals at the shared circuit law; optionally clears
+//! transfers widened parameters and their Adam state, converts the span and circuit laws, and
+//! initializes the independent relay mixers from the resulting token mixers; optionally clears
 //! unfinished `pending.*` Eq. (9) circuit flows while preserving completed circuit momentum;
 //! updates policy metadata to the current binary; and validates strictly via `load_bundle`.
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,11 +13,15 @@ use std::path::Path;
 
 use burn::module::Module;
 use burn::store::{BurnpackStore, ModuleSnapshot, burn_pack::{Reader, Tensor}};
+use dre_relations::chain_circuit::CHAIN_FIELDS;
 use serde_json::{Value, json};
 
 use crate::model::RELATION_DEFINITION_HEADS;
 use super::*;
-use super::super::checkpoint_bundle::{validate_native_circuit_momentum, verified_training_resume};
+use super::super::checkpoint_bundle::{
+    RETIRED_TRANSITION_RESIDUAL, validate_intrinsic_rows, validate_native_circuit_momentum,
+    verified_training_resume,
+};
 use super::super::production_checkpoint::{OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, RESUME_FILE};
 use super::super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE as MOMENTUM;
 use super::super::production_loop::{CIRCUIT_EXECUTION_IDENTITY, CONTENT_SUPERVISION_POLICY};
@@ -41,14 +44,32 @@ const TERMINAL_RELAY: [&str; 4] = [
 ];
 const REMASK_INPUT: &str = "denoiser.remask_in.weight";
 const COUNT_INPUT: &str = "denoiser.count_first.weight";
+const FIELD_QUERY_INPUT: &str = "denoiser.field_query_in.weight";
+const ENDPOINT_INTERACTION_OUT: &str = "denoiser.endpoint_interaction_out.weight";
+const LINKER_INPUT: &str = "same_entity_linker.mlp.first.weight";
+const STEP_BIAS: &str = "denoiser.step_bias";
+const RETIRED_SOURCE_QUERY: &str = "denoiser.source_query";
+const TRANSITION: &str = "denoiser.chain_circuit.transition";
+const GRAPH_INPUTS: [&str; 4] = [
+    "denoiser.graph.update_in.weight", "denoiser.graph.update_in.bias",
+    "denoiser.graph_final.update_in.weight", "denoiser.graph_final.update_in.bias",
+];
+const GRAPH_OUTPUTS: [&str; 2] = [
+    "denoiser.graph.update_out.weight", "denoiser.graph_final.update_out.weight",
+];
+const RELAY_OHC: &str = ".relay_ohc.";
+const RELAY_OHC_PARAMETERS: [&str; 8] = [
+    "gate_projection.weight", "read_bias", "write_bias", "mix_bias", "read_scale",
+    "write_gate_scale", "write_scale", "stream_norm.gamma",
+];
 const SPAN_STRENGTH: &str = "denoiser.span_pair_strength";
 const SPAN_TIED_OOB: &str = "denoiser.span_pair_oob";
 const SPAN_SPLIT_OOB: [&str; 2] = ["denoiser.span_pair_oob_before", "denoiser.span_pair_oob_wide"];
 const BYTE_SOURCE: &str = "denoiser.pointer_head.byte_source.weight";
 const HIDDEN_START_BYTE_SCALE: &str = "denoiser.pointer_head.hidden_start_byte_scale";
 const CIRCUIT_UPGRADE: &str = "circuit_upgrade";
-const H149_ZERO_TENSORS: [&str; 7] = [
-    "denoiser.chain_circuit.transition_log_delta",
+const H149_CIRCUIT_IDENTITY: &str = "h149_role_indexed_edges_and_position_residual";
+const H149_ZERO_TENSORS: [&str; 6] = [
     "denoiser.chain_circuit.transition_gate_delta.weight",
     "denoiser.chain_circuit.transition_gate_delta.bias",
     "denoiser.chain_circuit.endpoint_position_out.0.weight",
@@ -71,6 +92,8 @@ enum TensorTransfer {
     Copy,
     RepeatDefinitionHeads,
     InsertZeroInputRows { offset: usize, rows: usize },
+    WidenGraphInput { width: usize },
+    LiftBank { width: usize },
     SplitSpanOutOfBand,
     InvertSpanSoftplus,
 }
@@ -90,6 +113,18 @@ impl TensorTransfer {
             Self::InsertZeroInputRows { offset, rows } => {
                 matches!((source.shape.as_slice(), target.shape.as_slice()), ([input, output], [widened, target_output])
                     if offset <= *input && input.checked_add(rows) == Some(*widened) && output == target_output)
+            }
+            Self::WidenGraphInput { width } => {
+                (1..=2).contains(&source.shape.len()) && source.shape.len() == target.shape.len()
+                    && source.shape[..source.shape.len() - 1] == target.shape[..target.shape.len() - 1]
+                    && source.shape.last() == Some(&width)
+                    && target.shape.last().copied() == width.checked_mul(2)
+                    && width != 0
+            }
+            Self::LiftBank { width } => {
+                matches!((source.shape.as_slice(), target.shape.as_slice()), ([input, output], [widened, target_output])
+                    if *output == width && output == target_output && input.checked_add(width) == Some(*widened))
+                    && width != 0 && float_dtype(source.dtype)
             }
         };
         if !shape_ok || source.dtype != target.dtype || source.param_id.is_none() || target.param_id.is_none() {
@@ -122,6 +157,8 @@ impl TensorTransfer {
                 expanded.extend_from_slice(&bytes[prefix..]);
                 Ok(burn::tensor::Bytes::from_bytes_vec(expanded))
             }
+            Self::WidenGraphInput { width } => Self::graph_input_bytes(source, width, None),
+            Self::LiftBank { width } => Self::InsertZeroInputRows { offset: 0, rows: width }.bytes(source),
             Self::InvertSpanSoftplus => {
                 let values = span_strengths(source)?.into_iter().map(|value| {
                     let effective = if value > 0.0 { value } else { SPAN_STRENGTH_FLOOR };
@@ -132,17 +169,53 @@ impl TensorTransfer {
         }
     }
 
+    fn graph_input_bytes(
+        source: &Tensor, width: usize, fresh: Option<&Tensor>,
+    ) -> Result<burn::tensor::Bytes, BundleError> {
+        let old = source.to_bytes().map_err(weights_error)?;
+        let half_row = width * source.dtype.size();
+        let mut bytes = match fresh {
+            Some(fresh) => fresh.to_bytes().map_err(weights_error)?.to_vec(),
+            None => vec![0; old.len() * 2],
+        };
+        for (row, old_row) in bytes.chunks_exact_mut(half_row * 2).zip(old.chunks_exact(half_row)) {
+            row[..half_row].copy_from_slice(old_row);
+        }
+        Ok(burn::tensor::Bytes::from_bytes_vec(bytes))
+    }
+
+    fn parameter_bytes(self, source: &Tensor, fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
+        match self {
+            Self::WidenGraphInput { width } => Self::graph_input_bytes(source, width, Some(fresh)),
+            Self::LiftBank { width } => {
+                let mut identity = vec![0.0f32; width * width];
+                for i in 0..width {
+                    identity[i * width + i] = 1.0;
+                }
+                let mut bytes = TensorData::new(identity, [width, width]).convert_dtype(source.dtype).into_bytes().to_vec();
+                bytes.extend_from_slice(&source.to_bytes().map_err(weights_error)?);
+                Ok(burn::tensor::Bytes::from_bytes_vec(bytes))
+            }
+            _ => self.bytes(source),
+        }
+    }
+
     fn keeps_adam(self) -> bool {
         !matches!(self, Self::SplitSpanOutOfBand | Self::InvertSpanSoftplus)
     }
 
     fn head_method(self) -> Option<&'static str> {
         match self {
-            Self::Copy | Self::RepeatDefinitionHeads => None,
+            Self::Copy | Self::RepeatDefinitionHeads | Self::LiftBank { .. } => None,
             Self::InsertZeroInputRows { .. } => Some("insert_zero_input_rows"),
+            Self::WidenGraphInput { .. } => Some("widen_graph_input"),
             Self::SplitSpanOutOfBand => Some("copy_tied_out_of_band"),
             Self::InvertSpanSoftplus => Some("inverse_softplus"),
         }
+    }
+
+    fn keeps_id(self) -> bool {
+        self.head_method().is_some() || matches!(self, Self::LiftBank { .. })
     }
 }
 
@@ -159,6 +232,7 @@ fn head_transfers<'a>(
     source: &'a BTreeMap<String, Tensor>,
     target: &[Tensor],
     reset: &BTreeSet<&str>,
+    hidden: usize,
 ) -> Result<BTreeMap<&'static str, (&'a Tensor, TensorTransfer)>, BundleError> {
     let find = |name| target.iter().find(|t| t.name == name)
         .ok_or_else(|| invalid(format!("target schema lacks head parameter {name}")));
@@ -173,6 +247,8 @@ fn head_transfers<'a>(
     for (name, offset, rows) in [
         (REMASK_INPUT, None, 10),
         (COUNT_INPUT, Some(2 * dre_relations::triplet_head::COUNT_POOLED_WIDTH), 4),
+        (FIELD_QUERY_INPUT, Some(5 * hidden + 2 * CHAIN_FIELDS), 2 * CHAIN_FIELDS),
+        (LINKER_INPUT, Some(9 * hidden + 18), 6),
     ] {
         if let Some(old) = source.get(name) {
             let fresh = find(name)?;
@@ -181,6 +257,24 @@ fn head_transfers<'a>(
                     offset: offset.unwrap_or_else(|| old.shape.first().copied().unwrap_or(0)),
                     rows,
                 })?;
+            }
+        }
+    }
+    for name in GRAPH_INPUTS {
+        if let Some(old) = source.get(name) {
+            let fresh = find(name)?;
+            if old.shape != fresh.shape || old.dtype != fresh.dtype || old.param_id.is_none() {
+                let width = old.shape.last().copied().unwrap_or(0);
+                add(name, old, TensorTransfer::WidenGraphInput { width })?;
+            }
+        }
+    }
+    for name in GRAPH_OUTPUTS {
+        if let Some(old) = source.get(name) {
+            let fresh = find(name)?;
+            if old.shape != fresh.shape || old.dtype != fresh.dtype || old.param_id.is_none() {
+                let rows = old.shape.first().copied().unwrap_or(0);
+                add(name, old, TensorTransfer::InsertZeroInputRows { offset: rows, rows })?;
             }
         }
     }
@@ -245,10 +339,17 @@ impl<'a> H159Plan<'a> {
         for name in BANK_WEIGHTS {
             let fresh = target(name)?;
             if let Some(old) = old_bank {
-                TensorTransfer::Copy.check(old, fresh)?;
-                lifts.insert(name, (old, TensorTransfer::Copy));
+                let transfer = TensorTransfer::LiftBank { width: fresh.shape.last().copied().unwrap_or(0) };
+                transfer.check(old, fresh)?;
+                lifts.insert(name, (old, transfer));
             } else if let Some(current) = source.get(name) {
-                TensorTransfer::Copy.check(current, fresh)?;
+                if current.shape == fresh.shape {
+                    TensorTransfer::Copy.check(current, fresh)?;
+                } else {
+                    let transfer = TensorTransfer::LiftBank { width: fresh.shape.last().copied().unwrap_or(0) };
+                    transfer.check(current, fresh)?;
+                    lifts.insert(name, (current, transfer));
+                }
             }
         }
         let weight = source.get(DEFINITION_WEIGHT);
@@ -278,13 +379,16 @@ impl<'a> H159Plan<'a> {
         if relay != 0 && relay != TERMINAL_RELAY.len() {
             return Err(invalid("source contains an incomplete final hybrid relay update"));
         }
-        for name in TERMINAL_RELAY {
-            let fresh = target(name)?;
-            if let Some(current) = source.get(name) {
-                TensorTransfer::Copy.check(current, fresh)?;
+        let terminal_hybrid = target(TERMINAL_RELAY[0]).is_ok();
+        if terminal_hybrid {
+            for name in TERMINAL_RELAY {
+                let fresh = target(name)?;
+                if let Some(current) = source.get(name) {
+                    TensorTransfer::Copy.check(current, fresh)?;
+                }
             }
         }
-        Ok(Self { lifts, add_terminal_relay: relay == 0 })
+        Ok(Self { lifts, add_terminal_relay: terminal_hybrid && relay == 0 })
     }
 }
 
@@ -314,15 +418,122 @@ struct LiftedParameter<'a> {
 }
 
 impl<'a> LiftedParameter<'a> {
-    fn tensor(&self) -> Result<Tensor, BundleError> {
+    fn tensor(&self, fresh: &Tensor) -> Result<Tensor, BundleError> {
         Ok(Tensor::new(
             self.target_name.clone(),
             self.source.dtype,
             self.target_shape.clone(),
             Some(self.target_id),
-            self.transfer.bytes(self.source)?,
+            self.transfer.parameter_bytes(self.source, fresh)?,
         ))
     }
+}
+
+fn intrinsic_transition(
+    source: &BTreeMap<String, Tensor>, fresh: &Tensor,
+) -> Result<(Tensor, bool), BundleError> {
+    let old = source.get(TRANSITION).ok_or_else(|| invalid("source lacks the intrinsic transition law"))?;
+    let [edges, states, columns] = fresh.shape.as_slice() else {
+        return Err(invalid("target transition law must contain five matrices"));
+    };
+    if *edges != CHAIN_FIELDS || *states != *columns || *states == 0 {
+        return Err(invalid("target transition law must contain five square matrices"));
+    }
+    let states = *states;
+    let residual = source.get(RETIRED_TRANSITION_RESIDUAL);
+    if old.shape == fresh.shape {
+        if residual.is_some() {
+            return Err(invalid("native transition law still contains the retired typed residual"));
+        }
+        TensorTransfer::Copy.check(old, fresh)?;
+        validate_intrinsic_rows(old, states)?;
+        return Ok((copy_tensor(old)?, false));
+    }
+    if old.shape.as_slice() != [states, states] || old.dtype != fresh.dtype {
+        return Err(invalid("legacy transition law has the wrong shape or precision"));
+    }
+    validate_intrinsic_rows(old, states)?;
+    let shared = old.to_bytes().map_err(weights_error)?;
+    let mut bytes = shared.to_vec();
+    if let Some(residual) = residual {
+        if residual.shape.as_slice() != [CHAIN_FIELDS - 1, states, states]
+            || residual.dtype != old.dtype || residual.param_id.is_none()
+        {
+            return Err(invalid("legacy typed transition residual has the wrong shape, precision, or ID"));
+        }
+        let base = bridge::to_data(old).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>();
+        let delta = bridge::to_data(residual).map_err(weights_error)?;
+        let mut lifted = delta.iter::<f64>().enumerate().map(|(i, value)| {
+            if value.is_finite() {
+                Ok(base[i % base.len()] + value)
+            } else {
+                Err(invalid("legacy typed transition residual contains a nonfinite value"))
+            }
+        }).collect::<Result<Vec<_>, _>>()?;
+        for row in lifted.chunks_exact_mut(states) {
+            let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let log_total = row.iter().map(|value| (value - max).exp()).sum::<f64>().ln();
+            for value in row {
+                *value = (*value - max) - log_total;
+            }
+        }
+        let lifted = lifted.into_iter().map(|value| value as f32).collect::<Vec<_>>();
+        bytes.extend_from_slice(&TensorData::new(lifted, [CHAIN_FIELDS - 1, states, states]).into_bytes());
+    } else {
+        for _ in 1..CHAIN_FIELDS {
+            bytes.extend_from_slice(&shared);
+        }
+    }
+    let result = Tensor::new(fresh.name.clone(), fresh.dtype, fresh.shape.to_vec(), old.param_id,
+        burn::tensor::Bytes::from_bytes_vec(bytes));
+    validate_intrinsic_rows(&result, states)?;
+    Ok((result, true))
+}
+
+fn fold_source_query(old: &Tensor, query: &Tensor, fresh: &Tensor) -> Result<Tensor, BundleError> {
+    TensorTransfer::Copy.check(old, fresh)?;
+    TensorTransfer::Copy.check(query, fresh)?;
+    if old.shape.len() != 1 || old.dtype != DType::F32 {
+        return Err(invalid("source query and step bias must be FP32 vectors"));
+    }
+    let bias = bridge::to_data(old).map_err(weights_error)?;
+    let query = bridge::to_data(query).map_err(weights_error)?;
+    let merged = bias.iter::<f32>().zip(query.iter::<f32>()).map(|(a, b)| a + b).collect::<Vec<_>>();
+    if merged.iter().any(|value| !value.is_finite()) {
+        return Err(invalid("folded step bias contains a nonfinite value"));
+    }
+    Ok(bridge::from_data(TensorData::new(merged, old.shape.to_vec()), old.name.clone(), old.param_id))
+}
+
+fn relay_mixer_transfers(
+    source: &BTreeMap<String, Tensor>, target: &[Tensor],
+) -> Result<BTreeMap<String, String>, BundleError> {
+    let existing = source.keys().filter_map(|name| name.split_once(RELAY_OHC).map(|(prefix, _)| prefix))
+        .collect::<BTreeSet<_>>();
+    for prefix in &existing {
+        if RELAY_OHC_PARAMETERS.iter().any(|suffix| !source.contains_key(&format!("{prefix}{RELAY_OHC}{suffix}"))) {
+            return Err(invalid(format!("source contains an incomplete relay mixer at {prefix}")));
+        }
+    }
+    let mut copies = BTreeMap::new();
+    for fresh in target {
+        if let Some((prefix, suffix)) = fresh.name.split_once(RELAY_OHC) {
+            if existing.contains(prefix) {
+                let old = source.get(&fresh.name).ok_or_else(|| invalid(format!("source lacks {}", fresh.name)))?;
+                TensorTransfer::Copy.check(old, fresh)?;
+            } else {
+                copies.insert(fresh.name.clone(), format!("{prefix}.ohc.{suffix}"));
+            }
+        }
+    }
+    Ok(copies)
+}
+
+fn copy_relay_mixer_parameter(
+    fresh: Tensor, mapped_source: &Tensor, next_id: &mut u64,
+) -> Result<Tensor, BundleError> {
+    TensorTransfer::Copy.check(mapped_source, &fresh)?;
+    initialize_parameter(fresh, mapped_source.to_bytes().map_err(weights_error)?, next_id)
 }
 
 fn initial_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
@@ -333,6 +544,22 @@ fn initial_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
 }
 
 fn introduced_parameter_bytes(fresh: &Tensor) -> Result<burn::tensor::Bytes, BundleError> {
+    let name = fresh.name.as_str();
+    let graph_gate = name.strip_prefix("denoiser.graph.")
+        .or_else(|| name.strip_prefix("denoiser.graph_final."));
+    let sparse_norm = name.strip_prefix("denoiser.sparse_global_attention_1.")
+        .or_else(|| name.strip_prefix("denoiser.sparse_global_attention_2."));
+    if name == ENDPOINT_INTERACTION_OUT || graph_gate == Some("update_gate.weight")
+        || sparse_norm == Some("norm_gate")
+    {
+        return Ok(burn::tensor::Bytes::from_bytes_vec(vec![0; fresh.byte_len()]));
+    }
+    if graph_gate == Some("update_gate.bias") || matches!(sparse_norm,
+        Some("query_norm.gamma" | "key_norm.gamma" | "value_norm.gamma"))
+    {
+        return Ok(TensorData::new(vec![1.0f32; fresh.shape.iter().product()], fresh.shape.clone())
+            .convert_dtype(fresh.dtype).into_bytes());
+    }
     if fresh.name == RELAY_NORM {
         if fresh.shape.len() != 1 || fresh.shape[0] == 0 || !float_dtype(fresh.dtype) {
             return Err(invalid("relay normalization requires a floating point gain vector"));
@@ -416,6 +643,19 @@ struct AdamState {
 }
 
 impl AdamState {
+    fn reject_intrinsic(&self, parameter: &Tensor) -> Result<(), BundleError> {
+        let id = parameter.param_id.ok_or_else(|| invalid(format!("{} lacks a parameter ID", parameter.name)))?;
+        let key = id.to_string();
+        let prefix = format!("{key}.");
+        if self.paths.contains_key(&key) || self.paths.values().any(|name| name == &parameter.name)
+            || self.scalars.keys().any(|name| name.starts_with(&prefix))
+            || self.moments.iter().any(|moment| moment.param_id == Some(id) || moment.name.starts_with(&prefix))
+        {
+            return Err(invalid(format!("intrinsic parameter {} has Adam state", parameter.name)));
+        }
+        Ok(())
+    }
+
     fn copy_unchanged(&self, kept: &BTreeSet<u64>) -> Result<(Self, usize, usize), BundleError> {
         let mut state = Self::default();
         let mut copied = 0;
@@ -508,8 +748,12 @@ fn merge_json(target: &mut Value, patch: &Value) {
     }
 }
 
-fn clear_pending(tensors: &mut [Tensor]) {
+fn clear_pending(tensors: &mut [Tensor]) -> Result<bool, BundleError> {
+    let mut changed = false;
     for tensor in tensors.iter_mut().filter(|t| t.name.starts_with("pending.")) {
+        if tensor.to_bytes().map_err(weights_error)?.iter().all(|&byte| byte == 0) {
+            continue;
+        }
         *tensor = Tensor::new(
             tensor.name.clone(),
             tensor.dtype,
@@ -517,43 +761,135 @@ fn clear_pending(tensors: &mut [Tensor]) {
             tensor.param_id,
             burn::tensor::Bytes::from_bytes_vec(vec![0; tensor.byte_len()]),
         );
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn validate_legacy_circuit_momentum(tensors: &[Tensor], states: usize) -> Result<(), BundleError> {
+    use super::super::checkpoint_bundle::CIRCUIT_FLOW_PREFIXES;
+
+    if states == 0 || tensors.len() != 2 * CIRCUIT_FLOW_PREFIXES.len() + 2 {
+        return Err(invalid("legacy circuit momentum register inventory differs"));
+    }
+    let mut names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for tensor in tensors {
+        let shape = tensor.shape.as_slice();
+        let (valid_shape, counter) = match tensor.name.as_str() {
+            "steps" => (shape == [1], true),
+            "pending.counts" => (shape == [2], true),
+            name => match name.rsplit_once('.') {
+                Some((prefix, "initial")) if CIRCUIT_FLOW_PREFIXES.contains(&prefix) => (shape == [states], false),
+                Some((prefix, "transition")) if CIRCUIT_FLOW_PREFIXES.contains(&prefix) => (shape == [states, states], false),
+                _ => (false, false),
+            },
+        };
+        if !valid_shape || !names.insert(tensor.name.as_str()) || tensor.dtype != DType::F32
+            || !tensor.param_id.is_some_and(|id| ids.insert(id))
+        {
+            return Err(invalid(format!("invalid legacy circuit momentum register {}", tensor.name)));
+        }
+        let data = bridge::to_data(tensor).map_err(weights_error)?;
+        if data.iter::<f64>().any(|value| !value.is_finite() || value < 0.0 || counter && value.fract() != 0.0) {
+            return Err(invalid(format!("invalid legacy circuit momentum values {}", tensor.name)));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CircuitMomentumTransfer {
+    Copied,
+    ClearedPending,
+    ResetLegacy,
+    InitializedMissing,
+}
+
+impl CircuitMomentumTransfer {
+    fn pending_cleared(self) -> bool {
+        self != Self::Copied
+    }
+
+    fn report_name(self) -> &'static str {
+        match self {
+            Self::Copied => "copied",
+            Self::ClearedPending => "cleared_pending",
+            Self::ResetLegacy => "reset_legacy",
+            Self::InitializedMissing => "initialized_missing",
+        }
     }
 }
 
-fn copy_circuit_momentum(source: &Path, target: &Path, states: usize, clear: bool, device: &burn::prelude::Device) -> Result<bool, BundleError> {
+fn copy_circuit_momentum(
+    source: &Path,
+    target: &Path,
+    states: usize,
+    legacy_source: bool,
+    clear: bool,
+    device: &burn::prelude::Device,
+) -> Result<CircuitMomentumTransfer, BundleError> {
     use super::super::production_circuit_optimizer::CircuitMomentum;
 
     let source_path = source.join(MOMENTUM);
     match std::fs::symlink_metadata(&source_path) {
-        Ok(_) => {
-            CircuitMomentum::load(source, states, device)
-                .map_err(|error| weights_error(format!("{}: {error}", source_path.display())))?;
-        }
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             CircuitMomentum::zeros(states, device).save(target).map_err(weights_error)?;
-            return Ok(true);
+            return Ok(CircuitMomentumTransfer::InitializedMissing);
         }
         Err(error) => return Err(io(&source_path, error)),
     }
     let target_path = target.join(MOMENTUM);
-    let reader = Reader::from_file_exact(&source_path).map_err(weights_error)?;
+    let reader = Reader::from_file_exact(&source_path)
+        .map_err(|error| weights_error(format!("circuit momentum load {}: {error}", source_path.display())))?;
     let (meta, scalars) = (reader.metadata().clone(), reader.scalars().clone());
     let mut tensors = reader.into_tensors().map_err(weights_error)?;
+    if legacy_source {
+        validate_legacy_circuit_momentum(&tensors, states)?;
+        // Shared transition flows cannot be assigned to individual edges. Restart their
+        // bias-correction counter together with the flow registers.
+        CircuitMomentum::zeros(states, device).save(target).map_err(weights_error)?;
+        return Ok(CircuitMomentumTransfer::ResetLegacy);
+    }
     validate_native_circuit_momentum(&tensors, states)?;
-    let had_pending = tensors
-        .iter()
-        .filter(|t| t.name.starts_with("pending."))
-        .map(|t| Ok(t.to_bytes().map_err(weights_error)?.iter().any(|&b| b != 0)))
-        .collect::<Result<Vec<_>, BundleError>>()?
-        .into_iter()
-        .any(|nonzero| nonzero);
-    if clear && had_pending {
-        clear_pending(&mut tensors);
+    CircuitMomentum::load(source, states, device)
+        .map_err(|error| weights_error(format!("{}: {error}", source_path.display())))?;
+    if clear && clear_pending(&mut tensors)? {
         write_pack(&target_path, tensors, meta, scalars)?;
-        return Ok(true);
+        return Ok(CircuitMomentumTransfer::ClearedPending);
     }
     std::fs::copy(&source_path, &target_path).map_err(|e| io(&target_path, e))?;
-    Ok(false)
+    Ok(CircuitMomentumTransfer::Copied)
+}
+
+fn migrate_lngram_dilation(config: &mut Value) -> bool {
+    let Some(backbone) = config.pointer_mut("/encoder/backbone") else { return false; };
+    let replace_stock_dilation = |lngram: Option<&mut Value>| {
+        if let Some(dilation) = lngram.and_then(|lngram| lngram.get_mut("smoothing_dilation"))
+            && dilation.as_u64() == Some(3)
+        {
+            *dilation = json!(1);
+            return true;
+        }
+        false
+    };
+    let mut changed = replace_stock_dilation(backbone.get_mut("lngram"));
+    if let Some(blocks) = backbone.get_mut("block_configs").and_then(Value::as_array_mut) {
+        for block in blocks {
+            changed |= replace_stock_dilation(block.get_mut("Lngram"));
+        }
+    }
+    changed
+}
+
+fn migrate_span_prior_precision(config: &mut Value) -> bool {
+    let Some(prior) = config.get_mut("span_prior").and_then(Value::as_object_mut) else { return false; };
+    if prior.contains_key("precision") {
+        return false;
+    }
+    prior.insert("precision".into(), json!(dre_core::Precision::Fp32));
+    true
 }
 
 fn refresh_current_policies(config: &mut Value) {
@@ -588,7 +924,17 @@ pub fn convert_migrate(
         }
     }
 
+    let source_reader = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
+    let source_tensors = source_reader.into_tensors().map_err(weights_error)?;
+    parameter_map(&source_tensors)?;
+    let source_by_name: BTreeMap<String, Tensor> = source_tensors
+        .into_iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let legacy_source = source_by_name.get(TRANSITION).is_some_and(|t| t.shape.len() == 2);
     let mut config_value = read_json(&source.join(CONFIG_FILE))?;
+    let lngram_dilation_changed = legacy_source && migrate_lngram_dilation(&mut config_value);
+    let span_prior_precision_added = legacy_source && migrate_span_prior_precision(&mut config_value);
     if let Some(patch) = &options.config_patch {
         merge_json(&mut config_value, patch);
     }
@@ -623,32 +969,33 @@ pub fn convert_migrate(
     let (fresh_meta, fresh_scalars) = (fresh_reader.metadata().clone(), fresh_reader.scalars().clone());
     let fresh_tensors = fresh_reader.into_tensors().map_err(weights_error)?;
 
-    let source_reader = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
-    let source_tensors = source_reader.into_tensors().map_err(weights_error)?;
-    parameter_map(&source_tensors)?;
-    let mut next_id = source_tensors
-        .iter()
+    let mut next_id = source_by_name.values()
         .chain(&fresh_tensors)
         .filter_map(|t| t.param_id)
         .max()
         .unwrap_or(0)
         .checked_add(1).ok_or_else(|| invalid("parameter IDs exhausted during migration"))?;
-    let source_by_name: BTreeMap<String, Tensor> = source_tensors
-        .into_iter()
-        .map(|t| (t.name.clone(), t))
-        .collect();
     let native = original.ablation_switches.get("model").map(String::as_str)
         == Some(crate::config::TRIPLET_MODEL);
-    let native_h149 = original.ablation_switches.get(CIRCUIT_UPGRADE).map(String::as_str) == Some(CIRCUIT_EXECUTION_IDENTITY);
+    let circuit_identity = original.ablation_switches.get(CIRCUIT_UPGRADE).map(String::as_str);
+    let native_h149 = matches!(circuit_identity, Some(H149_CIRCUIT_IDENTITY | CIRCUIT_EXECUTION_IDENTITY));
     check_h149_schema(&source_by_name, &fresh_tensors, native_h149)?;
     policy_changed |= !source_by_name.contains_key(RELAY_NORM);
     let h159 = H159Plan::new(&source_by_name, &fresh_tensors, native)?;
     let reset_set: BTreeSet<&str> = options.reset.iter().map(String::as_str).collect();
-    let head = head_transfers(&source_by_name, &fresh_tensors, &reset_set)?;
+    let head = head_transfers(&source_by_name, &fresh_tensors, &reset_set, config.denoiser.hidden)?;
     let target_names: BTreeSet<String> = fresh_tensors.iter().map(|t| t.name.clone()).collect();
     for unknown in reset_set.iter().filter(|name| !target_names.contains(**name)) {
         return Err(invalid(format!("reset parameter does not exist in target model: {unknown}")));
     }
+    if reset_set.contains(TRANSITION) {
+        return Err(invalid("cannot reset the intrinsic transition law during migration"));
+    }
+    let fresh_transition = fresh_tensors.iter().find(|t| t.name == TRANSITION)
+        .ok_or_else(|| invalid("target lacks the intrinsic transition law"))?;
+    let (transition, legacy_transition) = intrinsic_transition(&source_by_name, fresh_transition)?;
+    let mut transition = Some(transition);
+    let relay_mixer = relay_mixer_transfers(&source_by_name, &fresh_tensors)?;
 
     let mut merged_tensors = Vec::with_capacity(fresh_tensors.len());
     let mut kept_param_ids: BTreeSet<u64> = BTreeSet::new();
@@ -658,6 +1005,8 @@ pub fn convert_migrate(
     let mut reshaped_names = Vec::new();
     let mut h149_initialized = Vec::new();
     let mut lifted = Vec::new();
+    let mut relay_parameters = Vec::new();
+    let mut folded_source_query = false;
 
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
@@ -667,9 +1016,34 @@ pub fn convert_migrate(
             merged_tensors.push(initialize_parameter(fresh, bytes, &mut next_id)?);
             continue;
         }
+        if name == TRANSITION {
+            let tensor = transition.take().expect("target has one transition law");
+            kept_param_ids.extend(tensor.param_id);
+            if legacy_transition {
+                reshaped_names.push(name);
+            } else {
+                copied_names.push(name);
+            }
+            merged_tensors.push(tensor);
+            continue;
+        }
+        if name == STEP_BIAS {
+            if let Some(query) = source_by_name.get(RETIRED_SOURCE_QUERY) {
+                let old = source_by_name.get(STEP_BIAS).ok_or_else(|| invalid("source query has no step bias to fold into"))?;
+                let tensor = fold_source_query(old, query, &fresh)?;
+                kept_param_ids.extend(tensor.param_id);
+                folded_source_query = true;
+                merged_tensors.push(tensor);
+                continue;
+            }
+        }
+        if let Some(source) = relay_mixer.get(&name) {
+            relay_parameters.push((fresh, source));
+            continue;
+        }
         if let Some(&(source, transfer)) = h159.lifts.get(name.as_str()).or_else(|| head.get(name.as_str())) {
-            let target_id = if transfer.head_method().is_some() && name == source.name {
-                source.param_id.expect("validated same-name head parameter")
+            let target_id = if transfer.keeps_id() && name == source.name {
+                source.param_id.expect("validated same-name parameter")
             } else {
                 next_parameter_id(&mut next_id)?
             };
@@ -680,7 +1054,7 @@ pub fn convert_migrate(
                 target_shape: fresh.shape.to_vec(),
                 transfer,
             };
-            merged_tensors.push(parameter.tensor()?);
+            merged_tensors.push(parameter.tensor(&fresh)?);
             lifted.push(parameter);
             continue;
         }
@@ -708,6 +1082,19 @@ pub fn convert_migrate(
         }
         merged_tensors.push(tensor);
     }
+    let mut relay_mapped = Vec::new();
+    if !relay_parameters.is_empty() {
+        let mapped = merged_tensors.iter().map(|t| (t.name.as_str(), t)).collect::<BTreeMap<_, _>>();
+        let mut relay_tensors = Vec::with_capacity(relay_parameters.len());
+        for (fresh, source) in relay_parameters {
+            let token = mapped.get(source.as_str()).ok_or_else(|| invalid(format!("target relay mixer lacks token mixer parameter {source}")))?;
+            let tensor = copy_relay_mixer_parameter(fresh, token, &mut next_id)?;
+            relay_mapped.push(json!({"source": source, "target": tensor.name, "target_param_id": tensor.param_id}));
+            added_names.push(tensor.name.clone());
+            relay_tensors.push(tensor);
+        }
+        merged_tensors.extend(relay_tensors);
+    }
     let dropped_names: Vec<String> = source_by_name
         .keys()
         .filter(|name| !target_names.contains(name.as_str()))
@@ -721,7 +1108,7 @@ pub fn convert_migrate(
     let mut updated_files = vec![CONFIG_FILE, WEIGHTS_FILE, MIGRATION_REPORT_FILE];
     let mut optimizer_kept_ids = 0usize;
     let mut optimizer_dropped_ids = 0usize;
-    let mut pending_cleared = false;
+    let mut momentum_transfer = None;
     let mut lifted_adam = BTreeSet::new();
     let mut retired_span_adam = BTreeSet::new();
 
@@ -732,6 +1119,10 @@ pub fn convert_migrate(
             scalars: opt_reader.scalars().clone(),
             moments: opt_reader.into_tensors().map_err(weights_error)?,
         };
+        source_adam.reject_intrinsic(&source_by_name[TRANSITION])?;
+        if let Some(initial) = source_by_name.get("denoiser.chain_circuit.initial") {
+            source_adam.reject_intrinsic(initial)?;
+        }
 
         let (mut adam, copied, discarded) = source_adam.copy_unchanged(&kept_param_ids)?;
         optimizer_kept_ids = copied;
@@ -755,13 +1146,14 @@ pub fn convert_migrate(
             write_json(&temporary.0.join(RESUME_FILE), &resume_value)?;
             updated_files.push(RESUME_FILE);
         }
-        pending_cleared = copy_circuit_momentum(
+        momentum_transfer = Some(copy_circuit_momentum(
             source,
             &temporary.0,
             config.denoiser.circuit_states,
+            legacy_transition,
             options.clear_pending || policy_changed,
             &device,
-        )?;
+        )?);
         updated_files.extend([OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, MOMENTUM]);
     }
 
@@ -812,7 +1204,15 @@ pub fn convert_migrate(
         "optimizer_kept_param_ids": optimizer_kept_ids,
         "optimizer_dropped_param_ids": optimizer_dropped_ids,
         "policy_changed": policy_changed,
-        "pending_circuit_cleared": pending_cleared,
+        "pending_circuit_cleared": momentum_transfer.is_some_and(CircuitMomentumTransfer::pending_cleared),
+        "circuit_momentum_transfer": momentum_transfer.map(CircuitMomentumTransfer::report_name),
+        "circuit_transition_transfer": if legacy_transition {
+            if source_by_name.contains_key(RETIRED_TRANSITION_RESIDUAL) { "lift_typed_residual" } else { "repeat_shared_rows" }
+        } else { "copy_five_edges" },
+        "folded_source_query_into_step_bias": folded_source_query,
+        "relay_mixer_transfers": relay_mapped,
+        "lngram_dilation_changed": lngram_dilation_changed,
+        "span_prior_precision_added": span_prior_precision_added,
         "h149_new_circuit_tensors": h149_initialized,
         "relay_norm_gain_initialized_to_one": added_names.iter().any(|name| name == RELAY_NORM),
         "definition_score_bias_dropped": dropped_names.iter().any(|name| name == RETIRED_DEFINITION_BIAS),
@@ -866,6 +1266,224 @@ mod tests {
     }
 
     #[test]
+    fn wave5_migrate_transition_rows_and_intrinsic_adam_cpu() {
+        let w = [0.75f32.ln(), 0.25f32.ln(), -0.0, -100.0];
+        let old = tensor(TRANSITION, 1, &[2, 2], &w);
+        let fresh = tensor(TRANSITION, 11, &[CHAIN_FIELDS, 2, 2], &[0.0; CHAIN_FIELDS * 4]);
+        let mut source = BTreeMap::from([(TRANSITION.into(), old.clone())]);
+        let (shared, legacy) = intrinsic_transition(&source, &fresh).unwrap();
+        assert!(legacy);
+        let old_bytes = old.to_bytes().unwrap();
+        assert!(shared.to_bytes().unwrap().chunks_exact(old_bytes.len()).all(|edge| edge == &old_bytes[..]));
+
+        let delta = [0.0, 3.0f32.ln(), -0.25, 1.0, 0.0, 0.0, 0.0, 0.0,
+            4.0, -4.0, 0.0, 0.0, -4.0, 4.0, 0.0, 0.0];
+        let residual = tensor(RETIRED_TRANSITION_RESIDUAL, 2, &[CHAIN_FIELDS - 1, 2, 2], &delta);
+        source.insert(RETIRED_TRANSITION_RESIDUAL.into(), residual.clone());
+        let (lifted, legacy) = intrinsic_transition(&source, &fresh).unwrap();
+        assert!(legacy);
+        assert_eq!(lifted.param_id, old.param_id);
+        assert_eq!(&lifted.to_bytes().unwrap()[..old_bytes.len()], &old_bytes[..]);
+        let values = values(&lifted);
+        assert!((values[4].exp() - 0.5).abs() < 1e-6);
+        assert!((values[5].exp() - 0.5).abs() < 1e-6);
+        assert!(values[8..10].iter().zip(&w).all(|(value, old)| (value - old).abs() < 1e-6));
+        assert!(values[12] > values[13] && values[16] < values[17]);
+
+        let residual_adam = saved_adam(&[&residual]);
+        residual_adam.reject_intrinsic(&old).unwrap();
+        let (adam, copied, discarded) = residual_adam.copy_unchanged(&BTreeSet::from([1])).unwrap();
+        assert_eq!((copied, discarded), (0, 1));
+        assert!(adam.paths.is_empty() && adam.scalars.is_empty() && adam.moments.is_empty());
+        assert!(saved_adam(&[&old]).reject_intrinsic(&old).is_err());
+        let mut scalar_only = AdamState::default();
+        scalar_only.scalars.insert("1.momentum.time".into(), Scalar::from(2usize));
+        assert!(scalar_only.reject_intrinsic(&old).is_err());
+
+        source.insert(TRANSITION.into(), lifted.clone());
+        assert!(intrinsic_transition(&source, &fresh).is_err());
+        source.remove(RETIRED_TRANSITION_RESIDUAL);
+        let (copy, legacy) = intrinsic_transition(&source, &fresh).unwrap();
+        assert!(!legacy);
+        assert_eq!(copy.param_id, lifted.param_id);
+        assert_eq!(&copy.to_bytes().unwrap()[..], &lifted.to_bytes().unwrap()[..]);
+    }
+
+    #[test]
+    fn wave5_migrate_head_inputs_graph_and_adam_cpu() {
+        const HIDDEN: usize = 2;
+        const FIELD_ROWS: usize = 5 * HIDDEN + 2 * CHAIN_FIELDS;
+        const LINKER_PREFIX: usize = 9 * HIDDEN + 18;
+        let shapes = [
+            (FIELD_QUERY_INPUT, vec![FIELD_ROWS, 4], vec![FIELD_ROWS + 10, 4]),
+            (LINKER_INPUT, vec![LINKER_PREFIX + 3, 2], vec![LINKER_PREFIX + 9, 2]),
+            (GRAPH_INPUTS[0], vec![2, 2], vec![2, 4]),
+            (GRAPH_INPUTS[1], vec![2], vec![4]),
+            (GRAPH_INPUTS[2], vec![2, 2], vec![2, 4]),
+            (GRAPH_INPUTS[3], vec![2], vec![4]),
+            (GRAPH_OUTPUTS[0], vec![2, 2], vec![4, 2]),
+            (GRAPH_OUTPUTS[1], vec![2, 2], vec![4, 2]),
+        ];
+        let mut source = BTreeMap::new();
+        let mut fresh = Vec::new();
+        for (i, (name, old_shape, new_shape)) in shapes.iter().enumerate() {
+            let old = (0..old_shape.iter().product::<usize>()).map(|j| (j + 1) as f32).collect::<Vec<_>>();
+            source.insert(name.to_string(), tensor(name, i as u64 + 1, old_shape, &old));
+            let new = vec![-0.25; new_shape.iter().product()];
+            fresh.push(tensor(name, i as u64 + 101, new_shape, &new));
+        }
+        let lifts = head_transfers(&source, &fresh, &BTreeSet::new(), HIDDEN).unwrap();
+        let old_adam = saved_adam(&source.values().collect::<Vec<_>>());
+        let mut adam = AdamState::default();
+        let mut weights = BTreeMap::new();
+        for target in &fresh {
+            let (old, transfer) = lifts[target.name.as_str()];
+            assert!(transfer.keeps_id());
+            let parameter = LiftedParameter {
+                source: old, target_name: target.name.clone(), target_id: old.param_id.unwrap(),
+                target_shape: target.shape.to_vec(), transfer,
+            };
+            weights.insert(target.name.clone(), parameter.tensor(target).unwrap());
+            assert!(adam.copy_lifted(&parameter, &old_adam).unwrap());
+        }
+        let actual = |name| values(&weights[name]);
+        let old = |name| values(&source[name]);
+        assert_eq!(actual(FIELD_QUERY_INPUT), [old(FIELD_QUERY_INPUT), vec![0.0; 40]].concat());
+        let linker = old(LINKER_INPUT);
+        assert_eq!(actual(LINKER_INPUT), [
+            &linker[..LINKER_PREFIX * 2], &[0.0; 12], &linker[LINKER_PREFIX * 2..],
+        ].concat());
+        for name in GRAPH_INPUTS {
+            let old_values = old(name);
+            let expanded = actual(name);
+            assert!(old_values.chunks_exact(2).zip(expanded.chunks_exact(4)).all(|(old, new)| {
+                old == &new[..2] && new[2..] == [-0.25; 2]
+            }));
+            let old_id = source[name].param_id;
+            let moment = adam.moments.iter().find(|t| t.param_id == old_id && t.name.ends_with("moment_1")).unwrap();
+            let moment = values(moment);
+            assert!(old_values.chunks_exact(2).zip(moment.chunks_exact(4)).all(|(old, new)| {
+                new == &[old[0] * 0.125, old[1] * 0.125, 0.0, 0.0]
+            }));
+        }
+        for name in GRAPH_OUTPUTS {
+            assert_eq!(actual(name), [old(name), vec![0.0; 4]].concat());
+        }
+        assert_eq!(adam.paths, old_adam.paths);
+        assert_eq!(adam.scalars, old_adam.scalars);
+        for moment in &adam.moments {
+            let path = &adam.paths[&moment.param_id.unwrap().to_string()];
+            if !GRAPH_INPUTS.contains(&path.as_str()) {
+                let old = old_adam.moments.iter().find(|old| moment.name == old.name).unwrap();
+                let scale = if moment.name.ends_with("moment_1") { 0.125 } else { 0.25 };
+                assert_eq!(values(moment), actual(path).into_iter().map(|value| value * scale).collect::<Vec<_>>());
+                assert_eq!(old.param_id, moment.param_id);
+            }
+        }
+        assert!(head_transfers(&weights, &fresh, &BTreeSet::new(), HIDDEN).unwrap().is_empty());
+    }
+
+    #[test]
+    fn wave5_migrate_new_head_parameters_and_folded_bias_cpu() {
+        let bias = tensor(STEP_BIAS, 1, &[2], &[0.5, 0.25]);
+        let query = tensor(RETIRED_SOURCE_QUERY, 2, &[2], &[-0.75, 0.25]);
+        let fresh = tensor(STEP_BIAS, 11, &[2], &[0.0; 2]);
+        let folded = fold_source_query(&bias, &query, &fresh).unwrap();
+        assert_eq!(folded.param_id, bias.param_id);
+        assert_eq!(values(&folded), [-0.25, 0.5]);
+        let adam = saved_adam(&[&bias, &query]);
+        let (kept, copied, discarded) = adam.copy_unchanged(&BTreeSet::from([1])).unwrap();
+        assert_eq!((copied, discarded), (1, 1));
+        assert_eq!(kept.scalars["1.momentum.time"], adam.scalars["1.momentum.time"]);
+        for moment in &kept.moments {
+            let old = adam.moments.iter().find(|old| old.name == moment.name).unwrap();
+            assert_eq!(&moment.to_bytes().unwrap()[..], &old.to_bytes().unwrap()[..]);
+        }
+
+        let mut next = 30;
+        let mut added = vec![(ENDPOINT_INTERACTION_OUT.to_string(), vec![2, 2], 0.0)];
+        for prefix in ["denoiser.graph", "denoiser.graph_final"] {
+            added.push((format!("{prefix}.update_gate.weight"), vec![2, 4], 0.0));
+            added.push((format!("{prefix}.update_gate.bias"), vec![4], 1.0));
+        }
+        for prefix in ["denoiser.sparse_global_attention_1", "denoiser.sparse_global_attention_2"] {
+            added.push((format!("{prefix}.norm_gate"), vec![3], 0.0));
+            for norm in ["query_norm", "key_norm", "value_norm"] {
+                added.push((format!("{prefix}.{norm}.gamma"), vec![2], 1.0));
+            }
+        }
+        for (i, (name, shape, expected)) in added.into_iter().enumerate() {
+            let count = shape.iter().product();
+            let fresh = tensor(&name, 12, &shape, &vec![0.75; count]);
+            let (tensor, origin) = copy_or_initialize_parameter(fresh, None, &mut next).unwrap();
+            assert!(matches!(origin, ParameterOrigin::Added));
+            assert_eq!(tensor.param_id, Some(30 + i as u64));
+            assert!(!kept.paths.contains_key(&tensor.param_id.unwrap().to_string()));
+            assert_eq!(values(&tensor), vec![expected; count]);
+        }
+    }
+
+    #[test]
+    fn wave5_migrate_distinct_encoder_banks_and_relay_mixers_cpu() {
+        let mut source = BTreeMap::new();
+        let mut fresh = Vec::new();
+        for (i, name) in BANK_WEIGHTS.into_iter().enumerate() {
+            source.insert(name.into(), tensor(name, i as u64 + 1, &[1, 2], &[-0.0, i as f32 + 0.5]));
+            fresh.push(tensor(name, i as u64 + 11, &[3, 2], &[0.0; 6]));
+        }
+        let banks = H159Plan::new(&source, &fresh, false).unwrap();
+        let old_adam = saved_adam(&source.values().collect::<Vec<_>>());
+        let mut adam = AdamState::default();
+        for target in &fresh {
+            let (old, transfer) = banks.lifts[target.name.as_str()];
+            assert!(transfer.keeps_id());
+            let parameter = LiftedParameter {
+                source: old, target_name: target.name.clone(), target_id: old.param_id.unwrap(),
+                target_shape: target.shape.to_vec(), transfer,
+            };
+            let lifted = parameter.tensor(target).unwrap();
+            assert_eq!(lifted.param_id, old.param_id);
+            assert_eq!(&values(&lifted)[..4], &[1.0, 0.0, 0.0, 1.0]);
+            assert_eq!(&lifted.to_bytes().unwrap()[4 * size_of::<f32>()..], &old.to_bytes().unwrap()[..]);
+            assert!(adam.copy_lifted(&parameter, &old_adam).unwrap());
+        }
+        assert_eq!(adam.paths, old_adam.paths);
+        assert_eq!(adam.scalars, old_adam.scalars);
+        for (new, old) in adam.moments.iter().zip(old_adam.moments.iter()) {
+            assert_eq!(new.param_id, old.param_id);
+            assert_eq!(values(new), [vec![0.0; 4], values(old)].concat());
+        }
+
+        for hybrid_indices in [&[5, 10][..], &[5, 11, 12, 18][..]] {
+            let mut mixer_source = BTreeMap::new();
+            let mut mixer_target = Vec::new();
+            let mut mapped_source = BTreeMap::new();
+            for &i in hybrid_indices {
+                for (j, suffix) in RELAY_OHC_PARAMETERS.into_iter().enumerate() {
+                    let name = format!("encoder.backbone.stages.{i}.ohc.{suffix}");
+                    let relay = format!("encoder.backbone.stages.{i}{RELAY_OHC}{suffix}");
+                    mixer_source.insert(name.clone(), tensor(&name, j as u64 + 1, &[2], &[0.0; 2]));
+                    mapped_source.insert(name.clone(), tensor(&name, j as u64 + 11, &[2], &[-0.0, i as f32]));
+                    mixer_target.push(tensor(&relay, j as u64 + 21, &[2], &[0.75; 2]));
+                }
+            }
+            let relay = relay_mixer_transfers(&mixer_source, &mixer_target).unwrap();
+            assert_eq!(relay.len(), hybrid_indices.len() * RELAY_OHC_PARAMETERS.len());
+            let mut next = 100;
+            for target in &mixer_target {
+                let mapped = &mapped_source[&relay[&target.name]];
+                let copy = copy_relay_mixer_parameter(target.clone(), mapped, &mut next).unwrap();
+                assert_eq!(&copy.to_bytes().unwrap()[..], &mapped.to_bytes().unwrap()[..]);
+                assert_eq!(copy.param_id, Some(next - 1));
+                mixer_source.insert(copy.name.clone(), copy);
+            }
+            assert!(relay_mixer_transfers(&mixer_source, &mixer_target).unwrap().is_empty());
+            mixer_source.remove(&mixer_target[0].name);
+            assert!(relay_mixer_transfers(&mixer_source, &mixer_target).is_err());
+        }
+    }
+
+    #[test]
     fn h149_migrate_rejects_partial_native_tensor_groups_cpu() {
         let target = H149_ZERO_TENSORS.into_iter().chain(H149_FRESH_TENSORS).enumerate()
             .map(|(index, name)| tensor(name, index as u64 + 1, &[2], &[0.25, 0.5]))
@@ -909,7 +1527,8 @@ mod tests {
         let config = ChainCircuitConfig::new(H).with_states(S).with_gate_groups(G);
         let mut old = config.init(&device);
         old.initial = Param::from_tensor(log_softmax(fixture([S], 1, &device), 0).detach());
-        old.transition = Param::from_tensor(log_softmax(fixture([S,S], 2, &device), 1).detach());
+        let shared_log_w = log_softmax(fixture([S,S], 2, &device), 1).detach();
+        old.transition = Param::from_tensor(BurnTensor::stack(vec![shared_log_w.clone(); CHAIN_FIELDS], 0));
         old.relation_projection.weight = Param::from_tensor(fixture([H,S], 3, &device).detach());
         for (role, projection) in old.endpoint_projection.iter_mut().enumerate() {
             projection.weight = Param::from_tensor(fixture([H,S], 4 + role, &device).detach());
@@ -935,8 +1554,9 @@ mod tests {
         let (mut original, _, _) = packs.next().unwrap();
         let (mut fresh, metadata, scalars) = packs.next().unwrap();
         original.retain(|t| !H149_ZERO_TENSORS.contains(&t.name.as_str()) && !H149_FRESH_TENSORS.contains(&t.name.as_str()));
-        // The converter creates the seven exact zero residual tensors even if
-        // the fresh model's residual initializers were to change.
+        let old_transition = original.iter_mut().find(|t| t.name == TRANSITION).unwrap();
+        *old_transition = bridge::from_data(shared_log_w.into_data(), TRANSITION.into(), old_transition.param_id);
+        // Check the converter's exact zero initialization independently of the fresh model.
         for weight in &mut fresh {
             if H149_ZERO_TENSORS.contains(&weight.name.as_str()) {
                 *weight = tensor(&weight.name, weight.param_id.unwrap(), &weight.shape, &vec![1.0; weight.shape.iter().product::<usize>()]);
@@ -960,6 +1580,13 @@ mod tests {
         let before = next;
         let mut kept = BTreeSet::new();
         let converted = fresh.iter().map(|fresh| {
+            if fresh.name == TRANSITION {
+                let (parameter, legacy) = intrinsic_transition(&source, fresh).unwrap();
+                assert!(legacy);
+                assert_eq!(parameter.param_id, source[TRANSITION].param_id);
+                kept.insert(parameter.param_id.unwrap());
+                return parameter;
+            }
             let (parameter, origin) = copy_or_initialize_parameter(fresh.clone(), source.get(&fresh.name), &mut next).unwrap();
             match origin {
                 ParameterOrigin::Copied => {
@@ -982,7 +1609,7 @@ mod tests {
             }
             parameter
         }).collect::<Vec<_>>();
-        assert_eq!(next - before, 9);
+        assert_eq!(next - before, (H149_ZERO_TENSORS.len() + H149_FRESH_TENSORS.len()) as u64);
         let (adam, copied, discarded) = legacy_adam.copy_unchanged(&kept).unwrap();
         assert_eq!((copied, discarded), (legacy_adam.paths.len(), 0));
         assert_eq!(legacy_adam.paths, adam.paths);
@@ -1047,16 +1674,6 @@ mod tests {
         assert_eq!(observed(before.relation), observed(after.relation));
         assert_eq!(before.endpoints.map(observed), after.endpoints.map(observed));
 
-        let momentum_source = TemporaryBundle::new(&workspace.0).unwrap();
-        let momentum_target = TemporaryBundle::new(&workspace.0).unwrap();
-        let mut momentum = CircuitMomentum::zeros(S, &device);
-        momentum.steps = Param::from_tensor(BurnTensor::full([1], 17.0, &device).detach()).set_require_grad(false);
-        momentum.positive.transition = Param::from_tensor(BurnTensor::full([S,S], 0.25, &device).detach()).set_require_grad(false);
-        momentum.reach.initial = Param::from_tensor(BurnTensor::full([S], 0.5, &device).detach()).set_require_grad(false);
-        momentum.save(&momentum_source.0).unwrap();
-        assert!(!copy_circuit_momentum(&momentum_source.0, &momentum_target.0, S, false, &device).unwrap());
-        assert_eq!(checksum(&momentum_source.0.join(MOMENTUM)).unwrap(), checksum(&momentum_target.0.join(MOMENTUM)).unwrap());
-        assert_eq!(CircuitMomentum::load(&momentum_target.0, S, &device).unwrap().steps(), 17);
     }
 
     #[test]
@@ -1073,7 +1690,7 @@ mod tests {
             tensor(REMASK_INPUT, 11, &[14, 2], &[0.5; 28]),
             tensor(COUNT_INPUT, 12, &[old_count_inputs + 4, 2], &vec![0.5; (old_count_inputs + 4) * 2]),
         ];
-        let lifts = head_transfers(&source, &target, &BTreeSet::new()).unwrap();
+        let lifts = head_transfers(&source, &target, &BTreeSet::new(), 4).unwrap();
         let old_adam = saved_adam(&[&source[REMASK_INPUT], &source[COUNT_INPUT]]);
         let mut new_adam = AdamState::default();
         let mut model = Vec::new();
@@ -1090,7 +1707,7 @@ mod tests {
                 source: old, target_name: fresh.name.clone(), target_id: old.param_id.unwrap(),
                 target_shape: fresh.shape.to_vec(), transfer,
             };
-            let lifted = parameter.tensor().unwrap();
+            let lifted = parameter.tensor(fresh).unwrap();
             let original_bytes = old.to_bytes().unwrap();
             let widened_bytes = lifted.to_bytes().unwrap();
             let row_bytes = 2 * std::mem::size_of::<f32>();
@@ -1121,7 +1738,7 @@ mod tests {
             &model, &new_adam.moments, &new_adam.paths, &new_adam.scalars,
         ).unwrap();
         let converted = model.into_iter().map(|tensor| (tensor.name.clone(), tensor)).collect();
-        assert!(head_transfers(&converted, &target, &BTreeSet::new()).unwrap().is_empty());
+        assert!(head_transfers(&converted, &target, &BTreeSet::new(), 4).unwrap().is_empty());
     }
 
     #[test]
@@ -1137,7 +1754,7 @@ mod tests {
             tensor(SPAN_SPLIT_OOB[0], 12, &[2], &[0.0; 2]),
             tensor(SPAN_SPLIT_OOB[1], 13, &[2], &[0.0; 2]),
         ];
-        let lifts = head_transfers(&source, &fresh, &BTreeSet::new()).unwrap();
+        let lifts = head_transfers(&source, &fresh, &BTreeSet::new(), 4).unwrap();
         let old_adam = saved_adam(&[&source[SPAN_STRENGTH], &source[SPAN_TIED_OOB]]);
         let mut new_adam = AdamState::default();
         let mut model = Vec::new();
@@ -1147,7 +1764,7 @@ mod tests {
                 source, target_name: target.name.clone(), target_id: target.param_id.unwrap(),
                 target_shape: target.shape.to_vec(), transfer,
             };
-            model.push(parameter.tensor().unwrap());
+            model.push(parameter.tensor(target).unwrap());
             assert!(!new_adam.copy_lifted(&parameter, &old_adam).unwrap());
         }
         assert!(new_adam.paths.is_empty() && new_adam.scalars.is_empty() && new_adam.moments.is_empty());
@@ -1161,9 +1778,9 @@ mod tests {
             assert!((actual - old).abs() <= old * 1e-6);
         }
         let mut converted = model.into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
-        assert!(head_transfers(&converted, &fresh, &BTreeSet::new()).unwrap().is_empty());
+        assert!(head_transfers(&converted, &fresh, &BTreeSet::new(), 4).unwrap().is_empty());
         converted.remove(SPAN_SPLIT_OOB[1]);
-        assert!(head_transfers(&converted, &fresh, &BTreeSet::new()).is_err());
+        assert!(head_transfers(&converted, &fresh, &BTreeSet::new(), 4).is_err());
         let nonpositive = tensor(SPAN_STRENGTH, 1, &[2], &[-0.25, 0.0]);
         let finite = TensorTransfer::InvertSpanSoftplus.bytes(&nonpositive).unwrap();
         let raw = Tensor::new(SPAN_STRENGTH.into(), nonpositive.dtype, vec![2], Some(1), finite);
@@ -1198,7 +1815,7 @@ mod tests {
         let target = names.into_iter().enumerate().map(|(index, name)| {
             tensor(name, index as u64 + 11, &[2, 2], &[0.025; 4])
         }).collect::<Vec<_>>();
-        assert!(head_transfers(&source, &target, &BTreeSet::new()).unwrap().is_empty());
+        assert!(head_transfers(&source, &target, &BTreeSet::new(), 4).unwrap().is_empty());
         for fresh in &target {
             let old = &source[&fresh.name];
             let kept = copy_tensor(old).unwrap();
@@ -1255,8 +1872,8 @@ mod tests {
     #[test]
     fn wave4c_migrate_removes_only_the_obsolete_definition_bias_cpu() {
         let mut target = vec![
-            tensor(BANK_WEIGHTS[0], 1, &[1, 2], &[0.5; 2]),
-            tensor(BANK_WEIGHTS[1], 2, &[1, 2], &[0.5; 2]),
+            tensor(BANK_WEIGHTS[0], 1, &[3, 2], &[0.5; 6]),
+            tensor(BANK_WEIGHTS[1], 2, &[3, 2], &[0.5; 6]),
             tensor(DEFINITION_WEIGHT, 3, &[2, 4], &[0.25; 8]),
             tensor(RELAY_NORM, 4, &[8], &[1.0; 8]),
         ];
@@ -1290,8 +1907,8 @@ mod tests {
             tensor(RETIRED_DEFINITION_BIAS, 3, &[1], &[0.25]),
         ].into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
         let target = [
-            tensor(BANK_WEIGHTS[0], 11, &[1, 2], &[0.0; 2]),
-            tensor(BANK_WEIGHTS[1], 12, &[1, 2], &[0.0; 2]),
+            tensor(BANK_WEIGHTS[0], 11, &[3, 2], &[0.0; 6]),
+            tensor(BANK_WEIGHTS[1], 12, &[3, 2], &[0.0; 6]),
             tensor(DEFINITION_WEIGHT, 13, &[2, 4], &[0.0; 8]),
             tensor(RELAY_NORM, 14, &[8], &[1.0; 8]),
             tensor(TERMINAL_RELAY[0], 15, &[2, 2], &[0.125; 4]),
@@ -1330,7 +1947,7 @@ mod tests {
                     target_shape: fresh.shape.to_vec(),
                     transfer,
                 };
-                model.push(parameter.tensor().unwrap());
+                model.push(parameter.tensor(fresh).unwrap());
                 assert!(adam.copy_lifted(&parameter, &source_adam).unwrap());
             } else {
                 model.push(Tensor::new(fresh.name.clone(), fresh.dtype, fresh.shape.to_vec(), Some(id),
@@ -1351,11 +1968,12 @@ mod tests {
             assert_eq!(usize::try_from(scalars[&format!("{id}.momentum.time")]).unwrap(), clock);
         }
         let moment = |id, role| values(moments.iter().find(|t| t.name == format!("{id}.{role}")).unwrap());
-        assert_eq!(moment(11, "momentum.moment_1"), [0.125, -0.5]);
-        assert_eq!(moment(12, "momentum.moment_2"), [0.25, 0.75]);
+        assert_eq!(moment(11, "momentum.moment_1"), [0.0, 0.0, 0.0, 0.0, 0.125, -0.5]);
+        assert_eq!(moment(12, "momentum.moment_2"), [0.0, 0.0, 0.0, 0.0, 0.25, 0.75]);
         assert_eq!(moment(13, "momentum.max_moment_2"), [vec![0.5; 4], vec![1.0; 4]].concat());
         for map in &model[..2] {
-            assert_eq!(&map.to_bytes().unwrap()[..], &source[SHARED_BANK].to_bytes().unwrap()[..]);
+            assert_eq!(&values(map)[..4], &[1.0, 0.0, 0.0, 1.0]);
+            assert_eq!(&map.to_bytes().unwrap()[4 * size_of::<f32>()..], &source[SHARED_BANK].to_bytes().unwrap()[..]);
         }
         assert_eq!(values(&model[2]), [vec![-0.5; 4], vec![1.0; 4]].concat());
         assert_eq!(values(&model[3]), [1.0; 8]);
@@ -1373,8 +1991,8 @@ mod tests {
     #[test]
     fn h159_migrate_rejects_partial_native_tensor_groups_cpu() {
         let mut target = vec![
-            tensor(BANK_WEIGHTS[0], 11, &[1, 2], &[0.0; 2]),
-            tensor(BANK_WEIGHTS[1], 12, &[1, 2], &[0.0; 2]),
+            tensor(BANK_WEIGHTS[0], 11, &[3, 2], &[0.0; 6]),
+            tensor(BANK_WEIGHTS[1], 12, &[3, 2], &[0.0; 6]),
             tensor(DEFINITION_WEIGHT, 13, &[2, 4], &[0.0; 8]),
             tensor(RELAY_NORM, 14, &[8], &[1.0; 8]),
         ];
@@ -1396,15 +2014,148 @@ mod tests {
         let target = TemporaryBundle::new(&parent).unwrap();
         let device = burn::prelude::Device::ndarray();
 
-        assert!(copy_circuit_momentum(&source.0, &target.0, 2, false, &device).unwrap());
+        assert_eq!(copy_circuit_momentum(&source.0, &target.0, 2, false, false, &device).unwrap(),
+            CircuitMomentumTransfer::InitializedMissing);
         assert!(CircuitMomentum::load(&target.0, 2, &device).is_ok());
 
         let corrupt = source.0.join(MOMENTUM);
         std::fs::write(&corrupt, b"invalid momentum pack").unwrap();
         let rejected = TemporaryBundle::new(&parent).unwrap();
-        let error = copy_circuit_momentum(&source.0, &rejected.0, 2, false, &device).unwrap_err();
+        let error = copy_circuit_momentum(&source.0, &rejected.0, 2, false, false, &device).unwrap_err();
         assert!(error.to_string().contains("circuit momentum load"), "{error}");
         assert!(!rejected.0.join(MOMENTUM).exists());
         assert_eq!(std::fs::read(corrupt).unwrap().as_slice(), b"invalid momentum pack");
+    }
+
+    #[test]
+    fn wave5_migrate_legacy_circuit_momentum_validates_then_resets_cpu() {
+        use super::super::super::checkpoint_bundle::CIRCUIT_FLOW_PREFIXES;
+
+        let parent = std::env::temp_dir();
+        let source = TemporaryBundle::new(&parent).unwrap();
+        let target = TemporaryBundle::new(&parent).unwrap();
+        let device = burn::prelude::Device::ndarray();
+        let mut legacy = vec![tensor("steps", 1, &[1], &[17.0]), tensor("pending.counts", 2, &[2], &[2.0, 3.0])];
+        for (index, prefix) in CIRCUIT_FLOW_PREFIXES.into_iter().enumerate() {
+            let id = (2 * index + 3) as u64;
+            legacy.push(tensor(&format!("{prefix}.initial"), id, &[2], &[0.25, 0.5]));
+            legacy.push(tensor(&format!("{prefix}.transition"), id + 1, &[2, 2], &[0.125; 4]));
+        }
+        validate_legacy_circuit_momentum(&legacy, 2).unwrap();
+        assert!(validate_native_circuit_momentum(&legacy, 2).is_err());
+
+        let mut corrupt = legacy.clone();
+        corrupt.pop();
+        assert!(validate_legacy_circuit_momentum(&corrupt, 2).is_err());
+        corrupt.push(tensor("positive.initial", 14, &[2], &[0.0, 0.0]));
+        assert!(validate_legacy_circuit_momentum(&corrupt, 2).is_err());
+        for (index, replacement) in [
+            (0, tensor("steps", 1, &[1], &[0.5])),
+            (0, tensor("steps", 1, &[1], &[-1.0])),
+            (0, bridge::from_data(TensorData::new(vec![1i32], [1]), "steps".into(), Some(1))),
+            (1, tensor("pending.counts", 2, &[2], &[1.0, f32::INFINITY])),
+            (1, tensor("pending.counts", 1, &[2], &[1.0, 2.0])),
+            (2, tensor("unexpected.initial", 3, &[2], &[0.0, 0.0])),
+            (2, tensor("positive.initial", 3, &[2], &[f32::NAN, 0.0])),
+            (3, tensor("positive.transition", 4, &[5, 2, 2], &[0.0; 20])),
+        ] {
+            let mut corrupt = legacy.clone();
+            corrupt[index] = replacement;
+            assert!(validate_legacy_circuit_momentum(&corrupt, 2).is_err(), "accepted invalid register {index}");
+        }
+
+        let source_pack = source.0.join(MOMENTUM);
+        write_pack(&source_pack, legacy, BTreeMap::new(), BTreeMap::new()).unwrap();
+        let source_hash = checksum(&source_pack).unwrap();
+        assert_eq!(copy_circuit_momentum(&source.0, &target.0, 2, true, false, &device).unwrap(),
+            CircuitMomentumTransfer::ResetLegacy);
+        let fresh = Reader::from_file_exact(target.0.join(MOMENTUM)).unwrap().into_tensors().unwrap();
+        validate_native_circuit_momentum(&fresh, 2).unwrap();
+        assert!(fresh.iter().all(|tensor| values(tensor).iter().all(|&value| value == 0.0)));
+        assert_eq!(CircuitMomentum::load(&target.0, 2, &device).unwrap().steps(), 0);
+        assert_eq!(checksum(&source_pack).unwrap(), source_hash);
+    }
+
+    #[test]
+    fn wave5_migrate_native_circuit_momentum_copies_or_clears_pending_cpu() {
+        use burn::{module::Param, prelude::{Device, Tensor as BurnTensor}};
+
+        const S: usize = 2;
+        let parent = std::env::temp_dir();
+        let source = TemporaryBundle::new(&parent).unwrap();
+        let target = TemporaryBundle::new(&parent).unwrap();
+        let cleared = TemporaryBundle::new(&parent).unwrap();
+        let copied_clear = TemporaryBundle::new(&parent).unwrap();
+        let device = Device::ndarray();
+        fn saved<const D: usize>(value: BurnTensor<D>) -> Param<BurnTensor<D>> {
+            Param::from_tensor(value.detach()).set_require_grad(false)
+        }
+        let mut momentum = CircuitMomentum::zeros(S, &device);
+        momentum.steps = saved(BurnTensor::full([1], 17.0, &device));
+        momentum.positive.transition = saved(BurnTensor::full([5, S, S], 0.25, &device));
+        momentum.reach.transition = saved(BurnTensor::full([5, S], 0.5, &device));
+        momentum.pending.reach.transition = saved(BurnTensor::full([5, S], 0.75, &device));
+        momentum.pending.counts = saved(BurnTensor::from_floats([2.0, 3.0], &device));
+        momentum.save(&source.0).unwrap();
+
+        assert_eq!(copy_circuit_momentum(&source.0, &target.0, S, false, false, &device).unwrap(),
+            CircuitMomentumTransfer::Copied);
+        let source_hash = checksum(&source.0.join(MOMENTUM)).unwrap();
+        assert_eq!(checksum(&target.0.join(MOMENTUM)).unwrap(), source_hash);
+        assert_eq!(copy_circuit_momentum(&source.0, &cleared.0, S, false, true, &device).unwrap(),
+            CircuitMomentumTransfer::ClearedPending);
+        assert_eq!(CircuitMomentum::load(&cleared.0, S, &device).unwrap().steps(), 17);
+        let before = Reader::from_file_exact(source.0.join(MOMENTUM)).unwrap().into_tensors().unwrap();
+        let after = Reader::from_file_exact(cleared.0.join(MOMENTUM)).unwrap().into_tensors().unwrap();
+        validate_native_circuit_momentum(&after, S).unwrap();
+        for updated in after {
+            let original = before.iter().find(|tensor| tensor.name == updated.name).unwrap();
+            assert_eq!(updated.param_id, original.param_id);
+            assert_eq!(updated.shape, original.shape);
+            assert_eq!(updated.dtype, original.dtype);
+            if updated.name.starts_with("pending.") {
+                assert!(updated.to_bytes().unwrap().iter().all(|&byte| byte == 0));
+            } else {
+                assert_eq!(&updated.to_bytes().unwrap()[..], &original.to_bytes().unwrap()[..]);
+            }
+        }
+        assert_eq!(checksum(&source.0.join(MOMENTUM)).unwrap(), source_hash);
+        assert_eq!(copy_circuit_momentum(&cleared.0, &copied_clear.0, S, false, true, &device).unwrap(),
+            CircuitMomentumTransfer::Copied);
+        assert_eq!(checksum(&cleared.0.join(MOMENTUM)).unwrap(), checksum(&copied_clear.0.join(MOMENTUM)).unwrap());
+    }
+
+    #[test]
+    fn wave5_migrate_lngram_dilation_changes_only_explicit_stock_values_cpu() {
+        let mut config = json!({"encoder": {"backbone": {
+            "lngram": {"smoothing_dilation": 3},
+            "block_configs": [
+                {"Lngram": {"smoothing_dilation": 3}},
+                {"Lngram": {"smoothing_dilation": 2}},
+                {"Lngram": {"smoothing_dilation": null}},
+                {"Lngram": {}},
+                {"Wavelet": {"smoothing_dilation": 3}}
+            ]
+        }} });
+        let mut expected = config.clone();
+        expected["encoder"]["backbone"]["lngram"]["smoothing_dilation"] = json!(1);
+        expected["encoder"]["backbone"]["block_configs"][0]["Lngram"]["smoothing_dilation"] = json!(1);
+        assert!(migrate_lngram_dilation(&mut config));
+        assert_eq!(config, expected);
+        assert!(!migrate_lngram_dilation(&mut config));
+    }
+
+    #[test]
+    fn wave5_migrate_span_prior_precision_preserves_legacy_fp32_and_explicit_values_cpu() {
+        let mut config = json!({
+            "span_prior": {"max_width": 28},
+            "denoiser": {"precision": dre_core::Precision::Bf16Mixed}
+        });
+        assert!(migrate_span_prior_precision(&mut config));
+        assert_eq!(config["span_prior"], json!({"max_width": 28, "precision": dre_core::Precision::Fp32}));
+        assert!(!migrate_span_prior_precision(&mut config));
+        config["span_prior"]["precision"] = json!(dre_core::Precision::Bf16Mixed);
+        assert!(!migrate_span_prior_precision(&mut config));
+        assert_eq!(config["span_prior"]["precision"], json!(dre_core::Precision::Bf16Mixed));
     }
 }

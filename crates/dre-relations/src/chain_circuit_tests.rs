@@ -1,84 +1,12 @@
 //! Independent f64 enumeration admission for the current slot-local EMPTY joint.
 use burn::prelude::*;
 use crate::chain_circuit::*;
-use crate::chain_oracle::{RawToy,Toy,Tuple};
+use crate::chain_oracle::{Toy,Tuple};
 use crate::plan::{float, int};
 fn device()->Device {Device::ndarray()}
 fn host<const D:usize>(x:Tensor<D>)->Vec<f64>{x.inner().into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()}
 fn close(a:f64,b:f64){assert!((a-b).abs()<3e-5,"{a} vs {b}");}
 fn values(v:&[usize])->FieldEvidence {FieldEvidence::Values(v.to_vec())}
-
-fn tree_probability(toy:&Toy,sequence:&[Tuple],leaf:impl Fn(usize,usize,usize,usize)->f64)->f64 {
-    let mut roots=toy.initial_law();
-    for (slot,tuple) in sequence.iter().enumerate() {
-        if slot>0 {
-            roots=(0..toy.states).map(|state|(0..toy.states).map(|previous|
-                roots[previous]*toy.transfer(slot,previous,state)).sum()).collect();
-        }
-        for (root,mass) in roots.iter_mut().enumerate() {
-            *mass*=leaf(slot,0,root,tuple[0]);
-            if tuple[0]==0 {continue;}
-            for start_field in [1,3] {
-                let arm=(0..toy.states).map(|start| {
-                    let end=(0..toy.states).map(|end|toy.transfer(slot,start,end)
-                        *leaf(slot,start_field+1,end,tuple[start_field+1])).sum::<f64>();
-                    toy.transfer(slot,root,start)*leaf(slot,start_field,start,tuple[start_field])*end
-                }).sum::<f64>();
-                *mass*=arm;
-            }
-        }
-    }
-    roots.into_iter().sum()
-}
-
-impl Toy {
-    pub(crate) fn tree_probability(&self,sequence:&[Tuple])->f64 {
-        tree_probability(self,sequence,|slot,field,state,value|self.leaf(slot,field,state,value))
-    }
-
-    pub(crate) fn tree_log_mass(&self,evidence:&ChainEvidence,condition:&ChainEvidence)->f64 {
-        self.sequences().into_iter().filter(|sequence|Self::contains(evidence,sequence))
-            .map(|sequence|self.tree_probability(&sequence)*self.soft_weight(&sequence,condition)).sum::<f64>().ln()
-    }
-}
-
-impl RawToy {
-    pub(crate) fn tree_probability(&self,tuple:&Tuple)->f64 {
-        tree_probability(&self.toy,&[*tuple],|_,field,state,value| {
-            if field==0 {return self.toy.leaf(0,0,state,value);}
-            let logits=self.byte_logits[field-1];
-            let byte_norm=logits.iter().map(|value|value.exp()).sum::<f64>().ln();
-            let score=|point| {
-                let endpoint=Self::point(point);
-                let log_byte=if point==3 {0.0} else {logits[point]-byte_norm};
-                ((self.toy.potential[field][0][endpoint.token]+log_byte)/self.temperature
-                    +self.toy.table[field][endpoint.token][state]).exp()
-            };
-            score(value)/(0..4).map(score).sum::<f64>()
-        })
-    }
-
-    fn tree_soft_weight(&self,tuple:&Tuple,condition:&ChainEvidence)->f64 {
-        let Some(values)=self.toy.virtual_values.as_ref() else {return 1.0;};
-        (0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden)
-            .map(|field|if field==0 {values[0][0][tuple[0]]} else if tuple[0]==0 {0.0}
-                else {values[field][0][Self::point(tuple[field]).token]+self.byte_soft[field-1][tuple[field]]})
-            .sum::<f64>().exp()
-    }
-
-    pub(crate) fn tree_mass(&self,event:&ChainEvidence,condition:&ChainEvidence)->f64 {
-        self.tuples().iter().filter(|tuple|Self::contains(event,tuple))
-            .map(|tuple|self.tree_probability(tuple)*self.tree_soft_weight(tuple,condition)).sum()
-    }
-
-    pub(crate) fn tree_law(&self,condition:&ChainEvidence)->Vec<(Tuple,f64)> {
-        let total=self.tree_mass(condition,condition);
-        self.tuples().into_iter().filter(|tuple|Self::contains(condition,tuple)).map(|tuple| {
-            let probability=self.tree_probability(&tuple)*self.tree_soft_weight(&tuple,condition)/total;
-            (tuple,probability)
-        }).collect()
-    }
-}
 
 #[test]
 fn wave5a_tree_marginals_reopened_field_and_ffbs_match_scalar_cpu() {

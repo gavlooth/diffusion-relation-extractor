@@ -404,40 +404,50 @@ pub(crate) fn validate_optimizer_inventory(
     Ok(())
 }
 
-/// Native v15 has only ρ and W intrinsic coordinates; EMPTY is an ordinary leaf value.
+/// The native circuit has only ρ and W intrinsic coordinates. EMPTY is an ordinary leaf value.
 pub(crate) const INTRINSIC_PARAMETERS:[&str;2]=["denoiser.chain_circuit.initial","denoiser.chain_circuit.transition"];
+pub(crate) const RETIRED_TRANSITION_RESIDUAL:&str="denoiser.chain_circuit.transition_log_delta";
 pub(crate) fn is_intrinsic_parameter(name:&str)->bool {INTRINSIC_PARAMETERS.contains(&name)}
 
-/// Native coordinates: normalized finite f32 log ρ `[S]` and log W `[S,S]`, no stop tensors.
+/// Native coordinates are finite f32 log ρ `[S]` and log W `[5,S,S]`,
+/// normalized over the destination axis of each row.
 fn validate_intrinsic_weights(model:&[burn::store::burn_pack::Tensor])->Result<(),BundleError> {
-    use burn::store::bridge;
+    use dre_relations::chain_circuit::CHAIN_FIELDS;
     if model.iter().any(|tensor|matches!(tensor.name.as_str(),"denoiser.chain_circuit.stop"|"denoiser.chain_circuit.stop_initial")
         ||tensor.name.starts_with("denoiser.gate_head.stop.")) {
-        return Err(BundleError::Format("native v15 inventory contains retired stop parameters".into()));
+        return Err(BundleError::Format("native inventory contains retired stop parameters".into()));
+    }
+    if model.iter().any(|tensor|tensor.name==RETIRED_TRANSITION_RESIDUAL) {
+        return Err(BundleError::Format("native inventory contains a retired transition residual".into()));
     }
     let find=|name:&str|model.iter().find(|tensor|tensor.name==name)
         .ok_or_else(||BundleError::Format(format!("native model lacks intrinsic {name}")));
     let [initial,transition]=INTRINSIC_PARAMETERS.map(find);
     let (initial,transition)=(initial?,transition?);
     let states=initial.shape.first().copied().unwrap_or(0);
-    if states==0 || !initial.shape.iter().copied().eq([states]) || !transition.shape.iter().copied().eq([states,states]) {
+    if states==0 || !initial.shape.iter().copied().eq([states]) || !transition.shape.iter().copied().eq([CHAIN_FIELDS,states,states]) {
         return Err(BundleError::Format("native intrinsic chain inventory differs".into()));
     }
-    for tensor in [initial,transition] {
-        if tensor.param_id.is_none() || tensor.dtype!=burn::tensor::DType::F32 {
-            return Err(BundleError::Format(format!("invalid native intrinsic parameter {}",tensor.name)));
-        }
-        let data=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?;
-        let mut row_sum=0.0;
-        for (index,value) in data.iter::<f64>().enumerate() {
-            if !value.is_finite() {return Err(BundleError::Format(format!("intrinsic parameter is not finite: {}",tensor.name)));}
-            row_sum+=value.exp();
-            if (index+1)%states==0 {
-                if (row_sum-1.0).abs()>2e-5 {
-                    return Err(BundleError::Format(format!("intrinsic probability row is not normalized: {}",tensor.name)));
-                }
-                row_sum=0.0;
+    validate_intrinsic_rows(initial,states)?;
+    validate_intrinsic_rows(transition,states)
+}
+
+/// Check log probabilities along the last axis after checking the inventory shape.
+pub(crate) fn validate_intrinsic_rows(tensor:&burn::store::burn_pack::Tensor,states:usize)->Result<(),BundleError> {
+    use burn::store::bridge;
+    if states==0 || tensor.param_id.is_none() || tensor.dtype!=burn::tensor::DType::F32 {
+        return Err(BundleError::Format(format!("invalid intrinsic parameter {}",tensor.name)));
+    }
+    let data=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?;
+    let mut row_sum=0.0;
+    for (index,value) in data.iter::<f64>().enumerate() {
+        if !value.is_finite() {return Err(BundleError::Format(format!("intrinsic parameter is not finite: {}",tensor.name)));}
+        row_sum+=value.exp();
+        if (index+1)%states==0 {
+            if (row_sum-1.0).abs()>2e-5 {
+                return Err(BundleError::Format(format!("intrinsic probability row is not normalized: {}",tensor.name)));
             }
+            row_sum=0.0;
         }
     }
     Ok(())
@@ -475,12 +485,13 @@ pub(crate) fn validate_native_optimizer_inventory(
 
 pub(crate) const CIRCUIT_FLOW_PREFIXES:[&str;6]=["positive","negative","reach","pending.positive","pending.negative","pending.reach"];
 
-/// The persisted CircuitMomentum register ABI: twelve ρ/W buffers (including EMA `reach`, WP-2.5)
-/// plus two counters. Native loading never accepts historical stop channels, unknown registers or partial packs.
+/// Twelve flow buffers and two counters. Transition flows retain a separate matrix
+/// per edge, while transition reach retains only the source states of each edge.
 pub(crate) fn validate_native_circuit_momentum(tensors:&[burn::store::burn_pack::Tensor],states:usize)->Result<(),BundleError> {
     use std::collections::BTreeSet;
     use burn::store::bridge;
     use burn::tensor::DType;
+    use dre_relations::chain_circuit::CHAIN_FIELDS;
     if states==0||tensors.len()!=2*CIRCUIT_FLOW_PREFIXES.len()+2 {
         return Err(BundleError::Format("native circuit momentum register inventory differs".into()));
     }
@@ -495,7 +506,9 @@ pub(crate) fn validate_native_circuit_momentum(tensors:&[burn::store::burn_pack:
                 };
                 let shape=match field {
                     "initial"=>tensor.shape.iter().copied().eq([states]),
-                    "transition"=>tensor.shape.iter().copied().eq([states,states]),
+                    "transition" if matches!(prefix,"reach"|"pending.reach") =>
+                        tensor.shape.iter().copied().eq([CHAIN_FIELDS,states]),
+                    "transition"=>tensor.shape.iter().copied().eq([CHAIN_FIELDS,states,states]),
                     _=>false,
                 };
                 if !CIRCUIT_FLOW_PREFIXES.contains(&prefix)||!shape {

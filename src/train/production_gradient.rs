@@ -152,7 +152,7 @@ pub fn clip_neural_gradients_with_group_norms(model:&impl Module,circuit:&dre_re
     let mut idx=group_count;
     let mut norm=if has_neural { let v=f64::from(values[idx]).sqrt(); idx+=1; v } else { 0.0 };
     let mut held_norm=if has_held { f64::from(values[idx]).sqrt() } else { 0.0 };
-    grads.remove::<1>(circuit.initial.id);grads.remove::<2>(circuit.transition.id);
+    grads.remove::<1>(circuit.initial.id);grads.remove::<3>(circuit.transition.id);
     // Overflow fallback matches `clip_neural_gradients` exactly without touching the common fast path.
     if norm.is_infinite() || held_norm.is_infinite() {
         let (grads,exact_norm,exact_held)=clip_neural_gradients(model,circuit,grads,max_norm,unclipped);
@@ -179,7 +179,7 @@ pub fn clip_neural_gradients_with_group_norms(model:&impl Module,circuit:&dre_re
 pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::chain_circuit::ChainCircuit,
     mut grads:GradientsParams,max_norm:f64,unclipped:&[burn::module::ParamId])
     ->(GradientsParams,f64,f64) {
-    grads.remove::<1>(circuit.initial.id);grads.remove::<2>(circuit.transition.id);
+    grads.remove::<1>(circuit.initial.id);grads.remove::<3>(circuit.transition.id);
     struct Hold<'a> { grads:&'a mut GradientsParams,ids:&'a [burn::module::ParamId],held:GradientsParams }
     impl ModuleVisitor for Hold<'_> {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
@@ -246,12 +246,17 @@ pub fn fixture_tokenizer_config()->std::path::PathBuf {
 mod tests {
     use super::*;
     use burn::optim::AdamWConfig;
-    use dre_relations::chain_circuit::{ChainCircuit,ChainCircuitConfig};
+    use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainCircuit,ChainCircuitConfig};
     #[derive(Module,Debug)]
     struct Witness {circuit:ChainCircuit,neural:Param<Tensor<1>>,other:Param<Tensor<1>>}
     fn witness(device:&Device)->Witness {
         Witness{circuit:ChainCircuitConfig::new(2).with_states(2).with_gate_groups(1).init(device),
             neural:Param::from_tensor(Tensor::from_floats([1.0],device)),other:Param::from_tensor(Tensor::from_floats([1.0],device))}
+    }
+    fn first_edge_gradient(value:f32,device:&Device)->Tensor<3> {
+        let mut edges=[[[0.0;2];2];CHAIN_FIELDS];
+        edges[0][0][0]=value;
+        Tensor::from_floats(edges,device)
     }
 
     /// The intrinsic ω (ρ, W) leave the AdamW inventory and the clip norm: Eq.(9) reads
@@ -265,12 +270,12 @@ mod tests {
         let transition_before=model.circuit.transition.val().inner().into_data();
         let mut gradients=GradientsParams::new();
         gradients.register(initial,Tensor::<1>::from_floats([3.0,0.0],&plain));
-        gradients.register(transition,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(transition,first_edge_gradient(12.0,&plain));
         gradients.register(neural,Tensor::<1>::from_floats([4.0],&plain));
         gradients.register(model.other.id,Tensor::<1>::from_floats([3.0],&plain));
         let (gradients,norm,_)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[]);
         assert_eq!(norm,5.0);
-        assert!(gradients.get::<1>(initial).is_none());assert!(gradients.get::<2>(transition).is_none());
+        assert!(gradients.get::<1>(initial).is_none());assert!(gradients.get::<3>(transition).is_none());
         let actual=gradients.get::<1>(neural).unwrap().into_scalar::<f32>();
         assert!((actual-4.0/5.0).abs()<1e-7);
         let mut reference_gradients=GradientsParams::new();
@@ -295,7 +300,7 @@ mod tests {
         let plain=Device::ndarray();let device=plain.clone().autodiff();
         let model=witness(&device);
         let mut gradients=GradientsParams::new();
-        gradients.register(model.circuit.transition.id,Tensor::<2>::from_floats([[4.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(model.circuit.transition.id,first_edge_gradient(4.0,&plain));
         gradients.register(model.neural.id,Tensor::<1>::from_floats([100.0],&plain));
         gradients.register(model.other.id,Tensor::<1>::from_floats([5.0],&plain));
         let (gradients,norm,held_norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[model.neural.id]);
@@ -326,7 +331,7 @@ mod tests {
         let model=witness(&device);
         let mut gradients=GradientsParams::new();
         gradients.register(model.circuit.initial.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
-        gradients.register(model.circuit.transition.id,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(model.circuit.transition.id,first_edge_gradient(12.0,&plain));
         gradients.register(model.neural.id,Tensor::<1>::from_floats([4.0],&plain));
         let groups=group_gradient_norms(&model,&gradients);
         let total=groups.values().map(|norm|norm*norm).sum::<f64>().sqrt();
@@ -344,7 +349,7 @@ mod tests {
         let build=||{
             let mut g=GradientsParams::new();
             g.register(model.circuit.initial.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
-            g.register(model.circuit.transition.id,Tensor::<2>::from_floats([[4.0,0.0],[0.0,0.0]],&plain));
+            g.register(model.circuit.transition.id,first_edge_gradient(4.0,&plain));
             g.register(model.neural.id,Tensor::<1>::from_floats([100.0],&plain));
             g.register(model.other.id,Tensor::<1>::from_floats([5.0],&plain));
             g
@@ -358,7 +363,7 @@ mod tests {
         assert!((fused_norm-ref_norm).abs()<1e-6);
         assert!((fused_held-ref_held).abs()<1e-6);
         assert!(fused_clipped.get::<1>(model.circuit.initial.id).is_none());
-        assert!(fused_clipped.get::<2>(model.circuit.transition.id).is_none());
+        assert!(fused_clipped.get::<3>(model.circuit.transition.id).is_none());
         assert_eq!(fused_clipped.get::<1>(model.neural.id).unwrap().into_scalar::<f32>(),ref_clipped.get::<1>(model.neural.id).unwrap().into_scalar::<f32>());
         assert!((fused_clipped.get::<1>(model.other.id).unwrap().into_scalar::<f32>()-ref_clipped.get::<1>(model.other.id).unwrap().into_scalar::<f32>()).abs()<1e-6);
     }

@@ -293,7 +293,9 @@ impl TripletDenoiserConfig {
                 layer
             },
             pointer_head:PointerHead::new(h,device).with_precision(self.precision),
-            chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(device),
+            chain_circuit:ChainCircuitConfig::new(h)
+                .with_states(self.circuit_states).with_gate_groups(groups).with_precision(self.precision)
+                .init(device),
             gate_head:GateHead {transition:gate(groups*groups),initial:gate(groups)},
             source_query_position:field(),
             // Generous learned count head (replaces R04 fixed 7-feature basis and R05 flat means):

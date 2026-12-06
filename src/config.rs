@@ -19,7 +19,7 @@ pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.
 /// Own-trajectory targets, the rest of the joint event and the trusted count retain unit weight.
 pub const JOINT_WEIGHTING_POLICY:&str="eq7_inverse_t_forward_hidden_survivors_unit_remaining_document_joint_v13";
-pub const CIRCUIT_POLICY:&str="codpula_chain_shared_transition_end_stop_gates_slot_grids_v2";
+pub const CIRCUIT_POLICY:&str="codpula_fact_root_five_intrinsic_edges_v1";
 pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3";
 /// Anemone momentum on the Eq.(9) flows (S2 A.1 "Anemone EM with momentum 0.9").
 pub const CIRCUIT_FLOW_MOMENTUM:f64=0.9;

@@ -285,12 +285,13 @@ fn h149_wiring_step_matches_shared_circuit_at_zero_residual_cpu() {
     let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(&device),&fixture.cache,&fixture.context,
         &fixture.relations,&fixture.domains,&fixture.hidden,&fixture.reference,0.65).unwrap();
     let typed=&step.call;
-    let shared=fixture.head.chain_circuit.call(&fixture.context,&step.heads,0.65);
+    let mut shared=fixture.head.chain_circuit.call(&fixture.context,&step.heads,0.65);
     assert_eq!(typed.gates.dims(),[1,2,5,GROUPS,GROUPS]);
     assert_eq!(values(&typed.gates),values(&shared.gates.clone().expand([1,2,5,GROUPS,GROUPS])));
     let states=fixture.head.chain_circuit.states();
     let shared_weights=shared.log_transition.clone().unsqueeze_dim::<3>(0).expand([5,states,states]);
     assert_eq!(values(typed.role_log_transitions.as_ref().unwrap()),values(&shared_weights));
+    shared.role_log_transitions=None;
 
     let condition=[ChainEvidence::hidden(2)];
     let mut target=condition.clone();
@@ -303,7 +304,7 @@ fn h149_wiring_step_matches_shared_circuit_at_zero_residual_cpu() {
 }
 
 #[test]
-fn h149_wiring_step_registers_typed_gate_and_weight_gradients_cpu() {
+fn h149_wiring_step_differentiates_neural_gates_and_excludes_intrinsic_weights_cpu() {
     let device=Device::cpu().autodiff();
     let mut fixture=fixture(&device);
     set(&mut fixture.head.chain_circuit.endpoint_projection[0].weight,
@@ -319,11 +320,10 @@ fn h149_wiring_step_registers_typed_gate_and_weight_gradients_cpu() {
     let gradients=loss.sum().backward();
     let circuit=&fixture.head.chain_circuit;
     let gates=circuit.transition_gate_delta.bias.as_ref().unwrap().grad(&gradients).expect("typed gate gradient");
-    let weights=circuit.transition_log_delta.grad(&gradients).expect("typed log W gradient");
-    for gradient in [values(&gates),values(&weights)] {
-        assert!(gradient.iter().all(|value|value.is_finite()));
-        assert!(gradient.iter().any(|value|value.abs()>1e-5));
-    }
+    assert!(circuit.transition.grad(&gradients).is_none());
+    let gradient=values(&gates);
+    assert!(gradient.iter().all(|value|value.is_finite()));
+    assert!(gradient.iter().any(|value|value.abs()>1e-5));
 }
 
 #[test]
@@ -694,12 +694,12 @@ fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
             for (index,variable) in variables.iter().enumerate() { if revealed(index) {variable(&mut evidence);} }
             evidence};
         let hidden=ChainEvidence::hidden(2);
-        let full=toy.log_mass(&evidence(&|_|true),&hidden);
+        let full=toy.tree_log_mass(&evidence(&|_|true),&hidden);
         // Mask terms grouped by size: Σ over masks of size k of −log p(x₀^M | x₀^{¬M}).
         let mut by_size=vec![0.0;n+1];
         for mask in 0..1usize<<n {
             let condition=evidence(&|index|mask>>index&1==0);
-            by_size[mask.count_ones() as usize]+=toy.log_mass(&condition,&hidden)-full;
+            by_size[mask.count_ones() as usize]+=toy.tree_log_mass(&condition,&hidden)-full;
         }
         let points=4000;
         let bound=(0..points).map(|index|{let t=(index as f64+0.5)/points as f64;

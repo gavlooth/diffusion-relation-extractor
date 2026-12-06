@@ -31,7 +31,7 @@ use burn::optim::{AdamW,AdamWConfig,ModuleOptimizer,Optimizer};
 use std::sync::LazyLock;
 
 static STOP:AtomicBool=AtomicBool::new(false);
-pub(crate) const CIRCUIT_EXECUTION_IDENTITY: &str = "h149_role_indexed_edges_and_position_residual";
+pub(crate) const CIRCUIT_EXECUTION_IDENTITY: &str = crate::config::CIRCUIT_POLICY;
 pub(crate) const CONTENT_SUPERVISION_POLICY: &str = "h152_exact_gold_alias_union_v1";
 unsafe extern "C" {fn signal(number:i32,handler:extern "C" fn(i32))->usize;}
 extern "C" fn stop(_:i32){STOP.store(true,Ordering::Relaxed);}
@@ -1667,15 +1667,14 @@ mod parameter_group_tests {
         let gate_delta=&circuit.transition_gate_delta;
         let gate_bias=gate_delta.bias.as_ref().unwrap();
         assert!(gates.contains(&gate_delta.weight.id)&&gates.contains(&gate_bias.id));
-        assert!(!gates.contains(&circuit.transition_log_delta.id));
+        assert!(!gates.contains(&circuit.transition.id));
         let mut grads=GradientsParams::new();
         let ones=|dims:[usize;2]|Tensor::<2>::ones(dims,&device)*1e3;
         let head=model.denoiser.relation_head.weight.val();grads.register(model.denoiser.relation_head.weight.id,ones(head.dims()));
         let gate=model.denoiser.gate_head.initial.weight.val();grads.register(model.denoiser.gate_head.initial.weight.id,ones(gate.dims()));
         grads.register(gate_delta.weight.id,ones(gate_delta.weight.val().dims()));
         grads.register(gate_bias.id,Tensor::<1>::ones(gate_bias.val().dims(),&device)*1e3);
-        grads.register(circuit.transition.id,ones(circuit.transition.val().dims()));
-        grads.register(circuit.transition_log_delta.id,Tensor::<3>::ones(circuit.transition_log_delta.val().dims(),&device)*1e3);
+        grads.register(circuit.transition.id,Tensor::<3>::ones(circuit.transition.val().dims(),&device)*1e3);
         grads.register(model.denoiser.soft_evidence.id,Tensor::<1>::ones([2],&device));
         let position_layers=std::iter::once(&circuit.endpoint_position_hidden).chain(&circuit.endpoint_position_out);
         for layer in position_layers.clone() {
@@ -1687,19 +1686,16 @@ mod parameter_group_tests {
         let (grads,_,norm,unclipped_norm)=clip_neural_gradients_with_group_norms(&model,circuit,grads,1.0,&unclipped);
         assert!(unclipped_norm.is_finite()&&unclipped_norm>0.0);
         assert!(norm>1.0);
-        assert!(grads.get::<2>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
+        assert!(grads.get::<3>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
         let host2=|id|grads.get::<2>(id).unwrap().into_data().to_vec::<f32>().unwrap();
         assert!(host2(model.denoiser.gate_head.initial.weight.id).iter().all(|&g|g==1e3),"the gate head is outside the clip");
         assert!(host2(gate_delta.weight.id).iter().all(|&g|g==1e3));
         assert!(grads.get::<1>(gate_bias.id).unwrap().into_data().to_vec::<f32>().unwrap().iter().all(|&g|g==1e3));
         assert!(host2(model.denoiser.relation_head.weight.id).iter().all(|&g|g<1e3),"the network is clipped");
-        let weights=grads.get::<3>(circuit.transition_log_delta.id).unwrap().into_data().to_vec::<f32>().unwrap();
-        assert!(weights.iter().all(|&g|0.0<g&&g<1e3),"the role transition weights use the neural clip");
         assert_eq!(grads.get::<1>(model.denoiser.soft_evidence.id).unwrap().into_data().to_vec::<f32>().unwrap(),vec![1.0,1.0]);
         let kept=retain_gradients(&model,grads,&circuit_first_parameters(&model));
         assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.initial.weight.id).is_none());
         assert!(kept.get::<2>(gate_delta.weight.id).is_none()&&kept.get::<1>(gate_bias.id).is_none());
-        assert!(kept.get::<3>(circuit.transition_log_delta.id).is_none());
         for layer in position_layers {
             assert!(kept.get::<2>(layer.weight.id).is_some());
             if let Some(bias)=&layer.bias {assert!(kept.get::<1>(bias.id).is_some());}

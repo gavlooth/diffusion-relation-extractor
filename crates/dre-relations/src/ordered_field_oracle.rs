@@ -207,25 +207,31 @@ impl Fields {
 #[derive(Clone, Copy)]
 enum Incoming<'a> { State(usize), Initial(&'a [f64]) }
 
-fn transfer(toy: &Toy, sizes: &[usize; CHAIN_FIELDS], slot: usize, input: Incoming<'_>, to: usize) -> Fields {
-    Fields(sizes.iter().enumerate().map(|(f, &n)| (0..n).map(|v| {
-        let first = f == 0;
-        let last = f + 1 == CHAIN_FIELDS;
-        let cols = if last { 1 } else { toy.states };
-        let rows = (0..if first { 1 } else { toy.states }).map(|i| {
-            (0..cols).filter_map(|j| {
-                let dest = if last { to } else { j };
-                let step = if first {
-                    match input {
-                        Incoming::State(source) => toy.transfer(slot, source, dest),
-                        Incoming::Initial(initial) => initial[dest],
-                    }
-                } else { toy.transfer(slot, i, dest) };
-                let p = if first && v == 0 { 0.0 } else { step * toy.leaf(slot, f, dest, v) };
-                (p != 0.0).then_some((j, p))
-            }).collect()
-        }).collect();
-        Matrix { rows, cols }
+fn transfer(toy: &Toy, sizes: &[usize; CHAIN_FIELDS], slot: usize, input: Incoming<'_>, root: usize) -> Fields {
+    let incoming = match input {
+        Incoming::State(source) => toy.transfer(slot, source, root),
+        Incoming::Initial(initial) => initial[root],
+    };
+    Fields(sizes.iter().enumerate().map(|(field, &classes)| (0..classes).map(|value| match field {
+        0 => Matrix::scalar(if value == 0 { 0.0 } else { incoming * toy.leaf(slot, 0, root, value) }),
+        // A start introduces its role's latent state. The end sums out that role,
+        // leaving the next role to read the same fixed fact root.
+        1 | 3 => Matrix {
+            rows: vec![(0..toy.states).filter_map(|start| {
+                let mass = toy.transfer(slot, root, start) * toy.leaf(slot, field, start, value);
+                (mass != 0.0).then_some((start, mass))
+            }).collect()],
+            cols: toy.states,
+        },
+        _ => Matrix {
+            rows: (0..toy.states).map(|start| {
+                let mass = (0..toy.states).map(|end| {
+                    toy.transfer(slot, start, end) * toy.leaf(slot, field, end, value)
+                }).sum::<f64>();
+                if mass == 0.0 { vec![] } else { vec![(0, mass)] }
+            }).collect(),
+            cols: 1,
+        },
     }).collect()).collect())
 }
 

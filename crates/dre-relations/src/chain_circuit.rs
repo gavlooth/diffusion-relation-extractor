@@ -264,11 +264,11 @@ pub struct HeldRows {
 /// Event log probabilities in chain document, slot and field order.
 pub type FieldLogProbabilities = Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>;
 
-/// Eq. (9) expected counts in the initial law and the shared transition.
+/// Eq. (9) expected counts in the initial law and each of the five edge families.
 #[derive(Debug, Clone)]
 pub struct FlowSet {
     pub initial: Tensor<1>,
-    pub transition: Tensor<2>,
+    pub transition: Tensor<3>,
 }
 
 /// F⁺ from target ∧ condition, F⁻ from the condition (S2 Algorithm 2).

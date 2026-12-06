@@ -978,26 +978,13 @@ fn enumerated_suffix(toy:&Toy,evidence:&ChainEvidence,after:usize,state:usize)->
     let (tuples,rest)=(toy.tuples(),toy.slots-after-1);
     let fits=|slot:usize,tuple:&crate::chain_oracle::Tuple|evidence.fields[slot].iter().enumerate()
         .all(|(field,value)|match value {FieldEvidence::Values(values)=>values.contains(&tuple[field]),_=>true});
-    let step=|slot:usize,message:&[f64]|(0..toy.states).map(|to|(0..toy.states).map(|from|message[from]*toy.transfer(slot,from,to)).sum()).collect::<Vec<f64>>();
     let mut total=0.0;
     for code in 0..tuples.len().pow(rest as u32) {
         let tail=(0..rest).map(|k|tuples[code/tuples.len().pow(k as u32)%tuples.len()]).collect::<Vec<_>>();
         if !tail.iter().enumerate().all(|(k,tuple)|fits(after+1+k,tuple)) {continue;}
         let mut message=vec![0.0;toy.states];message[state]=1.0;
         for (k,tuple) in tail.iter().enumerate() {
-            let slot=after+1+k;
-            message=step(slot,&message);
-            for (root,mass) in message.iter_mut().enumerate() {
-                *mass*=toy.leaf(slot,RELATION,root,tuple[RELATION]);
-                if tuple[RELATION]==0 {continue;}
-                for field in [1,3] {
-                    *mass*=(0..toy.states).map(|start| {
-                        let end=(0..toy.states).map(|end|toy.transfer(slot,start,end)*toy.leaf(slot,field+1,end,tuple[field+1]))
-                            .sum::<f64>();
-                        toy.transfer(slot,root,start)*toy.leaf(slot,field,start,tuple[field])*end
-                    }).sum::<f64>();
-                }
-            }
+            message=toy.advance_roots(after+1+k,&message,tuple);
         }
         total+=message.iter().sum::<f64>();
     }
