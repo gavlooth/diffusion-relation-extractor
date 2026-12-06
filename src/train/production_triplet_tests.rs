@@ -168,7 +168,7 @@ fn repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu(){
     let (no_relation,none)=(0,9);
     let condition=ChainEvidence::hidden(4);
     let placed=vec![Some((0,0)),None,None,None];
-    let partial=content_target(&condition,&placed,&gold,Vec::new(),false,no_relation,none);
+    let partial=content_target(&condition,&placed,&gold,Vec::new(),false,no_relation,none).unwrap();
     let repeat=TupleSet{relations:vec![1],subjects:vec![[point(0,0),point(1,0)],[point(2,0),point(2,1)]],objects:vec![[point(3,0),point(4,0)]]};
     assert_eq!(partial.excluded_slots,3);
     assert_eq!(partial.empties,0,"partial records keep unknown slots unlabelled");
@@ -181,16 +181,138 @@ fn repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu(){
     let other=[2,5,5,6,6];
     assert!(!(1..4).any(|slot|partial.joint.absent_at(slot).any(|set|set.relations.contains(&other[0]))));
     // Complete record: exactly the earlier event (EMPTY on unmatched slots, no exclusion).
-    let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,none);
+    let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,none).unwrap();
     assert!(trusted.joint.slot_absent.is_empty());assert_eq!((trusted.empties,trusted.excluded_slots),(3,0));
     for slot in 1..4 {assert_eq!(trusted.joint.fields[slot][0],FieldEvidence::Values(vec![no_relation]));}
     // Nothing placed: no exclusion; an unmatched slot with a revealed relation is left as it is.
-    let none_placed=content_target(&condition,&[None,None,None,None],&gold,Vec::new(),false,no_relation,none);
+    let none_placed=content_target(&condition,&[None,None,None,None],&gold,Vec::new(),false,no_relation,none).unwrap();
     assert_eq!((none_placed.excluded_slots,none_placed.joint.clone()),(0,condition.clone()));
     let mut revealed=condition.clone();revealed.fields[2][0]=FieldEvidence::Values(vec![1]);
-    let kept=content_target(&revealed,&placed,&gold,Vec::new(),false,no_relation,none);
+    let kept=content_target(&revealed,&placed,&gold,Vec::new(),false,no_relation,none).unwrap();
     assert_eq!(kept.excluded_slots,2);assert!(kept.joint.slot_absent(2).is_empty());
 }
+#[test]
+fn h152_target_role_pair_projection_and_singleton_cpu() {
+    let point = |token, byte_offset| PointerEndpoint { token, byte_offset };
+    let subjects = [[point(0, 0), point(0, 1)], [point(1, 0), point(1, 1)], [point(2, 0), point(2, 1)]];
+    let object = [point(3, 0), point(3, 1)];
+    let alternative = |label, subject: EndpointPair| RawAlternative {
+        tokens: [label, subject[0].token, subject[1].token, object[0].token, object[1].token],
+        bytes: [subject[0].byte_offset, subject[1].byte_offset, object[0].byte_offset, object[1].byte_offset],
+    };
+    let gold = [
+        GoldTriplet { entity_triple: [0, 1, 1], label: 1,
+            alternatives: subjects.into_iter().chain([subjects[0]]).map(|pair| alternative(1, pair)).collect() },
+        GoldTriplet { entity_triple: [2, 1, 2], label: 2, alternatives: vec![alternative(2, subjects[1])] },
+    ];
+    let mut condition = ChainEvidence::hidden(2);
+    condition.supplied_endpoint_mentions = Some(vec![subjects[0], subjects[1], object]);
+    condition.fields[0][1] = FieldEvidence::EndpointValues(subjects.map(|pair| pair[0]).to_vec());
+    let original = condition.clone();
+    let placed = [Some((0, 0)), Some((1, 0))];
+    let target = content_target(&condition, &placed, &gold, Vec::new(), false, 0, 4).unwrap();
+    assert_eq!(condition, original);
+    assert!(!target.joint.ordered_endpoints);
+    assert_eq!(target.positive_fields, 9);
+    assert_eq!(target.joint.endpoint_pairs(0, 0), Some(&subjects[..2]));
+    assert_eq!(target.joint.endpoint_pairs(0, 1), None);
+    assert_eq!(target.joint.fields[0][3], FieldEvidence::EndpointValues(vec![object[0]]));
+    assert_eq!(target.joint.fields[0][4], FieldEvidence::EndpointValues(vec![object[1]]));
+    let (forward, fields) = forward_hidden_target(&condition, &target.joint, 1);
+    assert_eq!(fields, 4);
+    assert_eq!(forward.fields[0][1], condition.fields[0][1]);
+    assert_eq!(forward.fields[0][2], FieldEvidence::EndpointValues(vec![subjects[0][1], subjects[1][1]]));
+    assert_eq!(forward.fields[1], condition.fields[1]);
+    assert!(forward.slot_endpoint_pairs.is_empty());
+
+    condition.fields[0][1] = FieldEvidence::EndpointValues(vec![subjects[0][0], subjects[2][0]]);
+    let singleton = content_target(&condition, &placed, &gold, Vec::new(), false, 0, 4).unwrap();
+    assert!(singleton.joint.slot_endpoint_pairs.is_empty());
+    assert_eq!(singleton.joint.fields[0][1], FieldEvidence::EndpointValues(vec![subjects[0][0]]));
+    assert_eq!(singleton.joint.fields[0][2], FieldEvidence::EndpointValues(vec![subjects[0][1]]));
+    condition.fields[0][1] = FieldEvidence::EndpointValues(vec![subjects[2][0]]);
+    let error = content_target(&condition, &placed, &gold, Vec::new(), false, 0, 4).err().unwrap();
+    assert!(error.contains("no compatible subject span at slot 0"));
+}
+
+#[test]
+fn h152_target_exact_event_and_token_diagnostic_oracle_cpu() {
+    use dre_relations::chain_circuit::{ByteConditionals, ChainCircuitConfig, HeadOutputs, SlotQuery};
+
+    let device = Device::cpu();
+    device.seed(152);
+    let (mut example, config) = example();
+    let span = |start, end, text: &str| crate::data::Span { start, end, text: text.into(), annotation_surfaceform: None };
+    example.record.text = "ab".into();
+    example.record.entities[0].mentions = vec![span(0, 1, "a"), span(1, 2, "b")];
+    example.record.entities[1].mentions = vec![span(0, 2, "ab")];
+    let layout = DocumentLayout::one_document_per_row(&[2], 2);
+    let plan = SlotPlan::queries(&layout, &[vec![1]]).unwrap();
+    let source = SourcePointerDocument { row: 0, document: 0, first_token: 0, text: "ab", token_offsets: &[(0, 1), (1, 2)] };
+    let features = Tensor::<3>::from_floats([[[0.3, -0.5], [0.7, 0.1]]], &device);
+    let context = SourcePointerContext::new(&plan, features, &[source], Tensor::zeros([2], &device)).unwrap();
+    let reference = FieldReference::new(&plan, &context).unwrap();
+    let document = Document { example: 0, row: 0, document: 0, first_token: 0 };
+    let gold = gold_triplets(&example, &config, &context, &document).unwrap();
+    let no_relation = config.no_relation_label();
+    let point = |token, byte_offset| PointerEndpoint { token, byte_offset };
+    let subject_pairs = [[point(0, 0), point(0, 1)], [point(0, 0), point(1, 0)],
+        [point(0, 1), point(1, 1)], [point(1, 0), point(1, 1)]];
+    let object = [point(0, 0), point(1, 1)];
+    let exact = |point| FieldEvidence::EndpointValues(vec![point]);
+    let mut condition = ChainEvidence::hidden(1);
+    condition.fields[0][3] = exact(object[0]);
+    let target = content_target(&condition, &[Some((0, 0))], &gold, Vec::new(), true, no_relation, context.none).unwrap().joint;
+    assert_eq!(target.endpoint_pairs(0, 0), Some(subject_pairs.as_slice()));
+    for selected in 0..gold[0].alternatives.len() {
+        let same_target = content_target(&condition, &[Some((0, selected))], &gold, Vec::new(), true, no_relation, context.none).unwrap();
+        assert_eq!(target, same_target.joint);
+    }
+    let coarse = token_content_target(&condition, &target, &reference, 0).unwrap();
+    assert_eq!(coarse.fields[0][3], exact(object[0]));
+    assert_eq!(coarse.fields[0][4], FieldEvidence::Values(vec![1]));
+
+    let circuit = ChainCircuitConfig::new(2).with_states(2).with_gate_groups(1).init(&device);
+    let heads = HeadOutputs {
+        relations: Tensor::zeros([2, 2], &device), relation_log_potential: Tensor::zeros([1, 1, 2], &device), no_relation,
+        endpoint_log_potential: std::array::from_fn(|_| Tensor::zeros([1, 1, 3], &device)),
+        byte_conditionals: ByteConditionals { queries: Tensor::zeros([4, 1, context.byte_classes], &device),
+            source: Tensor::zeros([1, 3, context.byte_classes], &device) },
+        transition_log_gates: Tensor::zeros([1, 1, 1, 1], &device), initial_log_gates: Tensor::zeros([1, 1, 1], &device),
+        virtual_evidence: None,
+    };
+    let call = circuit.call(&context, &heads, 1.0);
+    let query = |subject: EndpointPair, end| SlotQuery { slot: 0,
+        evidence: [FieldEvidence::Values(vec![gold[0].label]), exact(subject[0]), exact(subject[1]), exact(object[0]), exact(end)],
+        condition: condition.fields[0].clone() };
+    let exact_terms = subject_pairs.map(|pair| query(pair, object[1]));
+    let mut token_terms = Vec::new();
+    for (start_token, end_token) in [(0, 0), (0, 1), (1, 1)] {
+        for start_byte in 0..=1 {
+            for end_byte in 0..=1 {
+                for object_byte in 0..=1 {
+                    token_terms.push(query([point(start_token, start_byte), point(end_token, end_byte)], point(1, object_byte)));
+                }
+            }
+        }
+    }
+    let evidence = std::slice::from_ref(&condition);
+    let nll = |event: &ChainEvidence| f64::from(host(call.event_nll(std::slice::from_ref(event), evidence))[0]);
+    let enumerated_nll = |terms: &[SlotQuery]| {
+        let laws = call.slot_queries(evidence, 0, terms, &[]);
+        laws.log_condition[0] - laws.log_evidence.iter().map(|value| value.exp()).sum::<f64>().ln()
+    };
+    let exact_nll = nll(&target);
+    let coarse_nll = nll(&coarse);
+    assert!((exact_nll - enumerated_nll(&exact_terms)).abs() < 3e-5);
+    assert!((coarse_nll - enumerated_nll(&token_terms)).abs() < 3e-5);
+    assert!(exact_nll > coarse_nll);
+    let (forward, fields) = forward_hidden_target(&condition, &target, 1);
+    assert_eq!(fields, 4);
+    assert_eq!(forward.endpoint_pairs(0, 0), target.endpoint_pairs(0, 0));
+    assert!((nll(&forward) - exact_nll).abs() < 3e-5);
+}
+
 #[test]
 fn trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu(){
     let (mut example,config)=example();
@@ -544,7 +666,7 @@ fn h154_label_regression_complete_newborn_displacement_cpu() {
         true,
         1,
         after.tokens(),
-    );
+    ).unwrap();
     assert_eq!(content.joint.fields[0][0], FieldEvidence::Values(vec![1]));
     let mut targets = [[None; CHAIN_FIELDS]; 2];
     complete_remask_targets(
@@ -857,8 +979,8 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
         [Some(0usize),None,Some(1)].into_iter().chain(std::iter::repeat_n(None,after-before)).collect::<Vec<_>>());
     let span=|token|[PointerEndpoint{token,byte_offset:0},PointerEndpoint{token,byte_offset:1}];
     let negative=TupleSet{relations:vec![1],subjects:vec![span(0)],objects:vec![span(1)]};
-    let partial=content_target(&condition,&placed,&gold,vec![negative.clone()],false,no_relation,context.none);
-    let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,context.none);
+    let partial=content_target(&condition,&placed,&gold,vec![negative.clone()],false,no_relation,context.none).unwrap();
+    let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,context.none).unwrap();
     assert_eq!(partial.joint.absent,vec![negative]);
     assert_eq!((partial.empties,trusted.empties),(0,after-2));
     for (slot,placement) in placed.iter().enumerate(){
@@ -871,16 +993,21 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
         assert!(target.joint.fields.iter().flatten().any(|f|matches!(f,FieldEvidence::EndpointValues(_))));
         // Partition one token event into its exact legal byte outcomes. Checked
         // negatives may give those outcomes different weights even within one token.
-        let [field,slot,token,_]=target.byte_points[0];
         let mut event=target.joint;
+        let (slot,field,token)=event.fields.iter().enumerate().find_map(|(slot,fields)|
+            fields.iter().enumerate().find_map(|(field,evidence)|match evidence {
+                FieldEvidence::EndpointValues(points) if matches!(condition.fields[slot][field], FieldEvidence::Hidden) =>
+                    Some((slot,field,points[0].token)),
+                _=>None,
+            })).unwrap();
         let evidence=std::slice::from_ref(&condition);
         let nll=|event:&ChainEvidence|f64::from(host(post.call.event_nll(std::slice::from_ref(event),evidence).inner())[0]);
         let exact=nll(&event);
-        event.fields[slot][field+1]=FieldEvidence::Values(vec![token]);
+        event.fields[slot][field]=FieldEvidence::Values(vec![token]);
         let coarse=nll(&event);
         let mut total=0.0;
         for &point in post_ref.legal_pairs(slot).iter().filter(|p|p.token==token) {
-            event.fields[slot][field+1]=FieldEvidence::EndpointValues(vec![point]);
+            event.fields[slot][field]=FieldEvidence::EndpointValues(vec![point]);
             total+=(coarse-nll(&event)).exp();
         }
         assert!(exact.is_finite() && exact>=coarse-1e-5 && (total-1.0).abs()<1e-4,
@@ -910,11 +1037,12 @@ fn forward_hidden_partition_keeps_newborns_and_exclusions_at_unit_weight_cpu(){
     condition.fields[0][0]=FieldEvidence::Values(vec![1]);
     let negative=TupleSet{relations:vec![2],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
     for complete in [false,true] {
-        let full=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,0,2);
+        let full=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,0,2).unwrap();
         let original=full.joint.clone();
         let (bound,fields)=forward_hidden_target(&condition,&full.joint,1);
         assert_eq!(fields,4);
         assert_eq!(bound.fields[0],full.joint.fields[0],"exact byte targets retained");
+        assert_eq!(bound.endpoint_pairs(0,0),full.joint.endpoint_pairs(0,0));
         assert_eq!(&bound.fields[1..],&condition.fields[1..],"newborn and spare slots excluded from B");
         assert_eq!(bound.absent,condition.absent,"checked negatives remain in the remainder");
         assert_eq!(bound.slot_absent,condition.slot_absent,"repeat alias unions remain in the remainder");
@@ -988,7 +1116,7 @@ fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
     assert!(matches!(observed.fields[0][2],FieldEvidence::EndpointValues(_)));
     let gold=[GoldTriplet{entity_triple:[0,1,0],label:0,alternatives:vec![clean]},
         GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![hidden_clean]}];
-    let target=content_target(&condition,&[Some((0,0)),Some((1,0))],&gold,Vec::new(),false,2,context.none);
+    let target=content_target(&condition,&[Some((0,0)),Some((1,0))],&gold,Vec::new(),false,2,context.none).unwrap();
     assert_eq!(target.positive_fields,9);
     let mut expected_target=expected_condition.clone();
     for (field,endpoint) in expected_target.fields[0][1..].iter_mut().zip(ends) {
@@ -1037,7 +1165,7 @@ fn forward_hidden_chain_rule_matches_neural_gradients_and_intrinsic_flows_cpu(){
         GoldTriplet{entity_triple:[1,0,1],label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
     let condition=ChainEvidence::hidden(3);
     let negative=TupleSet{relations:vec![1],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
-        let target=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,2,context.none);
+        let target=content_target(&condition,&[Some((0,0)),Some((1,0)),None],&gold,vec![negative.clone()],complete,2,context.none).unwrap();
         let (bound,fields)=forward_hidden_target(&condition,&target.joint,if own {0} else {1});
         assert_eq!(fields,if own {0} else {5});
         let (targets,conditions,bounds)=([target.joint],[condition.clone()],[bound]);

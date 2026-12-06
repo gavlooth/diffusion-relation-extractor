@@ -1,5 +1,6 @@
 use super::*;
 use dre_core::DocumentLayout;
+use crate::chain_circuit::RELATION;
 use crate::field_state::{FieldConstraint,FieldReference,MaskedState};
 use crate::plan::float;
 use crate::pointer::PointerEndpoint;
@@ -178,6 +179,55 @@ fn head_shapes(device:&Device) {
 }
 #[test]
 fn head_shapes_cube_cpu() {head_shapes(&Device::cpu());}
+
+#[test]
+fn h149_wiring_step_matches_shared_circuit_at_zero_residual_cpu() {
+    let device=Device::cpu();
+    let mut fixture=fixture(&device);
+    set(fixture.head.gate_head.transition.bias.as_mut().unwrap(),float(vec![0.4,-0.5,-0.2,0.3],[4],&device));
+    let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(&device),&fixture.cache,&fixture.context,
+        &fixture.relations,&fixture.domains,&fixture.hidden,&fixture.reference,0.65).unwrap();
+    let typed=&step.call;
+    let shared=fixture.head.chain_circuit.call(&fixture.context,&step.heads,0.65);
+    assert_eq!(typed.gates.dims(),[1,2,5,GROUPS,GROUPS]);
+    assert_eq!(values(&typed.gates),values(&shared.gates.clone().expand([1,2,5,GROUPS,GROUPS])));
+    let states=fixture.head.chain_circuit.states();
+    let shared_weights=shared.log_transition.clone().unsqueeze_dim::<3>(0).expand([5,states,states]);
+    assert_eq!(values(typed.role_log_transitions.as_ref().unwrap()),values(&shared_weights));
+
+    let condition=[ChainEvidence::hidden(2)];
+    let mut target=condition.clone();
+    target[0].fields[0][RELATION]=FieldEvidence::Values(vec![0]);
+    target[0].fields[0][1]=FieldEvidence::EndpointValues(vec![PointerEndpoint{token:0,byte_offset:0}]);
+    target[0].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
+    target[0].fields[1][4]=FieldEvidence::EndpointValues(vec![PointerEndpoint{token:1,byte_offset:1}]);
+    close_named("typed warm-start event",&values(&typed.event_nll(&target,&condition)),
+        &values(&shared.event_nll(&target,&condition)),1e-6);
+}
+
+#[test]
+fn h149_wiring_step_registers_typed_gate_and_weight_gradients_cpu() {
+    let device=Device::cpu().autodiff();
+    let mut fixture=fixture(&device);
+    set(&mut fixture.head.chain_circuit.endpoint_projection[0].weight,
+        float(vec![1.0,1.2,-1.0,-0.8,-0.4,-0.3,0.5,0.6],[2,4],&device));
+    let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(&device),&fixture.cache,&fixture.context,
+        &fixture.relations,&fixture.domains,&fixture.hidden,&fixture.reference,1.0).unwrap();
+    let condition=[ChainEvidence::hidden(2)];
+    let mut target=condition.clone();
+    target[0].fields[0][RELATION]=FieldEvidence::Values(vec![0]);
+    target[0].fields[0][1]=FieldEvidence::EndpointValues(vec![PointerEndpoint{token:0,byte_offset:0}]);
+    let loss=step.call.event_nll(&target,&condition);
+    assert!(values(&loss)[0].is_finite());
+    let gradients=loss.sum().backward();
+    let circuit=&fixture.head.chain_circuit;
+    let gates=circuit.transition_gate_delta.bias.as_ref().unwrap().grad(&gradients).expect("typed gate gradient");
+    let weights=circuit.transition_log_delta.grad(&gradients).expect("typed log W gradient");
+    for gradient in [values(&gates),values(&weights)] {
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        assert!(gradient.iter().any(|value|value.abs()>1e-5));
+    }
+}
 
 #[test]
 fn remask_logits_start_near_zero_and_reuse_the_preopening_posterior_cpu() {
@@ -592,7 +642,8 @@ fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
     let relation_potential=values(&call.potentials[0]);let relation_table=values(&call.tables[0]);
     for z in 0..states {let weights=(0..LABELS).map(|r|(f64::from(relation_potential[r])*f64::from(gamma)+f64::from(relation_table[r*states+z])).exp()).collect::<Vec<_>>();
         rho[z]*=weights.iter().enumerate().filter(|(r,_)|*r!=NO_RELATION).map(|(_,v)|v).sum::<f64>()/weights.iter().sum::<f64>();}
-    let weights=values(&call.log_transition);let gates=values(&call.gates);let mut entry=vec![0.0;states];
+    let weights=values(&call.role_log_transitions.as_ref().unwrap().clone().narrow(0,1,1));
+    let gates=values(&call.gates.clone().narrow(2,1,1));let mut entry=vec![0.0;states];
     for from in 0..states {let row=(0..states).map(|to|f64::from(weights[from*states+to]).exp()*f64::from(gates[(from/block)*groups+to/block])).collect::<Vec<_>>();
         let total=row.iter().sum::<f64>();for to in 0..states {entry[to]+=rho[from]*row[to]/total;}}
     let table=values(&call.tables[1]);let psi=values(&step.heads.endpoint_log_potential[0]);

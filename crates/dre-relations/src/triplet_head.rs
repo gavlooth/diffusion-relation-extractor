@@ -741,7 +741,7 @@ impl TripletDenoiser {
         let _component=dre_core::profile::component("triplet_network",||context.values.device());
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
         let projected=cache.prepared_extraction.as_ref().map(|source|&source.tables);
-        let call=self.chain_circuit.call_with_source(context,&outputs.heads,temperature,projected);
+        let call=self.chain_circuit.call_with_source_and_hidden(context,&outputs.heads,temperature,projected,&outputs.hidden);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
             soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,remask_logits:None,
             doc_relays:cache.projected_relays.clone(),doc_offsets:cache.doc_offsets.clone(),

@@ -232,7 +232,7 @@ fn drawn_alias(seed:u64,key:u64,fact:usize,aliases:usize)->usize {
 /// reaches the level, in that order, so slot i holds the fact with the i-th highest lifetime.
 fn forward_slots(gold:&[GoldTriplet],order:&[(usize,f64)],level:f64,seed:u64,key:u64)->Vec<Survivor>{
     order.iter().map_while(|&(fact,tau)|(tau>=level).then(||{
-        // Simplification T02 (task adaptation): each surviving fact samples one legal mention-alias realization; the target is not marginalized over its aliases.
+        // Simplification T02 (task adaptation): corruption draws one concrete legal mention alias.
         let alias=drawn_alias(seed,key,fact,gold[fact].alternatives.len());
         let uniforms:[f64;CHAIN_FIELDS]=std::array::from_fn(|field|f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE)));
         let reveal=uniforms.map(|uniform|uniform>=level/tau);
@@ -574,7 +574,7 @@ fn own_coverage(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
 /// values no fact moves (the comment at the loop).
 /// A slot takes its fact under the keyed alias draw over the aliases it can hold.
 /// The D9 report places gold facts on a decoding frame by the own-trajectory rule (`gold_likelihood`).
-// Simplification T03 (task adaptation): a document's facts have no fixed positions, so the forward draw's lifetime order says which slot is taught which fact; each occurrence scores that one placement, with one alias per placed fact, under the exact joint, not an expectation over placements.
+// Simplification T03 (task adaptation): facts have no fixed positions. The lifetime draw picks which fact each slot learns.
 fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet],order:&[(usize,f64)],
     survivors:Option<&[Survivor]>,seed:u64,key:u64)->Vec<Option<(usize,usize)>>{
     let first=owners.start;
@@ -721,25 +721,37 @@ fn supplied_condition(mut evidence: ChainEvidence, state: &MaskedState, document
 
 struct ContentTarget {
     joint:ChainEvidence,
-    /// Coordinates for the byte-NLL diagnostic only. The objective's event already includes them.
-    byte_points:Vec<[usize;4]>,
     positive_fields:usize,
     empties:usize,
     /// Unmatched slots of a partly labelled record whose event excludes the placed facts.
     excluded_slots:usize,
 }
 
+const ROLE_FIELDS: [[usize; 2]; 2] = [[1, 2], [3, 4]];
+type EndpointPair = [PointerEndpoint; 2];
+
 /// A placed fact as one tuple set: its relation × every alias's subject pair × every alias's object
 /// pair (all of them name the same entity pair, so the product holds only that fact).
-fn placed_tuples(fact:&GoldTriplet)->TupleSet{
-    let mut set=TupleSet{relations:Vec::new(),subjects:Vec::new(),objects:Vec::new()};
+fn placed_tuples(fact: &GoldTriplet) -> TupleSet {
+    let (mut subjects, mut objects) = (BTreeSet::new(), BTreeSet::new());
     for alias in &fact.alternatives {
-        let ends=GoldTriplet::assignment(alias).endpoints;
-        if !set.relations.contains(&alias.tokens[0]){set.relations.push(alias.tokens[0]);}
-        if !set.subjects.contains(&[ends[0],ends[1]]){set.subjects.push([ends[0],ends[1]]);}
-        if !set.objects.contains(&[ends[2],ends[3]]){set.objects.push([ends[2],ends[3]]);}
+        let [ss, se, os, oe] = GoldTriplet::assignment(alias).endpoints;
+        subjects.insert([ss, se]);
+        objects.insert([os, oe]);
     }
-    set
+    TupleSet { relations: vec![fact.label], subjects: subjects.into_iter().collect(), objects: objects.into_iter().collect() }
+}
+
+fn endpoint_in(evidence: &FieldEvidence, point: PointerEndpoint) -> bool {
+    match evidence {
+        FieldEvidence::Hidden => true,
+        FieldEvidence::Values(tokens) => tokens.contains(&point.token),
+        FieldEvidence::EndpointValues(points) => points.contains(&point),
+    }
+}
+
+fn role_hidden(condition: &ChainEvidence, slot: usize, role: usize) -> [bool; 2] {
+    ROLE_FIELDS[role].map(|field| matches!(condition.fields[slot][field], FieldEvidence::Hidden))
 }
 
 /// The clean event of one row. A placed slot takes its fact. An unmatched slot is EMPTY on a
@@ -748,24 +760,45 @@ fn placed_tuples(fact:&GoldTriplet)->TupleSet{
 /// are excluded at that slot only.
 // Simplification T06 (design choice): partial records supervise placed known facts and exclusions only; gold facts that never receive a slot have no direct content-field loss (count supervision is trusted-only).
 fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:&[GoldTriplet],
-    absent:Vec<TupleSet>,complete:bool,no_relation:usize,none:usize)->ContentTarget{
+    absent:Vec<TupleSet>,complete:bool,no_relation:usize,none:usize)->Result<ContentTarget,String>{
     let mut joint=condition.clone();
-    let mut byte_points=Vec::new();
     let (mut positive_fields,mut empties,mut excluded_slots)=(0,0,0);
     joint.absent=absent;
-    let repeats=if complete {Vec::new()} else {
-        placed.iter().flatten().map(|&(fact,_)|fact).collect::<BTreeSet<_>>().into_iter().map(|fact|placed_tuples(&gold[fact])).collect::<Vec<_>>()
-    };
+    let tuples = placed.iter().flatten().map(|&(fact, _)| fact).collect::<BTreeSet<_>>().into_iter()
+        .map(|fact| (fact, placed_tuples(&gold[fact]))).collect::<BTreeMap<_, _>>();
+    let repeats = if complete { Vec::new() } else { tuples.values().cloned().collect::<Vec<_>>() };
+    let supplied = condition.supplied_endpoint_mentions.as_ref().map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
     for (slot,&placement) in placed.iter().enumerate() {
-        if let Some((fact,index))=placement {
-            let alias=&gold[fact].alternatives[index];
-            for (field, &value) in alias.tokens.iter().enumerate() {
-                if !matches!(condition.fields[slot][field],FieldEvidence::Hidden){continue;}
-                joint.fields[slot][field]=if field==0{FieldEvidence::Values(vec![value])}else{
-                    FieldEvidence::EndpointValues(vec![PointerEndpoint{token:value,byte_offset:alias.bytes[field-1]}])
-                };
-                positive_fields+=1;
-                if field>0 && value!=none {byte_points.push([field-1,slot,value,alias.bytes[field-1]]);}
+        if let Some((fact,_))=placement {
+            let label = gold[fact].label;
+            match &condition.fields[slot][0] {
+                FieldEvidence::Hidden => positive_fields += 1,
+                FieldEvidence::Values(labels) if labels.contains(&label) => (),
+                _ => return Err(format!("gold fact {:?} has no compatible relation at slot {slot}", gold[fact].entity_triple)),
+            }
+            joint.fields[slot][0]=FieldEvidence::Values(vec![label]);
+            let tuple = &tuples[&fact];
+            for (role, candidates) in [&tuple.subjects, &tuple.objects].into_iter().enumerate() {
+                let fields = ROLE_FIELDS[role];
+                let retained = condition.endpoint_pairs(slot, role).map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
+                let pairs = candidates.iter().copied().filter(|pair| {
+                    supplied.as_ref().is_none_or(|domain| domain.contains(pair))
+                        && retained.as_ref().is_none_or(|domain| domain.contains(pair))
+                        && fields.iter().zip(pair).all(|(&field, &point)| point.token != none
+                            && endpoint_in(&condition.fields[slot][field], point))
+                }).collect::<Vec<_>>();
+                if pairs.is_empty() {
+                    let name = if role == 0 { "subject" } else { "object" };
+                    return Err(format!("gold fact {:?} has no compatible {name} span at slot {slot}", gold[fact].entity_triple));
+                }
+                positive_fields += role_hidden(condition, slot, role).into_iter().filter(|&hidden| hidden).count();
+                if let [pair] = pairs.as_slice() {
+                    for (field, &point) in fields.into_iter().zip(pair) {
+                        joint.fields[slot][field] = FieldEvidence::EndpointValues(vec![point]);
+                    }
+                } else {
+                    joint.set_slot_endpoint_pairs(slot, role, pairs);
+                }
             }
         } else if complete {
             joint.fields[slot][0]=FieldEvidence::Values(vec![no_relation]);empties+=1;
@@ -774,7 +807,11 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
             joint.slot_absent[slot]=repeats.clone();excluded_slots+=1;
         }
     }
-    ContentTarget{joint,byte_points,positive_fields,empties,excluded_slots}
+    Ok(ContentTarget{joint,positive_fields,empties,excluded_slots})
+}
+
+fn added_role_pairs<'a>(condition: &ChainEvidence, target: &'a ChainEvidence, slot: usize, role: usize) -> Option<&'a [EndpointPair]> {
+    target.endpoint_pairs(slot, role).filter(|pairs| Some(*pairs) != condition.endpoint_pairs(slot, role))
 }
 
 /// B contains only the original forward survivors' hidden clean fields. The full event T
@@ -782,18 +819,83 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
 /// must use the original condition C: making B the API's condition would also change soft
 /// evidence selection and the prescribed gradients of revealed fields.
 fn forward_hidden_target(condition:&ChainEvidence,target:&ChainEvidence,survivors:usize)->(ChainEvidence,usize){
-    let mut bound=condition.clone();
+    let mut projected=condition.clone();
     let mut fields=0;
     for slot in 0..survivors {
         for field in 0..CHAIN_FIELDS {
             if matches!(condition.fields[slot][field],FieldEvidence::Hidden)
                 && !matches!(target.fields[slot][field],FieldEvidence::Hidden) {
-                bound.fields[slot][field]=target.fields[slot][field].clone();
+                projected.fields[slot][field]=target.fields[slot][field].clone();
                 fields+=1;
             }
         }
+        for (role, role_fields) in ROLE_FIELDS.into_iter().enumerate() {
+            let Some(pairs) = added_role_pairs(condition, target, slot, role) else { continue; };
+            let hidden = role_hidden(condition, slot, role);
+            if hidden == [true, true] {
+                projected.set_slot_endpoint_pairs(slot, role, pairs.to_vec());
+            } else if let Some(side) = hidden.iter().position(|&hidden| hidden) {
+                let points = pairs.iter().map(|pair| pair[side]).collect::<BTreeSet<_>>();
+                projected.fields[slot][role_fields[side]] = FieldEvidence::EndpointValues(points.into_iter().collect());
+            }
+            fields += hidden.into_iter().filter(|&hidden| hidden).count();
+        }
     }
-    (bound,fields)
+    (projected,fields)
+}
+
+/// The byte diagnostic replaces newly scored bytes with their token classes. Held
+/// endpoints stay exact and a coupled role still contains only its gold token pairs.
+fn token_content_target(condition: &ChainEvidence, target: &ChainEvidence, reference: &FieldReference, first_owner: usize)
+    -> Option<ChainEvidence> {
+    let mut coarse = None;
+    let mut by_token = None;
+    let supplied = condition.supplied_endpoint_mentions.as_ref().map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
+    for (slot, target_fields) in target.fields.iter().enumerate() {
+        for (role, fields) in ROLE_FIELDS.into_iter().enumerate() {
+            let hidden = role_hidden(condition, slot, role);
+            if hidden == [false, false] { continue; }
+            if let Some(pairs) = added_role_pairs(condition, target, slot, role) {
+                let aliases = by_token.get_or_insert_with(|| {
+                    let mut aliases = BTreeMap::<usize, Vec<PointerEndpoint>>::new();
+                    for &point in reference.legal_pairs(first_owner) {
+                        aliases.entry(point.token).or_default().push(point);
+                    }
+                    aliases
+                });
+                let signatures = pairs.iter().map(|pair| std::array::from_fn(|side| {
+                    let mut point = pair[side];
+                    if hidden[side] { point.byte_offset = 0; }
+                    point
+                })).collect::<BTreeSet<EndpointPair>>();
+                let retained = condition.endpoint_pairs(slot, role).map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
+                let mut expanded = Vec::new();
+                for signature in signatures {
+                    let points = |side: usize| if hidden[side] {
+                        aliases.get(&signature[side].token).map(Vec::as_slice).unwrap_or_default()
+                    } else { std::slice::from_ref(&signature[side]) };
+                    for &start in points(0) {
+                        for &end in points(1) {
+                            let pair = [start, end];
+                            if retained.as_ref().is_none_or(|pairs| pairs.contains(&pair))
+                                && supplied.as_ref().is_none_or(|pairs| pairs.contains(&pair)) {
+                                expanded.push(pair);
+                            }
+                        }
+                    }
+                }
+                coarse.get_or_insert_with(|| target.clone()).set_slot_endpoint_pairs(slot, role, expanded);
+            } else {
+                for (field, hidden) in fields.into_iter().zip(hidden) {
+                    if hidden && let FieldEvidence::EndpointValues(points) = &target_fields[field] {
+                        let tokens = points.iter().map(|point| point.token).collect::<BTreeSet<_>>();
+                        coarse.get_or_insert_with(|| target.clone()).fields[slot][field] = FieldEvidence::Values(tokens.into_iter().collect());
+                    }
+                }
+            }
+        }
+    }
+    coarse
 }
 
 /// NLL(T|C) + (w−1) NLL(B|C) = w NLL(B|C) + NLL(T|B,C), under ONE fixed joint.
@@ -1338,6 +1440,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let mut forward_targets=conditions.clone();
             let mut byte_targets=targets.clone();
             let mut byte_rows=vec![false;rows];
+            let byte_diagnostic=cfg!(test) || dre_core::profile::component_profile_enabled();
             // Which fact a slot is taught comes from the forward draw and the shown values alone.
             for row in 0..rows {
                 if after[row]==0 {continue;}
@@ -1351,16 +1454,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         &mut revisions[first_pre_owner..first_pre_owner+before[row]])?;
                 }
                 matched[row]=placed.iter().flatten().count();
-                let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none);
+                let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none)
+                    .map_err(|error|format!("{error} in {}",examples[batch[row].index].record.id))?;
                 positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;
                 variables[row]=target.positive_fields+target.empties+target.excluded_slots+usize::from(known_negative[row]);
-                if !target.byte_points.is_empty(){
-                    // Compare nested events under this call's byte evidence, including
-                    // supplied pairs, checked negatives and the current soft mask.
-                    let mut tokens=target.joint.clone();
-                    for &[field,slot,token,_] in &target.byte_points {
-                        tokens.fields[slot][field+1]=FieldEvidence::Values(vec![token]);
-                    }
+                if byte_diagnostic && let Some(tokens)=token_content_target(&conditions[row],&target.joint,&slots.reference,first_owner) {
                     byte_targets[row]=tokens;byte_rows[row]=true;
                 }
                 let (forward,fields)=forward_hidden_target(&conditions[row],&target.joint,doc.survivors.len());
@@ -1399,7 +1497,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
                 // Documents without a target variable have no content term.
                 content=nll*mask(&scored);
-                if (cfg!(test) || dre_core::profile::component_profile_enabled()) && byte_rows.contains(&true) {
+                if byte_rows.contains(&true) {
                     // A diagnostic outside the loss: its value on the plain call, with no derivatives on the tape.
                     byte=(content.clone().inner()-attached.call.without_autodiff().event_nll(&byte_targets,&conditions))*mask(&byte_rows).inner();
                 }

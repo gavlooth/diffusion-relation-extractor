@@ -31,6 +31,8 @@ use burn::optim::{AdamW,AdamWConfig,ModuleOptimizer,Optimizer};
 use std::sync::LazyLock;
 
 static STOP:AtomicBool=AtomicBool::new(false);
+pub(crate) const CIRCUIT_EXECUTION_IDENTITY: &str = "h149_role_indexed_edges_and_position_residual";
+pub(crate) const CONTENT_SUPERVISION_POLICY: &str = "h152_exact_gold_alias_union_v1";
 unsafe extern "C" {fn signal(number:i32,handler:extern "C" fn(i32))->usize;}
 extern "C" fn stop(_:i32){STOP.store(true,Ordering::Relaxed);}
 struct InitializeParameters;
@@ -195,8 +197,9 @@ impl Optimizer for LngramTableAdamW {
 /// The soft-mask path: S1's six Eq.(3) scalars and κ (S1 App. B.1: 1e-2, constant after warm-up).
 static SOFT_MASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
     r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$").expect("soft-mask parameter paths"));
-/// The gate head (S2 Table 5 "Router LR 10⁻³").
-static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.gate_head\.").expect("gate head parameter paths"));
+/// The shared gate head and the per-edge gate residual (S2 Table 5 "Router LR 10⁻³").
+static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
+    r"^denoiser\.(gate_head\.|chain_circuit\.transition_gate_delta\.(weight|bias)$)").expect("gate parameter paths"));
 /// H145: H139 learned field revision MLP at its own 10⁻³ unclipped zero-WD rate so w(t) clip spikes
 /// and weight decay do not crush hidden gradients into Adam epsilon.
 static REMASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.remask_(in|hidden|out)\.").expect("remask parameter paths"));
@@ -208,7 +211,7 @@ static AUXILIARY_NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
 /// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars, the
 /// gate head and H139 revision MLP at their own rates without weight decay outside the clip,
 /// the count head and same-entity linker at the network rate without decay, and the encoder's
-/// Lngram tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
+/// Lngram tables. The chain's initial law and shared transition weights take Eq.(9).
 pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleOptimizer,GroupRates) {
     let rates=GroupRates::new();
     let adam=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
@@ -236,8 +239,9 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
         fn visit_float<const D:usize>(&mut self,parameter:&burn::module::Param<Tensor<D>>) { self.0.push(parameter.id); }
     }
     let gates=&model.denoiser.gate_head;
+    let gate_delta=&model.denoiser.chain_circuit.transition_gate_delta;
     let mut ids=model.denoiser.soft_mask_ids();
-    for layer in [&gates.transition,&gates.initial,&model.denoiser.remask_in,&model.denoiser.remask_hidden,&model.denoiser.remask_out,
+    for layer in [&gates.transition,&gates.initial,gate_delta,&model.denoiser.remask_in,&model.denoiser.remask_hidden,&model.denoiser.remask_out,
         &model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
         &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
@@ -253,16 +257,14 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
 fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let circuit=&model.denoiser.chain_circuit;
     std::iter::once(&circuit.relation_projection).chain(&circuit.endpoint_projection)
+        .chain(std::iter::once(&circuit.endpoint_position_hidden)).chain(&circuit.endpoint_position_out)
         .chain([&model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
             &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out])
         .flat_map(|layer|std::iter::once(layer.weight.id).chain(layer.bias.as_ref().map(|bias|bias.id)))
         .chain(std::iter::once(model.denoiser.count_gates.id)).collect()
 }
-/// The gate head a phase runs with (plan §A3.4). Circuit-first: zero gates, i.e. W and ρ
-/// themselves, since S2's two-stage rows train no router in either stage (Table 5, a dash in both
-/// router rows for LLaDA); the zeros are what that phase saves, so a joint phase after it starts
-/// from the uniform router as S2's joint runs do. Joint: the gate head as loaded, e.g. a converted
-/// bundle's moved 32×32 grid, trained at its own rate 10⁻³ (Table 5 "Router LR (Both)").
+/// Circuit-first saves zero shared and per-edge gates (plan §A3.4, S2 Table 5).
+/// Joint uses the loaded gates and trains them at the router rate.
 fn phase_gates(mut model:RelationExtractor,phase:TrainingPhase)->RelationExtractor {
     if phase==TrainingPhase::Joint {return model;}
     let zero=|layer:&mut burn::nn::Linear|{
@@ -271,6 +273,7 @@ fn phase_gates(mut model:RelationExtractor,phase:TrainingPhase)->RelationExtract
     };
     let gates=&mut model.denoiser.gate_head;
     zero(&mut gates.transition);zero(&mut gates.initial);
+    zero(&mut model.denoiser.chain_circuit.transition_gate_delta);
     model
 }
 fn physical_input_data(examples:&[ProductionExample],physical:&PlannedMicrobatch,pad:u32,pad_document_axis:bool,device:&Device)->(Vec<i32>,BatchLayout,usize) {
@@ -661,6 +664,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
     let mut circuit_steps=momentum.steps();
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
+        "circuit_execution_identity":CIRCUIT_EXECUTION_IDENTITY,
+        "content_supervision_policy":CONTENT_SUPERVISION_POLICY,
         "validation_identity":state.validation_identity,"slot_memory_ceiling":max_slots,
         "loaded_checked_negative_assertions":checked_negative_count,"phase":config.train.phase,"phase_transition":phase_transition,
         "schedule_start":config.train.optimizer.schedule_start,
@@ -1467,12 +1472,61 @@ mod parameter_group_tests {
         assert_eq!(values(&expected.denoiser.relation_head), values(&updated.denoiser.relation_head));
     }
 
-    /// T12: every parameter is in exactly one group; the soft-mask scalars, κ and the gate head
-    /// are the parameters outside the clip and keep their gradient under a clip; ω leaves AdamW;
-    /// the circuit-first phase keeps the leaf projections only; group rates warm up then hold.
+    #[test]
+    fn h149_wiring_gate_residual_uses_router_rate_without_decay_cpu() {
+        use dre_relations::chain_circuit::{ChainCircuit,ChainCircuitConfig};
+
+        #[derive(Module,Debug)]
+        struct DenoiserFixture {chain_circuit:ChainCircuit}
+        #[derive(Module,Debug)]
+        struct ModelFixture {denoiser:DenoiserFixture}
+
+        fn fixed<const D:usize>(value:Tensor<D>,fill:f32)->Tensor<D> {
+            let require_grad=value.is_require_grad();
+            Tensor::full(value.dims(),fill,&value.device()).detach().set_require_grad(require_grad)
+        }
+        let plain=Device::ndarray();
+        let device=plain.clone().autodiff();
+        let mut circuit=ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
+        let layer=&mut circuit.transition_gate_delta;
+        layer.weight=layer.weight.clone().map(|value|fixed(value,2.0));
+        layer.bias=layer.bias.take().map(|bias|bias.map(|value|fixed(value,-3.0)));
+        let mut actual=ModelFixture{denoiser:DenoiserFixture{chain_circuit:circuit}};
+        let mut expected=actual.clone();
+        let gradients=|model:&ModelFixture| {
+            let layer=&model.denoiser.chain_circuit.transition_gate_delta;
+            let bias=layer.bias.as_ref().unwrap();
+            let mut grads=GradientsParams::new();
+            grads.register(layer.weight.id,Tensor::<2>::full(layer.weight.val().dims(),0.25,&plain));
+            grads.register(bias.id,Tensor::<1>::full(bias.val().dims(),-0.5,&plain));
+            grads
+        };
+        let config=OptimizerConfig::new().with_weight_decay(0.5).with_warmup_steps(4);
+        let (mut optimizer,rates)=production_optimizer_with_rates(&config);
+        let mut reference=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
+            .with_epsilon(config.epsilon as f32).with_weight_decay(0.0).init();
+        for (step,network_rate) in [(0,0.07),(10,0.013)] {
+            let gate_rate=rates.set(&config,step,100)[GATE_GROUP];
+            let actual_grads=gradients(&actual);
+            let expected_grads=gradients(&expected);
+            actual=optimizer.step(network_rate,actual,actual_grads);
+            expected=reference.step(gate_rate,expected,expected_grads);
+            let actual_layer=&actual.denoiser.chain_circuit.transition_gate_delta;
+            let expected_layer=&expected.denoiser.chain_circuit.transition_gate_delta;
+            assert_eq!(actual_layer.weight.val().into_data(),expected_layer.weight.val().into_data());
+            assert_eq!(actual_layer.bias.as_ref().unwrap().val().into_data(),expected_layer.bias.as_ref().unwrap().val().into_data());
+        }
+    }
+
+    /// T12: explicit groups are disjoint, and the router bypasses the neural clip.
+    /// The circuit-first phase keeps the leaf and count projections trainable.
     #[test]
     fn parameter_groups_partition_the_model_and_skip_the_clip_cpu() {
-        let (_,config)=super::source_training::exp004_tests::example();
+        use super::super::production_gradient::clip_neural_gradients_with_group_norms;
+
+        let (_,mut config)=super::source_training::exp004_tests::example();
+        config.denoiser.circuit_states=4;
+        config.denoiser.gate_groups=2;
         let device=Device::ndarray();
         let model=config.init(&device).unwrap();
         let mut paths=Paths{path:Vec::new(),found:Vec::new()};model.visit(&mut paths);
@@ -1480,7 +1534,7 @@ mod parameter_group_tests {
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let remask=paths.found.iter().filter(|(path,id)|REMASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len(),remask.len()),(7,4,6),"six S1 scalars and κ; two gate layers and three H139 remask layers with biases");
+        assert_eq!((soft.len(),gates.len(),remask.len()),(7,6,6),"six S1 scalars and κ; three gate layers and three H139 remask layers with biases");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
         assert!(gates.iter().all(|id|!remask.contains(id)),"no parameter is in two groups");
@@ -1489,22 +1543,51 @@ mod parameter_group_tests {
         let mut expected=[soft.clone(),gates.clone(),remask.clone(),aux].concat();expected.sort();
         assert_eq!(unclipped,expected);
         let circuit=&model.denoiser.chain_circuit;
+        let gate_delta=&circuit.transition_gate_delta;
+        let gate_bias=gate_delta.bias.as_ref().unwrap();
+        assert!(gates.contains(&gate_delta.weight.id)&&gates.contains(&gate_bias.id));
+        assert!(!gates.contains(&circuit.transition_log_delta.id));
         let mut grads=GradientsParams::new();
         let ones=|dims:[usize;2]|Tensor::<2>::ones(dims,&device)*1e3;
         let head=model.denoiser.relation_head.weight.val();grads.register(model.denoiser.relation_head.weight.id,ones(head.dims()));
         let gate=model.denoiser.gate_head.initial.weight.val();grads.register(model.denoiser.gate_head.initial.weight.id,ones(gate.dims()));
+        grads.register(gate_delta.weight.id,ones(gate_delta.weight.val().dims()));
+        grads.register(gate_bias.id,Tensor::<1>::ones(gate_bias.val().dims(),&device)*1e3);
         grads.register(circuit.transition.id,ones(circuit.transition.val().dims()));
+        grads.register(circuit.transition_log_delta.id,Tensor::<3>::ones(circuit.transition_log_delta.val().dims(),&device)*1e3);
         grads.register(model.denoiser.soft_evidence.id,Tensor::<1>::ones([2],&device));
-        let (grads,norm,unclipped_norm)=clip_neural_gradients(&model,circuit,grads,1.0,&unclipped_parameters(&model));
+        let position_layers=std::iter::once(&circuit.endpoint_position_hidden).chain(&circuit.endpoint_position_out);
+        for layer in position_layers.clone() {
+            grads.register(layer.weight.id,ones(layer.weight.val().dims()));
+            if let Some(bias)=&layer.bias {
+                grads.register(bias.id,Tensor::<1>::ones(bias.val().dims(),&device)*1e3);
+            }
+        }
+        let (grads,_,norm,unclipped_norm)=clip_neural_gradients_with_group_norms(&model,circuit,grads,1.0,&unclipped);
         assert!(unclipped_norm.is_finite()&&unclipped_norm>0.0);
         assert!(norm>1.0);
         assert!(grads.get::<2>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
         let host2=|id|grads.get::<2>(id).unwrap().into_data().to_vec::<f32>().unwrap();
         assert!(host2(model.denoiser.gate_head.initial.weight.id).iter().all(|&g|g==1e3),"the gate head is outside the clip");
+        assert!(host2(gate_delta.weight.id).iter().all(|&g|g==1e3));
+        assert!(grads.get::<1>(gate_bias.id).unwrap().into_data().to_vec::<f32>().unwrap().iter().all(|&g|g==1e3));
         assert!(host2(model.denoiser.relation_head.weight.id).iter().all(|&g|g<1e3),"the network is clipped");
+        let weights=grads.get::<3>(circuit.transition_log_delta.id).unwrap().into_data().to_vec::<f32>().unwrap();
+        assert!(weights.iter().all(|&g|0.0<g&&g<1e3),"the role transition weights use the neural clip");
         assert_eq!(grads.get::<1>(model.denoiser.soft_evidence.id).unwrap().into_data().to_vec::<f32>().unwrap(),vec![1.0,1.0]);
         let kept=retain_gradients(&model,grads,&circuit_first_parameters(&model));
         assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.initial.weight.id).is_none());
+        assert!(kept.get::<2>(gate_delta.weight.id).is_none()&&kept.get::<1>(gate_bias.id).is_none());
+        assert!(kept.get::<3>(circuit.transition_log_delta.id).is_none());
+        for layer in position_layers {
+            assert!(kept.get::<2>(layer.weight.id).is_some());
+            if let Some(bias)=&layer.bias {assert!(kept.get::<1>(bias.id).is_some());}
+        }
+        let mut invalid=GradientsParams::new();
+        invalid.register(gate_bias.id,Tensor::<1>::full(gate_bias.val().dims(),f32::NAN,&device));
+        let (_,_,norm,unclipped_norm)=clip_neural_gradients_with_group_norms(&model,circuit,invalid,1.0,&unclipped);
+        assert_eq!(norm,0.0);
+        assert!(unclipped_norm.is_nan(),"the update's finite check includes the gate residual");
         let optimizer=OptimizerConfig::new().with_warmup_steps(4);
         let rates_a=GroupRates::new();
         let rates_b=GroupRates::new();
@@ -1512,9 +1595,20 @@ mod parameter_group_tests {
         assert_eq!(rates_b.set(&optimizer,50,100),[optimizer.soft_mask_learning_rate,GATE_LEARNING_RATE]);
         assert_eq!(f64::from_bits(rates_a.0[SOFT_MASK_GROUP].load(Ordering::Relaxed)),optimizer.soft_mask_learning_rate/4.0,"per-optimizer rates stay isolated");
         let transition=|model:&RelationExtractor|model.denoiser.gate_head.transition.weight.val().into_data().to_vec::<f32>().unwrap();
+        let gate_values=|model:&RelationExtractor| {
+            let gate=&model.denoiser.chain_circuit.transition_gate_delta;
+            let mut values=gate.weight.val().into_data().to_vec::<f32>().unwrap();
+            values.extend(gate.bias.as_ref().unwrap().val().into_data().to_vec::<f32>().unwrap());
+            values
+        };
         let mut grid=model.clone();
         grid.denoiser.gate_head.transition.weight=grid.denoiser.gate_head.transition.weight.clone().map(|value|value.ones_like());
-        assert!(transition(&phase_gates(grid.clone(),TrainingPhase::Joint)).iter().all(|&g|g==1.0),"joint keeps a loaded grid");
-        assert!(transition(&phase_gates(grid,TrainingPhase::CircuitFirst)).iter().all(|&g|g==0.0),"circuit-first runs at zero gates");
+        let gate=&mut grid.denoiser.chain_circuit.transition_gate_delta;
+        gate.weight=gate.weight.clone().map(|value|value.ones_like());
+        gate.bias=gate.bias.take().map(|bias|bias.map(|value|value.ones_like()));
+        let joint=phase_gates(grid.clone(),TrainingPhase::Joint);
+        let circuit_first=phase_gates(grid,TrainingPhase::CircuitFirst);
+        assert!(transition(&joint).iter().chain(&gate_values(&joint)).all(|&g|g==1.0),"joint keeps loaded gates");
+        assert!(transition(&circuit_first).iter().chain(&gate_values(&circuit_first)).all(|&g|g==0.0),"circuit-first runs at zero gates");
     }
 }
