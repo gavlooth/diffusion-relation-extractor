@@ -205,6 +205,67 @@ fn content_changes_reuses_canonical_marginals_cpu() {
 }
 
 #[test]
+fn speed_refine_count_features_read_relation_without_alias_sums_cpu() {
+    let device=Device::cpu();
+    let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
+    hidden.reveal(0,0,0).unwrap();
+    let priors=[CountPriorInput::h070_document(0,0,"klue","en",30,4).unwrap()];
+    let (step,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
+        &domains,&hidden,&reference,1.0,&priors,false).unwrap();
+    let posterior=step.own_posterior.as_ref().unwrap();
+    let dense=step.call.field_marginals(posterior);
+    let (empty,collisions)=count_relation_features(dense.relation,&[0,0],1,NO_RELATION).unwrap();
+    let inputs=head.count_law_inputs(&plan,&context,&step,&hidden,&priors).unwrap();
+    assert_eq!(inputs[0].slot_empty,empty);
+    let observed=(0..hidden.owners()).map(|slot|hidden.owner_conditioning(slot)).collect::<Vec<_>>();
+    let expected=count_conditioning(2,LABELS,LABELS,&observed,&empty,collisions[0]);
+    let pooled=values(&inputs[0].pooled);
+    assert_eq!(&pooled[pooled.len()-COUNT_CONDITIONING_WIDTH..],&expected);
+    assert_eq!(values(&head.count_log_probabilities(&inputs,&device)),
+        values(&step.missing_count_laws.as_ref().unwrap()[0].log_probabilities));
+}
+
+#[test]
+fn speed_refine_physical_slot_rows_match_full_and_ragged_prefixes_cpu() {
+    let device=Device::cpu().autodiff();
+    let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=fixture(&device);
+    let mut call=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,
+        &domains,&hidden,&reference,1.0).unwrap().call;
+    // Exercise the common one-document-per-row mappings and a non-prefix layout.
+    call.rows=2;
+    call.queries=2;
+    call.potentials=call.potentials.map(|scores| {
+        let classes=scores.dims()[2];
+        scores.expand([2,2,classes])
+    });
+    let upstream=float(vec![1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0],[2,2,2],&device);
+    for last_slots in [vec![0,1],vec![0],vec![1],vec![]] {
+        call.documents=vec![ChainDocument{row:0,source_document:0,slots:vec![0,1]},
+            ChainDocument{row:1,source_document:0,slots:last_slots}];
+        call.counts=call.documents.iter().map(|document|document.slots.len()).collect();
+        let data=vec![0.5,-0.5,2.0,-2.0,3.0,-3.0,f32::NAN,f32::INFINITY];
+        let data=if call.counts[1]==2 {let mut data=data;data[6]=4.0;data[7]=-4.0;data} else {data};
+        let input=float(data.clone(),[2,2,2],&device).require_grad();
+        let mut expected=vec![f32::NEG_INFINITY;8];
+        let mut expected_gradient=vec![0.0;8];
+        let gradient=values(&upstream);
+        for (row,document) in call.documents.iter().enumerate() {
+            for (slot,&physical) in document.slots.iter().enumerate() {
+                let source=2*(2*row+slot);
+                let target=2*(2*document.row+physical);
+                expected[target..target+2].copy_from_slice(&data[source..source+2]);
+                expected_gradient[source..source+2].copy_from_slice(&gradient[target..target+2]);
+            }
+        }
+        let output=call.to_rows_with_fill(input.clone(),f32::NEG_INFINITY);
+        assert_eq!(values(&output),expected);
+        let output=call.to_rows_with_fill(input.clone(),0.0);
+        let gradients=(output*upstream.clone()).sum().backward();
+        assert_eq!(values(&input.grad(&gradients).unwrap()),expected_gradient);
+    }
+}
+
+#[test]
 fn prepared_extraction_source_matches_fresh_tables_and_count_pools_cpu() {
     let device=Device::cpu();
     let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)

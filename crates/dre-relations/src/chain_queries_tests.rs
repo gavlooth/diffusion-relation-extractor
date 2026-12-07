@@ -558,16 +558,87 @@ fn h158_streaming_ordered_pair_byte_draws_match_the_copied_bank_cpu() {
     };
     let dense=ByteLaw::Factored(factored.clone()).rows(&[(0,0)]).reshape([1,1,4,2]);
     let temperature=0.4;
-    let bank=|log_bytes|DrawBank{
-        event:vec![-0.2,-0.4,-0.7,-1.0],table:Vec::new(),log_bytes:Some(log_bytes),byte_sum:None,table_rows:1,
-    };
-    let reference=bank(DrawBytes{law:ByteLaw::Dense(dense),temperature});
-    let streamed=bank(DrawBytes{law:ByteLaw::Factored(factored),temperature});
-    let points=[point(3,0),point(1,1),point(0,0),point(1,0),point(0,0)];
-    for except in [false,true] {
-        for u in [0.0,0.2,0.5,0.999] {
-            let draw=|bank:&DrawBank|bank.sample_restricted(&points,except,0,4,2,|token|-(token as f64),u,1.0-u);
-            assert_eq!(draw(&streamed),draw(&reference));
+    let reference = ByteLaw::Dense(dense);
+    let streamed = ByteLaw::Factored(factored);
+    let points = [point(0, 0), point(1, 0), point(1, 1), point(3, 0)];
+    let entries = points.map(|point| (0, 0, point));
+    let event = [-0.2, -0.4, -0.7, -1.0];
+    for except in [false, true] {
+        let draw = |law: &ByteLaw, uniform| {
+            let values = if except {
+                host(law.rows(&[(0, 0)]) / temperature)
+            } else {
+                host(law.gather(&entries) / temperature)
+            };
+            let tokens = [0, 1, 3];
+            let score = |index, mass| {
+                let token = if except { index } else { tokens[index] };
+                event[token] + mass - token as f64
+            };
+            sample_restricted(&points, except, &values, 4, 2, score, [uniform, 1.0 - uniform])
+        };
+        for u in [0.0, 0.2, 0.5, 0.999] {
+            assert_eq!(draw(&streamed, u), draw(&reference, u));
+        }
+    }
+}
+
+#[test]
+fn selected_field_draws_match_full_bank_reads_cpu() {
+    let device = Device::cpu();
+    let mut call = with_bytes(documents(&[2, 2], 2, 4, 3, &device), 3);
+    call.temperature = 0.4;
+    let field = RELATION + 1;
+    let condition = [ChainEvidence::hidden(2), ChainEvidence::hidden(2)];
+    let full_table = call.tables[field].clone();
+    let points = vec![point(0, 0), point(0, 1), point(2, 1)];
+    for table in [full_table.clone(), full_table.narrow(0, 0, 1)] {
+        call.tables[field] = table;
+        let pass = call.condition_pass(&condition);
+        let call = &pass.call;
+        let bank = &pass.banks.as_ref().unwrap()[field];
+        let [documents, slots, classes] = bank.potential.dims();
+        let [table_documents, _, states] = bank.table.dims();
+        let event = host(call.leaf_event(bank, &pass.condition, field, &call.padded()).0);
+        let table = host(bank.table.clone());
+        let sums = bank.byte_sum.as_ref().map(|sum| host(sum.clone()));
+        let mut requests: [Vec<FieldDraw>; CHAIN_FIELDS] = std::array::from_fn(|_| Vec::new());
+        for (document, slot, state, except) in [(0, 0, 1, true), (0, 1, 3, false), (1, 0, 2, false), (1, 1, 1, true)] {
+            requests[field].push(FieldDraw {
+                source_document: document,
+                target: (1 - document, slot),
+                state,
+                uniforms: [0.75, 0.35],
+                values: FieldDrawValues::Aliases { points: points.clone(), except },
+            });
+        }
+        let inactive = point(classes, 0);
+        let mut actual = vec![DocumentSample {
+            count: 0,
+            facts: vec![[classes; CHAIN_FIELDS]; slots],
+            endpoints: vec![[inactive; 4]; slots],
+        }; documents];
+        assert!(call.draw_selected_fields(&pass, &requests, &mut actual).iter().all(Vec::is_empty));
+        let law = bank.byte_law.as_ref().unwrap();
+        for draw in &requests[field] {
+            let (document, (target, slot)) = (draw.source_document, draw.target);
+            let table_document = if table_documents == 1 { 0 } else { document };
+            let FieldDrawValues::Aliases { except, .. } = &draw.values else { unreachable!() };
+            let byte_values = if *except {
+                host(law.rows(&[(document, slot)]) / f64::from(call.temperature))
+            } else {
+                let entries = points.iter().map(|&point| (document, slot, point)).collect::<Vec<_>>();
+                host(law.gather(&entries) / f64::from(call.temperature))
+            };
+            let score = |index, mass| {
+                let token = if *except { index } else { [0, 2][index] };
+                let at = (document * slots + slot) * classes + token;
+                let table_at = (table_document * classes + token) * states + draw.state;
+                event[at] - sums.as_ref().map_or(0.0, |sum| sum[at]) + mass + table[table_at]
+            };
+            let expected = sample_restricted(&points, *except, &byte_values, classes, law.dims()[3], score, draw.uniforms);
+            assert_eq!(actual[target].endpoints[slot][field - 1], expected);
+            assert_eq!(actual[target].facts[slot][field], expected.token);
         }
     }
 }
@@ -764,7 +835,8 @@ fn replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu(){
     for replacement in &variants {
         assert!(replacement.programs.iter().filter(|program|program.is_some()).count()>=2,"program slots taken together");
     }
-    let masses=pass.replacement_partitions(&variants);
+    let slots=vec![vec![0,1,2];variants.len()];
+    let (_,masses)=pass.replacement_partitions(&pass.forward,pass.right(),&variants,&slots,None);
     for (variant,(replacement,masses)) in variants.iter().zip(&masses).enumerate() {
         for s in 0..3 {
             let z=whole_chain(&pass,replacement,s);
@@ -831,6 +903,40 @@ fn wave4a_sampled_event_scores_skip_padding_only_calls_cpu() {
     assert!(scores[0].is_empty());
     assert_eq!(dre_core::profile::host_readback_counts().calls,before);
     assert!(pass.swept.get().is_none());
+}
+
+#[test]
+fn selected_proposal_scores_reuse_cached_events_for_dependence_cpu() {
+    let (call,condition)=program_case(1);
+    let pass=call.condition_pass(&condition);
+    let draw=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
+    let (document,slot,field)=condition.iter().enumerate().find_map(|(d,evidence)|{
+        evidence.fields.iter().enumerate().find_map(|(slot,fields)|{
+            fields.iter().position(|field|matches!(field,FieldEvidence::Hidden))
+                .map(|field|(d,slot,field))
+        })
+    }).expect("one hidden field");
+    let mut requested=vec![Vec::new();condition.len()];
+    let readbacks=||dre_core::profile::host_readback_counts().calls;
+    let before=readbacks();
+    assert!(call.proposal_log_probabilities_for_fields(&pass,&draw,&requested).iter().flatten().flatten().all(Option::is_none));
+    assert_eq!(readbacks(),before);
+    assert!(pass.swept.get().is_none());
+
+    requested[document].push(FieldRef{slot,field});
+    let selected=call.proposal_log_probabilities_for_fields(&pass,&draw,&requested);
+    assert_eq!(readbacks()-before,1);
+    let before=readbacks();
+    let delta=call.dependence(&pass,&draw,&requested);
+    assert_eq!(readbacks()-before,1,"dependence reads both partitions together");
+    assert_eq!(delta[document].len(),1);
+
+    let full=call.proposal_log_probabilities(&pass,&draw);
+    assert_eq!(selected[document][slot][field],full[document][slot][field]);
+    assert_eq!(selected.iter().flatten().flatten().filter(|score|score.is_some()).count(),1);
+    let event=pass.proposal_event(document,slot,field,&draw.documents[document]);
+    let expected=dense_proposal_probability(&pass,document,slot,field,&event);
+    near(&[selected[document][slot][field].unwrap() as f32],&[expected as f32],"selected canonical event");
 }
 
 #[test]
@@ -906,7 +1012,7 @@ fn wave4a_sampled_event_scores_and_dependence_match_dense_alias_laws_cpu() {
             vec![FieldRef{slot:0,field:1},FieldRef{slot:1,field:4}]];
         let before=readbacks();
         let delta=call.dependence(&pass,&draw,&candidates);
-        assert_eq!(readbacks()-before,2,"dependence reads joint and replacement partitions");
+        assert_eq!(readbacks()-before,1,"dependence reads joint and replacement partitions together");
         let mut joint=pass.condition.clone();
         for (d,fields) in candidates.iter().enumerate() {
             for at in fields {joint[d].fields[at.slot][at.field]=raw_event(d,at.slot,at.field);}
@@ -1074,8 +1180,10 @@ fn far_below_leaf(depth:f64) {
         let held_call=pass.call.held_field(&held,field);
         let mut rest=condition.clone();
         for &(slot,f) in &held_at {if f==field {rest.fields[slot][field]=FieldEvidence::Hidden;}}
-        let masses=pass.replacement_partitions(&[pass.inputs_at(&held_call,field,std::slice::from_ref(&condition)),
-            pass.inputs_at(&held_call,field,std::slice::from_ref(&rest))]);
+        let variants=[pass.inputs_at(&held_call,field,std::slice::from_ref(&condition)),
+            pass.inputs_at(&held_call,field,std::slice::from_ref(&rest))];
+        let slots=held_at.iter().filter(|&&(_,f)|f==field).map(|&(slot,_)|slot).collect::<Vec<_>>();
+        let (_,masses)=pass.replacement_partitions(&pass.forward,pass.right(),&variants,&[slots.clone(),slots],None);
         for &(slot,_) in held_at.iter().filter(|&&(_,f)|f==field) {
             let mut replaced=toy.clone();
             replaced.potential[field][slot]=toy.potential[field][slot].iter().map(|p|0.9*p+1.0).collect();
@@ -1498,7 +1606,10 @@ fn single_operation_timings_gpu(){
         let pass=call.condition_pass(&condition);
         let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
         let per_pass=(GATED_ELEMENTS/(d*s2)).max(1).min(q);
-        bench("replacement_partitions_all_slots",d,q,per_pass*d*s2,&mut ||{let _=pass.replacement_partitions(&[call.inputs(&condition,&condition)]);});
+        let slots=[(0..q).collect()];
+        bench("replacement_partitions_all_slots",d,q,per_pass*d*s2,&mut ||{
+            let _=pass.replacement_partitions(&pass.forward,pass.right(),&[call.inputs(&condition,&condition)],&slots,None);
+        });
         let mut held_flags=vec![vec![[false;CHAIN_FIELDS];q];d];
         for document in &mut held_flags {for flags in document.iter_mut() {flags[RELATION]=true;}}
         let shift=|tensor:&Tensor<3>|tensor.clone()*0.7+0.2;

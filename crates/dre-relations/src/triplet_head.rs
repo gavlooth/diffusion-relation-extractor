@@ -1011,7 +1011,7 @@ impl TripletDenoiser {
         }
         let slot_features=match posterior {
             Some(posterior) if queries>0&&!priors.is_empty()=>Some(count_relation_features(
-                step.call.field_marginals(posterior).relation,&owner_documents,priors.len(),step.no_relation)?),
+                posterior.relation_probabilities(),&owner_documents,priors.len(),step.no_relation)?),
             _=>None,
         };
         let mut meta=Vec::with_capacity(priors.len());

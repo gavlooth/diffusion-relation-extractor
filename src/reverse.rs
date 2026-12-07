@@ -16,6 +16,7 @@ pub(crate) enum FieldValue {Empty,Value(usize)}
 
 
 /// What the call's circuit answers for one document (plan §B1 `ChainCall`, one document).
+#[cfg(test)]
 pub(crate) trait CallLaw {
     /// x̂ ∼ C_k(· | condition), agreeing with every revealed value.
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String>;
@@ -209,85 +210,134 @@ pub(crate) struct CallReport {
     pub held_remask_logits:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
 }
 
-/// Draw once from the second-pass joint. The marks are the due fields: a hidden field is due when
+/// The marks from one draw of the second-pass joint. A hidden field is due when
 /// its stored reveal level is at or above the call's next level (H113; at the last call every
 /// hidden field), and it stays due until it commits, so a deferred or re-masked field competes
 /// as soon as its stored level makes it due. The draw, proposal scores and dependence check
 /// (S2 Eq. (12)) share the condition after pre-opening revisions. Every selected candidate
 /// commits and supplied observations stay fixed.
-pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
-    threshold:f64,mut report:CallReport)->Result<CallReport,String> {
-    if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
-        || state.birth_levels[births.first_newborn_id..].iter().any(|&t|t!=births.birth_level) {
-        return Err("reverse call does not match appended births".into());
+pub(crate) struct ReverseMarks {
+    fields:Vec<FieldRef>,
+    last:bool,
+    report:CallReport,
+}
+
+impl ReverseMarks {
+    pub(crate) fn new(state:&TrajectoryState,condition:&Condition,draw:&DocumentSample,
+        births:&SlotBirthPlan,mut report:CallReport,value:impl Fn(FieldRef)->FieldValue)->Result<Self,String> {
+        if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
+            || state.birth_levels[births.first_newborn_id..].iter().any(|&t|t!=births.birth_level) {
+            return Err("reverse call does not match appended births".into());
+        }
+        if draw.facts.len()!=state.slots {return Err("joint draw must contain every materialized slot".into());}
+        for (&field,&held) in state.supplied.iter().chain(&state.revealed) {
+            if value(field)!=held {return Err(format!("joint draw contradicts slot {} field {}",field.slot,field.field));}
+        }
+        let last=births.next_level==0.0;
+        report.revealed=state.revealed.len()+report.remasked.len();
+        let mut marked=Vec::new();
+        for slot in 0..state.slots {
+            let newborn=slot>=births.first_newborn_id;
+            for field in 0..CHAIN_FIELDS {
+                let at=FieldRef{slot,field};
+                if state.value(at).is_some() || field!=RELATION && condition.empty_slots.contains(&slot) {continue;}
+                report.hidden+=1;
+                if !(last || state.reveal_level(at)>=births.next_level) {continue;}
+                report.due+=1;
+                let drawn=value(at);
+                // ⊥ is structural: only a relation draw closes the slot. A newborn has no
+                // predicted EMPTY reveal on its creation call; even a terminal readout reads the
+                // actual joint draw, not an invented positive value or a persistent closure.
+                if drawn==FieldValue::Empty && (field!=RELATION || newborn) {continue;}
+                marked.push(at);
+            }
+        }
+        report.width=marked.len();
+        Ok(Self{fields:marked,last,report})
     }
+
+    pub(crate) fn score_fields(&self)->&[FieldRef] {
+        if self.last {&[]} else {&self.fields}
+    }
+
+    pub(crate) fn rank(self,slots:usize,confidence:Vec<f64>,value:impl Fn(FieldRef)->FieldValue)
+        ->Result<ReverseCandidates,String> {
+        let Self{fields:marked,last,mut report}=self;
+        // Simplification X26 (mixed basis): S2 completes the block at `k=M`; this design's own
+        // slot-born terminal timing commits marked fields from one joint draw without ordinary ranking.
+        if last {
+            return Ok(ReverseCandidates{fields:marked,confidence,last,report});
+        }
+        if confidence.len()!=marked.len() || confidence.iter().any(|score|score.is_nan()) {
+            return Err("invalid proposal log probabilities".into());
+        }
+        for (&field,&score) in marked.iter().zip(&confidence) {
+            let best=if value(field)==FieldValue::Empty {&mut report.best_empty}
+                else {report.positive_hidden+=1;&mut report.best_positive};
+            *best=Some(best.map_or(score,|v|v.max(score)));
+        }
+        // Keep the highest-confidence mark per slot, breaking ties by field order.
+        let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
+        candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut slot_has_candidate=vec![false;slots];
+        candidates.retain(|(field,_)| !std::mem::replace(&mut slot_has_candidate[field.slot],true));
+        report.candidates=candidates.len();
+        report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
+        let (fields,confidence)=candidates.into_iter().unzip();
+        Ok(ReverseCandidates{fields,confidence,last,report})
+    }
+}
+
+pub(crate) struct ReverseCandidates {
+    fields:Vec<FieldRef>,
+    confidence:Vec<f64>,
+    last:bool,
+    report:CallReport,
+}
+
+impl ReverseCandidates {
+    pub(crate) fn dependence_fields(&self)->&[FieldRef] {
+        if !self.last && self.fields.len()>1 {&self.fields} else {&[]}
+    }
+
+    pub(crate) fn commit(self,state:&mut TrajectoryState,dependence:&[f64],threshold:f64,
+        value:impl Fn(FieldRef)->FieldValue)->Result<CallReport,String> {
+        let Self{fields,confidence,last,mut report}=self;
+        if last {
+            for field in fields {commit(state,&mut report,field,value(field))?;}
+            return Ok(report);
+        }
+        let dependence=if fields.len()<=1 {&[0.0][..fields.len()]} else {dependence};
+        if dependence.len()!=fields.len()||dependence.iter().any(|value|value.is_nan()) {
+            return Err("dependence scores do not match the candidates or are not numbers".into());
+        }
+        report.dependence_sum=dependence.iter().sum();
+        report.dependence_max=dependence.iter().copied().fold(0.0,f64::max);
+        // Lowest δ first, then the higher confidence, then field order: the fallback when no δ < τ.
+        let lowest=(0..fields.len()).min_by(|&a,&b|dependence[a].total_cmp(&dependence[b])
+            .then(confidence[b].total_cmp(&confidence[a])).then(fields[a].cmp(&fields[b])));
+        // Simplification X01 (design choice): use S2's δ-threshold rule, with one minimum-δ fallback when none qualifies; τ is the configured 0.05 placeholder, not an approximate dependence query.
+        let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>();
+        if chosen.is_empty() {chosen.extend(lowest);}
+        report.deferred=report.width-chosen.len();
+        report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
+        report.selected=chosen.iter().map(|&i|(fields[i],confidence[i])).collect();
+        for i in chosen {commit(state,&mut report,fields[i],value(fields[i]))?;}
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
+    threshold:f64,report:CallReport)->Result<CallReport,String> {
     let condition=state.condition();
     let draw=law.draw(&condition)?;
-    if draw.facts.len()!=state.slots {return Err("joint draw must contain every materialized slot".into());}
-    for (&field,&value) in state.supplied.iter().chain(&state.revealed) {
-        if law.value(&draw,field)!=value {return Err(format!("joint draw contradicts slot {} field {}",field.slot,field.field));}
-    }
-    let last=births.next_level==0.0;
-    report.revealed=state.revealed.len()+report.remasked.len();
-    let mut marked=Vec::new();
-    for slot in 0..state.slots {
-        let newborn=slot>=births.first_newborn_id;
-        for field in 0..CHAIN_FIELDS {
-            let at=FieldRef{slot,field};
-            if state.value(at).is_some() || field!=RELATION && condition.empty_slots.contains(&slot) {continue;}
-            report.hidden+=1;
-            if !(last || state.reveal_level(at)>=births.next_level) {continue;}
-            report.due+=1;
-            let value=law.value(&draw,at);
-            // ⊥ is structural: only a relation draw closes the slot. A newborn has no
-            // predicted EMPTY reveal on its creation call; even a terminal readout reads the
-            // actual joint draw, not an invented positive value or a persistent closure.
-            if value==FieldValue::Empty && (field!=RELATION || newborn) {continue;}
-            marked.push(at);
-        }
-    }
-    report.width=marked.len();
-    // Simplification X26 (mixed basis): S2 completes the block at `k=M`; this design's own
-    // slot-born terminal timing commits marked fields from one joint draw without ordinary ranking.
-    if last {
-        for field in marked {commit(state,&mut report,field,law.value(&draw,field))?;}
-        return Ok(report);
-    }
-    let confidence=law.scores(&condition,&draw,&marked)?;
-    if confidence.len()!=marked.len() || confidence.iter().any(|score|score.is_nan()) {
-        return Err("invalid proposal log probabilities".into());
-    }
-    for (&field,&score) in marked.iter().zip(&confidence) {
-        let best=if law.value(&draw,field)==FieldValue::Empty {&mut report.best_empty}
-            else {report.positive_hidden+=1;&mut report.best_positive};
-        *best=Some(best.map_or(score,|v|v.max(score)));
-    }
-    // Keep the highest-confidence mark per slot, breaking ties by field order.
-    let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
-    candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let mut slot_has_candidate=vec![false;state.slots];
-    candidates.retain(|(field,_)| !std::mem::replace(&mut slot_has_candidate[field.slot],true));
-    report.candidates=candidates.len();
-    report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
-    let fields=candidates.iter().map(|&(field,_)|field).collect::<Vec<_>>();
-    // δ under the condition the draw and the scores used (S2 Algorithm 3 line 7, Eq. (12)).
-    let dependence=if fields.len()>1 {law.dependence(&condition,&draw,&fields)?} else {vec![0.0;fields.len()]};
-    if dependence.len()!=fields.len()||dependence.iter().any(|value|value.is_nan()) {
-        return Err("dependence scores do not match the candidates or are not numbers".into());
-    }
-    report.dependence_sum=dependence.iter().sum();
-    report.dependence_max=dependence.iter().copied().fold(0.0,f64::max);
-    // Lowest δ first, then the higher confidence, then field order: the fallback when no δ < τ.
-    let lowest=(0..fields.len()).min_by(|&a,&b|dependence[a].total_cmp(&dependence[b])
-        .then(candidates[b].1.total_cmp(&candidates[a].1)).then(fields[a].cmp(&fields[b])));
-    // Simplification X01 (design choice): use S2's δ-threshold rule, with one minimum-δ fallback when none qualifies; τ is the configured 0.05 placeholder, not an approximate dependence query.
-    let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>();
-    if chosen.is_empty() {chosen.extend(lowest);}
-    report.deferred=marked.len()-chosen.len();
-    report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
-    report.selected=chosen.iter().map(|&i|(fields[i],candidates[i].1)).collect();
-    for i in chosen {commit(state,&mut report,fields[i],law.value(&draw,fields[i]))?;}
-    Ok(report)
+    let marks=ReverseMarks::new(state,&condition,&draw,births,report,|field|law.value(&draw,field))?;
+    let scores=if marks.last {Vec::new()} else {law.scores(&condition,&draw,marks.score_fields())?};
+    let candidates=marks.rank(state.slots,scores,|field|law.value(&draw,field))?;
+    let fields=candidates.dependence_fields();
+    let dependence=if fields.is_empty() {Vec::new()} else {law.dependence(&condition,&draw,fields)?};
+    candidates.commit(state,&dependence,threshold,|field|law.value(&draw,field))
 }
 
 fn commit(state:&mut TrajectoryState,report:&mut CallReport,field:FieldRef,value:FieldValue)->Result<(),String> {

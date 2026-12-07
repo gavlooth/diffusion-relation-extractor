@@ -960,19 +960,6 @@ pub(super) fn stand_in_encoding(config:&RelationExtractorConfig,ids:&[u32],devic
     dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),
         relays_final:Tensor::zeros([1,16,4,config.encoder.embedding.d_model],device)}
 }
-/// The reveal by the schedule's random marks on this call's circuit (T15's random selection): the
-/// same joint draw and width w_k, uniform random confidences for the hidden fields, every revealed
-/// field kept (no re-masking), equal δ (no deferral), so w_k uniformly chosen hidden fields commit.
-pub(super) struct RandomMarks<'a,'b>(pub(super) &'a mut RowLaw<'b>);
-impl CallLaw for RandomMarks<'_,'_> {
-    fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {self.0.draw(condition)}
-    fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {self.0.value(draw,field)}
-    fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef])->Result<Vec<f64>,String> {
-        Ok(hidden.iter().map(|_|self.0.rng.random::<f64>()).collect())
-    }
-    fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {Ok(vec![0.0;candidates.len()])}
-}
-
 /// Decision 8's comparison on a real checkpoint (plan §A4 step 7; T15 measured total variation
 /// 0.005 for random marks against 0.27 for confidence with δ ranking from the joint law of an exact
 /// denoiser): the same documents, R trajectories each, revealed by confidence with held-row
