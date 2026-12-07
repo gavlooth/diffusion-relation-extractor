@@ -168,10 +168,12 @@ fn h162_cost_probe_gpu() {
         let phases = evidence["phases"]
             .as_array()
             .ok_or("missing phase receipts")?;
-        let required = [
+        let baseline_phases = [
             "baseline_held_margin_and_revision",
             "baseline_revision_backward",
             "baseline_leave_one_out",
+        ];
+        let required = [
             "release_condition_and_canonical_marginals",
             "revision_head_forward",
             "revision_head_backward",
@@ -191,6 +193,7 @@ fn h162_cost_probe_gpu() {
         let terminal = ["terminal_fact_scores", "terminal_legal_projection"];
         for name in required
             .into_iter()
+            .chain(baseline_phases.into_iter().filter(|_| !case.extraction))
             .chain(terminal.into_iter().filter(|_| case.extraction))
         {
             let phase = phases

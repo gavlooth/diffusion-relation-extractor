@@ -215,24 +215,26 @@ pub(super) fn measure_case(
 
     let old_phase = time.phases.len();
     let (domains, physical_geometry) = fixture.physical_axes();
-    let prepass = time.run("baseline_preopening_condition", || {
-        Ok(pre.call.condition_pass(&pinned))
-    })?;
-    let held = original.held_rows(&pre);
-    let eligible = vec![true; pre.call.documents().len()];
-    let (old_output, held_laws) = time.run("baseline_held_margin_and_revision", || {
-        fixture
-            .baseline_head
-            .remask_logits_with_held_laws(&pre, &original, &prepass, &held, &eligible)
-    })?;
-    drop(time.run("baseline_revision_backward", || {
-        Ok(old_output.mean().backward())
-    })?);
-    drop(time.run("baseline_leave_one_out", || {
-        fixture.select_held_laws(held_laws, &requested)
-    })?);
-    drop(held);
-    drop(prepass);
+    if !case.extraction {
+        let prepass = time.run("baseline_preopening_condition", || {
+            Ok(pre.call.condition_pass(&pinned))
+        })?;
+        let held = original.held_rows(&pre);
+        let eligible = vec![true; pre.call.documents().len()];
+        let (old_output, held_laws) = time.run("baseline_held_margin_and_revision", || {
+            fixture
+                .baseline_head
+                .remask_logits_with_held_laws(&pre, &original, &prepass, &held, &eligible)
+        })?;
+        drop(time.run("baseline_revision_backward", || {
+            Ok(old_output.mean().backward())
+        })?);
+        drop(time.run("baseline_leave_one_out", || {
+            fixture.select_held_laws(held_laws, &requested)
+        })?);
+        drop(held);
+        drop(prepass);
+    }
     let baseline_seconds = time.phases[old_phase..]
         .iter()
         .map(|phase| phase["seconds"].as_f64().unwrap())
