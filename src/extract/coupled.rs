@@ -71,7 +71,6 @@ pub(crate) fn open(
     ordinary_mask: Option<&SoftMask>,
     soft_rows: &[usize],
 ) -> Result<Opening, String> {
-    let _phase = dre_core::profile::phase("release_feedback", || pre.hidden.device());
     let documents = pre.call.documents();
     let queries = pre.hidden.dims()[1];
     if nominations.len() != documents.len() {
@@ -129,6 +128,7 @@ pub(crate) fn open(
     if planned.is_empty() {
         if let Some(mask) = ordinary { state.set_soft_mask_rows(mask, soft_rows); }
     } else {
+        let _phase = dre_core::profile::phase("release_feedback", || pre.hidden.device());
         let mut next = state.clone();
         let mut released_fields = vec![[false; CHAIN_FIELDS]; state.owners()];
         for (owner, release) in planned {
@@ -420,10 +420,11 @@ pub(crate) fn refine(
     }).collect::<Result<Vec<_>, _>>()?;
     let events = ranked.iter().enumerate().map(|(row, marks)| marks.dependence_marks().iter()
         .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step)).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let dependence = {
+    let dependence = if events.iter().all(Vec::is_empty) {
+        vec![Vec::new(); rows.len()]
+    } else {
         let _phase = dre_core::profile::phase("grouped_dependence", || step.hidden.device());
-        if events.iter().all(Vec::is_empty) { vec![Vec::new(); rows.len()] }
-        else { law.grouped_alone_and_dependence(&events).dependence }
+        law.grouped_alone_and_dependence(&events).dependence
     };
     let recorded = rows.iter().zip(documents)
         .filter(|(row, _)| row.host.slots > 0 && row.births.next_level != 0.0)

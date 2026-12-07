@@ -1506,7 +1506,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             .collect::<Vec<_>>();
         if let Some(teacher)=teacher {
             revision_loss=Some(teacher.loss(&model.denoiser.valid(),&cache,&relations,&layout.host,&source,
-                &allowed,&pointer_documents,&docs,&batch,examples,&after,&placements,&absent,rng_seed,no_relation,&mut metric)?);
+                &allowed,&pointer_documents,&docs,&batch,examples,&after,&absent,rng_seed,no_relation,&mut metric)?);
         }
         role_diagnostics[2]=docs.iter().zip(&after).zip(&absent_count)
             .filter(|&((doc,&slots),&sets)|doc.gold.is_empty()&&slots==0&&sets>0).count() as f32;

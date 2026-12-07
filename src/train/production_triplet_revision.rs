@@ -24,7 +24,7 @@ enum NegativeEndpoint {
 }
 
 enum Judgement {
-    Gold(usize),
+    Gold,
     Negative(NegativeEndpoint, NegativeEndpoint),
     Unknown,
 }
@@ -102,18 +102,21 @@ impl JudgedFacts {
         }
     }
 
-    fn judgement(&self, fact: Fact) -> Judgement {
+    fn judgement(&self, fact: Fact, matched_gold: &mut BTreeSet<usize>) -> Judgement {
         let (relation, subject, object) = fact;
-        if let Some((id, _)) =
-            self.gold
-                .get(&relation)
-                .into_iter()
-                .flatten()
-                .find(|(_, [subjects, objects])| {
-                    subjects.contains(&subject) && objects.contains(&object)
-                })
-        {
-            Judgement::Gold(*id)
+        let mut identities = self
+            .gold
+            .get(&relation)
+            .into_iter()
+            .flatten()
+            .filter(|(_, [subjects, objects])| {
+                subjects.contains(&subject) && objects.contains(&object)
+            })
+            .map(|&(identity, _)| identity)
+            .peekable();
+        if identities.peek().is_some() {
+            matched_gold.extend(identities);
+            Judgement::Gold
         } else if self.complete
             || self
                 .negative
@@ -141,10 +144,8 @@ impl JudgedFacts {
             let Some(fact) = fact else {
                 continue;
             };
-            match self.judgement(fact) {
-                Judgement::Gold(identity) => {
-                    true_facts.insert(identity);
-                }
+            match self.judgement(fact, &mut true_facts) {
+                Judgement::Gold => {}
                 Judgement::Negative(subject, object) => {
                     false_facts.insert((fact.0, subject, object));
                 }
@@ -412,7 +413,6 @@ impl PairedInterventions {
         batch: &[BatchDocument],
         examples: &[ProductionExample],
         after: &[usize],
-        placements: &[Vec<Option<(usize, usize)>>],
         absences: &[Vec<TupleSet>],
         seed: u64,
         no_relation: usize,
@@ -537,15 +537,9 @@ impl PairedInterventions {
             }
             let release = &self.releases[local][0];
             let repeat = &law.repeats[local][0].event;
-            let target = gold_unit(
-                &reopened,
-                owner,
-                release,
-                doc,
-                placements[pick.row][pick.slot],
-                seed,
-                no_relation,
-            );
+            // The compact teacher frame has one document per row and contiguous slots.
+            let document_owners = owners[0]..owners[0] + owners.len();
+            let target = gold_unit(&reopened, document_owners, release, doc, seed, no_relation);
             events.push(target.map_or_else(Vec::new, |gold| vec![(repeat.clone(), gold)]));
         }
         let partitions = law.law.strength_partitions(&events);
@@ -575,16 +569,18 @@ impl PairedInterventions {
     }
 }
 
-/// One compatible alias of the placed gold identity, projected to the sampled unit.
+/// Place gold on the teacher's reopened state and project one compatible alias to its unit.
 fn gold_unit(
     state: &MaskedState,
-    owner: usize,
+    owners: std::ops::Range<usize>,
     release: &CoupledRelease,
     doc: &Occurrence,
-    placement: Option<(usize, usize)>,
     seed: u64,
     no_relation: usize,
 ) -> Option<UnitEvent> {
+    let owner = owners.start + release.slot;
+    let placement =
+        placed_facts(state, owners, &doc.gold, &doc.order, None, seed, doc.key)[release.slot];
     let mut fields = [const { FieldEvidence::Hidden }; CHAIN_FIELDS];
     if let Some((fact_index, _)) = placement {
         let fact = &doc.gold[fact_index];
@@ -696,6 +692,143 @@ mod tests {
     }
 
     #[test]
+    fn paired_revision_shared_span_credits_every_exact_gold_identity_cpu() {
+        let subject = |unique| BTreeSet::from([[0, 1], unique]);
+        let object = BTreeSet::from([[9, 10]]);
+        let scorer = JudgedFacts {
+            gold: BTreeMap::from([(
+                0,
+                vec![
+                    (0, [subject([1, 2]), object.clone()]),
+                    (1, [subject([2, 3]), object]),
+                ],
+            )]),
+            negative: BTreeMap::new(),
+            entities_by_span: BTreeMap::new(),
+            gold_count: 2,
+            complete: true,
+        };
+        let shared = Some((0, [0, 1], [9, 10]));
+        let first_only = Some((0, [1, 2], [9, 10]));
+        assert_eq!(scorer.utility(&[shared], 0), (1.0, true));
+        assert_eq!(scorer.utility(&[shared, shared], 1), (1.0, true));
+        assert_eq!(
+            scorer.difference(&[first_only], &[shared], 0),
+            Some(1.0 - 2.0 / 3.0)
+        );
+    }
+
+    #[test]
+    fn paired_revision_strength_uses_teacher_placement_when_live_reopens_other_slot_cpu() {
+        use dre_relations::chain_circuit::{ByteConditionals, ChainCircuitConfig};
+        use dre_relations::coupled_revision::{RepeatPenalty, WeightedPass};
+
+        let fact = test_gold(
+            [0, 1, 0],
+            vec![RawAlternative {
+                tokens: [0, 0, 0, 1, 1],
+                bytes: [0, 1, 0, 1],
+            }],
+        );
+        let assignment = fact.assignment(0);
+        let doc = Occurrence {
+            key: 31,
+            sampled_level: 0.25,
+            soft: true,
+            own: true,
+            gold: vec![fact],
+            complete: true,
+            order: vec![(0, 0.5)],
+            survivors: vec![],
+            overflow: false,
+        };
+        let empty = 1;
+        let release = CoupledRelease {
+            slot: 0,
+            action: CoupledAction::WholeFact,
+            members: [true; CHAIN_FIELDS],
+            old: [Some(FieldValue::Empty), None, None, None, None],
+            strength: 0.5,
+        };
+        let teacher = super::super::tests::supplied_state(
+            2,
+            &[None, Some(assignment)],
+            &[[false; CHAIN_FIELDS], [true; CHAIN_FIELDS]],
+            &[None, None],
+        )
+        .detached_for(false);
+        let mut live = teacher.clone();
+        for field in 0..CHAIN_FIELDS {
+            live.remask(1, field).unwrap();
+        }
+        let teacher_gold = gold_unit(&teacher, 0..2, &release, &doc, 3, empty).unwrap();
+        let live_gold = gold_unit(&live, 0..2, &release, &doc, 3, empty).unwrap();
+        assert_eq!(teacher_gold.fields[0], FieldEvidence::Values(vec![empty]));
+        assert_eq!(live_gold.fields[0], FieldEvidence::Values(vec![0]));
+
+        let device = Device::cpu();
+        let layout = DocumentLayout::one_document_per_row(&[2], 2);
+        let plan = SlotPlan::queries(&layout, &[vec![2]]).unwrap();
+        let context = SourcePointerContext::new(
+            &plan,
+            Tensor::zeros([1, 2, 2], &device),
+            &[SourcePointerDocument {
+                row: 0,
+                document: 0,
+                first_token: 0,
+                text: "ab",
+                token_offsets: &[(0, 1), (1, 2)],
+            }],
+            Tensor::zeros([2], &device),
+        )
+        .unwrap();
+        let width = context.none + 1;
+        let bytes = context.byte_classes;
+        let heads = HeadOutputs {
+            relations: Tensor::zeros([2, 2], &device),
+            no_relation: empty,
+            relation_log_potential: Tensor::zeros([1, 2, 2], &device),
+            endpoint_log_potential: std::array::from_fn(|_| Tensor::zeros([1, 2, width], &device)),
+            byte_conditionals: ByteConditionals {
+                queries: Tensor::zeros([4, 2, bytes], &device),
+                source: Tensor::zeros([1, width, bytes], &device),
+            },
+            initial_log_gates: Tensor::zeros([1, 2, 1], &device),
+            transition_log_gates: Tensor::zeros([1, 2, 1, 1], &device),
+            virtual_evidence: None,
+        };
+        let circuit = ChainCircuitConfig::new(2)
+            .with_states(1)
+            .with_gate_groups(1)
+            .init(&device);
+        let call = circuit.call(&context, &heads, 1.0);
+        let mut event_fields = [const { FieldEvidence::Hidden }; CHAIN_FIELDS];
+        event_fields[0] = FieldEvidence::Values(vec![empty]);
+        let repeat = UnitEvent {
+            slot: 0,
+            unit: release.kind(),
+            fields: event_fields,
+        };
+        let law = WeightedPass::new(
+            &call,
+            &teacher.to_chain_evidence(call.documents()),
+            &[vec![RepeatPenalty {
+                event: repeat.clone(),
+                strength: release.strength,
+            }]],
+        );
+        let gradient = |gold| {
+            law.strength_partitions(&[vec![(repeat.clone(), gold)]])[0][0]
+                .expect("gold event has support in the teacher law")
+                .detached_gradient()
+        };
+        let teacher_gradient = gradient(teacher_gold);
+        let live_gradient = gradient(live_gold);
+        assert!(teacher_gradient > 0.0 && live_gradient < 0.0);
+        assert!((teacher_gradient - live_gradient - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn paired_revision_gold_unit_respects_surviving_supplied_pins_cpu() {
         use dre_relations::field_state::FieldConstraint;
         let fact = test_gold(
@@ -740,7 +873,7 @@ mod tests {
             )
         };
         let good_state = state_with_relation(0);
-        let event = gold_unit(&good_state, 0, &release, &row, Some((0, 0)), 3, 2).unwrap();
+        let event = gold_unit(&good_state, 0..1, &release, &row, 3, 2).unwrap();
         assert_eq!(
             event.fields[1],
             FieldEvidence::EndpointValues(
@@ -763,19 +896,13 @@ mod tests {
                 .enumerate()
                 .all(|(field, value)| field == 1 || matches!(value, FieldEvidence::Hidden))
         );
-        assert!(
-            gold_unit(
-                &state_with_relation(1),
-                0,
-                &release,
-                &row,
-                Some((0, 0)),
-                3,
-                2
-            )
-            .is_none()
-        );
-        assert!(gold_unit(&good_state, 0, &release, &row, None, 3, 2).is_none());
+        assert!(gold_unit(&state_with_relation(1), 0..1, &release, &row, 3, 2).is_none());
+        let unlabelled = Occurrence {
+            gold: vec![],
+            order: vec![],
+            ..row
+        };
+        assert!(gold_unit(&good_state, 0..1, &release, &unlabelled, 3, 2).is_none());
     }
 
     #[test]

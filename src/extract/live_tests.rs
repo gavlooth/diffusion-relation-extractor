@@ -106,6 +106,16 @@ fn h162_coupled_content_draw_finishes_the_scheduled_natural_stop_cpu() {
     let decision=one_opening(&pre,0.5,3,7,1,host.hidden_reveal_levels()).unwrap();
     let births=slot_birth_plan(1,0.5,&decision).unwrap();
     assert!(births.terminal);
+    let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&phases);
+    let _session = dre_core::profile::phase_session(Default::default(), true, Arc::new(move |row| {
+        if row.kind == "phase_end" {
+            recorded.lock().unwrap().push(row.phase.to_owned());
+        }
+    }));
+    coupled::open(&pre, &mut state, &frame.reference,
+        &mut [PrepassRow { document: 0, host: &mut host, births: &births }],
+        &[vec![]], None, &[]).unwrap();
     let mut opening = one_prepass(&revision_head(&device, 2.0), &pre, &mut state, &frame.reference, &mut host, &births).unwrap();
     assert_eq!(opening.reports[0].remasked, [relation]);
     assert_eq!(opening.releases[0][0].action, CoupledAction::WholeFact);
@@ -121,6 +131,7 @@ fn h162_coupled_content_draw_finishes_the_scheduled_natural_stop_cpu() {
     assert!(outcome.repeats[0][0].event.fields[1..].iter().all(|field| matches!(field, FieldEvidence::Hidden)));
     assert_eq!(trajectory_exit(&births,false),Some(ExtractionExit::NaturalStop));
     assert_eq!(births.next_level,0.0);
+    assert_eq!(&*phases.lock().unwrap(), &["release_feedback"]);
 }
 
 #[test]
