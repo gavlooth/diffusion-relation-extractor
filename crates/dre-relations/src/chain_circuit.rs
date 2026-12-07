@@ -1419,9 +1419,10 @@ impl ChainCall {
                 }
                 #[cfg(test)]
                 ByteFactors::Dense(factors) => {
-                    let u = factors[f].clone().mask_fill(fixed.reshape([documents, slots, 1, 1])
+                    let u = factors[f].clone().mask_fill(fixed.clone().reshape([documents, slots, 1, 1])
                         .expand([documents, slots, tokens, bytes]), 0.0);
-                    tilt_byte_law(log, u, base.cloned(), self.temperature)
+                    let (token, law) = tilt_byte_law(log, u, base.cloned(), self.temperature);
+                    (token.mask_fill(fixed.reshape([documents, slots, 1]).expand([documents, slots, tokens]), 0.0), law)
                 }
             };
             virtuals.values[f+1]=virtuals.values[f+1].clone()+token;

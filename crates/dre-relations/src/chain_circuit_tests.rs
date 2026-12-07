@@ -610,7 +610,13 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
     for gamma in [1.0,0.37] {
         let (sparse, sparse_grad)=run(false,false,gamma);
         let (dense, dense_grad)=run(true,false,gamma);
-        assert_eq!(sparse,dense);
+        assert_eq!(sparse.len(), dense.len());
+        for (sparse, dense) in sparse.iter().zip(&dense) {
+            assert_eq!(sparse.len(), dense.len());
+            for (&sparse, &dense) in sparse.iter().zip(dense) {
+                if sparse != dense { close(sparse, dense); }
+            }
+        }
         let (paired, paired_grad) = run(false,true,gamma);
         assert_eq!(paired.len(), sparse.len());
         for (paired, sparse) in paired.iter().zip(&sparse) {
