@@ -65,6 +65,8 @@ struct ArchivedDocument {
     row: usize,
     first_token: usize,
     tokens: usize,
+    #[cfg(feature = "cuda")]
+    gold_count: usize,
     document_absent_sets: usize,
     alias_fanout: usize,
     own: bool,
@@ -278,9 +280,9 @@ fn h162_roster_assembly_checks_every_input_before_removing_evidence_gaps_cpu() {
             "per_document_live_count_vectors_inferred_from_aggregates": [[2, 0]],
             "documents": [
                 {"id": "a", "record_sha256": "hash-a", "row": 0, "first_token": 0, "tokens": 8,
-                 "document_absent_sets": 1, "alias_fanout": 4, "own": true},
+                 "gold_count": 1, "document_absent_sets": 1, "alias_fanout": 4, "own": true},
                 {"id": "b", "record_sha256": "hash-b", "row": 0, "first_token": 8, "tokens": 7,
-                 "document_absent_sets": 3, "alias_fanout": 2, "own": false, "forward_pre_birth_slots": 0}
+                 "gold_count": 0, "document_absent_sets": 3, "alias_fanout": 2, "own": false, "forward_pre_birth_slots": 0}
             ]
         }]})).unwrap();
         let observed = serde_json::from_value(json!({

@@ -69,7 +69,7 @@ flock -x 9
 cd "$env_work"
 unset CUDA_VISIBLE_DEVICES
 if [[ "$mode" != --cost-only ]]; then
-  timeout --foreground --signal=TERM --kill-after=5s 240s \
+  timeout --foreground --signal=TERM --kill-after=5s 360s \
     env -u DRE_COMPONENT_PROFILE \
     taskset -c 5-9,15-19 "$work/bin/h162-roster-capture-cuda" \
     --exact --ignored --nocapture --test-threads=1 \

@@ -181,6 +181,33 @@ fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
     Ok(gold)
 }
 
+#[cfg(all(test, feature = "cuda"))]
+pub(crate) fn roster_reference_counts(example: &ProductionExample, config: &RelationExtractorConfig)
+    -> Result<(usize, usize), String> {
+    let tokens = example.tokenized.len();
+    let device = Device::ndarray();
+    let layout = DocumentLayout::one_document_per_row(&[tokens], tokens);
+    let plan = SlotPlan::queries(&layout, &[vec![0]]).map_err(|error| error.to_string())?;
+    let offsets = example.tokenized.tokens().iter()
+        .map(|token| (token.raw.start(), token.raw.end())).collect::<Vec<_>>();
+    // The source geometry depends on token covers, independent of encoder values.
+    let source = SourcePointerContext::new(&plan, Tensor::zeros([1, tokens, 4], &device),
+        &[SourcePointerDocument { row: 0, document: 0, first_token: 0,
+            text: &example.record.text, token_offsets: &offsets }], Tensor::zeros([4], &device))?;
+    let document = Document { example: 0, row: 0, document: 0, first_token: 0 };
+    let gold = gold_triplets(example, config, &source, &document)?;
+    for label in gold.iter().map(|fact| fact.label).chain(
+        example.checked_negatives.iter().flat_map(|tuples| tuples.iter().map(|tuple| tuple[4])),
+    ) {
+        if label == config.no_relation_label()
+            || !crate::schema_domain::relation_target(config, &example.output_schema, label)? {
+            return Err(format!("target label {label} is outside schema {}", example.output_schema));
+        }
+    }
+    let absent = absent_sets(example, config, &source, &document, &gold)?;
+    Ok((gold.len(), absent.len()))
+}
+
 
 /// Convert products to a disjoint union, removing exactly the tuples in the gold products.
 /// Singleton (label, subject) axes partition sets from one another; object alternatives are

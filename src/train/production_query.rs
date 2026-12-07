@@ -11,7 +11,7 @@ pub(crate) use triplet::{CountState,gold_likelihood};
 #[cfg(test)]
 pub(crate) use triplet::RosterObservation;
 #[cfg(all(test, feature = "cuda"))]
-pub(crate) use triplet::observe_roster;
+pub(crate) use triplet::{observe_roster, roster_reference_counts};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]

@@ -21,6 +21,7 @@ use crate::train::{
 };
 use burn::prelude::*;
 use dre_core::{Precision, gpu_device};
+use dre_text::SentencePieceTokenizer;
 
 const EVIDENCE_SHA256: &str = "5722a0df3c0ea61bee23350b871a05e4d38745e71b24eadc74aae1eab931bd9e";
 
@@ -152,6 +153,74 @@ fn archive_case<'a>(archive: &'a Archive, id: &str) -> Result<&'a ArchivedCase, 
         .iter()
         .find(|case| case.id == id)
         .ok_or_else(|| format!("unknown microbatch {id}"))
+}
+
+fn read_prepared_replays(capture: &Path) -> Result<(Vec<ReplayInput>, Value), String> {
+    let prepared = capture.join("prepared.json");
+    let provenance: Value = read_json(&capture.join("provenance.json"))?;
+    verify_digest(
+        &prepared,
+        provenance["prepared_sha256"]
+            .as_str()
+            .ok_or("missing prepared input checksum")?,
+    )?;
+    let replays: Vec<ReplayInput> = read_json(&prepared)?;
+    require("roster", "replay count", replays.len(), REPLAYS.len())?;
+    Ok((replays, provenance))
+}
+
+fn prepare_cases(
+    replay: &ReplayInput,
+    archive: &Archive,
+    tokenizer: &SentencePieceTokenizer,
+    config: &RelationExtractorConfig,
+) -> Result<(Vec<ProductionExample>, Vec<PlannedMicrobatch>), String> {
+    let labels = crate::schema_domain::native_label_indices(&config.ontology)?;
+    let max_tokens = replay.options.loader_config().max_tokens;
+    let examples = replay
+        .examples
+        .iter()
+        .map(|input| {
+            let mut example = production_data::prepare_example(
+                input.record.clone(),
+                tokenizer,
+                &labels,
+                max_tokens,
+            )
+            .map_err(|error| format!("{}: {error}", input.record.id))?
+            .ok_or_else(|| format!("{} exceeds encoder capacity", input.record.id))?;
+            example.output_schema.clone_from(&input.output_schema);
+            example.trusted_facts.clone_from(&input.trusted_facts);
+            example.checked_negatives = input.checked_negatives.clone().map(Into::into);
+            crate::schema_domain::example_domain(config, &example)
+                .map_err(|error| format!("{}: {error}", input.record.id))?;
+            Ok::<_, String>(example)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let identity = production_recovery::batch_identity(&examples);
+    let plans = replay
+        .cases
+        .iter()
+        .map(|packed| {
+            let saved = archive_case(archive, &packed.id)?;
+            let plan = packed.plan();
+            validate_plan(saved, &plan, &examples)?;
+            require(
+                &packed.id,
+                "replay step",
+                replay.step,
+                saved.pre_update_step,
+            )?;
+            require(
+                &packed.id,
+                "reconstructed batch SHA-256",
+                identity.as_str(),
+                saved.batch_sha256.as_str(),
+            )?;
+            Ok::<_, String>(plan)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((examples, plans))
 }
 
 fn validate_plan(
@@ -423,6 +492,97 @@ fn prepare_h162_roster_cpu() {
 }
 
 #[test]
+#[ignore = "checks the prepared H162 replay inputs with CUDA hidden"]
+fn verify_h162_prepared_records_cpu() {
+    fn run() -> Result<(), String> {
+        require(
+            "CPU replay verification",
+            "CUDA visibility",
+            std::env::var("CUDA_VISIBLE_DEVICES").as_deref().ok(),
+            Some(""),
+        )?;
+        let work = PathBuf::from(std::env::var("DRE_H162_WORK").map_err(|e| e.to_string())?);
+        let archive = archive(&work.join("recovered-roster-evidence.json"))?;
+        let capture = work.join("roster-capture");
+        let (replays, _) = read_prepared_replays(&capture)?;
+        let mut documents = 0;
+        let mut cases = 0;
+        let mut gold_facts = 0;
+        let mut absent_sets = 0;
+        let mut checked_tuples = 0;
+        for (name, _, _) in BUNDLES {
+            let bundle = capture.join(name);
+            let config = RelationExtractorConfig::from_bundle_value(read_json(
+                &bundle.join("config.json"),
+            )?)?;
+            config.validate().map_err(|error| error.to_string())?;
+            let manifest = read_json(&bundle.join(checkpoint_bundle::MANIFEST_FILE))?;
+            let (_, tokenizer) =
+                checkpoint_bundle::load_bundle_tokenizer(&bundle, &config, &manifest)
+                    .map_err(|error| error.to_string())?;
+            for replay in replays.iter().filter(|replay| replay.bundle == name) {
+                let (mut examples, plans) = prepare_cases(replay, &archive, &tokenizer, &config)?;
+                let mut negatives = replay
+                    .options
+                    .checked_training_negatives
+                    .as_ref()
+                    .map(|input| CheckedTrainingNegatives::load(input, &config))
+                    .transpose()?;
+                for example in &mut examples {
+                    let saved = example.checked_negatives.take();
+                    if let Some(negatives) = &mut negatives {
+                        negatives.attach(example, &config)?;
+                    }
+                    require(
+                        &example.record.id,
+                        "checked negative attachment",
+                        example.checked_negatives.as_deref(),
+                        saved.as_deref(),
+                    )?;
+                }
+                for (packed, plan) in replay.cases.iter().zip(&plans) {
+                    let saved = archive_case(&archive, &packed.id)?;
+                    for (&index, expected) in plan.placement.iter().flatten().zip(&saved.documents)
+                    {
+                        let example = &examples[index];
+                        let scope = format!("{}/{}", packed.id, example.record.id);
+                        let (gold, absent) =
+                            source_training::roster_reference_counts(example, &config)
+                                .map_err(|error| format!("{scope}: {error}"))?;
+                        require(&scope, "gold facts", gold, expected.gold_count)?;
+                        require(
+                            &scope,
+                            "document absent sets",
+                            absent,
+                            expected.document_absent_sets,
+                        )?;
+                        documents += 1;
+                        gold_facts += gold;
+                        absent_sets += absent;
+                        checked_tuples +=
+                            example.checked_negatives.as_deref().map_or(0, <[_]>::len);
+                    }
+                    cases += 1;
+                    println!("{} validated {} records", packed.id, saved.documents.len());
+                }
+            }
+        }
+        require(
+            "roster",
+            "validated microbatches",
+            cases,
+            archive.cases.len(),
+        )?;
+        require("roster", "validated documents", documents, 52)?;
+        println!(
+            "{documents} occurrences, {gold_facts} gold facts, {absent_sets} document absent sets, {checked_tuples} explicitly attached checked negative tuples"
+        );
+        Ok(())
+    }
+    run().unwrap();
+}
+
+#[test]
 #[ignore = "H162 roster capture requires the exclusive CUDA window"]
 fn capture_h162_roster_gpu() {
     fn run() -> Result<(), String> {
@@ -449,16 +609,7 @@ fn capture_h162_roster_gpu() {
         );
         let archive = archive(&work.join("recovered-roster-evidence.json"))?;
         let capture = work.join("roster-capture");
-        let prepared = capture.join("prepared.json");
-        let provenance: Value = read_json(&capture.join("provenance.json"))?;
-        verify_digest(
-            &prepared,
-            provenance["prepared_sha256"]
-                .as_str()
-                .ok_or("missing prepared input checksum")?,
-        )?;
-        let replays: Vec<ReplayInput> = read_json(&prepared)?;
-        require("roster", "replay count", replays.len(), REPLAYS.len())?;
+        let (replays, provenance) = read_prepared_replays(&capture)?;
 
         let start = Instant::now();
         let device = gpu_device();
@@ -469,10 +620,18 @@ fn capture_h162_roster_gpu() {
             let mut config = bundle.config;
             let mut model = bundle.model;
             let tokenizer = bundle.tokenizer;
-            let first = replays
+            let inputs = replays
                 .iter()
-                .find(|r| r.bundle == name)
-                .ok_or_else(|| format!("no replay for {name}"))?;
+                .filter(|r| r.bundle == name)
+                .map(|replay| {
+                    let (examples, plans) = prepare_cases(replay, &archive, &tokenizer, &config)?;
+                    Ok::<_, String>((replay, examples, plans))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let first = inputs
+                .first()
+                .ok_or_else(|| format!("no replay for {name}"))?
+                .0;
             let options = &first.options;
             apply_denoiser_precision(&mut config, &mut model, options.precision, &device);
             config.span_prior.precision = options.precision;
@@ -485,15 +644,7 @@ fn capture_h162_roster_gpu() {
                 &device,
             )?;
             let relations = source_training::relation_embeddings(&model, &inventory, None);
-            let labels = config
-                .ontology
-                .labels
-                .iter()
-                .cloned()
-                .enumerate()
-                .map(|(index, label)| (label, index))
-                .collect();
-            for replay in replays.iter().filter(|r| r.bundle == name) {
+            for (replay, examples, plans) in inputs {
                 let options = &replay.options;
                 require(
                     &replay.archive,
@@ -513,40 +664,8 @@ fn capture_h162_roster_gpu() {
                     options.freeze_encoder,
                     first.options.freeze_encoder,
                 )?;
-                let examples = replay
-                    .examples
-                    .iter()
-                    .map(|input| {
-                        let mut example = production_data::prepare_example(
-                            input.record.clone(),
-                            &tokenizer,
-                            &labels,
-                            config.encoder.max_tokens,
-                        )?
-                        .ok_or("pinned record exceeds encoder capacity")?;
-                        example.output_schema.clone_from(&input.output_schema);
-                        example.trusted_facts.clone_from(&input.trusted_facts);
-                        example.checked_negatives = input.checked_negatives.clone().map(Into::into);
-                        Ok::<_, String>(example)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
                 let identity = production_recovery::batch_identity(&examples);
-                for (micro, packed) in replay.cases.iter().enumerate() {
-                    let saved = archive_case(&archive, &packed.id)?;
-                    let plan = packed.plan();
-                    validate_plan(saved, &plan, &examples)?;
-                    require(
-                        &packed.id,
-                        "replay step",
-                        replay.step,
-                        saved.pre_update_step,
-                    )?;
-                    require(
-                        &packed.id,
-                        "reconstructed batch SHA-256",
-                        identity.as_str(),
-                        saved.batch_sha256.as_str(),
-                    )?;
+                for (micro, (packed, plan)) in replay.cases.iter().zip(&plans).enumerate() {
                     let started = Instant::now();
                     println!(
                         "{} start at {:.3} s",
@@ -558,7 +677,7 @@ fn capture_h162_roster_gpu() {
                         &model,
                         &config,
                         &examples,
-                        &plan,
+                        plan,
                         options.slot_limit()?,
                         options.call_limit()?,
                         options.own_trajectory_probability(replay.step),
