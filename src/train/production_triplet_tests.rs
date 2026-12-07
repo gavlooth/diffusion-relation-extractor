@@ -1502,7 +1502,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false,None).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
@@ -1561,7 +1561,7 @@ fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false,None).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
@@ -1619,7 +1619,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
             relays_final:fixture_relays(&config,&placement,&device)};
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false).unwrap()
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false,None).unwrap()
     };
     let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
     let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
@@ -1831,7 +1831,7 @@ impl MixedFixture {
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
         device.seed(draws);
         rollout(&self.model,&self.config,examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,
-            encoded,relations,tokens,false).unwrap()
+            encoded,relations,tokens,false,None).unwrap()
     }
 }
 
@@ -2072,7 +2072,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false,None).unwrap();
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
@@ -2142,7 +2142,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
         let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
         let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
-            encoded,relations.clone(),tokens,read).unwrap()
+            encoded,relations.clone(),tokens,read,None).unwrap()
     };
     let (plain,read)=(run(false),run(true));
     assert!(plain.count_states.is_empty());
@@ -2191,6 +2191,6 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
     let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:fixture_relays(&config,&plan.placement,&device)};
     let capped=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
-        encoded,relations.clone(),tokens,true).unwrap();
+        encoded,relations.clone(),tokens,true,None).unwrap();
     assert!(capped.count_states.iter().all(|state|state.call<=1),"a capped rollout stops at its cap");
 }

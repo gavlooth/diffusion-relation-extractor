@@ -8,6 +8,10 @@ mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::{CountState,gold_likelihood};
+#[cfg(test)]
+pub(crate) use triplet::RosterObservation;
+#[cfg(all(test, feature = "cuda"))]
+pub(crate) use triplet::observe_roster;
 
 #[repr(usize)]
 #[derive(Clone, Copy)]

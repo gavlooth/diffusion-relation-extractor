@@ -1077,6 +1077,10 @@ use source_training::{JOINT_METRIC_WIDTH,denoising_report,
     denoising_values_report,accumulate_denoising_metrics};
 
 #[cfg(test)]
+#[path = "h162_roster_capture.rs"]
+mod h162_roster_capture;
+
+#[cfg(test)]
 mod phase_telemetry_tests {
     use super::*;
 

@@ -418,15 +418,54 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     occurrence_offset: usize, pad: u32, relations: &Tensor<2>,
     device: &Device, read_counts: bool) -> Result<JointObjective, String> {
     let objective_phase = profile::phase("objective", || device.clone());
+    let (encoded, tokens) = encode_objective(model, config, examples, physical, pad, device)?;
+    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations.clone(), tokens, read_counts, #[cfg(test)] None)?;
+    if let Some(timer) = objective_phase { result.timing = timer.finish(); }
+    Ok(result)
+}
+
+fn encode_objective(model: &RelationExtractor, config: &RelationExtractorConfig,
+    examples: &[ProductionExample], physical: &PlannedMicrobatch, pad: u32, device: &Device)
+    -> Result<(dre_encoder::EncoderOutput, usize), String> {
     for &index in physical.placement.iter().flatten() {
         crate::schema_domain::example_domain(config, &examples[index])?;
     }
     let (ids, layout, tokens) = physical_input_data(examples, physical, pad, true, device);
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [physical.placement.len(), physical.tokens]), device);
     let encoded = { let _phase = profile::phase("encoder", || device.clone()); model.encode(&input, &layout) };
-    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations.clone(), tokens, read_counts)?;
-    if let Some(timer) = objective_phase { result.timing = timer.finish(); }
-    Ok(result)
+    Ok((encoded, tokens))
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RosterObservation {
+    pub(crate) documents: Vec<RosterDocument>,
+    pub(crate) byte_classes: usize,
+    pub(crate) detached_passes: usize,
+}
+
+#[cfg(test)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RosterDocument {
+    pub(crate) before: usize,
+    pub(crate) slots: usize,
+    pub(crate) document_absent_sets: usize,
+    pub(crate) slot_exclusion_counts: Vec<usize>,
+    pub(crate) alias_fanout: usize,
+    pub(crate) own: bool,
+    pub(crate) assigned_facts: usize,
+}
+
+#[cfg(all(test, feature = "cuda"))]
+pub(crate) fn observe_roster(model: &RelationExtractor, config: &RelationExtractorConfig,
+    examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots: usize, max_calls: usize,
+    own_probability: f64, step: usize, rng_seed: u64, pad: u32, relations: &Tensor<2>, device: &Device)
+    -> Result<RosterObservation, String> {
+    let (encoded, tokens) = encode_objective(model, config, examples, physical, pad, device)?;
+    let mut observation = RosterObservation::default();
+    rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed,
+        0, encoded, relations.clone(), tokens, false, Some(&mut observation))?;
+    Ok(observation)
 }
 
 /// The role alias and its canonical boundaries if the slot can hold the pair.
@@ -1201,7 +1240,8 @@ fn soft_parameter_metrics(model:&RelationExtractor)->Tensor<1> {
 #[allow(clippy::too_many_arguments)]
 fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,
-    encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize,read_counts:bool)->Result<JointObjective,String>{
+    encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize,read_counts:bool,
+    #[cfg(test)] mut roster:Option<&mut RosterObservation>)->Result<JointObjective,String>{
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
     use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
@@ -1717,6 +1757,25 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 matched[row]=placed.iter().flatten().count();
                 let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none)
                     .map_err(|error|format!("{error} in {}",examples[batch[row].index].record.id))?;
+                #[cfg(test)]
+                if let Some(roster) = roster.as_deref_mut() {
+                    let mut aliases = BTreeMap::<usize, usize>::new();
+                    for meta in source.token_offsets[row].iter().flatten() {
+                        for &offset in &meta.valid_offsets {
+                            *aliases.entry(meta.start + offset).or_default() += 1;
+                        }
+                    }
+                    roster.documents.push(RosterDocument {
+                        before: before[row],
+                        slots: after[row],
+                        document_absent_sets: target.joint.absent.len(),
+                        slot_exclusion_counts: (0..after[row]).map(|q|target.joint.slot_absent(q).len()).collect(),
+                        alias_fanout: aliases.values().copied().max().unwrap_or(1),
+                        own: doc.own,
+                        assigned_facts: matched[row],
+                    });
+                    continue;
+                }
                 positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;
                 variables[row]=target.variables();
                 for (slot,placement) in placed.iter().enumerate() {
@@ -1737,6 +1796,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             drop(targets_profile);
             (target_documents,conditions,targets,forward_targets,byte_targets,byte_rows,role_targets)
         };
+        #[cfg(test)]
+        if let Some(roster) = roster {
+            roster.byte_classes = source.byte_classes;
+            roster.detached_passes = metric[M::DetachedPasses as usize] as usize;
+            return Ok(result);
+        }
         if after.iter().any(|&count|count>0) {
             let attached={let _component=dre_core::profile::component("attached_content_pass",||device.clone());
                 model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
