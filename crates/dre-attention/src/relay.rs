@@ -474,6 +474,17 @@ mod range_attention_tests {
         }
     }
 
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "CUDA requires DRE_TEST_GPU=1 and an exclusive GPU window"]
+    fn range_indexed_relay_read_cuda_matches_f64() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let device = dre_core::gpu_device().autodiff();
+        for dtype in [DType::F32, DType::BF16] {
+            check(device.clone(), packed_layout(), true, dtype);
+        }
+    }
+
     #[cfg(feature = "cpu-kernel")]
     #[test]
     fn tiled_relay_window_and_query_gradients_cube_cpu_match_f64() {
