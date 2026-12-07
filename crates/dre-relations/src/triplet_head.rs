@@ -12,7 +12,7 @@ use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
-use crate::chain_circuit::{CHAIN_FIELDS,ChainDocument,ConditionPass,HeldRows,ProjectedChainSource};
+use crate::chain_circuit::{CHAIN_FIELDS,ChainDocument,ConditionPass,HeldFieldLaws,HeldRows,ProjectedChainSource};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -155,7 +155,7 @@ fn held_log_margin(log_held:f32,log_other:f32)->Result<f32,String> {
 }
 
 fn held_margin_pairs(step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
-    selected:Option<&[usize]>)->Result<Vec<Option<(f32,f32)>>,String>{
+    selected:Option<&[usize]>,retain_for:Option<&[bool]>)->Result<(Vec<Option<(f32,f32)>>,Vec<HeldFieldLaws>),String>{
     let [batch,queries,_]=step.hidden.dims();
     let device=step.hidden.device();
     let _component=dre_core::profile::component("held_runner_up_features",||device.clone());
@@ -167,28 +167,34 @@ fn held_margin_pairs(step:&TripletStep,state:&MaskedState,pass:&ConditionPass,he
         selected
     });
     let mut requested=documents.iter().map(|document|vec![[None;CHAIN_FIELDS];document.slots.len()]).collect::<Vec<_>>();
-    for ((document,flags),requested) in documents.iter().zip(&held.held).zip(&mut requested) {
+    for (d,((document,flags),requested)) in documents.iter().zip(&held.held).zip(&mut requested).enumerate() {
+        let retain=retain_for.is_some_and(|eligible|eligible[d]);
         for ((&slot,flags),requested) in document.slots.iter().zip(flags).zip(requested) {
             let owner=document.row*queries+slot;
             if selected.as_ref().is_some_and(|selected|!selected[owner]) {continue;}
             for field in 0..CHAIN_FIELDS {
-                if !flags[field] {continue;}
-                let value=state.revealed_indices()[owner][field].ok_or("held field has no predicted value")?;
-                requested[field]=Some(value);
+                let value=state.revealed_indices()[owner][field];
+                if flags[field] {
+                    requested[field]=Some(value.ok_or("held field has no predicted value")?);
+                } else if retain {
+                    // A prediction without a saved law can still reopen and
+                    // needs a replacement law without contributing a held feature.
+                    requested[field]=value;
+                }
             }
         }
     }
-    let pairs=pass.held_value_and_runner_up_log_masses(&requested,held,state.reference())?;
-    for ((document,requested),pairs) in documents.iter().zip(&requested).zip(&pairs) {
-        for ((&slot,requested),pairs) in document.slots.iter().zip(requested).zip(pairs) {
+    let (pairs,laws)=pass.held_value_and_runner_up_log_masses(&requested,held,state.reference(),retain_for.is_some())?;
+    for (((document,requested),flags),pairs) in documents.iter().zip(&requested).zip(&held.held).zip(&pairs) {
+        for (((&slot,requested),flags),pairs) in document.slots.iter().zip(requested).zip(flags).zip(pairs) {
             let owner=document.row*queries+slot;
             for field in 0..CHAIN_FIELDS {
-                if requested[field].is_none() {continue;}
+                if !flags[field] || requested[field].is_none() {continue;}
                 features[owner*CHAIN_FIELDS+field]=Some(pairs[field].ok_or("missing held margin pair")?);
             }
         }
     }
-    Ok(features)
+    Ok((features,laws))
 }
 
 #[derive(Config, Debug)]
@@ -816,7 +822,7 @@ impl TripletDenoiser {
             step.remask_logits = match owners {
                 RemaskOwners::None => None,
                 RemaskOwners::All => Some(self.remask_logits(&step,state,&pass,&state.held_rows(&step))?),
-                RemaskOwners::Selected(owners) => Some(self.remask_logits_at(&step,state,&pass,&state.held_rows(&step),Some(owners))?),
+                RemaskOwners::Selected(owners) => Some(self.remask_logits_at(&step,state,&pass,&state.held_rows(&step),Some(owners),None)?.0),
             };
             Some(pass)
         }else{None};
@@ -829,7 +835,14 @@ impl TripletDenoiser {
     /// state, with gradients only to the revision layers.
     pub fn remask_logits(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows)
         ->Result<Tensor<3>,String>{
-        self.remask_logits_at(step,state,pass,held,None)
+        Ok(self.remask_logits_at(step,state,pass,held,None,None)?.0)
+    }
+
+    /// Retain the held field laws for the predictions that the revision decision may reopen.
+    pub fn remask_logits_with_held_laws(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,eligible:&[bool])
+        ->Result<(Tensor<3>,Vec<HeldFieldLaws>),String>{
+        if eligible.len()!=step.call.documents().len() {return Err("revision documents differ from the call".into());}
+        self.remask_logits_at(step,state,pass,held,None,Some(eligible))
     }
 
     /// Train revision parameters from a detached pass, for the selected physical owners.
@@ -838,17 +851,26 @@ impl TripletDenoiser {
         if owners.windows(2).any(|pair|pair[0]>=pair[1]) || owners.last().is_some_and(|&owner|owner>=state.owners()) {
             return Err("revision owners must be distinct, increasing, and inside the slot layout".into());
         }
-        self.remask_logits_at(step,state,pass,held,Some(owners))
+        Ok(self.remask_logits_at(step,state,pass,held,Some(owners),None)?.0)
     }
 
     fn remask_logits_at(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
-        owners:Option<&[usize]>)->Result<Tensor<3>,String>{
+        owners:Option<&[usize]>,retain_for:Option<&[bool]>)->Result<(Tensor<3>,Vec<HeldFieldLaws>),String>{
+        let _component=dre_core::profile::component("field_remask_logits",||step.hidden.device().without_autodiff());
+        if owners.is_some_and(<[usize]>::is_empty) {
+            let [batch,queries,_]=step.hidden.dims();
+            return Ok((Tensor::zeros([batch,queries,CHAIN_FIELDS],&self.remask_in.weight.val().device()),Vec::new()));
+        }
+        let (scores,laws)=held_margin_pairs(step,state,pass,held,owners,retain_for)?;
+        Ok((self.remask_logits_from_pairs(step,state,owners,scores)?,laws))
+    }
+
+    fn remask_logits_from_pairs(&self,step:&TripletStep,state:&MaskedState,
+        owners:Option<&[usize]>,scores:Vec<Option<(f32,f32)>>)->Result<Tensor<3>,String>{
         let [batch,queries,_]=step.hidden.dims();
         let device=step.hidden.device().without_autodiff();
         let output_device=self.remask_in.weight.val().device();
-        let _component=dre_core::profile::component("field_remask_logits",||device.clone());
         let dims=[batch,queries,CHAIN_FIELDS];
-        if owners.is_some_and(<[usize]>::is_empty) {return Ok(Tensor::zeros(dims,&output_device));}
         let supplied=crate::plan::float(state.supplied_indices().iter().flatten()
             .map(|value|u8::from(value.is_some()) as f32).collect(),dims,&device);
         let revealed=step.revealed.clone().inner();
@@ -857,7 +879,6 @@ impl TripletDenoiser {
         let entropy=state.soft_mask().map_or_else(||Tensor::zeros(dims,&device),|mask|{
             mask.entropy.clone().inner()*(revealed.clone().neg()+1.0)
         });
-        let scores=held_margin_pairs(step,state,pass,held,owners)?;
         let mut log_probability=vec![0.0;batch*queries*CHAIN_FIELDS];
         let mut event_entropy=log_probability.clone();
         let mut has_held_law=log_probability.clone();
@@ -1519,6 +1540,69 @@ fn entropy(log:Tensor<3>)->Tensor<3> {
     (log.exp()*safe).sum_dim(2).neg()
 }
 
+fn endpoint_mask_law(canonical:Tensor<3>,inactive_indices:Tensor<3,Int>)->(Tensor<3>,Tensor<3>,Tensor<3>) {
+    let [batch,queries,support]=canonical.dims();
+    let device=canonical.device();
+    let inactive=canonical.clone().gather(2,inactive_indices.clone());
+    let entropy=entropy(canonical.clone());
+    let columns=Tensor::<1,Int>::arange(0..support as i64,&device)
+        .reshape([1,1,support]).expand([batch,queries,support]);
+    let positive=canonical.mask_fill(columns.equal(inactive_indices.expand([batch,queries,support])),f32::NEG_INFINITY);
+    let finite=positive.clone().is_finite();
+    let has_positive=finite.clone().any_dim(2);
+    let (shifted,sum,_)=reference_log_parts(positive,&finite,&has_positive);
+    (inactive,shifted-sum,entropy)
+}
+
+/// Exact input moments of selected endpoint rows from their legal alias probabilities.
+fn endpoint_mask_rows(
+    owners:&[usize], log_aliases:Tensor<2>, reference:&FieldReference, context:&SourcePointerContext,
+) -> (Tensor<1,Int>,Tensor<2>,Tensor<2>,Tensor<2>) {
+    use burn::tensor::IndexingUpdateOp;
+    let [_,width,hidden]=context.values.dims();
+    let classes=context.byte_classes;
+    let rank=endpoint_interaction_width(hidden);
+    let device=log_aliases.device();
+    let mut groups=BTreeMap::<(usize,usize),Vec<(usize,usize)>>::new();
+    for (index,&owner) in owners.iter().enumerate() {
+        let document=reference.owner_document(owner).expect("a replacement owner has a source document");
+        groups.entry(document).or_default().push((index,owner));
+    }
+    let source=context.values.clone().inner().narrow(2,0,rank);
+    let offsets=context.offset_features.clone().inner().narrow(1,0,rank);
+    let mut order=Vec::with_capacity(owners.len());
+    let mut tokens=Vec::with_capacity(groups.len());
+    let mut bytes=Vec::with_capacity(groups.len());
+    let mut interactions=Vec::with_capacity(groups.len());
+    for ((row,_),entries) in groups {
+        let count=entries.len();
+        let aliases=reference.legal_pairs(entries[0].1);
+        let real=aliases.partition_point(|point|point.token<context.none);
+        let at=int(entries.iter().map(|&(index,_)|index as i32).collect(),[count],&device);
+        let probabilities=log_aliases.clone().narrow(1,0,aliases.len()).select(0,at).exp();
+        let token=int(aliases.iter().map(|point|point.token as i32).collect(),[aliases.len()],&device);
+        tokens.push(Tensor::<2>::zeros([count,width],&device)
+            .select_assign(1,token,probabilities.clone(),IndexingUpdateOp::Add));
+        let mut byte=Tensor::<2>::zeros([count,classes],&device);
+        let mut interaction=Tensor::<2>::zeros([count,rank],&device);
+        // The source is shared by these owners. A tile holds at most 32 MiB of FP32 alias mass.
+        let tile=(32*1024*1024/(count*std::mem::size_of::<f32>())).max(1);
+        let source=source.clone().narrow(0,row,1).reshape([width,rank]);
+        for (index,points) in aliases[..real].chunks(tile).enumerate() {
+            let share=probabilities.clone().narrow(1,index*tile,points.len());
+            let offsets_at=points.iter().map(|point|point.byte_offset as i32).collect::<Vec<_>>();
+            byte=byte.select_assign(1,int(offsets_at.clone(),[points.len()],&device),share.clone(),IndexingUpdateOp::Add);
+            let basis=endpoint_interaction_basis(&source,&offsets,
+                points.iter().map(|point|point.token as i32).collect(),offsets_at);
+            interaction=interaction+share.matmul(basis);
+        }
+        bytes.push(byte);
+        interactions.push(interaction);
+        order.extend(entries.into_iter().map(|(_,owner)|owner as i32));
+    }
+    (int(order,[owners.len()],&device),Tensor::cat(tokens,0),Tensor::cat(bytes,0),Tensor::cat(interactions,0))
+}
+
 impl SoftMask {
     /// The soft mask of a call's log marginals, with its byte conditionals for the bytes inside μ's
     /// tokens. Every real owner carries one.
@@ -1536,17 +1620,10 @@ impl SoftMask {
                 aliases.slice([0..batch,0..queries,0..context.none,0..classes]).sum_dim(2)
             };
             byte.push(bytes);
-            let canonical=marginals.log_endpoints[field].clone().inner();
-            let support=canonical.dims()[2];
-            inactive.push(canonical.clone().gather(2,indices.clone()));entropies.push(entropy(canonical.clone()));
-            let cols=Tensor::<1,Int>::arange(0..support as i64,&device).reshape([1,1,support]).expand([batch,queries,support]);
-            let inactive_mask=cols.equal(indices.clone().expand([batch,queries,support]));
-            let pos_log=canonical.mask_fill(inactive_mask,f32::NEG_INFINITY);
-            let finite=pos_log.clone().is_finite();
-            let has_pos=finite.clone().any_dim(2);
-            let (shifted,sum,_)=reference_log_parts(pos_log,&finite,&has_pos);
-            let cond_pos_log=shifted-sum;
-            evidence_canonical.push(cond_pos_log);
+            let (null,conditional,uncertainty)=endpoint_mask_law(marginals.log_endpoints[field].clone().inner(),indices.clone());
+            inactive.push(null);
+            entropies.push(uncertainty);
+            evidence_canonical.push(conditional);
         }
         let log_inactive=Tensor::cat(inactive,2);
         Self {relation:log_relation.clone().exp(),evidence_relation:log_relation,
@@ -1604,10 +1681,78 @@ impl SoftMask {
             entropy:self.entropy.clone()*f3,
             present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
     }
+    /// Replace the selected owners' fields from their exact leave-one-out laws.
+    pub(crate) fn replace_canonical_rows(mut self,laws:&[crate::chain_circuit::HeldFieldLaws],reference:&FieldReference,
+        context:&SourcePointerContext)->Result<Self,String>{
+        use burn::tensor::IndexingUpdateOp;
+        let [batch,queries,labels]=self.relation.dims();
+        let owners_count=batch*queries;
+        let device=self.relation.device();
+        for law in laws {
+            let field=law.field;
+            let owners=&law.owners;
+            if owners.is_empty(){continue;}
+            let count=owners.len();
+            if field>=CHAIN_FIELDS || owners.iter().any(|&owner|owner>=owners_count||reference.owner_slot(owner).is_none()){
+                return Err("soft mask replacement addresses no live field".into());
+            }
+            let support=if field==0 {labels} else {reference.maximum_support()};
+            if law.log_mass.dims()!=[count,support]{
+                return Err("soft mask replacement has different canonical support".into());
+            }
+            let log=law.log_mass.clone().inner().reshape([count,1,support]);
+            let at=int(owners.iter().map(|&owner|owner as i32).collect(),[count],&device);
+            let replace=|current:Tensor<3>,values:Tensor<2>,at:Tensor<1,Int>| {
+                let [_,_,width]=current.dims();
+                current.reshape([owners_count,width]).select_assign(0,at,values,IndexingUpdateOp::Assign)
+                    .reshape([batch,queries,width])
+            };
+            let fields=int(owners.iter().map(|&owner|(owner*CHAIN_FIELDS+field) as i32).collect(),[count],&device);
+            let uncertainty=if field==0 {
+                let logs=log.clone().reshape([count,support]);
+                self.relation=replace(self.relation,logs.clone().exp(),at.clone());
+                self.evidence_relation=replace(self.evidence_relation,logs,at);
+                entropy(log)
+            } else {
+                let endpoint=field-1;
+                let aliases=law.log_aliases.as_ref().ok_or("endpoint replacement has no alias law")?;
+                let [alias_rows,alias_width]=aliases.dims();
+                if alias_rows!=count || owners.iter().any(|&owner|reference.legal_pairs(owner).len()>alias_width) {
+                    return Err("soft mask replacement has different alias support".into());
+                }
+                let inactive=int(owners.iter().map(|&owner|reference.inactive_index(owner) as i32).collect(),[count,1,1],&device);
+                let (inactive,conditional,uncertainty)=endpoint_mask_law(log,inactive);
+                self.evidence_canonical[endpoint]=replace(self.evidence_canonical[endpoint].clone(),
+                    conditional.reshape([count,support]),at.clone());
+                let endpoint_rows=int(owners.iter().map(|&owner|(owner*4+endpoint) as i32).collect(),[count],&device);
+                self.inactive=self.inactive.reshape([owners_count*4,1])
+                    .select_assign(0,endpoint_rows,inactive.exp().reshape([count,1]),IndexingUpdateOp::Assign)
+                    .reshape([batch,queries,4]);
+
+                let (at,token,byte,interaction)=endpoint_mask_rows(owners,aliases.clone().inner(),reference,context);
+                self.token[endpoint]=replace(self.token[endpoint].clone(),token,at.clone());
+                let at=at*4+endpoint as i32;
+                let classes=self.byte.dims()[3];
+                let rank=self.endpoint_interactions.dims()[3];
+                self.byte=self.byte.reshape([owners_count*4,classes])
+                    .select_assign(0,at.clone(),byte,IndexingUpdateOp::Assign).reshape([batch,queries,4,classes]);
+                self.endpoint_interactions=self.endpoint_interactions.reshape([owners_count*4,rank])
+                    .select_assign(0,at,interaction,IndexingUpdateOp::Assign).reshape([batch,queries,4,rank]);
+                uncertainty
+            };
+            self.entropy=self.entropy.reshape([owners_count*CHAIN_FIELDS,1])
+                .select_assign(0,fields,uncertainty.reshape([count,1]),IndexingUpdateOp::Assign)
+                .reshape([batch,queries,CHAIN_FIELDS]);
+        }
+        Ok(self)
+    }
+
+    /// Dense reference replacement for parity tests.
     /// This mask with `other`'s rows for every field flagged in `replace` (`[owner][field]`): a
     /// re-masked field reads this call's leave-one-out law of it (plan §A4 step 6; S1 Algorithm 2
     /// line 6, sm with the current p).
-    pub fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
+    #[cfg(test)]
+    pub(crate) fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
         let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
         assert!(replace.len()==owners&&other.present.len()==owners,"one flag set per owner of the slot set");
         let device=self.relation.device();
@@ -1684,6 +1829,11 @@ impl TripletStep {
     /// The next soft mask from this call's marginals.
     pub fn soft_mask(&self,marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference)->SoftMask {
         SoftMask::from_canonical(marginals,reference,&self.context)
+    }
+    /// Feed revised fields back from compact canonical and alias laws of this call.
+    pub fn replace_soft_mask_rows(&self,feedback:SoftMask,laws:&[crate::chain_circuit::HeldFieldLaws],
+        reference:&FieldReference)->Result<SoftMask,String>{
+        feedback.replace_canonical_rows(laws,reference,&self.context)
     }
     /// One token+byte representation at `slot` of `condition` as a slot query of that condition
     /// (`ChainCall::slot_queries`): the representation's fields joined with the slot's. Alias
