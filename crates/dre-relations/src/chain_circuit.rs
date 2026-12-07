@@ -1705,7 +1705,7 @@ impl ChainCall {
     /// in the condition.
     pub(crate) fn inputs(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> ChainInputs {
         if self.dims().1==0 {return self.inputs_without_slots(evidence, condition);}
-        self.inputs_with(evidence, condition, &self.banks(condition), None)
+        self.inputs_with(evidence, condition, &self.banks(condition), None, #[cfg(test)] None)
     }
 
     /// The inputs of a call without slots.
@@ -1723,8 +1723,9 @@ impl ChainCall {
 
     /// `inputs` from this call's `banks` under `condition`. A field can reuse its leaf and
     /// event total from inputs with the same evidence, condition and bank for that field.
-    pub(crate) fn inputs_with(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
-        reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>) -> ChainInputs {
+    pub(crate) fn inputs_with(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence],
+        banks: &[FieldBank; CHAIN_FIELDS], reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>,
+        #[cfg(test)] weighted: Option<&crate::chain_partial::WeightedBranches>) -> ChainInputs {
         let (documents, slots, states) = self.dims();
         if slots==0 {return self.inputs_without_slots(evidence, condition);}
         assert_eq!(evidence.len(), documents, "one evidence per chain document");
@@ -1756,7 +1757,7 @@ impl ChainCall {
             }
         });
         let event_totals = totals.try_into().expect("one event total per field");
-        let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves);
+        let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves, #[cfg(test)] weighted);
         let empty = self.empty_leaves(evidence, condition, banks);
         ChainInputs { leaves, event_totals, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(),
             slot_counts:self.counts.clone(), padded, programs, boundary:None }

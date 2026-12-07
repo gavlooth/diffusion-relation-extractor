@@ -652,6 +652,8 @@ pub(crate) struct SlotProgram {
     pub plain_documents: Vec<usize>,
     pub segments: [Segment; 3],
     pub targets: Vec<Vec<(usize, f32)>>,
+    #[cfg(test)]
+    pub(crate) log_row_weights: Option<Vec<f32>>,
     pub outputs: usize,
     pub masks: Vec<Vec<usize>>,
     pub endpoint_masks:Vec<Vec<crate::pointer::PointerEndpoint>>,
@@ -669,6 +671,11 @@ impl SlotProgram {
         let mut owners: [Vec<usize>; 3] = Default::default();
         let mut leaves: [Vec<Vec<Tensor<2>>>; 3] = Default::default();
         let mut ordered: [Vec<OrderedPair>; 2] = Default::default();
+        #[cfg(test)]
+        let log_row_weights = programs.iter().any(|program| program.log_row_weights.is_some()).then(|| {
+            programs.iter().flat_map(|program| (0..program.sources.len()).map(move |row|
+                program.log_row_weight(row))).collect()
+        });
         for (k, program) in programs.iter().enumerate() {
             let (rows, shift) = (sources.len(), k * documents);
             sources.extend(program.sources.iter().map(|&source| source + shift));
@@ -688,12 +695,19 @@ impl SlotProgram {
         let mut leaves = leaves.into_iter();
         SlotProgram {
             sources, gates, targets, plain_documents, outputs: programs.len() * documents, masks: Vec::new(), endpoint_masks: Vec::new(), ordered,
+            #[cfg(test)]
+            log_row_weights,
             segments: std::array::from_fn(|_| Segment {
                 owners: owners.next().expect("three segments"),
                 leaves: leaves.next().expect("three segments").into_iter().map(|sides| Tensor::cat(sides, 0)).collect(),
                 specs: Vec::new(),
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn log_row_weight(&self, row: usize) -> f32 {
+        self.log_row_weights.as_ref().map_or(0.0, |weights| weights[row])
     }
 }
 
@@ -723,6 +737,21 @@ impl Links {
             weight: crate::plan::float(links.iter().map(|link| link.2.ln()).collect(), [count], device), count, outputs }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_log(links: &[(usize, usize, f32)], outputs: usize, device: &Device) -> Self {
+        assert!(links.iter().all(|link| link.2.is_finite() || link.2 == f32::NEG_INFINITY));
+        let count = links.len();
+        let index = |pick: fn(&(usize, usize, f32)) -> usize| crate::plan::int(
+            links.iter().map(|link| pick(link) as i32).collect(), [count], device,
+        );
+        Self {
+            from: index(|link| link.0),
+            to: index(|link| link.1),
+            weight: crate::plan::float(links.iter().map(|link| link.2).collect(), [count], device),
+            count,
+            outputs,
+        }
+    }
 }
 
 fn nothing(outputs: usize, states: usize, device: &Device) -> (Tensor<2>, Tensor<1>) {
@@ -821,6 +850,15 @@ pub(crate) fn program_emissions(program: &SlotProgram, gated: &SlotTransfers) ->
 
 /// The links from a program's rows to its outputs.
 fn target_links(program: &SlotProgram, device: &Device) -> Links {
+    #[cfg(test)]
+    if program.log_row_weights.is_some() {
+        let links = program.targets.iter().enumerate().flat_map(|(row, targets)| {
+            targets.iter().map(move |&(target, weight)| {
+                (row, target, weight.ln() + program.log_row_weight(row))
+            })
+        }).collect::<Vec<_>>();
+        return Links::from_log(&links, program.outputs, device);
+    }
     let links: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
         .flat_map(|(row, targets)| targets.iter().map(move |&(target, weight)| (row, target, weight))).collect();
     Links::new(&links, program.outputs, device)
@@ -1015,8 +1053,23 @@ pub(crate) fn likelihood_forward(inputs: &ChainInputs, intrinsic: &Intrinsic, tr
     forward_inner(inputs, intrinsic, transfer, true, false, normalisers)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SWEEP_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn sweep_counts() -> (usize, usize) {
+    SWEEP_COUNTS.with(std::cell::Cell::get)
+}
+
 fn forward_inner(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool, keep_outputs: bool,
     normalisers: Option<Tensor<2>>) -> Forward {
+    #[cfg(test)]
+    SWEEP_COUNTS.with(|counts| {
+        let (forward, backward) = counts.get();
+        counts.set((forward + 1, backward));
+    });
     let (documents, slots) = inputs.dims();
     let device=inputs.gates.device();
     if slots==0 {return Forward {log_evidence:Tensor::zeros([documents],&device),
@@ -1764,7 +1817,12 @@ fn program_adjoint<'a>(sweep: &mut Sweep, slot: usize, program: &'a SlotProgram,
     let documents=gated.documents();
     let index=|list:&[usize]|crate::plan::int(list.iter().map(|&row|row as i32).collect(),[list.len()],&device);
     let source=index(&program.sources);
-    let weights:Vec<_>=program.targets.iter().map(|targets|targets.iter().map(|&(_,weight)|weight).sum::<f32>().ln()).collect();
+    let weights:Vec<_>=program.targets.iter().enumerate().map(|(_row,targets)| {
+        let weight = targets.iter().map(|&(_,weight)|weight).sum::<f32>().ln();
+        #[cfg(test)]
+        let weight = weight + program.log_row_weight(_row);
+        weight
+    }).collect();
     let root=(root.0.clone().select(0,source.clone()),root.1.clone().select(0,source)+crate::plan::float(weights,[rows],&device));
     let select=|message:&Message, owners:&[usize]| {
         let at=index(owners);
@@ -1873,6 +1931,11 @@ pub(crate) fn backward_weighted(inputs: &ChainInputs, intrinsic: &Intrinsic, tra
 
 fn backward_inner(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, forward: &Forward,
     differentiate: Option<Differentiate>, weights: Option<WeightedFlows<'_>>) -> Backward {
+    #[cfg(test)]
+    SWEEP_COUNTS.with(|counts| {
+        let (forward, backward) = counts.get();
+        counts.set((forward, backward + 1));
+    });
     let (documents,slots)=inputs.dims();
     let states=transfer.states;
     let device=inputs.gates.device();
@@ -2170,6 +2233,7 @@ mod tests {
                     specs: fields.iter().map(|_| vec![(slot, Leaf::Plain(document)); 2]).collect(),
                 }),
                 targets: vec![vec![(document, 0.25)], vec![(document, 0.75)]],
+                log_row_weights: None,
                 outputs: D, masks: Vec::new(), endpoint_masks: Vec::new(),
                 plain_documents: vec![1 - document], ordered: Default::default(),
             };

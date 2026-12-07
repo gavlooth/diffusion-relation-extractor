@@ -30,6 +30,8 @@ pub mod graph;
 #[cfg(test)]
 mod gelu_gradient_tests;
 mod graph_attention;
+#[cfg(test)]
+mod h162_test0;
 pub mod learned_output;
 pub mod plan;
 pub mod pointer;

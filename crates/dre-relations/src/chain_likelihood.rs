@@ -345,7 +345,7 @@ impl ChainCall {
             });
         }
         let banks = banks.expect("field banks for a call with slots");
-        let inputs = self.inputs_with(evidence, condition, banks, None);
+        let inputs = self.inputs_with(evidence, condition, banks, None, #[cfg(test)] None);
         let pass = forward(&inputs, intrinsic, transfer, true);
         let derivatives = self.swept_derivatives(evidence, condition, banks, &inputs, intrinsic, transfer, &pass, masked, flows, weights);
         (pass.log_evidence, derivatives)
@@ -742,7 +742,7 @@ impl ChainCall {
             None=>{owned=call.transfer(&intrinsic); &owned}
         };
         let banks=call.banks(condition);
-        let mut inputs=call.inputs_with(evidence,condition,&banks,None);
+        let mut inputs=call.inputs_with(evidence,condition,&banks,None,#[cfg(test)] None);
         inputs.boundary=boundary;
         let pass=forward(&inputs,&intrinsic,transfer,true);
         let (relation,endpoints,_)=call.swept_log_posteriors::<ENDPOINTS,ALIASES>(evidence,&banks,&inputs,&intrinsic,transfer,&pass);
@@ -1071,7 +1071,7 @@ where DispatchTensor: DispatchKindConversion<B> {
     let term = &likelihood.term;
     let log_z = match &context.banks {
         Some(banks) => {
-            let inputs = call.inputs_with(&term.evidence, condition, banks, None);
+            let inputs = call.inputs_with(&term.evidence, condition, banks, None, #[cfg(test)] None);
             forward(&inputs, &context.intrinsic, &context.transfer, false).log_evidence
         }
         None => {
@@ -1161,7 +1161,7 @@ where DispatchTensor: DispatchKindConversion<B> {
     let term = &likelihood.term;
     let condition = &likelihood.call.condition;
     let kept = context.banks.as_ref().map(|banks| {
-        let inputs = call.inputs_with(&term.evidence, condition, banks, None);
+        let inputs = call.inputs_with(&term.evidence, condition, banks, None, #[cfg(test)] None);
         let pass = likelihood_forward(&inputs, &context.intrinsic, &context.transfer, context.normalisers.get().cloned());
         context.normalisers.get_or_init(|| pass.log_normalisers.clone());
         KeptTerm { inputs, pass }
