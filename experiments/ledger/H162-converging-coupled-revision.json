@@ -1,0 +1,478 @@
+{
+  "id": "H162-converging-coupled-revision",
+  "created": "2026-12-07T08:50:47Z",
+  "status": "registered",
+  "base": "b6829899cf9e2d38e265f7830033ba6ae5e74c19",
+  "source_plan": "2026-12-07 owner direction in the H162 brief, following /tmp/dre_theal_remask_cycle_audit.md. D1–D10 and learned revision are specified in docs/references/soft_diffusion.md:22–50. The 320-call limit at line 70 is operational. Draft for independent review.",
+  "claim": "A learned coupled revision action with exact, reversible soft evidence on the previously held value will make changing an answer useful more often. Executing it inside the existing birth/reveal schedule will eliminate revision-induced calls and reduce latency while retaining judged gold facts, including the early doc 17 discoveries.",
+  "mechanism": "One learned action per slot at each scheduled transition: keep, reopen the subject pair, reopen the object pair, or reopen the entire fact. Reopen all unsupplied fields in the chosen unit together and draw from one exactly normalized document circuit. Apply a learned finite penalty to the event that the chosen unit would repeat its previous held values. Run the learned action on scheduled terminal calls too, then commit that circuit draw and exit. Train the action on the expected judged utility difference of reopen versus keep. Use the same state transition in own-trajectory exposure.",
+  "primary_design": {
+    "action": "Each live slot evaluates subject pair, object pair and whole fact from the same pre-opening state. Emit three signed expected gains and three raw strengths, one per named action. Keep has utility difference zero. Choose the largest legal predicted gain strictly above zero, with deterministic canonical ties and keep on zero. This compares alternatives in utility units and introduces no confidence threshold. Pair actions require an active positive relation and at least one held unsupplied endpoint of the pair. They release both unsupplied endpoints, even if one was already hidden. A whole-fact action releases the predicted relation and all unsupplied endpoints, with relation allowed to move to EMPTY when compatible with the supplied state. If only supplied fields would be touched, the action is ineligible. A supplied relation remains exact while its unsupplied endpoints can revise. The whole-fact action can reopen a predicted EMPTY under the existing legal support. One mutually exclusive choice replaces per-field votes and their overlapping effects.",
+    "soft_state": "Snapshot the old canonical revealed values of the selected unit before releasing it. Run an extra release-only condition_pass(&reduced_evidence) plus canonical_marginals on the current prepass circuit, removing all selected observations together. The prepass produced its potentials with those values revealed. Retiring HeldRows can therefore leave a revealed-state bias in those potentials even after the evidence is removed. Test 1 compares release-only feedback with zero soft feedback on the released units on the same captured states and draws. Keep the existing visibility mapping and E_MASK mixtures elsewhere. Run the normal content forward with the released soft state and apply the captured rejection event and finite strength exactly once in the content circuit. No rejection event carries over to another scheduled call. Refresh soft feedback through the existing state transition.",
+    "sampling": "Use the native unit-temperature kernel for fresh and revised fields, eliminating the fixed inference sharpening. For the fresh content law P_1(x|C), set Q(x|C,a) = P_1(x|C) exp(−Σ_q λ_q 1{x_q∈E_q}) / Z(C,a), λ_q=softplus(raw_q), with no factor on unselected slots. Unit temperature applies the native conditional law without sharpening. E_q is equality on the old canonical predicted values that were actually held in that unit, intersected with still-supplied evidence. Multiple token/byte aliases of one canonical boundary are one event. An old EMPTY is equality on the EMPTY branch only. A partially held unit uses the intersection of its known values, without filling unknowns. A formerly invalid tuple with zero mass has no effect; singleton support keeps its sole value. The intrinsic EMPTY split continues to use the unit law. Conditioning on the applied soft factor may change posterior EMPTY like any other evidence.",
+    "implementation": "Use sparse canonical equality/complement paths through the existing relation/subject/object slot program and document normalizer. Replace Links::new linear f32 coefficients and the internal .ln() in crates/dre-relations/src/chain_kernels.rs:718–724 with direct log-space weights across the builders and consumers. Log weight 0 represents unit weight and −λ is finite on the old event. Do not compute a linear exp(−λ) for later conversion back to log space. Add E_q to the existing avoiding exclusions for the weight-1 branch; add one exact-match row with log-weight −λ constrained by the original allowed support, including absent, supplied and geometry constraints. Thus the two disjoint masses are the allowed complement and allowed intersection with E_q. This adds O(1) symbolic event rows per slot. Measure the actual expanded paths and alias costs, including overlap with existing absent events. Apply an old-EMPTY penalty in the EMPTY branch. Bundled alone proposal probabilities and dependence reuse slot-local forward/backward messages from the base and joint pass. Batch base and joint replacements by the five singleton and three bundled unit types, extending crates/dre-relations/src/chain_queries.rs:1057–1065, with at most eight unit-type passes and no per-slot document sweeps. Use the same weighted normalized law for likelihood queries, posterior, joint FFBS sample, proposal/return scores, dependence, feedback and readout. Learn λ through the detached analytic gradient. Preserve the plain slot path where no factor or existing program requirement applies.",
+    "reveal": "The host and MaskedState release and write a coupled unit together. On a nonterminal call the bundled event is due iff every unsupplied member has r_f >= next_level. Its members never simultaneously compete as singleton marks. Structural EMPTY is represented by its relation alone until reopened. At the scheduled terminal transition all legal units with an eligible held prediction can be considered. Apply the partition ratio and the existing S2 dependence rule to the entire bundled event, with singleton events for ordinary field reveals. Replace the single-field dependence event builder with the shared grouped event builder. Deferred proposals remain soft until a scheduled transition. Commit all eligible members of an accepted bundle from the same joint draw. Do not retain orphaned pinned endpoints on an EMPTY draw; supplied consistency is checked before any write. Native terminal fill completes the draw with existing NONE/EMPTY and canonical source legality.",
+    "training": "On a sampled own-trajectory snapshot and selected eligible slot/action, measure the signed change in document judged set utility between keep and exactly one scheduled coupled action, under the same evidence, birth plan and common semantic random variates. U scores the complete joint draw's valid canonical facts with judged fact-set F1. Deduplicate against fixed gold aliases and checked negatives. There is no linker or solver inside the training step. On complete documents score all eligible pairs. On partial documents score a pair iff at least one of the intervened slot's kept and revised tuples is judged. Unjudged tuples add zero to TP and FP, so changing a TP into an unjudged tuple scores negatively. Only unjudged-to-unjudged pairs are unscored and their share is logged. Partial unknowns never supply EMPTY targets. The signed loss regresses U(revised) − U(kept) on eligible unit and document means. Use one paired intervention sample per eligible own document per update, sample legal actions across eligible units, record the action probabilities and correct any unequal sampling weights. Compare concurrent choices with a separate full-plan paired check during offline/eval diagnostics in Test 1 and Test 3 scoring, outside the training update. This checks for harmful interactions between locally beneficial choices.",
+    "gradients": "Keep the matched action-outcome target detached. For each teacher-intervened slot/unit (q,u), define G_{q,u} as its single-unit canonical gold event, compatible with the surviving pinned fields of slot q in C. Keep predictions C_{-q} in other slots as context and do not conjoin their gold events. Skip units with an incompatible gold target under the surviving pins or an unlabelled target on a partial record. Compute detached Q(E_q | G_{q,u}, C, a) and Q(E_q | C, a) as weighted ConditionPass slot-local event partition ratios. Apply g_q = stop_grad(Q(E_q | G_{q,u}, C, a) − Q(E_q | C, a)) to λ_q through λ_q * g_q. Report the exact single-unit NLL separately from this gradient surrogate. Test 0 verifies the analytic gradient against finite differences of log Z(C,λ) − log Z(G_{q,u} ∩ C,λ) and a tiny exhaustive FP64 oracle, including singleton and incompatible cases. Only the learned revision parameters take this auxiliary gradient. Keep all primary corrupted-gold and own-trajectory reconstruction targets, weights and gradients, and keep the LikelihoodOps 29-tensor autodiff signature unchanged.",
+    "convergence": "A frozen SlotBirthPlan exclusively owns time, openings and terminal status. Revision cannot change newborn_count, next_level, plan kind, or RNG clocks. The selected unit set for each scheduled call is used once, its outcomes consumed, and the set is empty at that call's exit. Unchanged and changed returns both settle for that transition. Any unit is again eligible on a later legitimately scheduled call, even with no intervening change in its own fields. At NaturalStop there is no next scheduled call, so each active trajectory's final set contracts to empty after its terminal draw whether content changed or stayed the same. Never infer document stop solely from an unchanged draw while the native schedule still has births or reveals to process. There is no permanent exclusion and no extra revision loop. Positive-birth calls consume remaining slot capacity. For a finite fixed set of born slots with positive stored reveal levels, all zero-birth continuations decrease t at least by a halving, so eventually min eligible reveal level is at least t/2 or none remains, giving the native NaturalStop. No revision creates a new clock. Capacity, caller deadline and explicit safety max_calls remain independently reported and must not be used to pass the convergence test. When detached own exposure encounters NaturalStop, park before any revision with pre-terminal state and positive level intact. The attached pass owns that terminal transition and the paired terminal intervention, so the training state transition happens exactly once.",
+    "design_choices": [
+      "Temperature alone is cheaper to describe but does not tell the model which answer was rejected. Learned per-row/field γ also crosses the existing scalar Rust call and byte kernels and must preserve H107's EMPTY branch in forward, FFBS and gradients. Choose a canonical rejection factor at unit temperature instead, together with the existing learned action.",
+      "Hard exclusion or conditioning only on the complement can make a legal old value unreachable or a singleton state impossible. Independent candidate draws also lose the joint circuit. Choose an exact finite soft factor over the original support, with the old value still eligible to return.",
+      "Retrying until changed can cycle over longer periods. Permanent per-field settle would violate D2. Using the native terminal transition for one final coupled draw uses no added retry loop and keeps every prediction eligible through the last call."
+    ],
+    "warm_start": "Give denoiser.revision_in, revision_hidden and revision_out fresh parameter IDs and empty Adam state. Transfer other weights and complete optimizer state plus circuit momentum by name, and preserve resume seed/loader/cursor/schedule. Initialize the signed gain projection at keep indifference and retain a trainable trunk. Initialize strength output biases as the median finite signed old-versus-other log odds on pinned choosing states for that action, with softplus mapping to a strictly positive finite strength. If an action lacks choosing observations, inherit the median from all supported actions on the same roster. Without any supported choosing observation, the initialization is unavailable and the converter is not admitted. Verify informative strength gradients on the first update and gain-trunk gradients once gain outputs move. No legacy H139 output or moments are interpreted as signed gain or strength. The frozen Test 1 bridge has its own declared label-free policy and does not use this new head's unadapted outputs as evidence."
+  },
+  "code_facts": [
+    "src/reverse.rs:58–66,88–112 and crates/dre-relations/src/slot_born.rs:118–157,159–210. Born slots keep sampled reveal levels. The count opens slots when its tail cut is positive, otherwise it continues to a reveal level or at most half the current level, or returns NaturalStop with next_level=0. The stable plan has a separate cap flag. A NaturalStop can have still-hidden eligible fields due on that transition.",
+    "src/reverse.rs:143–187,218–254,265–299. Positive held error logits reopen individual predicted fields outside the supplied map. The stop override changes terminal to Continue and halves the level, or changes the cap exit. Nonterminal reveals currently keep one field mark per slot and compare individual-field dependence. The terminal draw commits all marked fields, and return equality compares the removed FieldValue on the eventual recommit.",
+    "src/extract.rs:233–267,608–674,1113–1121,1165–1212,1248–1277,1534–1556. condition_evidence constructs exact canonical aliases and supplies mention restrictions. Extract uses a unit-temperature prepass, applies pre-opening H139 before appending births, then invokes the stop override. The current feedback replaces each reopened marginal using single-field leave-one-out and removes its explicit reveal. A content draw uses the configured temperature. The existing per-field trace omits terminal calls, while aggregate counters include them.",
+    "src/extract.rs:707–754,766–799,1456–1476 and crates/dre-relations/src/chain_queries.rs:319–337,606–622,1001–1008,1044–1072. One condition pass and joint sample feed replayed reverse commits. Proposal events use canonical probabilities; dependence compares a joint partition and partitions omitting one single-field event. The legal readout pools circuit draws and scores them. A multi-field event requires explicit dependence/query work, and prior terminal diagnostics do not identify per-field terminal actions.",
+    "crates/dre-relations/src/triplet_head.rs:103–191,196–205,317–336,844–902. At hidden width 512 the current remask MLP is 557→1024→1024→5. Its input has nine per-field channels including canonical held-versus-runner-up margin and log complete duplicate multiplicity. Hidden and circuit-derived features are detached before the trainable remask MLP. A positive held margin means unique top value on a single-field removed, temperature-one saved-row law.",
+    "crates/dre-relations/src/field_state.rs:612–615,737–748 and crates/dre-relations/src/chain_queries.rs:393–480,495–525. Single-field omission uses saved held field rows and retains the other observations. Masks distinguish held, supplied and hidden. The saved row and observed other fields differ from the current post-remask content draw. Current logs cannot identify prepass calibration on the repeated keys.",
+    "src/config.rs:16,38–49,171–175,237–269,301–307; src/extract.rs:1033,1210–1212; src/train/production_triplet.rs:1371–1372,1466–1468,1546–1558,1741–1743; crates/dre-relations/src/chain_circuit.rs:1508–1519,1635–1645. One scalar config temperature 0.1 sharpens positive relation and endpoint decoding. The existing unit-temperature path restores untempered potentials and EMPTY's structural presence uses the unit split. Train own draws and extraction share this distinction. Source attribution for 0.1 is S2 §5/B.5 in src/config.rs:171–175. The ordinary attached content pass uses 1.0.",
+    "crates/dre-relations/src/chain_circuit.rs:148–205; crates/dre-relations/src/chain_partial.rs:576–588,634–681; crates/dre-relations/src/chain_kernels.rs:644–661; crates/dre-relations/src/chain_likelihood.rs:717–749. ChainEvidence holds exact values, absent sets, supplied endpoint pairs and endpoint geometry. SlotProgram partitions positive tuples with relation, subject and object segments and host f32 target coefficients. The current exclusion builder is hard. Adding a finite differentiable factor needs actual weighted program and EMPTY-path work; placing its scalar only in a host coefficient would lose its gradient. Links::new at chain_kernels.rs:718–724 currently takes linear f32 coefficients and converts them using ln. chain_partial.rs:551 is the existing avoiding builder. chain_queries.rs:1057–1065 groups candidate-field replacements and provides the extension point for batched unit events.",
+    "src/train/production_triplet.rs:458–648,1528–1558,1585–1595,1793–1799,1844–1845. Complete revision labels align gold one-to-one and compare spare slots against EMPTY. Partial labels mark compatible placements, extra complete known copies, and checked or anchored mistakes, leaving unknowns unscored. Masked BCE measures held-error discrimination, with action benefit unmeasured. Its denominator is per-document scored reveals plus the existing revision objective normalization.",
+    "src/train/production_triplet.rs:325–348,1349–1353,1417–1444,1466–1489,1634–1648,1803–1806,1844–1845. Forward corruption remains distinct from detached own exposure. Both detached exposure and attached own preparation currently invoke the revision override. In detached exposure (src/train/production_triplet.rs:1432–1442), check plan.terminal and park the row BEFORE apply_prepass_revisions with its pre-terminal state and level > 0 intact, so the attached pass (1524–1792) runs the single scheduled terminal pre-opening, coupled revision, soft penalty, content pass, and paired terminal intervention.",
+    "src/extract.rs:550–575,1199,1219–1227,1294–1339,1364–1394; src/eval/diffusion.rs:232–280,297–316,475–497; src/train/production_gold_likelihood.rs:256–275. Growth-free anchor is the beginning of trajectory zero's last zero-birth run. The gold terminal frame can precede the pooled terminal call. Exact record span alias identities and fixed/placed/cost-matched NLL need separate measurement, alongside actual decoding-law diagnostics.",
+    "src/train/production_loop.rs:81–115,249–269,653; src/config.rs:192; crates/dre-relations/src/triplet_head.rs:195–205. Packing uses physical padded rows, separate from the per-document slot limit; run options set max_slots and max_calls and copy the encoder's max tokens into training config. H139 maps are explicitly included in the auxiliary gradient clipping exemptions.",
+    "src/train/checkpoint_conversion/migrate.rs:45,237–255,687–715,809–820,917–931; experiments/tools/runner.mjs:299–329,623–638. The current conversion lifts old remask input rows, separately validates Adam inventories and updates model/reverse/report identities. The paired verification compares next step, RNG seed, tokens, full loader cursor, packing, schedule and recorded settings with lossless integers.",
+    "Saved step 11232 snapshot manifest SHA256 fd5c6cc3a875273ee9f7b0fd3efddddb6f6387ac22d20f9e08e0effe3739e211 from NATIVE54_DOCUMENT_COST. Slots 0,7,8,5,10 are docs 16,3,17,34,29 respectively. The audit measured 3,687/3,901 profiled seconds after all four proposed stops across six completed capped docs. Doc 3 slot 9 object end reopened 307 times after proposed stop, with selected probability at least 0.999985 at each of those same-call selections. Doc 17 already emitted its four eventual terminal hits together at call 13. These are measurements of the existing run and supply no treatment labels or results.",
+    "crates/dre-relations/src/chain_queries.rs:606–611, src/train/production_triplet.rs:1700–1705,1740–1762 and crates/dre-relations/src/chain_likelihood.rs:83–91,770–839,848–853. The ordinary condition pass explicitly strips autodiff. Attached own gold likelihood keeps predictions in the neural state, uses supplied-only hard conditioning for own rows and calls differentiable training_event_nll. H162 uses the exact detached weighted partition/marginal gradient Q(E_q | G_{q,u}, C, a) − Q(E_q | C, a) on λ_q without altering LikelihoodOps's 29-tensor autodiff signature or primary targets.",
+    "crates/dre-relations/src/field_state.rs:310–315,417–434,511–523,701–748 and src/extract.rs:786–788. record_call stores and remaps prior field potentials and byte-query rows separately from soft feedback. The production caller supplies an empty leave-out list. The live consumers of those saved rows are the old prepass and old revision MLP, so the proposed whole-unit mechanism can retire their state payload after migrating them."
+  ],
+  "retirement_if_replaced": {
+    "schedule": "Delete continue_after_revisions in src/reverse.rs:176–187, its import/caller in src/extract.rs:24,1181 and both production callers in src/train/production_triplet.rs:1439,1647. Replace the old stop-extending assertions in src/reverse_order_tests.rs:176–204 and src/extract/live_tests.rs:88–111. Keep the native count plan, final circuit draw and externally supplied safety and capacity handling.",
+    "action": "Replace TrajectoryState::plan_revisions, apply_revisions and remasked_values and the H139-specific comparisons/counters in src/reverse.rs:143–173,191–207,293–299. Replace the old apply_prepass_revisions single-field implementation in src/extract.rs:608–674 and remove remasked_marginals at 1546–1556. Migrate helpers, production report consumers, and tests for per-field proposals and same-value counters to canonical grouped action reports, retaining field-level changed/same diagnostics as derived views if used by readers.",
+    "feature_queries": "Replace RemaskOwners, remask_logits_for_owners, remask_logits_at and their call sites in crates/dre-relations/src/triplet_head.rs:780–902. Remove held_remask_features, held_log_margin, held_margin_pairs and the H139-only runner-up query held_value_and_runner_up_log_masses in triplet_head.rs:112–191 and chain_queries.rs:403–480. Keep the complete canonical multiplicity calculation and general soft/held evidence still used by circuit callers. Audit left_out_canonical_marginals and its underlying builders at chain_queries.rs:390–401,495–569 and the HELD_ROW_ELEMENTS usage at 997–999; delete parts whose only remaining users are superseded tests, preserve slot-query code still serving native scoring. Replace old isolated-field tests in triplet_head_tests.rs:360–365,1302–1335 and chain_queries_tests.rs:426–428. Remove MaskedState's H139-only cached held_relation, held_endpoints, held_byte_queries, held_byte_sums, held flags, remapping and device-transfer copies at field_state.rs:310–315,386,417–434,511–523,701–748,836–839 once the old queries retire. Simplify record_call and its caller at src/extract.rs:786–788 to ordinary soft feedback. The production record_call currently supplies no left-out override. Test pure state and soft-mask padding parity in place of retired saved-row tests. Preserve known reveal/supplied indices and genuine canonical marginals. Audit ChainCall::held_log_probabilities (chain_queries.rs:1012–1042) and ChainCall::held_field (chain_queries.rs:877) and retire them when their last live saved-row callers are migrated.",
+    "supervision": "Delete remask_targets, partial_remask_targets, known_partial_errors, complete_remask_targets and remask_loss at src/train/production_triplet.rs:458–648 and H139-only uses at 1585–1595 and 1793–1799. Preserve slot placement, checked negatives and match/alias helpers still used by primary content or evaluation. Replace RemaskLoss, RemaskTargets, WrongRevealedFields and old lowercase counters in production_query.rs:26,44 with utility, intervention and applicable-pair measurements. Update scoped tests that call those retired helpers, retaining checks for supplied fields, duplicates and partial unknowns under the new utility.",
+    "temperature": "Remove guidance.decoding_temperature and its validation in src/config.rs:171–175,302–304 and current uses in src/extract.rs:1033,1210–1212 and src/train/production_triplet.rs:1466–1468. Replace its configuration/report fixtures such as src/extract/tests.rs:1079. Keep general circuit temperature APIs still consumed by paper-parity and historical diagnostic tests. Preserve the unit-law D9 measure, add explicit actual reversal-law identification, and move superseded H139 and temperature text to history with citations. In src/train/checkpoint_conversion/migrate.rs:928 (migrate_config), strip retired guidance.decoding_temperature from the pre-H162 config.json before canonical config validation. RelationExtractorConfig::from_bundle_value at src/config.rs:245 rejects undeclared fields.",
+    "checkpoint": "Delete the old six parameter tensors denoiser.remask_in.{weight,bias}, denoiser.remask_hidden.{weight,bias}, denoiser.remask_out.{weight,bias} and their Adam IDs, moments and clocks. Retire REMASK_INPUT's legacy feature lift at migrate.rs:45,248 and its isolated old fixture cases at 1717–1726 when removed from the current converter. Replace the old module and optimizer references at triplet_head.rs:317–336,404 and production_loop.rs:261,1464. Update TRIPLET_MODEL, REVERSE_POLICY, report identity and manifest/checksums; keep forward and readout identity when their semantics are unchanged. Record new/retired tensor and optimizer identities explicitly and test load and resume. Preserve native diagnostics where their names accurately describe current fields. Retire or replace the old group wiring at src/train/production_loop.rs:205,214,230,244: static REMASK, its NO_DECAY exclusion, its .with_group(REMASK) registration and the remask description in parameter_group_description.",
+    "scope": "Do not add an old-policy switch, old checkpoint head fallback or standalone retry dispatcher. The Test 1 replay adapter lives in disposable experiment artifacts and is removed after verification. Existing native fresh-field dependence and paper sources remain; if a grouped dependence extension alters their singleton meaning, fix it before proceeding."
+  },
+  "d1_d10_check": {
+    "D1": "Read immutable source bytes, tokenizer IDs and canonical byte aliases. Joint outputs must stay on the same legal source support. Test hashes and raw span slices in both proposed and supplied modes.",
+    "D2": "Every fresh or previously revised unsupplied field may be selected until the terminal transition. Paired release masks subtract exactly supplied coordinates. A finite soft rejection weight never assigns zero mass to a previously legal event. No permanent settle state. A group with a supplied half uses the exact half as context.",
+    "D3": "Retain normalized marginal soft feedback, visibility and E_MASK mixtures. Remove all selected observations before making release feedback. Apply each finite rejection factor once to this transition's fresh content circuit; do not multiply previous posterior weights into new evidence.",
+    "D4": "Keep sampled forward noise, independent survivor corruption and both existing exact clean-event objectives. Learn the auxiliary action separately on paired own-state outcomes, with right/known-wrong/unknown checks and exact support. Retain all unsupplied supervision and approved partial-label semantics.",
+    "D5": "Keep forward lifetimes, birth decisions and the decreasing time schedule. Coupled reopening is an extra reverse adaptation at an existing transition with the same conditional state, including the terminal draw. It creates neither a new clock nor a retry-only transition. Verify finite-case termination from the count plan and inspect actual natural exits without the operational cap firing.",
+    "D6": "Use one revision plan, soft factor, canonical evidence, visibility, group commits and finalization in training own exposure and extraction. Train calibration only on training/choosing records. Compare under fixed semantic RNG keys and measure late-state coverage; preserve the primary state interface and expose any paired teacher intervention separately. Park a detached terminal row before revisions and exercise the attached terminal transition once. Test that the detached/attached split neither consumes terminal draws early nor repeats them.",
+    "D7": "Keep both the cross-slot denoiser and the document latent. Test same-document companion perturbations and packed-document isolation at fixed hidden targets.",
+    "D8": "Use one exact weighted document partition for every alternative, sample and normalized score. The learned head proposes an action and evidence strength. Joint circuit draw, legal readout and EMPTY decision still decide the output. Every finite factor stays nonzero in the log law; include tiny-complement and singleton tests plus FP64 enumeration and adjoint checks.",
+    "D9": "Pair first, trajectory-zero growth-free and last gold likelihood and judged F1, fixed/placed/cost-matched events and counts. Keep matching and missingness diagnostics, fixed-hidden reveal probes, synthetic dependency checks and companion perturbations. Report actual stopped terminal readouts, with trace prefixes described only as historical evidence.",
+    "D10": "Measure wall time, all extra forward/backward work, peak committed/reserved memory, cost per observed transition, and candidate/constraint/readout cost on worst shapes and hardest real batches. Budget admission is operational and does not relax assertions or choose the schedule."
+  },
+  "deviation_check": "The design requests no D1–D10 deviation. Positive finite weights, shared own/extract transition and the scheduled final draw are design requirements. An implementation that makes a formerly legal answer unreachable, freezes a unit across later scheduled transitions, drops known clean targets, changes the ordinary forward corruption, omits or double-applies the own-trajectory scheduled terminal revision/content transition, or uses a non-circuit final answer fails review. Stop and seek the owner's explicit approval of the concrete lost property before any alternative that weakens it.",
+  "proposed_shapes_and_cost": [
+    "Use per-slot hidden width 512 plus 20 reveal/supply/strength/soft-entropy channels, one exact complete tuple multiplicity, two signed span widths divided by source byte length, current t, and log1p(call). Input width 537. Unsupported widths use zero with the existing reveal/supply indicators. Reuse H139's two 1024-wide GELU layers, sized by the established training architecture. Six outputs are the three actions' gains and strengths. Pre-opening selection runs on eligible live slots only. At [11,256,537], FP32 input 6,048,768 bytes, two hidden buffers 23,068,672 bytes and output 67,584 bytes before graph and gradients. MLP 1,606,662 parameters, 1,604,608 MAC per slot and 4,518,576,128 MAC at 2,816 real slots, about 55M fewer MAC than the current head; does not establish whole-update gain.",
+    "Worst-shape envelope includes largest verified physical slot rectangle and byte-alias support in actual rosters, explicit [11,256] and [4,256] extraction stress, source lengths 4096 and 8192 where the selected source and run allow them, S=1024, pair/relation/EMPTY actions, and the mixed held/reopened/supplied case. Dense FP32 [11,256,1024] alone is 11,534,336 bytes per simultaneous message. Do not allocate [B,Q,T,T], [B,Q,Q,S] or dense joint endpoint-tuple support. Stream sparse equality partitions and grouped dependence replacement per slot. Count actual alias fanout, program paths, saved messages, additional passes and sampler/readout work. One weighted unit per slot avoids multiple competing factors in the same slot. Compare with old margin and leave-one-out query costs and include work from the paired training intervention. Time the extra release-only condition_pass(&reduced_evidence) plus canonical_marginals for revising rows, alongside the normal content pass. For the keep-versus-reopen teacher pair, time two extra detached TripletDenoiser::step forwards per own microbatch and their keep/reopen circuit passes, including the weighted reopen law and slot-local ratios for the strength gradient. Include weighted SlotProgram paths, log Links reductions and bundled alone/dependence replacements in Test 0.",
+    "Measured b682 FP32 baselines in /tmp/dre_theal_v24_b682_gate.md:41–48: D32 exclusions 194.295 s, 26.595 GB at 11181; largest facts 59.834 s, 27.314 GB at 11068; tokens 33.082 s, 27.201 GB; spans 31.740 s, 27.202 GB. Match manifest, options, allocator, phase-sync, exclusions and batch/replay provenance. Saved 11232 extraction-only baseline on all 11 completed documents is 4177.075433 s, subtracting 4.597834 s of gold_measurement.seconds from 4181.673267 s of native receipt time. For docs 16, 3, 17, 34 and 29 respectively the extraction-only times are 708.506/159.748/829.538/1120.846/621.512 s. The old capped trajectories' pre-stop slices plus full non-cap documents account for 484.791 s (8.08 min) of recorded work before candidate overhead; budget about 8.5 min as a planning estimate and cap Test 1 at 10.0 min. This is a feasibility estimate, not the result of earlier real terminal draws. Require the candidate and archived baseline to match DRE_COMPONENT_PROFILE=1 and threads=1. Doc 26's incomplete attempt is recorded separately and excluded from the fixed 11-document comparison.",
+    "The expected dominant savings are eliminated post-stop content and pre-opening passes. Test 0 times each new component before production integration: the extra release-only condition_pass and canonical_marginals, the two additional detached TripletDenoiser::step forwards per own microbatch for paired keep/reopen intervention, both circuit passes including weighted sampling and event-ratio queries, and weighted SlotProgram and grouped dependence on the worst synthetic shapes. These are timed alongside the old margin queries, phase buffers and backward. Actual implementation costs and retained recall remain unmeasured; the post-build four-roster replay in Test 2 measures the full update before the paired resume probe."
+  ],
+  "confounders": [
+    "Saved prefix outputs after the first proposed stop are continuation samples, while an earlier real terminal call commits differently. No stop-policy result is inferred from truncating the old log.",
+    "The unit-temperature law changes first-call draws even with zero revision. Measure first-call effects and use attribution receipts for gamma change, group release and weighted redraw on the same frozen inputs inside the one registered test. These are disposable measurements, never runtime options.",
+    "Old wrongness scores and the choosing-only strength bridge test mechanical feasibility before adaptation. They cannot establish a calibrated signed-action gain. Complete D9 uses registered first/last and growth-free readouts, and a short adaptation window cannot establish quality across training swings.",
+    "Near-one sampled probabilities are at old decoding temperature and selected events are biased. They do not prove that the unit-temperature held value is top-ranked, that the head is miscalibrated for wrongness, or that a changed redraw is correct.",
+    "Partial labels, distinct alias identities, nomination versus emitted sets, count births, per-trajectory exit, different RNG use and differing component profiling can all alter observed gain. Use semantic common random keys, preserve doc roster and judge the same target events. Report unknown and mixed together with scored outputs.",
+    "Removing HeldRows means the new release-only condition_pass plus canonical_marginals reads prepass potentials that were computed from a revealed state. The old value can remain favored even under reduced evidence. Isolate that bias in Test 1 by using zero soft feedback only on released units for the paired attribution slice, with the same held context, support, temperature, penalty and draw variates."
+  ],
+  "signature": [
+    {
+      "metric": "stage:judged_revision_value_plus_one",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fp",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:contract_failures",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "decision": null,
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification-critic pass completed (different model family). All 8 required edits applied and verified: detached terminal parking before revisions, single-unit analytic gradient on lambda_q without altering 29-tensor LikelihoodOps, log-space Links weights & additive absent intersection & <=8 unit-type slot-local alone/dependence, unambiguous complete-draw U & partial scoring rule, strict pre-build Test 0 separated from post-build 4-roster replay, 11-doc extraction-only Test 1 with matched DRE_COMPONENT_PROFILE, control=1.0 keep baseline closing the all-keep loophole + breakage-only short Test 2 resume probe + exact decide.mjs row schema, and exact line/retirement citations including production_loop.rs and migrate.rs."
+  },
+  "binding": {
+    "snapshot": "/home/christos/dre-scratch/experiments/slot-born-v24-wave5/snapshots/11232",
+    "manifest_sha256": "fd5c6cc3a875273ee9f7b0fd3efddddb6f6387ac22d20f9e08e0effe3739e211",
+    "baseline_validation": "/home/christos/dre-scratch/experiments/slot-born-v24-wave5/validation/11232",
+    "diagnostic_roster": [
+      {
+        "document_index": 2,
+        "slot_log": "slot-4.log",
+        "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+        "baseline_first_counts": [
+          0,
+          0,
+          1
+        ],
+        "baseline_terminal_counts": [
+          0,
+          0,
+          1
+        ],
+        "baseline_gold_measurement_seconds": 0.260691173,
+        "baseline_extraction_seconds": 12.838193972000001
+      },
+      {
+        "document_index": 3,
+        "slot_log": "slot-7.log",
+        "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+        "baseline_first_counts": [
+          0,
+          0,
+          3
+        ],
+        "baseline_terminal_counts": [
+          1,
+          0,
+          2
+        ],
+        "baseline_gold_measurement_seconds": 0.287293033,
+        "baseline_extraction_seconds": 159.748361385
+      },
+      {
+        "document_index": 4,
+        "slot_log": "slot-1.log",
+        "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+        "baseline_first_counts": [
+          0,
+          0,
+          2
+        ],
+        "baseline_terminal_counts": [
+          0,
+          0,
+          2
+        ],
+        "baseline_gold_measurement_seconds": 0.288838789,
+        "baseline_extraction_seconds": 96.839074834
+      },
+      {
+        "document_index": 5,
+        "slot_log": "slot-6.log",
+        "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+        "baseline_first_counts": [
+          0,
+          0,
+          1
+        ],
+        "baseline_terminal_counts": [
+          0,
+          0,
+          1
+        ],
+        "baseline_gold_measurement_seconds": 0.339536434,
+        "baseline_extraction_seconds": 79.880813182
+      },
+      {
+        "document_index": 6,
+        "slot_log": "slot-12.log",
+        "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+        "baseline_first_counts": [
+          0,
+          0,
+          3
+        ],
+        "baseline_terminal_counts": [
+          1,
+          0,
+          2
+        ],
+        "baseline_gold_measurement_seconds": 0.332428455,
+        "baseline_extraction_seconds": 465.448040452
+      },
+      {
+        "document_index": 14,
+        "slot_log": "slot-11.log",
+        "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+        "baseline_first_counts": [
+          0,
+          0,
+          1
+        ],
+        "baseline_terminal_counts": [
+          1,
+          0,
+          0
+        ],
+        "baseline_gold_measurement_seconds": 0.227778208,
+        "baseline_extraction_seconds": 8.684710999
+      },
+      {
+        "document_index": 16,
+        "slot_log": "slot-0.log",
+        "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+        "baseline_first_counts": [
+          0,
+          0,
+          46
+        ],
+        "baseline_terminal_counts": [
+          1,
+          1,
+          45
+        ],
+        "baseline_gold_measurement_seconds": 0.639625531,
+        "baseline_extraction_seconds": 708.505661549
+      },
+      {
+        "document_index": 17,
+        "slot_log": "slot-8.log",
+        "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+        "baseline_first_counts": [
+          0,
+          0,
+          12
+        ],
+        "baseline_terminal_counts": [
+          4,
+          1,
+          8
+        ],
+        "baseline_gold_measurement_seconds": 0.564795745,
+        "baseline_extraction_seconds": 829.538063951
+      },
+      {
+        "document_index": 18,
+        "slot_log": "slot-3.log",
+        "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+        "baseline_first_counts": [
+          0,
+          0,
+          6
+        ],
+        "baseline_terminal_counts": [
+          0,
+          0,
+          6
+        ],
+        "baseline_gold_measurement_seconds": 0.462616384,
+        "baseline_extraction_seconds": 73.233912171
+      },
+      {
+        "document_index": 29,
+        "slot_log": "slot-10.log",
+        "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+        "baseline_first_counts": [
+          0,
+          0,
+          5
+        ],
+        "baseline_terminal_counts": [
+          1,
+          0,
+          4
+        ],
+        "baseline_gold_measurement_seconds": 0.554306121,
+        "baseline_extraction_seconds": 621.512119577
+      },
+      {
+        "document_index": 34,
+        "slot_log": "slot-5.log",
+        "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+        "baseline_first_counts": [
+          0,
+          0,
+          8
+        ],
+        "baseline_terminal_counts": [
+          0,
+          0,
+          8
+        ],
+        "baseline_gold_measurement_seconds": 0.639924488,
+        "baseline_extraction_seconds": 1120.846480464
+      }
+    ],
+    "extraction_profile": {
+      "DRE_COMPONENT_PROFILE": "1",
+      "threads": 1
+    }
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "title": "Pre-build cost gate on worst physical shapes and four synthetic roster shapes",
+      "kind": "offline",
+      "cost_minutes": 8.5,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "evaluator",
+        "settings"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "preparation": "Before building production integration, pin the b682 gate and 11232 receipts, whole-data roster scan, true physical dimensions and exclusion/alias counts, FP32 settings, allocation envelope, hardware, timing scope and tool hashes. Run disposable random-tensor forward/backward tests at [11,256] and [4,256], S=1024, plus exact synthetic reproductions of the physical shapes and exclusion counts of d32-exclusions, facts, tokens and spans. Exercise full and sparse actions, unequal document lengths, maximum alias fanout, EMPTY, singleton, supplied and padded slots. Use the saved baseline receipts for context and matched component timings for comparisons.",
+      "checks": [
+        "Time synchronized forward and backward plus allocated/committed/reserved peaks with the synthetic four-roster workloads. Include the release-only condition_pass and canonical_marginals, both additional detached TripletDenoiser::step forwards and their weighted circuit workloads for the paired intervention, unioned absent sets and log weights in SlotProgram, normalized paired strength partitions, and grouped alone/dependence. Include setup, warm-up, compilation and scoring in 8.5 minutes. This pre-build test uses synthetic tensors and fixtures.",
+        "Time worst-shape extraction with the same inference boundary, including endpoint-pair and whole-fact actions, joint FFBS, bundled dependence, legal projection and terminal readout. Compare against a tiny exhaustive FP64 oracle for exact allowed support, canonical aliases, additive absent intersection, log weights, scores, probabilities, source isolation, sampled distributions and the analytic strength gradient. Verify finite differences of the single-unit NLL, absence of per-slot sweeps and the dtype-derived parity checks.",
+        "Count any OOM, numeric/parity failure, missing required synthetic shape/timing or excess over the pinned operational envelope as a cost admission failure. Record raw dimensions, simultaneous buffers, bytes and timings. If the required scope cannot fit the allocated measurement window, preserve partial findings without a survival decision."
+      ]
+    },
+    {
+      "tier": 2,
+      "title": "Frozen 11232 convergence and retention of terminal gold facts",
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 10,
+      "requires_survival": [
+        0
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-1/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-1/candidate.json"
+      },
+      "differs": [
+        "evaluator",
+        "settings"
+      ],
+      "signature": [
+        {
+          "metric": "stage:terminal_calls",
+          "direction": "down",
+          "min_effect": 0
+        },
+        {
+          "metric": "stage:extraction_seconds",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tp",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "fp",
+          "direction": "not_up",
+          "tolerance": 0
+        },
+        {
+          "metric": "stage:contract_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "checks": [
+        "Freeze all 11 complete 11232 records, indices [2,3,4,5,6,14,16,17,18,29,34], covering the nine baseline terminal TPs. Reuse checksum-matched raw baseline outputs and real extraction-only costs. On the fixed 11232 weights, run the actual terminal path on every registered document with identical tokenizer, proposed mode, RNG coupling, four trajectories, slot and external safety ceilings, DRE_COMPONENT_PROFILE=1 and threads=1. The archived continuation draws cannot substitute for a new terminal draw. Keep gold and saved terminal IDs out of action nomination.",
+        "For this fixed-weight diagnostic only, rank legal coupled actions by the maximum incumbent logit over their eligible originating fields. Whole fact reads the relation score, the pair reads its two endpoint scores. Keep retains the old logit comparison with zero, used only to propose which units to exercise. Choose strengths from the finite current held-event log odds of the unit content law against its exact complement, taking the positive part. Compute both event masses without exp-and-subtract. If the complement has zero support, use a zero probe penalty and log no alternative. This deterministic label-free diagnostic uses no tuned threshold and distinguishes feasibility from the production learned action and learned strength. A fixed checkpoint cannot supply weights for the new target. Publish bridge cost versus candidate ML cost and remove the bridge with its fixtures after scoring.",
+        "Record all first count proposals, last births, all real terminal draws and exit types. Require zero calls continued solely by a revision, including doc 3's slot 9 object-end cycle, and zero safety-cap hits on this roster. Verify unchanged returns on a natural final draw exit too. Use analytic small cases for concurrent groups, different source-document packing, illegal or singleton alternatives, reversed spans and false tuple constraints. A terminal result must be rendered from the current normalized joint.",
+        "Check per-document TP and FP directly against raw receipts for both arms, including the identical four canonical gold targets first emitted by doc 17 at calls 3, 6, 11 and 13 and the call and field trace for doc 3's 307-repeat object end (trajectory 0, slot 9, field 4). Verify terminal retention, loss and reappearance of doc 17's identities and elimination of doc 3's after-stop repeats, independent of aggregate significance. Record actual first, growth-free and last D9 results on docs 16, 29 and 34 and the other registered records, fixed/placed/cost-matched NLL, coverage, judged and unknown counts, candidate and emission sizes, extraction-only wall seconds, diagnostics time and peak memory.",
+        "On small predeclared fixtures, attribute unit-law versus old-law sampling, coupled release, the soft repetition factor, and release-only canonical marginal feedback versus zero soft feedback on released units. Hold context, draw variates, penalty and legal supports fixed for the last comparison to detect revealed-state potential bias from retiring HeldRows. Run a separate full-plan paired eval against keep to observe joint interactions, outside training. Report its time separately within this test. Publish no paired survival decision unless all 11 records, matched profile/settings and exact-support cases finish within 10.0 minutes."
+      ]
+    },
+    {
+      "tier": 2,
+      "title": "Post-build candidate admission on all four hardest rosters",
+      "kind": "offline",
+      "cost_minutes": 10,
+      "requires_survival": [
+        0,
+        1
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-2/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-2/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "preparation": "After the pre-build and fixed-checkpoint tests survive, use the completed candidate implementation. Reuse checksum-verified b6829899 gate baseline receipts from the same source, checkpoints, data, FP32 modes and allocator setup. Pin the four replay rosters, option fingerprints, physical dimensions and tensor/moment inventory before measuring.",
+      "checks": [
+        "Run one complete instrumented training update for the candidate on each exact roster: d32-exclusions, hardest facts, hardest tokens and hardest candidate spans. Match saved warm state, data occurrence, settings, clocks and memory envelope per roster. Collect update wall time, all added paired-intervention/release/dependence phases and peak committed/reserved VRAM beside the saved baseline, with zero OOM, drops, retries, new exclusions or nonfinite losses/gradients.",
+        "Account for tool setup, preparation, full replay and scoring inside 10.0 minutes. Keep all four raw receipts, batch hashes, counters, intervals/baseline spread and failure reasons; missing rows or a partial replay cannot pass. A slower update must be profiled and its extra work removed or justified under AGENTS.md before a training launch. The short paired resume probe depends on this comparison."
+      ]
+    },
+    {
+      "tier": 3,
+      "title": "Short matched resume check for learned gain and rejection strength",
+      "kind": "train_probe",
+      "cost_minutes": 8,
+      "requires_survival": [
+        0,
+        1,
+        2
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-3/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H162-converging-coupled-revision/inputs/test-3/candidate.json"
+      },
+      "differs": [
+        "evaluator",
+        "settings"
+      ],
+      "checks": [
+        "Only run if replacing the revision target and strength requires adaptation, which this design expects. Use independent baseline and converted copies of the admitted 11232 checkpoint, holding fixed the tokenizer, data order and options. Freeze a common exact update endpoint from measured affordable batch timing before looking at results. Use the same continuing schedule and data, verify input manifests, comparable optimizer clock/state, and run assertPairedResume at both start and end with both configs. Save identical-cursor receipts plus per-update data and packing digests, no exclusions/drops/retries, exact endpoint bundles and both option sets.",
+        "If run under a separate approved timing wrapper, it must call the exported assertPairedResume, not merely publish counts. A report-only action does not invoke that trainer check on its own. Use checksum-pinned verified reports and keep the raw start/end/paired-update evidence. A genuine trainer action is an option only in a future committed revision with the executable, manifest, options and paired-resume paths pinned.",
+        "Use this short probe to detect breakage and verify a learning signal. Require finite conditional loss, nonzero finite gain and strength gradients on informative cases, exact support, verified assertPairedResume parity and zero OOM, dropped cases or retries. Report judged_revision_value_plus_one, TP, FP and first/growth-free/last D9 descriptively on the fixed scored states and record same/changed/better/worse with eligible denominators and unknown share. Put the separate full-plan paired check in offline/eval scoring, outside training. The reported H139 policy-versus-keep delta remains a separate raw comparison.",
+        "Complete setup, training and scoring in 8.0 minutes. This probe uses only the exact contract-failure guard for its verdict. Retain the entry signature for a later registered Tier 4 matched adaptation window sized from measured checkpoint swings, with freezing and averaging identical across both arms. Leave the short probe unavailable if a credible pair cannot fit."
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:contract_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "report_contract": {
+    "metric_routes": "After independent approval and registration use immutable paired native-format reports through runner.mjs and decide.mjs. Require the top-level evaluator_sha256, model_sha256 and cohort.sha256. In modes.proposed_entities.documents preserve row identity/source/language/record_sha256 and nonnegative row.counts.{tp,fp,fn_}. In modes.proposed_entities.loss_stages.documents mirror the same occurrence identities and write row.stages.{gold: 1, <field>} for each registered metric field. terminal_calls counts physical document iterations. extraction_seconds is Extraction.elapsed_ms / 1000.0, excluding gold diagnostics per experiments/README.md:81 and src/extract.rs:1352–1359,1396–1405. For archived receipts subtract gold_measurement.seconds from seconds_including_gold_diagnostics. Never subtract it twice from an extraction-only field. Require the same DRE_COMPONENT_PROFILE and threads=1 for the paired 11232 extraction run. judged_revision_value_plus_one is 1 + mean[U(policy action) − U(keep)] on fixed independently judged eligible states. For that metric the comparison arm is keep and its value is exactly 1.0 on each scored row; the treatment must beat keeping in the post-adaptation signature. Record H139's own policy-versus-keep delta separately as raw evidence. The short resume probe reports all quality values descriptively and does not inherit the entry signature. Guard the fixed paired roster against fabricated zeroes or disappearing unknown cases.",
+    "deterministic_checks": "Use a single canonical verdict row with gold=1 for the all-cases cost_admission_failures summary and an immutable case ledger. For contract_failures put the total failure count on each of the planned canonical rows in the offending arm and zero only when all checks pass. Both layouts make a single failure fail deterministically at zero tolerance in the current paired bootstrap. Never split zero-tolerance correctness failures sparsely across rows or let a report through after a missing required identity.",
+    "raw_evidence": "For each document/seed/trajectory keep the step, exact canonical event and supplied masks, old equality and alternative log masses, learned gain and applied log penalty, normalized draw mass and normalizer checks, group selected/kept/deferred, revisited unit, same/changed return, valid raw and linked tuples, judged/unchecked set, birth schedule, real exit and seconds. Ship D9 and cost diagnostics alongside judge reports. Include baselines versus candidate first/last and growth-free fixed/placed/cost-matched NLL, assigned target identities and coverage, fixed hidden-event and cross-slot checks, candidate selection and known false tuples. Use checked aliases to score the same gold identities in all arms.",
+    "pins": "Before the draft can run, freeze file hashes for raw logs/input manifests, model.bpk/config/optimizer and schedule, tools and report adapters, smallest full scan envelope and raw chosen/captured states, record hashes, hardware/environment, common semantic randomness and budgets. Declare precisely the intended law/evaluator differences and require all other effective settings equal separately because differs settings is broad. Freeze score-side positive/negative eligibility, complete planned cases, preregister arm-specific report identities, and store report SHAs and verdicts under the same registered content. If later adding immutable pins changes the entry, re-score earlier saved bytes under the newly committed registration at zero model cost or register the next comparison separately. Absent preparation artifacts do not pass validation.",
+    "decision": "Use paired bootstrap signatures with min_effect=0 for Test 1's actual natural-call and extraction-only seconds reductions on the 11 pinned records. Verify per-document TP/FP and the doc 17 and doc 3 sentinels in raw receipts regardless of pooled significance. Tests 0 and 2 are exact cost admission comparisons. Test 3 is a breakage-only paired resume probe with a descriptive learning-signal report. The entry's signed action-utility increase over keep applies to a later separately pinned Tier 4 adaptation window and cannot pass if the policy always keeps. Kill on proven support/correctness failure, failed cost admission, no distinguishable targeted gain at the test that measures it, or a clear adverse quality effect whose measured cost/quality trade does not justify the change. The short probe cannot determine adapted capability. A faster implementation of a still-cycling policy cannot meet the convergence requirement. No conclusion authorizes replacing a healthy run.",
+    "budgets": "Test limits are 8.5, 10.0, 10.0 and 8.0 minutes as separate prerequisite-ordered experiments. Each includes preparation, build/setup attributable to it, run and scoring and stays within the 20-minute per-experiment limit in AGENTS.md:47. The sum (36.5 minutes) is planning arithmetic across the four separate tests. validate-entry.mjs:143 validates finite nonnegative cost_minutes per test and imposes no total or 20-minute arithmetic itself. runner.mjs:258 separately sums batched costs against the applicable daily pause budget. Keep independent windows and do not use the cumulative budget as one run."
+  }
+}
