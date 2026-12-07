@@ -131,6 +131,9 @@ fn query_lane<I: Int>(
 // At a fixed query row, sixteen lanes own four output components each.
 pub(super) const QUERY_TILE_ROWS: usize = 8;
 const KEY_TILE_ROWS: usize = 16;
+// Leave one unused float after each 64-feature vector so neighboring rows
+// use distinct shared-memory banks when lanes read the same feature.
+const SHARED_VECTOR_STRIDE: usize = 65;
 
 /// The CPU runtime schedules one OS worker per lane for workgroup barriers.
 /// Use one lane per output row there, and let it visit every pair and component
@@ -167,10 +170,13 @@ fn fill_query_tile<F: Float>(
 ) {
     let mut at = UNIT_POS_X as usize;
     while at < rows * 64usize {
-        let query = tile.first_query + at / 64usize;
+        let row = at / 64usize;
+        let query = tile.first_query + row;
         if query < tile.stop_query {
-            let from = offset4(x, tile.row, tile.head, query) + (at % 64usize) * x.stride(3);
-            shared[at] = f32::cast_from(x[from]);
+            let dim = at % 64usize;
+            let from = offset4(x, tile.row, tile.head, query) + dim * x.stride(3);
+            let dst = row * SHARED_VECTOR_STRIDE + dim;
+            shared[dst] = f32::cast_from(x[from]);
         }
         at += CUBE_DIM_X as usize;
     }
@@ -183,10 +189,12 @@ fn load_key_tile<F: Float>(
 ) {
     let mut load = UNIT_POS_X as usize;
     while load < keys * 64usize {
-        let token = first + load / 64usize;
+        let slot = load / 64usize;
+        let token = first + slot;
         let dim = load % 64usize;
-        shared_k[load] = f32::cast_from(k[offset4(k, row, head, token) + dim * k.stride(3)]);
-        shared_v[load] = f32::cast_from(v[offset4(v, row, head, token) + dim * v.stride(3)]);
+        let dst = slot * SHARED_VECTOR_STRIDE + dim;
+        shared_k[dst] = f32::cast_from(k[offset4(k, row, head, token) + dim * k.stride(3)]);
+        shared_v[dst] = f32::cast_from(v[offset4(v, row, head, token) + dim * v.stride(3)]);
         load += CUBE_DIM_X as usize;
     }
     sync_tile(columns);
@@ -204,7 +212,7 @@ fn scan_keys<F: Float>(
     let lane = UNIT_POS_X as usize;
     let column = lane % columns;
     let query_slot = lane / columns;
-    let query_offset = query_slot * 64usize;
+    let query_offset = query_slot * SHARED_VECTOR_STRIDE;
     let weights_offset = query_slot * KEY_TILE_ROWS;
     let mut base = first;
     while base < stop {
@@ -213,7 +221,7 @@ fn scan_keys<F: Float>(
         let mut pair_key = column;
         while pair_key < keys {
             if active && base + pair_key >= first_key && base + pair_key < stop_key {
-                let key_offset = pair_key * 64usize;
+                let key_offset = pair_key * SHARED_VECTOR_STRIDE;
                 let mut dot = 0.0f32;
                 let mut grad_value = 0.0f32;
                 for dim in 0usize..64usize {
@@ -261,9 +269,9 @@ fn scan_keys<F: Float>(
                     for part in 0usize..comptime!(64usize / columns) {
                         let d = column + part * columns;
                         if comptime!(backward) {
-                            accum[part] += update * shared_k[slot * 64usize + d];
+                            accum[part] += update * shared_k[slot * SHARED_VECTOR_STRIDE + d];
                         } else {
-                            accum[part] = accum[part] * second_weight[at] + update * shared_v[slot * 64usize + d];
+                            accum[part] = accum[part] * second_weight[at] + update * shared_v[slot * SHARED_VECTOR_STRIDE + d];
                         }
                     }
                 }
@@ -327,9 +335,9 @@ pub(super) fn relay_forward_kernel<F: Float, O: Float, I: Int>(
         (cube % tiles) * rows, read, rows, columns);
     let lane = UNIT_POS_X as usize;
     let column = lane % columns;
-    let mut shared_k = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
-    let mut shared_v = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
-    let mut shared_q = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
+    let mut shared_k = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
+    let mut shared_v = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
+    let mut shared_q = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
     let mut first_weight = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut second_weight = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut accum = Array::<f32>::new(comptime!(64usize / columns));
@@ -392,10 +400,10 @@ pub(super) fn relay_query_backward_kernel<F: Float, G: Float, I: Int>(
     let tile = query_lane(ids, starts, ends, queries, cube / (heads * tiles), cube / tiles % heads,
         (cube % tiles) * rows, read, rows, columns);
     let column = UNIT_POS_X as usize % columns;
-    let mut shared_k = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
-    let mut shared_v = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
-    let mut shared_q = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
-    let mut shared_grad = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
+    let mut shared_k = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
+    let mut shared_v = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
+    let mut shared_q = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
+    let mut shared_grad = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
     let mut first_weight = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut unused_weight = Shared::<[f32]>::new_slice(1usize);
     let mut accum = Array::<f32>::new(comptime!(64usize / columns));
@@ -471,10 +479,12 @@ fn accumulate_key_gradients<F: Float, G: Float>(
         let count = min_index(KEY_TILE_ROWS, stop - base);
         let mut i = lane;
         while i < count * 64usize {
-            let query = base + i / 64usize;
+            let slot = i / 64usize;
+            let query = base + slot;
             let dim = i % 64usize;
-            shared_q[i] = f32::cast_from(q[offset4(q, row, head, query) + dim * q.stride(3)]);
-            shared_grad[i] = f32::cast_from(grad[offset4(grad, row, head, query) + dim * grad.stride(3)]);
+            let dst = slot * SHARED_VECTOR_STRIDE + dim;
+            shared_q[dst] = f32::cast_from(q[offset4(q, row, head, query) + dim * q.stride(3)]);
+            shared_grad[dst] = f32::cast_from(grad[offset4(grad, row, head, query) + dim * grad.stride(3)]);
             i += CUBE_DIM_X as usize;
         }
         sync_tile(columns);
@@ -489,9 +499,11 @@ fn accumulate_key_gradients<F: Float, G: Float>(
             if valid {
                 let mut dot = 0.0f32;
                 let mut product = 0.0f32;
+                let query_offset = pair_query * SHARED_VECTOR_STRIDE;
+                let key_offset = key_slot * SHARED_VECTOR_STRIDE;
                 for dim in 0usize..64usize {
-                    dot += shared_q[pair_query * 64usize + dim] * keys[key_slot * 64usize + dim];
-                    product += shared_grad[pair_query * 64usize + dim] * values[key_slot * 64usize + dim];
+                    dot += shared_q[query_offset + dim] * keys[key_offset + dim];
+                    product += shared_grad[query_offset + dim] * values[key_offset + dim];
                 }
                 let n = offset4(normalization, row, head, query);
                 let weight = (dot * 0.125f32 - normalization[n]).exp() / normalization[n + normalization.stride(3)];
@@ -513,7 +525,7 @@ fn accumulate_key_gradients<F: Float, G: Float>(
                 if valid {
                     let pair = key_slot * KEY_TILE_ROWS + at;
                     for part in 0usize..comptime!(64usize / columns) {
-                        let i = at * 64usize + column + part * columns;
+                        let i = at * SHARED_VECTOR_STRIDE + column + part * columns;
                         key_sum[part] += score_grads[pair] * shared_q[i];
                         value_sum[part] += weights[pair] * shared_grad[i];
                     }
@@ -546,12 +558,12 @@ pub(super) fn key_backward_kernel<F: Float, G: Float, I: Int>(
     let slot = lane / columns;
     let stop = min_index(base + rows, count);
     let key = base + slot;
-    let mut keys = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
-    let mut values = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
+    let mut keys = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
+    let mut values = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
     let mut first_queries = Shared::<[u32]>::new_slice(rows);
     let mut stop_queries = Shared::<[u32]>::new_slice(rows);
-    let mut shared_q = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
-    let mut shared_grad = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
+    let mut shared_q = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
+    let mut shared_grad = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
     let mut weights = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut score_grads = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut key_sum = Array::<f32>::new(comptime!(64usize / columns));
@@ -638,10 +650,10 @@ fn relay_key_backward_kernel<F: Float, I: Int>(
     let lane = UNIT_POS_X as usize;
     let slot = relay_base + lane / columns;
     let column = lane % columns;
-    let mut keys = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
-    let mut values = Shared::<[f32]>::new_slice(comptime!(rows * 64usize));
-    let mut queries = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
-    let mut upstream = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * 64usize);
+    let mut keys = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
+    let mut values = Shared::<[f32]>::new_slice(comptime!(rows * SHARED_VECTOR_STRIDE));
+    let mut queries = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
+    let mut upstream = Shared::<[f32]>::new_slice(KEY_TILE_ROWS * SHARED_VECTOR_STRIDE);
     let mut weights = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut score_grads = Shared::<[f32]>::new_slice(comptime!(rows * KEY_TILE_ROWS));
     let mut key_sum = Array::<f32>::new(comptime!(64usize / columns));

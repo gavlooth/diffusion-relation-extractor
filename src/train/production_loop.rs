@@ -732,10 +732,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     // Prepare static relation definitions once per run (and cache raw backbone h_final when frozen).
     let relation_inventory={let _phase=profile::phase("relation_inventory",||device.clone());
         model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?};
-    let cached_frozen_relation_h=config.train.freeze_encoder.then(||{
+    let plain_relation_inventory = relation_inventory.without_autodiff();
+    let frozen_relation_bank=config.train.freeze_encoder.then(||{
         let _phase=profile::phase("relation_backbone_cache",||device.clone());
-        model.encode_relation_backbone(&relation_inventory).detach()
+        model.valid().encode_relation_backbone(&plain_relation_inventory)
     });
+    let tracked_frozen_relation_bank = frozen_relation_bank.clone().map(Tensor::from_inner);
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     let fail_at_step=std::env::var(FAIL_FIRST_BATCH_AT_STEP).ok().map(|value|value.parse::<usize>()
         .map_err(|error|format!("{FAIL_FIRST_BATCH_AT_STEP}={value}: {error}"))).transpose()?;
@@ -780,16 +782,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];
             let mut objective_failure=injected.then(||FailureKind::Injected.error(format_args!(
                 "injected failure of the first batch at step {step} ({FAIL_FIRST_BATCH_AT_STEP})")));
-            // Share detached definition values across microbatches (releasing backbone activations
-            // before source training); head-side pooling/norm/projection always stay trainable.
-            let encode_relations=|model:&RelationExtractor|{
-                match &cached_frozen_relation_h {
-                    Some(h_final)=>model.pool_relation_definitions(h_final.clone(),&relation_inventory),
-                    None=>model.encode_prepared_relations(&relation_inventory),
-                }
-            };
+            // Share one plain forward across microbatches and record its graph only at recomputation.
             let mut relations=(!injected).then(||{let _phase=profile::phase("relation_encoder",||device.clone());
-                UpdateRelations::new(encode_relations(&model),false)});
+                let values = source_training::relation_embeddings(
+                    &model.valid(), &plain_relation_inventory, frozen_relation_bank.as_ref(),
+                );
+                UpdateRelations::new(values, false)});
             for (micro,physical) in plans.iter().enumerate().take(if injected {0} else {plans.len()}){
                 let relations=relations.as_mut().expect("an attempt that runs microbatches encodes the definitions");
                 let _micro_context=profile::phase_scope(Some(micro),None);
@@ -832,7 +830,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             if objective_failure.is_none()&&let Some(relations)=relations.take(){
                 let _phase=profile::phase("relation_encoder.backward",||device.clone());
                 let grads={let _component=dre_core::profile::component("relation_backward",||device.clone());
-                    relations.backward(&model,||encode_relations(&model))};
+                    relations.backward(&model, || source_training::relation_embeddings(
+                        &model, &relation_inventory, tracked_frozen_relation_bank.as_ref(),
+                    ))};
                 if let Some(grads)=grads {recovery.accumulate_microbatch(&model,&mut accumulated,grads);}
             }
             drop(relations);

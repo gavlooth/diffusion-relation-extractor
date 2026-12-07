@@ -2,7 +2,7 @@
 use burn::module::{Param,ParamId};
 use burn::nn::{Initializer,Linear,LinearConfig,RmsNorm,RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::{DType, activation::softmax};
+use burn::tensor::{DType, IndexingUpdateOp};
 use dre_core::{BatchLayout, Precision};
 use dre_encoder::{Encoder,EncoderOutput,StageOperator};
 use dre_relations::{SameEntityLinker,SameEntityLinkerConfig};
@@ -86,12 +86,67 @@ pub struct RelationExtractor {
 pub struct PreparedRelationInventory {
     input:Tensor<2,Int>,
     layout:BatchLayout,
-    /// Per-definition flat token gather indices `[count * longest]` and invalid mask `[count, longest]`
-    /// for numerically stable per-definition max-shifted softmax without clamping.
-    gather_indices:Tensor<1,Int>,
-    gather_invalid:Tensor<2,Bool>,
-    count:usize,
-    longest:usize,
+    /// One packed position per real token, in definition order.
+    token_positions: Tensor<1, Int>,
+    /// The definition of each compact token, for the two segmented sums.
+    token_definitions: Tensor<1, Int>,
+    /// Compact positions and mask for the detached four-score maximum. Only scores use a rectangle.
+    score_positions: Tensor<1, Int>,
+    score_invalid: Tensor<2, Bool>,
+}
+
+impl PreparedRelationInventory {
+    pub(crate) fn without_autodiff(&self) -> Self {
+        Self {
+            input: self.input.clone().inner(),
+            layout: self.layout.without_autodiff(),
+            token_positions: self.token_positions.clone().inner(),
+            token_definitions: self.token_definitions.clone().inner(),
+            score_positions: self.score_positions.clone().inner(),
+            score_invalid: self.score_invalid.clone().inner(),
+        }
+    }
+
+    fn from_packed(input: Tensor<2, Int>, layout: BatchLayout) -> Result<Self, String> {
+        let device = input.device();
+        let [_, tokens] = input.dims();
+        let documents = layout.host.documents_per_row();
+        let count = layout.host.document_count();
+        let longest = documents.iter().flatten().copied().max().ok_or("relation definitions must not be empty")?;
+        let mut token_positions = Vec::new();
+        let mut token_definitions = Vec::new();
+        let mut score_positions = vec![0i32; count * longest];
+        let mut score_invalid = vec![true; count * longest];
+        let mut definition = 0usize;
+        for (row, lengths) in documents.iter().enumerate() {
+            let mut start = row * tokens;
+            for &length in lengths {
+                let definition_index = i32::try_from(definition).map_err(|_| "relation definition index overflow")?;
+                for column in 0..length {
+                    let position = i32::try_from(start + column).map_err(|_| "relation token index overflow")?;
+                    let compact = i32::try_from(token_positions.len()).map_err(|_| "relation token count overflow")?;
+                    token_positions.push(position);
+                    token_definitions.push(definition_index);
+                    score_positions[definition * longest + column] = compact;
+                    score_invalid[definition * longest + column] = false;
+                }
+                definition += 1;
+                start += length;
+            }
+        }
+        let total_tokens = token_positions.len();
+        let indices = |data: Vec<i32>, size: usize| {
+            Tensor::from_data(TensorData::new(data, [size]), (&device, DType::I32))
+        };
+        Ok(Self {
+            input,
+            layout,
+            token_positions: indices(token_positions, total_tokens),
+            token_definitions: indices(token_definitions, total_tokens),
+            score_positions: indices(score_positions, count * longest),
+            score_invalid: Tensor::from_bool(TensorData::new(score_invalid, [count, longest]), &device),
+        })
+    }
 }
 #[derive(Debug,Serialize)]
 pub struct ParameterInventory {
@@ -160,13 +215,21 @@ impl RelationExtractor {
             }
             Ok(source.ids().to_vec())
         }).collect::<Result<Vec<_>,String>>()?;
-        let inventory=sequences.len();
-        let longest=sequences.iter().map(Vec::len).max().expect("nonempty definitions");
+        self.prepare_relation_inventory_from_ids(&sequences, pad, device)
+    }
+
+    pub(crate) fn prepare_relation_inventory_from_ids(
+        &self, sequences: &[Vec<u32>], pad: u32, device: &Device,
+    ) -> Result<PreparedRelationInventory, String> {
+        let longest = sequences.iter().map(Vec::len).max().ok_or("relation definitions must not be empty")?;
+        if longest > self.encoder.max_tokens || sequences.iter().any(Vec::is_empty) {
+            return Err(format!("relation definitions need 1..={} tokens", self.encoder.max_tokens));
+        }
         let row_limit=self.encoder.max_tokens.min(512).max(longest);
         let mut lengths:Vec<Vec<usize>>=vec![Vec::new()];
-        let mut placements=Vec::with_capacity(inventory);
+        let mut placements=Vec::with_capacity(sequences.len());
         let mut used=0;
-        for sequence in &sequences{
+        for sequence in sequences{
             if used+sequence.len()>row_limit{lengths.push(Vec::new());used=0;}
             placements.push((lengths.len()-1,used));
             lengths.last_mut().expect("current row").push(sequence.len());
@@ -175,22 +238,16 @@ impl RelationExtractor {
         let tokens=lengths.iter().map(|row|row.iter().sum::<usize>()).max().expect("nonempty rows");
         let rows=lengths.len();
         let mut ids=vec![pad as i32;rows*tokens];
-        let mut gather_indices=vec![0i32;inventory*longest];
-        let mut gather_invalid=vec![true;inventory*longest];
-        for (index,(sequence,&(row,start))) in sequences.iter().zip(&placements).enumerate(){
-            for (column,&id) in sequence.iter().enumerate(){
-                let flat=row*tokens+start+column;
-                ids[flat]=id as i32;
-                gather_indices[index*longest+column]=i32::try_from(flat).map_err(|_|"relation token index overflow")?;
-                gather_invalid[index*longest+column]=false;
+        for (sequence, &(row, start)) in sequences.iter().zip(&placements) {
+            for (column, &id) in sequence.iter().enumerate() {
+                ids[row * tokens + start + column] = id as i32;
             }
         }
-        let layout=BatchLayout::new(dre_core::DocumentLayout::packed(lengths,tokens),device);
-        let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[rows,tokens]),device);
-        let gather_indices=Tensor::<1,Int>::from_data(TensorData::new(gather_indices,[inventory*longest]),device);
-        let gather_invalid=Tensor::<2,Bool>::from_bool(TensorData::new(gather_invalid,[inventory,longest]),device);
-        Ok(PreparedRelationInventory {input,layout,gather_indices,gather_invalid,count:inventory,longest})
+        let layout = BatchLayout::new(dre_core::DocumentLayout::packed(lengths, tokens), device);
+        let input = Tensor::from_data(TensorData::new(ids, [rows, tokens]), device);
+        PreparedRelationInventory::from_packed(input, layout)
     }
+
     /// Encode the definitions through the final bank projection (`[rows,tokens,hidden]`).
     /// When the encoder and bank maps are frozen, callers can cache this detached tensor once per run.
     pub fn encode_relation_backbone(&self,inventory:&PreparedRelationInventory)->Tensor<3> {
@@ -236,17 +293,30 @@ fn pool_definition_tokens(
     pool: &Linear,
 ) -> Tensor<2> {
     let [rows, tokens, hidden] = h_final.dims();
-    let count = inventory.count;
-    let longest = inventory.longest;
+    let [count, longest] = inventory.score_invalid.dims();
+    let [total_tokens] = inventory.token_positions.dims();
     let heads = RELATION_DEFINITION_HEADS;
+    let device = h_final.device();
     assert_eq!(hidden % heads, 0, "definition values must split evenly across pooling heads");
-    let invalid = inventory.gather_invalid.clone().reshape([count, longest, 1]);
-    let values = h_final.reshape([rows * tokens, hidden]).select(0, inventory.gather_indices.clone())
-        .reshape([count, longest, hidden]).mask_fill(invalid.clone().expand([count, longest, hidden]), 0.0);
-    let scores = pool.forward(values.clone()).mask_fill(invalid.expand([count, longest, heads]), f32::NEG_INFINITY);
-    let weights = softmax(scores, 1).reshape([count, longest, heads, 1]);
-    (values.reshape([count, longest, heads, hidden / heads]) * weights)
-        .sum_dim(1).reshape([count, hidden])
+    let values = h_final.reshape([rows * tokens, hidden]).select(0, inventory.token_positions.clone());
+    let scores = pool.forward(values.clone());
+
+    // A common per-head shift cancels in softmax and its derivative. Gather only detached
+    // scores for the max, so the padded entries at index zero carry no backward work.
+    let maximum = scores.clone().set_require_grad(false).select(0, inventory.score_positions.clone())
+        .reshape([count, longest, heads])
+        .mask_fill(inventory.score_invalid.clone().unsqueeze_dim::<3>(2), f32::NEG_INFINITY)
+        .max_dim(1)
+        .reshape([count, heads]);
+    let definitions = &inventory.token_definitions;
+    let weights = (scores - maximum.select(0, definitions.clone())).exp();
+    let denominator = Tensor::zeros([count, heads], &device)
+        .select_assign(0, definitions.clone(), weights.clone(), IndexingUpdateOp::Add);
+    let normalized = (weights / denominator.select(0, definitions.clone())).unsqueeze_dim::<3>(2);
+    let weighted = (values.reshape([total_tokens, heads, hidden / heads]) * normalized)
+        .reshape([total_tokens, hidden]);
+    Tensor::zeros([count, hidden], &device)
+        .select_assign(0, definitions.clone(), weighted, IndexingUpdateOp::Add)
 }
 
 #[cfg(test)]
@@ -327,17 +397,10 @@ mod tests {
     }
 
     fn test_definition_inventory(device: &Device) -> PreparedRelationInventory {
-        PreparedRelationInventory {
-            input: Tensor::<2, Int>::zeros([1, 6], device),
-            layout: BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2, 3]], 6), device),
-            gather_indices: Tensor::<1, Int>::from_data([0i32, 1, 0, 2, 3, 4], device),
-            gather_invalid: Tensor::<2, Bool>::from_bool(
-                TensorData::new(vec![false, false, true, false, false, false], [2, 3]),
-                device,
-            ),
-            count: 2,
-            longest: 3,
-        }
+        PreparedRelationInventory::from_packed(
+            Tensor::<2, Int>::zeros([1, 6], device),
+            BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2, 3]], 6), device),
+        ).unwrap()
     }
 
     #[test]
@@ -401,6 +464,121 @@ mod tests {
             assert!(column.iter().all(|value| value.is_finite()));
             assert!(column.iter().any(|&value| value != 0.0));
         }
+    }
+
+    fn compare_segmented_definition_pool(device: Device) {
+        use burn::tensor::activation::softmax;
+        let documents: Vec<_> = (0..6)
+            .flat_map(|_| [vec![1, 93], vec![5, 61], vec![31, 2, 4]])
+            .collect();
+        let rows = documents.len();
+        let tokens = 96;
+        let hidden = 32;
+        let heads = RELATION_DEFINITION_HEADS;
+        let count = documents.iter().map(Vec::len).sum::<usize>();
+        let longest = 93;
+        let layout = BatchLayout::new(dre_core::DocumentLayout::packed(documents.clone(), tokens), &device);
+        let inventory = PreparedRelationInventory::from_packed(
+            Tensor::<2, Int>::zeros([rows, tokens], &device), layout,
+        ).unwrap();
+
+        // Construct the previous rectangular layout independently from the compact selectors.
+        let mut positions = Vec::new();
+        let mut invalid = Vec::new();
+        let mut data = vec![f32::NAN; rows * tokens * hidden];
+        for (row, lengths) in documents.iter().enumerate() {
+            let mut first = row * tokens;
+            for &length in lengths {
+                for column in 0..longest {
+                    let active = column < length;
+                    positions.push(if active { (first + column) as i32 } else { 0 });
+                    invalid.push(!active);
+                    if active {
+                        let position = first + column;
+                        for feature in 0..hidden {
+                            data[position * hidden + feature] = if feature == 0 { 15.0 } else {
+                                (((position * 17 + feature * 13) % 37) as f32 - 18.0) / 19.0
+                            };
+                        }
+                    }
+                }
+                first += length;
+            }
+        }
+        let positions = Tensor::<1, Int>::from_data(
+            TensorData::new(positions, [count * longest]), (&device, DType::I32),
+        );
+        let invalid = Tensor::<3, Bool>::from_bool(
+            TensorData::new(invalid, [count, longest, 1]), &device,
+        );
+        let weight = (0..hidden * heads).map(|index| {
+            if index < heads { 8.0 + index as f32 } else {
+                ((index * 7 % 17) as f32 - 8.0) * 0.0625
+            }
+        }).collect::<Vec<_>>();
+        let pool = Linear {
+            weight: Param::from_tensor(Tensor::from_data(TensorData::new(weight, [hidden, heads]), &device)),
+            bias: None,
+        };
+        let norm = RmsNormConfig::new(hidden).init(&device);
+        let projection = Linear {
+            weight: Param::from_tensor(Tensor::eye(hidden, &device) * 0.25),
+            bias: None,
+        };
+        let upstream = (0..count * hidden)
+            .map(|index| ((index * 19 % 41) as f32 - 20.0) / 21.0)
+            .collect::<Vec<_>>();
+        let run = |segmented: bool| {
+            let input = Tensor::from_data(TensorData::new(data.clone(), [rows, tokens, hidden]), &device)
+                .require_grad();
+            let pooled = if segmented {
+                pool_definition_tokens(input.clone(), &inventory, &pool)
+            } else {
+                let values = input.clone().reshape([rows * tokens, hidden]).select(0, positions.clone())
+                    .reshape([count, longest, hidden]).mask_fill(invalid.clone(), 0.0);
+                let scores = pool.forward(values.clone()).mask_fill(invalid.clone(), f32::NEG_INFINITY);
+                let weights = softmax(scores, 1).reshape([count, longest, heads, 1]);
+                (values.reshape([count, longest, heads, hidden / heads]) * weights)
+                    .sum_dim(1).reshape([count, hidden])
+            };
+            let output = projection.forward(norm.forward(pooled.clone()));
+            let gradients = (output.clone() * Tensor::from_data(
+                TensorData::new(upstream.clone(), [count, hidden]), &device,
+            )).sum().backward();
+            [
+                pooled.into_data().to_vec::<f32>().unwrap(),
+                output.into_data().to_vec::<f32>().unwrap(),
+                input.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap(),
+                pool.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap(),
+                norm.gamma.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap(),
+                projection.weight.grad(&gradients).unwrap().into_data().to_vec::<f32>().unwrap(),
+            ]
+        };
+        let actual = run(true);
+        let expected = run(false);
+        for (name, (actual, expected)) in [
+            "pool values", "projected output", "input gradient",
+            "pool weight gradient", "norm gradient", "projection weight gradient",
+        ].into_iter().zip(actual.iter().zip(&expected)) {
+            for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+                let tolerance = 3e-5 + 2e-4 * expected.abs();
+                assert!((actual - expected).abs() <= tolerance, "{name}[{index}] {actual} != {expected}");
+            }
+        }
+        assert!(data.iter().zip(&actual[2]).all(|(value, &grad)| !value.is_nan() || grad == 0.0));
+    }
+
+    #[test]
+    fn speed_encoder_segmented_definition_pool_matches_rectangular_cpu() {
+        compare_segmented_definition_pool(Device::cpu().autodiff());
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "CUDA requires DRE_TEST_GPU=1"]
+    fn speed_encoder_segmented_definition_pool_matches_rectangular_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        compare_segmented_definition_pool(dre_core::gpu_device().autodiff());
     }
 
     #[test]

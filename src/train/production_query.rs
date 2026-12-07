@@ -1,5 +1,6 @@
 //! Production training routes exclusively to whole-triplet diffusion.
 use super::*;
+use crate::model::PreparedRelationInventory;
 #[path = "production_triplet.rs"]
 mod triplet;
 #[path = "production_head_targets.rs"]
@@ -182,18 +183,27 @@ impl JointObjective {
     }
 }
 
-/// The relation definitions, encoded once per update attempt. Every microbatch reads the same
-/// detached definition values through one gradient leaf; the definition activations are released
-/// before source microbatches run, and rebuilt once on the summed leaf gradient at the end of the
-/// update (`Σ_m Jᵀg_m = Jᵀ Σ_m g_m`). Frozen-backbone runs cache the encoder backbone `h_final`
-/// once per run and recompute only the lightweight head-side pooling/norm/projection.
+/// Encode relation values on the backend of the model and prepared inventory.
+pub(super) fn relation_embeddings(
+    model: &RelationExtractor,
+    inventory: &PreparedRelationInventory,
+    frozen_bank: Option<&Tensor<3>>,
+) -> Tensor<2> {
+    match frozen_bank {
+        Some(bank) => model.pool_relation_definitions(bank.clone(), inventory),
+        None => model.encode_prepared_relations(inventory),
+    }
+}
+
+/// Every microbatch reads one leaf from the plain relation forward. The tracked forward is
+/// recomputed once on the summed leaf gradient (`Σ_m Jᵀg_m = Jᵀ Σ_m g_m`).
 pub(crate) struct UpdateRelations {leaf:Tensor<2>,gradient:Option<Tensor<2>>}
 impl UpdateRelations {
-    /// `encoded`: the definitions through the encoder/pooling (`RelationExtractor::encode_prepared_relations`
-    /// or `pool_relation_definitions`). Releases the definition activation graph immediately.
-    pub(crate) fn new(encoded:Tensor<2>,frozen:bool)->Self {
-        let leaf=if frozen||!encoded.is_tracked() {encoded.detach()} else {encoded.detach().require_grad()};
-        Self {leaf,gradient:None}
+    /// Make the relation values a leaf on the training backend.
+    pub(crate) fn new(encoded: Tensor<2>, frozen: bool) -> Self {
+        let trainable = !frozen && (!encoded.is_autodiff() || encoded.is_tracked());
+        let leaf = Tensor::from_inner(encoded.inner()).set_require_grad(trainable);
+        Self { leaf, gradient: None }
     }
     /// The definitions every objective of the update reads.
     pub(crate) fn leaf(&self)->&Tensor<2> {&self.leaf}
@@ -209,6 +219,108 @@ impl UpdateRelations {
         let gradient=self.gradient?;
         let encoded=recompute();
         Some(GradientsParams::from_grads((encoded*gradient).sum().backward(),model))
+    }
+}
+
+#[cfg(test)]
+mod relation_embedding_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn assert_close<const D: usize>(actual: Tensor<D>, expected: Tensor<D>, label: &str) {
+        assert_eq!(actual.dims(), expected.dims(), "{label}");
+        for (index, (got, want)) in host(actual).into_iter().zip(host(expected)).enumerate() {
+            assert!(
+                (got - want).abs() <= 2e-5 * want.abs().max(1.0),
+                "{label}[{index}] got {got}, expected {want}",
+            );
+        }
+    }
+
+    fn check_plain_forward_and_recompute(device: &Device, frozen: bool) {
+        let config = RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
+            OntologyConfig::synthetic(),
+        );
+        device.seed(205);
+        let model = config.init(device).unwrap();
+        let inventory = model.prepare_relation_inventory_from_ids(
+            &[vec![4, 5], vec![6], vec![7, 8, 9, 10]], 0, device,
+        ).unwrap();
+        let plain_inventory = inventory.without_autodiff();
+        let width = config.denoiser.hidden;
+        let frozen_bank = frozen.then(|| {
+            // A cached bank isolates pooling, normalization, and projection in the CPU check.
+            let values = (0..7 * width).map(|i| (i * 13 % 31) as f32 / 16.0 - 0.9375).collect();
+            Tensor::from_data(TensorData::new(values, [1, 7, width]), &device.clone().without_autodiff())
+        });
+        let tracked_bank = frozen_bank.clone().map(Tensor::from_inner);
+        let encode_tracked = || relation_embeddings(&model, &inventory, tracked_bank.as_ref());
+        let tracked = encode_tracked();
+        assert!(tracked.is_tracked());
+        let encoded = relation_embeddings(&model.valid(), &plain_inventory, frozen_bank.as_ref());
+        assert!(!encoded.is_autodiff());
+        assert_close(encoded.clone(), tracked.clone().inner(), "relation values");
+
+        let seeds = [11, 23].map(|salt| {
+            let values = (0..3 * width).map(|i| ((i * salt + 1) % 29) as f32 / 64.0 - 0.25).collect();
+            Tensor::<2>::from_data(TensorData::new(values, [3, width]), device)
+        });
+        let total = seeds[0].clone() + seeds[1].clone();
+        let expected = GradientsParams::from_grads((tracked * total).sum().backward(), &model);
+        let mut relations = UpdateRelations::new(encoded, false);
+        assert!(relations.leaf().is_require_grad());
+        for seed in seeds {
+            let leaf = relations.leaf().clone();
+            let gradients = (leaf.clone() * seed).sum().backward();
+            relations.add(Some(leaf.grad(&gradients).unwrap()));
+        }
+        let recomputes = Cell::new(0);
+        let actual = relations.backward(&model, || {
+            recomputes.set(recomputes.get() + 1);
+            encode_tracked()
+        }).unwrap();
+        assert_eq!(recomputes.get(), 1);
+        assert!(!expected.is_empty());
+        assert_eq!(actual.len(), expected.len());
+
+        struct Compare<'a> {
+            actual: &'a GradientsParams,
+            expected: &'a GradientsParams,
+        }
+        impl ModuleVisitor for Compare<'_> {
+            fn visit_float<const D: usize>(&mut self, parameter: &Param<Tensor<D>>) {
+                let expected = self.expected.get::<D>(parameter.id);
+                let actual = self.actual.get::<D>(parameter.id);
+                match (actual, expected) {
+                    (Some(actual), Some(expected)) => {
+                        assert_close(actual, expected, &format!("gradient {:?}", parameter.id));
+                    }
+                    (None, None) => {}
+                    _ => panic!("gradient presence differs for {:?}", parameter.id),
+                }
+            }
+        }
+        assert!(actual.get::<2>(model.relation_definition_pool.weight.id).is_some());
+        assert!(actual.get::<1>(model.relation_definition_norm.gamma.id).is_some());
+        assert!(actual.get::<2>(model.relation_definition_projection.weight.id).is_some());
+        if !frozen {
+            assert!(actual.len() > 3, "the encoder must also receive gradients");
+        }
+        model.visit(&mut Compare { actual: &actual, expected: &expected });
+    }
+
+    #[test]
+    fn detached_relation_encoder_recompute_matches_tracked_gradients_cpu() {
+        check_plain_forward_and_recompute(&Device::ndarray().autodiff(), true);
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "CUDA requires DRE_TEST_GPU=1"]
+    fn detached_relation_encoder_recompute_matches_tracked_gradients_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        check_plain_forward_and_recompute(&gpu_device().autodiff(), false);
     }
 }
 pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {
