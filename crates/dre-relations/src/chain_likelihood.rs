@@ -588,12 +588,13 @@ impl ChainCall {
     /// below f32's range it lies; a value outside the law's support is −∞. Endpoint masses include
     /// positive tuples only; inactive endpoints belong to the relation's EMPTY mass.
     fn swept_log_posteriors<const ENDPOINTS: bool, const ALIASES: bool>(&self, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS], inputs: &ChainInputs,
-        intrinsic: &Intrinsic, transfer: &Transfer, pass: &Forward) -> (Tensor<3>, [(Tensor<3>, Option<Tensor<4>>); 4], Vec<(Tensor<2>, Tensor<1>)>) {
+        intrinsic: &Intrinsic, transfer: &Transfer, pass: &Forward, only_field: Option<usize>) -> (Tensor<3>, [Option<(Tensor<3>, Option<Tensor<4>>)>; 4], Vec<(Tensor<2>, Tensor<1>)>) {
         let (documents, slots, states) = self.dims();
         let rows = documents * slots;
         let swept = backward(inputs, intrinsic, transfer, pass, Some(Differentiate { posterior: true, flows: false }));
         let mut derivatives = swept.derivatives.expect("a sweep that differentiates");
         let padded = self.padded();
+        let empty = log_total(derivatives.empty.reshape([rows, states])).reshape([documents, slots, 1]);
         let mut law = |field: usize| -> (Tensor<3>, Option<Tensor<4>>) {
             let bank = &banks[field];
             let classes = bank.potential.dims()[2];
@@ -606,8 +607,7 @@ impl ChainCall {
             };
             let mut token = log_product_masses_with_total(event, bank.table.clone(), leaf, inputs.event_totals[field].clone());
             if field == RELATION {
-                let empty = log_total(derivatives.empty.clone().reshape([rows, states])).reshape([documents, slots, 1]);
-                token = token.slice_assign([0..documents, 0..slots, self.no_relation..self.no_relation + 1], empty);
+                token = token.slice_assign([0..documents, 0..slots, self.no_relation..self.no_relation + 1], empty.clone());
             }
             if let Some(ValueRows { entries, derivative }) = derivatives.values[field].take() {
                 let at = entries.iter().map(|&(d, slot, v)| (d * slots + slot) * classes + v).collect::<Vec<_>>();
@@ -687,9 +687,10 @@ impl ChainCall {
             }
             (token,aliases)
         };
-        let relation=law(RELATION).0;
-        let endpoints=if ENDPOINTS {std::array::from_fn(|field|law(field+1))}
-            else {std::array::from_fn(|_| (Tensor::zeros([0,0,0],&self.gates.device()),None))};
+        let relation = if only_field.is_some_and(|field| field != RELATION) { empty.clone() } else { law(RELATION).0 };
+        let endpoints = std::array::from_fn(|endpoint| {
+            (ENDPOINTS && only_field.is_none_or(|field| field == endpoint + 1)).then(|| law(endpoint + 1))
+        });
         (relation,endpoints,swept.empty_beta)
     }
 
@@ -714,26 +715,45 @@ impl ChainCall {
     }
 
     /// The posterior of documents that are stretches of a longer chain between `boundary`.
+    #[cfg(test)]
     pub(crate) fn log_posteriors_between(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
         prior_transfer:Option<&Transfer>)->(Tensor<1>,Tensor<3>,[Tensor<4>;4]) {
-        let (log_z,relation,endpoints)=self.log_laws_between::<true,true>(evidence,condition,boundary,prior_transfer);
-        (log_z,relation,endpoints.map(|(_,aliases)|aliases.expect("endpoint aliases")))
+        let (log_z,relation,endpoints)=self.log_laws_between::<true,true>(evidence,condition,boundary,prior_transfer,None);
+        (log_z,relation,endpoints.map(|law| law.expect("endpoint posterior").1.expect("endpoint aliases")))
     }
 
     pub(crate) fn log_relation_between(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
         prior_transfer:Option<&Transfer>)->Tensor<3> {
-        self.log_laws_between::<false,false>(evidence,condition,boundary,prior_transfer).1
+        self.log_laws_between::<false,false>(evidence,condition,boundary,prior_transfer,None).1
+    }
+
+    /// One field's law, with the full relation law for relation queries or the
+    /// EMPTY column and one byte law for endpoint queries.
+    pub(crate) fn log_field_posterior_between(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence],
+        boundary: Option<Boundary>, prior_transfer: Option<&Transfer>, field: usize)
+        -> (Tensor<1>, Tensor<3>, Option<Tensor<4>>) {
+        assert!(field < CHAIN_FIELDS);
+        let (log_z, relation, endpoints) =
+            self.log_laws_between::<true, true>(evidence, condition, boundary, prior_transfer, Some(field));
+        let aliases = field.checked_sub(1).map(|endpoint|
+            endpoints.into_iter().nth(endpoint).flatten().expect("requested endpoint posterior").1.expect("requested byte law"));
+        (log_z, relation, aliases)
     }
 
     fn log_laws_between<const ENDPOINTS:bool,const ALIASES:bool>(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
-        prior_transfer:Option<&Transfer>)->(Tensor<1>,Tensor<3>,[(Tensor<3>,Option<Tensor<4>>);4]) {
+        prior_transfer:Option<&Transfer>,only_field:Option<usize>)->(Tensor<1>,Tensor<3>,[Option<(Tensor<3>,Option<Tensor<4>>)>;4]) {
         let call = self.conditioned_bytes(condition);
         let (documents, slots, _) = call.dims();
         let device = call.gates.device();
         if slots == 0 {
-            return (Tensor::zeros([documents], &device), Tensor::zeros(call.potentials[RELATION].dims(), &device),
-                std::array::from_fn(|field| (Tensor::zeros(call.potentials[field+1].dims(),&device),
-                    ALIASES.then(|| Tensor::zeros(call.byte_dims(field), &device)))));
+            let relation_width = if only_field.is_some_and(|field| field != RELATION) { 1 } else { call.potentials[RELATION].dims()[2] };
+            return (Tensor::zeros([documents], &device), Tensor::zeros([documents, slots, relation_width], &device),
+                std::array::from_fn(|field| {
+                    (ENDPOINTS && only_field.is_none_or(|selected| selected == field + 1)).then(|| (
+                        Tensor::zeros(call.potentials[field + 1].dims(), &device),
+                        ALIASES.then(|| Tensor::zeros(call.byte_dims(field), &device)),
+                    ))
+                }));
         }
         let intrinsic=call.intrinsic();
         let owned;
@@ -745,7 +765,7 @@ impl ChainCall {
         let mut inputs=call.inputs_with(evidence,condition,&banks,None);
         inputs.boundary=boundary;
         let pass=forward(&inputs,&intrinsic,transfer,true);
-        let (relation,endpoints,_)=call.swept_log_posteriors::<ENDPOINTS,ALIASES>(evidence,&banks,&inputs,&intrinsic,transfer,&pass);
+        let (relation,endpoints,_)=call.swept_log_posteriors::<ENDPOINTS,ALIASES>(evidence,&banks,&inputs,&intrinsic,transfer,&pass,only_field);
         (pass.log_evidence,relation,endpoints)
     }
 
@@ -755,15 +775,15 @@ impl ChainCall {
     /// the backward sweep forms on the way. The call has slots.
     pub(crate) fn swept_log_posterior_laws(&self, condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS], inputs: &ChainInputs,
         transfer: &Transfer, pass: &Forward) -> (Tensor<3>, [Tensor<4>; 4], Vec<(Tensor<2>, Tensor<1>)>) {
-        let (relation,endpoints,right)=self.swept_log_posteriors::<true,true>(condition,banks,inputs,&self.intrinsic(),transfer,pass);
-        (relation,endpoints.map(|(_,aliases)|aliases.expect("endpoint aliases")),right)
+        let (relation,endpoints,right)=self.swept_log_posteriors::<true,true>(condition,banks,inputs,&self.intrinsic(),transfer,pass,None);
+        (relation,endpoints.map(|law| law.expect("endpoint posterior").1.expect("endpoint aliases")),right)
     }
 
     /// Token-only posterior for matching and other consumers that do not need raw aliases.
     pub(crate) fn swept_log_token_laws(&self,evidence:&[ChainEvidence],banks:&[FieldBank;CHAIN_FIELDS],
         inputs:&ChainInputs,transfer:&Transfer,pass:&Forward)->(Tensor<3>,[Tensor<3>;4],Vec<(Tensor<2>,Tensor<1>)>) {
-        let (relation,endpoints,right)=self.swept_log_posteriors::<true,false>(evidence,banks,inputs,&self.intrinsic(),transfer,pass);
-        (relation,endpoints.map(|(tokens,_)|tokens),right)
+        let (relation,endpoints,right)=self.swept_log_posteriors::<true,false>(evidence,banks,inputs,&self.intrinsic(),transfer,pass,None);
+        (relation,endpoints.map(|law| law.expect("endpoint posterior").0),right)
     }
 
     /// One partition node per term, all reading the same conditioned operands.

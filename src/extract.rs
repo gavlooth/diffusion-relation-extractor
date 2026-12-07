@@ -615,9 +615,12 @@ pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep
     for (flags,&eligible) in held.held.iter_mut().zip(&eligible) {
         if !eligible {flags.fill([false;CHAIN_FIELDS]);}
     }
-    let logits=match &pre.remask_logits {
-        Some(logits)=>logits.clone().inner(),
-        None=>denoiser.remask_logits(pre,state,pass,&held)?.inner(),
+    let (logits,held_laws)=match &pre.remask_logits {
+        Some(logits)=>(logits.clone().inner(),None),
+        None=>{
+            let (logits,laws)=denoiser.remask_logits_with_held_laws(pre,state,pass,&held,&eligible)?;
+            (logits.inner(),Some(laws))
+        }
     };
     let logits=logits
         .into_data().try_to_vec_as::<f32>().map_err(|error|format!("cannot read field revision logits: {error}"))?;
@@ -632,12 +635,8 @@ pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep
     }
     #[cfg(test)]
     tests::CALL_SHAPE.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(&evidence,&remasked);});
-    let mut feedback=pre.soft_mask(marginals,reference);
-    for (field,laws,reopened) in remasked_marginals(pass,&remasked,&held,&owners,reference)? {
-        let mut replace=vec![[false;CHAIN_FIELDS];state.owners()];
-        for owner in reopened {replace[owner][field]=true;}
-        feedback=feedback.with_rows_of(&pre.soft_mask(&laws,reference),&replace);
-    }
+    let laws=remasked_marginals(pass,&remasked,&held,&owners,reference,held_laws)?;
+    let feedback=pre.replace_soft_mask_rows(pre.soft_mask(marginals,reference),&laws,reference)?;
     state.set_soft_mask_rows(feedback,&active);
     for (row,report) in rows.iter_mut().zip(&reports) {
         for field in &report.remasked {state.remask(owners[row.document][field.slot],field.field)?;}
@@ -1515,20 +1514,44 @@ fn soft_mask_pass(step:&TripletStep,evidence:&[ChainEvidence])->dre_relations::c
 }
 
 /// The soft-mask law of each field the call re-masks, at temperature 1 like the rest of the soft
-/// mask (`untempered` from `soft_mask_pass`): its exact canonical leave-one-out law given every
-/// other revealed field, per field index with the owners re-masked there. `remasked[d]`: chain
-/// document d's re-masked fields; `owners[d]`: its chain positions' owners.
-fn remasked_marginals(untempered:&dre_relations::chain_circuit::ConditionPass,remasked:&[Vec<FieldRef>],held:&HeldRows,owners:&[Vec<usize>],reference:&FieldReference)
-    ->Result<Vec<(usize,dre_relations::chain_circuit::CanonicalFieldMarginals,Vec<usize>)>,String> {
+/// mask, filtered to the reopened fields. The revision prediction can supply the laws it
+/// already computed. With attached logits, query just the reopened fields.
+fn remasked_marginals(
+    untempered:&ConditionPass,remasked:&[Vec<FieldRef>],held:&HeldRows,owners:&[Vec<usize>],reference:&FieldReference,
+    held_laws:Option<Vec<dre_relations::chain_circuit::HeldFieldLaws>>,
+) ->Result<Vec<dre_relations::chain_circuit::HeldFieldLaws>,String> {
     if remasked.iter().all(Vec::is_empty){return Ok(Vec::new());}
-    let at=remasked.iter().zip(owners).map(|(fields,owners)|(0..owners.len())
-        .map(|position|std::array::from_fn(|field|fields.iter().any(|at|at.field==field&&at.slot==position))).collect::<Vec<[bool;CHAIN_FIELDS]>>())
-        .collect::<Vec<_>>();
-    let laws=untempered.left_out_canonical_marginals(&at,held,reference)?;
-    Ok(laws.into_iter().map(|(field,marginals)|{
-        let held_owners=at.iter().zip(owners).flat_map(|(at,owners)|at.iter().zip(owners).filter(|(at,_)|at[field]).map(|(_,&owner)|owner)).collect();
-        (field,marginals,held_owners)
-    }).collect())
+    let Some(held_laws)=held_laws else {
+        let mut at=owners.iter().map(|owners|vec![[false;CHAIN_FIELDS];owners.len()]).collect::<Vec<_>>();
+        for (fields,at) in remasked.iter().zip(&mut at) {
+            for field in fields {at[field.slot][field.field]=true;}
+        }
+        return untempered.left_out_canonical_rows(&at,held,reference);
+    };
+    let mut reopened: [BTreeSet<usize>;CHAIN_FIELDS]=Default::default();
+    for (fields,owners) in remasked.iter().zip(owners) {
+        for field in fields {reopened[field.field].insert(owners[field.slot]);}
+    }
+    let mut laws=Vec::new();
+    for mut law in held_laws {
+        if reopened[law.field].is_empty(){continue;}
+        let (indices,selected):(Vec<_>,Vec<_>)=law.owners.iter().copied().enumerate()
+            .filter(|&(_,owner)|reopened[law.field].remove(&owner))
+            .map(|(offset,owner)|(offset as i32,owner)).unzip();
+        if indices.is_empty(){continue;}
+        if indices.len()!=law.owners.len() {
+            let count=indices.len();
+            let at=Tensor::<1,Int>::from_data(TensorData::new(indices,[count]),&law.log_mass.device());
+            law.owners=selected;
+            law.log_mass=law.log_mass.select(0,at.clone());
+            law.log_aliases=law.log_aliases.map(|aliases|aliases.select(0,at));
+        }
+        laws.push(law);
+    }
+    if reopened.iter().any(|owners|!owners.is_empty()) {
+        return Err("a reopened field is missing its held law".into());
+    }
+    Ok(laws)
 }
 
 /// Per row (its owners): the soft-mask strength λ and the soft mask's entropy of every hidden

@@ -813,16 +813,38 @@ fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu(
 
     denoiser.remask_out.bias=Some(burn::module::Param::from_tensor(
         Tensor::from_floats([2.0,3.0,0.0,0.0,0.0],&device)));
+    let pass=soft_mask_pass(&pre,&state.to_chain_evidence(pre.call.documents()));
+    let attached=TripletStep{
+        remask_logits:Some(denoiser.remask_logits(&pre,&state,&pass,&state.held_rows(&pre)).unwrap()),
+        ..pre.clone()
+    };
+    let mut attached_state=state.clone();
+    let mut attached_host=host.clone();
+    let attached_report=apply_prepass_revisions(&denoiser,&attached,&mut attached_state,&reference,&mut [
+        PrepassRow{document:0,host:&mut attached_host,births:&births}
+    ],Some(&frozen),Some(&pass)).unwrap().remove(0);
     let mut reports=apply_prepass_revisions(&denoiser,&pre,&mut state,&reference,&mut [
         PrepassRow{document:0,host:&mut host,births:&births}
-    ],Some(&frozen),None).unwrap();
+    ],Some(&frozen),Some(&pass)).unwrap();
     assert_eq!(reports[0].held_remask_logits,[(relation,2.0),(start,3.0)]);
     assert_eq!(reports[0].remasked,[relation,start]);
+    assert_eq!(attached_report.held_remask_logits,reports[0].held_remask_logits);
+    assert_eq!(attached_report.remasked,reports[0].remasked);
     assert_eq!(state.supplied_indices()[1][1],Some(supplied_boundary));
     assert_eq!(host.condition().values,BTreeMap::from([(supplied,supplied_boundary)]));
 
     // Dropping either field kept the other positive: neither independent law can be EMPTY.
     let mask=state.soft_mask().unwrap();
+    let attached_mask=attached_state.soft_mask().unwrap();
+    for (cached,queried) in [(&mask.relation,&attached_mask.relation),(&mask.evidence_relation,&attached_mask.evidence_relation),
+        (&mask.inactive,&attached_mask.inactive),(&mask.entropy,&attached_mask.entropy)]
+        .into_iter().chain(mask.token.iter().zip(&attached_mask.token))
+        .chain(mask.evidence_canonical.iter().zip(&attached_mask.evidence_canonical)) {
+        for (cached,queried) in read(cached).into_iter().zip(read(queried)) {
+            assert!(cached==queried||(cached-queried).abs()<=1e-5,"retained law {cached} differs from reopened query {queried}");
+        }
+    }
+    assert!((mask.byte.clone()-attached_mask.byte.clone()).abs().max().into_scalar::<f32>()<=1e-5);
     let law=read(&mask.relation);
     assert_eq!(law[0],0.0);
     assert!(law[2]>0.999);
@@ -868,7 +890,7 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let held=state.held_rows(&decoding);
     let owners=vec![decoding.call.documents()[0].slots.clone()];
     let untempered=soft_mask_pass(&decoding,&evidence);
-    let left_out=remasked_marginals(&untempered,&[],&held,&owners,&reference).unwrap();
+    let left_out=remasked_marginals(&untempered,&[],&held,&owners,&reference,None).unwrap();
     assert!(left_out.is_empty());
     let mut recorded=state.clone();
     recorded.record_call(&decoding,&untempered.canonical_marginals(&reference).unwrap(),&left_out,&[0]);

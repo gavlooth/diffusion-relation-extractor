@@ -72,6 +72,106 @@ fn held_rows(call:&ChainCall)->HeldRows {
         held:vec![vec![[false;CHAIN_FIELDS];queries];documents],byte_sums:None}
 }
 
+// Dense reference for the held-row tests, including all endpoint tables.
+impl ConditionPass {
+    /// The held-row conditional law at each requested row and field (`at[d][s][f]`) of the
+    /// condition, per field with requested rows. Remove precisely one observation; keep
+    /// paired-mention and tuple constraints in the posterior.
+    pub(crate) fn left_out_canonical_marginals(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,reference:&FieldReference)
+        ->Result<Vec<(usize,CanonicalFieldMarginals)>,String>{
+        let laws=self.left_out_laws(at,held,ChainCall::HELD_ROW_ELEMENTS)?;
+        laws.into_iter().map(|(field,relation,aliases)|Ok((field,self.call.project_canonical(relation,aliases,reference)?))).collect()
+    }
+
+    fn dense_left_out_group_rows(&self,group_elements:usize)->usize {
+        let base=&self.call;
+        let (_,_,states)=base.dims();
+        let byte_per_row=(0..4).map(|field|base.byte_dims(field)[2..].iter().product::<usize>()).sum::<usize>();
+        let tables=base.tables.iter().map(|t|t.dims()[1..].iter().product::<usize>()).sum::<usize>();
+        let available=group_elements.saturating_sub(tables);
+        let edge_elements=query_edge_elements(&self.transfer,base.gates.dims()[2],states,true);
+        let gated_row=self.transfer.groups*states;
+        (available/(byte_per_row+edge_elements).max(1)).min(GATED_ELEMENTS/gated_row.max(1)).max(1)
+    }
+
+    fn visit_dense_left_out_chunks(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,largest:usize,
+        mut visit:impl FnMut(usize,usize,&[usize],Tensor<1>,Tensor<3>,[Tensor<4>;4])->Result<(),String>)->Result<(),String>{
+        let (base,condition)=(&self.call,&self.condition);
+        if at.len()!=base.counts.len()||at.iter().zip(&base.counts).any(|(a,&n)|a.len()!=n){
+            return Err("invalid held marginal row selection".into());
+        }
+        if !at.iter().flatten().any(|flags|flags.iter().any(|&selected|selected)) {return Ok(());}
+        let start=&self.forward.relation_entry;
+        let end=self.right();
+        let bounds=|d:usize,group:&[usize]| {
+            let pick=|messages:&[(Tensor<2>,Tensor<1>)]|(
+                Tensor::cat(group.iter().map(|&slot|messages[slot].0.clone().narrow(0,d,1)).collect(),0),
+                Tensor::cat(group.iter().map(|&slot|messages[slot].1.clone().narrow(0,d,1)).collect(),0),
+            );
+            Boundary{start:pick(start),end:pick(end)}
+        };
+        for field in 0..CHAIN_FIELDS {
+            for (d,flags) in at.iter().enumerate() {
+                let requested=flags.iter().enumerate().filter_map(|(s,flags)|flags[field].then_some(s)).collect::<Vec<_>>();
+                for group in requested.chunks(1<<largest.ilog2()) {
+                    let count=group.len().next_power_of_two();
+                    let padded=group.iter().copied().chain(std::iter::repeat_n(*group.last().expect("nonempty chunk"),count-group.len()))
+                        .collect::<Vec<_>>();
+                    let lists=padded.iter().map(|&s|vec![s]).collect::<Vec<_>>();
+                    let call=base.picked_slots(d,&lists,Some((held,field)));
+                    let conditions=padded.iter().map(|&s|
+                        picked_evidence(&condition[d],vec![condition[d].fields[s].clone()],&[s])).collect::<Vec<_>>();
+                    let mut evidence=conditions.clone();
+                    for row in &mut evidence {row.fields[0][field]=FieldEvidence::Hidden;}
+                    let (z,p,a)=call.log_posteriors_between(&evidence,&conditions,Some(bounds(d,&padded)),Some(&self.transfer));
+                    visit(field,d,group,z,p,a)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Per field with requested rows, the held-row relation and alias log laws of the condition in
+    /// head layout, −∞ at rows not requested.
+    ///
+    /// A held row's law is its document's law with that one slot's field replaced by the held law
+    /// and hidden. Every other slot is the condition's, so the messages entering the slot (after its
+    /// transfer) and leaving it are this pass's: its forward sweep and `right` give them for every
+    /// row, and each row's law is its slot alone between them. The rows of all fields are taken
+    /// together as one-slot documents, at most `group_elements` byte-law elements of rows per pass.
+    fn left_out_laws(&self,at:&[Vec<[bool;CHAIN_FIELDS]>],held:&HeldRows,group_elements:usize)
+        ->Result<Vec<(usize,Tensor<3>,[Tensor<4>;4])>,String>{
+        let base=&self.call;
+        let device=base.gates.device();let (documents,slots,_)=base.dims();let r=base.potentials[0].dims()[2];
+        let fields=(0..CHAIN_FIELDS).filter(|&f|at.iter().flatten().any(|flags|flags[f])).collect::<Vec<_>>();
+        let none=|columns:usize|Tensor::<2>::full([documents*slots,columns],f32::NEG_INFINITY,&device);
+        let mut laws=fields.iter().map(|&field|(field,none(r),
+            std::array::from_fn::<_,4,_>(|f|{let [_,_,t,c]=base.byte_dims(f);none(t*c)})))
+            .collect::<Vec<_>>();
+        let mut checks=Vec::new();
+        self.visit_dense_left_out_chunks(at,held,self.dense_left_out_group_rows(group_elements),|field,d,group,z,p,a|{
+            let (_,relation,aliases)=laws.iter_mut().find(|(f,_,_)|*f==field).expect("law for each requested field");
+            let count=p.dims()[0];
+            checks.push(z);
+            let target=int(group.iter().map(|&s|(d*slots+s) as i32).collect(),[group.len()],&device);
+            *relation=relation.clone().select_assign(0,target.clone(),p.reshape([count,r]).slice([0..group.len()]),IndexingUpdateOp::Assign);
+            for (out,mass) in aliases.iter_mut().zip(a) {
+                let [_,_,t,c]=mass.dims();
+                *out=out.clone().select_assign(0,target.clone(),mass.reshape([count,t*c]).slice([0..group.len()]),IndexingUpdateOp::Assign);
+            }
+            Ok(())
+        })?;
+        if !checks.is_empty()&&host(Tensor::cat(checks,0)).iter().any(|mass|!mass.is_finite()){
+            return Err("held evidence has zero mass".into());
+        }
+        Ok(laws.into_iter().map(|(field,relation,aliases)|{
+            let aliases=std::array::from_fn(|f|{let [_,_,t,c]=base.byte_dims(f);aliases[f].clone().reshape([documents,slots,t,c])});
+            let (relation,aliases)=base.in_rows(relation.reshape([documents,slots,r]),aliases);
+            (field,relation,aliases)
+        }).collect())
+    }
+}
+
 /// Each requested (document, slot, field), taken together and one row per pass, equals
 /// `one_row`; rows not requested stay zero.
 fn equal_one_row_at_a_time(call:&ChainCall,condition:&[ChainEvidence],rows:&[(usize,usize,usize)]) {
@@ -329,13 +429,133 @@ fn wave5a_tree_left_out_keeps_the_held_end_pair_cpu() {
 
 #[test]
 fn h154_reduced_margin_sizes_chunks_by_byte_laws_cpu() {
-    let per_row=|tokens:usize|4*(tokens+1)*64*std::mem::size_of::<f32>();
-    for (tokens,rows,expected) in [(4096,2,25_171_968),(8192,1,25_168_896)] {
+    let per_row=|tokens:usize|(tokens+1)*64*std::mem::size_of::<f32>();
+    assert!(held_margin_rows(0).unwrap() > 10, "relation uses no alias workspace");
+    for (tokens,rows,expected) in [(4096,10,31_464_960),(8192,5,31_461_120)] {
         let bytes=per_row(tokens);
         assert_eq!(held_margin_rows(bytes).unwrap(),rows);
         assert_eq!(rows*bytes*HELD_MARGIN_ALIAS_SETS,expected);
         assert!(expected<=HELD_MARGIN_ALIAS_BYTES);
         assert!((rows+1)*bytes*HELD_MARGIN_ALIAS_SETS>HELD_MARGIN_ALIAS_BYTES);
+    }
+}
+
+#[test]
+fn preopen_multi_trajectory_held_rows_match_dense_cpu() {
+    use crate::{plan::SlotPlan, pointer::{SourcePointerContext, SourcePointerDocument}};
+    use dre_core::DocumentLayout;
+
+    let device = device();
+    device.seed(154);
+    let counts = [3, 2, 1, 3];
+    let layout = DocumentLayout::one_document_per_row(&[2; 4], 2);
+    let plan = SlotPlan::queries(&layout, &counts.map(|count| vec![count])).unwrap();
+    let source = (0..counts.len()).map(|row| {
+        let (text, token_offsets) = match row {
+            1 => ("aé", &[(0, 1), (1, 3)]),
+            2 => ("éa", &[(0, 3), (2, 3)]),
+            _ => ("éa", &[(0, 2), (2, 3)]),
+        };
+        SourcePointerDocument { row, document: 0, first_token: 0, text, token_offsets }
+    }).collect::<Vec<_>>();
+    let context = SourcePointerContext::new(&plan, pattern([1, 4, 2, 2], 0.9, 0.1, &device).reshape([4, 2, 2]),
+        &source, Tensor::zeros([2], &device)).unwrap();
+    let reference = FieldReference::new(&plan, &context).unwrap();
+    assert_eq!(reference.endpoint_support_size(0), reference.endpoint_support_size(6));
+    assert!(reference.legal_pairs(0).len() < reference.legal_pairs(6).len());
+    let bytes = context.byte_classes;
+    let heads = HeadOutputs {
+        relations: float(vec![0.1, 0.2, 0.2, 0.1, 0.0, 0.1], [3, 2], &device), no_relation: 2,
+        relation_log_potential: pattern([1, 4, 3, 3], 0.8, 0.1, &device).reshape([4, 3, 3]),
+        endpoint_log_potential: std::array::from_fn(|f| pattern([1, 4, 3, 3], 0.2, f as f32, &device).reshape([4, 3, 3])),
+        byte_conditionals: ByteConditionals {
+            queries: pattern([4, 4, 3, bytes], 0.5, 0.2, &device).reshape([4, 12, bytes]),
+            source: pattern([1, 4, 3, bytes], 0.5, 0.2, &device).reshape([4, 3, bytes]),
+        },
+        transition_log_gates: pattern([4, 3, 2, 2], 0.5, 0.2, &device),
+        initial_log_gates: Tensor::zeros([4, 3, 2], &device), virtual_evidence: None,
+    };
+    let circuit = ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
+    let call = circuit.call(&context, &heads, 1.0);
+    let mut condition = counts.map(ChainEvidence::hidden);
+    let mut selected = counts.map(|slots| vec![[None; CHAIN_FIELDS]; slots]);
+    for (d, condition) in condition.iter_mut().enumerate() {
+        for (s, fields) in condition.fields.iter_mut().enumerate() {
+            let owner = d * 3 + s;
+            let empty = (d, s) == (3, 2);
+            let relation = if empty { 2 } else { (d + s) % 2 };
+            fields[RELATION] = FieldEvidence::Values(vec![relation]);
+            selected[d][s][RELATION] = Some(relation);
+            for f in 1..CHAIN_FIELDS {
+                let index = if empty { reference.inactive_index(owner) }
+                    else if f == 4 { reference.none_index(owner) }
+                    else { reference.boundary_index(owner, reference.boundaries(owner)[1]).unwrap() };
+                fields[f] = if empty { FieldEvidence::Values(vec![context.none + 1]) }
+                    else { FieldEvidence::EndpointValues(reference.aliases(owner, index).to_vec()) };
+                selected[d][s][f] = Some(index);
+            }
+        }
+    }
+    let at = selected.iter().map(|doc| doc.iter().map(|fields| fields.map(|value| value.is_some())).collect()).collect::<Vec<_>>();
+    let held = HeldRows {
+        relation: heads.relation_log_potential.clone() * 0.7,
+        endpoints: heads.endpoint_log_potential.clone().map(|v| v * 0.8),
+        byte_queries: std::array::from_fn(|f| heads.byte_conditionals.queries.clone()
+            .narrow(0, f, 1).reshape([4, 3, bytes]) * 1.7),
+        held: at.clone(), byte_sums: None,
+    };
+    let pass = call.condition_pass(&condition);
+    let dense = pass.left_out_canonical_marginals(&at, &held, &reference).unwrap();
+    let (margins, retained) = pass.held_value_and_runner_up_log_masses(&selected, &held, &reference, true).unwrap();
+    let sparse = pass.left_out_canonical_rows(&at, &held, &reference).unwrap();
+    let mut chunks = 0;
+    pass.visit_left_out_chunks(&at, &held, &reference, |_, rows, _, _, _| {
+        assert_eq!(rows.len(), 9);
+        chunks += 1;
+        Ok(())
+    }).unwrap();
+    assert_eq!(chunks, CHAIN_FIELDS, "one mixed-document chunk per field");
+
+    let exact = |actual: &[f32], expected: &[f32], label: &str| {
+        assert_eq!(actual.len(), expected.len(), "{label}");
+        for (index, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+            assert!(a == e || (a - e).abs() <= 1e-5, "{label}[{index}]: {a} vs {e}");
+        }
+    };
+    for ((field, dense), (kept, recomputed)) in dense.into_iter().zip(retained.iter().zip(&sparse)) {
+        assert_eq!(field, kept.field);
+        assert_eq!(kept.owners, recomputed.owners);
+        let canonical = if field == RELATION { &dense.log_relation } else { &dense.log_endpoints[field - 1] };
+        let width = canonical.dims()[2];
+        let reference_values = values(canonical.clone());
+        let kept_values = values(kept.log_mass.clone());
+        exact(&kept_values, &values(recomputed.log_mass.clone()), "retained and sparse canonical");
+        for (i, &owner) in kept.owners.iter().enumerate() {
+            let expected = &reference_values[owner * width..(owner + 1) * width];
+            exact(&kept_values[i * width..(i + 1) * width], expected, "dense canonical");
+            let (d, s) = (owner / 3, owner % 3);
+            let chosen = selected[d][s][field].unwrap();
+            let runner_up = expected.iter().enumerate().filter(|(index, _)| *index != chosen)
+                .map(|(_, &mass)| mass).fold(f32::NEG_INFINITY, f32::max);
+            let (actual_held, actual_runner_up) = margins[d][s][field].unwrap();
+            exact(&[actual_held, actual_runner_up], &[expected[chosen], runner_up], "dense margin");
+        }
+        if field == RELATION {
+            assert!(kept.log_aliases.is_none());
+            continue;
+        }
+        let aliases = kept.log_aliases.as_ref().unwrap();
+        let alias_width = aliases.dims()[1];
+        let actual = values(aliases.clone());
+        let dense_aliases = values(dense.log_aliases[field - 1].clone());
+        let physical_width = context.none + 1;
+        for (i, &owner) in kept.owners.iter().enumerate() {
+            let expected = reference.legal_pairs(owner).iter()
+                .map(|point| dense_aliases[(owner * physical_width + point.token) * bytes + point.byte_offset])
+                .collect::<Vec<_>>();
+            exact(&actual[i * alias_width..i * alias_width + expected.len()], &expected, "dense legal aliases");
+            assert!(actual[i * alias_width + expected.len()..(i + 1) * alias_width].iter().all(|&mass| mass == f32::NEG_INFINITY));
+        }
     }
 }
 
@@ -423,10 +643,12 @@ fn wave4a_batched_held_margins_match_dense_laws_with_aliases_and_none_cpu() {
     };
     let pass=call.condition_pass(&condition);
     let before=dre_core::profile::host_readback_counts().calls;
-    let actual=pass.held_value_and_runner_up_log_masses(&selected,&held,&reference).unwrap();
+    let (actual, retained)=pass.held_value_and_runner_up_log_masses(&selected,&held,&reference,true).unwrap();
     assert_eq!(dre_core::profile::host_readback_counts().calls-before,1,"all documents and fields share a readback");
     let dense=pass.left_out_canonical_marginals(&at,&held,&reference).unwrap();
     for (field,law) in dense {
+        let compact=retained.iter().find(|row| row.field == field).expect("retained field");
+        let compact_logs=values(compact.log_mass.clone());
         let law=if field==RELATION {law.log_relation} else {law.log_endpoints[field-1].clone()};
         let width=law.dims()[2];
         let logs=values(law);
@@ -438,6 +660,8 @@ fn wave4a_batched_held_margins_match_dense_laws_with_aliases_and_none_cpu() {
                     continue;
                 };
                 let row=&logs[owner*width..(owner+1)*width];
+                let selected_row=compact.owners.iter().position(|&at| at==owner).expect("retained owner");
+                near(&compact_logs[selected_row*width..(selected_row+1)*width],row,"retained canonical law");
                 let expected=[row[index],row.iter().enumerate().filter(|(i,_)|*i!=index)
                     .map(|(_,value)|*value).fold(f32::NEG_INFINITY,f32::max)];
                 let (score,runner_up)=actual[d][s][field].unwrap();
