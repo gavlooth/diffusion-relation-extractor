@@ -149,8 +149,8 @@ struct ByteDerivatives {
     dense: Option<Tensor<4>>,
 }
 
-// Existing alias adjoint budget: at most 4 MiB per temporary FP32 row plane, or one row.
-const ADJOINT_ROW_ELEMENTS: usize = 1 << 20;
+// At most 4 MiB per temporary FP32 row plane, or one row if it is wider.
+const ROW_TILE_ELEMENTS: usize = 1 << 20;
 
 impl ByteDerivatives {
     fn add_factored(&mut self, next: ByteAdjoints) {
@@ -168,7 +168,7 @@ impl ByteDerivatives {
                 // Each selected token normalizes over its legal bytes. Limit the
                 // temporary row bank independently of the size of the document.
                 let bytes = law.dims()[3];
-                let tile = (ADJOINT_ROW_ELEMENTS / bytes).max(1);
+                let tile = (ROW_TILE_ELEMENTS / bytes).max(1);
                 for (i, entries) in entries.chunks(tile).enumerate() {
                     let next = law.adjoint(entries, gradient.clone().narrow(0, i * tile, entries.len()));
                     self.add_factored(next);
@@ -222,6 +222,16 @@ impl ByteDerivatives {
     }
 }
 
+fn complement_rows_by_document<E: Copy>(
+    documents: usize, entries: &[E], document_of: impl Fn(E) -> usize,
+) -> Vec<Vec<(usize, E)>> {
+    let mut groups = vec![Vec::new(); documents];
+    for (row, &entry) in entries.iter().enumerate() {
+        groups[document_of(entry)].push((row, entry));
+    }
+    groups
+}
+
 /// One document's table participates in each tile. Accumulate its π adjoint
 /// locally and scatter the active documents once after all tiles.
 fn batched_complement_derivatives<E: Copy, Extra>(
@@ -232,11 +242,8 @@ fn batched_complement_derivatives<E: Copy, Extra>(
     let [documents, slots, classes] = bank.potential.dims();
     let [tables, _, states] = bank.table.dims();
     let device = table.device();
-    let tile = (ADJOINT_ROW_ELEMENTS / states.max(classes * byte_width)).max(1);
-    let mut groups = vec![Vec::new(); documents];
-    for (row, &entry) in entries.iter().enumerate() {
-        groups[slot_of(entry).0].push((row, entry));
-    }
+    let tile = (ROW_TILE_ELEMENTS / states.max(classes * byte_width)).max(1);
+    let groups = complement_rows_by_document(documents, entries, |entry| slot_of(entry).0);
     let mut scores = Vec::new();
     let mut score_slots = Vec::with_capacity(entries.len());
     let mut owner_indices = Vec::new();
@@ -272,6 +279,52 @@ fn batched_complement_derivatives<E: Copy, Extra>(
         table.select_assign(0, at, Tensor::cat(owner_tables, 0), add)
     };
     (score, table)
+}
+
+/// Evaluate each tile against its own document's table. Reduce duplicate destinations only in the
+/// tile, then merge the selected slot rows into that document's posterior.
+fn add_complement_log_masses<E: Copy>(
+    bank: &FieldBank, entries: &[E], incoming: Tensor<2>, posterior: Tensor<2>, byte_width: usize,
+    slot_of: impl Fn(E) -> (usize, usize),
+    masses: impl Fn(&FieldBank, &[E], Tensor<2>) -> Tensor<2>,
+) -> Tensor<2> {
+    let [documents, slots, classes] = bank.potential.dims();
+    let states = bank.table.dims()[2];
+    let tile = (ROW_TILE_ELEMENTS / states.max(classes * byte_width)).max(1);
+    let device = posterior.device();
+    let groups = complement_rows_by_document(documents, entries, |entry| slot_of(entry).0);
+    let mut laws = Vec::with_capacity(documents);
+    for (document, group) in groups.into_iter().enumerate() {
+        let mut law = posterior.clone().narrow(0, document * slots, slots);
+        if !group.is_empty() {
+            let owner = bank.document(document);
+            for rows in group.chunks(tile) {
+                let at = crate::plan::int(rows.iter().map(|&(row, _)| row as i32).collect(), [rows.len()], &device);
+                let entries = rows.iter().map(|&(_, entry)| entry).collect::<Vec<_>>();
+                let updates = masses(&owner, &entries, incoming.clone().select(0, at));
+
+                let mut destinations = vec![None; slots];
+                let mut selected = Vec::new();
+                let to = entries.iter().map(|&entry| {
+                    let slot = slot_of(entry).1;
+                    *destinations[slot].get_or_insert_with(|| {
+                        let index = selected.len();
+                        selected.push(slot as i32);
+                        index
+                    })
+                }).collect::<Vec<_>>();
+                let count = selected.len();
+                let updates = if count == rows.len() { updates } else { log_scatter(updates, &to, count) };
+                let at = crate::plan::int(selected, [count], &device);
+                let merged = log_add(law.clone().select(0, at.clone()), updates);
+                law = law.select_assign(0, at, merged, IndexingUpdateOp::Assign);
+                // Dispatch before preparing another tile so fusion can reclaim its byte planes.
+                device.flush().expect("complement posterior dispatch");
+            }
+        }
+        laws.push(law);
+    }
+    Tensor::cat(laws, 0)
 }
 
 /// Moves each plain slot's alias-set leaf derivative (`plain_aliases`, the leaf `inputs_with` builds)
@@ -615,18 +668,15 @@ impl ChainCall {
                 token = log_add(token, log_scatter(masses, &at, rows * classes).reshape([documents, slots, classes]));
             }
             if let Some(complement) = derivatives.complements[field].take() {
-                // Slot by slot, as their derivatives (`swept_derivatives`).
-                let (mut parts, mut start) = (Vec::new(), 0);
-                while start < complement.entries.len() {
-                    let slot = complement.entries[start].1;
-                    let end = start + complement.entries[start..].iter().take_while(|entry| entry.1 == slot).count();
-                    let entries: Vec<(usize, usize, &[usize])> = complement.entries[start..end].iter()
-                        .map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect();
-                    parts.push(complement_log_masses(bank, &entries, complement.derivative.clone().slice([start..end])));
-                    start = end;
-                }
-                let at = complement.entries.iter().map(|(d, slot, _)| d * slots + slot).collect::<Vec<_>>();
-                token = log_add(token, log_scatter(Tensor::cat(parts, 0), &at, rows).reshape([documents, slots, classes]));
+                let entries = complement.entries.iter().map(|(d, q, mask)| (*d, *q, mask.as_slice())).collect::<Vec<_>>();
+                token = add_complement_log_masses(
+                    bank, &entries, complement.derivative, token.reshape([rows, classes]), 1,
+                    |(d, q, _)| (d, q),
+                    |owner, entries, incoming| {
+                        let local = entries.iter().map(|&(_, q, mask)| (0, q, mask)).collect::<Vec<_>>();
+                        complement_log_masses(owner, &local, incoming)
+                    },
+                ).reshape([documents, slots, classes]);
             }
             if field == RELATION { return (token, None); }
             let byte_law=bank.byte_law.as_ref().expect("endpoint byte law");
@@ -643,19 +693,19 @@ impl ChainCall {
                 let at=(d*slots+q)*classes+p.token;
                 if ALIASES {at*byte_classes+p.byte_offset} else {at}
             };
-            let mut add_points=|indices:&[usize],masses:Tensor<2>| {
+            let add_points=|token:&mut Tensor<3>, aliases:&mut Option<Tensor<4>>, indices:&[usize],masses:Tensor<2>| {
                 if let Some(previous)=aliases.take() {
                     let part=log_scatter(masses,indices,rows*classes*byte_classes).reshape([documents,slots,classes,byte_classes]);
-                    aliases=Some(log_add(previous,part));
+                    *aliases=Some(log_add(previous,part));
                 } else {
                     let part=log_scatter(masses,indices,rows*classes).reshape([documents,slots,classes]);
-                    token=log_add(token.clone(),part);
+                    *token=log_add(token.clone(),part);
                 }
             };
             if let Some(endpoint)=derivatives.endpoint_values[field].take() {
                 let indices=endpoint.entries.into_iter().map(point_index).collect::<Vec<_>>();
                 let masses=log_total(endpoint.derivative).reshape([indices.len(),1]);
-                add_points(&indices,masses);
+                add_points(&mut token,&mut aliases,&indices,masses);
             }
             if let Some(sets)=sets {
                 let factored=matches!(byte_law,ByteLaw::Factored(_));
@@ -667,16 +717,24 @@ impl ChainCall {
                             indices.extend(points.iter().copied().map(point_index));
                             parts.push(log_total(mass).reshape([points.len(),1]));
                         });
-                        if !parts.is_empty() { add_points(&indices,Tensor::cat(parts,0)); }
+                        if !parts.is_empty() { add_points(&mut token,&mut aliases,&indices,Tensor::cat(parts,0)); }
                     } else {
-                        // Only selected complement rows need their byte support.
-                        for (row,&(d,q,_,_)) in entries.iter().enumerate() {
-                            let (token_rows,byte_rows)=endpoint_log_masses(bank,&entries[row..row+1],incoming.clone().narrow(0,row,1));
-                            let (width,masses)=if ALIASES {(classes*byte_classes,byte_rows.reshape([classes*byte_classes,1]))}
-                                else {(classes,token_rows.reshape([classes,1]))};
-                            let first=(d*slots+q)*width;
-                            let at=(first..first+width).collect::<Vec<_>>();
-                            add_points(&at,masses);
+                        let columns = if ALIASES { classes * byte_classes } else { classes };
+                        let previous = match aliases.take() {
+                            Some(previous) => previous.reshape([rows, columns]),
+                            None => token.clone().reshape([rows, columns]),
+                        };
+                        let merged = add_complement_log_masses(
+                            bank, &entries, incoming, previous, byte_classes, |(d, q, _, _)| (d, q),
+                            |owner, entries, incoming| {
+                                let local = entries.iter().map(|&(_, q, points, except)| (0, q, points, except)).collect::<Vec<_>>();
+                                endpoint_log_masses::<ALIASES>(owner, &local, incoming)
+                            },
+                        );
+                        if ALIASES {
+                            aliases=Some(merged.reshape([documents,slots,classes,byte_classes]));
+                        } else {
+                            token=merged.reshape([documents,slots,classes]);
                         }
                     }
                 }

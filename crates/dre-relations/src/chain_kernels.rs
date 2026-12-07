@@ -428,18 +428,10 @@ pub(crate) fn complement_leaves(bank: &crate::chain_circuit::FieldBank, entries:
         - finite_shift(bank.normaliser.clone().reshape([documents * slots, states]).select(0, crate::plan::int(at, [entries.len()], &device)))
 }
 
-/// The log masses of complement entries with log leaf posteriors `[E,S]`: per entry `[E,V]`, each
-/// value's posterior mass in log space.
+/// The log masses `[E,V]` of complement entries from one document, with log leaf posteriors `[E,S]`.
 pub(crate) fn complement_log_masses(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])], posterior: Tensor<2>)
     -> Tensor<2> {
-    let [documents, _, classes] = bank.potential.dims();
-    let states = bank.table.dims()[2];
-    let device = bank.potential.device();
-    let (events, flat) = complement_events(bank, entries);
-    let width = events.dims()[1];
-    let incoming = Tensor::<2>::full([documents * width, states], f32::NEG_INFINITY, &device)
-        .select_assign(0, flat.clone(), posterior, burn::tensor::IndexingUpdateOp::Assign).reshape([documents, width, states]);
-    log_product_masses(events, bank.table.clone(), incoming).reshape([documents * width, classes]).select(0, flat)
+    owner_log_masses(bank, complement_event_rows(bank, entries), posterior)
 }
 
 /// An endpoint alias-set entry: (document, slot, aliases, whether they are excluded).
@@ -557,19 +549,26 @@ pub(crate) fn endpoint_derivatives(bank: &crate::chain_circuit::FieldBank, entri
     (token, masses, table)
 }
 
-/// The log masses of alias-set entries with log leaf posteriors `[E,S]`: per entry its tokens `[E,V]`
-/// and its aliases `[E,V,C]` (token mass plus the log conditional byte law), in log space.
-pub(crate) fn endpoint_log_masses(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry], posterior: Tensor<2>)
-    -> (Tensor<2>, Tensor<3>) {
-    let [documents, _, classes] = bank.potential.dims();
+fn owner_log_masses(bank: &crate::chain_circuit::FieldBank, events: Tensor<2>, posterior: Tensor<2>) -> Tensor<2> {
+    let [rows, classes] = events.dims();
+    debug_assert_eq!(bank.potential.dims()[0], 1);
+    log_product_masses(events.unsqueeze_dim::<3>(0), bank.table.clone(), posterior.unsqueeze_dim::<3>(0))
+        .reshape([rows, classes])
+}
+
+/// One document's alias-set entries with log leaf posteriors `[E,S]`. Return token rows `[E,V]`
+/// or flat alias rows `[E,V*C]` (token mass plus the log conditional byte law).
+pub(crate) fn endpoint_log_masses<const ALIASES: bool>(
+    bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry], posterior: Tensor<2>,
+) -> Tensor<2> {
     let (events, _, conditional) = endpoint_events(bank, entries);
-    let owners: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
-    let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
-    let (incoming, _) = per_document(posterior, &owners, documents, f32::NEG_INFINITY);
-    let depth = events.dims()[1];
-    let token = log_product_masses(events, bank.table.clone(), incoming).reshape([documents * depth, classes]).select(0, flat);
-    let masses = token.clone().reshape([entries.len(), classes, 1]) + conditional;
-    (token, masses)
+    let token = owner_log_masses(bank, events, posterior);
+    if ALIASES {
+        let [rows, classes, bytes] = conditional.dims();
+        (token.unsqueeze_dim::<3>(2) + conditional).reshape([rows, classes * bytes])
+    } else {
+        token
+    }
 }
 
 /// Batched singleton endpoint leaves `[E,S]`, without materializing each row's

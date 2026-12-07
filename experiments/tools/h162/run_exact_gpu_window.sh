@@ -23,7 +23,7 @@ env_work="$work/env_work"
 export CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24
 export CUDA_CACHE_PATH="$env_work/cuda-driver-cache" CUDA_CACHE_MAXSIZE=8589934592
 cache_db="$env_work/target/environment/${CUBECL_ENVIRONMENT}-dre-cuda-ieee-f32-v1.db"
-if [[ ! -s "$env_work/burn.toml" || ! -s "$env_work/cubecl.toml" ||
+if [[ ! -s "$env_work/Cargo.toml" || ! -s "$env_work/burn.toml" || ! -s "$env_work/cubecl.toml" ||
       ! -s "$cache_db" || ! -w "$env_work/target/environment" ||
       ! -d "$CUDA_CACHE_PATH" || ! -w "$CUDA_CACHE_PATH" ]]; then
   printf '%s\n' "Missing or unwritable runtime environment in $env_work" >&2

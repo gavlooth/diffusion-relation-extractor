@@ -957,6 +957,7 @@ fn dense_allows(
 struct DenseFlowProbe {
     initial: Tensor<1>,
     transition: Tensor<3>,
+    values: Option<[Tensor<3>; CHAIN_FIELDS]>,
 }
 
 impl DenseFlowProbe {
@@ -965,6 +966,7 @@ impl DenseFlowProbe {
             initial: Tensor::zeros([COMPLEMENT_STATES], device).require_grad(),
             transition: Tensor::zeros([CHAIN_FIELDS, COMPLEMENT_STATES, COMPLEMENT_STATES], device)
                 .require_grad(),
+            values: None,
         }
     }
 
@@ -1036,7 +1038,7 @@ fn dense_complement_partition(
     });
     let tokens = int(vec![0, 0, 0, 1], [4], &device);
     let soft = &fixture.call.virtual_evidence.as_ref().unwrap().values;
-    let leaf: [_; CHAIN_FIELDS] = std::array::from_fn(|field| {
+    let mut leaf: [_; CHAIN_FIELDS] = std::array::from_fn(|field| {
         let hidden = hidden(field);
         let potential = fixture.call.potentials[field].clone();
         let revealed = hidden.clone().bool_not().expand(potential.dims());
@@ -1068,6 +1070,11 @@ fn dense_complement_partition(
             keep_hidden(canonical + soft.select(2, tokens.clone()), &hidden).exp() * offsets;
         base.select(3, tokens.clone()) * factor.unsqueeze_dim::<4>(2)
     });
+    if let Some(values) = &probe.values {
+        for (leaf, log_weight) in leaf.iter_mut().zip(values) {
+            *leaf = leaf.clone() * log_weight.clone().exp().unsqueeze_dim::<4>(2);
+        }
+    }
     let roles: [_; 2] = std::array::from_fn(|role| {
         let start = 1 + 2 * role;
         let end = transition[start + 1]
@@ -1308,6 +1315,68 @@ fn check_skewed_complement_parity(plain: &Device) {
 #[test]
 fn skewed_complement_likelihood_gradients_and_flows_match_dense_cpu() {
     check_skewed_complement_parity(&device());
+}
+
+#[test]
+fn repeat_excluded_swept_posteriors_match_dense_alias_and_token_laws_cpu() {
+    use crate::chain_kernels::{Differentiate, backward, forward};
+
+    let device = device().autodiff();
+    let fixture = ComplementFixture::new(&device);
+    let (mut condition, target, _) = complement_events_fixture();
+    condition[6].slot_absent = target[6].slot_absent.clone();
+    let mut probe = DenseFlowProbe::zeros(&device);
+    probe.values = Some(std::array::from_fn(|_| {
+        Tensor::zeros([COMPLEMENT_DOCS, COMPLEMENT_SLOTS, 4], &device).require_grad()
+    }));
+    let dense = dense_complement_partition(&fixture, &condition, None, &probe);
+    let gradients = dense.sum().backward();
+    let expected = probe.values.unwrap().map(|value| host(value.grad(&gradients).unwrap()));
+
+    let call = fixture.call.without_autodiff().conditioned_bytes(&condition);
+    let intrinsic = call.intrinsic();
+    let transfer = call.transfer(&intrinsic);
+    let banks = call.banks(&condition);
+    let inputs = call.inputs_with(&condition, &condition, &banks, None, None);
+    let pass = forward(&inputs, &intrinsic, &transfer, true);
+    let complements = backward(&inputs, &intrinsic, &transfer, &pass,
+        Some(Differentiate { posterior: true, flows: false })).derivatives.unwrap();
+    assert!(complements.endpoint_complements.iter().flatten().any(|rows| {
+        let mut owners = std::collections::BTreeSet::new();
+        let mut slots = std::collections::BTreeSet::new();
+        let mut repeated_slot = false;
+        for (document, slot, _, except) in &rows.entries {
+            if *except {
+                owners.insert(document);
+                repeated_slot |= !slots.insert((document, slot));
+            }
+        }
+        owners.len() > 1 && repeated_slot
+    }), "the fixture must merge complement rows on multiple documents and duplicate slots");
+
+    let (alias_relation, aliases, _) =
+        call.swept_log_posterior_laws(&condition, &banks, &inputs, &transfer, &pass);
+    let (token_relation, tokens, _) =
+        call.swept_log_token_laws(&condition, &banks, &inputs, &transfer, &pass);
+    let check = |observed: Vec<f64>, probabilities: Vec<f64>, axis: &str| {
+        assert_eq!(observed.len(), probabilities.len(), "{axis}");
+        for (index, (got, probability)) in observed.into_iter().zip(probabilities).enumerate() {
+            let expected = probability.ln();
+            assert!(got == expected || (got - expected).abs() <= 1e-5,
+                "{axis}[{index}]: {got} versus {expected}");
+        }
+    };
+    check(host(alias_relation), expected[RELATION].clone(), "alias relation");
+    check(host(token_relation), expected[RELATION].clone(), "token relation");
+    for (field, (aliases, tokens)) in aliases.into_iter().zip(tokens).enumerate() {
+        let expected = &expected[field + 1];
+        check(host(aliases), expected.chunks_exact(4).flat_map(|row| {
+            [row[0], row[1], row[2], row[3], 0.0, 0.0]
+        }).collect(), "aliases");
+        check(host(tokens), expected.chunks_exact(4).flat_map(|row| {
+            [row[0] + row[1] + row[2], row[3]]
+        }).collect(), "tokens");
+    }
 }
 
 #[cfg(feature = "cuda")]
