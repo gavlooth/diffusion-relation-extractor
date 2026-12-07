@@ -332,91 +332,121 @@ fn plain_event_nll_equals_the_tracked_value() {
     }}
 }
 
+fn paired_close(got: Vec<f64>, expected: Vec<f64>, operand: &str) {
+    assert_eq!(got.len(), expected.len());
+    for (index, (got, expected)) in got.into_iter().zip(expected).enumerate() {
+        assert!(got == expected || (got - expected).abs() <= 4e-5 * (1.0 + expected.abs())
+            && got.is_finite() && expected.is_finite(), "{operand}[{index}]: {got} versus {expected}");
+    }
+}
+
 fn check_paired_events(
     make_call: impl Fn() -> ChainCall,
-    targets: &[ChainEvidence],
-    other: &[ChainEvidence],
-    conditions: &[ChainEvidence],
+    targets: &[ChainEvidence], other: &[ChainEvidence], conditions: &[ChainEvidence], forward_rows: &[usize],
 ) {
-    // Both losses in each comparison share one upstream graph and must be
-    // differentiated together. Build a fresh graph for the second comparison.
     let separate_call = make_call();
     let paired_call = make_call();
     let device = separate_call.gates.device();
     let rows = targets.len();
-    let weights = |offset: usize| float((0..rows).map(|row| match (row + offset) % 4 {
-        0 => 0.7, 1 => -1.3, 2 => 0.0, _ => 1.1,
+    let weights = |offset: usize, active: &[usize]| float((0..rows).map(|row| {
+        if active.contains(&row) { [0.7, 1.3, 0.4, 1.1][(row + offset) % 4] } else { 0.0 }
     }).collect(), [rows], &device);
+    let primary_rows = (0..rows).collect::<Vec<_>>();
     let (a, a_flows) = separate_call.event_nll_with_flows(targets, conditions);
     let (b, b_flows) = separate_call.event_nll_with_flows(other, conditions);
-    let ((paired_a, paired_a_flows), (paired_b, paired_b_flows)) =
-        paired_call.paired_event_nll_with_flows(targets, other, conditions);
-    assert_eq!(host(a.clone()), host(paired_a.clone()));
-    assert_eq!(host(b.clone()), host(paired_b.clone()));
-    let separate = (a * weights(0) + b * weights(1)).sum().backward();
-    let paired = (paired_a * weights(0) + paired_b * weights(1)).sum().backward();
+    let (paired_a, paired_b, paired_flows) = paired_call.training_event_nll(targets, conditions, Some((other, forward_rows)));
+    let paired_b = paired_b.unwrap();
+    let mask = crate::plan::boolean((0..rows).map(|row| !forward_rows.contains(&row)).collect(), [rows], &device);
+    let b = b.mask_fill(mask, 0.0);
+    paired_close(host(a.clone()), host(paired_a.clone()), "primary NLL");
+    paired_close(host(b.clone()), host(paired_b.clone()), "compact forward NLL");
+    let separate = (a * weights(0, &primary_rows) + b * weights(1, forward_rows)).sum().backward();
+    let paired = (paired_a * weights(0, &primary_rows) + paired_b * weights(1, forward_rows)).sum().backward();
     for input in inputs(&separate_call) {
-        assert_eq!(gradient(&separate_call, input, &separate), gradient(&paired_call, input, &paired), "paired {input:?}");
+        paired_close(gradient(&paired_call, input, &paired), gradient(&separate_call, input, &separate), &format!("{input:?}"));
     }
     for (a, b) in separate_call.byte_log_probabilities.iter().zip(&paired_call.byte_log_probabilities) {
-        assert_eq!(a.grad(&separate).map(host), b.grad(&paired).map(host));
+        paired_close(b.grad(&paired).map(host).unwrap_or_default(), a.grad(&separate).map(host).unwrap_or_default(), "byte law");
     }
     if let Some(sums) = &separate_call.byte_sums {
         for (a, b) in sums.iter().zip(paired_call.byte_sums.as_ref().unwrap()) {
-            assert_eq!(a.grad(&separate).map(host), b.grad(&paired).map(host));
+            paired_close(b.grad(&paired).map(host).unwrap_or_default(), a.grad(&separate).map(host).unwrap_or_default(), "byte sum");
         }
     }
-    for (old, new) in [(a_flows, paired_a_flows), (b_flows, paired_b_flows)] {
-        let old = old.extract(&separate);
-        let new = new.extract(&paired);
-        for (old, new) in [(old.positive, new.positive), (old.negative, new.negative)] {
-            assert_eq!(host(old.initial), host(new.initial));
-            assert_eq!(host(old.transition), host(new.transition));
-        }
+    let a = a_flows.extract(&separate);
+    let b = b_flows.extract(&separate);
+    let both = paired_flows.unwrap().extract(&paired);
+    for (a, b, both) in [(a.positive, b.positive, both.positive), (a.negative, b.negative, both.negative)] {
+        paired_close(host(both.initial), host(a.initial + b.initial), "initial flow");
+        paired_close(host(both.transition), host(a.transition + b.transition), "five-edge flow");
     }
+
     let plain = separate_call.without_autodiff();
-    let (a, b) = plain.paired_event_nll(targets, other, conditions);
-    assert_eq!(host(a), host(plain.event_nll(targets, conditions)));
-    assert_eq!(host(b), host(plain.event_nll(other, conditions)));
+    let (a, b, leaves) = plain.training_event_nll(targets, conditions, Some((other, forward_rows)));
+    assert!(leaves.is_none());
+    paired_close(host(a), host(plain.event_nll(targets, conditions)), "plain primary");
+    let b = host(b.unwrap());
+    let expected = host(plain.event_nll(other, conditions)).into_iter().enumerate()
+        .map(|(row, value)| if forward_rows.contains(&row) { value } else { 0.0 }).collect();
+    paired_close(b, expected, "plain compact forward");
+}
+
+fn check_paired_likelihood(device: &Device) {
+    use crate::{chain_oracle::RawToy, pointer::SourceToken};
+    use std::sync::Arc;
+
+    for temperature in [1.0, 0.65] {
+        for soft in [false, true] {
+            let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
+            for events in [cases(), short_cases()] {
+                let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
+                let make_call = || {
+                    let mut call = toy.call_repeated(&device.clone().autodiff(), targets.len());
+                    call.counts = targets.iter().map(|event| event.fields.len()).collect();
+                    call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
+                        row, source_document: 0, slots: (0..n).collect(),
+                    }).collect();
+                    leaves(&mut call);
+                    call
+                };
+                let mut other = conditions.clone();
+                other[0].fields[0][RELATION] = values(&[]);
+                for (other, target) in other[1..].iter_mut().zip(&targets[1..]) {
+                    other.fields[0][RELATION] = target.fields[0][RELATION].clone();
+                }
+                check_paired_events(make_call, &targets, &other, &conditions, &[1, 2]);
+                check_paired_events(make_call, &targets, &other, &conditions, &[0, 1, 2, 3]);
+            }
+            let raw = RawToy::new(temperature, soft);
+            let mut condition = ChainEvidence::hidden(1);
+            condition.ordered_endpoints = true;
+            let make_call = || {
+                let (mut call, _, _) = raw.call_with_potentials(&device.clone().autodiff());
+                other_leaves(&mut call);
+                call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(
+                    SourceToken { document: 0, start: 0, end: 2, valid_offsets: vec![0, 1, 2] },
+                )])]), vec![(0, 0, 0)]));
+                call
+            };
+            let target = RawToy::exact([1, 0, 2, 1, 3]);
+            let mut forward = ChainEvidence::hidden(1);
+            forward.fields[0][RELATION] = values(&[1]);
+            check_paired_events(make_call, &[target], &[forward], &[condition], &[0]);
+        }
+    }
 }
 
 #[test]
-fn paired_event_nll_and_flows_equal_separate_calls_exactly() {
-    use crate::chain_oracle::RawToy;
-    for temperature in [1.0, 0.65] { for soft in [false, true] {
-        let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
-        for events in [cases(), short_cases()] {
-            let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
-            let make_call = || {
-                let mut call = toy.call_repeated(&device().autodiff(), targets.len());
-                call.counts = targets.iter().map(|event| event.fields.len()).collect();
-                call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
-                    row, source_document: 0, slots: (0..n).collect(),
-                }).collect();
-                leaves(&mut call);
-                call
-            };
-            // A smaller target keeps each condition and only the first target field.
-            let other: Vec<_> = targets.iter().zip(&conditions).map(|(target, condition)| {
-                let mut other = condition.clone();
-                if !target.fields.is_empty() { other.fields[0][0] = target.fields[0][0].clone(); }
-                other
-            }).collect();
-            check_paired_events(make_call, &targets, &other, &conditions);
-        }
-        let raw = RawToy::new(temperature, soft);
-        for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
-            let mut target = RawToy::exact([1, 1, 2, 0, 1]);
-            target.absent = condition.absent.clone();
-            target.supplied_endpoint_mentions = condition.supplied_endpoint_mentions.clone();
-            let make_call = || {
-                let (mut call, _, _) = raw.call_with_potentials(&device().autodiff());
-                other_leaves(&mut call);
-                call
-            };
-            check_paired_events(make_call, &[target], &[condition.clone()], &[condition]);
-        }
-    }}
+fn paired_training_likelihood_and_flows_match_separate_events_cpu() {
+    check_paired_likelihood(&device());
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn paired_training_likelihood_and_flows_match_separate_events_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    check_paired_likelihood(&dre_core::gpu_device());
 }
 
 fn check_lazy_likelihood(
@@ -433,7 +463,8 @@ fn check_lazy_likelihood(
     let weights = |offset: usize| float((0..rows).map(|row| match (row + offset) % 4 {
         0 => 0.7, 1 => -1.3, 2 => 0.0, _ => 1.1,
     }).collect(), [rows], &device);
-    let ((a, a_flows), (b, b_flows)) = lazy_call.paired_event_nll_with_flows(targets, conditions, conditions);
+    let (a, a_flows) = lazy_call.event_nll_with_flows(targets, conditions);
+    let (b, b_flows) = lazy_call.event_nll_with_flows(conditions, conditions);
     let (eager_a, eager_a_flows) = eager_call.eager_event_nll_with_flows(targets, conditions);
     let (eager_b, eager_b_flows) = eager_call.eager_event_nll_with_flows(conditions, conditions);
     assert_eq!(host(a.clone()), host(eager_a.clone()));
@@ -527,7 +558,7 @@ fn wave4a_likelihood_retains_plain_messages_and_matches_full_sweep_exactly() {
 
 #[test]
 fn wave5a_weighted_edge_flows_match_document_sweep_cpu() {
-    use crate::chain_kernels::{Differentiate, WeightedFlows, backward, backward_weighted, likelihood_forward};
+    use crate::chain_kernels::{Differentiate, FlowSigns, WeightedFlows, backward, backward_weighted, likelihood_forward};
 
     for device in [Device::ndarray()] {
         let (targets, conditions): (Vec<_>, Vec<_>) = cases().into_iter().unzip();
@@ -555,7 +586,7 @@ fn wave5a_weighted_edge_flows_match_document_sweep_cpu() {
             }
         };
         let actual = backward_weighted(&inputs, &intrinsic, &transfer, &pass, true,
-            WeightedFlows { documents: &weights, flows_only: false }).derivatives.unwrap();
+            WeightedFlows { documents: &weights, flows_only: false, signs: FlowSigns::Signed }).derivatives.unwrap();
         assert_eq!(host(actual.gates.unwrap()), host(full.gates.unwrap()));
         let flows = actual.flows.unwrap();
         assert_eq!(flows.transition.dims(), [1,5,4,4]);

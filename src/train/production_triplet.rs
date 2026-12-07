@@ -1754,23 +1754,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             if scored.contains(&true) {
                 let _component=dre_core::profile::component("attached_event_likelihood",||device.clone());
                 let mask=|flags:&[bool]|Tensor::<1>::from_floats(flags.iter().map(|&flag|if flag {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),device);
-                let has_forward=forward_fields.iter().any(|&fields|fields>0);
-                let (nll,leaves,forward,forward_leaves)=if has_forward {
-                    let forward_targets=forward_targets.as_ref().expect("scored forward fields have targets");
-                    if device.is_autodiff(){
-                        let ((nll,leaves),(forward,forward_leaves))=
-                            attached.call.paired_event_nll_with_flows(&targets,forward_targets,&conditions);
-                        (nll,Some(leaves),Some(forward),Some(forward_leaves))
-                    }else{
-                        let (nll,forward)=attached.call.paired_event_nll(&targets,forward_targets,&conditions);
-                        (nll,None,Some(forward),None)
-                    }
-                }else if device.is_autodiff(){
-                    let (nll,leaves)=attached.call.event_nll_with_flows(&targets,&conditions);
-                    (nll,Some(leaves),None,None)
-                }else{(attached.call.event_nll(&targets,&conditions),None,None,None)};
+                let forward_rows = (0..rows).filter(|&row| forward_fields[row] > 0).collect::<Vec<_>>();
+                let forward_targets = (!forward_rows.is_empty()).then(|| (
+                    forward_targets.as_deref().expect("scored forward fields have targets"),
+                    forward_rows.as_slice(),
+                ));
+                let (nll, forward, leaves) = attached.call.training_event_nll(&targets, &conditions, forward_targets);
                 if let Some(forward)=forward {
-                    forward_nll=forward*mask(&forward_fields.iter().map(|&fields|fields>0).collect::<Vec<_>>());
+                    forward_nll=forward;
                     forward_extra=forward_nll.clone()*Tensor::<1>::from_floats(
                         extra_weights.iter().map(|&weight|weight as f32).collect::<Vec<_>>().as_slice(),device);
                 }
@@ -1778,7 +1769,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let reach=attached.call.reach(&(0..rows).map(|row|ChainEvidence::hidden(after[row])).collect::<Vec<_>>(),
                         &scored.iter().map(|&scored|if scored {1.0} else {0.0}).collect::<Vec<_>>());
                     // Two event partitions, but one document reach and one original target count.
-                    flow_leaves.push((leaves,forward_leaves,reach,scored.iter().filter(|&&scored|scored).count(),variables.iter().sum::<usize>()));
+                    flow_leaves.push((leaves,reach,scored.iter().filter(|&&scored|scored).count(),variables.iter().sum::<usize>()));
                 }
                 // Documents without a target variable have no content term.
                 content=nll*mask(&scored);
@@ -1898,16 +1889,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let _phase=profile::phase("step.backward",||device.clone());
         let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};
         let flows_profile=dre_core::profile::component("flow_extract",||device.clone());
-        let flows=flow_leaves.into_iter().map(|(leaves,forward_leaves,reach,documents,targets)| {
-            let mut flows=leaves.extract(&grads);
-            if let Some(leaves)=forward_leaves {
-                let extra=leaves.extract(&grads);
-                flows.positive.initial=flows.positive.initial+extra.positive.initial;
-                flows.positive.transition=flows.positive.transition+extra.positive.transition;
-                flows.negative.initial=flows.negative.initial+extra.negative.initial;
-                flows.negative.transition=flows.negative.transition+extra.negative.transition;
-            }
-            UpdateFlows::new(flows,normalizer,reach,documents,targets)
+        let flows=flow_leaves.into_iter().map(|(leaves,reach,documents,targets)| {
+            UpdateFlows::new(leaves.extract(&grads),normalizer,reach,documents,targets)
         });
         result.circuit_flows=sum_microbatch_flows(flows,model.denoiser.chain_circuit.states())?;
         drop(flows_profile);

@@ -4,7 +4,7 @@
 //! per term on the plain device; autodiff retains the forward messages and forms input
 //! derivatives during backward. The Eq. (9) flows keep local normalizers fixed and
 //! reach the caller through zero log-ω perturbations.
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients,
@@ -14,23 +14,43 @@ use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, Forward,
+use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, FlowSigns, Forward,
     Intrinsic, Transfer, ValueRows, WeightedFlows, backward, backward_weighted, complement_derivatives, complement_log_masses, endpoint_derivatives, endpoint_log_masses,
     finite_shift, forward, likelihood_forward, log_add, log_scatter, log_total, safe_log};
 use crate::chain_log_product::{log_product_derivative, log_product_derivative_with_total, log_product_masses_with_total};
 use crate::chain_partial::{paired_slot, sparse_endpoint_masses};
 use crate::plan::float;
 
-/// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
-#[derive(Debug, Clone)]
-struct Term { evidence: Vec<ChainEvidence>, condition: Vec<ChainEvidence>, sign: f32 }
-
-/// The host part of one likelihood call: the call's layout and its terms.
+/// A signed partition term; the condition is shared by all terms in this call.
 #[derive(Debug)]
-pub(crate) struct Likelihood {
+struct Term {
+    evidence: Vec<ChainEvidence>,
+    sign: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LikelihoodGradient {
+    Signed,
+    Nonnegative,
+    #[cfg(test)]
+    EagerReference,
+}
+
+impl LikelihoodGradient {
+    fn flow_signs(self) -> FlowSigns {
+        match self {
+            Self::Nonnegative => FlowSigns::Nonnegative,
+            _ => FlowSigns::Signed,
+        }
+    }
+}
+
+/// Layout and conditioned inputs shared by the partition nodes on the same documents.
+#[derive(Debug)]
+struct LikelihoodCall {
     documents: Vec<ChainDocument>,
     counts: Vec<usize>,
-    no_relation:usize,
+    no_relation: usize,
     groups: usize,
     rows: usize,
     queries: usize,
@@ -40,34 +60,24 @@ pub(crate) struct Likelihood {
     byte_layout: Option<ByteLayout>,
     role_log_transitions: bool,
     endpoint_order: Option<EndpointOrder>,
-    terms: Vec<Term>,
-    /// ψ of fields revealed in each term's condition carry no gradient (S2 A.1).
+    condition: Vec<ChainEvidence>,
+    context: OnceLock<LikelihoodContext>,
+}
+
+#[derive(Debug)]
+struct Likelihood {
+    call: Arc<LikelihoodCall>,
+    term: Term,
+    /// Revealed fields carry no potential gradient (S2 A.1).
     masked: bool,
-    /// The two inputs after the soft evidence are the zero log-ω perturbations of the
-    /// condition and joint terms.
     flows: bool,
-    shared_condition: Option<Arc<Mutex<SharedCondition>>>,
+    gradient: LikelihoodGradient,
 }
 
 #[derive(Debug)]
 struct ByteLayout {
     outside: Tensor<3, Bool>,
     tilt: Option<(Tensor<3, Int>, f32)>,
-}
-
-#[derive(Default)]
-struct SharedCondition {
-    banks: Option<Arc<[FieldBank; CHAIN_FIELDS]>>,
-    value: Option<Tensor<1>>,
-    kept: Option<Arc<KeptTerm>>,
-    #[cfg(test)]
-    eager_reference: bool,
-}
-
-impl std::fmt::Debug for SharedCondition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SharedCondition").finish_non_exhaustive()
-    }
 }
 
 /// Inputs: potentials ×5, tables ×5, transition/start gates, intrinsic log ρ/W,
@@ -659,25 +669,12 @@ impl ChainCall {
         (relation,endpoints.map(|(tokens,_)|tokens),right)
     }
 
-    /// Σ_t sign_t ℓ_t per document through the likelihood operation; with `flows` the
-    /// zero log-ω perturbation of each term, whose gradient is that term's signed flows.
-    fn likelihood(&self, terms: Vec<Term>, masked: bool, flows: bool) -> (Tensor<1>, Vec<Tensor<1>>) {
-        self.likelihood_with_shared_condition(terms, masked, flows, None)
-    }
-
-    fn likelihood_with_shared_condition(&self, mut terms: Vec<Term>, masked: bool, flows: bool,
-        shared_condition: Option<Arc<Mutex<SharedCondition>>>) -> (Tensor<1>, Vec<Tensor<1>>) {
-        if let Some(layout)=self.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis()) {
-            for term in &mut terms {
-                term.evidence=layout.evidence(&term.evidence);
-                term.condition=layout.evidence(&term.condition);
-            }
-        }
-        let condition = &terms.first().expect("a likelihood term").condition;
-        debug_assert!(terms.iter().all(|term| &term.condition == condition), "one byte law and bank set for all likelihood terms");
-        debug_assert!(shared_condition.is_none() || terms[0].evidence == *condition,
-            "the shared likelihood term is the condition itself");
-        let call = self.conditioned_bytes(condition);
+    /// One partition node per term, all reading the same conditioned operands.
+    fn likelihood_terms(
+        &self, condition: &[ChainEvidence], terms: Vec<Term>, masked: bool,
+        leaves: Option<&EventFlowLeaves>, gradient: LikelihoodGradient,
+    ) -> Vec<Tensor<1>> {
+        let call = self;
         let device = call.gates.device();
         let (documents, slots, states) = call.dims();
         let mut inputs: Vec<DispatchTensor> = Vec::with_capacity(INPUTS);
@@ -718,28 +715,36 @@ impl ChainCall {
         if let Some(sums) = &call.byte_sums {
             inputs.extend(sums.iter().map(|t| t.clone().into_dispatch()));
         } else { inputs.extend((0..4).map(|_| placeholder())); }
-        let perturbations: Vec<Tensor<1>> = if flows {
-            assert_eq!(terms.len(), 2, "flows of the condition and joint terms");
-            terms.iter().map(|_| Tensor::<1>::zeros([packed_flows(states)], &device).require_grad()).collect()
-        } else { Vec::new() };
-        inputs.extend(perturbations.iter().map(|t| t.clone().into_dispatch()));
-        if !flows { inputs.extend((0..2).map(|_| placeholder())); }
-        // All event coordinates and tensors are now in document layout.
+        for leaf in [leaves.map(|leaves| &leaves.condition), leaves.map(|leaves| &leaves.joint)] {
+            inputs.push(leaf.map_or_else(placeholder, |leaf| leaf.clone().into_dispatch()));
+        }
         let owners = call.documents.iter().enumerate().map(|(d, document)| ChainDocument {
             row: d, source_document: document.source_document, slots: (0..call.counts[d]).collect(),
         }).collect();
-        let likelihood = Arc::new(Likelihood {
+        let layout = Arc::new(LikelihoodCall {
             documents: owners, counts: call.counts.clone(), no_relation: call.no_relation, groups: call.groups,
             rows: documents, queries: slots, temperature: call.temperature, virtual_evidence: call.virtual_evidence.is_some(),
             byte_sums: call.byte_sums.is_some(), byte_layout, role_log_transitions: call.role_log_transitions.is_some(),
-            endpoint_order: call.endpoint_order.clone(), terms, masked, flows, shared_condition,
+            endpoint_order: call.endpoint_order.clone(), condition: call.compact_evidence(condition).into_owned(),
+            context: OnceLock::new(),
         });
-        let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19,
-            a20, a21, a22, a23, a24, a25, a26, a27, a28]: [DispatchTensor; INPUTS] =
-            inputs.try_into().unwrap_or_else(|_| unreachable!("every likelihood input"));
-        let value = <burn::backend::Dispatch as LikelihoodOps>::chain_likelihood(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12,
-            a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, likelihood);
-        (Tensor::from_dispatch(value), perturbations)
+        let inputs: [DispatchTensor; INPUTS] = inputs.try_into().unwrap_or_else(|_| unreachable!("every likelihood input"));
+        terms.into_iter().map(|term| {
+            let term = Term { evidence: call.compact_evidence(&term.evidence).into_owned(), sign: term.sign };
+            let likelihood = Arc::new(Likelihood { call: layout.clone(), term, masked, flows: leaves.is_some(), gradient });
+            let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18,
+                a19, a20, a21, a22, a23, a24, a25, a26, a27, a28] = inputs.clone();
+            Tensor::from_dispatch(<burn::backend::Dispatch as LikelihoodOps>::chain_likelihood(
+                a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17,
+                a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, likelihood,
+            ))
+        }).collect()
+    }
+
+    fn flow_leaves(&self) -> EventFlowLeaves {
+        let states = self.dims().2;
+        let zero = || Tensor::<1>::zeros([packed_flows(states)], &self.gates.device()).require_grad();
+        EventFlowLeaves { condition: zero(), joint: zero(), states }
     }
 
     /// ℓ(e) = log P(e) per document, attached to ψ, π projections, gates and soft evidence.
@@ -747,69 +752,93 @@ impl ChainCall {
         self.log_evidence_under(evidence, evidence)
     }
 
-    /// log Z(evidence) with the current call's soft factors selected by `condition`.
+    /// log Z(evidence) with the current call's soft factors selected by the condition.
     pub(crate) fn log_evidence_under(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
-        let term = Term { evidence: evidence.to_vec(), condition: condition.to_vec(), sign: 1.0 };
-        self.likelihood(vec![term], false, false).0
+        let call = self.conditioned_bytes(&self.compact_evidence(condition));
+        let term = Term { evidence: evidence.to_vec(), sign: 1.0 };
+        call.likelihood_terms(condition, vec![term], false, None, LikelihoodGradient::Signed).pop().expect("one term")
     }
 
-    fn event_terms(target: &[ChainEvidence], condition: &[ChainEvidence]) -> [Term; 2] {
+    fn joint_term(target: &[ChainEvidence], condition: &[ChainEvidence]) -> Term {
         assert_eq!(target.len(), condition.len());
-        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
-        [Term { evidence: condition.to_vec(), condition: condition.to_vec(), sign: 1.0 },
-            Term { evidence: joint, condition: condition.to_vec(), sign: -1.0 }]
+        let evidence = target.iter().zip(condition).map(|(target, condition)| conjunction(target, condition)).collect();
+        Term { evidence, sign: -1.0 }
     }
 
-    /// −log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document;
-    /// ψ of fields revealed in the condition carry no gradient.
+    /// The condition node has one outgoing edge to each loss. Its VJP receives
+    /// the sum of their document weights. The two joint nodes write into the
+    /// same joint flow leaf, while the condition node writes into its own leaf.
+    fn event_losses(
+        &self, target: &[ChainEvidence], condition: &[ChainEvidence],
+        forward: Option<(&[ChainEvidence], &[usize])>, leaves: Option<&EventFlowLeaves>,
+        gradient: LikelihoodGradient,
+    ) -> (Tensor<1>, Option<Tensor<1>>) {
+        let call = self.conditioned_bytes(&self.compact_evidence(condition));
+        let mut terms = vec![Term { evidence: condition.to_vec(), sign: 1.0 }, Self::joint_term(target, condition)];
+        if let Some((forward, rows)) = forward {
+            assert_eq!(forward.len(), condition.len());
+            assert!(rows.windows(2).all(|pair| pair[0] < pair[1])
+                && rows.last().is_none_or(|&row| row < condition.len()));
+            if rows.len() == condition.len() {
+                terms.push(Self::joint_term(forward, condition));
+            }
+        }
+        let mut values = call.likelihood_terms(condition, terms, true, leaves, gradient).into_iter();
+        let denominator = values.next().expect("condition");
+        let primary = denominator.clone() + values.next().expect("primary joint");
+        let forward = forward.map(|(forward, rows)| {
+            if let Some(joint) = values.next() {
+                return denominator.clone() + joint;
+            }
+            let device = denominator.device();
+            let zeros = Tensor::zeros(denominator.dims(), &device);
+            if rows.is_empty() { return zeros; }
+            let subset = call.documents_subset(rows);
+            let condition = rows.iter().map(|&row| condition[row].clone()).collect::<Vec<_>>();
+            let target = rows.iter().map(|&row| forward[row].clone()).collect::<Vec<_>>();
+            let joint = subset.likelihood_terms(&condition, vec![Self::joint_term(&target, &condition)], true, leaves, gradient)
+                .pop().expect("forward joint");
+            let index = crate::plan::int(rows.iter().map(|&row| row as i32).collect(), [rows.len()], &device);
+            let active = denominator.select(0, index.clone()) + joint;
+            zeros.select_assign(0, index, active, IndexingUpdateOp::Assign)
+        });
+        (primary, forward)
+    }
+
+    /// −log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document.
     pub fn event_nll(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
-        self.likelihood(Self::event_terms(target, condition).into(), true, false).0
+        self.event_losses(target, condition, None, None, LikelihoodGradient::Signed).0
     }
 
-    /// The event NLL with the Eq. (9) flows of both recursions read from its backward.
+    /// The event and the Eq. (9) flows of both recursions read from its backward.
     pub fn event_nll_with_flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> (Tensor<1>, EventFlowLeaves) {
-        let (nll, mut leaves) = self.likelihood(Self::event_terms(target, condition).into(), true, true);
-        let joint = leaves.pop().expect("joint perturbation");
-        let condition = leaves.pop().expect("condition perturbation");
-        (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
+        let leaves = self.flow_leaves();
+        let (nll, _) = self.event_losses(target, condition, None, Some(&leaves), LikelihoodGradient::Signed);
+        (nll, leaves)
     }
 
     #[cfg(test)]
     pub(crate) fn eager_event_nll_with_flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> (Tensor<1>, EventFlowLeaves) {
-        let shared = SharedCondition { eager_reference: true, ..SharedCondition::default() };
-        let (nll, mut leaves) = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, true,
-            Some(Arc::new(Mutex::new(shared))));
-        let joint = leaves.pop().expect("joint perturbation");
-        let condition = leaves.pop().expect("condition perturbation");
-        (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
+        let leaves = self.flow_leaves();
+        let (nll, _) = self.event_losses(target, condition, None, Some(&leaves), LikelihoodGradient::EagerReference);
+        (nll, leaves)
     }
 
-    /// Two event NLLs sharing the conditioned banks and condition sweep. Each event
-    /// keeps its own subtraction and backward operation, so caller weights stay separate.
-    pub fn paired_event_nll(&self, target: &[ChainEvidence], other_target: &[ChainEvidence], condition: &[ChainEvidence])
-        -> (Tensor<1>, Tensor<1>) {
-        let shared = Arc::new(Mutex::new(SharedCondition::default()));
-        let first = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, false, Some(shared.clone())).0;
-        let second = self.likelihood_with_shared_condition(Self::event_terms(other_target, condition).into(), true, false, Some(shared.clone())).0;
-        (first, second)
-    }
-
-    /// Paired event NLLs with independent condition and joint flow leaves for each event.
-    pub fn paired_event_nll_with_flows(&self, target: &[ChainEvidence], other_target: &[ChainEvidence], condition: &[ChainEvidence])
-        -> ((Tensor<1>, EventFlowLeaves), (Tensor<1>, EventFlowLeaves)) {
-        let shared = Arc::new(Mutex::new(SharedCondition::default()));
-        let event = |target, shared| {
-            let (nll, mut leaves) = self.likelihood_with_shared_condition(Self::event_terms(target, condition).into(), true, true, Some(shared));
-            let joint = leaves.pop().expect("joint perturbation");
-            let condition = leaves.pop().expect("condition perturbation");
-            (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
-        };
-        (event(target, shared.clone()), event(other_target, shared))
+    /// Training's two conditional objectives under one law. The caller supplies
+    /// nonnegative loss weights and lists the rows that need a forward-hidden
+    /// score. The forward score is zero outside those rows.
+    pub fn training_event_nll(
+        &self, target: &[ChainEvidence], condition: &[ChainEvidence], forward: Option<(&[ChainEvidence], &[usize])>,
+    ) -> (Tensor<1>, Option<Tensor<1>>, Option<EventFlowLeaves>) {
+        let leaves = self.gates.device().is_autodiff().then(|| self.flow_leaves());
+        let (nll, extra) = self.event_losses(target, condition, forward, leaves.as_ref(), LikelihoodGradient::Nonnegative);
+        (nll, extra, leaves)
     }
 
     /// Σ_d weight_d · ∂ log Z(evidence_d)/∂ log ω, one sweep per term, on the plain device.
     fn weighted_flows(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> FlowSet {
         assert_eq!(weights.len(), self.documents.len());
+        let signs = FlowSigns::from_host(weights);
         let device = self.gates.device();
         let states = self.dims().2;
         let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [weights.len()], &device);
@@ -821,7 +850,7 @@ impl ChainCall {
         let inputs = call.inputs(&evidence, &condition);
         let pass = likelihood_forward(&inputs, &intrinsic, &transfer, None);
         let d = backward_weighted(&inputs, &intrinsic, &transfer, &pass, true,
-            WeightedFlows { documents: &weights, flows_only: true }).derivatives.expect("flow sweep");
+            WeightedFlows { documents: &weights, flows_only: true, signs }).derivatives.expect("flow sweep");
         unpack(pack(d.flows.expect("flows")).reshape([packed_flows(states)]), states)
     }
 
@@ -829,8 +858,9 @@ impl ChainCall {
     /// summed over documents with `weights`.
     pub fn flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> ChainFlows {
         let call = self.without_autodiff();
-        let [negative, positive] = Self::event_terms(target, condition)
-            .map(|term| call.weighted_flows(&term.evidence, &term.condition, weights));
+        let joint = Self::joint_term(target, condition);
+        let negative = call.weighted_flows(condition, condition, weights);
+        let positive = call.weighted_flows(&joint.evidence, condition, weights);
         ChainFlows { positive, negative }
     }
 
@@ -844,7 +874,7 @@ impl ChainCall {
 }
 
 /// The plain-device call rebuilt from the operation's inputs.
-fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> ChainCall where DispatchTensor: DispatchKindConversion<B> {
+fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &LikelihoodCall) -> ChainCall where DispatchTensor: DispatchKindConversion<B> {
     let mut inputs = inputs.into_iter();
     fn take<B: Backend, const D: usize>(inputs: &mut impl Iterator<Item = FloatTensor<B>>) -> Tensor<D>
         where DispatchTensor: DispatchKindConversion<B> {
@@ -913,38 +943,46 @@ fn primitive<B: Backend, const D: usize>(tensor: Tensor<D>) -> FloatTensor<B> wh
     tensor.try_into_primitive::<B>().expect("a plain-device tensor of the operation's backend")
 }
 
-fn likelihood_banks(call: &ChainCall, likelihood: &Likelihood) -> Arc<[FieldBank; CHAIN_FIELDS]> {
-    let build = || Arc::new(call.banks(&likelihood.terms[0].condition));
-    match &likelihood.shared_condition {
-        Some(shared) => shared.lock().expect("paired condition cache").banks.get_or_insert_with(build).clone(),
-        None => build(),
+#[derive(Debug)]
+struct LikelihoodContext {
+    call: ChainCall,
+    intrinsic: Intrinsic,
+    transfer: Transfer,
+    banks: Option<[FieldBank; CHAIN_FIELDS]>,
+    normalisers: OnceLock<Tensor<2>>,
+}
+
+impl LikelihoodCall {
+    fn context<B: Backend>(&self, inputs: Vec<FloatTensor<B>>) -> &LikelihoodContext
+    where DispatchTensor: DispatchKindConversion<B> {
+        self.context.get_or_init(|| {
+            let call = rebuild::<B>(inputs, self);
+            let intrinsic = call.intrinsic();
+            let transfer = call.transfer(&intrinsic);
+            let banks = (call.dims().1 > 0).then(|| call.banks(&self.condition));
+            LikelihoodContext { call, intrinsic, transfer, banks, normalisers: OnceLock::new() }
+        })
     }
 }
 
 /// The value alone, for calls without gradient.
-fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> FloatTensor<B> where DispatchTensor: DispatchKindConversion<B> {
-    let call = rebuild::<B>(inputs, likelihood);
-    if call.dims().1==0 {
-        for term in &likelihood.terms { call.inputs(&term.evidence, &term.condition); }
-        return primitive::<B,1>(Tensor::zeros([call.documents.len()],&call.gates.device()));
-    }
-    let intrinsic = call.intrinsic();
-    let transfer = call.transfer(&intrinsic);
-    let banks = likelihood_banks(&call, likelihood);
-    let mut value: Option<Tensor<1>> = None;
-    for (index,term) in likelihood.terms.iter().enumerate() {
-        let sweep = || {
-            let inputs = call.inputs_with(&term.evidence, &term.condition, &banks, None);
-            forward(&inputs, &intrinsic, &transfer, false).log_evidence
-        };
-        let log_z = if let Some(shared) = likelihood.shared_condition.as_ref().filter(|_| index==0) {
-            let mut shared = shared.lock().expect("paired condition cache");
-            shared.value.get_or_insert_with(sweep).clone()
-        } else { sweep() };
-        let term_value = log_z * term.sign;
-        value = Some(match value.take() { Some(sum) => sum + term_value, None => term_value });
-    }
-    primitive::<B, 1>(value.expect("a term"))
+fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> FloatTensor<B>
+where DispatchTensor: DispatchKindConversion<B> {
+    let context = likelihood.call.context::<B>(inputs);
+    let call = &context.call;
+    let condition = &likelihood.call.condition;
+    let term = &likelihood.term;
+    let log_z = match &context.banks {
+        Some(banks) => {
+            let inputs = call.inputs_with(&term.evidence, condition, banks, None);
+            forward(&inputs, &context.intrinsic, &context.transfer, false).log_evidence
+        }
+        None => {
+            call.inputs(&term.evidence, condition);
+            Tensor::zeros([call.documents.len()], &call.gates.device())
+        }
+    };
+    primitive::<B, 1>(log_z * term.sign)
 }
 
 /// The extension takes bare tensors only, in the order above.
@@ -998,7 +1036,7 @@ enum Derivative {
     Reduced { gradient: Tensor<2>, shape: Vec<usize> },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct KeptTerm {
     inputs: ChainInputs,
     pass: Forward,
@@ -1006,12 +1044,8 @@ struct KeptTerm {
 
 #[derive(Debug, Clone)]
 struct LikelihoodMessages {
-    call: ChainCall,
     shapes: Vec<Vec<usize>>,
-    intrinsic: Intrinsic,
-    transfer: Transfer,
-    banks: Option<Arc<[FieldBank; CHAIN_FIELDS]>>,
-    terms: Vec<Option<Arc<KeptTerm>>>,
+    kept: Option<KeptTerm>,
     likelihood: Arc<Likelihood>,
 }
 
@@ -1023,38 +1057,26 @@ enum LikelihoodTape {
 }
 
 fn keep_messages<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: Arc<Likelihood>) -> (FloatTensor<B>, LikelihoodMessages)
-    where DispatchTensor: DispatchKindConversion<B> {
+where DispatchTensor: DispatchKindConversion<B> {
     let shapes = inputs.iter().map(|t| burn::backend::TensorMetadata::shape(t).to_vec()).collect();
-    let call = rebuild::<B>(inputs, &likelihood);
-    let intrinsic = call.intrinsic();
-    let transfer = call.transfer(&intrinsic);
-    let banks = (call.dims().1>0).then(|| likelihood_banks(&call, &likelihood));
-    let mut terms = Vec::with_capacity(likelihood.terms.len());
-    let mut value: Option<Tensor<1>> = None;
-    let mut normalisers = None;
-    for (t, term) in likelihood.terms.iter().enumerate() {
-        let (log_z, kept) = if call.dims().1 == 0 {
-            assert_eq!(term.evidence.len(), call.documents.len(), "one evidence per chain document");
-            assert_eq!(term.condition.len(), call.documents.len(), "one condition per chain document");
-            for document in &term.evidence { assert!(document.fields.is_empty(), "evidence covers zero slots"); }
-            (Tensor::zeros([call.documents.len()], &call.gates.device()), None)
-        } else {
-            let sweep = || {
-                let inputs = call.inputs_with(&term.evidence, &term.condition, banks.as_deref().expect("field banks"), None);
-                let pass = likelihood_forward(&inputs, &intrinsic, &transfer, normalisers.clone());
-                Arc::new(KeptTerm { inputs, pass })
-            };
-            let kept = if let Some(shared) = likelihood.shared_condition.as_ref().filter(|_| t == 0) {
-                shared.lock().expect("paired condition cache").kept.get_or_insert_with(sweep).clone()
-            } else { sweep() };
-            normalisers = Some(kept.pass.log_normalisers.clone());
-            (kept.pass.log_evidence.clone(), Some(kept))
-        };
-        let term_value = log_z * term.sign;
-        value = Some(match value.take() { Some(sum) => sum + term_value, None => term_value });
-        terms.push(kept);
-    }
-    (primitive::<B, 1>(value.expect("a term")), LikelihoodMessages { call, shapes, intrinsic, transfer, banks, terms, likelihood })
+    let context = likelihood.call.context::<B>(inputs);
+    let call = &context.call;
+    let term = &likelihood.term;
+    let condition = &likelihood.call.condition;
+    let kept = context.banks.as_ref().map(|banks| {
+        let inputs = call.inputs_with(&term.evidence, condition, banks, None);
+        let pass = likelihood_forward(&inputs, &context.intrinsic, &context.transfer, context.normalisers.get().cloned());
+        context.normalisers.get_or_init(|| pass.log_normalisers.clone());
+        KeptTerm { inputs, pass }
+    });
+    let log_z = match &kept {
+        Some(kept) => kept.pass.log_evidence.clone(),
+        None => {
+            call.inputs(&term.evidence, condition);
+            Tensor::zeros([call.documents.len()], &call.gates.device())
+        }
+    };
+    (primitive::<B, 1>(log_z * term.sign), LikelihoodMessages { shapes, kept, likelihood })
 }
 
 #[derive(Debug)]
@@ -1068,8 +1090,8 @@ impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where Dis
         let [documents] = weight.dims();
         let device = weight.device();
         let derivatives = match ops.state {
-            LikelihoodTape::Messages(saved) => derivatives_from_messages(&saved.call, &saved.likelihood,
-                &saved.shapes, Some(&saved), Some(&weight)).1,
+            LikelihoodTape::Messages(saved) => derivatives_from_messages(&saved.likelihood,
+                &saved.shapes, saved.kept.as_ref(), Some(&weight)).1,
             #[cfg(test)]
             LikelihoodTape::EagerReference(derivatives) => derivatives,
         };
@@ -1098,94 +1120,71 @@ impl<B: Backend, const N: usize> Backward<B, N> for LikelihoodBackward where Dis
 }
 
 /// Form derivatives on the plain device, reusing kept messages when available.
-fn derivatives_from_messages(call: &ChainCall, likelihood: &Likelihood, input_shapes: &[Vec<usize>],
-    saved: Option<&LikelihoodMessages>, weight: Option<&Tensor<1>>) -> (Tensor<1>, Vec<Option<Derivative>>) {
-    let count = input_shapes.len();
+fn derivatives_from_messages(likelihood: &Likelihood, input_shapes: &[Vec<usize>],
+    kept: Option<&KeptTerm>, weight: Option<&Tensor<1>>) -> (Tensor<1>, Vec<Option<Derivative>>) {
+    let context = likelihood.call.context.get().expect("the partition inputs");
+    let (call, intrinsic, transfer) = (&context.call, &context.intrinsic, &context.transfer);
     let documents = call.documents.len();
-    let mut value: Option<Tensor<1>> = None;
-    let mut derivatives: Vec<Option<Derivative>> = vec![None; count];
-    let mut add = |index: usize, tensor: Tensor<2>, shape: Vec<usize>, shared: bool, sign: f32| {
-        let tensor = tensor * sign;
-        if shared && weight.is_some() {
-            // Weighted shared gradients were summed inside the pair products.
-            debug_assert_eq!(tensor.dims()[0], 1);
-            let gradient = match derivatives[index].take() {
-                Some(Derivative::Reduced { gradient: previous, .. }) => previous + tensor,
-                _ => tensor,
-            };
-            derivatives[index] = Some(Derivative::Reduced { gradient, shape });
-            return;
-        }
-        derivatives[index] = Some(match derivatives[index].take() {
-            Some(Derivative::Active { per_document, shape, shared }) => {
-                Derivative::Active { per_document: per_document + tensor, shape, shared }
-            }
-            _ => Derivative::Active { per_document: tensor, shape, shared },
-        });
+    let term = &likelihood.term;
+    let condition = &likelihood.call.condition;
+    let mut derivatives: Vec<Option<Derivative>> = vec![None; input_shapes.len()];
+    let weights = weight.map(|documents| WeightedFlows { documents, flows_only: false, signs: likelihood.gradient.flow_signs() });
+    let (log_z, d) = if let Some(kept) = kept {
+        let banks = context.banks.as_ref().expect("field banks");
+        let d = call.swept_derivatives(&term.evidence, condition, banks, &kept.inputs,
+            intrinsic, transfer, &kept.pass, likelihood.masked, likelihood.flows, weights);
+        (kept.pass.log_evidence.clone(), d)
+    } else {
+        call.derivatives_with(&term.evidence, condition, intrinsic, transfer, context.banks.as_ref(), likelihood.masked, likelihood.flows, weights)
     };
     fn flat<const D: usize>(tensor: Tensor<D>, documents: usize) -> (Tensor<2>, Vec<usize>) {
         let shape = tensor.dims().to_vec();
         let rest = shape.iter().skip(1).product::<usize>();
         (tensor.reshape([documents, rest]), shape)
     }
-    let built;
-    let (intrinsic,transfer) = match saved {
-        Some(saved) => (&saved.intrinsic, &saved.transfer),
-        None => {
-            let intrinsic = call.intrinsic();
-            let transfer = call.transfer(&intrinsic);
-            built = (intrinsic,transfer);
-            (&built.0,&built.1)
-        }
+    let mut put = |index: usize, (tensor, shape): (Tensor<2>, Vec<usize>)| {
+        derivatives[index] = Some(Derivative::Active { per_document: tensor * term.sign, shape, shared: false });
     };
-    let banks = saved.map(|saved| saved.banks.clone()).unwrap_or_else(||
-        (call.dims().1>0).then(|| likelihood_banks(call, likelihood)));
-    for (t, term) in likelihood.terms.iter().enumerate() {
-        let weights = weight.map(|documents| WeightedFlows { documents, flows_only: false });
-        let (log_z, d) = if let Some(kept) = saved.and_then(|saved| saved.terms[t].as_deref()) {
-            let d = call.swept_derivatives(&term.evidence, &term.condition, banks.as_deref().expect("field banks"), &kept.inputs,
-                intrinsic, transfer, &kept.pass, likelihood.masked, likelihood.flows, weights);
-            (kept.pass.log_evidence.clone(), d)
-        } else {
-            call.derivatives_with(&term.evidence, &term.condition, intrinsic, transfer, banks.as_deref(), likelihood.masked, likelihood.flows, weights)
+    for field in 0..CHAIN_FIELDS {
+        put(field, flat(d.potentials[field].clone(), documents));
+        put(CHAIN_FIELDS + field, flat(d.tables[field].clone(), documents));
+    }
+    if likelihood.call.byte_layout.is_some() && d.bytes.iter().any(|field| field.factored.is_some()) {
+        let stack = |index: usize, select: fn(&ByteAdjoints) -> Option<&Tensor<3>>| -> Tensor<4> {
+            let shape = &input_shapes[index];
+            Tensor::stack(d.bytes.iter().map(|field| field.factored.as_ref().and_then(select).cloned()
+                .unwrap_or_else(|| Tensor::zeros([shape[0], shape[2], shape[3]], &call.gates.device()))).collect(), 1)
         };
-        value = Some(match value.take() { Some(sum) => sum + log_z.clone() * term.sign, None => log_z * term.sign });
-        let mut put = |index: usize, (tensor, shape): (Tensor<2>, Vec<usize>)| add(index, tensor, shape, false, term.sign);
-        for field in 0..CHAIN_FIELDS {
-            put(field, flat(d.potentials[field].clone(), documents));
-            put(CHAIN_FIELDS + field, flat(d.tables[field].clone(), documents));
+        put(BYTES, flat(stack(BYTES, |gradient| Some(&gradient.query)), documents));
+        let source = d.bytes.iter().filter_map(|field| field.factored.as_ref().map(|gradient| gradient.source.clone()))
+            .reduce(|total, part| total + part).expect("a byte source adjoint");
+        put(BYTES + 1, flat(source, documents));
+        if likelihood.call.byte_layout.as_ref().is_some_and(|layout| layout.tilt.is_some()) {
+            put(BYTES + 2, flat(stack(BYTES + 2, |gradient| gradient.canonical.as_ref()), documents));
+            put(BYTES + 3, flat(stack(BYTES + 3, |gradient| gradient.log_partition.as_ref()), documents));
         }
-        if likelihood.byte_layout.is_some() && d.bytes.iter().any(|field| field.factored.is_some()) {
-            let stack = |index: usize, select: fn(&ByteAdjoints) -> Option<&Tensor<3>>| -> Tensor<4> {
-                let shape = &input_shapes[index];
-                Tensor::stack(d.bytes.iter().map(|field| field.factored.as_ref().and_then(select).cloned()
-                    .unwrap_or_else(|| Tensor::zeros([shape[0], shape[2], shape[3]], &call.gates.device()))).collect(), 1)
-            };
-            put(BYTES, flat(stack(BYTES, |gradient| Some(&gradient.query)), documents));
-            let source = d.bytes.iter().filter_map(|field| field.factored.as_ref().map(|gradient| gradient.source.clone()))
-                .reduce(|total, part| total + part).expect("a byte source adjoint");
-            put(BYTES + 1, flat(source, documents));
-            if likelihood.byte_layout.as_ref().is_some_and(|layout| layout.tilt.is_some()) {
-                put(BYTES + 2, flat(stack(BYTES + 2, |gradient| gradient.canonical.as_ref()), documents));
-                put(BYTES + 3, flat(stack(BYTES + 3, |gradient| gradient.log_partition.as_ref()), documents));
-            }
+    }
+    for field in 0..4 {
+        #[cfg(test)]
+        if let Some(bytes) = &d.bytes[field].dense { put(BYTES + field, flat(bytes.clone(), documents)); }
+        if likelihood.call.byte_sums {
+            if let Some(sums) = &d.byte_sums[field] { put(BYTE_SUMS + field, flat(sums.clone(), documents)); }
         }
-        for field in 0..4 {
-            #[cfg(test)]
-            if let Some(bytes) = &d.bytes[field].dense { put(BYTES + field, flat(bytes.clone(), documents)); }
-            if likelihood.byte_sums {
-                if let Some(sums) = &d.byte_sums[field] { put(BYTE_SUMS + field, flat(sums.clone(), documents)); }
-            }
-        }
-        put(10, flat(d.gates, documents));
-        put(11, flat(d.initial_gates, documents));
-        if let Some(values) = d.virtual_evidence {
-            for (field, values) in values.into_iter().enumerate() { put(VIRTUAL + field, flat(values, documents)); }
-        }
-        if let Some(flows) = d.flows {
-            let packed = flows.dims()[1];
-            add(FLOWS + t, flows, vec![packed], true, term.sign);
-        }
+    }
+    put(10, flat(d.gates, documents));
+    put(11, flat(d.initial_gates, documents));
+    if let Some(values) = d.virtual_evidence {
+        for (field, values) in values.into_iter().enumerate() { put(VIRTUAL + field, flat(values, documents)); }
+    }
+    if let Some(flows) = d.flows {
+        let packed = flows.dims()[1];
+        let flow = if weight.is_some() {
+            Derivative::Reduced { gradient: flows * term.sign, shape: vec![packed] }
+        } else {
+            Derivative::Active { per_document: flows * term.sign, shape: vec![packed], shared: true }
+        };
+        let index = if term.sign > 0.0 { FLOWS } else { FLOWS + 1 };
+        derivatives[index] = Some(flow);
     }
     debug_assert!(derivatives[OMEGA..OMEGA + 2].iter().all(Option::is_none));
     for idx in (BYTES..BYTES + 4).chain(BYTE_SUMS..BYTE_SUMS + 4) {
@@ -1193,7 +1192,7 @@ fn derivatives_from_messages(call: &ChainCall, likelihood: &Likelihood, input_sh
             derivatives[idx] = Some(Derivative::Zero { shape: input_shapes[idx].clone() });
         }
     }
-    (value.expect("a term"), derivatives)
+    (log_z * term.sign, derivatives)
 }
 
 fn record<B: Backend, C: CheckpointStrategy>(inputs: Vec<FloatTensor<Autodiff<B, C>>>, likelihood: Arc<Likelihood>)
@@ -1203,10 +1202,10 @@ fn record<B: Backend, C: CheckpointStrategy>(inputs: Vec<FloatTensor<Autodiff<B,
     match LikelihoodBackward.prepare::<C>(guards).compute_bound().stateful() {
         OpsKind::Tracked(prep) => {
             #[cfg(test)]
-            if likelihood.shared_condition.as_ref().is_some_and(|shared| shared.lock().expect("paired condition cache").eager_reference) {
+            if matches!(likelihood.gradient, LikelihoodGradient::EagerReference) {
                 let shapes = primitives.iter().map(|t| burn::backend::TensorMetadata::shape(t).to_vec()).collect::<Vec<_>>();
-                let call = rebuild::<B>(primitives, &likelihood);
-                let (value, derivatives) = derivatives_from_messages(&call, &likelihood, &shapes, None, None);
+                likelihood.call.context::<B>(primitives);
+                let (value, derivatives) = derivatives_from_messages(&likelihood, &shapes, None, None);
                 return prep.finish(LikelihoodTape::EagerReference(derivatives), primitive::<B, 1>(value));
             }
             let (value, messages) = keep_messages::<B>(primitives, likelihood);
@@ -1218,18 +1217,4 @@ fn record<B: Backend, C: CheckpointStrategy>(inputs: Vec<FloatTensor<Autodiff<B,
 
 impl<B: Backend, C: CheckpointStrategy> LikelihoodOps for Autodiff<B, C> where DispatchTensor: DispatchKindConversion<B> {
     chain_likelihood!(|inputs, likelihood| record::<B, C>(inputs, likelihood));
-}
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-#[should_panic(expected = "one byte law and bank set for all likelihood terms")]
-fn wave4a_likelihood_rejects_mixed_term_conditions_cpu() {
-    let call = crate::chain_oracle::Toy::random(149,1,2,1,2,1,false).call(&Device::cpu());
-    let hidden = vec![ChainEvidence::hidden(1)];
-    let mut revealed = hidden.clone();
-    revealed[0].fields[0][RELATION] = FieldEvidence::Values(vec![1]);
-    call.likelihood(vec![
-        Term { evidence: hidden.clone(), condition: hidden, sign: 1.0 },
-        Term { evidence: revealed.clone(), condition: revealed, sign: -1.0 },
-    ],true,false);
 }

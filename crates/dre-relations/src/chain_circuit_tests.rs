@@ -534,7 +534,9 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
     target[0].fields[1][2]=FieldEvidence::EndpointValues(vec![point(5,0)]); // NONE
     target[1].fields[0][0]=values(&[1]);
     target[1].fields[0][4]=FieldEvidence::EndpointValues(vec![point(3,1),point(4,0)]);
-    let run=|dense:bool, gamma:f32| {
+    let mut forward = condition.clone();
+    forward[0].fields[1][RELATION] = values(&[1]);
+    let run=|dense:bool, paired:bool, gamma:f32| {
         let context=SourcePointerContext::new(&plan,input([1,5,4],0.7),&source,Tensor::zeros([4],&device)).unwrap();
         let reference=FieldReference::new(&plan,&context).unwrap();
         let factors:[_;4]=std::array::from_fn(|f|input([1,3,reference.maximum_support()],f as f32+0.9));
@@ -586,11 +588,19 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
         laws.push(host(posterior.log_relation));
         laws.extend(posterior.log_endpoints.map(host));
         laws.push(host(call.documents_subset(&[0]).log_evidence(&condition[..1])));
-        let loss=call.event_nll(&target,&condition);
+        let (loss, extra) = if paired {
+            let (loss, extra, _) = call.training_event_nll(&target, &condition, Some((&forward, &[0])));
+            (loss, extra.expect("forward event"))
+        } else {
+            let extra = call.event_nll(&forward, &condition)
+                .mask_fill(crate::plan::boolean(vec![false, true], [2], &device), 0.0);
+            (call.event_nll(&target, &condition), extra)
+        };
         let z=call.log_evidence(&condition);
         laws.push(host(loss.clone()));
         laws.push(host(z.clone()));
-        let grads=(loss.sum()+z.sum()*0.37).backward();
+        laws.push(host(extra.clone()));
+        let grads=(loss.sum()+z.sum()*0.37+extra.sum()*0.59).backward();
         let mut gd=factors.each_ref().map(|factor|host(factor.grad(&grads).unwrap())).to_vec();
         assert!(gd.iter().all(|field|field.iter().any(|&value| value != 0.0)));
         gd.push(host(byte_query.grad(&grads).unwrap()));
@@ -598,15 +608,25 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
         (laws,gd)
     };
     for gamma in [1.0,0.37] {
-        let (sparse, sparse_grad)=run(false,gamma);
-        let (dense, dense_grad)=run(true,gamma);
+        let (sparse, sparse_grad)=run(false,false,gamma);
+        let (dense, dense_grad)=run(true,false,gamma);
         assert_eq!(sparse,dense);
-        assert_eq!(sparse_grad.len(),dense_grad.len());
-        for (field,(sparse,dense)) in sparse_grad.iter().zip(&dense_grad).enumerate() {
-            assert_eq!(sparse.len(),dense.len());
-            for (index,(&sparse,&dense)) in sparse.iter().zip(dense).enumerate() {
-                assert!((sparse-dense).abs()<=1e-6,
-                    "gradient {field}[{index}] at gamma={gamma}: {sparse} vs {dense}");
+        let (paired, paired_grad) = run(false,true,gamma);
+        assert_eq!(paired.len(), sparse.len());
+        for (paired, sparse) in paired.iter().zip(&sparse) {
+            assert_eq!(paired.len(), sparse.len());
+            for (&paired, &sparse) in paired.iter().zip(sparse) {
+                if paired != sparse { close(paired, sparse); }
+            }
+        }
+        for (reference, tolerance) in [(&dense_grad, 1e-6), (&paired_grad, 2e-6)] {
+            assert_eq!(sparse_grad.len(),reference.len());
+            for (field,(sparse,reference)) in sparse_grad.iter().zip(reference).enumerate() {
+                assert_eq!(sparse.len(),reference.len());
+                for (index,(&sparse,&reference)) in sparse.iter().zip(reference).enumerate() {
+                    assert!((sparse-reference).abs() <= tolerance,
+                        "gradient {field}[{index}] at gamma={gamma}: {sparse} vs {reference}");
+                }
             }
         }
     }

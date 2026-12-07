@@ -307,7 +307,7 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
                 else {b[table_doc*b.stride(0)+middle*b.stride(1)+last*b.stride(2)]};
             if fixed>f32::cast_from(f32::NEG_INFINITY) {
                 let v=if comptime!(left) {last} else {middle};
-                let extent=if comptime!(left) {b.shape(1)} else {a.shape(1)};
+                let extent=if comptime!(left) {b.shape(2)} else {a.shape(1)};
                 for other in 0usize..extent {
                     let q=if comptime!(left) {middle} else {other};
                     let z=if comptime!(left) {other} else {last};
@@ -316,7 +316,7 @@ fn correction_kernel(a:&View<f32>,b:&View<f32>,mass:&View<f32>,total:&View<f32>,
                         let n=total[owner*total.stride(0)+q*total.stride(1)+z*total.stride(2)];
                         let weight=d[owner*d.stride(0)+q*d.stride(1)+z*d.stride(2)];
                         if n>f32::cast_from(f32::NEG_INFINITY)&&weight!=0.0f32 {
-                            let term=if comptime!(left) {fixed+b[table_doc*b.stride(0)+z*b.stride(1)+v*b.stride(2)]}
+                            let term=if comptime!(left) {fixed+b[table_doc*b.stride(0)+v*b.stride(1)+z*b.stride(2)]}
                                 else {fixed+a[owner*a.stride(0)+q*a.stride(1)+v*a.stride(2)]};
                             let log_share=term-n;
                             // A share is at most one even when the rounded total is a little low.
@@ -360,14 +360,7 @@ impl RepairOps for CubeBackend {
         let output=Self::float_empty(factor.shape(),&a.device,a.dtype.into());
         let count=factor.shape().num_elements();
         if count>0 {
-            // Adjacent left-adjoint threads vary in v. Store the repair's B
-            // slice with v contiguous, as for the right adjoint's state axis.
-            let b=if left {
-                let shape=b.shape();
-                let swapped=Self::float_swap_dims(b,1,2);
-                let flat=Self::float_reshape(swapped,Shape::new([shape.num_elements()]));
-                Self::float_reshape(flat,Shape::new([shape[0],shape[2],shape[1]]))
-            } else {b};
+            // Read the original table strides only for entries that need repair.
             let address=crate::cube_address::circuit_address_type([&a,&b,&mass,&total,&d,&factor,&gemm,&minimum,&output]);
             correction_kernel::launch(&a.client,grid(&a,count),CubeDim::new_1d(256),address,
                 a.clone().into_tensor_arg(),b.into_tensor_arg(),mass.into_tensor_arg(),total.into_tensor_arg(),d.into_tensor_arg(),

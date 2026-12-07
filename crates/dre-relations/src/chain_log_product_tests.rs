@@ -138,6 +138,51 @@ fn range_repair_values_adjoints_and_counts_cpu(){cases(&Device::ndarray());cases
 #[test]
 fn range_repair_values_adjoints_and_counts_gpu(){cases(&dre_core::gpu_device());}
 
+fn strided_document_tables(device: &Device) {
+    let a = tensor(vec![
+        0.0, -160.0, -125.0, -190.0, -140.0,
+        -140.0, 0.0, -155.0, -170.0, -130.0,
+        -135.0, -120.0, 0.0, -165.0, -145.0,
+        -195.0, -140.0, -175.0, 0.0, -133.0,
+    ], [2, 2, 5], device);
+    let entry = |doc, value, column| {
+        if value == column { doc as f32 * -4.0 }
+        else { -100.0 - (doc * 8 + value * 4 + column) as f32 }
+    };
+    let dense = (0..3).flat_map(|doc| (0..7).flat_map(move |value|
+        (0..5).map(move |column| entry(doc, value, column)))).collect();
+    let transposed = (1..3).flat_map(|doc| (1..4).flat_map(move |column|
+        (1..6).map(move |value| entry(doc, value, column)))).collect();
+    let tables = [tensor(dense, [3, 7, 5], device).slice([1..3, 1..6, 1..4]),
+        tensor(transposed, [2, 3, 5], device).swap_dims(1, 2)];
+    let d = tensor(vec![0.4, -0.5, 0.75, -0.25, 0.8, 0.3, -0.6, 0.9, 0.1, 0.0, -1.0, 0.7],
+        [2, 2, 3], device);
+    let (expected, da, db) = oracle(&a, &tables[0], &d);
+    for b in tables {
+        let (value, repairs) = counted(a.clone(), b.clone());
+        assert_eq!(repairs, vec![0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]);
+        close(&value, &expected, 1e-5);
+        let total = log_product(a.clone(), b.clone());
+        let (left, right) = log_product_derivative_with_total(a.clone(), b, d.clone(), total);
+        close(&host(left), &da, 2e-4);
+        close(&host(right), &db, 2e-4);
+    }
+}
+
+#[test]
+fn range_repair_strided_document_tables_cpu() {
+    strided_document_tables(&Device::ndarray());
+    strided_document_tables(&Device::cpu());
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn range_repair_strided_document_tables_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    strided_document_tables(&dre_core::gpu_device());
+}
+
 #[test]
 fn shared_table_and_saved_totals_keep_rare_and_padded_rows_cpu() {
     let device=Device::ndarray();
