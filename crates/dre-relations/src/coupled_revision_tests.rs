@@ -9,7 +9,7 @@ use crate::chain_circuit::{
 };
 use crate::chain_oracle::{Toy, Tuple};
 use crate::coupled_revision::{
-    RepeatPenalty as Repeat, UnitEvent as Event, UnitKind as Unit, WeightedPass,
+    RepeatPenalty as Repeat, StrengthPartitions, UnitEvent as Event, UnitKind as Unit, WeightedPass,
 };
 use crate::field_state::FieldReference;
 use crate::plan::{SlotPlan, float};
@@ -368,11 +368,8 @@ fn device() -> Device {
     Device::ndarray()
 }
 
-#[test]
-fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
+fn weighted_query_fixture() -> (Fixture, ChainEvidence, Vec<Repeat>) {
     let fixture = Fixture::new(2);
-    let device = device();
-    let (call, reference) = fixture.call(&device, 1);
     let mut evidence = fixture.evidence();
     evidence.ordered_endpoints = true;
     evidence.set_slot_endpoint_pairs(0, 0, pairs(&[(0, 1), (0, 2)]));
@@ -397,6 +394,13 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
             strength: 0.75,
         },
     ];
+    (fixture, evidence, repeats)
+}
+
+#[test]
+fn weighted_canonical_and_physical_alias_marginals_match_fp64_cpu() {
+    let (fixture, evidence, repeats) = weighted_query_fixture();
+    let (call, reference) = fixture.call(&device(), 1);
     let oracle = Oracle::new(&fixture.toy, &evidence);
     let pass = WeightedPass::new(&call, std::slice::from_ref(&evidence), &[repeats.clone()]);
     close(
@@ -440,13 +444,21 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
             }
         }
     }
+}
+
+#[test]
+fn weighted_grouped_and_role_union_queries_match_fp64_cpu() {
+    let (fixture, evidence, repeats) = weighted_query_fixture();
+    let (call, _) = fixture.call(&device(), 1);
+    let oracle = Oracle::new(&fixture.toy, &evidence);
+    let pass = WeightedPass::new(&call, std::slice::from_ref(&evidence), &[repeats.clone()]);
     let allowed_fact = event(
         1,
         Unit::WholeFact,
         Some(1),
         [Some(0), Some(1), Some(0), Some(1)],
     );
-    let queries = vec![old_subject.clone(), allowed_fact.clone()];
+    let queries = vec![repeats[0].event.clone(), allowed_fact];
     let answer = pass.grouped_alone_and_dependence(&[queries.clone()]);
     let standalone = pass.alone_log_probabilities(&[queries.clone()]);
     assert_eq!(standalone, answer.alone);
@@ -506,6 +518,14 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
     assert_eq!(absent_answer.alone[0][0], f64::NEG_INFINITY);
 }
 
+fn strength_at_slot(
+    pass: &WeightedPass,
+    repeat: &Event,
+    gold: &Event,
+) -> Option<StrengthPartitions> {
+    pass.strength_partitions(&[vec![(repeat.clone(), gold.clone())]])[0][0]
+}
+
 #[test]
 fn h162_log_weights_preserve_extreme_and_empty_singletons_cpu() {
     let fixture = Fixture::new(1);
@@ -537,19 +557,19 @@ fn h162_log_weights_preserve_extreme_and_empty_singletons_cpu() {
             oracle.log_mass(&repeats, |_| true),
             "finite singleton log mass",
         );
-        let answer = pass.strength(0, &old, &old).unwrap();
+        let answer = strength_at_slot(&pass, &old, &old).unwrap();
         close(
-            answer.repeat_probability,
+            answer.repeat_log_probability.exp(),
             1.0,
             "singleton repeat probability",
         );
         close(
-            answer.gold_repeat_probability,
+            answer.repeat_given_gold_log_probability.exp(),
             1.0,
             "singleton gold repeat probability",
         );
-        close(answer.nll, 0.0, "singleton NLL");
-        close(answer.gradient, 0.0, "singleton gradient");
+        close(answer.single_unit_nll(), 0.0, "singleton NLL");
+        close(answer.detached_gradient(), 0.0, "singleton gradient");
         let incompatible = event(
             0,
             Unit::WholeFact,
@@ -560,7 +580,7 @@ fn h162_log_weights_preserve_extreme_and_empty_singletons_cpu() {
             }),
             [None; 4],
         );
-        assert!(pass.strength(0, &old, &incompatible).is_none());
+        assert!(strength_at_slot(&pass, &old, &incompatible).is_none());
     }
 }
 
@@ -598,28 +618,27 @@ fn h162_strength_gradient_matches_fp64_and_finite_differences_cpu() {
     assert!(oracle_repeat > 0.0 && oracle_repeat < 1.0);
     let oracle_gradient = oracle_gold_repeat - oracle_repeat;
     let measure = |value| {
-        WeightedPass::new(&call, &[evidence.clone()], &[repeats(value)])
-            .strength(0, &old, &gold)
-            .unwrap()
+        let pass = WeightedPass::new(&call, std::slice::from_ref(&evidence), &[repeats(value)]);
+        strength_at_slot(&pass, &old, &gold).unwrap()
     };
     let measured = measure(strength);
     close(
-        measured.nll,
+        measured.single_unit_nll(),
         oracle_total - oracle_gold,
         "single-unit gold NLL",
     );
     close(
-        measured.repeat_probability,
+        measured.repeat_log_probability.exp(),
         oracle_repeat,
         "base repeat probability",
     );
     close(
-        measured.gold_repeat_probability,
+        measured.repeat_given_gold_log_probability.exp(),
         oracle_gold_repeat,
         "gold repeat probability",
     );
     close(
-        measured.gradient,
+        measured.detached_gradient(),
         oracle_gradient,
         "analytic strength gradient",
     );
@@ -627,8 +646,8 @@ fn h162_strength_gradient_matches_fp64_and_finite_differences_cpu() {
     // A symmetric step near the cube root of FP32 epsilon limits cancellation
     // and truncation. Each log-partition third derivative has magnitude <= 1.
     let step = f32::EPSILON.cbrt();
-    let lower = measure(strength - step).nll;
-    let upper = measure(strength + step).nll;
+    let lower = measure(strength - step).single_unit_nll();
+    let upper = measure(strength + step).single_unit_nll();
     let width = f64::from((strength + step) - (strength - step));
     let finite_difference = (upper - lower) / width;
     let oracle_nll = |value| {
@@ -639,15 +658,15 @@ fn h162_strength_gradient_matches_fp64_and_finite_differences_cpu() {
     let truncation = f64::from(step).powi(2) / 3.0;
     assert!((oracle_difference - oracle_gradient).abs() <= truncation);
     assert!(
-        (finite_difference - measured.gradient).abs()
+        (finite_difference - measured.detached_gradient()).abs()
             <= truncation
                 + (roundoff(lower) + roundoff(upper)) / width
-                + roundoff(measured.gradient)
+                + roundoff(measured.detached_gradient())
     );
 
     let conflicting_gold = event(0, Unit::SubjectPair, None, [Some(1), Some(2), None, None]);
     let pass = WeightedPass::new(&call, &[evidence], &[original]);
-    assert!(pass.strength(0, &old, &conflicting_gold).is_none());
+    assert!(strength_at_slot(&pass, &old, &conflicting_gold).is_none());
 }
 
 #[test]
@@ -816,19 +835,23 @@ fn h162_grouped_pass_count_follows_unit_types_cpu() {
     }
 }
 
-#[test]
-fn h162_tiny_complement_and_absent_old_event_cpu() {
+fn rare_alternative_fixture() -> (Fixture, ChainEvidence) {
     let mut fixture = Fixture::new(1);
-    let device = device();
     // The alternate start has about exp(-40) times the unweighted mass of
     // the old start. Subtracting nearly equal FP32 masses loses the alternate.
     fixture.toy.potential[1][0][0] = 0.0;
     fixture.toy.potential[1][0][1] = -40.0;
-    let (call, _) = fixture.call(&device, 1);
     let mut evidence = ChainEvidence::hidden(1);
     evidence.fields[0][0] = FieldEvidence::Values(vec![1]);
     evidence.set_slot_endpoint_pairs(0, 0, vec![[POINTS[0], POINTS[3]], [POINTS[2], POINTS[3]]]);
     evidence.set_slot_endpoint_pairs(0, 1, vec![[POINTS[0], POINTS[3]]]);
+    (fixture, evidence)
+}
+
+#[test]
+fn tiny_complement_matches_fp64_cpu() {
+    let (fixture, evidence) = rare_alternative_fixture();
+    let (call, _) = fixture.call(&device(), 1);
     let oracle = Oracle::new(&fixture.toy, &evidence);
     let old = event(0, Unit::SubjectPair, None, [Some(0), None, None, None]);
     let alternate = event(0, Unit::SubjectPair, None, [Some(1), None, None, None]);
@@ -864,7 +887,12 @@ fn h162_tiny_complement_and_absent_old_event_cpu() {
         alternate_score.exp() > 0.99,
         "the rare legal alternative dominates after weighting"
     );
+}
 
+#[test]
+fn absent_repeat_leaves_gold_nll_and_gradient_unchanged_cpu() {
+    let (fixture, mut evidence) = rare_alternative_fixture();
+    let (call, _) = fixture.call(&device(), 1);
     evidence.absent.push(TupleSet {
         relations: vec![1],
         subjects: vec![[POINTS[0], POINTS[3]]],
@@ -885,7 +913,7 @@ fn h162_tiny_complement_and_absent_old_event_cpu() {
     let baseline = WeightedPass::new(&call, &[evidence.clone()], &[vec![]]);
     let revised = WeightedPass::new(
         &call,
-        &[evidence],
+        std::slice::from_ref(&evidence),
         &[vec![Repeat {
             event: banned.clone(),
             strength: 900.0,
@@ -896,12 +924,69 @@ fn h162_tiny_complement_and_absent_old_event_cpu() {
         host(baseline.log_evidence())[0],
         "zero-mass repeat",
     );
-    let strength = revised.strength(0, &banned, &gold).unwrap();
-    close(strength.repeat_probability, 0.0, "absent repeat support");
+    let strength = strength_at_slot(&revised, &banned, &gold).unwrap();
+    let oracle = Oracle::new(&fixture.toy, &evidence);
     close(
-        strength.gold_repeat_probability,
+        strength.single_unit_nll(),
+        -oracle.log_probability(&[], |s| matches(&gold, s)),
+        "gold NLL with an impossible repeat",
+    );
+    close(
+        strength.repeat_log_probability.exp(),
+        0.0,
+        "absent repeat support",
+    );
+    close(
+        strength.repeat_given_gold_log_probability.exp(),
         0.0,
         "absent repeat inside gold",
     );
-    close(strength.gradient, 0.0, "absent repeat gradient");
+    close(strength.detached_gradient(), 0.0, "absent repeat gradient");
+}
+
+#[test]
+fn batched_strength_targets_keep_other_slots_in_the_weighted_context_cpu() {
+    let fixture = Fixture::new(2);
+    let (call, _) = fixture.call(&device(), 1);
+    let evidence = fixture.evidence();
+    let oracle = Oracle::new(&fixture.toy, &evidence);
+    let targets = vec![
+        (
+            event(0, Unit::SubjectPair, None, [Some(0), Some(1), None, None]),
+            event(0, Unit::SubjectPair, None, [Some(0), Some(2), None, None]),
+        ),
+        (
+            event(1, Unit::WholeFact, Some(0), [None; 4]),
+            event(1, Unit::WholeFact, Some(1), [None; 4]),
+        ),
+    ];
+    let repeats = vec![
+        Repeat {
+            event: targets[0].0.clone(),
+            strength: 1.25,
+        },
+        Repeat {
+            event: targets[1].0.clone(),
+            strength: 0.625,
+        },
+    ];
+    let pass = WeightedPass::new(&call, &[evidence], &[repeats.clone()]);
+    let answers = pass.strength_partitions(std::slice::from_ref(&targets));
+    for ((repeat, gold), answer) in targets.iter().zip(&answers[0]) {
+        let answer = answer.unwrap();
+        let base_log_prob = oracle.log_probability(&repeats, |s| matches(repeat, s));
+        let gold_log_prob = oracle.log_probability(&repeats, |s| matches(gold, s));
+        let joint_log_prob =
+            oracle.log_probability(&repeats, |s| matches(repeat, s) && matches(gold, s));
+        close(
+            answer.detached_gradient(),
+            (joint_log_prob - gold_log_prob).exp() - base_log_prob.exp(),
+            "slot-local gradient in weighted context",
+        );
+        close(
+            answer.single_unit_nll(),
+            -gold_log_prob,
+            "slot-local gold NLL in weighted context",
+        );
+    }
 }

@@ -1,7 +1,7 @@
 //! Exact repeat penalties on the compact chain and ordered slot programs.
 use super::*;
 use crate::chain_partial::WeightedBranch;
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum UnitKind {
@@ -56,12 +56,25 @@ pub struct Grouped {
     pub backward_sweeps: usize,
 }
 
-#[derive(Clone, Debug)]
-pub struct Strength {
-    pub nll: f64,
-    pub gradient: f64,
-    pub repeat_probability: f64,
-    pub gold_repeat_probability: f64,
+/// Detached log probability ratios for one gold target at one slot.
+#[derive(Clone, Copy, Debug)]
+pub struct StrengthPartitions {
+    gold_log_probability: f64,
+    repeat_log_probability: f64,
+    repeat_given_gold_log_probability: f64,
+}
+
+impl StrengthPartitions {
+    /// Derivative of the single-unit NLL with respect to the repeat penalty.
+    /// Use this value as a constant when differentiating the learned strength.
+    pub fn detached_gradient(&self) -> f64 {
+        self.repeat_given_gold_log_probability.exp() - self.repeat_log_probability.exp()
+    }
+
+    /// Exact single-unit gold NLL for reporting.
+    pub fn single_unit_nll(&self) -> f64 {
+        -self.gold_log_probability
+    }
 }
 
 pub struct WeightedPass {
@@ -459,17 +472,6 @@ impl WeightedPass {
             .collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn program_rows(&self) -> usize {
-        self.pass
-            .inputs
-            .programs
-            .iter()
-            .flatten()
-            .map(|program| program.sources.len())
-            .sum()
-    }
-
     fn replaced_inputs(&self, evidence: &[ChainEvidence]) -> ChainInputs {
         let pass = &self.pass;
         let reuse = std::array::from_fn(|field| {
@@ -717,18 +719,14 @@ impl WeightedPass {
         )
     }
 
-    pub fn strength(
+    /// Get each selected unit's gold, repeat, and joint masses by replacing its
+    /// slot against the current weighted prefix and suffix. Gold events in other
+    /// slots stay out of each ratio. A zero-mass gold event (including a conflict
+    /// with a supplied value) has no strength target.
+    pub fn strength_partitions(
         &self,
-        document: usize,
-        repeat: &UnitEvent,
-        gold: &UnitEvent,
-    ) -> Option<Strength> {
-        let mut paired = vec![Vec::new(); self.pass.condition.len()];
-        paired[document].push((repeat.clone(), gold.clone()));
-        self.strengths(&paired)[document].pop().flatten()
-    }
-
-    pub fn strengths(&self, paired: &[Vec<(UnitEvent, UnitEvent)>]) -> Vec<Vec<Option<Strength>>> {
+        paired: &[Vec<(UnitEvent, UnitEvent)>],
+    ) -> Vec<Vec<Option<StrengthPartitions>>> {
         let pass = &self.pass;
         assert_eq!(paired.len(), pass.condition.len());
         if paired.iter().all(Vec::is_empty) {
@@ -741,6 +739,7 @@ impl WeightedPass {
             let mut used = BTreeSet::new();
             for (repeat, gold) in events {
                 assert_eq!(repeat.slot, gold.slot);
+                assert!(gold.slot < pass.call.counts[document]);
                 assert!(used.insert(gold.slot), "use one strength target per slot");
                 selected.insert(gold.slot);
                 let repeat = repeat.compact(&pass.call, document);
@@ -755,26 +754,27 @@ impl WeightedPass {
             .each_ref()
             .map(|evidence| self.replaced_inputs(evidence));
         let slots = vec![selected.into_iter().collect::<Vec<_>>(); variants.len()];
-        let (z, masses) = self.replacements(&pass.forward, pass.right(), &variants, &slots);
+        let (normalizers, masses) =
+            self.replacements(&pass.forward, pass.right(), &variants, &slots);
+        let [repeat, gold, overlap] = masses.as_slice() else {
+            unreachable!("repeat, gold and overlap were contracted");
+        };
         paired
             .iter()
             .enumerate()
             .map(|(document, events)| {
                 events
                     .iter()
-                    .map(|(_, gold)| {
-                        let row = document * width + gold.slot;
-                        let gold_mass = masses[1][row];
-                        if !gold_mass.is_finite() || !z[document].is_finite() {
-                            return None;
-                        }
-                        let repeat_probability = (masses[0][row] - z[document]).exp();
-                        let gold_repeat_probability = (masses[2][row] - gold_mass).exp();
-                        Some(Strength {
-                            nll: z[document] - gold_mass,
-                            gradient: gold_repeat_probability - repeat_probability,
-                            repeat_probability,
-                            gold_repeat_probability,
+                    .map(|(_, target)| {
+                        let row = document * width + target.slot;
+                        let gold_mass = gold[row];
+                        let normalizer = normalizers[document];
+                        (gold_mass.is_finite() && normalizer.is_finite()).then(|| {
+                            StrengthPartitions {
+                                gold_log_probability: gold_mass - normalizer,
+                                repeat_log_probability: repeat[row] - normalizer,
+                                repeat_given_gold_log_probability: overlap[row] - gold_mass,
+                            }
                         })
                     })
                     .collect()
@@ -790,3 +790,7 @@ fn dependence_value(joint: f64, rest: f64, alone: f64) -> f64 {
         f64::INFINITY
     }
 }
+
+#[cfg(test)]
+#[path = "coupled_revision_tests.rs"]
+mod tests;

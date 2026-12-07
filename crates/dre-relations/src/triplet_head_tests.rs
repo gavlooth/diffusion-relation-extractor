@@ -125,7 +125,7 @@ fn wave5b_mixed_head_keeps_pointer_gates_and_count_logs_in_f32_cpu() {
     let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=grounding_fixture(&device,Precision::Bf16Mixed);
     let prior=[CountPriorInput::h070_document(0,0,"klue","en",30,4).unwrap()];
     let (step,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,
-        &hidden,&reference,1.0,&prior,false).unwrap();
+        &hidden,&reference,1.0,&prior).unwrap();
     for tensor in step.heads.endpoint_log_potential.iter().chain([&step.heads.relation_log_potential,
         &step.heads.initial_log_gates,&step.heads.byte_conditionals.queries,&step.heads.byte_conditionals.source]){
         assert_eq!(tensor.dtype(),DType::F32);
@@ -139,7 +139,7 @@ impl Fixture {
     fn run(&self,state:&MaskedState)->NetworkOutputs {
         let device=self.context.values.device();
         self.head.outputs(&self.plan,&self.plan.tensors(&device),&self.cache,&self.context,&self.relations,&self.domains,
-            state,&self.reference,None,None).unwrap()
+            state,&self.reference,None).unwrap()
     }
     /// Exact-looking marginals of a toy call: relation masses joint with "the slot holds a fact",
     /// endpoint masses over the source width, and P(EMPTY); each field's full law sums to one.
@@ -183,7 +183,7 @@ fn content_changes_reuses_canonical_marginals_cpu() {
     hidden.reveal(0,0,0).unwrap();
     let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
-        &domains,&hidden,&reference,1.0,&prior,false).unwrap().0;
+        &domains,&hidden,&reference,1.0,&prior).unwrap().0;
     let marginals=step.own_canonical_marginals(&hidden,&reference).unwrap();
     let expected=step.content_changes(&hidden).unwrap();
     assert!(expected[0]>0.0);
@@ -211,7 +211,7 @@ fn speed_refine_count_features_read_relation_without_alias_sums_cpu() {
     hidden.reveal(0,0,0).unwrap();
     let priors=[CountPriorInput::h070_document(0,0,"klue","en",30,4).unwrap()];
     let (step,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
-        &domains,&hidden,&reference,1.0,&priors,false).unwrap();
+        &domains,&hidden,&reference,1.0,&priors).unwrap();
     let posterior=step.own_posterior.as_ref().unwrap();
     let dense=step.call.field_marginals(posterior);
     let (empty,collisions)=count_relation_features(dense.relation,&[0,0],1,NO_RELATION).unwrap();
@@ -297,7 +297,7 @@ fn prepared_extraction_source_matches_fresh_tables_and_count_pools_cpu() {
         let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
         let slots=plan.tensors(&device);
         let run=|cache:&TripletSourceCache|head.step_with_count_inputs(&plan,&slots,cache,&context,&relations,
-            &domains,&state,&reference,temperature,&priors,false).unwrap().0;
+            &domains,&state,&reference,temperature,&priors).unwrap().0;
         let fresh=run(&cache);
         let cached=run(&prepared);
         assert_eq!(fresh.call.documents(),cached.call.documents());
@@ -388,180 +388,217 @@ fn h149_wiring_step_differentiates_neural_gates_and_excludes_intrinsic_weights_c
 }
 
 #[test]
-fn remask_logits_start_near_zero_and_reuse_the_preopening_posterior_cpu() {
-    let device=Device::cpu();
-    let fixture=fixture(&device);
-    let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture;
-    let slots=plan.tensors(&device);
-    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
-    let first=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap().0;
-    assert!(first.remask_logits.is_none());
-    let marginals=first.own_canonical_marginals(&hidden,&reference).unwrap();
-    hidden.record_call(&first,&marginals,&[],&[0]);
-    hidden.reveal(1,0,0).unwrap();
-    let (revised,pass)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,true).unwrap();
-    let logits=revised.remask_logits.as_ref().unwrap();
-    assert_eq!(logits.dims(),[1,2,CHAIN_FIELDS]);
-    assert!(values(logits).iter().all(|&logit|logit.is_finite()&&logit.abs()<0.1));
-    let evidence=hidden.to_chain_evidence(revised.call.documents());
-    let pass=pass.unwrap();
-    let held=hidden.held_rows(&revised);
-    let scores=revised.call.held_log_probabilities(&pass,&held).unwrap();
-    assert_eq!(scores[0][0],[None;CHAIN_FIELDS]);
-    assert!(scores[0][1][0].is_some_and(|score|score.is_finite()&&score<=0.0));
-    let pair=held_margin_pairs(&revised,&hidden,&pass,&held,Some(&[1]),None).unwrap().0[CHAIN_FIELDS].unwrap();
-    assert!((f64::from(pair.0)-scores[0][1][0].unwrap()).abs()<1e-5);
-    let from_step=revised.own_canonical_marginals(&hidden,&reference).unwrap();
-    let kept=revised.own_posterior.as_ref().expect("pre-opening posterior");
-    assert_eq!(kept.evidence(),evidence.as_slice());
-    let from_kept=revised.call.canonical_marginals(kept,&reference).unwrap();
-    assert_eq!(values(&from_step.log_relation),values(&from_kept.log_relation));
-    for (actual,expected) in from_step.log_endpoints.iter().zip(&from_kept.log_endpoints) {
-        assert_eq!(values(actual),values(expected));
-    }
-    assert_eq!(held_remask_features(f64::NEG_INFINITY),[-1.0,0.0]);
-    assert_eq!(held_remask_features(0.0),[0.0,0.0]);
-    assert_eq!(held_remask_features(1e-7),[0.0,0.0]);
-    close_named("half-probability event entropy",&held_remask_features(-2.0_f64.ln())[1..],&[2.0_f32.ln()],1e-6);
+fn revision_choice_uses_legal_positive_gain_and_keeps_canonical_ties_cpu() {
+    let device=Device::ndarray();
+    let Fixture {mut hidden,reference,domains,..}=fixture(&device);
+    assert_eq!(legal_revision_actions(&hidden,0),[false;3]);
+    assert_eq!(legal_revision_actions(&hidden,2),[false;3]);
+    let point=PointerEndpoint {token:0,byte_offset:0};
+    hidden=hidden.with_supplied(&[Some(FieldConstraint {
+        values:FieldAssignment {relation:0,endpoints:[point;4]},known:[true,true,false,false,false],
+    }),None],&reference,&domains).unwrap();
+    assert_eq!(legal_revision_actions(&hidden,0),[false;3]);
+    hidden.reveal(0,2,reference.boundary_index(0,1).unwrap()).unwrap();
+    hidden.reveal(1,RELATION,NO_RELATION).unwrap();
+    assert_eq!(legal_revision_actions(&hidden,0),[true,false,true]);
+    assert_eq!(legal_revision_actions(&hidden,1),[false,false,true]);
+    assert_eq!(select_coupled_action([0.0,2.0,-0.5],[true,false,true]).unwrap(),CoupledAction::Keep);
+    assert_eq!(select_coupled_action([1.0,2.0,1.0],[true,false,true]).unwrap(),CoupledAction::SubjectPair);
+    assert_eq!(select_coupled_action([1.0,2.0,3.0],[true,true,true]).unwrap(),CoupledAction::WholeFact);
+    assert!(select_coupled_action([1.0,f32::NAN,0.0],[true,true,false]).is_err());
 }
 
 #[test]
-fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
-    use burn::module::Module;
+fn revision_features_are_compact_and_the_losses_only_train_revision_parameters_cpu() {
+    let device=Device::cpu().autodiff();
+    let mut fixture=fixture(&device);
+    let context=SourcePointerContext::new(&fixture.plan,fixture.context.h_final.clone(),&[
+        crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"aéx   ",token_offsets:&[(0,3),(3,4)]},
+    ],fixture.head.pointer_head.none.val()).unwrap();
+    let reference=FieldReference::new(&fixture.plan,&context).unwrap();
+    let mut state=MaskedState::hidden(&fixture.plan,&fixture.domains,&reference,LABELS,NO_RELATION).unwrap();
+    let mut step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(&device),&fixture.cache,&context,
+        &fixture.relations,&fixture.domains,&state,&reference,1.0).unwrap();
+    let point=PointerEndpoint {token:0,byte_offset:3};
+    state=state.with_supplied(&[Some(FieldConstraint {
+        values:FieldAssignment {relation:0,endpoints:[point;4]},known:[true,true,false,false,false],
+    }),None],&reference,&fixture.domains).unwrap();
+    state.reveal(0,2,reference.boundary_index(0,1).unwrap()).unwrap();
+    state.reveal(1,RELATION,NO_RELATION).unwrap();
+    step.hidden=float(vec![11.0,12.0,21.0,22.0],[1,2,2],&device).require_grad();
+    step.revealed=float(vec![1.0,1.0,1.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0],[1,2,5],&device);
+    let input_strength=float(vec![0.0,0.0,0.0,0.1,0.2,0.0,0.0,0.0,0.0,0.0],[1,2,5],&device).require_grad();
+    step.soft_mask_strength=Some(input_strength.clone());
+    let mut mask=fixture.soft_mask(&fixture.marginals(),&step.heads.byte_conditionals);
+    mask.entropy=Tensor::ones([1,2,5],&device).require_grad();
+    let input_entropy=mask.entropy.clone();
+    state=state.with_soft_mask(mask);
+    let mut prior=CountPriorInput::h070_document(0,0,"klue","en",7,4).unwrap();
+    prior.context.level=0.4;
+    prior.context.call=3;
+    let priors=[prior];
+    let features=revision_features(&step,&state,&[0,1],&priors).unwrap();
+    assert_eq!(features.dims(),[2,2+REVISION_FEATURES]);
+    close_named("detached feature order",&values(&features),&[
+        11.0,12.0, 1.0,1.0,1.0,0.0,0.0, 1.0,1.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.1,0.2,
+        0.0,0.0,0.0,1.0,1.0, 0.0,-2.0/7.0,0.0,0.4,4.0_f32.ln(),
+        21.0,22.0, 1.0,0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,0.0,
+        0.0,1.0,1.0,1.0,1.0, 0.0,0.0,0.0,0.4,4.0_f32.ln(),
+    ],1e-6);
+    assert!(fixture.head.revision_for_owners(&step,&state,&[1,0],&priors).is_err());
 
-    let device = Device::cpu().autodiff();
-    device.seed(79);
-    let mut head = TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
-        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).init(&device);
-    for weight in [&mut head.remask_out.weight, &mut head.count_output.weight] {
-        let dims = weight.dims();
-        let weights = (0..dims[0]*dims[1]).map(|index| (index as f32 * 0.3).sin() * 0.1).collect();
-        set(weight, float(weights, dims, &device));
-    }
-    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[2,2],2), &device);
-    let plan = SlotPlan::queries(&layout.host, &[vec![3],vec![2]]).unwrap();
-    let source = float(vec![-1.0,0.2,1.0,-0.3, -0.5,0.4,0.8,-0.1], [2,2,2], &device);
-    let relations = float(vec![0.1,0.2,0.3,0.4,0.5,0.6], [3,2], &device);
-    let domains = RelationDomains::all(&plan, LABELS, NO_RELATION, &device);
-    let priors = std::array::from_fn::<_,2,_>(|row| {
-        let mut prior = CountPriorInput::h070_document(row,0,"klue","en",100,5).unwrap();
-        prior.context.level = 0.5;
-        prior
-    });
-    let selected = [1,4];
-    let score = float(vec![0.0,1.0,0.0,0.0,-1.0,0.0], [2,3,1], &device);
-    let run = |compact, dense_reference| {
-        let head = head.clone().fork(&device);
-        let context = SourcePointerContext::new(&plan, source.clone(), &[
-            crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
-            crate::pointer::SourcePointerDocument{row:1,document:0,first_token:0,text:"cd",token_offsets:&[(0,1),(1,2)]},
-        ], head.pointer_head.none.val()).unwrap();
-        let reference = FieldReference::new(&plan,&context).unwrap();
-        let mut state = MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
-        let cache = head.prepare(source.clone(),source.clone(),None,&layout);
-        let slots = plan.tensors(&device);
-        let first = head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
-        let marginals = first.own_canonical_marginals(&state,&reference).unwrap();
-        state.record_call(&first,&marginals,&[],&[0,1]);
-        state.reveal(0,0,1).unwrap();
-        state.reveal(1,0,0).unwrap();
-        state.reveal(4,0,1).unwrap();
-        for owner in selected {
-            for (endpoint,byte) in [1,2,0,1].into_iter().enumerate() {
-                state.reveal(owner,endpoint+1,reference.boundary_index(owner,byte).unwrap()).unwrap();
-            }
-        }
-        let (pre,pass) = if dense_reference {
-            head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,
-                &state,&reference,1.0,&priors,false)
-        } else if compact {
-            head.step_with_count_inputs_for_remask_owners(&plan,&slots,&cache,&context,&relations,&domains,
-                &state,&reference,1.0,&priors,&selected)
-        } else {
-            head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,1.0,&priors,true)
-        }.unwrap();
-        let logits = if dense_reference {
-            let held=state.held_rows(&pre);
-            let [rows,queries,_]=pre.hidden.dims();
-            let mut at=held.held.clone();
-            let mut owners=Vec::new();
-            for (document,flags) in pre.call.documents().iter().zip(&mut at) {
-                let mut selected_owners=Vec::new();
-                for (&slot,flags) in document.slots.iter().zip(flags) {
-                    let owner=document.row*queries+slot;
-                    if !selected.contains(&owner) {flags.fill(false);}
-                    selected_owners.push(owner);
-                }
-                owners.push(selected_owners);
-            }
-            let mut pairs=vec![None;rows*queries*CHAIN_FIELDS];
-            for (field,laws) in pass.unwrap().left_out_canonical_marginals(&at,&held,&reference).unwrap() {
-                let log_mass=if field==RELATION {&laws.log_relation} else {&laws.log_endpoints[field-1]};
-                let width=log_mass.dims()[2];
-                let values=values(log_mass);
-                for (flags,owners) in at.iter().zip(&owners) {
-                    for (flags,&owner) in flags.iter().zip(owners) {
-                        if !flags[field] {continue;}
-                        let held=state.revealed_indices()[owner][field].unwrap();
-                        let row=&values[owner*width..(owner+1)*width];
-                        let alternative=row.iter().copied().enumerate().filter(|&(value,_)|value!=held)
-                            .map(|(_,mass)|mass).fold(f32::NEG_INFINITY,f32::max);
-                        pairs[owner*CHAIN_FIELDS+field]=Some((row[held],alternative));
-                    }
-                }
-            }
-            head.remask_logits_from_pairs(&pre,&state,Some(&selected),pairs).unwrap()
-        } else {
-            pre.remask_logits.unwrap()
-        };
-        assert_eq!(logits.dims(),[2,3,CHAIN_FIELDS]);
-        let logits_host = values(&logits);
-        let laws = pre.missing_count_laws.unwrap();
-        let count_host = laws.iter().map(|law| values(&law.log_probabilities)).collect::<Vec<_>>();
-        let revision = (softplus(logits * score.clone(),1.0) * score.clone().abs()).sum();
-        let count_nll = Tensor::cat(laws.into_iter().map(|law| law.log_probabilities.slice([0..1])).collect(),0).sum().neg();
-        let grads = (revision + count_nll).backward();
-        let layers = [&head.remask_in,&head.remask_hidden,&head.remask_out,&head.count_doc_pool,&head.count_slot_pool];
-        let gradients = layers.into_iter().map(|layer| (
-            values(&layer.weight.grad(&grads).expect("weight gradient")),
-            values(&layer.bias.as_ref().unwrap().grad(&grads).expect("bias gradient")),
-        )).collect::<Vec<_>>();
-        (logits_host,count_host,gradients)
-    };
+    let initial=fixture.head.revision_for_owners(&step,&state,&[0],&priors).unwrap();
+    assert_eq!(values(&initial.gains),[0.0;3]);
+    close_named("initial penalties",&values(&initial.strengths),&[2.0_f32.ln();3],1e-6);
+    let grads=initial.strengths.sum().backward();
+    let bias=fixture.head.revision_out.bias.as_ref().unwrap();
+    close_named("first strength bias gradients",&values(&bias.grad(&grads).unwrap()),&[0.0,0.0,0.0,0.5,0.5,0.5],1e-6);
 
-    let (full,full_counts,full_gradients) = run(false,false);
-    let (compact,compact_counts,compact_gradients) = run(true,false);
-    let (dense,dense_counts,dense_gradients) = run(true,true);
-    let close_dense = |name: &str, actual: &[f32], expected: &[f32]| {
-        assert_eq!(actual.len(), expected.len(), "{name} shape");
-        for (index, (&a, &b)) in actual.iter().zip(expected).enumerate() {
-            assert!(a == b || (a - b).abs() <= 1e-5, "{name}[{index}]: {a} vs {b}");
-        }
-    };
-    close_dense("dense reference revision logits",&compact,&dense);
-    for (owner,(actual,expected)) in compact.chunks_exact(CHAIN_FIELDS).zip(full.chunks_exact(CHAIN_FIELDS)).enumerate() {
-        if selected.contains(&owner) {
-            close_named("selected revision logits",actual,expected,1e-6);
-            assert!(actual.iter().any(|&value| value != 0.0));
-        } else {
-            assert_eq!(actual,[0.0;CHAIN_FIELDS]);
+    let dims=fixture.head.revision_out.weight.dims();
+    let weights=(0..dims.into_iter().product::<usize>()).map(|i|(i as f32 * 0.3).sin()*0.1).collect();
+    set(&mut fixture.head.revision_out.weight,float(weights,dims,&device));
+    let full=fixture.head.revision_for_owners(&step,&state,&[0,1],&priors).unwrap();
+    let selected=fixture.head.revision_for_owners(&step,&state,&[1],&priors).unwrap();
+    close_named("selected gain",&values(&selected.gains),&values(&full.gains)[3..],1e-6);
+    close_named("selected strength",&values(&selected.strengths),&values(&full.strengths)[3..],1e-6);
+    let grads=(selected.gains.sum()+selected.strengths.sum()).backward();
+    for layer in [&fixture.head.revision_in,&fixture.head.revision_hidden,&fixture.head.revision_out] {
+        let gradient=values(&layer.weight.grad(&grads).unwrap());
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        assert!(gradient.iter().any(|&value|value!=0.0));
+    }
+    assert!(step.hidden.grad(&grads).is_none());
+    assert!(input_strength.grad(&grads).is_none());
+    assert!(input_entropy.grad(&grads).is_none());
+}
+
+const REVISION_WIDTHS: [usize; 4] = [537, 1024, 1024, 6];
+const REVISION_PARAMETER_COUNT: usize = 1_606_662;
+
+// Evaluate the Gaussian CDF by integrating the normal density's Taylor series.
+fn normal_cdf(x: f64) -> f64 {
+    let mut term = x;
+    let mut sum = term;
+    let mut order = 0.0;
+    loop {
+        order += 1.0;
+        term *= -x * x / (2.0 * order);
+        let integrated = term / (2.0 * order + 1.0);
+        sum += integrated;
+        if integrated.abs() <= f64::EPSILON * sum.abs().max(1.0) {
+            return 0.5 + sum / std::f64::consts::TAU.sqrt();
         }
     }
-    assert_eq!(compact_counts,full_counts);
-    assert_eq!(compact_counts,dense_counts);
-    for ((weights,bias),(expected_weights,expected_bias)) in compact_gradients.iter().zip(&full_gradients) {
-        assert!(weights.iter().all(|weight| weight.is_finite()) && weights.iter().any(|&weight| weight != 0.0));
-        close_named("weight gradient",weights,expected_weights,1e-5);
-        close_named("bias gradient",bias,expected_bias,1e-5);
-    }
-    for ((weights,bias),(expected_weights,expected_bias)) in compact_gradients.iter().zip(&dense_gradients) {
-        close_dense("dense reference weight gradient",weights,expected_weights);
-        close_dense("dense reference bias gradient",bias,expected_bias);
+}
+
+fn close_fp64_revision<const D: usize>(tensor: &Tensor<D>, expected: &[f64]) {
+    let values = tensor.to_data().try_to_vec_as::<f32>().unwrap();
+    assert_eq!(values.len(), expected.len());
+    // Independent seeded signed terms accumulate rounding at the square root of the longest fan-in.
+    let tolerance = 2.0 * f64::from(f32::EPSILON) * (REVISION_WIDTHS[1] as f64).sqrt();
+    for (i, (&a, &b)) in values.iter().zip(expected).enumerate() {
+        assert!(
+            (f64::from(a) - b).abs() <= tolerance * b.abs().max(1.0),
+            "entry {i}: FP32 {a}, FP64 {b}"
+        );
     }
 }
 
 #[test]
-fn remask_warm_start_tensor_paths_and_shapes_cpu() {
+fn revision_head_forward_and_backward_match_fp64_cpu() {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    let device = Device::ndarray().autodiff();
+    let rows = 2;
+    let mut rng = StdRng::seed_from_u64(162);
+    let mut values = |n, scale: f32| -> Vec<f32> {
+        (0..n)
+            .map(|_| rng.random_range(-1.0..1.0) * scale)
+            .collect()
+    };
+    let weights: [Vec<f32>; 3] =
+        std::array::from_fn(|i| values(REVISION_WIDTHS[i] * REVISION_WIDTHS[i + 1], 1.0 / (REVISION_WIDTHS[i] as f32).sqrt()));
+    let biases: [Vec<f32>; 3] = std::array::from_fn(|i| values(REVISION_WIDTHS[i + 1], 0.1));
+    assert_eq!(
+        weights.iter().chain(&biases).map(Vec::len).sum::<usize>(),
+        REVISION_PARAMETER_COUNT
+    );
+    let mut head=TripletDenoiserConfig::new().with_circuit_states(4).with_gate_groups(GROUPS)
+        .with_graph_hidden(4).init(&device);
+    for (i, layer) in [&mut head.revision_in, &mut head.revision_hidden, &mut head.revision_out]
+        .into_iter().enumerate()
+    {
+        set(&mut layer.weight, float(weights[i].clone(), [REVISION_WIDTHS[i], REVISION_WIDTHS[i + 1]], &device));
+        set(layer.bias.as_mut().unwrap(), float(biases[i].clone(), [REVISION_WIDTHS[i + 1]], &device));
+    }
+    let layers=[&head.revision_in,&head.revision_hidden,&head.revision_out];
+    let input_values = values(rows * REVISION_WIDTHS[0], 0.5);
+    let input = Tensor::<2>::from_data(
+        TensorData::new(input_values.clone(), [rows, REVISION_WIDTHS[0]]),
+        &device,
+    )
+    .require_grad();
+    let upstream = values(rows * REVISION_WIDTHS[3], 0.5);
+    let loss_weights = Tensor::from_data(
+        TensorData::new(upstream.clone(), [rows, REVISION_WIDTHS[3]]),
+        &device,
+    );
+
+    let to_double = |values: &[f32]| values.iter().copied().map(f64::from).collect::<Vec<_>>();
+    let mut activations = vec![to_double(&input_values)];
+    let mut preactivations = Vec::new();
+    for layer in 0..3 {
+        let [fan_in, fan_out] = [REVISION_WIDTHS[layer], REVISION_WIDTHS[layer + 1]];
+        let mut next = Vec::with_capacity(rows * fan_out);
+        for row in activations[layer].chunks_exact(fan_in) {
+            for output in 0..fan_out {
+                let dot: f64 = row
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| x * f64::from(weights[layer][i * fan_out + output]))
+                    .sum();
+                next.push(dot + f64::from(biases[layer][output]));
+            }
+        }
+        activations.push(if layer < 2 {
+            next.iter().map(|&x| x * normal_cdf(x)).collect()
+        } else {
+            next.clone()
+        });
+        preactivations.push(next);
+    }
+
+    let output = head.revision_values(input.clone());
+    close_fp64_revision(&output, &activations[3]);
+    let grads = (output * loss_weights).sum().backward();
+    let mut adjoint = to_double(&upstream);
+    for layer in (0..3).rev() {
+        let [fan_in, fan_out] = [REVISION_WIDTHS[layer], REVISION_WIDTHS[layer + 1]];
+        if layer < 2 {
+            for (dx, &x) in adjoint.iter_mut().zip(&preactivations[layer]) {
+                *dx *= normal_cdf(x) + x * (-0.5 * x * x).exp() / std::f64::consts::TAU.sqrt();
+            }
+        }
+        let mut weight_grad = vec![0.0; fan_in * fan_out];
+        let mut bias_grad = vec![0.0; fan_out];
+        let mut input_grad = vec![0.0; rows * fan_in];
+        for (row, dy) in adjoint.chunks_exact(fan_out).enumerate() {
+            for (j, &g) in dy.iter().enumerate() {
+                bias_grad[j] += g;
+                for i in 0..fan_in {
+                    weight_grad[i * fan_out + j] += activations[layer][row * fan_in + i] * g;
+                    input_grad[row * fan_in + i] += f64::from(weights[layer][i * fan_out + j]) * g;
+                }
+            }
+        }
+        close_fp64_revision(&layers[layer].weight.grad(&grads).unwrap(), &weight_grad);
+        close_fp64_revision(&layers[layer].bias.as_ref().unwrap().grad(&grads).unwrap(), &bias_grad);
+        adjoint = input_grad;
+    }
+    close_fp64_revision(&input.grad(&grads).unwrap(), &adjoint);
+}
+
+#[test]
+fn revision_warm_start_tensor_paths_and_shapes_cpu() {
     use burn::store::{BurnpackStore,ModuleSnapshot,burn_pack::Reader};
     use std::collections::{BTreeMap,BTreeSet};
 
@@ -570,24 +607,19 @@ fn remask_warm_start_tensor_paths_and_shapes_cpu() {
 
     let device=Device::ndarray();
     let model=DenoiserWeights{denoiser:TripletDenoiserConfig::new().init(&device)};
-    let mut store=BurnpackStore::from_bytes(None).with_regex(r"^denoiser\.remask_");
+    let mut store=BurnpackStore::from_bytes(None).with_regex(r"^denoiser\.revision_");
     model.save_into(&mut store).unwrap();
     let tensors=Reader::from_bytes(store.get_bytes().unwrap()).unwrap().into_tensors().unwrap();
     let shapes=tensors.iter().map(|tensor|(tensor.name.as_str(),tensor.shape.to_vec())).collect::<BTreeMap<_,_>>();
-    // H154 adds two inputs for each of the five fields to H139's original width.
     assert_eq!(shapes,BTreeMap::from([
-        ("denoiser.remask_in.weight",vec![557,1024]),("denoiser.remask_in.bias",vec![1024]),
-        ("denoiser.remask_hidden.weight",vec![1024,1024]),("denoiser.remask_hidden.bias",vec![1024]),
-        ("denoiser.remask_out.weight",vec![1024,5]),("denoiser.remask_out.bias",vec![5]),
+        ("denoiser.revision_in.weight",vec![537,1024]),("denoiser.revision_in.bias",vec![1024]),
+        ("denoiser.revision_hidden.weight",vec![1024,1024]),("denoiser.revision_hidden.bias",vec![1024]),
+        ("denoiser.revision_out.weight",vec![1024,6]),("denoiser.revision_out.bias",vec![6]),
     ]));
     assert_eq!(tensors.iter().map(|tensor|tensor.param_id.unwrap()).collect::<BTreeSet<_>>().len(),shapes.len());
-    for tensor in tensors.iter().filter(|tensor|tensor.name=="denoiser.remask_out.bias") {
+
+    for tensor in tensors.iter().filter(|tensor|tensor.name.starts_with("denoiser.revision_out.")) {
         assert!(burn::store::bridge::to_data(tensor).unwrap().iter::<f32>().all(|value|value==0.0));
-    }
-    for tensor in tensors.iter().filter(|tensor|tensor.name=="denoiser.remask_out.weight") {
-        let vals:Vec<f32>=burn::store::bridge::to_data(tensor).unwrap().iter::<f32>().collect();
-        assert!(vals.iter().all(|v|v.is_finite()&&v.abs()<0.1));
-        assert!(vals.iter().any(|&v|v!=0.0),"H145 remask_out.weight must be nonzero for step-1 hidden gradient");
     }
 }
 
@@ -708,7 +740,7 @@ fn two_pass_input_and_soft_evidence_cube_cpu() {two_pass_input_and_soft_evidence
 /// Messages between slots stay inside their document; a supplied field of one document never
 /// moves another document's slots.
 fn graph_messages_respect_documents(device:&Device) {
-    let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(device);
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2,1]]).unwrap().with_slot_padding(5);
@@ -727,34 +759,11 @@ fn graph_messages_respect_documents(device:&Device) {
         None,None,None,None],&reference,&domains).unwrap();
     let definitions=float(vec![1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],[3,4],device);
     let slots=plan.tensors(device);
-    let run=|state:&MaskedState|head.outputs(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None,None).unwrap();
+    let run=|state:&MaskedState|head.outputs(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
     let a=values(&run(&hidden).hidden);let b=values(&run(&changed).hidden);
     assert!(a[4..8].iter().zip(&b[4..8]).any(|(a,b)|(a-b).abs()>1e-6),"a slot reads another slot of its document");
     close_named("document boundaries hold",&a[8..],&b[8..],5e-6);
 
-    // Let the relation logit read only whether its saved held row exists.
-    let route=|layer:&mut Linear,input:usize|{
-        let [inputs,outputs]=layer.weight.dims();
-        let mut weights=vec![0.0;inputs*outputs];
-        weights[input*outputs]=1.0;
-        set(&mut layer.weight,float(weights,[inputs,outputs],device));
-        set(layer.bias.as_mut().unwrap(),Tensor::zeros([outputs],device));
-    };
-    route(&mut head.remask_in,4+(REMASK_BASE_FEATURES_PER_FIELD-1)*CHAIN_FIELDS);
-    route(&mut head.remask_hidden,0);
-    route(&mut head.remask_out,0);
-    let step=|state:&MaskedState|head.step(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,1.0).unwrap();
-    let mut state=hidden;
-    let first=step(&state);
-    let marginals=first.own_canonical_marginals(&state,&reference).unwrap();
-    state.record_call(&first,&marginals,&[],&[0]);
-    state.reveal(2,0,1).unwrap();
-    let step=step(&state);
-    let step=TripletStep{call:step.call.documents_subset(&[1]),..step};
-    let pass=step.call.condition_pass(&state.to_chain_evidence(step.call.documents()));
-    let logits=values(&head.remask_logits(&step,&state,&pass,&state.held_rows(&step)).unwrap());
-    assert!(logits[2*CHAIN_FIELDS]>0.0);
-    assert!(logits.iter().enumerate().all(|(index,&logit)|index==2*CHAIN_FIELDS||logit==0.0));
 }
 #[test]
 fn graph_messages_respect_documents_cube_cpu() {graph_messages_respect_documents(&Device::cpu());}
@@ -949,7 +958,7 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
-    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior],false).unwrap().0;
+    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap().0;
     assert_eq!(step.hidden.dims(),[1,0,2]);
     assert_eq!(step.call.documents().len(),1);
     assert!(step.call.documents()[0].slots.is_empty());
@@ -994,13 +1003,13 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let output_weights=vec![0.0;512*COUNT_LATENT];
     head.count_output=linear(512,COUNT_LATENT,output_weights.clone(),&device);
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&prior),false).unwrap().0;
+        1.0,std::slice::from_ref(&prior)).unwrap().0;
     let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
     head.count_output=linear(512,COUNT_LATENT,output_weights,&device);
     head.count_output.bias=Some(Param::from_tensor(float((0..COUNT_LATENT).map(|k|if k==0 {-100.0} else {0.0}).collect(),[COUNT_LATENT],&device)));
     let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&prior),false).unwrap().0;
+        1.0,std::slice::from_ref(&prior)).unwrap().0;
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
     let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
     let prior_log=prior.prior.missing_log_weights(0.0,1.0,2).unwrap();
@@ -1016,7 +1025,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     // The ceiling bounds the support only: the same counts read the same residual.
     let wider=CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap();
     let wide=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
-        1.0,std::slice::from_ref(&wider),false).unwrap().0;
+        1.0,std::slice::from_ref(&wider)).unwrap().0;
     let wide_log=wide.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
     assert_eq!(wide_log.len(),5);
@@ -1326,7 +1335,7 @@ fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let priors=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
-        &domains,&state,&reference,1.0,&priors,false).unwrap().0;
+        &domains,&state,&reference,1.0,&priors).unwrap().0;
     let mut inputs=head.count_law_inputs(&plan,&context,&step,&state,&priors).unwrap();
     let recorded=inputs.remove(0);
     let end=recorded.pooled.dims()[1];
@@ -1365,7 +1374,7 @@ fn wave4b_call_zero_uses_the_document_relation_domain_size_cpu() {
         let domains=RelationDomains::new(&plan,&[(0,0,allowed)],LABELS,NO_RELATION,&device).unwrap();
         let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
         let (step,_)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,
-            &state,&reference,1.0,&prior,false).unwrap();
+            &state,&reference,1.0,&prior).unwrap();
         let inputs=head.count_law_inputs(&plan,&context,&step,&state,&prior).unwrap();
         values(&inputs[0].pooled)
     };
@@ -1399,7 +1408,7 @@ fn wave4b_preopening_predictions_are_plain_and_count_features_remain_attached_cp
     let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=fixture(&device);
     let slots=plan.tensors(&device);
     let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
-    let (pre,pass)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior,false).unwrap();
+    let (pre,pass)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0,&prior).unwrap();
     let attached=head.step(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
     assert!(pre.hidden.device().is_autodiff());
     assert!(!pre.heads.relation_log_potential.device().is_autodiff());
@@ -1412,48 +1421,7 @@ fn wave4b_preopening_predictions_are_plain_and_count_features_remain_attached_cp
 }
 
 #[test]
-fn h154_features_runner_up_excludes_the_held_canonical_value_cpu() {
-    let absent=f32::NEG_INFINITY;
-    let pairs=[(-0.5,-1.5),(absent,-1.0),(0.0,absent),(-1.0,-1.0)];
-    let margins=pairs.into_iter().map(|(h,o)|held_log_margin(h,o).unwrap()).collect::<Vec<_>>();
-    assert_eq!(margins,[0.5,-1.0,1.0,0.0]);
-    assert!(held_log_margin(absent,absent).is_err());
-}
-
-#[test]
-fn h154_features_held_endpoint_margin_sums_boundary_aliases_cpu() {
-    let device=Device::cpu();
-    device.seed(154);
-    let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
-    let step=|state:&MaskedState|head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,
-        &domains,state,&reference,1.0).unwrap();
-    let first=step(&hidden);
-    let original=first.own_canonical_marginals(&hidden,&reference).unwrap();
-    hidden.record_call(&first,&original,&[],&[0]);
-    let boundary=reference.boundary_index(1,3).unwrap();
-    assert!(reference.aliases(1,boundary).len()>1);
-    hidden.reveal(1,1,boundary).unwrap();
-    let next=step(&hidden);
-    let held=hidden.held_rows(&next);
-    let pass=next.call.condition_pass(&hidden.to_chain_evidence(next.call.documents()));
-    let (features,_)=held_margin_pairs(&next,&hidden,&pass,&held,Some(&[1]),None).unwrap();
-    let (_,law)=pass.left_out_canonical_marginals(&held.held,&held,&reference).unwrap().remove(0);
-    let [_,_,tokens,classes]=law.log_aliases[0].dims();
-    let aliases=values(&law.log_aliases[0]);
-    let mass=reference.aliases(1,boundary).iter().map(|point|
-        f64::from(aliases[(tokens+point.token)*classes+point.byte_offset]).exp()).sum::<f64>();
-    let width=reference.maximum_support();
-    let canonical=values(&law.log_endpoints[0]);
-    let runner_up=canonical[width..].iter().enumerate().filter(|(index,_)|*index!=boundary)
-        .map(|(_,value)|*value).fold(f32::NEG_INFINITY,f32::max);
-    let expected=held_log_margin(mass.ln() as f32,runner_up).unwrap();
-    let (held,other)=features[CHAIN_FIELDS+1].unwrap();
-    close_named("canonical held margin",&[held_log_margin(held,other).unwrap()],&[expected],1e-6);
-    assert!(features.iter().enumerate().all(|(index,value)|index==CHAIN_FIELDS+1||value.is_none()));
-}
-
-#[test]
-fn h154_features_duplicate_facts_are_directed_complete_and_document_local_cpu() {
+fn revision_multiplicity_counts_directed_complete_tuples_within_each_document_cpu() {
     let device=Device::ndarray();
     let layout=DocumentLayout::packed(vec![vec![2,2]],4);
     let plan=SlotPlan::queries(&layout,&[vec![4,1]]).unwrap();
@@ -1475,10 +1443,10 @@ fn h154_features_duplicate_facts_are_directed_complete_and_document_local_cpu() 
         ChainDocument{row:0,source_document:0,slots:vec![0,1,2,3]},
         ChainDocument{row:0,source_document:1,slots:vec![4]},
     ];
-    let expected=[2.0_f32.ln(),2.0_f32.ln(),0.0,0.0,0.0];
-    assert_eq!(held_fact_repeats(&documents,&state,5,NO_RELATION),expected);
+    let expected=[2.0,2.0,1.0,0.0,1.0];
+    assert_eq!(canonical_fact_multiplicities(&documents,&state,5,NO_RELATION),expected);
     let permuted=[ChainDocument{slots:vec![3,1,2,0],..documents[0].clone()},documents[1].clone()];
-    assert_eq!(held_fact_repeats(&permuted,&state,5,NO_RELATION),expected);
+    assert_eq!(canonical_fact_multiplicities(&permuted,&state,5,NO_RELATION),expected);
 }
 
 #[test]

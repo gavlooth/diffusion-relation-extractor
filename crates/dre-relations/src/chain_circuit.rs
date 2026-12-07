@@ -249,18 +249,6 @@ pub struct CanonicalFieldMarginals {
     pub log_aliases: [Tensor<4>; 4],
 }
 
-/// Held log ψ rows of revealed predicted fields (plan §A4.5), same shapes as the
-/// head's potentials, with per-document flags of the fields that have one, and the byte
-/// sums of the calls the endpoint rows were held at (`ChainCall::byte_sums`; None at γ = 1).
-#[derive(Debug, Clone)]
-pub struct HeldRows {
-    pub relation: Tensor<3>,
-    pub endpoints: [Tensor<3>; 4],
-    pub byte_queries: [Tensor<3>; 4],
-    pub held: Vec<Vec<[bool; CHAIN_FIELDS]>>,
-    pub byte_sums: Option<[Tensor<3>; 4]>,
-}
-
 /// Event log probabilities in chain document, slot and field order.
 pub type FieldLogProbabilities = Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>;
 
@@ -276,7 +264,7 @@ pub struct FlowSet {
 pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
 pub use crate::chain_likelihood::EventFlowLeaves;
-pub use crate::chain_queries::{ConditionPass, EvidencePosterior, HeldFieldLaws, SlotAnswers, SlotQuery, SlotRoleQuery};
+pub use crate::chain_queries::{ConditionPass, EvidencePosterior, SlotAnswers, SlotQuery, SlotRoleQuery};
 
 /// Soft evidence gathered to the chain's documents: κλ log m per field value `[Dd,Qm,V_f]`.
 /// EMPTY receives its single factor from `values[RELATION][..., no_relation]` (H146).
@@ -852,8 +840,7 @@ mod factored_partition {
 
 /// Simplification R18 (design choice): each offset distribution is conditioned on its endpoint
 /// token, then marginalized into that token's potential; byte offsets are not chain-state variables.
-/// Shared byte normalization for current and held rows. All-masked padding is
-/// finite while computing log_softmax, but has no legal byte in the result.
+/// All-masked padding is finite while computing log_softmax and has no legal byte in the result.
 pub(crate) fn byte_log_law(query: Tensor<3>, source: Tensor<3>, outside: Tensor<3, Bool>) -> Tensor<4> {
     let [rows, queries, classes] = query.dims();
     let width = source.dims()[1];
@@ -1356,14 +1343,6 @@ impl ChainCall {
 
     pub(crate) fn byte_dims(&self,endpoint:usize)->[usize;4] { self.byte_law(endpoint).dims() }
 
-    /// Detached byte sums for the saved held laws in head layout. There are none at γ = 1.
-    pub fn byte_sums(&self) -> Option<[Tensor<3>; 4]> {
-        self.byte_sums.as_ref().map(|sums| sums.each_ref().map(|sum| {
-            let width = self.physical_endpoint_width();
-            self.unpack_endpoint_rows(sum.clone().inner().unsqueeze_dim::<4>(3), 0.0).reshape([self.rows, self.queries, width])
-        }))
-    }
-
     pub(crate) fn physical_endpoint_width(&self) -> usize {
         self.endpoint_layout.as_ref().map_or_else(||self.potentials[1].dims()[2], |layout|layout.physical)
     }
@@ -1371,17 +1350,6 @@ impl ChainCall {
     pub(crate) fn compact_evidence<'a>(&self, evidence: &'a [ChainEvidence]) -> std::borrow::Cow<'a, [ChainEvidence]> {
         self.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis())
             .map_or(std::borrow::Cow::Borrowed(evidence), |layout|std::borrow::Cow::Owned(layout.evidence(evidence)))
-    }
-
-    /// Gather a held head-layout endpoint row into the current compact rectangle.
-    pub(crate) fn pack_endpoint_rows(&self, values: Tensor<3>, fill: f32) -> Tensor<3> {
-        let Some(layout) = self.endpoint_layout.as_ref().filter(|layout|!layout.shares_physical_axis()) else {
-            return self.to_chain(values);
-        };
-        let (documents, slots, _) = self.dims();
-        let (indices, padding) = layout.slot_indices(&self.documents, self.queries, slots, &values.device());
-        values.reshape([self.rows*self.queries*layout.physical]).select(0,indices)
-            .reshape([documents,slots,layout.width]).mask_fill(padding,fill)
     }
 
     pub(crate) fn unpack_endpoint_rows(&self, values: Tensor<4>, fill: f32) -> Tensor<4> {
@@ -1789,27 +1757,16 @@ impl ChainCall {
         }
     }
 
-    /// Evaluate held fields on independent one-slot rows from the listed documents.
-    pub(crate) fn picked_slots_across(&self, rows: &[(usize, usize)], held: &HeldRows, field: usize) -> Self {
-        let lists = rows.iter().map(|(document, slot)| (*document, std::slice::from_ref(slot))).collect::<Vec<_>>();
-        self.picked_slot_lists(&lists, Some((held, field)))
-    }
-
-    /// Take each listed slot set as its own chain row. Source and table rows
-    /// follow the document each set came from. A single shared table stays shared.
-    pub(crate) fn picked_slot_lists(&self, lists: &[(usize, &[usize])], held: Option<(&HeldRows, usize)>) -> Self {
+    /// Take each listed slot set as its own chain row, sharing the source and tables of its document.
+    pub(crate) fn picked_slots(&self, document: usize, lists: &[Vec<usize>]) -> Self {
         let device = self.gates.device();
         let (_, slots, _) = self.dims();
         let rows = lists.len();
-        let width = lists.iter().map(|(_, slots)| slots.len()).max().unwrap_or(0);
-        let source_documents = lists.iter().map(|&(document, _)| document).collect::<Vec<_>>();
-        let single_document = source_documents.first().copied()
-            .filter(|&first| source_documents.iter().all(|&document| document == first));
-        let documents_at = int(source_documents.iter().map(|&document| document as i32).collect(), [rows], &device);
-        let flat_slots = lists.iter().flat_map(|&(document, list)| {
-            (0..width).map(move |slot| (document, list[slot.min(list.len() - 1)]))
-        }).collect::<Vec<_>>();
-        let flat = int(flat_slots.iter().map(|&(document, slot)| (document * slots + slot) as i32).collect(),
+        let width = lists.iter().map(Vec::len).max().unwrap_or(0);
+        let flat_slots = lists.iter().flat_map(|list| {
+            (0..width).map(move |slot| document * slots + list[slot.min(list.len() - 1)])
+        });
+        let flat = int(flat_slots.map(|slot| slot as i32).collect(),
             [rows * width], &device);
         let pick3 = |tensor: &Tensor<3>| {
             let [documents, slots, values] = tensor.dims();
@@ -1824,110 +1781,33 @@ impl ChainCall {
             self.gates.clone().reshape([documents * slots, edges, groups, groups])
                 .select(0, flat.clone()).reshape([rows, width, edges, groups, groups])
         };
-        let replacement = held.map(|(saved, field)| {
-            let physical_owners = int(flat_slots.iter().map(|&(document, slot)| {
-                let owner = &self.documents[document];
-                (owner.row * self.queries + owner.slots[slot]) as i32
-            }).collect(), [rows * width], &device);
-            let selected = |values: &Tensor<3>| {
-                let [batch, slots, classes] = values.dims();
-                values.clone().inner().reshape([batch * slots, classes])
-                    .select(0, physical_owners.clone()).reshape([rows, width, classes])
-            };
-            let temperature = f64::from(self.temperature);
-            if field == RELATION {
-                return (field, selected(&saved.relation) / temperature, None, None);
-            }
-
-            let endpoint = field - 1;
-            let compact_indices = self.endpoint_layout.as_ref().filter(|layout| !layout.shares_physical_axis()).map(|layout| {
-                let mut by_document = vec![None; self.documents.len()];
-                let owners = if single_document.is_some() { single_document.as_slice() } else { &source_documents };
-                let (mut tokens, mut padding) = (Vec::new(), Vec::new());
-                for &document in owners {
-                    let (indices, invalid) = by_document[document].get_or_insert_with(|| {
-                        let mut indices = vec![(layout.physical - 1) as i32; layout.width];
-                        let mut invalid = vec![true; layout.width];
-                        for token in 0..layout.physical {
-                            if let Some(point) = layout.point(document, PointerEndpoint { token, byte_offset: 0 }) {
-                                indices[point.token] = token as i32;
-                                invalid[point.token] = false;
-                            }
-                        }
-                        (indices, invalid)
-                    });
-                    tokens.extend_from_slice(indices);
-                    padding.extend_from_slice(invalid);
-                }
-                let index_rows = if single_document.is_some() { 1 } else { rows };
-                let shape = [index_rows, 1, layout.width];
-                (int(tokens, shape, &device), boolean(padding, shape, &device))
-            });
-            let compact = |values: Tensor<3>, fill: f32| {
-                let Some((tokens, padding)) = &compact_indices else { return values; };
-                let shape = [rows, width, tokens.dims()[2]];
-                values.gather(2, tokens.clone().expand(shape)).mask_fill(padding.clone().expand(shape), fill)
-            };
-            let sum = self.byte_sums.as_ref().map(|_| compact(
-                selected(&saved.byte_sums.as_ref().expect("tempered held law requires byte sums")[endpoint]), 0.0));
-            let mut potential = compact(selected(&saved.endpoints[endpoint]), f32::NEG_INFINITY) / temperature;
-            if let Some(sum) = &sum { potential = potential + sum.clone(); }
-            let query = self.query_source.as_ref().and_then(|source| source.laws.as_ref())
-                .map(|_| selected(&saved.byte_queries[endpoint]));
-            if query.is_none() {
-                assert_eq!(self.byte_dims(endpoint)[3], 1, "held byte queries need source metadata");
-            }
-            (field, potential, sum, query)
-        });
-
-        fn pick_source<K: burn::tensor::kind::Basic>(tensor: &Tensor<3, K>, single_document: Option<usize>,
-            documents_at: &Tensor<1, Int>, rows: usize) -> Tensor<3, K> {
-            if let Some(document) = single_document {
-                let [_, tokens, bytes] = tensor.dims();
-                tensor.clone().narrow(0, document, 1).expand([rows, tokens, bytes])
-            } else {
-                tensor.clone().select(0, documents_at.clone())
-            }
+        fn pick_source<K: burn::tensor::kind::Basic>(tensor: &Tensor<3, K>, document: usize, rows: usize) -> Tensor<3, K> {
+            let [_, tokens, bytes] = tensor.dims();
+            tensor.clone().narrow(0, document, 1).expand([rows, tokens, bytes])
         }
         let query_source = self.query_source.as_ref().map(|source| {
-            let values = |tensor: &Tensor<3>| pick_source(tensor, single_document, &documents_at, rows);
-            let masks = |tensor: &Tensor<3, Bool>| pick_source(tensor, single_document, &documents_at, rows);
-            let aliases = |tensor: &Tensor<3, Int>| pick_source(tensor, single_document, &documents_at, rows);
-            let laws = source.laws.as_ref().map(|laws| std::array::from_fn(|endpoint| {
-                let law = &laws[endpoint];
-                if let Some((field, _, _, Some(query))) = &replacement && *field == endpoint + 1 {
-                    return FactoredByteLaw {
-                        query: query.clone(), source: values(&law.source), outside: masks(&law.outside), tilt: None,
-                    };
-                }
-                law.select(pick3, values, masks, aliases)
-            }));
+            let values = |tensor: &Tensor<3>| pick_source(tensor, document, rows);
+            let masks = |tensor: &Tensor<3, Bool>| pick_source(tensor, document, rows);
+            let aliases = |tensor: &Tensor<3, Int>| pick_source(tensor, document, rows);
+            let laws = source.laws.as_ref().map(|laws| laws.each_ref().map(|law| law.select(pick3, values, masks, aliases)));
             QuerySource { source: values(&source.source), outside: masks(&source.outside), tokens: source.tokens.clone(), laws }
         });
         Self {
-            documents: lists.iter().enumerate().map(|(row, &(document, list))| ChainDocument {
+            documents: lists.iter().enumerate().map(|(row, list)| ChainDocument {
                 row, source_document: self.documents[document].source_document, slots: (0..list.len()).collect(),
             }).collect(),
-            counts: lists.iter().map(|(_, list)| list.len()).collect(),
-            potentials: std::array::from_fn(|field| match &replacement {
-                Some((selected, potential, ..)) if *selected == field => potential.clone(),
-                _ => pick3(&self.potentials[field]),
-            }),
+            counts: lists.iter().map(Vec::len).collect(),
+            potentials: self.potentials.each_ref().map(pick3),
             tables: self.tables.each_ref().map(|table| {
                 if table.dims()[0] == 1 { table.clone() }
-                else if let Some(document) = single_document { table.clone().narrow(0, document, 1) }
-                else { table.clone().select(0, documents_at.clone()) }
+                else { table.clone().narrow(0, document, 1) }
             }),
             gates,
-            initial_gates: if let Some(document) = single_document {
-                self.initial_gates.clone().narrow(0, document, 1).expand([rows, self.initial_gates.dims()[1]])
-            } else {
-                self.initial_gates.clone().select(0, documents_at)
-            },
+            initial_gates: self.initial_gates.clone().narrow(0, document, 1).expand([rows, self.initial_gates.dims()[1]]),
             virtual_evidence: self.virtual_evidence.as_ref().map(|virtuals| VirtualEvidence {
                 values: virtuals.values.each_ref().map(pick3),
                 byte_factors: virtuals.byte_factors.as_ref().map(|factors|
-                    factors.select(source_documents.iter().copied(), pick3, pick4)),
+                    factors.select(std::iter::repeat_n(document, rows), pick3, pick4)),
             }),
             log_initial: self.log_initial.clone(),
             log_transition: self.log_transition.clone(),
@@ -1937,16 +1817,13 @@ impl ChainCall {
             rows,
             queries: width,
             temperature: self.temperature,
-            byte_sums: self.byte_sums.as_ref().map(|sums| std::array::from_fn(|endpoint| match &replacement {
-                Some((field, _, Some(sum), _)) if *field == endpoint + 1 => sum.clone(),
-                _ => pick3(&sums[endpoint]),
-            })),
+            byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(pick3)),
             #[cfg(test)]
             byte_log_probabilities: self.byte_log_probabilities.each_ref().map(|law|
                 if law.dims()[0] == 0 { law.clone() } else { pick4(law) }),
             query_source,
             endpoint_layout: None,
-            endpoint_order: self.endpoint_order.as_ref().map(|order| order.subset(&source_documents)),
+            endpoint_order: self.endpoint_order.as_ref().map(|order| order.subset(&vec![document; rows])),
         }
     }
 

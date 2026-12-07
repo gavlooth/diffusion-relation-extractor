@@ -59,6 +59,7 @@ pub struct SourcePointerContext {
     pub none: usize,
     pub byte_classes: usize,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
+    document_byte_lengths: std::sync::Arc<Vec<std::sync::Arc<Vec<usize>>>>,
     pub(crate) products: std::sync::Arc<crate::document_product::DocumentProducts>,
 }
 
@@ -93,6 +94,9 @@ impl SourcePointerContext {
         }
         let device = h_final.device();
         let mut token_offsets = vec![vec![None; t]; b];
+        let mut document_byte_lengths = (0..b)
+            .map(|row| vec![0; plan.documents_in_row(row)])
+            .collect::<Vec<_>>();
         let mut byte_classes = 1;
         for document in documents {
             let Some((first, last)) = plan.try_document_range(document.row, document.document) else {
@@ -101,6 +105,7 @@ impl SourcePointerContext {
             if first != document.first_token || last + 1 - first != document.token_offsets.len() {
                 return Err("source pointer token covers do not match the packed document".into());
             }
+            document_byte_lengths[document.row][document.document] = document.text.len();
             for (position, &(start, end)) in document.token_offsets.iter().enumerate() {
                 if start > end || document.text.get(start..end).is_none() {
                     return Err("source pointer token cover does not slice original UTF-8 bytes".into());
@@ -154,7 +159,9 @@ impl SourcePointerContext {
             offset_features: float(features, [byte_classes, h], &device),
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
-            document_ranges, products,
+            document_ranges,
+            document_byte_lengths: std::sync::Arc::new(document_byte_lengths.into_iter().map(std::sync::Arc::new).collect()),
+            products,
         })
     }
 
@@ -232,6 +239,7 @@ impl SourcePointerContext {
             none: self.none,
             byte_classes: self.byte_classes,
             document_ranges,
+            document_byte_lengths: std::sync::Arc::new(rows.iter().map(|&row| self.document_byte_lengths[row].clone()).collect()),
             products,
         })
     }
@@ -294,7 +302,7 @@ impl SourcePointerContext {
             source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            document_ranges: self.document_ranges.clone(), products})
+            document_ranges: self.document_ranges.clone(), document_byte_lengths: self.document_byte_lengths.clone(), products})
     }
 
     pub fn without_autodiff(&self) -> Self {
@@ -309,6 +317,10 @@ impl SourcePointerContext {
         context.byte_outside = self.byte_outside.clone().inner();
         context.offset_features = self.offset_features.clone().inner();
         context
+    }
+
+    pub(crate) fn source_byte_length(&self, row: usize, document: usize) -> usize {
+        self.document_byte_lengths[row][document]
     }
 
     pub fn endpoints(&self, row: usize, document: usize, raw_byte: usize) -> Vec<PointerEndpoint> {

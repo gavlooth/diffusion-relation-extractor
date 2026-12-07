@@ -9,7 +9,7 @@ fn close(a:f64,b:f64){assert!((a-b).abs()<3e-5,"{a} vs {b}");}
 fn values(v:&[usize])->FieldEvidence {FieldEvidence::Values(v.to_vec())}
 
 #[test]
-fn wave5a_tree_marginals_reopened_field_and_ffbs_match_scalar_cpu() {
+fn wave5a_tree_conditioned_marginals_and_ffbs_match_scalar_cpu() {
     let toy = Toy::random(5003, 2, 8, 2, 3, 1, false);
     let call = toy.call(&device());
     let hidden = ChainEvidence::hidden(2);
@@ -29,10 +29,8 @@ fn wave5a_tree_marginals_reopened_field_and_ffbs_match_scalar_cpu() {
         }
     }
 
-    let mut held = held(&toy);
-    held.held[0][0][RELATION] = true;
-    let scores = call.held_log_probabilities(&pass, &held).unwrap();
-    close(scores[0][0][RELATION].unwrap(), denominator - log_z(&hidden, &condition));
+    let released=call.marginals(std::slice::from_ref(&hidden));
+    close(host(released.log_evidence)[0],log_z(&hidden,&hidden));
     let mut target = condition.clone();
     target.fields[1][RELATION] = values(&[0]);
     let expected = (log_z(&target, &condition) - denominator).exp();
@@ -53,8 +51,6 @@ fn conditioned(toy:&Toy,e:&ChainEvidence,c:&ChainEvidence)->Vec<(Vec<Tuple>,f64)
     let z=toy.tree_log_mass(e,c).exp();toy.sequences().into_iter().filter(|s|Toy::contains(e,s))
         .map(|s|{let p=toy.tree_probability(&s)*toy.soft_weight(&s,c)/z;(s,p)}).collect()
 }
-fn held(toy:&Toy)->HeldRows {let call=toy.call(&device());HeldRows {relation:call.potentials[0].clone(),endpoints:std::array::from_fn(|f|call.potentials[f+1].clone()),held:vec![vec![[false;5];toy.slots]],byte_sums:None,byte_queries:std::array::from_fn(|_|Tensor::zeros([1,toy.slots,1],&device()))}}
-
 #[test]
 fn wave4a_empty_document_rows_never_read_another_documents_slot_cpu() {
     use crate::{plan::SlotPlan, pointer::{SourcePointerContext, SourcePointerDocument}};
@@ -722,15 +718,6 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
             assert_eq!(subset.sample(&subset_pass,&subset_uniforms).documents,[draws.documents[0].clone()]);
             let query=SlotQuery{slot:0,evidence:target[0].fields[0].clone(),condition:evidence[0].fields[0].clone()};
             let queries=call.slot_queries(&evidence,0,&[query.clone()],&[query]);
-            let mut held=HeldRows {
-                relation:relation.clone(),endpoints:heads.endpoint_log_potential.clone(),
-                byte_queries:std::array::from_fn(|f|byte_query.clone().slice([f..f+1]).reshape([1,slots,byte_classes])),
-                held:counts.iter().map(|&n|vec![[false;CHAIN_FIELDS];n]).collect(),byte_sums:call.byte_sums(),
-            };
-            held.held[0][0][1]=true;
-            held.held[2][0][3]=true;
-            let held_scores=call.held_log_probabilities(&pass,&held).unwrap();
-            let held_marginals=pass.left_out_canonical_marginals(&held.held,&held,&reference).unwrap();
             let value=host(call.log_evidence(&evidence));
             let loss=call.event_nll(&target,&evidence);
             let objective=host(loss.clone());
@@ -742,24 +729,18 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
                 gradient.push(host(byte_factors[f].grad(&grads).unwrap()));
                 gradient.push(host(circuit.endpoint_projection[f].weight.grad(&grads).unwrap()));
             }
-            (value,objective,posterior,draws,proposals,held_scores,held_marginals,queries,gradient)
+            (value,objective,posterior,draws,proposals,queries,gradient)
         };
-        let (z,nll,marginal,draws,scores,held,revised,queries,grad)=run(false,4);
-        let (full_z,full_nll,full_marginal,full_draws,full_scores,full_held,full_revised,full_queries,full_grad)=run(true,width);
+        let (z,nll,marginal,draws,scores,queries,grad)=run(false,4);
+        let (full_z,full_nll,full_marginal,full_draws,full_scores,full_queries,full_grad)=run(true,width);
         same(z,full_z);
         same(nll,full_nll);
         same(host(marginal.log_relation),host(full_marginal.log_relation));
         for (a,b) in marginal.log_endpoints.into_iter().zip(full_marginal.log_endpoints) { same(host(a),host(b)); }
         for (a,b) in marginal.log_aliases.into_iter().zip(full_marginal.log_aliases) { same(host(a),host(b)); }
         assert_eq!(draws,full_draws);
-        for (a,b) in scores.into_iter().flatten().flatten().zip(full_scores.into_iter().flatten().flatten())
-            .chain(held.into_iter().flatten().flatten().zip(full_held.into_iter().flatten().flatten())) {
+        for (a,b) in scores.into_iter().flatten().flatten().zip(full_scores.into_iter().flatten().flatten()) {
             match (a,b) { (Some(a),Some(b))=>close(a,b), (None,None)=>(), _=>panic!("score masks differ") }
-        }
-        assert_eq!(revised.len(),full_revised.len());
-        for ((f,a),(g,b)) in revised.into_iter().zip(full_revised) {
-            assert_eq!(f,g);
-            for (p,q) in a.log_endpoints.into_iter().zip(b.log_endpoints) { same(host(p),host(q)); }
         }
         same(queries.log_condition,full_queries.log_condition);
         same(queries.log_evidence,full_queries.log_evidence);
@@ -769,19 +750,17 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
 }
 
 #[test]
-fn conditional_scores_leave_one_out_and_dependence_match_enumeration(){
+fn conditional_scores_and_dependence_match_enumeration(){
     let toy=Toy::random(974,3,2,2,3,1,true);let call=toy.call(&device());let mut condition=ChainEvidence::hidden(3);
     condition.fields[1][0]=values(&[0]);let pass=call.condition_pass(&[condition.clone()]);
-    let draw=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));let mut held=held(&toy);held.held[0][1][0]=true;
-    let proposal=call.proposal_log_probabilities(&pass,&draw);let held_scores=call.held_log_probabilities(&pass,&held).unwrap();let denominator=toy.tree_log_mass(&condition,&condition);
+    let draw=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));
+    let proposal=call.proposal_log_probabilities(&pass,&draw);let denominator=toy.tree_log_mass(&condition,&condition);
     let mut candidates=Vec::new();
     for slot in 0..3 {for field in 0..5 {
         if condition.fields[slot][field]!=FieldEvidence::Hidden {continue;}
         let at=FieldRef {slot,field};candidates.push(at);let mut event=condition.clone();event.fields[slot][field]=values(&[draw.documents[0].facts[slot][field]]);
         close(proposal[0][slot][field].unwrap(),toy.tree_log_mass(&event,&condition)-denominator);
     }}
-    let mut rest=condition.clone();rest.fields[1][0]=FieldEvidence::Hidden;
-    close(held_scores[0][1][0].unwrap(),toy.tree_log_mass(&condition,&condition)-toy.tree_log_mass(&rest,&condition));
     let delta=call.dependence(&pass,&draw,&[candidates.clone()]);let mut all=condition.clone();
     for at in &candidates {all.fields[at.slot][at.field]=values(&[draw.documents[0].facts[at.slot][at.field]]);}
     for (i,at) in candidates.iter().enumerate(){

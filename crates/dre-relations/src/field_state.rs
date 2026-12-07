@@ -3,7 +3,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,HashMap}, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
-use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,EndpointLogFactors,FieldEvidence,HeldFieldLaws,HeldRows};
+use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,EndpointLogFactors,FieldEvidence};
 use crate::relation_domains::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
@@ -16,6 +16,7 @@ pub struct FieldConstraint { pub values: FieldAssignment, pub known: [bool; 5] }
 
 #[derive(Debug, Clone)]
 struct DocumentReference {
+    byte_length: usize,
     boundaries: Vec<usize>,
     pairs: Vec<PointerEndpoint>,
     aliases: Vec<Vec<PointerEndpoint>>,
@@ -124,7 +125,7 @@ impl FieldReference {
                 let owner_indices=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
                     (slot.document==document).then_some((row*queries+query) as i32)).collect::<Vec<_>>();
                 let owner_count=owner_indices.len();
-                documents.push(DocumentReference { boundaries,pairs,aliases,lookup,
+                documents.push(DocumentReference { byte_length:context.source_byte_length(row,document),boundaries,pairs,aliases,lookup,
                     owners:int(owner_indices,[owner_count],&device), canonical:int(canonical,[count],&device),
                     addresses:int(addresses,[count],&device) });
             }
@@ -213,6 +214,8 @@ impl FieldReference {
     pub fn owner_slot(&self,owner:usize)->Option<Slot> { self.owners.get(owner).copied().flatten() }
     pub fn legal_pairs(&self,owner:usize)->&[PointerEndpoint] { &self.document(owner).pairs }
     pub fn boundaries(&self,owner:usize)->&[usize] { &self.document(owner).boundaries }
+    /// Full text byte length, including bytes outside the token covers.
+    pub fn source_byte_length(&self,owner:usize)->usize { self.document(owner).byte_length }
     pub fn aliases(&self,owner:usize,canonical:usize)->&[PointerEndpoint] {
         self.document(owner).aliases.get(canonical).map_or(&[],Vec::as_slice)
     }
@@ -293,8 +296,6 @@ fn convert_bool<const D:usize>(value:Tensor<D,Bool>,autodiff:bool)->Tensor<D,Boo
 /// the chain's exact evidence. Field order: R, subject start, subject end, object start, object
 /// end. Endpoint values are canonical indices of `FieldReference` (boundaries, positive NONE,
 /// then inactive ⊥). An EMPTY relation constrains only its own slot.
-/// Every revealed predicted field keeps the ψ row of the last call at which it was hidden (its
-/// held row, plan §A4 step 5).
 #[derive(Debug,Clone)]
 pub struct MaskedState {
     pub no_relation:usize,
@@ -305,14 +306,6 @@ pub struct MaskedState {
     revealed:Vec<[Option<usize>;5]>,
     supplied:Vec<[Option<usize>;5]>,
     soft_mask:Option<SoftMask>,
-    /// Held log ψ rows `[B,Q,R]` and `[B,Q,T+1]` per endpoint, the byte sums of the calls the
-    /// endpoint rows were held at (none at γ = 1), and which fields have one.
-    held_relation:Option<Tensor<3>>,
-    held_endpoints:Option<[Tensor<3>;4]>,
-    /// Conditional byte query `[B,Q,C]` at the last hidden call; the source term is immutable.
-    held_byte_queries:Option<[Tensor<3>;4]>,
-    held_byte_sums:Option<[Tensor<3>;4]>,
-    held:Vec<[bool;5]>,
     /// Supplied mention pairs of each reference document (`FieldReference::document_index`).
     mention_aliases:Vec<Option<Vec<[PointerEndpoint;2]>>>,
 }
@@ -383,23 +376,21 @@ impl MaskedState {
         }
         Ok(Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
             revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],soft_mask:None,
-            held_relation:None,held_endpoints:None,held_byte_queries:None,held_byte_sums:None,held:vec![[false;5];owners],
             mention_aliases:vec![None;reference.documents.len()]})
     }
     /// Re-index existing rows by (physical source row, document, creation rank), not by the
-    /// previous padded stride. Births and padding have neither observations nor held/soft rows.
+    /// previous padded stride. Births and padding have neither observations nor soft feedback.
     pub fn expanded(&self,plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference)->Result<Self,String> {
         let old=&self.reference;
         if (reference.batch,reference.width,reference.classes)!=(old.batch,old.width,old.classes)
             || old.documents.len()!=reference.documents.len()
-            || old.documents.iter().zip(reference.documents.iter()).any(|(a,b)|a.boundaries!=b.boundaries||a.aliases!=b.aliases) {
+            || old.documents.iter().zip(reference.documents.iter()).any(|(a,b)|a.byte_length!=b.byte_length||a.boundaries!=b.boundaries||a.aliases!=b.aliases) {
             return Err("slot growth cannot change source boundary supports".into());
         }
         let mut next=Self::hidden(plan,domains,reference,self.labels,self.no_relation)?;
         let mut by_id:HashMap<_,_>=old.owners.iter().enumerate()
             .filter_map(|(owner,slot)|slot.map(|id|(id,owner))).collect();
         let mut map=vec![vec![None;reference.queries];reference.batch];
-        let (mut src,mut dst)=(Vec::with_capacity(by_id.len()),Vec::with_capacity(by_id.len()));
         for (owner,slot) in reference.owners.iter().enumerate() {
             let Some(id)=slot else {continue;};
             if plan.slot(id.row,owner%reference.queries)!=Some(id) {return Err("slot plan and reference disagree".into());}
@@ -407,38 +398,17 @@ impl MaskedState {
             if next.relation_supports[owner]!=self.relation_supports[prior] {return Err("slot growth changed legal relation support".into());}
             next.supplied[owner]=self.supplied[prior];
             next.revealed[owner]=self.revealed[prior];
-            next.held[owner]=self.held[prior];
             next.check_owner(owner)?;
             map[id.row][owner%reference.queries]=Some(prior%old.queries);
-            src.push(prior as i32);dst.push(owner as i32);
         }
         if !by_id.is_empty() {return Err("slot growth removed a materialized ID".into());}
         next.soft_mask=self.soft_mask.as_ref().map(|mask|mask.remap(&map));
-        if self.held_relation.is_some() {
-            let n=src.len();let device=self.device();
-            let src=int(src,[n],&device);let dst=int(dst,[n],&device);
-            let remap=|tensor:Tensor<3>| {
-                let channels=tensor.dims()[2];
-                let output=Tensor::<2>::zeros([next.owners(),channels],&tensor.device());
-                let output=if n==0 {output} else {
-                    let rows=tensor.reshape([self.owners(),channels]).select(0,src.clone());
-                    output.select_assign(0,dst.clone(),rows,IndexingUpdateOp::Assign)
-                };
-                output.reshape([reference.batch,reference.queries,channels])
-            };
-            let relation=self.held_relation.clone().map(&remap);
-            let endpoints=self.held_endpoints.clone().map(|a|a.map(&remap));
-            let sums=self.held_byte_sums.clone().map(|a|a.map(&remap));
-            let bytes=self.held_byte_queries.clone().map(|a|a.map(&remap));
-            next.held_relation=relation;next.held_endpoints=endpoints;next.held_byte_sums=sums;
-            next.held_byte_queries=bytes;
-        }
         next.mention_aliases=self.mention_aliases.clone();
         Ok(next)
     }
 
     /// Gather or join document rows, using (source row, destination row) pairs for each state.
-    /// Existing logical slots keep their values and saved laws. Newborn and padding storage is zero.
+    /// Existing logical slots keep their values and soft feedback. Newborn and padding storage is zero.
     pub fn from_document_rows(
         plan: &SlotPlan,
         domains: &RelationDomains,
@@ -468,7 +438,7 @@ impl MaskedState {
                 let new_docs = &reference.row_documents[to];
                 let same_support = old_docs.len() == new_docs.len() && old_docs.iter().zip(new_docs).all(|(&a, &b)| {
                     let old=&old.documents[a];let new=&reference.documents[b];
-                    old.boundaries == new.boundaries
+                    old.byte_length == new.byte_length && old.boundaries == new.boundaries
                         && old.aliases[..old.boundaries.len()] == new.aliases[..new.boundaries.len()]
                 });
                 if !same_support { return Err("document row changed its endpoint supports".into()); }
@@ -493,7 +463,6 @@ impl MaskedState {
                     }
                     next.revealed[b] = state.revealed[a];
                     next.supplied[b] = state.supplied[a];
-                    next.held[b] = state.held[a];
                     present[b] = state.soft_mask.as_ref().is_some_and(|mask| mask.present[a]);
                     source.push(a as i32);
                     target.push(b as i32);
@@ -505,22 +474,6 @@ impl MaskedState {
                     target: int(target, [count], &plain), count });
             }
         }
-        let held = |channels, field: fn(&Self) -> Option<&Tensor<3>>| {
-            transfer_state_tensor(&transfers, [batch, queries, channels], &device, RowColumns::Features, field)
-        };
-        next.held_relation = held(labels, |state| state.held_relation.as_ref());
-        let fields = |channels, layout, field: fn(&Self) -> Option<&[Tensor<3>; 4]>| {
-            // Both the held and the resulting layouts have all four endpoint laws together.
-            transfer_state_tensor(&transfers, [batch, queries, channels], &device, layout, |state| field(state).map(|p| &p[0]))
-                .map(|first| {
-                    let at = |i| transfer_state_tensor(&transfers, [batch, queries, channels], &device, layout,
-                        |state| field(state).map(|p| &p[i])).expect("the four held endpoint laws have the same owners");
-                    [first, at(1), at(2), at(3)]
-                })
-        };
-        next.held_endpoints = fields(reference.width, RowColumns::SourceWithNone, |state| state.held_endpoints.as_ref());
-        next.held_byte_queries = fields(reference.classes, RowColumns::Features, |state| state.held_byte_queries.as_ref());
-        next.held_byte_sums = fields(reference.width, RowColumns::SourceWithNone, |state| state.held_byte_sums.as_ref());
         if let Some(first) = transfers.iter().find_map(|part| part.state.soft_mask.as_ref()) {
             if transfers.iter().filter_map(|part| part.state.soft_mask.as_ref())
                 .any(|mask| mask.input_closed != first.input_closed)
@@ -608,7 +561,7 @@ impl MaskedState {
         if let Err(error)=self.check_owner(owner) { self.revealed[owner][field]=previous;return Err(error); }
         Ok(())
     }
-    /// Hide one predicted field again (learned re-masking, design §B4).
+    /// Hide one predicted field when releasing its observation. Supplied fields stay fixed.
     pub fn remask(&mut self,owner:usize,field:usize)->Result<(),String> {
         if owner>=self.owners()||field>=5 { return Err("remask addresses no field".into()); }
         if self.supplied[owner][field].is_some() { return Err("supplied fields are never re-masked".into()); }
@@ -695,53 +648,9 @@ impl MaskedState {
         }).collect()
     }
 
-    /// Store this call's outputs for the owners of the physical `rows` (plan §A4 steps 5 and 9):
-    /// every hidden field's ψ row becomes its held row, and the next soft mask is this call's
-    /// marginals, with each field the call re-masks reading its leave-one-out law instead
-    /// (`left_out`: per field index, the rows of the canonical held-row leave-one-out and the
-    /// owners re-masked there; S1 Algorithm 2 line 6). Other rows keep their held rows and soft
-    /// mask. Rows of fields that stay revealed are never read (λ is zero at revealed fields).
-    pub fn record_call(&mut self,step:&TripletStep,marginals:&CanonicalFieldMarginals,left_out:&[HeldFieldLaws],rows:&[usize]) {
-        let [batch,queries]=[self.reference.batch,self.reference.queries];let owners=batch*queries;
-        let device=step.hidden.device();
-        let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|
-            rows.contains(&(owner/queries.max(1)))&&self.value(owner,field).is_none())).collect::<Vec<_>>();
-        let flags=|field:usize|boolean(hidden.iter().map(|fields|fields[field]).collect(),[batch,queries,1],&device);
-        let detach=|value:Tensor<3>|value.inner();
-        let relation=detach(step.heads.relation_log_potential.clone());
-        let endpoints=step.heads.endpoint_log_potential.clone().map(detach);
-        let keep=|new:Tensor<3>,old:Option<Tensor<3>>,field:usize|match old {
-            Some(old)=>old.mask_where(flags(field).inner().expand(new.dims()),new),
-            None=>new,
-        };
-        self.held_relation=Some(keep(relation,self.held_relation.take(),0));
-        let old=self.held_endpoints.take();
-        self.held_endpoints=Some(std::array::from_fn(|field|keep(endpoints[field].clone(),old.as_ref().map(|old|old[field].clone()),field+1)));
-        let old=self.held_byte_queries.take();
-        self.held_byte_queries=Some(std::array::from_fn(|field|keep(byte_query(step,field),
-            old.as_ref().map(|old|old[field].clone()),field+1)));
-        let old=self.held_byte_sums.take();
-        self.held_byte_sums=step.call.byte_sums().map(|sums|std::array::from_fn(|field|
-            keep(detach(sums[field].clone()),old.as_ref().map(|old|old[field].clone()),field+1)));
-        for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
-        let next=step.replace_soft_mask_rows(step.soft_mask(marginals,&self.reference),left_out,&self.reference)
-            .expect("recorded replacement rows match the call");
-        self.set_soft_mask_rows(next,rows);
-    }
-    /// Per-document held rows for the current step's circuit. When no field has ever been
-    /// revealed, every flag is false; no prior-call tensor is required on the first draw.
-    pub fn held_rows(&self,step:&TripletStep)->HeldRows {
-        let queries=self.reference.queries;
-        HeldRows {
-            relation:self.held_relation.clone().unwrap_or_else(||step.heads.relation_log_potential.clone().inner()),
-            endpoints:self.held_endpoints.clone().unwrap_or_else(||step.heads.endpoint_log_potential.clone().map(Tensor::inner)),
-            byte_queries:self.held_byte_queries.clone().unwrap_or_else(||std::array::from_fn(|field|byte_query(step,field))),
-            held:step.call.documents().iter().map(|document|document.slots.iter().map(|&slot|{
-                let owner=document.row*queries+slot;
-                std::array::from_fn(|field|self.held[owner][field]&&self.revealed[owner][field].is_some())
-            }).collect()).collect(),
-            byte_sums:self.held_byte_sums.clone().or_else(||step.call.byte_sums()),
-        }
+    /// Store this call's canonical soft feedback for the physical rows that advanced.
+    pub fn record_call(&mut self, step: &TripletStep, marginals: &CanonicalFieldMarginals, rows: &[usize]) {
+        self.set_soft_mask_rows(step.soft_mask(marginals, &self.reference), rows);
     }
     fn device(&self)->Device { self.reference.positions.device() }
     /// `[B,Q,5]`: true where a field is revealed or supplied.
@@ -829,18 +738,8 @@ impl MaskedState {
         let mut result=self.clone();
         result.reference=self.reference.detached_for(autodiff);
         result.soft_mask=self.soft_mask.as_ref().map(|mask|mask.for_device(autodiff));
-        result.held_relation=self.held_relation.clone().map(|rows|convert3(rows,autodiff));
-        result.held_endpoints=self.held_endpoints.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
-        result.held_byte_queries=self.held_byte_queries.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
-        result.held_byte_sums=self.held_byte_sums.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
         result
     }
-}
-
-fn byte_query(step:&TripletStep,field:usize)->Tensor<3> {
-    let query=step.heads.byte_conditionals.queries.clone().inner();
-    let [batch,slots,_]=step.hidden.dims();let classes=query.dims()[2];
-    query.slice([field..field+1]).reshape([batch,slots,classes])
 }
 
 /// Sum disagreement probabilities on full, mutually exclusive canonical outcomes.
@@ -900,7 +799,7 @@ mod tests {
         let plan=SlotPlan::queries(&layout,&[vec![2],vec![1]]).unwrap();
         let context=SourcePointerContext::new(&plan,Tensor::zeros([2,2,1],device),&[
             SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]},
-            SourcePointerDocument {row:1,document:0,first_token:0,text:"é",token_offsets:&[(0,2)]},
+            SourcePointerDocument {row:1,document:0,first_token:0,text:"é ",token_offsets:&[(0,2)]},
         ],Tensor::zeros([1],device)).unwrap();
         let reference=FieldReference::new(&plan,&context).unwrap();
         let domains=RelationDomains::new(&plan,&[(0,0,vec![0,2,4]),(1,0,vec![1,4])],5,4,device).unwrap();
@@ -912,97 +811,21 @@ mod tests {
     }
     fn values<const D:usize>(value:Tensor<D>)->Vec<f32> {value.inner().to_data().try_to_vec_as::<f32>().unwrap()}
 
-    #[test]
-    fn sparse_soft_mask_rows_match_dense_feedback_cpu() {
-        let device=Device::ndarray();
-        let (_,_,reference,_,mut context)=fixture(&device);
-        let (batch,queries,owners)=(2,2,4);
-        let width=context.none+1;
-        let classes=context.byte_classes;
-        let support=reference.maximum_support();
-        context.values=float(vec![0.3,-1.7,0.0,2.1,0.8,0.0],[batch,width,1],&device);
-        let marginals=|changed:bool| {
-            let relations=(0..owners).flat_map(|owner| {
-                let mut weights=[0.0f32;5];
-                for (value,weight) in weights.iter_mut().enumerate() {
-                    if reference.owner_slot(owner).is_some(){
-                        *weight=(1+owner+(value+usize::from(changed))%5) as f32;
-                    }
-                }
-                let sum=weights.iter().sum::<f32>().max(1.0);
-                weights.map(|weight|(weight/sum).ln())
-            }).collect();
-            let endpoints=std::array::from_fn::<_,4,_>(|field| {
-                let mut aliases=vec![f32::NEG_INFINITY;owners*width*classes];
-                let mut inactive=vec![f32::NEG_INFINITY;owners];
-                for (owner,inactive) in inactive.iter_mut().enumerate() {
-                    if reference.owner_slot(owner).is_none(){continue;}
-                    let points=reference.legal_pairs(owner);
-                    let weights=(0..points.len()).map(|i|(1+(i+field+usize::from(changed))%points.len()) as f32)
-                        .collect::<Vec<_>>();
-                    let sum=weights.iter().sum::<f32>();
-                    let mass=if owner==2&&field==3&&changed {1.0f32} else if changed {0.24} else {0.09};
-                    *inactive=mass.ln();
-                    for (&point,weight) in points.iter().zip(weights) {
-                        aliases[(owner*width+point.token)*classes+point.byte_offset]=((1.0-mass)*weight/sum).ln();
-                    }
-                }
-                let aliases=float(aliases,[batch,queries,width,classes],&device);
-                let canonical=reference.canonical_log_mass(aliases.clone(),float(inactive,[batch,queries,1],&device)).unwrap();
-                (canonical,aliases)
-            });
-            CanonicalFieldMarginals {
-                log_relation:float(relations,[batch,queries,5],&device),
-                log_endpoints:endpoints.clone().map(|(log,_)|log),
-                log_aliases:endpoints.map(|(_,aliases)|aliases),
-            }
-        };
-        let first=SoftMask::from_canonical(&marginals(false),&reference,&context);
-        let revised=marginals(true);
-        let dense=SoftMask::from_canonical(&revised,&reference,&context);
-        let requests=[&[2,0][..],&[1,2],&[0],&[2,1],&[0,2]];
-        let mut flags=vec![[false;5];owners];
-        let laws=requests.iter().enumerate().map(|(field,&selected)| {
-            for &owner in selected { flags[owner][field]=true; }
-            let at=int(selected.iter().map(|&owner|owner as i32).collect(),[selected.len()],&device);
-            let log_mass=if field==0 {
-                revised.log_relation.clone().reshape([owners,5]).select(0,at)
-            } else {
-                revised.log_endpoints[field-1].clone().reshape([owners,support]).select(0,at)
-            };
-            let log_aliases=(field!=0).then(||{
-                let raw=values(revised.log_aliases[field-1].clone());
-                let max=selected.iter().map(|&owner|reference.legal_pairs(owner).len()).max().unwrap();
-                let mut masses=Vec::new();
-                for &owner in selected {
-                    let start=masses.len();
-                    masses.extend(reference.legal_pairs(owner).iter()
-                        .map(|&point|raw[(owner*width+point.token)*classes+point.byte_offset]));
-                    masses.resize(start+max,f32::NEG_INFINITY);
-                }
-                float(masses,[selected.len(),max],&device)
-            });
-            HeldFieldLaws{field,owners:selected.to_vec(),log_mass,log_aliases}
-        }).collect::<Vec<_>>();
-        let expected=first.with_rows_of(&dense,&flags);
-        let actual=first.replace_canonical_rows(&laws,&reference,&context).unwrap();
-        let compare=|name:&str,a:Vec<f32>,b:Vec<f32>|{
-            assert_eq!(a.len(),b.len(),"{name}");
-            for (index,(a,b)) in a.into_iter().zip(b).enumerate() {
-                assert!(a==b||(a-b).abs()<=1e-5,"{name}[{index}] = {a}, expected {b}");
-            }
-        };
-        compare("relation",values(actual.relation),values(expected.relation));
-        compare("relation evidence",values(actual.evidence_relation),values(expected.evidence_relation));
-        compare("inactive",values(actual.inactive),values(expected.inactive));
-        compare("byte",values(actual.byte),values(expected.byte));
-        compare("endpoint interaction",values(actual.endpoint_interactions),values(expected.endpoint_interactions));
-        compare("entropy",values(actual.entropy),values(expected.entropy));
-        for (a,b) in actual.token.into_iter().zip(expected.token) {compare("token",values(a),values(b));}
-        for (a,b) in actual.evidence_canonical.into_iter().zip(expected.evidence_canonical) {
-            compare("endpoint evidence",values(a),values(b));
+    fn feedback(reference: &FieldReference, labels: usize, token: Tensor<3>, entropy: Tensor<3>) -> SoftMask {
+        let [batch, queries, _] = token.dims();
+        let device = token.device();
+        SoftMask {
+            relation: Tensor::zeros([batch, queries, labels], &device),
+            evidence_relation: Tensor::zeros([batch, queries, labels], &device),
+            evidence_canonical: std::array::from_fn(|_| Tensor::zeros([batch, queries, reference.maximum_support()], &device)),
+            token: std::array::from_fn(|_| token.clone()),
+            inactive: Tensor::zeros([batch, queries, 4], &device),
+            byte: Tensor::zeros([batch, queries, 4, reference.classes], &device),
+            endpoint_interactions: Tensor::ones([batch, queries, 4, 1], &device) * 0.25,
+            entropy,
+            present: Arc::new(reference.owners.iter().map(Option::is_some).collect()),
+            input_closed: false,
         }
-        assert_eq!(actual.present,expected.present);
     }
 
     #[test]
@@ -1017,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn wave4b_compacted_state_moves_the_none_column_and_keeps_canonical_support_cpu() {
+    fn compacted_state_moves_soft_none_and_keeps_canonical_support_cpu() {
         let device=Device::cpu();
         let (plan,domains,reference,assignments,context)=fixture(&device);
         let mut state=MaskedState::revealed(&plan,&domains,&reference,5,4,&assignments,
@@ -1026,35 +849,30 @@ mod tests {
         let start=PointerEndpoint{token:0,byte_offset:0};
         state.mention_aliases[1]=Some(vec![[start,old_none]]);
         let token=float(vec![0.,0.,0.,0.,0.,0.,0.4,0.,0.6,0.,0.,0.],[2,2,3],&device);
-        state.held_endpoints=Some(std::array::from_fn(|_|token.clone()));
-        state.held_byte_sums=Some(std::array::from_fn(|_|token.clone()));
-        state.set_soft_mask(SoftMask {
-            relation:Tensor::zeros([2,2,5],&device),evidence_relation:Tensor::zeros([2,2,5],&device),
-            evidence_canonical:std::array::from_fn(|_|Tensor::zeros([2,2,reference.maximum_support()],&device)),
-            token:std::array::from_fn(|_|token.clone()),
-            inactive:Tensor::zeros([2,2,4],&device),byte:Tensor::zeros([2,2,4,context.byte_classes],&device),
-            endpoint_interactions: Tensor::ones([2,2,4,1],&device)*0.25,
-            entropy:Tensor::zeros([2,2,5],&device),present:Arc::new(vec![true,true,true,false]),input_closed:false,
-        });
+        state.set_soft_mask(feedback(&reference, 5, token.clone(), Tensor::zeros([2, 2, 5], &device)));
+        let padded_layout = DocumentLayout::one_document_per_row(&[1], 2);
+        let selected = SlotPlan::queries(&padded_layout, &[vec![1]]).unwrap();
+        let gathered = context.select_source_rows(&[1], &selected).unwrap();
+        assert_eq!(FieldReference::new(&selected, &gathered).unwrap().source_byte_length(0), 3);
         let layout=DocumentLayout::one_document_per_row(&[1],1);
         let small=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
         let compact=SourcePointerContext::new_padded(&small,Tensor::zeros([1,1,1],&device),
-            &[SourcePointerDocument{row:0,document:0,first_token:0,text:"é",token_offsets:&[(0,2)]}],
+            &[SourcePointerDocument{row:0,document:0,first_token:0,text:"é ",token_offsets:&[(0,2)]}],
             Tensor::zeros([1],&device),context.byte_classes).unwrap();
         let small_ref=FieldReference::new(&small,&compact).unwrap();
         let small_domains=RelationDomains::new(&small,&[(0,0,vec![1,4])],5,4,&device).unwrap();
         let moved=MaskedState::from_document_rows(&small,&small_domains,&small_ref,5,4,&[(&state,&[(1,0)])]).unwrap();
         assert_eq!(moved.owner_conditioning(0),state.owner_conditioning(2));
         assert_eq!(moved.mention_aliases[0],Some(vec![[start,PointerEndpoint{token:compact.none,byte_offset:0}]]));
-        for token in [&moved.held_endpoints.as_ref().unwrap()[0],&moved.held_byte_sums.as_ref().unwrap()[0],
-            &moved.soft_mask().unwrap().token[0]] {
-            assert_eq!(values(token.clone()),[0.4,0.6]);
-        }
+        assert_eq!(moved.reference().source_byte_length(0), 3);
+        assert_eq!(moved.reference().boundaries(0), [0, 2]);
+        assert_eq!(values(moved.soft_mask().unwrap().token[0].clone()),[0.4,0.6]);
         assert_eq!(values(moved.soft_mask().unwrap().endpoint_interactions.clone().reshape([1,1,4])),[0.25;4]);
         let round_trip=MaskedState::from_document_rows(&plan,&domains,&reference,5,4,&[(&moved,&[(0,1)])]).unwrap();
         assert_eq!(round_trip.owner_conditioning(2),state.owner_conditioning(2));
         assert_eq!(round_trip.mention_aliases[1],state.mention_aliases[1]);
         assert_eq!(values(round_trip.soft_mask().unwrap().token[0].clone()),values(token));
+        assert_eq!(&*round_trip.soft_mask().unwrap().present, &[false, false, true, false]);
     }
 
     #[test]
@@ -1160,11 +978,12 @@ mod tests {
         let conflicting=Some(FieldConstraint{values:assignments[0].clone().unwrap(),known:[false,true,false,false,false]});
         assert!(state.clone().with_supplied(&[conflicting,None,None,None],&reference,&domains).is_err());
         state.reveal(1,0,4).unwrap();state.reveal(2,3,0).unwrap();
-        let row=float(vec![10.,11.,12.,99.],[2,2,1],&device);
-        state.held[1][0]=true;state.held[2][3]=true;
-        state.held_relation=Some(row.clone());state.held_endpoints=Some(std::array::from_fn(|_|row.clone()));
-        state.held_byte_sums=Some(std::array::from_fn(|_|row.clone()));
-        state.held_byte_queries=Some(std::array::from_fn(|_|row.clone()));
+        let per_owner = |channels| float(
+            [0.1, 0.2, 0.3, 0.9].into_iter().flat_map(|x| std::iter::repeat_n(x, channels)).collect(),
+            [2, 2, channels],
+            &device,
+        );
+        state.set_soft_mask(feedback(&reference, 5, per_owner(3), per_owner(5)));
         let layout=DocumentLayout::one_document_per_row(&[2,1],2);
         let new=SlotPlan::logical(&layout,&[vec![vec![1,2,0]],vec![vec![1,0]]]).unwrap();
         let new_ref=FieldReference::new(&new,&context.with_plan(&new).unwrap()).unwrap();
@@ -1174,11 +993,17 @@ mod tests {
         // R1 IDs: 1 (birth), 0 (existing), padding.
         assert_eq!(next.revealed[0][0],Some(4));assert_eq!(next.supplied[2][0],Some(4));
         assert_eq!(next.revealed[4][3],Some(0));
-        for owner in [1,3,5] {assert_eq!(next.revealed[owner],[None;5]);assert_eq!(next.held[owner],[false;5]);}
-        assert!(next.held[0][0]&&next.held[4][3]);
-        for rows in [next.held_relation.as_ref().unwrap(),&next.held_endpoints.as_ref().unwrap()[2],
-            &next.held_byte_sums.as_ref().unwrap()[2],&next.held_byte_queries.as_ref().unwrap()[2]] {
-            assert_eq!(values(rows.clone()),[11.,0.,10.,0.,12.,0.]);
+        for owner in [1,3,5] {
+            assert_eq!(next.revealed[owner],[None;5]);
+            assert_eq!(next.supplied[owner],[None;5]);
+        }
+        let mask = next.soft_mask().unwrap();
+        assert_eq!(&*mask.present, &[true, false, true, false, true, false]);
+        for rows in [&mask.entropy, &mask.token[2]] {
+            let channels = rows.dims()[2];
+            let expected = [0.2, 0.0, 0.1, 0.0, 0.3, 0.0].into_iter()
+                .flat_map(|x| std::iter::repeat_n(x, channels)).collect::<Vec<_>>();
+            assert_eq!(values(rows.clone()), expected);
         }
         assert!(next.remask(2,0).is_err());next.remask(0,0).unwrap();next.reveal(0,0,2).unwrap();
         assert!(next.expanded(&plan,&domains,&reference).is_err()); // dropping an ID is not expansion

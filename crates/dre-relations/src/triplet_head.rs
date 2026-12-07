@@ -2,8 +2,8 @@
 //! masked state gives, for every slot, the Eq.(10) potentials of its five fields, the Eq.(11)
 //! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
 //! evidence of hidden fields. The chain circuit
-//! (`chain_circuit`) reads these outputs. The revision head reads that call's circuit scores
-//! to decide which predicted fields become soft again.
+//! (`chain_circuit`) reads these outputs. The revision head reads the current slot state
+//! to choose a unit to reopen and a soft penalty for repeating its previous values.
 use std::{collections::BTreeMap,sync::Arc};
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -12,9 +12,10 @@ use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
-use crate::chain_circuit::{CHAIN_FIELDS,ChainDocument,ConditionPass,HeldFieldLaws,HeldRows,ProjectedChainSource};
+use crate::chain_circuit::{CHAIN_FIELDS,ChainDocument,ConditionPass,ProjectedChainSource,RELATION};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
+use crate::coupled_revision::CoupledAction;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
 use crate::count_features::{COUNT_CONDITIONING_WIDTH,COUNT_GROUPS,COUNT_SCALARS,COUNT_SCALAR_GROUPS,CountContext,StateMeasures,count_conditioning,count_relation_features,count_scalars,state_measures};
@@ -100,23 +101,56 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
-const REMASK_BASE_FEATURES_PER_FIELD:usize=7;
-const REMASK_FEATURES_PER_FIELD:usize=REMASK_BASE_FEATURES_PER_FIELD+2;
+const REVISION_FEATURES: usize = 4 * CHAIN_FIELDS + 5;
 
-enum RemaskOwners<'a> {
-    None,
-    All,
-    Selected(&'a [usize]),
+/// Output order for both the signed gains and the repeat penalties.
+pub const REVISION_ACTIONS: [CoupledAction; 3] = [
+    CoupledAction::SubjectPair,
+    CoupledAction::ObjectPair,
+    CoupledAction::WholeFact,
+];
+
+#[derive(Debug, Clone)]
+pub struct RevisionPredictions {
+    /// Signed expected gains, with one row per requested physical owner.
+    pub gains: Tensor<2>,
+    /// Nonnegative penalties on repeating the old values, in the same order as the gains.
+    pub strengths: Tensor<2>,
 }
 
-fn held_remask_features(log_p:f64)->[f32;2] {
-    // Keep arbitrarily small probabilities finite while retaining their ordering on the log scale.
-    if log_p==f64::NEG_INFINITY {return [-1.0,0.0];}
-    if log_p>=0.0 {return [0.0,0.0];}
-    let p=log_p.exp();
-    let q=-log_p.exp_m1();
-    if q<=0.0 {return [0.0,0.0];}
-    [(log_p/(1.0-log_p)) as f32,(-p*log_p-q*q.ln()) as f32]
+pub fn legal_revision_actions(state: &MaskedState, owner: usize) -> [bool; REVISION_ACTIONS.len()] {
+    if state.reference().owner_slot(owner).is_none() {
+        return [false; REVISION_ACTIONS.len()];
+    }
+    let supplied = state.supplied_indices()[owner];
+    let revealed = state.revealed_indices()[owner];
+    let held = std::array::from_fn::<_, CHAIN_FIELDS, _>(|field| {
+        supplied[field].is_none() && revealed[field].is_some()
+    });
+    let positive_relation = supplied[RELATION].or(revealed[RELATION])
+        .is_some_and(|relation| relation != state.no_relation);
+    [
+        positive_relation && (held[1] || held[2]),
+        positive_relation && (held[3] || held[4]),
+        held.into_iter().any(|held| held),
+    ]
+}
+
+pub fn select_coupled_action(
+    gains: [f32; REVISION_ACTIONS.len()],
+    legal: [bool; REVISION_ACTIONS.len()],
+) -> Result<CoupledAction, String> {
+    let mut best = CoupledAction::Keep;
+    let mut best_gain = 0.0;
+    for (action, (gain, legal)) in REVISION_ACTIONS.into_iter().zip(gains.into_iter().zip(legal)) {
+        if !legal { continue; }
+        if !gain.is_finite() { return Err("nonfinite coupled revision gain".into()); }
+        if gain > best_gain {
+            best = action;
+            best_gain = gain;
+        }
+    }
+    Ok(best)
 }
 
 fn complete_held_fact(state:&MaskedState,owner:usize,no_relation:usize)->Option<[usize;CHAIN_FIELDS]> {
@@ -127,8 +161,8 @@ fn complete_held_fact(state:&MaskedState,owner:usize,no_relation:usize)->Option<
     (ss<se&&os<oe).then_some([relation,ss,se,os,oe])
 }
 
-/// Log of one plus the number of other slots holding the same directed fact.
-fn held_fact_repeats(documents:&[ChainDocument],state:&MaskedState,queries:usize,no_relation:usize)->Vec<f32> {
+/// Number of complete slots holding the same directed fact within each document.
+fn canonical_fact_multiplicities(documents:&[ChainDocument],state:&MaskedState,queries:usize,no_relation:usize)->Vec<f32> {
     let mut feature=vec![0.0;state.owners()];
     for document in documents {
         let facts=document.slots.iter().filter_map(|&slot|{
@@ -137,64 +171,68 @@ fn held_fact_repeats(documents:&[ChainDocument],state:&MaskedState,queries:usize
         }).collect::<Vec<_>>();
         let mut multiplicity=BTreeMap::new();
         for &(_,key) in &facts {*multiplicity.entry(key).or_insert(0usize)+=1;}
-        for (owner,key) in facts {feature[owner]=(multiplicity[&key] as f32).ln();}
+        for (owner,key) in facts {feature[owner]=multiplicity[&key] as f32;}
     }
     feature
 }
 
-fn held_log_margin(log_held:f32,log_other:f32)->Result<f32,String> {
-    match (log_held,log_other) {
-        (f32::NEG_INFINITY,other) if other.is_finite()=>Ok(-1.0),
-        (held,f32::NEG_INFINITY) if held.is_finite()=>Ok(1.0),
-        (held,other) if held.is_finite()&&other.is_finite()=>{
-            let margin=f64::from(held)-f64::from(other);
-            Ok((margin/(1.0+margin.abs())) as f32)
-        }
-        _=>Err("held replacement law has no finite canonical value".into()),
+fn revision_features(
+    step: &TripletStep, state: &MaskedState, owners: &[usize], priors: &[CountPriorInput],
+) -> Result<Tensor<2>, String> {
+    let [batch, queries, hidden] = step.hidden.dims();
+    let slots = batch * queries;
+    if slots != state.owners() || owners.windows(2).any(|pair| pair[0] >= pair[1])
+        || owners.iter().any(|&owner| !legal_revision_actions(state, owner).into_iter().any(|legal| legal))
+    {
+        return Err("revision owners must be distinct, increasing, and eligible in the slot layout".into());
     }
-}
+    let contexts = priors.iter().map(|prior| ((prior.row, prior.document), prior.context))
+        .collect::<BTreeMap<_, _>>();
+    if contexts.len() != priors.len() {
+        return Err("duplicate revision document context".into());
+    }
+    let counts = canonical_fact_multiplicities(step.call.documents(), state, queries, step.no_relation);
+    let mut supplied = Vec::with_capacity(owners.len() * CHAIN_FIELDS);
+    let mut scalar = Vec::with_capacity(owners.len() * (REVISION_FEATURES - 4 * CHAIN_FIELDS));
+    for &owner in owners {
+        let reference = state.reference();
+        let document = reference.owner_document(owner).ok_or("revision owner has no source document")?;
+        let context = contexts.get(&document).ok_or("revision owner has no document context")?;
+        if !(0.0..=1.0).contains(&context.level) {
+            return Err("invalid noise level for revision".into());
+        }
+        supplied.extend(state.supplied_indices()[owner].iter().map(|value| u8::from(value.is_some()) as f32));
+        let observed = state.owner_conditioning(owner);
+        let bytes = reference.boundaries(owner);
+        let length = reference.source_byte_length(owner);
+        let span_width = |start: usize, end: usize| {
+            if length == 0 { return 0.0; }
+            match (observed[start].and_then(|at| bytes.get(at)), observed[end].and_then(|at| bytes.get(at))) {
+                (Some(&start), Some(&end)) => ((end as f64 - start as f64) / length as f64) as f32,
+                _ => 0.0,
+            }
+        };
+        scalar.extend([
+            counts[owner], span_width(1, 2), span_width(3, 4), context.level as f32,
+            (context.call as f64).ln_1p() as f32,
+        ]);
+    }
 
-fn held_margin_pairs(step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
-    selected:Option<&[usize]>,retain_for:Option<&[bool]>)->Result<(Vec<Option<(f32,f32)>>,Vec<HeldFieldLaws>),String>{
-    let [batch,queries,_]=step.hidden.dims();
-    let device=step.hidden.device();
-    let _component=dre_core::profile::component("held_runner_up_features",||device.clone());
-    let documents=step.call.documents();
-    let mut features=vec![None;batch*queries*CHAIN_FIELDS];
-    let selected=selected.map(|owners|{
-        let mut selected=vec![false;batch*queries];
-        for &owner in owners {selected[owner]=true;}
-        selected
+    let device = step.hidden.device().without_autodiff();
+    let rows = owners.len();
+    let at = int(owners.iter().map(|&owner| owner as i32).collect(), [rows], &device);
+    let gather = |tensor: &Tensor<3>, width| tensor.clone().inner().reshape([slots, width]).select(0, at.clone());
+    let dims = [rows, CHAIN_FIELDS];
+    let revealed = gather(&step.revealed, CHAIN_FIELDS);
+    let strength = step.soft_mask_strength.as_ref()
+        .map_or_else(|| Tensor::zeros(dims, &device), |strength| gather(strength, CHAIN_FIELDS));
+    let entropy = state.soft_mask().map_or_else(|| Tensor::zeros(dims, &device), |mask| {
+        gather(&mask.entropy, CHAIN_FIELDS) * (revealed.clone().neg() + 1.0)
     });
-    let mut requested=documents.iter().map(|document|vec![[None;CHAIN_FIELDS];document.slots.len()]).collect::<Vec<_>>();
-    for (d,((document,flags),requested)) in documents.iter().zip(&held.held).zip(&mut requested).enumerate() {
-        let retain=retain_for.is_some_and(|eligible|eligible[d]);
-        for ((&slot,flags),requested) in document.slots.iter().zip(flags).zip(requested) {
-            let owner=document.row*queries+slot;
-            if selected.as_ref().is_some_and(|selected|!selected[owner]) {continue;}
-            for field in 0..CHAIN_FIELDS {
-                let value=state.revealed_indices()[owner][field];
-                if flags[field] {
-                    requested[field]=Some(value.ok_or("held field has no predicted value")?);
-                } else if retain {
-                    // A prediction without a saved law can still reopen and
-                    // needs a replacement law without contributing a held feature.
-                    requested[field]=value;
-                }
-            }
-        }
-    }
-    let (pairs,laws)=pass.held_value_and_runner_up_log_masses(&requested,held,state.reference(),retain_for.is_some())?;
-    for (((document,requested),flags),pairs) in documents.iter().zip(&requested).zip(&held.held).zip(&pairs) {
-        for (((&slot,requested),flags),pairs) in document.slots.iter().zip(requested).zip(flags).zip(pairs) {
-            let owner=document.row*queries+slot;
-            for field in 0..CHAIN_FIELDS {
-                if !flags[field] || requested[field].is_none() {continue;}
-                features[owner*CHAIN_FIELDS+field]=Some(pairs[field].ok_or("missing held margin pair")?);
-            }
-        }
-    }
-    Ok((features,laws))
+    Ok(Tensor::cat(vec![
+        gather(&step.hidden, hidden), revealed, crate::plan::float(supplied, dims, &device),
+        strength, entropy, crate::plan::float(scalar, [rows, REVISION_FEATURES - 4 * CHAIN_FIELDS], &device),
+    ], 1))
 }
 
 #[derive(Config, Debug)]
@@ -318,28 +356,12 @@ impl TripletDenoiserConfig {
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
-            // H139, extra adaptation: two layers of twice the slot width let each decision
-            // combine context and the circuit evidence from all five annotation fields.
-            remask_in:{
-                let old_width=h+CHAIN_FIELDS*REMASK_BASE_FEATURES_PER_FIELD;
-                let new_width=h+CHAIN_FIELDS*REMASK_FEATURES_PER_FIELD;
-                let mut layer=LinearConfig::new(old_width,2*h).init(device);
-                let extra=Tensor::zeros([new_width-old_width,2*h],device);
-                layer.weight=layer.weight.map(|weight|Tensor::cat(vec![weight.detach(),extra],0).detach()).set_require_grad(true);
-                layer
-            },
-            remask_hidden:LinearConfig::new(2*h,2*h).init(device),
-            // H145: small Normal(0, 1e-2) weight with exact zero bias keeps initial logits near zero
-            // while giving remask_hidden and remask_in immediate nonzero gradients on update 1.
-            remask_out:{
-                let mut layer=LinearConfig::new(2*h,CHAIN_FIELDS)
-                    .with_initializer(Initializer::Normal { mean: 0.0, std: 1e-2 })
-                    .init(device);
-                if let Some(bias)=layer.bias.take() {
-                    layer.bias=Some(bias.map(|value|value.zeros_like()).set_require_grad(true));
-                }
-                layer
-            },
+            // H162: two layers of twice the slot width combine the current field state.
+            revision_in:LinearConfig::new(h+REVISION_FEATURES,2*h).init(device),
+            revision_hidden:LinearConfig::new(2*h,2*h).init(device),
+            // Zero gain starts at Keep. The converter calibrates the strength biases.
+            revision_out:LinearConfig::new(2*h,2*REVISION_ACTIONS.len())
+                .with_initializer(Initializer::Zeros).init(device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         };
         // H155: seed the fresh readout so task gradients reach the learned flow on its first update.
@@ -407,7 +429,7 @@ pub struct TripletDenoiser {
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
-    pub remask_in:Linear,pub remask_hidden:Linear,pub remask_out:Linear,
+    pub revision_in:Linear,pub revision_hidden:Linear,pub revision_out:Linear,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -479,8 +501,6 @@ pub struct TripletStep {
     /// The posterior of the step's own state that the count law read (`step_with_count_inputs`),
     /// kept for the soft mask built from the same state (`own_canonical_marginals`).
     pub own_posterior:Option<crate::chain_circuit::EvidencePosterior>,
-    /// Attached pre-opening revision logits, in physical slot order, for auxiliary supervision.
-    pub remask_logits:Option<Tensor<3>>,
     pub doc_relays:Option<Tensor<3>>,
     pub doc_offsets:Vec<usize>,
     pub context:SourcePointerContext,
@@ -756,26 +776,18 @@ impl TripletDenoiser {
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32)
         ->Result<TripletStep,String>{
-        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false,None)
-    }
-
-    /// Run the same content pass with soft input and evidence suppressed for selected fields.
-    #[allow(clippy::too_many_arguments)]
-    pub fn step_without_field_feedback(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
-        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,excluded:&[[bool;CHAIN_FIELDS]])->Result<TripletStep,String>{
-        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false,Some(excluded))
+        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn step_at(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32,
-        detached_predictions:bool,excluded_feedback:Option<&[[bool;CHAIN_FIELDS]]>)
+        detached_predictions:bool)
         ->Result<TripletStep,String>{
         let _component=dre_core::profile::component("triplet_network",||context.values.device());
         let detached=(detached_predictions&&context.values.device().is_autodiff()).then(||(self.valid(),context.without_autodiff()));
         let prediction=detached.as_ref().map(|(model,context)|(model,context));
-        let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference,prediction,excluded_feedback)?;
+        let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference,prediction)?;
         let projected=cache.prepared_extraction.as_ref().map(|source|&source.tables);
         let call=if let Some((plain,plain_context))=prediction {
             plain.chain_circuit.call_with_source_and_hidden(plain_context,&outputs.heads,temperature,projected,&outputs.hidden.clone().inner())
@@ -783,7 +795,7 @@ impl TripletDenoiser {
             self.chain_circuit.call_with_source_and_hidden(context,&outputs.heads,temperature,projected,&outputs.hidden)
         };
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
-            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,remask_logits:None,
+            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,
             doc_relays:cache.projected_relays.clone(),doc_offsets:cache.doc_offsets.clone(),
             context:context.clone(),no_relation:state.no_relation,
             document_legal_labels:domains.document_label_counts().to_vec()})
@@ -792,47 +804,13 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     pub fn step_with_count_inputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],train_remasking:bool)->Result<(TripletStep,Option<ConditionPass>),String>{
-        let owners = if train_remasking && state.revealed_indices().iter().flatten().any(Option::is_some) {
-            RemaskOwners::All
-        } else {
-            RemaskOwners::None
-        };
-        self.step_with_count_and_remask(plan,slots,cache,context,relations,domains,state,reference,temperature,priors,owners)
-    }
-
-    /// Train revision on the given physical owners (`row * slots_per_row + slot`) in increasing
-    /// order. Returned revision logits have the original slot layout with zeros elsewhere.
-    #[allow(clippy::too_many_arguments)]
-    pub fn step_with_count_inputs_for_remask_owners(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
-        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],owners:&[usize])->Result<(TripletStep,Option<ConditionPass>),String>{
-        if owners.windows(2).any(|pair| pair[0] >= pair[1]) || owners.last().is_some_and(|&owner| owner >= state.owners()) {
-            return Err("revision owners must be distinct, increasing, and inside the slot layout".into());
-        }
-        let owners = match owners.len() {
-            0 => RemaskOwners::None,
-            count if count == state.owners() => RemaskOwners::All,
-            _ => RemaskOwners::Selected(owners),
-        };
-        self.step_with_count_and_remask(plan,slots,cache,context,relations,domains,state,reference,temperature,priors,owners)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn step_with_count_and_remask(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
-        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],owners:RemaskOwners<'_>)->Result<(TripletStep,Option<ConditionPass>),String>{
-        let mut step=self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,true,None)?;
+        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<(TripletStep,Option<ConditionPass>),String>{
+        let mut step=self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,true)?;
         let chain_docs=step.call.documents();
         let pass=if !chain_docs.is_empty() {
             let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
             let pass=step.call.condition_pass(&state.to_chain_evidence(chain_docs));
             step.own_posterior=Some(pass.evidence_posterior());
-            step.remask_logits = match owners {
-                RemaskOwners::None => None,
-                RemaskOwners::All => Some(self.remask_logits(&step,state,&pass,&state.held_rows(&step))?),
-                RemaskOwners::Selected(owners) => Some(self.remask_logits_at(&step,state,&pass,&state.held_rows(&step),Some(owners),None)?.0),
-            };
             Some(pass)
         }else{None};
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
@@ -840,96 +818,30 @@ impl TripletDenoiser {
         Ok((step,pass))
     }
 
-    /// H139 auxiliary error prediction. Read the temperature-one circuit and the existing slot
-    /// state, with gradients only to the revision layers.
-    pub fn remask_logits(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows)
-        ->Result<Tensor<3>,String>{
-        Ok(self.remask_logits_at(step,state,pass,held,None,None)?.0)
-    }
-
-    /// Retain the held field laws for the predictions that the revision decision may reopen.
-    pub fn remask_logits_with_held_laws(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,eligible:&[bool])
-        ->Result<(Tensor<3>,Vec<HeldFieldLaws>),String>{
-        if eligible.len()!=step.call.documents().len() {return Err("revision documents differ from the call".into());}
-        self.remask_logits_at(step,state,pass,held,None,Some(eligible))
-    }
-
-    /// Train revision parameters from a detached pass, for the selected physical owners.
-    pub fn remask_logits_for_owners(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
-        owners:&[usize])->Result<Tensor<3>,String>{
-        if owners.windows(2).any(|pair|pair[0]>=pair[1]) || owners.last().is_some_and(|&owner|owner>=state.owners()) {
-            return Err("revision owners must be distinct, increasing, and inside the slot layout".into());
+    /// Predict gains and repeat penalties on eligible physical owners, in the requested order.
+    /// The feature tensors are detached so the auxiliary losses update only the revision layers.
+    pub fn revision_for_owners(
+        &self, step: &TripletStep, state: &MaskedState, owners: &[usize], priors: &[CountPriorInput],
+    ) -> Result<RevisionPredictions, String> {
+        let _component = dre_core::profile::component("coupled_revision_head", || step.hidden.device().without_autodiff());
+        let output_device = self.revision_in.weight.val().device();
+        let actions = REVISION_ACTIONS.len();
+        if owners.is_empty() {
+            let zeros = Tensor::zeros([0, actions], &output_device);
+            return Ok(RevisionPredictions { gains: zeros.clone(), strengths: zeros });
         }
-        Ok(self.remask_logits_at(step,state,pass,held,Some(owners),None)?.0)
+        let features = revision_features(step, state, owners, priors)?;
+        let features = if output_device.is_autodiff() { features.autodiff().detach() } else { features };
+        let values = self.revision_values(features);
+        let gains = values.clone().slice([0..owners.len(), 0..actions]);
+        let strengths = softplus(values.slice([0..owners.len(), actions..(2*actions)]), 1.0);
+        Ok(RevisionPredictions { gains, strengths })
     }
 
-    fn remask_logits_at(&self,step:&TripletStep,state:&MaskedState,pass:&ConditionPass,held:&HeldRows,
-        owners:Option<&[usize]>,retain_for:Option<&[bool]>)->Result<(Tensor<3>,Vec<HeldFieldLaws>),String>{
-        let _component=dre_core::profile::component("field_remask_logits",||step.hidden.device().without_autodiff());
-        if owners.is_some_and(<[usize]>::is_empty) {
-            let [batch,queries,_]=step.hidden.dims();
-            return Ok((Tensor::zeros([batch,queries,CHAIN_FIELDS],&self.remask_in.weight.val().device()),Vec::new()));
-        }
-        let (scores,laws)=held_margin_pairs(step,state,pass,held,owners,retain_for)?;
-        Ok((self.remask_logits_from_pairs(step,state,owners,scores)?,laws))
-    }
-
-    fn remask_logits_from_pairs(&self,step:&TripletStep,state:&MaskedState,
-        owners:Option<&[usize]>,scores:Vec<Option<(f32,f32)>>)->Result<Tensor<3>,String>{
-        let [batch,queries,_]=step.hidden.dims();
-        let device=step.hidden.device().without_autodiff();
-        let output_device=self.remask_in.weight.val().device();
-        let dims=[batch,queries,CHAIN_FIELDS];
-        let supplied=crate::plan::float(state.supplied_indices().iter().flatten()
-            .map(|value|u8::from(value.is_some()) as f32).collect(),dims,&device);
-        let revealed=step.revealed.clone().inner();
-        let strength=step.soft_mask_strength.as_ref().map_or_else(||Tensor::zeros(dims,&device),
-            |strength|strength.clone().inner());
-        let entropy=state.soft_mask().map_or_else(||Tensor::zeros(dims,&device),|mask|{
-            mask.entropy.clone().inner()*(revealed.clone().neg()+1.0)
-        });
-        let mut log_probability=vec![0.0;batch*queries*CHAIN_FIELDS];
-        let mut event_entropy=log_probability.clone();
-        let mut has_held_law=log_probability.clone();
-        let mut repeats=log_probability.clone();
-        let mut margin=log_probability.clone();
-        let repeats_by_owner=held_fact_repeats(step.call.documents(),state,queries,step.no_relation);
-        for (i,pair) in scores.into_iter().enumerate() {
-            if let Some((held,other))=pair {
-                let [log_p,entropy]=held_remask_features(f64::from(held));
-                log_probability[i]=log_p;
-                event_entropy[i]=entropy;
-                has_held_law[i]=1.0;
-                repeats[i]=repeats_by_owner[i/CHAIN_FIELDS];
-                margin[i]=held_log_margin(held,other)?;
-            }
-        }
-        let floats=|values|crate::plan::float(values,dims,&device);
-        let features=Tensor::cat(vec![step.hidden.clone().inner(),revealed,supplied,strength,entropy,
-            floats(log_probability),floats(event_entropy),floats(has_held_law),floats(repeats),floats(margin)],2);
-        let selected = owners.map(|owners| {
-            let count = owners.len();
-            let indices = int(owners.iter().map(|&owner| owner as i32).collect(), [count], &device);
-            (count, indices)
-        });
-        let features = if let Some((count, indices)) = &selected {
-            let width = features.dims()[2];
-            features.reshape([batch*queries,width]).select(0,indices.clone()).reshape([1,*count,width])
-        } else {
-            features
-        };
-        let features=if output_device.is_autodiff(){features.autodiff().detach()}else{features};
-        let hidden=gelu(project(&self.remask_in,features,self.mixed));
-        let hidden=gelu(project(&self.remask_hidden,hidden,self.mixed));
-        let logits=project(&self.remask_out,hidden,self.mixed);
-        Ok(if let Some((count, indices)) = selected {
-            let indices=if output_device.is_autodiff(){indices.autodiff()}else{indices};
-            Tensor::zeros([batch*queries,CHAIN_FIELDS],(&output_device,logits.dtype()))
-                .select_assign(0,indices,logits.reshape([count,CHAIN_FIELDS]),burn::tensor::IndexingUpdateOp::Assign)
-                .reshape(dims)
-        } else {
-            logits
-        })
+    fn revision_values(&self, features: Tensor<2>) -> Tensor<2> {
+        let hidden = gelu(project(&self.revision_in, features, self.mixed));
+        let hidden = gelu(project(&self.revision_hidden, hidden, self.mixed));
+        project(&self.revision_out, hidden, self.mixed)
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
@@ -1169,7 +1081,7 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn outputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,
-        predictions:Option<(&Self,&SourcePointerContext)>,excluded_feedback:Option<&[[bool;CHAIN_FIELDS]]>)
+        predictions:Option<(&Self,&SourcePointerContext)>)
         ->Result<NetworkOutputs,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);
         let (labels,width,classes)=(relations.dims()[0],context.none+1,context.byte_classes);
@@ -1177,15 +1089,6 @@ impl TripletDenoiser {
             return Err("masked state/source/inventory shape mismatch".into());
         }
         let device=context.values.device();let no_relation=state.no_relation;
-        if excluded_feedback.is_some_and(|fields|fields.len()!=batch*queries) {
-            return Err("feedback exclusions differ from the slot set".into());
-        }
-        let excluded_feedback=excluded_feedback.map(|fields|
-            crate::plan::boolean(fields.iter().flatten().copied().collect(),[batch,queries,CHAIN_FIELDS],&device));
-        let suppress=|values:Tensor<3>|match &excluded_feedback {
-            Some(excluded)=>values.mask_fill(excluded.clone(),0.0),
-            None=>values,
-        };
         let revealed=state.revealed_mask().float();
         let column=|value:&Tensor<3>,field:usize|value.clone().slice([0..batch,0..queries,field..field+1]);
         let (relation_value,token_value,byte_value,inactive_value)=state.revealed_inputs();
@@ -1205,7 +1108,7 @@ impl TripletDenoiser {
                 let entropy=mask.entropy.clone();
                 let lambda=Tensor::cat(vec![soft_mask_strength(&self.soft_mask_relation,entropy.clone().slice([0..batch,0..queries,0..1])),
                     soft_mask_strength(&self.soft_mask_endpoint,entropy.slice([0..batch,0..queries,1..5]))],2);
-                Some(suppress((lambda*present*(revealed.clone().neg()+1.0)).mask_fill(closed,0.0)))
+                Some((lambda*present*(revealed.clone().neg()+1.0)).mask_fill(closed,0.0))
             }
             None=>None,
         };
@@ -1247,8 +1150,8 @@ impl TripletDenoiser {
         let input_lambda=input.cloned().unwrap_or_else(||Tensor::zeros([batch,queries,5],&device));
         let supplied=crate::plan::boolean(state.supplied_indices().iter().flatten().map(Option::is_some).collect(),
             [batch,queries,CHAIN_FIELDS],&device).float();
-        let entropy=suppress(mask.filter(|mask|!mask.input_closed)
-            .map_or_else(||Tensor::zeros([batch,queries,CHAIN_FIELDS],&device),|mask|mask.entropy.clone()));
+        let entropy=mask.filter(|mask|!mask.input_closed)
+            .map_or_else(||Tensor::zeros([batch,queries,CHAIN_FIELDS],&device),|mask|mask.entropy.clone());
         let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda,supplied,entropy],2);
         let field_query=project(&self.field_query_out,
             gelu(project(&self.field_query_mid,
@@ -1572,55 +1475,6 @@ fn endpoint_mask_law(canonical:Tensor<3>,inactive_indices:Tensor<3,Int>)->(Tenso
     (inactive,shifted-sum,entropy)
 }
 
-/// Exact input moments of selected endpoint rows from their legal alias probabilities.
-fn endpoint_mask_rows(
-    owners:&[usize], log_aliases:Tensor<2>, reference:&FieldReference, context:&SourcePointerContext,
-) -> (Tensor<1,Int>,Tensor<2>,Tensor<2>,Tensor<2>) {
-    use burn::tensor::IndexingUpdateOp;
-    let [_,width,hidden]=context.values.dims();
-    let classes=context.byte_classes;
-    let rank=endpoint_interaction_width(hidden);
-    let device=log_aliases.device();
-    let mut groups=BTreeMap::<(usize,usize),Vec<(usize,usize)>>::new();
-    for (index,&owner) in owners.iter().enumerate() {
-        let document=reference.owner_document(owner).expect("a replacement owner has a source document");
-        groups.entry(document).or_default().push((index,owner));
-    }
-    let source=context.values.clone().inner().narrow(2,0,rank);
-    let offsets=context.offset_features.clone().inner().narrow(1,0,rank);
-    let mut order=Vec::with_capacity(owners.len());
-    let mut tokens=Vec::with_capacity(groups.len());
-    let mut bytes=Vec::with_capacity(groups.len());
-    let mut interactions=Vec::with_capacity(groups.len());
-    for ((row,_),entries) in groups {
-        let count=entries.len();
-        let aliases=reference.legal_pairs(entries[0].1);
-        let real=aliases.partition_point(|point|point.token<context.none);
-        let at=int(entries.iter().map(|&(index,_)|index as i32).collect(),[count],&device);
-        let probabilities=log_aliases.clone().narrow(1,0,aliases.len()).select(0,at).exp();
-        let token=int(aliases.iter().map(|point|point.token as i32).collect(),[aliases.len()],&device);
-        tokens.push(Tensor::<2>::zeros([count,width],&device)
-            .select_assign(1,token,probabilities.clone(),IndexingUpdateOp::Add));
-        let mut byte=Tensor::<2>::zeros([count,classes],&device);
-        let mut interaction=Tensor::<2>::zeros([count,rank],&device);
-        // The source is shared by these owners. A tile holds at most 32 MiB of FP32 alias mass.
-        let tile=(32*1024*1024/(count*std::mem::size_of::<f32>())).max(1);
-        let source=source.clone().narrow(0,row,1).reshape([width,rank]);
-        for (index,points) in aliases[..real].chunks(tile).enumerate() {
-            let share=probabilities.clone().narrow(1,index*tile,points.len());
-            let offsets_at=points.iter().map(|point|point.byte_offset as i32).collect::<Vec<_>>();
-            byte=byte.select_assign(1,int(offsets_at.clone(),[points.len()],&device),share.clone(),IndexingUpdateOp::Add);
-            let basis=endpoint_interaction_basis(&source,&offsets,
-                points.iter().map(|point|point.token as i32).collect(),offsets_at);
-            interaction=interaction+share.matmul(basis);
-        }
-        bytes.push(byte);
-        interactions.push(interaction);
-        order.extend(entries.into_iter().map(|(_,owner)|owner as i32));
-    }
-    (int(order,[owners.len()],&device),Tensor::cat(tokens,0),Tensor::cat(bytes,0),Tensor::cat(interactions,0))
-}
-
 impl SoftMask {
     /// The soft mask of a call's log marginals, with its byte conditionals for the bytes inside μ's
     /// tokens. Every real owner carries one.
@@ -1699,72 +1553,6 @@ impl SoftMask {
             entropy:self.entropy.clone()*f3,
             present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
     }
-    /// Replace the selected owners' fields from their exact leave-one-out laws.
-    pub(crate) fn replace_canonical_rows(mut self,laws:&[crate::chain_circuit::HeldFieldLaws],reference:&FieldReference,
-        context:&SourcePointerContext)->Result<Self,String>{
-        use burn::tensor::IndexingUpdateOp;
-        let [batch,queries,labels]=self.relation.dims();
-        let owners_count=batch*queries;
-        let device=self.relation.device();
-        for law in laws {
-            let field=law.field;
-            let owners=&law.owners;
-            if owners.is_empty(){continue;}
-            let count=owners.len();
-            if field>=CHAIN_FIELDS || owners.iter().any(|&owner|owner>=owners_count||reference.owner_slot(owner).is_none()){
-                return Err("soft mask replacement addresses no live field".into());
-            }
-            let support=if field==0 {labels} else {reference.maximum_support()};
-            if law.log_mass.dims()!=[count,support]{
-                return Err("soft mask replacement has different canonical support".into());
-            }
-            let log=law.log_mass.clone().inner().reshape([count,1,support]);
-            let at=int(owners.iter().map(|&owner|owner as i32).collect(),[count],&device);
-            let replace=|current:Tensor<3>,values:Tensor<2>,at:Tensor<1,Int>| {
-                let [_,_,width]=current.dims();
-                current.reshape([owners_count,width]).select_assign(0,at,values,IndexingUpdateOp::Assign)
-                    .reshape([batch,queries,width])
-            };
-            let fields=int(owners.iter().map(|&owner|(owner*CHAIN_FIELDS+field) as i32).collect(),[count],&device);
-            let uncertainty=if field==0 {
-                let logs=log.clone().reshape([count,support]);
-                self.relation=replace(self.relation,logs.clone().exp(),at.clone());
-                self.evidence_relation=replace(self.evidence_relation,logs,at);
-                entropy(log)
-            } else {
-                let endpoint=field-1;
-                let aliases=law.log_aliases.as_ref().ok_or("endpoint replacement has no alias law")?;
-                let [alias_rows,alias_width]=aliases.dims();
-                if alias_rows!=count || owners.iter().any(|&owner|reference.legal_pairs(owner).len()>alias_width) {
-                    return Err("soft mask replacement has different alias support".into());
-                }
-                let inactive=int(owners.iter().map(|&owner|reference.inactive_index(owner) as i32).collect(),[count,1,1],&device);
-                let (inactive,conditional,uncertainty)=endpoint_mask_law(log,inactive);
-                self.evidence_canonical[endpoint]=replace(self.evidence_canonical[endpoint].clone(),
-                    conditional.reshape([count,support]),at.clone());
-                let endpoint_rows=int(owners.iter().map(|&owner|(owner*4+endpoint) as i32).collect(),[count],&device);
-                self.inactive=self.inactive.reshape([owners_count*4,1])
-                    .select_assign(0,endpoint_rows,inactive.exp().reshape([count,1]),IndexingUpdateOp::Assign)
-                    .reshape([batch,queries,4]);
-
-                let (at,token,byte,interaction)=endpoint_mask_rows(owners,aliases.clone().inner(),reference,context);
-                self.token[endpoint]=replace(self.token[endpoint].clone(),token,at.clone());
-                let at=at*4+endpoint as i32;
-                let classes=self.byte.dims()[3];
-                let rank=self.endpoint_interactions.dims()[3];
-                self.byte=self.byte.reshape([owners_count*4,classes])
-                    .select_assign(0,at.clone(),byte,IndexingUpdateOp::Assign).reshape([batch,queries,4,classes]);
-                self.endpoint_interactions=self.endpoint_interactions.reshape([owners_count*4,rank])
-                    .select_assign(0,at,interaction,IndexingUpdateOp::Assign).reshape([batch,queries,4,rank]);
-                uncertainty
-            };
-            self.entropy=self.entropy.reshape([owners_count*CHAIN_FIELDS,1])
-                .select_assign(0,fields,uncertainty.reshape([count,1]),IndexingUpdateOp::Assign)
-                .reshape([batch,queries,CHAIN_FIELDS]);
-        }
-        Ok(self)
-    }
-
     /// Take `other`'s soft feedback only on the selected owner-fields.
     pub fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
         let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
@@ -1843,11 +1631,6 @@ impl TripletStep {
     /// The next soft mask from this call's marginals.
     pub fn soft_mask(&self,marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference)->SoftMask {
         SoftMask::from_canonical(marginals,reference,&self.context)
-    }
-    /// Feed revised fields back from compact canonical and alias laws of this call.
-    pub fn replace_soft_mask_rows(&self,feedback:SoftMask,laws:&[crate::chain_circuit::HeldFieldLaws],
-        reference:&FieldReference)->Result<SoftMask,String>{
-        feedback.replace_canonical_rows(laws,reference,&self.context)
     }
     /// One token+byte representation at `slot` of `condition` as a slot query of that condition
     /// (`ChainCall::slot_queries`): the representation's fields joined with the slot's. Alias
