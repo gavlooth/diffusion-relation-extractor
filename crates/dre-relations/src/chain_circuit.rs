@@ -1721,11 +1721,10 @@ impl ChainCall {
             slot_counts:self.counts.clone(),padded:self.padded(),programs:Vec::new(),boundary:None}
     }
 
-    /// `inputs` from this call's `banks` under `condition`. With `reuse = Some((base, field))`
-    /// every field's leaf but `field`'s is `base`'s: for a call and evidence that differ from
-    /// those of `base` only at `field` (and banks equal but at `field`).
+    /// `inputs` from this call's `banks` under `condition`. A field can reuse its leaf and
+    /// event total from inputs with the same evidence, condition and bank for that field.
     pub(crate) fn inputs_with(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
-        reuse: Option<(&ChainInputs, usize)>) -> ChainInputs {
+        reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>) -> ChainInputs {
         let (documents, slots, states) = self.dims();
         if slots==0 {return self.inputs_without_slots(evidence, condition);}
         assert_eq!(evidence.len(), documents, "one evidence per chain document");
@@ -1737,8 +1736,8 @@ impl ChainCall {
         }
         let padded = self.padded();
         let mut totals = Vec::with_capacity(CHAIN_FIELDS);
-        let leaves = std::array::from_fn(|field| match reuse {
-            Some((base, changed)) if changed != field => {
+        let leaves = std::array::from_fn(|field| match reuse.and_then(|fields| fields[field]) {
+            Some(base) => {
                 totals.push(base.event_totals[field].clone());
                 base.leaves[field].clone()
             }
@@ -1802,6 +1801,9 @@ impl ChainCall {
         let counts = listed.iter().map(|&d| self.counts[d]).collect::<Vec<_>>();
         // A call with slots keeps at least one, the padded column its empty documents read.
         let width = counts.iter().copied().max().unwrap_or(0).max(slots.min(1));
+        if width == slots && listed.iter().copied().eq(0..self.documents.len()) {
+            return self.clone();
+        }
         let index = int(listed.iter().map(|&d| d as i32).collect(), [listed.len()], &self.gates.device());
         let pick2 = |t: &Tensor<2>| t.clone().select(0, index.clone());
         let pick3 = |t: &Tensor<3>| { let [_, _, v] = t.dims(); t.clone().select(0, index.clone()).slice([0..listed.len(), 0..width, 0..v]) };

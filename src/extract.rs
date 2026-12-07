@@ -21,7 +21,7 @@ use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceT
 use dre_text::source::sha256;
 use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
-use crate::reverse::{CallLaw,CallReport,Condition,FieldValue,TrajectoryState,continue_after_revisions,reverse_call};
+use crate::reverse::{CallReport,Condition,FieldValue,ReverseMarks,TrajectoryState,continue_after_revisions};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldCall,GoldLikelihoodRun};
@@ -267,37 +267,9 @@ fn record_values(draw:&DocumentSample,owners:&[usize],reference:&FieldReference,
     }).collect()
 }
 
-/// How a row's δ request is met: recorded on the first run, answered on the kept one. δ always
-/// reads the call's condition pass, the one the draw used.
-enum Dependence<'a> {Record(Option<Vec<FieldRef>>),Answer(Option<(&'a [FieldRef],&'a [f64])>)}
-
-/// One row's law in a batched reverse call: its share of the call's joint draw, scores and δ.
-pub(super) struct RowLaw<'a> {
-    draw:&'a DocumentSample,values:&'a [[usize;CHAIN_FIELDS]],no_relation:usize,
-    proposal_scores:Option<&'a [[Option<f64>;CHAIN_FIELDS]]>,dependence:Dependence<'a>,
-    /// Read only by the test-only random-marks law.
-    #[cfg_attr(not(test),allow(dead_code))]
-    pub(super) rng:&'a mut StdRng,
-}
-impl CallLaw for RowLaw<'_> {
-    fn draw(&mut self,_:&Condition)->Result<DocumentSample,String> {Ok(self.draw.clone())}
-    fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {
-        if draw.facts[field.slot][RELATION]==self.no_relation {return FieldValue::Empty;}
-        FieldValue::Value(self.values[field.slot][field.field])
-    }
-    fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef])->Result<Vec<f64>,String> {
-        hidden.iter().map(|field|{
-            self.proposal_scores.and_then(|scores|scores[field.slot][field.field])
-                .ok_or_else(||format!("no proposal score at slot {} field {}",field.slot,field.field))
-        }).collect()
-    }
-    fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
-        match &mut self.dependence {
-            Dependence::Record(request)=>{*request=Some(candidates.to_vec());Ok(vec![0.0;candidates.len()])},
-            Dependence::Answer(Some((fields,values))) if *fields==candidates=>Ok(values.to_vec()),
-            Dependence::Answer(_)=>Err("δ was asked for candidates the first run did not ask for".into()),
-        }
-    }
+fn drawn_value(values:&[[usize;CHAIN_FIELDS]],no_relation:usize,field:FieldRef)->FieldValue {
+    let slot=values[field.slot];
+    if slot[RELATION]==no_relation {FieldValue::Empty} else {FieldValue::Value(slot[field.field])}
 }
 
 /// A completed document of canonical values as raw facts: (subject span, relation, object span,
@@ -690,12 +662,9 @@ thread_local! {
     pub(super) static KEEP_STOPPED_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// One reverse call for every listed row at once (`reverse_call` per row, its law answered from
-/// one circuit pass, one joint draw, one score call and one dependence call for all rows). The
-/// rows' dependence requests are first recorded by running each row's reverse call on a copy of
-/// its state, then answered; the second run is the one kept. The call runs on the rows' documents
-/// alone (`ChainCall::documents_subset`): unlisted documents of the call are neither computed nor
-/// read, and stay unchanged. Outcomes in row order.
+/// One reverse call for every listed row at once. The rows share one circuit pass, draw,
+/// proposal score query and dependence query. Marks are computed before requesting scores,
+/// and ranked before requesting dependence. Returns outcomes in row order.
 pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     rows:&mut [RowCall<'_>],threshold:f64)->Result<Vec<(CallReport,Vec<[usize;CHAIN_FIELDS]>)>,String>{
     Ok(refinement_calls_with_scores(step,state,reference,rows,threshold,&BTreeSet::new())?.into_iter()
@@ -743,44 +712,57 @@ fn refinement_calls_with_scores(step:&TripletStep,state:&mut MaskedState,referen
     if dre_core::profile::component_profile_enabled() && rows.iter().any(|row|row.births.next_level==0.0) {
         terminal_slot_dump(step,&evidence,&values,&owners,rows,&at,reference)?;
     }
-    let scores=rows.iter().any(|row|row.births.next_level!=0.0).then(||{
+    let marks=rows.iter_mut().zip(&values).zip(&at).zip(&conditions)
+        .map(|(((row,values),&d),condition)|ReverseMarks::new(row.host,condition,&sample.documents[d],
+            row.births,std::mem::take(&mut row.revisions),|field|drawn_value(values,step.no_relation,field)))
+        .collect::<Result<Vec<_>,_>>()?;
+    let mut score_fields=vec![Vec::new();documents.len()];
+    for (&d,mark) in at.iter().zip(&marks) {
+        score_fields[d].extend_from_slice(mark.score_fields());
+    }
+    let scores=score_fields.iter().any(|fields|!fields.is_empty()).then(||{
         let _phase=dre_core::profile::component("extract_call_scores",||step.hidden.device());
-        step.call.proposal_log_probabilities(&pass,&sample)
+        step.call.proposal_log_probabilities_for_fields(&pass,&sample,&score_fields)
     });
-    let scores_of=|document:usize|scores.as_ref().map(|scores|scores[document].as_slice());
     let record=rows.iter().zip(&at).filter(|(row,_)|row.host.slots>0&&row.births.next_level!=0.0).map(|(_,&d)|d).collect::<Vec<_>>();
     // The following prepass uses the temperature-one law of the updated condition.
     let untempered=(!record.is_empty()&&step.call.temperature()!=1.0).then(||soft_mask_pass(step,&evidence));
     let feedback_pass=untempered.as_ref().unwrap_or(&pass);
     let marginals=(!record.is_empty()).then(||feedback_pass.canonical_marginals(reference)).transpose()?;
-    // First run, on copies: which candidates each row asks δ for.
-    let mut requests=Vec::with_capacity(rows.len());
-    for ((row,values),&d) in rows.iter().zip(&values).zip(&at) {
-        let (mut host,mut rng)=(row.host.clone(),row.rng.clone());
-        let mut law=RowLaw{draw:&sample.documents[d],values,no_relation:step.no_relation,
-            proposal_scores:scores_of(d),
-            dependence:Dependence::Record(None),rng:&mut rng};
-        run_reverse(&mut host,&mut law,row.births,threshold,CallReport::default())?;
-        requests.push(match law.dependence {Dependence::Record(request)=>request,Dependence::Answer(_)=>None});
+    #[cfg(test)]
+    let random_marks=tests::RANDOM_MARKS.with(std::cell::Cell::get);
+    let mut ranked=Vec::with_capacity(rows.len());
+    for (((row,values),&d),mark) in rows.iter_mut().zip(&values).zip(&at).zip(marks) {
+        let read_scores=||mark.score_fields().iter().map(|field|{
+            scores.as_ref().and_then(|scores|scores[d][field.slot][field.field])
+                .ok_or_else(||format!("no proposal score at slot {} field {}",field.slot,field.field))
+        }).collect::<Result<Vec<_>,_>>();
+        #[cfg(not(test))]
+        let confidence=read_scores()?;
+        #[cfg(test)]
+        let confidence=if random_marks {
+            mark.score_fields().iter().map(|_|row.rng.random::<f64>()).collect()
+        }else{read_scores()?};
+        ranked.push(mark.rank(row.host.slots,confidence,|field|drawn_value(values,step.no_relation,field))?);
     }
-    let dependence=if requests.iter().any(Option::is_some) {
+    let mut candidates=vec![Vec::new();documents.len()];
+    for (&d,ranked) in at.iter().zip(&ranked) {
+        candidates[d].extend_from_slice(ranked.dependence_fields());
+    }
+    let dependence=if candidates.iter().any(|fields|!fields.is_empty()) {
         let _phase=dre_core::profile::component("extract_call_dependence",||step.hidden.device());
-        let mut candidates=vec![Vec::new();documents.len()];
-        for (&d,request) in at.iter().zip(&requests) {
-            if let Some(fields)=request {candidates[d]=fields.clone();}
+        #[cfg(test)]
+        if random_marks {
+            candidates.iter().map(|fields|vec![0.0;fields.len()]).collect()
+        }else{
+            step.call.dependence(&pass,&sample,&candidates)
         }
+        #[cfg(not(test))]
         step.call.dependence(&pass,&sample,&candidates)
     }else{vec![Vec::new();documents.len()]};
-    // The kept run, with every answer known.
     let mut outcomes=Vec::with_capacity(rows.len());
-    for (((row,values),request),&d) in rows.iter_mut().zip(values).zip(&requests).zip(&at) {
-        let answer=request.as_ref().map(|fields|(fields.as_slice(),dependence[d].as_slice()));
-        let report={
-            let mut law=RowLaw{draw:&sample.documents[d],values:&values,no_relation:step.no_relation,
-                proposal_scores:scores_of(d),
-                dependence:Dependence::Answer(answer),rng:&mut *row.rng};
-            run_reverse(row.host,&mut law,row.births,threshold,std::mem::take(&mut row.revisions))?
-        };
+    for (((row,values),ranked),&d) in rows.iter_mut().zip(values).zip(ranked).zip(&at) {
+        let report=ranked.commit(row.host,&dependence[d],threshold,|field|drawn_value(&values,step.no_relation,field))?;
         outcomes.push((report,values,d));
     }
     if let Some(marginals)=marginals {
@@ -846,13 +828,6 @@ fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[
     }
     Ok(())
 }
-
-fn run_reverse(host:&mut TrajectoryState,law:&mut RowLaw<'_>,births:&SlotBirthPlan,threshold:f64,report:CallReport)->Result<CallReport,String>{
-    #[cfg(test)]
-    if tests::RANDOM_MARKS.with(std::cell::Cell::get) {return reverse_call(host,&mut tests::RandomMarks(law),births,threshold,report);}
-    reverse_call(host,law,births,threshold,report)
-}
-
 
 impl Extractor {
     pub fn from_bundle(dir:&Path)->Result<Self,ExtractError>{
