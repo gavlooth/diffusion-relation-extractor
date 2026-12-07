@@ -11,7 +11,7 @@ use burn::tensor::IndexingUpdateOp;
 use std::sync::Arc;
 
 use crate::chain_circuit::CHAIN_FIELDS;
-use crate::chain_log_product::{log_product, log_product_derivative, log_product_masses};
+use crate::chain_log_product::{log_product, log_product_masses};
 use crate::chain_partial::{OrderedEndpoints, OrderedLeafChunk, OrderedPair};
 
 /// Smallest positive normal f32; masses at or below zero read as −∞ in log space.
@@ -346,6 +346,8 @@ pub(crate) struct ChainInputs {
     pub event_totals: [Tensor<3>; 5],
     /// Local EMPTY branch leaf `[D,Q,S]`.
     pub empty:Tensor<3>,
+    /// Live prefix length per document, available without reading the device mask.
+    pub slot_counts: Vec<usize>,
     pub padded:Tensor<3,Bool>,
     /// The transition log-gates `[D,Q,1|5,G,G]`.
     pub gates: Tensor<5>,
@@ -392,11 +394,8 @@ pub(crate) fn per_document(rows: Tensor<2>, owners: &[usize], documents: usize, 
     (padded.reshape([documents, depth, width]), flat)
 }
 
-/// Event rows of complement leaves: entry e = (document, slot, excluded values) reads log ψ/γ
-/// (+ soft evidence) of its document and slot with the excluded values at −∞. The rows are
-/// padded per document to `[D,P,V]` for one product with the document's π; also returns each
-/// entry's row in the padded `[D·P]`.
-pub(crate) fn complement_events(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])]) -> (Tensor<3>, Tensor<1, Int>) {
+/// Entry rows of log ψ/γ plus soft evidence, with excluded values at −∞.
+pub(crate) fn complement_event_rows(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])]) -> Tensor<2> {
     let [documents, slots, classes] = bank.potential.dims();
     let device = bank.potential.device();
     let count = entries.len();
@@ -404,13 +403,17 @@ pub(crate) fn complement_events(bank: &crate::chain_circuit::FieldBank, entries:
     for (entry, &(_, _, values)) in entries.iter().enumerate() {
         for &value in values { excluded[entry * classes + value] = true; }
     }
-    let at: Vec<i32> = entries.iter().map(|&(d, slot, _)| (d * slots + slot) as i32).collect();
-    let mut event = bank.potential.clone();
-    if let Some(soft) = &bank.soft { event = event + soft.clone(); }
-    let rows = event.reshape([documents * slots, classes]).select(0, crate::plan::int(at, [count], &device))
-        .mask_fill(crate::plan::boolean(excluded, [count, classes], &device), f32::NEG_INFINITY);
+    let at = crate::plan::int(entries.iter().map(|&(d, slot, _)| (d * slots + slot) as i32).collect(), [count], &device);
+    let gather = |values: &Tensor<3>| values.clone().reshape([documents * slots, classes]).select(0, at.clone());
+    let mut rows = gather(&bank.potential);
+    if let Some(soft) = &bank.soft { rows = rows + gather(soft); }
+    rows.mask_fill(crate::plan::boolean(excluded, [count, classes], &device), f32::NEG_INFINITY)
+}
+
+/// Pad each document's entry rows for its forward product with π.
+pub(crate) fn complement_events(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])]) -> (Tensor<3>, Tensor<1, Int>) {
     let owners: Vec<usize> = entries.iter().map(|&(d, _, _)| d).collect();
-    per_document(rows, &owners, documents, f32::NEG_INFINITY)
+    per_document(complement_event_rows(bank, entries), &owners, bank.potential.dims()[0], f32::NEG_INFINITY)
 }
 
 /// Complement leaves `[E,S]`: log Σ over the entry's values of ψ/γ π, minus the slot's normaliser.
@@ -423,22 +426,6 @@ pub(crate) fn complement_leaves(bank: &crate::chain_circuit::FieldBank, entries:
     let at: Vec<i32> = entries.iter().map(|&(d, slot, _)| (d * slots + slot) as i32).collect();
     log_product(events, bank.table.clone()).reshape([documents * width, states]).select(0, flat)
         - finite_shift(bank.normaliser.clone().reshape([documents * slots, states]).select(0, crate::plan::int(at, [entries.len()], &device)))
-}
-
-/// The derivatives of complement leaves with leaf derivatives `[E,S]`: per entry in its event
-/// row (log ψ/γ + soft evidence of its document and slot) `[E,V]`, and in log π `[D,V,S]`; the
-/// normaliser's is −`derivative` at each entry's slot.
-pub(crate) fn complement_derivatives(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])], derivative: Tensor<2>)
-    -> (Tensor<2>, Tensor<3>) {
-    let [documents, _, classes] = bank.potential.dims();
-    let states = bank.table.dims()[2];
-    let device = bank.potential.device();
-    let (events, flat) = complement_events(bank, entries);
-    let width = events.dims()[1];
-    let incoming = Tensor::<2>::zeros([documents * width, states], &device)
-        .select_assign(0, flat.clone(), derivative, burn::tensor::IndexingUpdateOp::Add).reshape([documents, width, states]);
-    let (event, table) = log_product_derivative(events, bank.table.clone(), incoming);
-    (event.reshape([documents * width, classes]).select(0, flat), table)
 }
 
 /// The log masses of complement entries with log leaf posteriors `[E,S]`: per entry `[E,V]`, each
@@ -555,6 +542,7 @@ fn endpoint_set_leaves(bank: &crate::chain_circuit::FieldBank, entries: &[AliasE
 /// The derivatives of alias-set leaves with leaf derivatives `[E,S]`: per entry in its token
 /// event `[E,V]` and its alias masses `[E,V,C]` (token share times the conditional byte law),
 /// and in log π `[D,V,S]`; the normaliser's is −`derivative` at each entry's slot.
+#[cfg(test)]
 pub(crate) fn endpoint_derivatives(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry], derivative: Tensor<2>)
     -> (Tensor<2>, Tensor<3>, Tensor<3>) {
     let [documents, _, classes] = bank.potential.dims();
@@ -563,7 +551,7 @@ pub(crate) fn endpoint_derivatives(bank: &crate::chain_circuit::FieldBank, entri
     let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
     let (incoming, _) = per_document(derivative, &owners, documents, 0.0);
     let depth = events.dims()[1];
-    let (token, table) = log_product_derivative(events, bank.table.clone(), incoming);
+    let (token, table) = crate::chain_log_product::log_product_derivative(events, bank.table.clone(), incoming);
     let token = token.reshape([documents * depth, classes]).select(0, flat);
     let masses = token.clone().reshape([entries.len(), classes, 1]) * conditional;
     (token, masses, table)
@@ -935,7 +923,7 @@ fn plain_layout(program: Option<&SlotProgram>, documents: usize, device: &Device
 
 #[derive(Debug, Clone)]
 pub(crate) struct PlainEmissions {
-    /// Document-major flattened [D*Q,S], with −∞ at programmed cells.
+    /// Document-major flattened [D*Q,S], with −∞ at programmed and padded cells.
     pub(crate) positive: Tensor<2>,
     pub(crate) tails: [Tensor<2>;2],
     roles: [Tensor<2>;2],
@@ -971,9 +959,13 @@ fn batched_plain(inputs: &ChainInputs, transfer: &Transfer, normalisers: Tensor<
 }
 
 fn plain_cells(inputs: &ChainInputs) -> Vec<usize> {
-    let (documents, slots) = inputs.dims();
-    (0..documents * slots).filter(|&row| inputs.programs[row % slots].as_ref()
-        .is_none_or(|program| program.plain_documents.contains(&(row / slots)))).collect()
+    let (_, slots) = inputs.dims();
+    inputs.slot_counts.iter().enumerate().flat_map(|(document, &count)| {
+        (0..count)
+            .filter(move |&slot| inputs.programs[slot].as_ref()
+                .is_none_or(|program| program.plain_documents.contains(&document)))
+            .map(move |slot| document * slots + slot)
+    }).collect()
 }
 
 /// Each lane is a flattened document/slot cell, using its own gates and normalisers.
@@ -1320,33 +1312,38 @@ struct FlowFactors {
     forward: Vec<Tensor<4>>,
     backward: Vec<Tensor<3>>,
     gates: Vec<Tensor<4>>,
+    owners: Vec<Tensor<1, Int>>,
     rows: usize,
 }
+
+const FLOW_FACTOR_ELEMENTS: usize = 1 << 22;
 
 /// The document VJP can have either sign. Keep its absolute weight with the
 /// log factors and subtract the two nonnegative contractions after summing.
 struct FlowWeights {
     values: Tensor<1>,
-    positive: Option<Tensor<4>>,
-    negative: Option<Tensor<4>>,
+    documents: Tensor<1, Int>,
+    positive: Option<Tensor<1>>,
+    negative: Option<Tensor<1>>,
 }
 
 impl FlowWeights {
     fn new(values: Tensor<1>, signs: FlowSigns) -> Self {
         let [documents] = values.dims();
-        let shape = [documents, 1, 1, 1];
+        let end = i32::try_from(documents).expect("document count fits i32");
+        let documents = crate::plan::int((0..end).collect(), [documents], &values.device());
         let (positive, negative) = match signs {
             FlowSigns::Signed => {
                 let log = values.clone().abs().log();
-                let in_sign = |excluded| log.clone().mask_fill(excluded, f32::NEG_INFINITY).reshape(shape);
+                let in_sign = |excluded| log.clone().mask_fill(excluded, f32::NEG_INFINITY);
                 (Some(in_sign(values.clone().lower_equal_elem(0.0))),
                     Some(in_sign(values.clone().greater_equal_elem(0.0))))
             }
-            FlowSigns::Nonnegative => (Some(values.clone().log().reshape(shape)), None),
-            FlowSigns::Nonpositive => (None, Some(values.clone().abs().log().reshape(shape))),
+            FlowSigns::Nonnegative => (Some(values.clone().log()), None),
+            FlowSigns::Nonpositive => (None, Some(values.clone().abs().log())),
             FlowSigns::Zero => (None, None),
         };
-        Self { values, positive, negative }
+        Self { values, documents, positive, negative }
     }
 }
 
@@ -1401,55 +1398,88 @@ impl<E> EntryChunks<E> {
 }
 
 impl Sweep<'_> {
-    /// Contract factors `[D,G,width,K] × [D,G,K,H]` with an optional signed
-    /// document weight. Weighted products make the document index part of K,
-    /// so the resulting pair mass is never materialized once per document.
-    fn contract_flows(&self, left: Tensor<4>, right: Tensor<4>, log_weight: Tensor<4>) -> Tensor<3> {
-        let [documents,groups,width,depth] = left.dims();
-        let columns = right.dims()[3];
-        let [_,_,out_groups,out_width] = log_weight.dims();
-        let states = groups * width;
-        let destinations = out_groups * out_width;
-        let linear = |product: Tensor<3>, rows| (product.reshape([rows,groups,width,out_groups,columns/out_groups])
-            + log_weight.clone().unsqueeze_dim::<5>(0)).exp().reshape([rows,states,destinations]);
-        if let Some(weights) = &self.flow_weights {
-            if weights.positive.is_none() && weights.negative.is_none() {
-                return Tensor::zeros([1, states, destinations], &left.device());
-            }
-            let right = right.swap_dims(0, 1).reshape([groups, documents * depth, columns]);
-            let contract_sign = |sign: &Tensor<4>| {
-                let left = (left.clone() + sign.clone()).permute([1, 2, 0, 3])
-                    .reshape([groups, width, documents * depth]);
-                linear(log_product(left, right.clone()), 1)
-            };
-            return match (&weights.positive, &weights.negative) {
-                (Some(positive), Some(negative)) => contract_sign(positive) - contract_sign(negative),
-                (Some(positive), None) => contract_sign(positive),
-                (None, Some(negative)) => contract_sign(negative).neg(),
-                (None, None) => unreachable!("at least one weight sign occurs"),
-            };
+    /// Contract the buffered factors for one edge's Eq. (9) counts. A weighted
+    /// tile uses one shared pair matrix with its owner weight on each row.
+    fn flush_flows(&mut self, edge: usize) {
+        let FlowFactors { forward, backward, gates, owners, rows } = std::mem::take(&mut self.flow_factors[edge]);
+        if rows == 0 { return; }
+        fn join<K: burn::tensor::kind::Basic, const N: usize>(mut parts: Vec<Tensor<N, K>>, axis: usize) -> Tensor<N, K> {
+            if parts.len() == 1 { parts.pop().unwrap() } else { Tensor::cat(parts, axis) }
         }
-        linear(log_product(left.reshape([documents*groups,width,depth]),
-            right.reshape([documents*groups,depth,columns])), documents)
+        let (groups, width, states) = (self.transfer.groups, self.transfer.width, self.transfer.states);
+        let documents = if owners.is_empty() { self.documents } else { 1 };
+        let weights = self.transfer.weights[self.transfer.weight_edge(edge)].scaled_log_weights.clone()
+            .reshape([1, groups, width, groups, width]);
+        let gates = join(gates, 1).swap_dims(1, 2).reshape([documents, groups, rows, groups, 1]);
+        let beta = join(backward, 1).reshape([documents, 1, rows, groups, width]);
+        let left = join(forward, 3).reshape([documents * groups, width, rows]);
+        let right = (beta + gates).reshape([documents * groups, rows, states]);
+        let contract = |left| {
+            (log_product(left, right.clone()).reshape([documents, groups, width, groups, width])
+                + weights.clone()).exp().reshape([documents, states, states])
+        };
+        let direct = if let Some(weights) = &self.flow_weights {
+            let owners = join(owners, 0);
+            let one_sign = |weight: &Tensor<1>| {
+                contract(left.clone() + weight.clone().select(0, owners.clone()).reshape([1, 1, rows]))
+            };
+            match (&weights.positive, &weights.negative) {
+                (Some(positive), Some(negative)) => one_sign(positive) - one_sign(negative),
+                (Some(positive), None) => one_sign(positive),
+                (None, Some(negative)) => one_sign(negative).neg(),
+                (None, None) => unreachable!("at least one weight sign occurs"),
+            }
+        } else {
+            contract(left)
+        };
+        let transition = &mut self.transition[edge];
+        *transition = Some(match transition.take() { Some(sum) => sum + direct, None => direct });
     }
 
-    /// Contract the buffered factors for one edge's Eq. (9) counts.
-    fn flush_flows(&mut self, edge: usize) {
-        let factors=std::mem::take(&mut self.flow_factors[edge]);
-        if factors.rows==0 { return; }
-        let (documents, states) = (self.documents, self.transfer.states);
-        fn join<const N: usize>(mut parts: Vec<Tensor<N>>, axis: usize) -> Tensor<N> {
-            if parts.len()==1 {parts.pop().unwrap()} else {Tensor::cat(parts,axis)}
+    /// The backward message and shifted gates stay separate until the tile is flushed.
+    /// The weighted reduction axis consists of actual rows, each with its document owner.
+    fn buffer_flows(&mut self, edge: usize, layout: &Layout, active: Option<&[usize]>,
+        forward: Tensor<2>, backward: Tensor<2>, gates: Tensor<3>) {
+        let (groups, width, states) = (self.transfer.groups, self.transfer.width, self.transfer.states);
+        let (forward, backward, gates, owners, max_rows) = if let Some(weights) = &self.flow_weights {
+            let (forward, backward, gates, owners) = match active {
+                Some(active) => {
+                    if active.is_empty() { return; }
+                    debug_assert!(layout.document_indices().is_none());
+                    let device = forward.device();
+                    let at = crate::plan::int(active.iter().map(|&doc| doc as i32).collect(), [active.len()], &device);
+                    (forward.select(0, at.clone()), backward.select(0, at.clone()), gates.select(0, at.clone()), at)
+                }
+                None => (forward, backward, gates, layout.document_indices().unwrap_or(&weights.documents).clone()),
+            };
+            let rows = owners.dims()[0];
+            (forward.reshape([1, rows, groups, width]).permute([0, 2, 3, 1]),
+                backward.reshape([1, rows, states]), gates.reshape([1, rows, groups, groups]),
+                Some(owners), (FLOW_FACTOR_ELEMENTS / (groups * states).max(1)).max(1))
+        } else {
+            let documents = self.documents;
+            let padded = layout.padded;
+            let pad = |values| layout.pad(values, f32::NEG_INFINITY);
+            (pad(forward).reshape([documents, padded, groups, width]).permute([0, 2, 3, 1]),
+                pad(backward), pad(gates.reshape([layout.rows, groups * groups])).reshape([documents, padded, groups, groups]),
+                None, (FLOW_FACTOR_ELEMENTS / (documents * groups * states).max(1)).clamp(1, 64))
+        };
+
+        let mut start = 0;
+        let rows = backward.dims()[1];
+        while start < rows {
+            let tile = &mut self.flow_factors[edge];
+            let count = (rows - start).min(max_rows - tile.rows);
+            tile.forward.push(forward.clone().narrow(3, start, count));
+            tile.backward.push(backward.clone().narrow(1, start, count));
+            tile.gates.push(gates.clone().narrow(1, start, count));
+            if let Some(owners) = &owners { tile.owners.push(owners.clone().narrow(0, start, count)); }
+            tile.rows += count;
+            start += count;
+            if tile.rows == max_rows { self.flush_flows(edge); }
         }
-        let (groups,width)=(self.transfer.groups,self.transfer.width);
-        let rows=factors.rows;
-        let weights=self.transfer.weights[self.transfer.weight_edge(edge)].scaled_log_weights.clone().reshape([groups,width,groups,width]);
-        let gates=join(factors.gates,1).swap_dims(1,2);
-        let beta=join(factors.backward,1).reshape([documents,1,rows,groups,width]);
-        let right=(beta+gates.reshape([documents,groups,rows,groups,1])).reshape([documents,groups,rows,states]);
-        let direct=self.contract_flows(join(factors.forward,3),right,weights);
-        self.transition[edge]=Some(match self.transition[edge].take() { Some(sum)=>sum+direct,None=>direct });
     }
+
     /// s + t − log Z per row `[rows,1]`, rows of documents `owners`: the log weight that
     /// makes a forward message and an adjoint met at one place a posterior.
     fn weight(&self, s: Tensor<1>, t: Tensor<1>, owners: Option<&Tensor<1, Int>>) -> Tensor<2> {
@@ -1494,8 +1524,8 @@ impl Sweep<'_> {
     /// prior share of the block. The Eq. (9) flows keep the normalizer fixed.
     #[allow(clippy::too_many_arguments)]
     fn transfer(&mut self, edge: usize, gated: &Gated, layout: &Layout, x: &Message,
-        (b,s): Message, propagate: bool) -> Option<Message> {
-        let (message, gradient) = self.transfer_rows(edge, gated, layout, x, (b, s), propagate);
+        (b,s): Message, propagate: bool, active_flow_rows: Option<&[usize]>) -> Option<Message> {
+        let (message, gradient) = self.transfer_rows(edge, gated, layout, x, (b, s), propagate, active_flow_rows);
         self.add_slot_gate(edge, layout, gradient);
         message
     }
@@ -1515,10 +1545,10 @@ impl Sweep<'_> {
     /// Gate rows identify cells, while message scales and Eq. (9) weights belong to documents.
     #[allow(clippy::too_many_arguments)]
     fn transfer_rows(&mut self, edge: usize, gated: &Gated, document_rows: &Layout, x: &Message,
-        (b,s): Message, propagate: bool) -> (Option<Message>, Option<Tensor<3>>) {
-        let [rows,states]=b.dims();
+        (b,s): Message, propagate: bool, active_flow_rows: Option<&[usize]>) -> (Option<Message>, Option<Tensor<3>>) {
+        let [rows,_]=b.dims();
         if rows==0 {return (propagate.then_some((b,s)), None);}
-        let (documents,groups,width)=(self.documents,self.transfer.groups,self.transfer.width);
+        let groups=self.transfer.groups;
         let normaliser=gated.log_normaliser.clone();
         let a=gated.forward_input(x.0.clone()+self.weight(x.1.clone(),s.clone(),document_rows.document_indices()),&normaliser);
         let log_gates=gated.log_gates.clone().reshape([rows,groups,groups]);
@@ -1529,30 +1559,7 @@ impl Sweep<'_> {
             (Some(moved), Some(gradient))
         } else { (propagate.then(||gated.grouped.product(b.clone(),shifted.clone(),true)), None) };
         if self.flows && self.flow_weights.as_ref().is_none_or(|weights| weights.positive.is_some() || weights.negative.is_some()) {
-            // Sum over buffered rows in log space. Folding each block's log W
-            // maximum into the right factor leaves only centered log W to add
-            // after the product. Exponentiate only the resulting pair masses.
-            let padded=document_rows.padded;
-            let pack_forward=|values| document_rows.pad(values,f32::NEG_INFINITY).reshape([documents,padded,groups,width]).permute([0,2,3,1]);
-            // Only the edge being flushed expands the right factor to
-            // [D,G,K,S]. Other edges hold its separate beta and gate factors.
-            let max_k=(4_194_304/(documents*groups*states).max(1)).clamp(1,64);
-            let forward = pack_forward(a.clone());
-            let backward = document_rows.pad(b,f32::NEG_INFINITY);
-            let gates = document_rows.pad(shifted.reshape([rows,groups*groups]),f32::NEG_INFINITY)
-                .reshape([documents,padded,groups,groups]);
-            // A single large program may supply several buffers' worth of rows.
-            for start in (0..padded).step_by(max_k) {
-                let count = (padded-start).min(max_k);
-                let pending = self.flow_factors[edge].rows;
-                if pending>0 && pending+count>max_k { self.flush_flows(edge); }
-                let factors = &mut self.flow_factors[edge];
-                factors.forward.push(forward.clone().narrow(3,start,count));
-                factors.backward.push(backward.clone().narrow(1,start,count));
-                factors.gates.push(gates.clone().narrow(1,start,count));
-                factors.rows += count;
-                if factors.rows>=max_k { self.flush_flows(edge); }
-            }
+            self.buffer_flows(edge, document_rows, active_flow_rows, a, b, shifted);
         }
         (propagate.then(||renormalise(gated.backward_output(moved.expect("propagated transfer"),&normaliser),s)), gradient)
     }
@@ -1591,9 +1598,9 @@ fn role_adjoint(sweep: &mut Sweep, start: usize, gate_rows: &Layout, document_ro
     let at_end = weigh(prefix.0.clone(), prefix.1.clone(), first);
     let gates = if sweep.records_transfers() {
         let (_, first) = sweep.transfer_rows(start, &first_edge, document_rows, &root,
-            (tail.clone(), zero.clone()), false);
+            (tail.clone(), zero.clone()), false, None);
         let (_, end) = sweep.transfer_rows(start + 1, &second_edge, document_rows, &at_end,
-            (second.clone(), zero.clone()), false);
+            (second.clone(), zero.clone()), false, None);
         [first, end]
     } else { [None, None] };
     let leaves = sweep.records_leaves().then(|| {
@@ -1904,8 +1911,15 @@ fn backward_inner(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transf
         let propagated=if slot>0 {
             let current=inlet(slot);
             match sweep.as_mut() {
-                Some(sweep) if sweep.records_transfers()=>sweep.transfer(0,&current,&own,&forward.entry[slot],(b,s),true)
-                    .expect("propagated root transfer"),
+                Some(sweep) if sweep.records_transfers() => {
+                    let active = (sweep.flows && sweep.flow_weights.is_some()
+                        && inputs.slot_counts.iter().any(|&count| count <= slot)).then(|| {
+                        inputs.slot_counts.iter().enumerate()
+                            .filter_map(|(doc, &count)| (slot < count).then_some(doc)).collect::<Vec<_>>()
+                    });
+                    sweep.transfer(0, &current, &own, &forward.entry[slot], (b, s), true, active.as_deref())
+                        .expect("propagated root transfer")
+                }
                 _=>current.backward_message((b,s),&own),
             }
         }else{(b,s)};
@@ -2140,6 +2154,7 @@ mod tests {
             leaves:std::array::from_fn(|field|float(fields[field].clone(),[D,Q,S],device)),
             event_totals:std::array::from_fn(|_|Tensor::zeros([D,Q,S],device)),
             empty:float(empty.clone(),[D,Q,S],device),
+            slot_counts: vec![Q, Q - 1],
             padded:crate::plan::boolean(padding.to_vec(),[D,Q,1],device),
             gates:float(gates.clone(),[D,Q,E,G,G],device),
             initial_gates:Tensor::zeros([D,S],device),programs:vec![None;Q],boundary:None,
@@ -2160,6 +2175,7 @@ mod tests {
             };
             inputs.programs[slot] = Some(program);
         }
+        assert_eq!(plain_cells(&inputs), vec![1, 2, Q]);
 
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Coordinate { Transition(usize), Leaf(usize, usize), Empty(usize), Initial(usize) }
@@ -2239,8 +2255,10 @@ mod tests {
             }
             for index in document * Q * S .. (document + 1) * Q * S {
                 compare(actual_empty[index], gradient(Coordinate::Empty(index)));
+                if padding[index / S] { assert_eq!(actual_empty[index], 0.0); }
                 for (field, values) in actual_leaves.iter().enumerate() {
                     compare(values[index], gradient(Coordinate::Leaf(field, index)));
+                    if padding[index / S] { assert_eq!(values[index], 0.0); }
                 }
             }
             let prior_total = initial.iter().map(|&x| f64::from(x).exp()).sum::<f64>();
@@ -2332,6 +2350,7 @@ mod tests {
             }),
             event_totals:std::array::from_fn(|_|Tensor::zeros([1,1,4],&device)),
             empty:Tensor::full([1,1,4],absent,&device),
+            slot_counts: vec![1],
             padded:crate::plan::boolean(vec![false],[1,1,1],&device),
             gates:float(vec![0.0,-180.0,absent,0.0],[1,1,1,2,2],&device),
             initial_gates:Tensor::zeros([1,4],&device),programs:vec![None],boundary:None,

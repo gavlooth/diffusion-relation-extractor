@@ -456,6 +456,29 @@ pub(crate) struct ByteAdjoints {
     pub log_partition: Option<Tensor<3>>,
 }
 
+impl ByteAdjoints {
+    pub(crate) fn combine(self, other: Self, combine: impl Fn(Tensor<3>, Tensor<3>) -> Tensor<3>) -> Self {
+        Self {
+            query: combine(self.query, other.query),
+            source: combine(self.source, other.source),
+            canonical: self.canonical.zip(other.canonical).map(|(a, b)| combine(a, b)),
+            log_partition: self.log_partition.zip(other.log_partition).map(|(a, b)| combine(a, b)),
+        }
+    }
+
+    pub(crate) fn join_documents(parts: &[Self]) -> Self {
+        let join = |select: fn(&Self) -> &Tensor<3>| {
+            Tensor::cat(parts.iter().map(|part| select(part).clone()).collect(), 0)
+        };
+        Self {
+            query: join(|part| &part.query),
+            source: join(|part| &part.source),
+            canonical: parts[0].canonical.as_ref().map(|_| join(|part| part.canonical.as_ref().expect("byte tilt"))),
+            log_partition: parts[0].log_partition.as_ref().map(|_| join(|part| part.log_partition.as_ref().expect("byte tilt"))),
+        }
+    }
+}
+
 impl FactoredByteLaw {
     pub(crate) fn dims(&self) -> [usize; 4] {
         let [documents, slots, bytes] = self.query.dims();
@@ -522,19 +545,40 @@ impl FactoredByteLaw {
     /// Direct adjoint of the selected untempered byte law. The partition's own
     /// backward separately propagates its contribution to the byte factors.
     pub(crate) fn adjoint(&self, entries: &[ByteEntry], gradient: Tensor<1>) -> ByteAdjoints {
-        let [documents, slots, tokens, bytes] = self.dims();
+        if entries.is_empty() { return self.zero_adjoints(); }
+        let bytes = self.dims()[3];
         let device = self.query.device();
-        if entries.is_empty() {
-            return ByteAdjoints {query:Tensor::zeros(self.query.dims(),&device),source:Tensor::zeros(self.source.dims(),&device),
-                canonical:self.tilt.as_ref().map(|tilt|Tensor::zeros(tilt.canonical.dims(),&device)),
-                log_partition:self.tilt.as_ref().map(|tilt|Tensor::zeros(tilt.log_partition.dims(),&device))};
-        }
         let (coords,offsets)=selected_byte_rows(entries,bytes);
         let count=coords.len();
-        let (q, t, at) = self.indices(&coords);
-        let prob=self.base_rows(q.clone(),t.clone()).exp();
         let row_gradient=Tensor::<1>::zeros([count*bytes],&device)
             .select_assign(0,int(offsets,[entries.len()],&device),gradient,IndexingUpdateOp::Add).reshape([count,bytes]);
+        self.adjoint_rows(&coords, row_gradient)
+    }
+
+    pub(crate) fn zero_adjoints(&self) -> ByteAdjoints {
+        let device = self.query.device();
+        ByteAdjoints {
+            query: Tensor::zeros(self.query.dims(), &device),
+            source: Tensor::zeros(self.source.dims(), &device),
+            canonical: self.tilt.as_ref().map(|tilt| Tensor::zeros(tilt.canonical.dims(), &device)),
+            log_partition: self.tilt.as_ref().map(|tilt| Tensor::zeros(tilt.log_partition.dims(), &device)),
+        }
+    }
+
+    /// Full token-byte rows for a tile of selected slots in one document.
+    pub(crate) fn adjoint_slots(&self, slots: &[usize], gradient: Tensor<3>) -> ByteAdjoints {
+        let [documents, _, tokens, bytes] = self.dims();
+        assert_eq!(documents, 1);
+        let coords = slots.iter().flat_map(|&slot| (0..tokens).map(move |token| (0, slot, token))).collect::<Vec<_>>();
+        self.adjoint_rows(&coords, gradient.reshape([coords.len(), bytes]))
+    }
+
+    fn adjoint_rows(&self, coords: &[(usize, usize, usize)], row_gradient: Tensor<2>) -> ByteAdjoints {
+        let [documents, slots, tokens, bytes] = self.dims();
+        let device = self.query.device();
+        let count = coords.len();
+        let (q, t, at) = self.indices(coords);
+        let prob=self.base_rows(q.clone(),t.clone()).exp();
         let total=row_gradient.clone().sum_dim(1);
         let occurrences=row_gradient.clone()-prob*total.clone();
         let accum = |shape: [usize; 3], index| Tensor::<2>::zeros([shape[0] * shape[1], bytes], &device)
@@ -560,6 +604,19 @@ impl FactoredByteLaw {
 impl ByteLaw {
     pub(crate) fn dims(&self) -> [usize; 4] {
         match self { Self::Factored(law) => law.dims(), #[cfg(test)] Self::Dense(law) => law.dims() }
+    }
+
+    fn document(&self, document: usize) -> Self {
+        match self {
+            Self::Factored(law) => Self::Factored(law.select(
+                |value| value.clone().narrow(0, document, 1),
+                |value| value.clone().narrow(0, document, 1),
+                |value| value.clone().narrow(0, document, 1),
+                |value| value.clone().narrow(0, document, 1),
+            )),
+            #[cfg(test)]
+            Self::Dense(law) => Self::Dense(law.clone().narrow(0, document, 1)),
+        }
     }
 
     pub(crate) fn token_rows(&self, entries: &[(usize, usize, usize)]) -> Tensor<2> {
@@ -1249,6 +1306,21 @@ pub(crate) struct FieldBank {
 }
 
 impl FieldBank {
+    pub(crate) fn document(&self, document: usize) -> Self {
+        let lane = |value: &Tensor<3>| value.clone().narrow(0, document, 1);
+        Self {
+            empty: self.empty,
+            potential: lane(&self.potential),
+            soft: self.soft.as_ref().map(lane),
+            table: if self.table.dims()[0] == 1 { self.table.clone() } else { lane(&self.table) },
+            normaliser: lane(&self.normaliser),
+            empty_normaliser: self.empty_normaliser.as_ref().map(lane),
+            byte_law: self.byte_law.as_ref().map(|law| law.document(document)),
+            byte_sum: self.byte_sum.as_ref().map(lane),
+            byte_temperature: self.byte_temperature,
+        }
+    }
+
     /// Select only the rows of π used by exact values or single-byte endpoints.
     pub(crate) fn table_rows(&self,entries:impl Iterator<Item=(usize,usize)>)->Tensor<2> {
         let [tables,classes,states]=self.table.dims();
@@ -1646,7 +1718,7 @@ impl ChainCall {
         let leaves=std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device));
         ChainInputs {event_totals:leaves.clone(),leaves,
             empty:Tensor::zeros([documents,0,states],&device),gates:self.gates.clone(),initial_gates:self.initial_gates.clone(),
-            padded:self.padded(),programs:Vec::new(),boundary:None}
+            slot_counts:self.counts.clone(),padded:self.padded(),programs:Vec::new(),boundary:None}
     }
 
     /// `inputs` from this call's `banks` under `condition`. With `reuse = Some((base, field))`
@@ -1687,7 +1759,8 @@ impl ChainCall {
         let event_totals = totals.try_into().expect("one event total per field");
         let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves);
         let empty = self.empty_leaves(evidence, condition, banks);
-        ChainInputs { leaves, event_totals, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs, boundary:None }
+        ChainInputs { leaves, event_totals, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(),
+            slot_counts:self.counts.clone(), padded, programs, boundary:None }
     }
     /// The same call with every tensor detached and off the autodiff backend.
     pub fn without_autodiff(&self) -> Self {

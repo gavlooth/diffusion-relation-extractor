@@ -15,7 +15,7 @@ use burn::tensor::IndexingUpdateOp;
 
 use crate::chain_circuit::*;
 use crate::chain_kernels::{AliasEntry, Boundary, ChainInputs, Differentiate, DocumentFlows, EndpointComplementDerivatives, FlowSigns, Forward,
-    Intrinsic, Transfer, ValueRows, WeightedFlows, backward, backward_weighted, complement_derivatives, complement_log_masses, endpoint_derivatives, endpoint_log_masses,
+    Intrinsic, Transfer, ValueRows, WeightedFlows, backward, backward_weighted, complement_event_rows, complement_log_masses, endpoint_events, endpoint_log_masses,
     finite_shift, forward, likelihood_forward, log_add, log_scatter, log_total, safe_log};
 use crate::chain_log_product::{log_product_derivative, log_product_derivative_with_total, log_product_masses_with_total};
 use crate::chain_partial::{paired_slot, sparse_endpoint_masses};
@@ -149,7 +149,17 @@ struct ByteDerivatives {
     dense: Option<Tensor<4>>,
 }
 
+// Existing alias adjoint budget: at most 4 MiB per temporary FP32 row plane, or one row.
+const ADJOINT_ROW_ELEMENTS: usize = 1 << 20;
+
 impl ByteDerivatives {
+    fn add_factored(&mut self, next: ByteAdjoints) {
+        self.factored = Some(match self.factored.take() {
+            None => next,
+            Some(previous) => previous.combine(next, |a, b| a + b),
+        });
+    }
+
     fn add(&mut self, law: &ByteLaw, entries: &[ByteEntry], mass: Tensor<1>, temperature: f32) {
         if entries.is_empty() { return; }
         let gradient = mass / f64::from(temperature);
@@ -158,18 +168,10 @@ impl ByteDerivatives {
                 // Each selected token normalizes over its legal bytes. Limit the
                 // temporary row bank independently of the size of the document.
                 let bytes = law.dims()[3];
-                let tile = ((1 << 20) / bytes).max(1);
+                let tile = (ADJOINT_ROW_ELEMENTS / bytes).max(1);
                 for (i, entries) in entries.chunks(tile).enumerate() {
                     let next = law.adjoint(entries, gradient.clone().narrow(0, i * tile, entries.len()));
-                    self.factored = Some(match self.factored.take() {
-                        None => next,
-                        Some(previous) => ByteAdjoints {
-                            query: previous.query + next.query,
-                            source: previous.source + next.source,
-                            canonical: previous.canonical.zip(next.canonical).map(|(a, b)| a + b),
-                            log_partition: previous.log_partition.zip(next.log_partition).map(|(a, b)| a + b),
-                        },
-                    });
+                    self.add_factored(next);
                 }
             }
             #[cfg(test)]
@@ -185,6 +187,91 @@ impl ByteDerivatives {
             }
         }
     }
+
+    fn add_slot_rows(&mut self, law: &ByteLaw, slots: &[usize], mass: Tensor<3>, temperature: f32) {
+        let gradient = mass / f64::from(temperature);
+        match law {
+            ByteLaw::Factored(law) => self.add_factored(law.adjoint_slots(slots, gradient)),
+            #[cfg(test)]
+            ByteLaw::Dense(law) => {
+                let [_, _, tokens, bytes] = law.dims();
+                let at = crate::plan::int(slots.iter().map(|&q| q as i32).collect(), [slots.len()], &law.device());
+                let previous = self.dense.take().unwrap_or_else(|| Tensor::zeros(law.dims(), &law.device()));
+                self.dense = Some(previous.select_assign(1, at, gradient.reshape([1, slots.len(), tokens, bytes]), IndexingUpdateOp::Add));
+            }
+        }
+    }
+
+    fn add_documents(&mut self, law: &ByteLaw, updates: Vec<(usize, Self)>, device: &Device) {
+        if updates.is_empty() { return; }
+        let at = crate::plan::int(updates.iter().map(|(d, _)| *d as i32).collect(), [updates.len()], device);
+        match law {
+            ByteLaw::Factored(law) => {
+                let parts = updates.into_iter().map(|(_, part)| part.factored.expect("owner byte adjoint")).collect::<Vec<_>>();
+                let parts = ByteAdjoints::join_documents(&parts);
+                let previous = self.factored.take().unwrap_or_else(|| law.zero_adjoints());
+                self.factored = Some(previous.combine(parts, |a, b| a.select_assign(0, at.clone(), b, IndexingUpdateOp::Add)));
+            }
+            #[cfg(test)]
+            ByteLaw::Dense(law) => {
+                let parts = Tensor::cat(updates.into_iter().map(|(_, part)| part.dense.expect("owner byte adjoint")).collect(), 0);
+                let previous = self.dense.take().unwrap_or_else(|| Tensor::zeros(law.dims(), device));
+                self.dense = Some(previous.select_assign(0, at, parts, IndexingUpdateOp::Add));
+            }
+        }
+    }
+}
+
+/// One document's table participates in each tile. Accumulate its π adjoint
+/// locally and scatter the active documents once after all tiles.
+fn batched_complement_derivatives<E: Copy, Extra>(
+    bank: &FieldBank, entries: &[E], incoming: Tensor<2>, table: Tensor<3>, byte_width: usize,
+    slot_of: impl Fn(E) -> (usize, usize), events: impl Fn(&FieldBank, &[E]) -> (Tensor<2>, Extra),
+    mut record: impl FnMut(usize, &FieldBank, &[E], &Tensor<2>, Extra),
+) -> (Tensor<3>, Tensor<3>) {
+    let [documents, slots, classes] = bank.potential.dims();
+    let [tables, _, states] = bank.table.dims();
+    let device = table.device();
+    let tile = (ADJOINT_ROW_ELEMENTS / states.max(classes * byte_width)).max(1);
+    let mut groups = vec![Vec::new(); documents];
+    for (row, &entry) in entries.iter().enumerate() {
+        groups[slot_of(entry).0].push((row, entry));
+    }
+    let mut scores = Vec::new();
+    let mut score_slots = Vec::with_capacity(entries.len());
+    let mut owner_indices = Vec::new();
+    let mut owner_tables = Vec::new();
+    for (document, group) in groups.into_iter().enumerate().filter(|(_, group)| !group.is_empty()) {
+        let owner = bank.document(document);
+        let mut owner_table = None;
+        for rows in group.chunks(tile) {
+            let count = rows.len();
+            let at = crate::plan::int(rows.iter().map(|&(row, _)| row as i32).collect(), [count], &device);
+            let entries = rows.iter().map(|&(_, entry)| entry).collect::<Vec<_>>();
+            let derivative = incoming.clone().select(0, at).reshape([1, count, states]);
+            let (event, extra) = events(&owner, &entries);
+            let (score, adjoint) = log_product_derivative(event.reshape([1, count, classes]), owner.table.clone(), derivative);
+            let score = score.reshape([count, classes]);
+            record(document, &owner, &entries, &score, extra);
+            scores.push(score);
+            score_slots.extend(entries.iter().map(|&entry| (document * slots + slot_of(entry).1) as i32));
+            owner_table = Some(match owner_table { Some(sum) => sum + adjoint, None => adjoint });
+        }
+        owner_indices.push(document as i32);
+        owner_tables.push(owner_table.expect("a document with complement rows"));
+    }
+    let add = IndexingUpdateOp::Add;
+    let at = crate::plan::int(score_slots, [entries.len()], &device);
+    let score = Tensor::<2>::zeros([documents * slots, classes], &device)
+        .select_assign(0, at, Tensor::cat(scores, 0), add).reshape([documents, slots, classes]);
+    let table = if tables == 1 {
+        table + owner_tables.into_iter().reduce(|sum, part| sum + part).expect("a complement table")
+    } else {
+        let count = owner_indices.len();
+        let at = crate::plan::int(owner_indices, [count], &device);
+        table.select_assign(0, at, Tensor::cat(owner_tables, 0), add)
+    };
+    (score, table)
 }
 
 /// Moves each plain slot's alias-set leaf derivative (`plain_aliases`, the leaf `inputs_with` builds)
@@ -324,33 +411,27 @@ impl ChainCall {
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, normaliser_at, derivative.neg(), add).reshape([documents, slots, states]);
             }
-            // Complement entries: leaf = log Σ over their values of ψ π − normaliser. Slot by slot
-            // (the entries arrive grouped by slot): padded rows of every slot at once would hold
-            // all of a document's entries against every state.
+            // Complement entries: leaf = log Σ over their values of ψ π − normaliser.
             if let Some(complement) = complements[field].take() {
-                let device = bank.potential.device();
-                let (mut rows, mut start) = (Vec::new(), 0);
-                while start < complement.entries.len() {
-                    let slot = complement.entries[start].1;
-                    let end = start + complement.entries[start..].iter().take_while(|entry| entry.1 == slot).count();
-                    let entries: Vec<(usize, usize, &[usize])> = complement.entries[start..end].iter()
-                        .map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect();
-                    let (event, entry_table) = complement_derivatives(bank, &entries, complement.derivative.clone().slice([start..end]));
-                    rows.push(event);
-                    table = table + entry_table;
-                    start = end;
-                }
+                let entries = complement.entries.iter().map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect::<Vec<_>>();
+                let (event, next_table) = batched_complement_derivatives(
+                    bank, &entries, complement.derivative.clone(), table, 1, |(d, q, _)| (d, q),
+                    |owner, entries| {
+                        let rows = entries.iter().map(|&(_, slot, mask)| (0, slot, mask)).collect::<Vec<_>>();
+                        (complement_event_rows(owner, &rows), ())
+                    },
+                    |_, _, _, _, ()| {},
+                );
+                score = score + event;
+                table = next_table;
                 let count = complement.entries.len();
                 let at = crate::plan::int(complement.entries.iter().map(|(d, slot, _)| (d * slots + slot) as i32).collect(), [count], &device);
-                let add = burn::tensor::IndexingUpdateOp::Add;
-                score = score + Tensor::<2>::zeros([documents * slots, classes], &device)
-                    .select_assign(0, at.clone(), Tensor::cat(rows, 0), add).reshape([documents, slots, classes]);
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
-                    .select_assign(0, at, complement.derivative.neg(), add).reshape([documents, slots, states]);
+                    .select_assign(0, at, complement.derivative.neg(), IndexingUpdateOp::Add).reshape([documents, slots, states]);
             }
             let mut byte_derivative = ByteDerivatives::default();
             let mut sum_derivative: Option<Tensor<3>> = None;
-            let mut record = |entries: &[ByteEntry], mass: Tensor<1>| {
+            let record = |bytes: &mut ByteDerivatives, entries: &[ByteEntry], mass: Tensor<1>| {
                 let Some(law) = bank.byte_law.as_ref() else { return; };
                 if masked {
                     let allowed: Vec<(usize, ByteEntry)> = entries.iter().copied().enumerate()
@@ -360,11 +441,11 @@ impl ChainCall {
                         if allowed.is_empty() { return; }
                         let at = crate::plan::int(allowed.iter().map(|&(i, _)| i as i32).collect(), [allowed.len()], &device);
                         let entries = allowed.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>();
-                        byte_derivative.add(law, &entries, mass.select(0, at), self.temperature);
+                        bytes.add(law, &entries, mass.select(0, at), self.temperature);
                         return;
                     }
                 }
-                byte_derivative.add(law, entries, mass, self.temperature);
+                bytes.add(law, entries, mass, self.temperature);
             };
             let add = IndexingUpdateOp::Add;
             let token_gradient = |points: &[ByteEntry], values: Tensor<1>| {
@@ -385,7 +466,7 @@ impl ChainCall {
                     .select_assign(0, table_at, endpoint.derivative.clone(), add).reshape([documents, classes, states]);
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, slot_at, endpoint.derivative.neg(), add).reshape([documents, slots, states]);
-                record(&endpoint.entries, mass);
+                record(&mut byte_derivative, &endpoint.entries, mass);
                 sum_derivative = Some(token.neg());
             }
             if let Some(endpoint) = endpoint_rows[field].take() {
@@ -400,7 +481,7 @@ impl ChainCall {
                                 .collect(), [points.len()], &device);
                             table_rows = Some(table_rows.take().expect("table gradient").select_assign(0, at, mass.clone(), add));
                             let scalar = mass.sum_dim(1).reshape([points.len()]);
-                            record(points, scalar.clone());
+                            record(&mut byte_derivative, points, scalar.clone());
                             let part = token_gradient(points, scalar);
                             token = Some(match token.take() { Some(prev) => prev + part, None => part });
                         });
@@ -408,24 +489,39 @@ impl ChainCall {
                         let Some(token) = token else { continue; };
                         token
                     } else {
-                        // Complements may contain every legal endpoint. Read one
-                        // selected slot at a time, keeping no padded byte rectangle.
-                        let byte_classes = bank.byte_law.as_ref().expect("endpoint byte law").dims()[3];
-                        let mut token_parts = Vec::with_capacity(entries.len());
-                        for (row, &(d, q, _, _)) in entries.iter().enumerate() {
-                            let (token, mass, entry_table) = endpoint_derivatives(
-                                bank, &entries[row..row+1], incoming.clone().narrow(0, row, 1));
-                            table = table + entry_table;
-                            let points: Vec<_> = (0..classes).flat_map(|t| (0..byte_classes).map(move |byte_offset| {
-                                (d, q, crate::pointer::PointerEndpoint { token: t, byte_offset })
-                            })).collect();
-                            record(&points, mass.reshape([classes * byte_classes]));
-                            token_parts.push(token);
-                        }
-                        let at = crate::plan::int(entries.iter().map(|&(d, q, _, _)| (d * slots + q) as i32).collect(),
-                            [entries.len()], &device);
-                        Tensor::<2>::zeros([documents * slots, classes], &device)
-                            .select_assign(0, at, Tensor::cat(token_parts, 0), add).reshape([documents, slots, classes])
+                        let law = bank.byte_law.as_ref().expect("endpoint byte law");
+                        let mut owner_bytes = (0..documents).map(|_| None).collect::<Vec<_>>();
+                        let (token, next_table) = batched_complement_derivatives(
+                            bank, &entries, incoming, table, law.dims()[3], |(d, q, _, _)| (d, q),
+                            |owner, entries| {
+                                let rows = entries.iter().map(|&(_, slot, points, except)| (0, slot, points, except)).collect::<Vec<_>>();
+                                let (event, conditional, _) = endpoint_events(owner, &rows);
+                                (event, conditional)
+                            },
+                            |document, owner, entries, token, conditional| {
+                                let mut slots = Vec::new();
+                                let mut rows = Vec::new();
+                                for (row, &(_, slot, _, _)) in entries.iter().enumerate() {
+                                    if !masked || matches!(condition[document].fields[slot][field], FieldEvidence::Hidden) {
+                                        slots.push(slot);
+                                        rows.push(row as i32);
+                                    }
+                                }
+                                if slots.is_empty() { return; }
+                                let mass = token.clone().unsqueeze_dim::<3>(2) * conditional;
+                                let mass = if slots.len() == entries.len() { mass } else {
+                                    let at = crate::plan::int(rows, [slots.len()], &device);
+                                    mass.select(0, at)
+                                };
+                                let adjoints = owner_bytes[document].get_or_insert_with(ByteDerivatives::default);
+                                adjoints.add_slot_rows(owner.byte_law.as_ref().expect("owner byte law"), &slots, mass, self.temperature);
+                            },
+                        );
+                        table = next_table;
+                        let updates = owner_bytes.into_iter().enumerate()
+                            .filter_map(|(document, part)| part.map(|adjoints| (document, adjoints))).collect();
+                        byte_derivative.add_documents(law, updates, &device);
+                        token
                     };
                     score = score + token.clone();
                     sum_derivative = Some(match sum_derivative.take() {
@@ -439,7 +535,8 @@ impl ChainCall {
                     .select_assign(0, at, endpoint.derivative.neg(), add).reshape([documents, slots, states]);
             }
             if let Some(ordered) = ordered_endpoints[field].take() {
-                let (token, ordered_table, ordered_normaliser) = ordered.into_sparse_gradients(1.0, &device, record);
+                let (token, ordered_table, ordered_normaliser) = ordered.into_sparse_gradients(
+                    1.0, &device, |entries, mass| record(&mut byte_derivative, entries, mass));
                 score = score + token.clone();
                 table = table + ordered_table;
                 normaliser = normaliser + ordered_normaliser;

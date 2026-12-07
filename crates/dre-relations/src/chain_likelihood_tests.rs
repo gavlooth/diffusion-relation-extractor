@@ -675,3 +675,645 @@ fn h149_endpoint_position_residual_starts_at_zero_and_can_distinguish_positions(
     let positioned = host(circuit.call_with_slot_hidden(&context, &heads, 1.0, &hidden).tables[1].clone());
     assert!((positioned[0] - positioned[2]).abs() > 0.1, "equal source values distinguish their position");
 }
+
+const COMPLEMENT_COUNTS: [usize; 7] = [5, 1, 3, 2, 4, 0, 1];
+const COMPLEMENT_DOCS: usize = COMPLEMENT_COUNTS.len();
+const COMPLEMENT_SLOTS: usize = 5;
+const COMPLEMENT_RELATIONS: usize = 4;
+const COMPLEMENT_STATES: usize = 2;
+
+struct ComplementFixture {
+    call: ChainCall,
+    byte_query: Tensor<3>,
+    byte_source: Tensor<3>,
+    canonical: [Tensor<3>; 4],
+}
+
+impl ComplementFixture {
+    fn new(device: &Device) -> Self {
+        use crate::{
+            field_state::FieldReference,
+            plan::SlotPlan,
+            pointer::{SourcePointerContext, SourcePointerDocument},
+        };
+
+        let layout = dre_core::DocumentLayout::one_document_per_row(&[1; COMPLEMENT_DOCS], 1);
+        let counts = COMPLEMENT_COUNTS.map(|count| vec![count]);
+        let plan = SlotPlan::queries(&layout, &counts).unwrap();
+        let docs = (0..COMPLEMENT_DOCS)
+            .map(|row| SourcePointerDocument {
+                row,
+                document: 0,
+                first_token: 0,
+                text: "ab",
+                token_offsets: &[(0, 2)],
+            })
+            .collect::<Vec<_>>();
+        let source = SourcePointerContext::new(
+            &plan,
+            Tensor::zeros([COMPLEMENT_DOCS, 1, 2], device),
+            &docs,
+            Tensor::zeros([2], device),
+        )
+        .unwrap();
+        let reference = FieldReference::new(&plan, &source).unwrap();
+        let input = |dims: [usize; 3], phase: f32| {
+            float(
+                (0..dims.iter().product())
+                    .map(|i| (i as f32 * 0.172 + phase).sin() * 0.4)
+                    .collect(),
+                dims,
+                device,
+            )
+            .require_grad()
+        };
+        let canonical = std::array::from_fn(|f| {
+            input(
+                [
+                    COMPLEMENT_DOCS,
+                    COMPLEMENT_SLOTS,
+                    reference.maximum_support(),
+                ],
+                f as f32 + 0.9,
+            )
+        });
+        let byte_query = input([4, COMPLEMENT_DOCS * COMPLEMENT_SLOTS, 3], 0.1);
+        let byte_source = input([COMPLEMENT_DOCS, 2, 3], 0.3);
+        let heads = HeadOutputs {
+            relations: Tensor::zeros([COMPLEMENT_RELATIONS, 2], device),
+            no_relation: 0,
+            relation_log_potential: Tensor::zeros(
+                [COMPLEMENT_DOCS, COMPLEMENT_SLOTS, COMPLEMENT_RELATIONS],
+                device,
+            ),
+            endpoint_log_potential: std::array::from_fn(|_| {
+                Tensor::zeros([COMPLEMENT_DOCS, COMPLEMENT_SLOTS, 2], device)
+            }),
+            byte_conditionals: ByteConditionals {
+                queries: byte_query.clone(),
+                source: byte_source.clone(),
+            },
+            transition_log_gates: Tensor::zeros([COMPLEMENT_DOCS, COMPLEMENT_SLOTS, 2, 2], device),
+            initial_log_gates: Tensor::zeros([COMPLEMENT_DOCS, COMPLEMENT_SLOTS, 2], device),
+            virtual_evidence: Some(FieldLogFactors {
+                relation: Tensor::zeros(
+                    [COMPLEMENT_DOCS, COMPLEMENT_SLOTS, COMPLEMENT_RELATIONS],
+                    device,
+                ),
+                endpoints: reference.alias_factors(canonical.clone()),
+            }),
+        };
+        let circuit = ChainCircuitConfig::new(2)
+            .with_states(COMPLEMENT_STATES)
+            .with_gate_groups(2)
+            .init(device);
+        let mut call = circuit.call(&source, &heads, 1.0);
+        let classes = |field| {
+            if field == RELATION {
+                COMPLEMENT_RELATIONS
+            } else {
+                2
+            }
+        };
+        call.potentials = std::array::from_fn(|f| {
+            input(
+                [COMPLEMENT_DOCS, COMPLEMENT_SLOTS, classes(f)],
+                f as f32 + 0.2,
+            )
+        });
+        call.tables = std::array::from_fn(|f| {
+            input(
+                [COMPLEMENT_DOCS, classes(f), COMPLEMENT_STATES],
+                f as f32 + 1.4,
+            )
+        });
+        call.virtual_evidence.as_mut().unwrap().values = std::array::from_fn(|f| {
+            input(
+                [COMPLEMENT_DOCS, COMPLEMENT_SLOTS, classes(f)],
+                f as f32 + 2.4,
+            )
+        });
+        call.gates = input([COMPLEMENT_DOCS, COMPLEMENT_SLOTS, CHAIN_FIELDS * 4], 0.5)
+            .reshape([COMPLEMENT_DOCS, COMPLEMENT_SLOTS, CHAIN_FIELDS, 2, 2])
+            .detach()
+            .require_grad();
+        call.initial_gates = input([COMPLEMENT_DOCS, 1, COMPLEMENT_STATES], 0.8)
+            .reshape([COMPLEMENT_DOCS, COMPLEMENT_STATES])
+            .detach()
+            .require_grad();
+        call.log_initial = input([1, 1, COMPLEMENT_STATES], 1.7)
+            .reshape([COMPLEMENT_STATES])
+            .detach();
+        call.role_log_transitions =
+            Some(input([CHAIN_FIELDS, COMPLEMENT_STATES, COMPLEMENT_STATES], 0.7).detach());
+        assert_eq!(call.counts, COMPLEMENT_COUNTS);
+        Self {
+            call,
+            byte_query,
+            byte_source,
+            canonical,
+        }
+    }
+
+    fn gradients(&self, grads: &Gradients) -> Vec<(&'static str, Vec<f64>)> {
+        fn read<const D: usize>(tensor: &Tensor<D>, grads: &Gradients) -> Vec<f64> {
+            tensor
+                .grad(grads)
+                .map(host)
+                .unwrap_or_else(|| vec![0.0; tensor.dims().iter().product()])
+        }
+        let mut out = vec![
+            ("transition gates", read(&self.call.gates, grads)),
+            ("initial gates", read(&self.call.initial_gates, grads)),
+            ("byte query", read(&self.byte_query, grads)),
+            ("byte source", read(&self.byte_source, grads)),
+        ];
+        for field in 0..CHAIN_FIELDS {
+            out.push(("potential", read(&self.call.potentials[field], grads)));
+            out.push(("table", read(&self.call.tables[field], grads)));
+            out.push((
+                "virtual evidence",
+                read(
+                    &self.call.virtual_evidence.as_ref().unwrap().values[field],
+                    grads,
+                ),
+            ));
+        }
+        out.extend(
+            self.canonical
+                .iter()
+                .map(|value| ("canonical byte evidence", read(value, grads))),
+        );
+        out
+    }
+}
+
+fn complement_point(index: usize) -> crate::pointer::PointerEndpoint {
+    crate::pointer::PointerEndpoint {
+        token: usize::from(index == 3),
+        byte_offset: if index == 3 { 0 } else { index },
+    }
+}
+
+fn complement_events_fixture() -> (
+    [ChainEvidence; COMPLEMENT_DOCS],
+    [ChainEvidence; COMPLEMENT_DOCS],
+    [ChainEvidence; COMPLEMENT_DOCS],
+) {
+    let a = [0, 1].map(complement_point);
+    let b = [0, 2].map(complement_point);
+    let c = [1, 2].map(complement_point);
+    let d = [2, 1].map(complement_point);
+    let overlapping = vec![
+        TupleSet {
+            relations: vec![1, 2],
+            subjects: vec![a, b],
+            objects: vec![a, c],
+        },
+        TupleSet {
+            relations: vec![1],
+            subjects: vec![b, c],
+            objects: vec![c, d],
+        },
+    ];
+    let mut condition = COMPLEMENT_COUNTS.map(ChainEvidence::hidden);
+    condition[0].absent = overlapping.clone();
+    condition[1].supplied_endpoint_mentions = Some(vec![a, b, d]);
+    condition[2].slot_absent = vec![overlapping.clone(), Vec::new(), overlapping.clone()];
+    condition[2].fields[1][1] =
+        FieldEvidence::EndpointValues(vec![complement_point(0), complement_point(2)]);
+    condition[3].absent = overlapping.clone();
+    condition[3].fields[0][RELATION] = values(&[0, 1, 3]);
+    condition[4].absent = overlapping.clone();
+
+    let mut target = COMPLEMENT_COUNTS.map(ChainEvidence::hidden);
+    target[0].fields[1][RELATION] = values(&[0]);
+    target[0].fields[2][4] = FieldEvidence::EndpointValues(vec![complement_point(2)]);
+    target[1].fields[0][RELATION] = values(&[2]);
+    target[2].fields[0][RELATION] = values(&[1, 3]);
+    target[2].set_slot_endpoint_pairs(2, 0, vec![b, d]);
+    target[3].fields[1][0] = values(&[3]);
+    // This whole positive event is in the first exclusion, even with live slots after it.
+    target[4].fields[0][RELATION] = values(&[1]);
+    for (field, point) in [a[0], a[1], c[0], c[1]].into_iter().enumerate() {
+        target[4].fields[0][field + 1] = FieldEvidence::EndpointValues(vec![point]);
+    }
+    target[6].slot_absent = vec![overlapping];
+
+    let mut forward = COMPLEMENT_COUNTS.map(ChainEvidence::hidden);
+    forward[1].fields[0][RELATION] = values(&[1, 3]);
+    forward[2].fields[2][2] =
+        FieldEvidence::EndpointValues(vec![complement_point(1), complement_point(3)]);
+    forward[3].fields[1][RELATION] = values(&[1, 2, 3]);
+    (condition, target, forward)
+}
+
+fn dense_allows(
+    evidence: &ChainEvidence,
+    slot: usize,
+    relation: usize,
+    endpoints: Option<[usize; 4]>,
+) -> bool {
+    use crate::pointer::PointerEndpoint;
+
+    let points = endpoints.map(|values| values.map(complement_point));
+    let fields = evidence.fields[slot]
+        .iter()
+        .enumerate()
+        .all(|(field, allowed)| match allowed {
+            FieldEvidence::Hidden => true,
+            FieldEvidence::Values(values) => values.contains(&if field == RELATION {
+                relation
+            } else {
+                points.map_or(2, |points| points[field - 1].token)
+            }),
+            FieldEvidence::EndpointValues(values) => {
+                points.is_some_and(|points| values.contains(&points[field - 1]))
+            }
+        });
+    fields
+        && if let Some([ss, se, os, oe]) = points {
+            let subject: [PointerEndpoint; 2] = [ss, se];
+            let object: [PointerEndpoint; 2] = [os, oe];
+            !evidence.absent_at(slot).any(|set| {
+                set.relations.contains(&relation)
+                    && set.subjects.contains(&subject)
+                    && set.objects.contains(&object)
+            }) && evidence
+                .supplied_endpoint_mentions
+                .as_ref()
+                .is_none_or(|pairs| pairs.contains(&subject) && pairs.contains(&object))
+                && evidence
+                    .endpoint_pairs(slot, 0)
+                    .is_none_or(|pairs| pairs.contains(&subject))
+                && evidence
+                    .endpoint_pairs(slot, 1)
+                    .is_none_or(|pairs| pairs.contains(&object))
+        } else {
+            (0..2).all(|role| evidence.endpoint_pairs(slot, role).is_none())
+        }
+}
+
+struct DenseFlowProbe {
+    initial: Tensor<1>,
+    transition: Tensor<3>,
+}
+
+impl DenseFlowProbe {
+    fn zeros(device: &Device) -> Self {
+        Self {
+            initial: Tensor::zeros([COMPLEMENT_STATES], device).require_grad(),
+            transition: Tensor::zeros([CHAIN_FIELDS, COMPLEMENT_STATES, COMPLEMENT_STATES], device)
+                .require_grad(),
+        }
+    }
+
+    fn gradients(&self, grads: &Gradients, sign: f64) -> FlowSet {
+        FlowSet {
+            initial: self.initial.grad(grads).unwrap().inner() * sign,
+            transition: self.transition.grad(grads).unwrap().inner() * sign,
+        }
+    }
+}
+
+/// Dense temperature-one law. Enumerate tuple support directly, then advance
+/// independent fact roots with ordinary sums and products. Autodiff of these
+/// operations supplies the reference VJP, including probes on normalized edges.
+fn dense_complement_partition(
+    fixture: &ComplementFixture,
+    condition: &[ChainEvidence],
+    target: Option<&[ChainEvidence]>,
+    probe: &DenseFlowProbe,
+) -> Tensor<1> {
+    use crate::plan::{boolean, int};
+    use burn::tensor::activation::softmax;
+
+    let d = COMPLEMENT_DOCS;
+    let q = COMPLEMENT_SLOTS;
+    let s = COMPLEMENT_STATES;
+    let device = fixture.call.gates.device();
+    let row_flags = |keep: &dyn Fn(usize, usize) -> bool| {
+        boolean(
+            (0..d * q).map(|row| keep(row / q, row % q)).collect(),
+            [d, q, 1],
+            &device,
+        )
+    };
+    let hidden = |field| {
+        row_flags(&|doc, slot| {
+            condition[doc]
+                .fields
+                .get(slot)
+                .is_some_and(|fields| matches!(fields[field], FieldEvidence::Hidden))
+        })
+    };
+    let keep_hidden = |tensor: Tensor<3>, hidden: &Tensor<3, Bool>| {
+        let shape = tensor.dims();
+        tensor.mask_fill(hidden.clone().bool_not().expand(shape), 0.0)
+    };
+    let transition: [_; CHAIN_FIELDS] = std::array::from_fn(|edge| {
+        let gates = fixture
+            .call
+            .gates
+            .clone()
+            .narrow(2, edge, 1)
+            .reshape([d, q, s, s]);
+        let base = fixture
+            .call
+            .role_log_transitions
+            .as_ref()
+            .unwrap()
+            .clone()
+            .narrow(0, edge, 1)
+            .reshape([1, 1, s, s]);
+        let perturb = probe
+            .transition
+            .clone()
+            .narrow(0, edge, 1)
+            .reshape([1, 1, s, s])
+            .exp();
+        softmax(gates + base, 3) * perturb
+    });
+    let tokens = int(vec![0, 0, 0, 1], [4], &device);
+    let soft = &fixture.call.virtual_evidence.as_ref().unwrap().values;
+    let leaf: [_; CHAIN_FIELDS] = std::array::from_fn(|field| {
+        let hidden = hidden(field);
+        let potential = fixture.call.potentials[field].clone();
+        let revealed = hidden.clone().bool_not().expand(potential.dims());
+        let potential = potential.clone().mask_where(revealed, potential.detach());
+        let table = fixture.call.tables[field]
+            .clone()
+            .swap_dims(1, 2)
+            .unsqueeze_dim::<4>(1);
+        let base = softmax(potential.unsqueeze_dim::<4>(2) + table, 3);
+        let soft = keep_hidden(soft[field].clone(), &hidden);
+        if field == RELATION {
+            return base * soft.exp().unsqueeze_dim::<4>(2);
+        }
+
+        let query = fixture
+            .byte_query
+            .clone()
+            .narrow(0, field - 1, 1)
+            .reshape([d, q, 3]);
+        let source = fixture.byte_source.clone().narrow(1, 0, 1);
+        let offsets = softmax(query + source, 2);
+        let offsets = offsets.clone().mask_where(
+            hidden.clone().bool_not().expand([d, q, 3]),
+            offsets.detach(),
+        );
+        let offsets = Tensor::cat(vec![offsets, Tensor::ones([d, q, 1], &device)], 2);
+        let canonical = fixture.canonical[field - 1].clone().narrow(2, 0, 4);
+        let factor =
+            keep_hidden(canonical + soft.select(2, tokens.clone()), &hidden).exp() * offsets;
+        base.select(3, tokens.clone()) * factor.unsqueeze_dim::<4>(2)
+    });
+    let roles: [_; 2] = std::array::from_fn(|role| {
+        let start = 1 + 2 * role;
+        let end = transition[start + 1]
+            .clone()
+            .matmul(leaf[start + 1].clone());
+        let pairs = leaf[start].clone().unsqueeze_dim::<5>(4) * end.unsqueeze_dim::<5>(3);
+        transition[start]
+            .clone()
+            .matmul(pairs.reshape([d, q, s, 16]))
+    });
+
+    let count = (COMPLEMENT_RELATIONS - 1) * 256;
+    let tuple = |index: usize| {
+        let (relation, subject, object) = (index / 256 + 1, index / 16 % 16, index % 16);
+        (relation, [subject / 4, subject % 4, object / 4, object % 4])
+    };
+    let allowed = |doc, slot, relation, points| {
+        slot < COMPLEMENT_COUNTS[doc]
+            && dense_allows(&condition[doc], slot, relation, points)
+            && target.is_none_or(|events| dense_allows(&events[doc], slot, relation, points))
+    };
+    let mask = boolean(
+        (0..d * q)
+            .flat_map(|row| {
+                (0..count).map(move |index| {
+                    let (relation, points) = tuple(index);
+                    !allowed(row / q, row % q, relation, Some(points))
+                })
+            })
+            .collect(),
+        [d, q, 1, count],
+        &device,
+    )
+    .expand([d, q, s, count]);
+    let at = |index: fn(usize) -> usize| {
+        int(
+            (0..count).map(|i| index(i) as i32).collect(),
+            [count],
+            &device,
+        )
+    };
+    let positive = leaf[RELATION]
+        .clone()
+        .select(3, at(|index| index / 256 + 1))
+        * roles[0].clone().select(3, at(|index| index / 16 % 16))
+        * roles[1].clone().select(3, at(|index| index % 16));
+    let positive = positive.mask_fill(mask, 0.0).sum_dim(3).reshape([d, q, s]);
+    let empty = leaf[RELATION].clone().narrow(3, 0, 1).reshape([d, q, s]);
+    let empty = empty.mask_fill(
+        row_flags(&|doc, slot| !allowed(doc, slot, 0, None)).expand([d, q, s]),
+        0.0,
+    );
+    let emission = positive + empty;
+    let mut roots = softmax(
+        fixture.call.initial_gates.clone() + fixture.call.log_initial.clone().unsqueeze_dim::<2>(0),
+        1,
+    ) * probe.initial.clone().exp().unsqueeze_dim::<2>(0);
+    for slot in 0..q {
+        let incoming = if slot == 0 {
+            roots.clone()
+        } else {
+            roots
+                .clone()
+                .unsqueeze_dim::<3>(1)
+                .matmul(transition[0].clone().narrow(1, slot, 1).reshape([d, s, s]))
+                .reshape([d, s])
+        };
+        let current = incoming * emission.clone().narrow(1, slot, 1).reshape([d, s]);
+        let live = boolean(
+            COMPLEMENT_COUNTS
+                .iter()
+                .map(|&count| slot < count)
+                .collect(),
+            [d, 1],
+            &device,
+        );
+        roots = roots.mask_where(live.expand([d, s]), current);
+    }
+    let empty_chain = boolean(
+        COMPLEMENT_COUNTS.iter().map(|&count| count == 0).collect(),
+        [d],
+        &device,
+    );
+    let mass = roots.sum_dim(1).reshape([d]).mask_fill(empty_chain, 1.0);
+    let impossible = mass.clone().equal_elem(0.0);
+    mass.mask_fill(impossible.clone(), 1.0)
+        .log()
+        .mask_fill(impossible, f32::NEG_INFINITY)
+}
+
+fn check_skewed_complement_parity(plain: &Device) {
+    use crate::plan::boolean;
+
+    let device = plain.clone().autodiff();
+    let actual = ComplementFixture::new(&device);
+    let dense = ComplementFixture::new(&device);
+    let (condition, target, forward) = complement_events_fixture();
+    let forward_rows = [1, 2, 3];
+    let condition_probe = DenseFlowProbe::zeros(&device);
+    let joint_probe = DenseFlowProbe::zeros(&device);
+    let z = dense_complement_partition(&dense, &condition, None, &condition_probe);
+    let a = dense_complement_partition(&dense, &condition, Some(&target), &joint_probe);
+    let b = dense_complement_partition(&dense, &condition, Some(&forward), &joint_probe);
+    let forward_mask = boolean(
+        (0..COMPLEMENT_DOCS)
+            .map(|row| !forward_rows.contains(&row))
+            .collect(),
+        [COMPLEMENT_DOCS],
+        &device,
+    );
+    let expected_nll = z.clone() - a;
+    let expected_forward = (z.clone() - b).mask_fill(forward_mask, 0.0);
+    let (nll, extra, flow) =
+        actual
+            .call
+            .training_event_nll(&target, &condition, Some((&forward, &forward_rows)));
+    let extra = extra.unwrap();
+    let nll_values = host(nll.clone());
+    assert_eq!(nll_values[4], f64::INFINITY);
+    paired_close(
+        nll_values.clone(),
+        host(expected_nll.clone()),
+        "primary NLL",
+    );
+    paired_close(
+        host(extra.clone()),
+        host(expected_forward.clone()),
+        "forward NLL",
+    );
+    let plain = actual.call.without_autodiff();
+    let conditioned = plain.conditioned_bytes(&condition);
+    let inputs = conditioned.inputs(&condition, &condition);
+    let leaves = inputs.programs.iter().flatten().flat_map(|program| {
+        program
+            .segments
+            .iter()
+            .flat_map(|part| part.specs.iter().flatten().map(|(_, leaf)| leaf))
+    });
+    use crate::chain_kernels::Leaf;
+    assert!(
+        leaves
+            .clone()
+            .filter(|leaf| matches!(leaf, Leaf::EndpointExcept(..)))
+            .count()
+            > 1
+    );
+    assert!(
+        leaves
+            .filter(|leaf| matches!(leaf, Leaf::Except(..)))
+            .count()
+            > 1
+    );
+    paired_close(
+        host(plain.event_nll(&target, &condition)),
+        nll_values,
+        "standalone NLL",
+    );
+    paired_close(
+        host(plain.log_evidence(&condition)),
+        host(z.clone()),
+        "condition partition",
+    );
+
+    let impossible = boolean(
+        (0..COMPLEMENT_DOCS).map(|doc| doc == 4).collect(),
+        [COMPLEMENT_DOCS],
+        &device,
+    );
+    let objective = |a: Tensor<1>, b: Tensor<1>| {
+        let weights = Tensor::from_floats([0.75, 0.4, 0.5, 1.25, 0.0, 0.8, 0.3], &device);
+        let extra_weights = Tensor::from_floats([0.0, 0.6, 0.3, 0.2, 0.0, 0.0, 0.0], &device);
+        (a.mask_fill(impossible.clone(), 0.0) * weights + b * extra_weights).sum()
+    };
+    let observed_grads = objective(nll, extra).backward();
+    let dense_grads = objective(expected_nll, expected_forward).backward();
+    for ((name, observed), (_, expected)) in actual
+        .gradients(&observed_grads)
+        .into_iter()
+        .zip(dense.gradients(&dense_grads))
+    {
+        paired_close(observed, expected, name);
+    }
+    let gates = host(actual.call.gates.grad(&observed_grads).unwrap());
+    for (doc, count) in COMPLEMENT_COUNTS.into_iter().enumerate() {
+        let start = (doc * COMPLEMENT_SLOTS + count) * CHAIN_FIELDS * 4;
+        let end = (doc + 1) * COMPLEMENT_SLOTS * CHAIN_FIELDS * 4;
+        assert!(
+            gates[start..end].iter().all(|&value| value == 0.0),
+            "padded gate derivative for document {doc}"
+        );
+    }
+    let flows = flow.unwrap().extract(&observed_grads);
+    for (seen, expected) in [
+        (flows.negative, condition_probe.gradients(&dense_grads, 1.0)),
+        (flows.positive, joint_probe.gradients(&dense_grads, -1.0)),
+    ] {
+        paired_close(host(seen.initial), host(expected.initial), "initial flow");
+        paired_close(
+            host(seen.transition),
+            host(expected.transition),
+            "five-edge flow",
+        );
+    }
+
+    // Signed flow weights exercise the shared contraction with active and zero owner weights.
+    let weights = [0.7, -0.5, 0.0, -0.9, 0.4, 0.1, 0.3];
+    let signed = plain.flows(&target, &condition, &weights);
+    let condition_probe = DenseFlowProbe::zeros(&device);
+    let joint_probe = DenseFlowProbe::zeros(&device);
+    let dense = ComplementFixture::new(&device);
+    let z = dense_complement_partition(&dense, &condition, None, &condition_probe);
+    let a = dense_complement_partition(&dense, &condition, Some(&target), &joint_probe);
+    let weights = float(
+        weights.map(|weight| weight as f32).to_vec(),
+        [COMPLEMENT_DOCS],
+        &device,
+    );
+    let grads = ((z + a.mask_fill(impossible, 0.0)) * weights)
+        .sum()
+        .backward();
+    for (seen, expected) in [
+        (signed.negative, condition_probe.gradients(&grads, 1.0)),
+        (signed.positive, joint_probe.gradients(&grads, 1.0)),
+    ] {
+        paired_close(
+            host(seen.initial),
+            host(expected.initial),
+            "signed initial flow",
+        );
+        paired_close(
+            host(seen.transition),
+            host(expected.transition),
+            "signed five-edge flow",
+        );
+    }
+}
+
+#[test]
+fn skewed_complement_likelihood_gradients_and_flows_match_dense_cpu() {
+    check_skewed_complement_parity(&device());
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn skewed_complement_likelihood_gradients_and_flows_match_dense_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    check_skewed_complement_parity(&dre_core::gpu_device());
+}
