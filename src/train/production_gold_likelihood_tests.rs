@@ -72,7 +72,7 @@ fn reveal_curve(circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,owne
 
 /// `GoldLikelihoodRun::measure` with every score and reveal point a query of the whole circuit.
 pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletStep,state:&MaskedState,row:usize,
-    supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
+    supplied_mentions:Option<&[[PointerEndpoint;2]]>,repeats:Option<&[RepeatPenalty]>)->Result<(),String>{
     let documents=step.call.documents();
     let document=documents.iter().position(|document|document.row==row&&document.source_document==0)
         .ok_or("D9 circuit holds no document in the measured row")?;
@@ -81,17 +81,26 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let slots=slot_owners.len();
     let raw=state.to_chain_evidence(&documents[document..=document]).pop()
         .ok_or("D9 circuit holds no document in the measured row")?;
-    let condition=supplied_condition(raw,state,&documents[document],queries);
+    let condition=supplied_condition(raw.clone(),state,&documents[document],queries);
     if condition.supplied_endpoint_mentions.as_deref()!=supplied_mentions {
         return Err("D9 supplied mention inventory differs from the extraction law".into());
     }
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     evidence[document]=condition;
+    let weighted = repeats.is_some_and(|repeats| repeats.iter().any(|repeat| repeat.strength != 0.0));
+    let actual = repeats.map(|_| {
+        let chain = step.call.documents_subset(&[document]);
+        let law = DiagnosticLaw::new(&chain, &[raw], repeats);
+        (chain, law)
+    });
     let positions=fact_positions(placed_facts(state,row*queries..row*queries+slots,&run.gold,&run.order,None,PLACEMENT_SEED,run.key),run.gold.len());
     let cost_positions=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,document,&run.gold,
         step.call.marginals(&evidence))?,run.gold.len());
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
-    let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),revealed_fields:slot_owners.iter()
+    let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),
+        decoding_law:if weighted {"coupled_repeat_penalties"} else {"plain"},
+        decoding_condition:if repeats.is_some() {"surviving_observations"} else {"supplied_only"},
+        revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
         no_relation_label:state.no_relation,..Default::default()};
     let unit=step.call.untempered();
@@ -103,7 +112,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
         row_call.first_slot_relation_law=marginals.relation.reshape([rows*queries,labels])
             .slice([slot_owners[0]..slot_owners[0]+1,0..labels]).into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
     }
-    let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
+    let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner][0]));
     let soft_rows=soft.filter(|_|fixed.iter().any(Option::is_some)).map(|mask|mask.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())).transpose()?;
     for (index,fact) in run.gold.iter().enumerate(){
         let fixed_position=fixed[index].filter(|&(slot,_)|slot<slots);
@@ -113,7 +122,7 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
         let reveal=fixed_position.filter(|(slot,_)|matches!(evidence[document].fields[*slot][0],FieldEvidence::Hidden));
         let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
             let mask=soft?;let owner=slot_owners[slot];
-            if !mask.present[owner] || state.revealed_indices()[owner][0].is_some(){return None;}
+            if !mask.present[owner][0] || state.revealed_indices()[owner][0].is_some(){return None;}
             let width=mask.relation.dims()[2];let values=&soft_rows.as_ref()?[owner*width..(owner+1)*width];
             let (best,&max)=values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1))?;
             values.iter().enumerate().all(|(i,p)|i==best||*p<max).then_some(best)
@@ -122,7 +131,13 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
         let fixed=fixed_slot.map(score).transpose()?;
         let rematched=if rematched_slot==fixed_slot{fixed.clone()}else{rematched_slot.map(score).transpose()?};
         let cost_matched=if cost_slot==fixed_slot{fixed.clone()}else if cost_slot==rematched_slot{rematched.clone()}else{cost_slot.map(score).transpose()?};
-        let decoding_fixed=fixed_slot.map(|slot|score_at(step,&step.call,&evidence,document,fact,slot)).transpose()?;
+        let decoding_fixed = fixed_slot.map(|slot| match &actual {
+            Some((chain, law)) => {
+                let score = law.answers(chain, &[fact_slot_query(slot, fact)], &[]);
+                target_score(score.log_evidence[0], score.log_condition[0], slot)
+            }
+            None => score_at(step, &step.call, &evidence, document, fact, slot),
+        }).transpose()?;
         if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}
         if let Some(target)=&rematched {row_call.rematched_assigned+=1;row_call.rematched_log_p_sum+=target.log_p;}
         if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}
@@ -174,8 +189,7 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
     let shown=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
         &[None,None,Some(gold[first].assignment(0))],&[[false;5],[false;5],[true;5]]).unwrap();
-    // The run's decoding temperature (config default 0.1), so the untempered law the report saves
-    // can be told from the tempered one decoding uses.
+    // A non-unit fixture temperature distinguishes the reference law from the tempered diagnostic.
     let temperature=0.1f32;
     let mut steps=Vec::new();
     for (call,state) in [(1,&hidden),(2,&shown)] {
@@ -245,4 +259,28 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
         assert!(largest(&untempered)<1e-4,"saved law {law:?}, untempered {untempered:?}");
         assert!(largest(&tempered)>1e-4,"saved law {law:?}, tempered {tempered:?}");
     }
+    use dre_relations::coupled_revision::{UnitEvent, UnitKind};
+    let unit_step = head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    let mut baseline = GoldLikelihoodRun { gold: gold.clone(), order: creation_order(gold.len(),PLACEMENT_SEED,key),
+        key, fixed: None, result: DocumentGoldLikelihood::default(), queries: GoldQueries::default() };
+    let mut weighted = GoldLikelihoodRun { gold: gold.clone(), order: baseline.order.clone(), key, fixed: None,
+        result: DocumentGoldLikelihood::default(), queries: GoldQueries::default() };
+    let repeats = [RepeatPenalty {
+        event: UnitEvent { slot: 0, unit: UnitKind::WholeFact, fields: std::array::from_fn(|field| {
+            if field == 0 { FieldEvidence::Values(vec![gold[first].label]) } else { FieldEvidence::Hidden }
+        }) },
+        strength: 1.0,
+    }];
+    baseline.measure_paired_with_repeats(None,1,&unit_step,&hidden,0,None,Some(&[])).unwrap();
+    weighted.measure_paired_with_repeats(None,1,&unit_step,&hidden,0,None,Some(&repeats)).unwrap();
+    let (baseline, weighted) = (&baseline.result.calls[0], &weighted.result.calls[0]);
+    assert_eq!(weighted.decoding_law, "coupled_repeat_penalties");
+    assert_eq!(weighted.decoding_condition, "surviving_observations");
+    assert_eq!(weighted.decoding_temperature, 1.0);
+    assert_eq!(baseline.fixed_log_p_sum, weighted.fixed_log_p_sum);
+    assert_eq!(baseline.cost_matched_log_p_sum, weighted.cost_matched_log_p_sum);
+    let before = baseline.targets[first].decoding_fixed.as_ref().unwrap().log_p;
+    let after = weighted.targets[first].decoding_fixed.as_ref().unwrap().log_p;
+    assert!(after.is_finite() && after < before, "the penalty reduces the repeated gold event");
+
 }

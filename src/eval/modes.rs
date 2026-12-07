@@ -823,10 +823,6 @@ pub fn write_report(path:&Path,report:&Value)->Result<(),String> {
     std::fs::write(path,serde_json::to_vec_pretty(report).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
 }
 
-#[cfg(all(test, feature = "cuda"))]
-#[path = "h162_test1.rs"]
-mod h162_test1;
-
 #[cfg(test)]
 mod tests {
     use super::*;

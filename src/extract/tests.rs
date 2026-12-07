@@ -187,7 +187,7 @@ fn wave4b_linked_pool_collapses_aliases_before_counting_size() {
 }
 
 #[test]
-fn wave4b_gfm_score_matches_untempered_canonical_tuple_probability_cpu() {
+fn gfm_score_matches_unit_temperature_canonical_tuple_probability_cpu() {
     use dre_relations::chain_circuit::{ByteConditionals, ChainCircuitConfig, HeadOutputs};
     use dre_relations::pointer::SourcePointerDocument;
 
@@ -229,10 +229,10 @@ fn wave4b_gfm_score_matches_untempered_canonical_tuple_probability_cpu() {
     }
     let expected = call.untempered().event_nll(&[target], std::slice::from_ref(&condition))
         .neg().exp().to_data().try_to_vec_as::<f32>().unwrap()[0];
-    let actual = decision::score_draws(&call, &[condition], &[(0, &values)], &reference, 0).unwrap();
+    let law = dre_relations::coupled_revision::WeightedPass::new(&call.untempered(), &[condition], &[vec![]]);
+    let actual = coupled::draw_scores(&law, &[0], &[values.to_vec()], &[vec![0]], &reference, 0, &BTreeSet::from([0])).unwrap();
     assert!(expected > 0.0 && expected < 1.0);
-    assert_eq!(actual[0].0, 0);
-    assert!((actual[0].1[0] - expected).abs() < 3e-6);
+    assert!((actual[0].as_ref().unwrap()[0] - expected).abs() < 3e-6);
 }
 
 /// A tiny model of the fixture tokenizer with a small chain, one trajectory; on the GPU device
@@ -331,11 +331,7 @@ fn extraction_speed_per_call_cpu(){
                 marks.borrow_mut().push(now);
             })));
         }
-        // The call's shape, live: slots per chain document, program slots (a slot any document
-        // has supplied mentions or excluded tuples at), alias entries and points, re-masked rows
-        // per field, and the groups all held rows are taken in as one-slot documents (chunks of
-        // 2^26/S² rows, padded to a power of two).
-        let states=extractor.config.denoiser.circuit_states;
+        // The call's materialized slots, support, canonical aliases and released field counts.
         CALL_SHAPE.with(|hook|*hook.borrow_mut()=Some(Box::new(move |evidence,remasked|{
             let slots=evidence.iter().map(|evidence|evidence.fields.len()).collect::<Vec<_>>();
             let program=(0..slots.iter().copied().max().unwrap_or(0)).filter(|&slot|evidence.iter().any(|evidence|slot<evidence.fields.len()
@@ -343,11 +339,8 @@ fn extraction_speed_per_call_cpu(){
             let aliases=evidence.iter().flat_map(|evidence|evidence.fields.iter().flatten())
                 .filter_map(|field|match field {FieldEvidence::EndpointValues(points)=>Some(points.len()),_=>None}).collect::<Vec<_>>();
             let per_field=(0..CHAIN_FIELDS).map(|field|remasked.iter().flatten().filter(|at|at.field==field).count()).collect::<Vec<_>>();
-            let cap=((1usize<<26)/(states*states)).max(1);let cap=1<<cap.ilog2();
-            let rows=per_field.iter().sum::<usize>();
-            let groups=(0..rows).step_by(cap).map(|start|(rows-start).min(cap).next_power_of_two()).collect::<Vec<_>>();
             eprintln!("{}",serde_json::json!({"kind":"speed_shape","slots":slots,"program_slots":program,"alias_entries":aliases.len(),
-                "alias_points":aliases.iter().sum::<usize>(),"remasked_per_field":per_field,"held_row_groups":groups}));
+                "alias_points":aliases.iter().sum::<usize>(),"released_per_field":per_field}));
         })));
         STAND_IN_ENCODER.with(|cell|cell.set(true));
         extractor.device.sync().unwrap();
@@ -500,12 +493,10 @@ fn batched_documents_equal_each_document_alone_cpu(){
     }
 }
 
-/// The refinement call on its listed documents (`ChainCall::documents_subset`) extracts what the
-/// whole call it replaced did (`EVERY_DOCUMENT`): three documents, two trajectories each, as one
-/// batch, one reaching its call cap while the others continue and one at the slot ceiling, so
-/// stopped rows sit unlisted beside listed ones. Same seeds: identical decisions (every draw), and
-/// every report row at 1e-5.
-fn listed_documents_extraction_equals_the_whole_call(device:Device,compare_stopped_rows:bool){
+/// A stopped row beside active rows yields the same draws and readouts after compaction.
+#[test]
+fn compacted_trajectories_keep_the_same_draws_and_readouts_cpu(){
+    let device=Device::cpu();
     let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
@@ -530,11 +521,9 @@ fn listed_documents_extraction_equals_the_whole_call(device:Device,compare_stopp
     let ontologies=(0..3).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
     STAND_IN_ENCODER.with(|cell|cell.set(true));
     let run=|every:bool|{
-        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(every&&!compare_stopped_rows));
-        crate::extract::KEEP_STOPPED_ROWS.with(|cell|cell.set(every&&compare_stopped_rows));
+        crate::extract::KEEP_STOPPED_ROWS.with(|cell|cell.set(every));
         let extractions=extractor.extract_documents(&documents,&ontologies,&relations).into_iter()
             .map(|result|result.unwrap().0).collect::<Vec<_>>();
-        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(false));
         crate::extract::KEEP_STOPPED_ROWS.with(|cell|cell.set(false));
         extractions
     };
@@ -547,17 +536,6 @@ fn listed_documents_extraction_equals_the_whole_call(device:Device,compare_stopp
         assert_eq!(decision_digest(&whole),decision_digest(&listed),"document {index}: decisions");
         assert_reports_close(&whole,&listed,&format!("document {index}"));
     }
-}
-
-#[test]
-fn listed_documents_extraction_equals_the_whole_call_cpu(){listed_documents_extraction_equals_the_whole_call(Device::cpu(),false);}
-
-#[test]
-fn listed_documents_extraction_equals_the_whole_call_gpu(){listed_documents_extraction_equals_the_whole_call(dre_core::gpu_device(),false);}
-
-#[test]
-fn wave4b_compacted_trajectories_keep_the_same_draws_and_readouts_cpu(){
-    listed_documents_extraction_equals_the_whole_call(Device::cpu(),true);
 }
 
 /// H099: eval_modes' `--gold-likelihood off` changes nothing but the gold block. One labelled
@@ -729,144 +707,9 @@ fn settled_terminal_pair_keeps_both_roles_when_the_calls_are_the_same_cpu(){
     assert_eq!((pair[0].fixed_log_p_sum,pair[1].fixed_log_p_sum),(-2.0,-2.0));
 }
 
+/// The general circuit temperature API preserves its unit-temperature reference law.
 #[test]
-fn h154_prepass_content_gets_frozen_leave_one_out_and_keeps_supplied_fields_cpu() {
-    use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
-    use dre_relations::field_state::{FieldAssignment,FieldConstraint};
-    use dre_relations::pointer::SourcePointerDocument;
-    use dre_relations::slot_born::OpeningKind;
-    use dre_relations::triplet_head::TripletDenoiserConfig;
-    let device=Device::ndarray();
-    let layout=DocumentLayout::one_document_per_row(&[1],1);
-    let plan=SlotPlan::logical(&layout,&[vec![vec![0,1]]]).unwrap();
-    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,1,1],&device),&[
-        SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2)]}
-    ],Tensor::zeros([1],&device)).unwrap();
-    let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1,2])],3,0,&device).unwrap();
-    let reference=FieldReference::new(&plan,&context).unwrap();
-    let endpoint=PointerEndpoint{token:0,byte_offset:0};
-    let start=FieldRef{slot:0,field:1};
-    let relation=FieldRef{slot:0,field:RELATION};
-    let supplied=FieldRef{slot:1,field:1};
-    let boundary=reference.canonical_index(0,endpoint).unwrap();
-    let supplied_boundary=reference.canonical_index(1,endpoint).unwrap();
-    let mut rng=StdRng::seed_from_u64(49);
-    let mut host=TrajectoryState::new(BTreeMap::from([(supplied,FieldValue::Value(supplied_boundary))]),&mut rng).unwrap();
-    let mut state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap().with_supplied(&[None,Some(FieldConstraint{
-        values:FieldAssignment{relation:1,endpoints:[endpoint;4]},known:[false,true,false,false,false]
-    })],&reference,&domains).unwrap();
-    let circuit=ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(&device);
-    let step=|relation:[f32;3]|{
-        let t=context.none+1;
-        let c=context.byte_classes;
-        let heads=HeadOutputs{
-            relations:Tensor::zeros([3,1],&device),no_relation:0,
-            relation_log_potential:Tensor::from_data(TensorData::new(
-                relation.into_iter().chain([-30.0,0.0,-30.0]).collect::<Vec<_>>(),[1,2,3]),&device),
-            endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,2,t],&device)),
-            byte_conditionals:ByteConditionals{queries:Tensor::zeros([4,2,c],&device),source:Tensor::zeros([1,t,c],&device)},
-            initial_log_gates:Tensor::zeros([1,2,1],&device),transition_log_gates:Tensor::zeros([1,2,1,1],&device),
-            virtual_evidence:None,
-        };
-        let call=circuit.call(&context,&heads,1.0);
-        TripletStep{heads,call,hidden:Tensor::zeros([1,2,2],&device),revealed:Tensor::zeros([1,2,CHAIN_FIELDS],&device),
-            soft_mask_strength:None,missing_count_laws:None,own_posterior:None,remask_logits:None,
-            doc_relays:None,doc_offsets:vec![0],context:context.clone(),no_relation:0,document_legal_labels:vec![vec![3]]}
-    };
-    let pre=step([0.0,-20.0,-5.0]);
-    let initial=pre.own_canonical_marginals(&state,&reference).unwrap();
-    state.record_call(&pre,&initial,&[],&[0]);
-    for (field,value) in [(relation,1),(start,boundary)] {
-        host.reveal(field,FieldValue::Value(value)).unwrap();
-        state.reveal(0,field.field,value).unwrap();
-    }
-    let frozen=pre.own_canonical_marginals(&state,&reference).unwrap();
-    let births=SlotBirthPlan{first_newborn_id:2,newborn_count:0,birth_level:1.0,next_level:1e-12,
-        kind:OpeningKind::Continue,terminal:false,cap_terminal:false};
-    let mut denoiser=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
-        .with_graph_hidden(2).with_circuit_states(1).with_gate_groups(1).init(&device);
-    denoiser.remask_out.weight=denoiser.remask_out.weight.map(|w|w.zeros_like());
-    let read=|value:&Tensor<3>|value.to_data().try_to_vec_as::<f32>().unwrap();
-    let mut no_action=state.clone();
-    let mut no_action_host=host.clone();
-    let [report]:[CallReport;1]=apply_prepass_revisions(&denoiser,&pre,&mut no_action,&reference,&mut [
-        PrepassRow{document:0,host:&mut no_action_host,births:&births}
-    ],Some(&frozen),None).unwrap().try_into().unwrap();
-    assert_eq!(report.held_remask_logits,[(relation,0.0),(start,0.0)]);
-    assert_eq!(host.condition(),no_action_host.condition());
-    assert_eq!(no_action.revealed_indices(),state.revealed_indices());
-    assert_eq!(read(&no_action.soft_mask().unwrap().relation),read(&pre.soft_mask(&frozen,&reference).relation));
-    let mut baseline=state.clone().with_soft_mask(pre.soft_mask(&frozen,&reference));
-    let mut baseline_host=host.clone();
-    let mut no_action_rng=rng.clone();
-    let mut baseline_rng=rng.clone();
-    let post=step([-30.0,-30.0,0.0]);
-    let reference_draw=refinement_calls(&post,&mut baseline,&reference,&mut [RowCall{
-        document:0,trajectory:0,host:&mut baseline_host,births:&births,rng:&mut baseline_rng,revisions:CallReport::default(),
-    }],0.05).unwrap().remove(0);
-    let no_action_draw=refinement_calls(&post,&mut no_action,&reference,&mut [RowCall{
-        document:0,trajectory:0,host:&mut no_action_host,births:&births,rng:&mut no_action_rng,revisions:report,
-    }],0.05).unwrap().remove(0);
-    assert_eq!(no_action_draw.1,reference_draw.1);
-    assert_eq!(no_action_draw.0.committed,reference_draw.0.committed);
-    assert_eq!(no_action_rng.random::<u64>(),baseline_rng.random::<u64>());
-
-    denoiser.remask_out.bias=Some(burn::module::Param::from_tensor(
-        Tensor::from_floats([2.0,3.0,0.0,0.0,0.0],&device)));
-    let pass=soft_mask_pass(&pre,&state.to_chain_evidence(pre.call.documents()));
-    let attached=TripletStep{
-        remask_logits:Some(denoiser.remask_logits(&pre,&state,&pass,&state.held_rows(&pre)).unwrap()),
-        ..pre.clone()
-    };
-    let mut attached_state=state.clone();
-    let mut attached_host=host.clone();
-    let attached_report=apply_prepass_revisions(&denoiser,&attached,&mut attached_state,&reference,&mut [
-        PrepassRow{document:0,host:&mut attached_host,births:&births}
-    ],Some(&frozen),Some(&pass)).unwrap().remove(0);
-    let mut reports=apply_prepass_revisions(&denoiser,&pre,&mut state,&reference,&mut [
-        PrepassRow{document:0,host:&mut host,births:&births}
-    ],Some(&frozen),Some(&pass)).unwrap();
-    assert_eq!(reports[0].held_remask_logits,[(relation,2.0),(start,3.0)]);
-    assert_eq!(reports[0].remasked,[relation,start]);
-    assert_eq!(attached_report.held_remask_logits,reports[0].held_remask_logits);
-    assert_eq!(attached_report.remasked,reports[0].remasked);
-    assert_eq!(state.supplied_indices()[1][1],Some(supplied_boundary));
-    assert_eq!(host.condition().values,BTreeMap::from([(supplied,supplied_boundary)]));
-
-    // Dropping either field kept the other positive: neither independent law can be EMPTY.
-    let mask=state.soft_mask().unwrap();
-    let attached_mask=attached_state.soft_mask().unwrap();
-    for (cached,queried) in [(&mask.relation,&attached_mask.relation),(&mask.evidence_relation,&attached_mask.evidence_relation),
-        (&mask.inactive,&attached_mask.inactive),(&mask.entropy,&attached_mask.entropy)]
-        .into_iter().chain(mask.token.iter().zip(&attached_mask.token))
-        .chain(mask.evidence_canonical.iter().zip(&attached_mask.evidence_canonical)) {
-        for (cached,queried) in read(cached).into_iter().zip(read(queried)) {
-            assert!(cached==queried||(cached-queried).abs()<=1e-5,"retained law {cached} differs from reopened query {queried}");
-        }
-    }
-    assert!((mask.byte.clone()-attached_mask.byte.clone()).abs().max().into_scalar::<f32>()<=1e-5);
-    let law=read(&mask.relation);
-    assert_eq!(law[0],0.0);
-    assert!(law[2]>0.999);
-    assert_eq!(read(&mask.inactive)[0],0.0);
-    // After both removals the same circuit's new joint can draw EMPTY.
-    let joint=pre.own_canonical_marginals(&state,&reference).unwrap();
-    assert!(read(&pre.soft_mask(&joint,&reference).relation)[0]>0.95);
-    let (report,draw)=refinement_calls(&post,&mut state,&reference,&mut [RowCall{
-        document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,revisions:reports.remove(0),
-    }],0.05).unwrap().remove(0);
-    assert_eq!(draw[0][RELATION],2);
-    assert_eq!(draw[1][1],supplied_boundary);
-    assert_eq!(report.returned_changed,1);
-    assert_eq!(state.revealed_indices()[0][RELATION],Some(2));
-}
-
-/// The soft mask a state gets in extraction equals what training's first pass gives the same
-/// state (production_triplet: `detached_step` at temperature 1, marginals of the state's evidence,
-/// `soft_mask`), whatever the decoding temperature γ: γ acts on the draw, the scores and δ only.
-/// The extraction side runs the recording path of a call with no re-masked field.
-#[test]
-fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
+fn unit_temperature_reference_produces_the_same_soft_mask_gpu(){
     let extractor=tiny_extractor();
     let source=SourceText::new("Ada Lovelace worked with Charles Babbage in London.");
     let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
@@ -883,17 +726,10 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     // Training: the first pass's marginals of the state's own evidence.
     let condition=state.to_chain_evidence(first.call.documents());
     let training=first.soft_mask(&first.call.canonical_field_marginals(&condition,&reference).unwrap(),&reference);
-    // Extraction: the γ call, the extraction form of the same state (nothing revealed), recorded
-    // as a call that re-masks nothing.
     assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
-    let evidence=vec![ChainEvidence::hidden(queries)];
-    let held=state.held_rows(&decoding);
-    let owners=vec![decoding.call.documents()[0].slots.clone()];
-    let untempered=soft_mask_pass(&decoding,&evidence);
-    let left_out=remasked_marginals(&untempered,&[],&held,&owners,&reference,None).unwrap();
-    assert!(left_out.is_empty());
+    let untempered=decoding.call.untempered().condition_pass(&condition);
     let mut recorded=state.clone();
-    recorded.record_call(&decoding,&untempered.canonical_marginals(&reference).unwrap(),&left_out,&[0]);
+    recorded.record_call(&decoding,&untempered.canonical_marginals(&reference).unwrap(),&[0]);
     let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
     let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
     for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
@@ -957,8 +793,6 @@ fn extraction_count_context_follows_the_trainer_rule_cpu(){
 }
 
 thread_local! {
-    /// Test-only: every call reveals by the schedule's random marks instead of confidence and δ.
-    pub(super) static RANDOM_MARKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test-only: fixed random banks stand in for the encoder, whose CPU kernels take tens of minutes.
     pub(super) static STAND_IN_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test-only: run before each reverse call with its zero-based index (speed measurement).
@@ -981,113 +815,4 @@ pub(super) fn stand_in_encoding(config:&RelationExtractorConfig,ids:&[u32],devic
         .map(|_|(rng.random::<f32>()-0.5)*0.07).collect::<Vec<_>>(),[1,ids.len(),hidden]),device);
     dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),
         relays_final:Tensor::zeros([1,16,4,config.encoder.embedding.d_model],device)}
-}
-/// Decision 8's comparison on a real checkpoint (plan §A4 step 7; T15 measured total variation
-/// 0.005 for random marks against 0.27 for confidence with δ ranking from the joint law of an exact
-/// denoiser): the same documents, R trajectories each, revealed by confidence with held-row
-/// re-masking and δ ranking (the extraction) and by the schedule's random marks. Both read the
-/// final documents pooled over the trajectories. At matched volume V (per document the smaller of
-/// the two emitted sizes) each keeps its V most frequent pooled facts; recall counts gold facts
-/// recovered over every document, precision only over the exhaustively judged ones. Inputs:
-/// DRE_REVEAL_BUNDLE, DRE_REVEAL_RECORDS, DRE_REVEAL_DOCUMENTS, DRE_REVEAL_TRUSTED_INVENTORY,
-/// DRE_REVEAL_MAX_SLOTS and DRE_REVEAL_MAX_CALLS (explicit operational limits).
-#[test]
-#[ignore="reads a real bundle and prepared records (DRE_REVEAL_*) on the GPU"]
-fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
-    use std::io::BufRead;
-    let variable=|name:&str|std::env::var(name).unwrap_or_else(|_|panic!("{name} names the measured input"));
-    let extractor=Extractor::from_bundle(Path::new(&variable("DRE_REVEAL_BUNDLE"))).unwrap();
-    let config=extractor.config.clone();
-    let labels=crate::schema_domain::native_label_indices(&config.ontology).unwrap();
-    let documents:usize=variable("DRE_REVEAL_DOCUMENTS").parse().unwrap();
-    let file=std::fs::File::open(variable("DRE_REVEAL_RECORDS")).unwrap();
-    let mut examples=std::io::BufReader::new(file).lines().map(|line|line.unwrap()).filter(|line|!line.trim().is_empty())
-        .filter_map(|line|crate::train::production_data::prepare_example(serde_json::from_str(&line).unwrap(),&extractor.tokenizer,
-            &labels,config.encoder.max_tokens).unwrap()).take(documents).collect::<Vec<_>>();
-    let trusted=crate::train::production_data::TrustedFactInventory::load(
-        Path::new(&variable("DRE_REVEAL_TRUSTED_INVENTORY")),&config.ontology).unwrap();
-    for example in &mut examples {trusted.apply(example,crate::train::production_data::TrustedFactSplit::Scoring).unwrap();}
-    let limits=ExtractionLimits{max_slots:variable("DRE_REVEAL_MAX_SLOTS").parse().unwrap(),
-        max_calls:variable("DRE_REVEAL_MAX_CALLS").parse().unwrap(),deadline:None};
-    let relations=extractor.model.encode_relations(&extractor.tokenizer,&config.ontology.relations,&extractor.device).unwrap();
-    let no_relation=config.no_relation_label();
-    // [mode][document]: (exhaustive, gold triples, pooled facts by frequency with the gold triple each recovers, emitted size)
-    let mut runs:[Vec<(bool,usize,Vec<(f64,Option<[usize;3]>,bool)>)>;2]=[Vec::new(),Vec::new()];
-    // [mode][document]: emitted facts and distinct gold triples they recover, at the first and the last call.
-    let mut readouts:[Vec<[(usize,usize);2]>;2]=[Vec::new(),Vec::new()];
-    let mut per_call=[Vec::new(),Vec::new()];
-    for example in &examples {
-        let record=&example.record;
-        let gold=example.gold.iter().filter(|g|g.label!=no_relation).map(|g|[g.subject,g.object,g.label]).collect::<BTreeSet<_>>();
-        for (mode,marks) in [false,true].into_iter().enumerate() {
-            RANDOM_MARKS.with(|cell|cell.set(marks));
-            let extraction=extractor.extract_mode_with_schema_and_relations(&record.id,record.text.as_bytes(),None,
-                ExtractionMode::ProposedEntities,None,&example.output_schema,&relations,
-                ExtractionRequest{source:&record.source,language:&record.language,limits}).unwrap();
-            RANDOM_MARKS.with(|cell|cell.set(false));
-            let judge=|readout:&crate::extract::StepReadout|readout.facts.iter().map(|fact|{
-                let label=crate::schema_domain::native_label_index(&config,&example.output_schema,&fact.predicate_id).unwrap();
-                let recovered=fact.subject_span.zip(fact.object_span).and_then(|(s,o)|{
-                    let subjects=crate::eval::modes::exact_entity_matches(record,std::iter::once((s.start(),s.end())));
-                    let objects=crate::eval::modes::exact_entity_matches(record,std::iter::once((o.start(),o.end())));
-                    subjects.iter().flat_map(|&s|objects.iter().map(move |&o|[s,o,label])).find(|triple|gold.contains(triple))
-                });
-                (fact.fact_probability,recovered,fact.emitted)
-            }).collect::<Vec<_>>();
-            let emitted=|facts:&[(f64,Option<[usize;3]>,bool)]|{
-                let chosen=facts.iter().filter(|fact|fact.2).collect::<Vec<_>>();
-                (chosen.len(),chosen.iter().filter_map(|fact|fact.1).collect::<BTreeSet<_>>().len())
-            };
-            let first=judge(extraction.step_readouts.first().expect("the first readout"));
-            let mut facts=judge(extraction.step_readouts.last().expect("the final readout"));
-            readouts[mode].push([emitted(&first),emitted(&facts)]);
-            facts.sort_by(|a,b|b.0.total_cmp(&a.0));
-            runs[mode].push((example.trusted_facts.is_some(),gold.len(),facts));
-            let document=serde_json::json!({"id":record.id,"gold":gold.len(),"calls":extraction.refinement.report()});
-            // Each document as it finishes, so a stopped run still reports the finished ones.
-            let [first_call,last_call]=readouts[mode][readouts[mode].len()-1];
-            let name=["confidence_and_dependence","random_marks"][mode];
-            eprintln!("REVEAL_DOCUMENT {}",serde_json::json!({"mode":name,
-                "emitted_recovered":{"first_call":first_call,"last_call":last_call},"document":document}));
-            per_call[mode].push(document);
-        }
-    }
-    let report=|mode:usize|{
-        let (mut volume,mut recovered,mut gold_total,mut exhaustive_volume,mut exhaustive_recovered)=(0usize,0usize,0usize,0usize,0usize);
-        let (mut emitted,mut emitted_recovered)=(0usize,0usize);
-        for (index,(exhaustive,gold,facts)) in runs[mode].iter().enumerate() {
-            let sizes=[0,1].map(|other|runs[other][index].2.iter().filter(|fact|fact.2).count());
-            let v=sizes[0].min(sizes[1]);
-            let found=|facts:&[(f64,Option<[usize;3]>,bool)]|facts.iter().filter_map(|fact|fact.1).collect::<BTreeSet<_>>().len();
-            let top=found(&facts[..v.min(facts.len())]);
-            volume+=v;recovered+=top;gold_total+=gold;
-            if *exhaustive {exhaustive_volume+=v;exhaustive_recovered+=top;}
-            let chosen=facts.iter().filter(|fact|fact.2).copied().collect::<Vec<_>>();
-            emitted+=chosen.len();emitted_recovered+=found(&chosen);
-        }
-        let ratio=|n:usize,d:usize|if d==0 {0.0} else {n as f64/d as f64};
-        let (recall,precision)=(ratio(recovered,gold_total),ratio(exhaustive_recovered,exhaustive_volume));
-        let call=|index:usize|{
-            let (mut emitted,mut recovered,mut exhaustive_emitted,mut exhaustive_recovered)=(0,0,0,0);
-            for ((exhaustive,_,_),readout) in runs[mode].iter().zip(&readouts[mode]) {
-                let (count,found)=readout[index];
-                emitted+=count;recovered+=found;
-                if *exhaustive {exhaustive_emitted+=count;exhaustive_recovered+=found;}
-            }
-            let (recall,precision)=(ratio(recovered,gold_total),ratio(exhaustive_recovered,exhaustive_emitted));
-            serde_json::json!({"emitted":emitted,"gold_recovered":recovered,"recall":recall,"exhaustive_emitted":exhaustive_emitted,
-                "exhaustive_precision":precision,"f1":if recall+precision>0.0 {2.0*recall*precision/(recall+precision)} else {0.0}})
-        };
-        serde_json::json!({"matched_volume":{"facts":volume,"gold_recovered":recovered,"recall":recall,
-            "exhaustive_facts":exhaustive_volume,"exhaustive_gold_recovered":exhaustive_recovered,"exhaustive_precision":precision,
-            "f1":if recall+precision>0.0 {2.0*recall*precision/(recall+precision)} else {0.0}},
-            "emitted":{"facts":emitted,"gold_recovered":emitted_recovered,"recall":ratio(emitted_recovered,gold_total)},
-            "first_call":call(0),"last_call":call(1),"gold_facts":gold_total,"per_document_calls":per_call[mode]})
-    };
-    let summary=serde_json::json!({"kind":"reveal_comparison","documents":examples.iter().map(|example|&example.record.id).collect::<Vec<_>>(),
-        "trajectories":config.guidance.readout_trajectories,"decoding_temperature":config.guidance.decoding_temperature,
-        "confidence_and_dependence":report(0),"random_marks":report(1),
-        "semantics":"same checkpoint and documents; final documents pooled over the trajectories; matched volume per document = the smaller emitted size of the two; recall over every document, precision over the exhaustively judged documents only"});
-    eprintln!("{summary}");
-    assert_eq!(runs[0].len(),documents);
 }

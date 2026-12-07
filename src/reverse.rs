@@ -4,7 +4,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use rand::Rng;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
 use dre_relations::coupled_revision::{CoupledAction,UnitKind};
-use dre_relations::slot_born::{OpeningKind,SlotBirthPlan};
+use dre_relations::slot_born::SlotBirthPlan;
 
 pub(crate) fn reveal_level_range(levels:impl Iterator<Item=f64>)->Option<(f64,f64)> {
     levels.map(|level|(level,level)).reduce(|(min,max),(level,_)|(min.min(level),max.max(level)))
@@ -15,21 +15,6 @@ pub(crate) fn reveal_level_range(levels:impl Iterator<Item=f64>)->Option<(f64,f6
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
 pub(crate) enum FieldValue {Empty,Value(usize)}
 
-
-/// What the call's circuit answers for one document (plan §B1 `ChainCall`, one document).
-#[cfg(test)]
-pub(crate) trait CallLaw {
-    /// x̂ ∼ C_k(· | condition), agreeing with every revealed value.
-    fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String>;
-    /// The value of `field` in the last draw `draw`: its coordinate unless the law completes
-    /// coordinates to values (endpoint tokens to canonical boundaries by the byte inside the token).
-    fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue;
-    /// Proposal log probabilities for the due fields under the draw's condition.
-    fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef])->Result<Vec<f64>,String>;
-    /// δ_i of Eq. (12) for each candidate, given `condition` (the call's starting condition, the one
-    /// the draw used).
-    fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;
-}
 
 /// Exact local observations, using canonical boundaries (not token aliases).
 #[derive(Debug,Clone,PartialEq,Eq,Default)]
@@ -54,8 +39,6 @@ pub(crate) struct TrajectoryState {
     pub slots:usize,
     supplied:BTreeMap<FieldRef,FieldValue>,
     revealed:BTreeMap<FieldRef,FieldValue>,
-    /// The value each field had when it was last re-masked.
-    pub remasked_values:BTreeMap<FieldRef,FieldValue>,
 }
 
 /// The forward law of one slot's five reveal levels given its lifetime's range (design §1): one
@@ -83,8 +66,7 @@ impl TrajectoryState {
             let levels=slot_reveal_levels(1.0,1.0,std::array::from_fn(|_|rng.random::<f64>()));
             std::array::from_fn(|field|if supplied.contains_key(&FieldRef{slot,field}) {f64::NAN} else {levels[field]})
         }).collect();
-        Ok(Self{slots,birth_levels:vec![1.0;slots],reveal_levels,supplied,revealed:BTreeMap::new(),
-            remasked_values:BTreeMap::new()})
+        Ok(Self{slots,birth_levels:vec![1.0;slots],reveal_levels,supplied,revealed:BTreeMap::new()})
     }
 
     /// Appends the plan's newborns, each with its reveal levels drawn by the forward law between
@@ -140,40 +122,6 @@ impl TrajectoryState {
         result
     }
 
-    pub(crate) fn has_predictions(&self)->bool { !self.revealed.is_empty() }
-
-    /// H139 reads existing predictions before births and before deciding to stop.
-    /// A predicted EMPTY relation can reopen. Supplied fields stay fixed.
-    pub(crate) fn plan_revisions(&self,births:&SlotBirthPlan,
-        mut logit_of:impl FnMut(FieldRef)->f64)->Result<CallReport,String>{
-        if births.first_newborn_id!=self.slots {
-            return Err("revision plan does not match the pre-opening slots".into());
-        }
-        let mut report=CallReport::default();
-        for (&field,&value) in &self.revealed {
-            let logit=logit_of(field);
-            if !logit.is_finite() {return Err("nonfinite held revision logit".into());}
-            report.held_remask_logits.push((field,logit));
-            // Equal-cost error prediction reopens when P(wrong) exceeds P(correct).
-            if logit>0.0 {
-                report.remasked.push(field);
-                report.remasked_logit_sum+=logit;
-                report.remasked_positive+=usize::from(value!=FieldValue::Empty);
-            } else {
-                report.kept_fields+=1;
-                report.kept_remask_logit_sum+=logit;
-            }
-        }
-        Ok(report)
-    }
-
-    pub(crate) fn apply_revisions(&mut self,report:&CallReport) {
-        for &field in &report.remasked {
-            let value=self.revealed.remove(&field).expect("planned revision of a held prediction");
-            self.remasked_values.insert(field,value);
-        }
-    }
-
     pub(crate) fn coupled_release(&self, slot: usize, action: CoupledAction) -> Option<CoupledRelease> {
         if slot >= self.slots {
             return None;
@@ -195,45 +143,47 @@ impl TrajectoryState {
         let old = std::array::from_fn(|field| {
             if members[field] { self.revealed.get(&FieldRef { slot, field }).copied() } else { None }
         });
-        old.iter().any(Option::is_some).then_some(CoupledRelease { slot, action, members, old })
+        old.iter().any(Option::is_some).then_some(CoupledRelease { slot, action, members, old, strength: 0.0 })
     }
 
-    pub(crate) fn release_coupled(&mut self, actions: &[CoupledAction])
-        -> Result<(CallReport, Vec<CoupledRelease>), String>
-    {
-        if actions.len() != self.slots {
-            return Err("coupled actions must cover the existing slots".into());
-        }
-        let releases = actions.iter().copied().enumerate()
-            .filter(|&(_, action)| action != CoupledAction::Keep)
-            .map(|(slot, action)| self.coupled_release(slot, action)
-                .ok_or_else(|| format!("illegal coupled action for slot {slot}")))
-            .collect::<Result<Vec<_>, _>>()?;
+    pub(crate) fn release_coupled(&mut self, releases: &[CoupledRelease]) -> CallReport {
         let mut report = CallReport::default();
-        for release in &releases {
+        for release in releases {
+            report.revised_units[release.action_index()] += 1;
             for (field, old) in release.old.iter().copied().enumerate() {
                 if let Some(old) = old {
                     let at = FieldRef { slot: release.slot, field };
+                    debug_assert_eq!(self.revealed.get(&at), Some(&old));
+                    self.revealed.remove(&at);
                     report.remasked.push(at);
                     report.remasked_positive += usize::from(old != FieldValue::Empty);
                 }
             }
         }
-        report.kept_fields = self.revealed.len() - report.remasked.len();
-        self.apply_revisions(&report);
-        Ok((report, releases))
+        report.kept_fields = self.revealed.len();
+        report
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CoupledRelease {
     pub slot: usize,
     pub action: CoupledAction,
     pub members: [bool; CHAIN_FIELDS],
     pub old: [Option<FieldValue>; CHAIN_FIELDS],
+    pub strength: f32,
 }
 
 impl CoupledRelease {
+    fn action_index(&self) -> usize {
+        match self.action {
+            CoupledAction::SubjectPair => 0,
+            CoupledAction::ObjectPair => 1,
+            CoupledAction::WholeFact => 2,
+            CoupledAction::Keep => unreachable!("keep releases no fields"),
+        }
+    }
+
     pub(crate) fn kind(&self) -> UnitKind {
         match self.action {
             CoupledAction::Keep => unreachable!("keep releases no fields"),
@@ -241,19 +191,6 @@ impl CoupledRelease {
             CoupledAction::ObjectPair => UnitKind::ObjectPair,
             CoupledAction::WholeFact => UnitKind::WholeFact,
         }
-    }
-}
-
-pub(crate) fn continue_after_revisions(births:&mut SlotBirthPlan,report:&CallReport,at_call_cap:bool) {
-    if !births.terminal || report.remasked.is_empty() {return;}
-    let next=births.birth_level/2.0;
-    if at_call_cap {
-        births.terminal=false;
-        births.cap_terminal=true;
-    }else if next>0.0 {
-        births.kind=OpeningKind::Continue;
-        births.next_level=next;
-        births.terminal=false;
     }
 }
 
@@ -272,109 +209,15 @@ pub(crate) struct CallReport {
     pub returned_changed:usize,pub returned_same:usize,
     /// δ over 𝒞: sum and maximum; δ of the committed fields: sum.
     pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
-    pub kept_fields:usize,pub kept_remask_logit_sum:f64,pub remasked_logit_sum:f64,pub candidate_sum:f64,
+    pub kept_fields:usize,pub candidate_sum:f64,
+    pub revised_units:[usize;3],
+    pub drawn_same_units:usize,pub drawn_changed_units:usize,
+    pub committed_same_units:usize,pub committed_changed_units:usize,
     /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
     /// hidden ∅ fields.
     pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,
-    /// Logging only: held-prediction revision logits and selected proposal log probabilities.
-    pub held_remask_logits:Vec<(FieldRef,f64)>,pub selected:Vec<(FieldRef,f64)>,
-}
-
-/// The marks from one draw of the second-pass joint. A hidden field is due when
-/// its stored reveal level is at or above the call's next level (H113; at the last call every
-/// hidden field), and it stays due until it commits, so a deferred or re-masked field competes
-/// as soon as its stored level makes it due. The draw, proposal scores and dependence check
-/// (S2 Eq. (12)) share the condition after pre-opening revisions. Every selected candidate
-/// commits and supplied observations stay fixed.
-pub(crate) struct ReverseMarks {
-    fields:Vec<FieldRef>,
-    last:bool,
-    report:CallReport,
-}
-
-impl ReverseMarks {
-    pub(crate) fn new(state:&TrajectoryState,condition:&Condition,draw:&DocumentSample,
-        births:&SlotBirthPlan,mut report:CallReport,value:impl Fn(FieldRef)->FieldValue)->Result<Self,String> {
-        validate_reverse_draw(state, draw, births, &value)?;
-        let last=births.next_level==0.0;
-        report.revealed=state.revealed.len()+report.remasked.len();
-        let mut marked=Vec::new();
-        for slot in 0..state.slots {
-            let newborn=slot>=births.first_newborn_id;
-            for field in 0..CHAIN_FIELDS {
-                let at=FieldRef{slot,field};
-                if state.value(at).is_some() || field!=RELATION && condition.empty_slots.contains(&slot) {continue;}
-                report.hidden+=1;
-                if !(last || state.reveal_level(at)>=births.next_level) {continue;}
-                report.due+=1;
-                let drawn=value(at);
-                // ⊥ is structural: only a relation draw closes the slot. A newborn has no
-                // predicted EMPTY reveal on its creation call; even a terminal readout reads the
-                // actual joint draw, not an invented positive value or a persistent closure.
-                if drawn==FieldValue::Empty && (field!=RELATION || newborn) {continue;}
-                marked.push(at);
-            }
-        }
-        report.width=marked.len();
-        Ok(Self{fields:marked,last,report})
-    }
-
-    pub(crate) fn score_fields(&self)->&[FieldRef] {
-        if self.last {&[]} else {&self.fields}
-    }
-
-    pub(crate) fn rank(self,slots:usize,confidence:Vec<f64>,value:impl Fn(FieldRef)->FieldValue)
-        ->Result<ReverseCandidates,String> {
-        let Self{fields:marked,last,mut report}=self;
-        // Simplification X26 (mixed basis): S2 completes the block at `k=M`; this design's own
-        // slot-born terminal timing commits marked fields from one joint draw without ordinary ranking.
-        if last {
-            return Ok(ReverseCandidates{fields:marked,confidence,last,report});
-        }
-        if confidence.len()!=marked.len() || confidence.iter().any(|score|score.is_nan()) {
-            return Err("invalid proposal log probabilities".into());
-        }
-        for (&field,&score) in marked.iter().zip(&confidence) {
-            let best=if value(field)==FieldValue::Empty {&mut report.best_empty}
-                else {report.positive_hidden+=1;&mut report.best_positive};
-            *best=Some(best.map_or(score,|v|v.max(score)));
-        }
-        // Keep the highest-confidence mark per slot, breaking ties by field order.
-        let mut candidates=marked.iter().copied().zip(confidence).collect::<Vec<_>>();
-        candidates.sort_by(|a,b|b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut slot_has_candidate=vec![false;slots];
-        candidates.retain(|(field,_)| !std::mem::replace(&mut slot_has_candidate[field.slot],true));
-        report.candidates=candidates.len();
-        report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
-        let (fields,confidence)=candidates.into_iter().unzip();
-        Ok(ReverseCandidates{fields,confidence,last,report})
-    }
-}
-
-pub(crate) struct ReverseCandidates {
-    fields:Vec<FieldRef>,
-    confidence:Vec<f64>,
-    last:bool,
-    report:CallReport,
-}
-
-impl ReverseCandidates {
-    pub(crate) fn dependence_fields(&self)->&[FieldRef] {
-        if !self.last && self.fields.len()>1 {&self.fields} else {&[]}
-    }
-
-    pub(crate) fn commit(self,state:&mut TrajectoryState,dependence:&[f64],threshold:f64,
-        value:impl Fn(FieldRef)->FieldValue)->Result<CallReport,String> {
-        let Self{fields,confidence,last,mut report}=self;
-        if last {
-            for field in fields {commit(state,&mut report,field,value(field))?;}
-            return Ok(report);
-        }
-        let chosen=choose_by_dependence(&fields,&confidence,dependence,threshold,&mut report)?;
-        report.selected=chosen.iter().map(|&i|(fields[i],confidence[i])).collect();
-        for i in chosen {commit(state,&mut report,fields[i],value(fields[i]))?;}
-        Ok(report)
-    }
+    /// Selected proposal log probabilities, shared by every member of a coupled proposal.
+    pub selected:Vec<(FieldRef,f64)>,
 }
 
 fn validate_reverse_draw(
@@ -464,6 +307,11 @@ impl CoupledMarks {
             if entry.replace(release).is_some() {
                 return Err("more than one release for a slot".into());
             }
+            let same = release.old.iter().enumerate().all(|(field, &old)| {
+                old.is_none_or(|old| value(FieldRef { slot: release.slot, field }) == old)
+            });
+            report.drawn_same_units += usize::from(same);
+            report.drawn_changed_units += usize::from(!same);
             if release.members.iter().enumerate().any(|(field, &member)| {
                 member && state.value(FieldRef { slot: release.slot, field }).is_some()
             }) {
@@ -512,7 +360,7 @@ impl CoupledMarks {
             ] {
                 if due[field]
                     && !release.is_some_and(|release| release.members[field])
-                    && !(drawn_empty && (field != RELATION || newborn))
+                    && !(drawn_empty && (field != RELATION || newborn && !last))
                 {
                     let members = std::array::from_fn(|member| member == field);
                     marks.push(CoupledMark { slot, unit, members });
@@ -569,52 +417,48 @@ impl CoupledCandidates {
         if !self.last && self.marks.len() > 1 { &self.marks } else { &[] }
     }
 
-    pub(crate) fn commit(
+    pub(crate) fn plan_commit(
         self,
-        state: &mut TrajectoryState,
         dependence: &[f64],
         threshold: f64,
+        releases: &[CoupledRelease],
         value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<CallReport, String> {
         let Self { marks, confidence, last, mut report } = self;
-        if last {
-            for field in marks.iter().flat_map(CoupledMark::fields) {
-                commit(state, &mut report, field, value(field))?;
+        let chosen = if last {
+            (0..marks.len()).collect()
+        } else {
+            choose_by_dependence(&marks, &confidence, dependence, threshold, &mut report)?
+        };
+        let mut accepted = BTreeMap::new();
+        for index in chosen {
+            let mark = &marks[index];
+            if matches!(mark.unit, UnitKind::SubjectPair | UnitKind::ObjectPair | UnitKind::WholeFact) { accepted.insert((mark.slot, mark.unit), mark.members); }
+            for field in mark.fields() {
+                let drawn = value(field);
+                if !last { report.selected.push((field, confidence[index])); }
+                if drawn == FieldValue::Empty && field.field == RELATION { report.empty_commits += 1; }
+                report.committed.push((field, drawn));
             }
-            return Ok(report);
         }
-        let chosen = choose_by_dependence(&marks, &confidence, dependence, threshold, &mut report)?;
-        for i in chosen {
-            for field in marks[i].fields() {
-                report.selected.push((field, confidence[i]));
-                commit(state, &mut report, field, value(field))?;
+        for release in releases {
+            let Some(members) = accepted.get(&(release.slot, release.kind())) else { continue; };
+            let mut same = true;
+            for (field, old) in release.old.iter().copied().enumerate() {
+                if let Some(old) = old {
+                    let unchanged = old == value(FieldRef { slot: release.slot, field });
+                    same &= unchanged;
+                    if members[field] {
+                        report.returned_same += usize::from(unchanged);
+                        report.returned_changed += usize::from(!unchanged);
+                    }
+                }
             }
+            report.committed_same_units += usize::from(same);
+            report.committed_changed_units += usize::from(!same);
         }
         Ok(report)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,births:&SlotBirthPlan,
-    threshold:f64,report:CallReport)->Result<CallReport,String> {
-    let condition=state.condition();
-    let draw=law.draw(&condition)?;
-    let marks=ReverseMarks::new(state,&condition,&draw,births,report,|field|law.value(&draw,field))?;
-    let scores=if marks.last {Vec::new()} else {law.scores(&condition,&draw,marks.score_fields())?};
-    let candidates=marks.rank(state.slots,scores,|field|law.value(&draw,field))?;
-    let fields=candidates.dependence_fields();
-    let dependence=if fields.is_empty() {Vec::new()} else {law.dependence(&condition,&draw,fields)?};
-    candidates.commit(state,&dependence,threshold,|field|law.value(&draw,field))
-}
-
-fn commit(state:&mut TrajectoryState,report:&mut CallReport,field:FieldRef,value:FieldValue)->Result<(),String> {
-    state.reveal(field,value)?;
-    if let Some(old)=state.remasked_values.remove(&field) {
-        if old==value {report.returned_same+=1;} else {report.returned_changed+=1;}
-    }
-    if value==FieldValue::Empty && field.field==RELATION {report.empty_commits+=1;}
-    report.committed.push((field,value));
-    Ok(())
 }
 
 #[cfg(test)]

@@ -140,8 +140,8 @@ fn convert_migrate_copies_matching_resets_drops_and_clears_pending_cpu() {
     let target=root.0.join("migrated");
     let options=MigrateOptions {
         reset:vec!["denoiser.soft_evidence".into()],
-        config_patch:None,
         clear_pending:true,
+        ..Default::default()
     };
     // Wrong manifest pin writes nothing.
     assert!(convert_migrate(&source,&target,&"0".repeat(64),&options).is_err());

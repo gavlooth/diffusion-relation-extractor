@@ -731,6 +731,13 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let absent=fixture.hidden.clone().with_soft_mask(mask.kept(&[false,true]));
     let lambda=values(fixture.run(&absent).soft_mask_strength.as_ref().unwrap());
     assert!(lambda[..5].iter().all(|v|*v==0.0)&&lambda[5..].iter().all(|v|*v>0.0),"no soft mask is pure E_MASK");
+    let released = mask.kept(&[false,true]).with_rows_of(&mask, &[[false,true,true,false,false],[false;5]]);
+    let released_input = fixture.run(&fixture.hidden.clone().with_soft_mask(released));
+    let lambda = values(released_input.soft_mask_strength.as_ref().unwrap());
+    assert_eq!([lambda[0], lambda[3], lambda[4]], [0.0; 3]);
+    assert!(lambda[1..3].iter().chain(&lambda[5..]).all(|&strength| strength > 0.0));
+    let factors = released_input.heads.virtual_evidence.unwrap();
+    assert!(values(&factors.relation)[..fixture.relations.dims()[0]].iter().all(|&factor| factor == 0.0));
     let replaced=mask.kept(&[false,true]).with_rows_of(&mask,&[[true;5],[false;5]]);
     close_named("replaced rows read the other mask",&values(&replaced.relation),&values(&mask.relation),0.0);
 }
@@ -1039,9 +1046,9 @@ fn wave4b_soft_mask_remaps_log_laws_and_hides_newborns(){
     let t=|columns:usize|float((1..=4*columns).map(|x|x as f32).collect(),[2,2,columns],&device);
     let mask=SoftMask {relation:t(3),evidence_relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),
         byte:t(8).reshape([2,2,4,2]),endpoint_interactions:t(8).reshape([2,2,4,2]),evidence_canonical:std::array::from_fn(|_|t(3)),
-        entropy:t(5),present:Arc::new(vec![true,true,true,false]),input_closed:true};
+        entropy:t(5),present:Arc::new(vec![[true; 5], [true; 5], [true; 5], [false; 5]]),input_closed:true};
     let remapped=mask.remap(&[vec![Some(1),None,Some(0)],vec![None,Some(0),None]]);
-    assert_eq!(&*remapped.present,&[true,false,true,false,true,false]);assert!(remapped.input_closed);
+    assert_eq!(&*remapped.present,&[[true; 5], [false; 5], [true; 5], [false; 5], [true; 5], [false; 5]]);assert!(remapped.input_closed);
     for (old,new) in [(mask.relation,remapped.relation),(mask.evidence_relation,remapped.evidence_relation),(mask.inactive,remapped.inactive),
         (mask.entropy,remapped.entropy),
         (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8])),

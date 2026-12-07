@@ -422,7 +422,7 @@ impl MaskedState {
         let plain = device.clone().without_autodiff();
         let [batch, queries] = [reference.batch, reference.queries];
         let mut occupied = vec![false; batch];
-        let mut present = vec![false; next.owners()];
+        let mut present = vec![[false; 5]; next.owners()];
         let mut transfers = Vec::with_capacity(inputs.len());
         for &(state, rows) in inputs {
             let old = &state.reference;
@@ -463,7 +463,7 @@ impl MaskedState {
                     }
                     next.revealed[b] = state.revealed[a];
                     next.supplied[b] = state.supplied[a];
-                    present[b] = state.soft_mask.as_ref().is_some_and(|mask| mask.present[a]);
+                    if let Some(mask) = &state.soft_mask { present[b] = mask.present[a]; }
                     source.push(a as i32);
                     target.push(b as i32);
                 }
@@ -823,7 +823,7 @@ mod tests {
             byte: Tensor::zeros([batch, queries, 4, reference.classes], &device),
             endpoint_interactions: Tensor::ones([batch, queries, 4, 1], &device) * 0.25,
             entropy,
-            present: Arc::new(reference.owners.iter().map(Option::is_some).collect()),
+            present: Arc::new(reference.owners.iter().map(|owner| [owner.is_some(); 5]).collect()),
             input_closed: false,
         }
     }
@@ -872,7 +872,7 @@ mod tests {
         assert_eq!(round_trip.owner_conditioning(2),state.owner_conditioning(2));
         assert_eq!(round_trip.mention_aliases[1],state.mention_aliases[1]);
         assert_eq!(values(round_trip.soft_mask().unwrap().token[0].clone()),values(token));
-        assert_eq!(&*round_trip.soft_mask().unwrap().present, &[false, false, true, false]);
+        assert_eq!(&*round_trip.soft_mask().unwrap().present, &[[false; 5], [false; 5], [true; 5], [false; 5]]);
     }
 
     #[test]
@@ -998,7 +998,7 @@ mod tests {
             assert_eq!(next.supplied[owner],[None;5]);
         }
         let mask = next.soft_mask().unwrap();
-        assert_eq!(&*mask.present, &[true, false, true, false, true, false]);
+        assert_eq!(&*mask.present, &[[true; 5], [false; 5], [true; 5], [false; 5], [true; 5], [false; 5]]);
         for rows in [&mask.entropy, &mask.token[2]] {
             let channels = rows.dims()[2];
             let expected = [0.2, 0.0, 0.1, 0.0, 0.3, 0.0].into_iter()

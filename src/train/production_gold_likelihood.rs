@@ -81,6 +81,8 @@ pub(crate) struct GoldCall {
     pub slots:usize,
     pub revealed_fields:usize,
     pub decoding_temperature:f32,
+    pub decoding_law:&'static str,
+    pub decoding_condition:&'static str,
     pub targets:Vec<GoldTarget>,
     pub fixed_assigned:usize,
     /// Share of labelled facts with a live first-frame assignment in this call.
@@ -265,9 +267,9 @@ impl GoldLikelihoodRun {
             return Err("D9 paired measurements have different labelled facts".into());
         }
         #[cfg(test)]
-        if repeats.is_none() && tests::ONE_AT_A_TIME.with(std::cell::Cell::get) {
-            tests::one_at_a_time(self,call,step,state,row,supplied_mentions)?;
-            if let Some(run)=settled {tests::one_at_a_time(run,call,step,state,row,supplied_mentions)?;}
+        if tests::ONE_AT_A_TIME.with(std::cell::Cell::get) {
+            tests::one_at_a_time(self,call,step,state,row,supplied_mentions,repeats)?;
+            if let Some(run)=settled {tests::one_at_a_time(run,call,step,state,row,supplied_mentions,repeats)?;}
             return Ok(());
         }
         let document=step.call.documents().iter().position(|document|document.row==row&&document.source_document==0)
@@ -280,7 +282,7 @@ impl GoldLikelihoodRun {
         // in these read-only probes.
         let raw=state.to_chain_evidence(chain.documents()).pop()
             .ok_or("D9 circuit holds no document in the measured row")?;
-        let condition=supplied_condition(raw,state,&chain.documents()[0],queries);
+        let condition=supplied_condition(raw.clone(),state,&chain.documents()[0],queries);
         if condition.supplied_endpoint_mentions.as_deref()!=supplied_mentions {
             return Err("D9 supplied mention inventory differs from the extraction law".into());
         }
@@ -290,23 +292,33 @@ impl GoldLikelihoodRun {
         if !slot_owners.iter().copied().eq(owners.clone()) {return Err("D9 placement expects the row's slots in creation order".into());}
         let positions=fact_positions(placed_facts(state,owners,&self.gold,&self.order,None,PLACEMENT_SEED,self.key),self.gold.len());
         let measured=slots>0 && !self.gold.is_empty();
-        let same_temperature=chain.temperature()==1.0;
-        let unit=if same_temperature {chain.clone()}else{chain.untempered()};
-        let decoding_pass=measured.then(||DiagnosticLaw::new(&chain,&evidence,repeats));
-        let untempered_pass=(measured&&!same_temperature).then(||DiagnosticLaw::new(&unit,&evidence,repeats));
-        let unit_pass=untempered_pass.as_ref().or(decoding_pass.as_ref());
-        let cost_positions=match &decoding_pass {
-            Some(pass)=>fact_positions(matched_aliases(&chain,queries,&evidence,0,&self.gold,
-                pass.tokens())?,self.gold.len()),
+        let same_temperature = chain.temperature() == 1.0;
+        let unit = if same_temperature { chain.clone() } else { chain.untempered() };
+        let weighted = repeats.is_some_and(|repeats| repeats.iter().any(|repeat| repeat.strength != 0.0));
+        let actual = if repeats.is_some() { [raw] } else { evidence.clone() };
+        let same_law = same_temperature && !weighted && actual == evidence;
+        let unit_pass = measured.then(|| DiagnosticLaw::new(&unit, &evidence, None));
+        let decoding_pass = (measured && !same_law).then(|| DiagnosticLaw::new(&chain, &actual, repeats));
+        let cost_positions=match unit_pass.as_ref() {
+            Some(pass)=>{
+                // Cost matching remains a supplied-only comparison on the frame.
+                let (cost_call, cost_pass) = if same_temperature { (&unit, pass) }
+                    else { (&chain, decoding_pass.as_ref().expect("a separate temperature law")) };
+                fact_positions(matched_aliases(cost_call,queries,&evidence,0,&self.gold,
+                    cost_pass.tokens())?,self.gold.len())
+            },
             None=>vec![None;self.gold.len()],
         };
-        let mut common=GoldCall{call,slots,decoding_temperature:chain.temperature(),revealed_fields:slot_owners.iter()
+        let mut common=GoldCall{call,slots,decoding_temperature:chain.temperature(),
+            decoding_law:if weighted {"coupled_repeat_penalties"} else {"plain"},
+            decoding_condition:if repeats.is_some() {"surviving_observations"} else {"supplied_only"},
+            revealed_fields:slot_owners.iter()
             .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
             no_relation_label:state.no_relation,..Default::default()};
         let (mut marginal,mut labels)=(Vec::new(),0);
         self.queries.calls+=1;
-        if let Some(pass)=unit_pass {
-            self.queries.conditioning+=if same_temperature {1}else{2};
+        if let Some(pass)=&unit_pass {
+            self.queries.conditioning+=if same_law {1}else{2};
             let relation=pass.relation();
             labels=relation.dims()[2];
             marginal=relation.slice([row..row+1,0..slots,0..labels]).into_data().convert::<f32>()
@@ -338,7 +350,7 @@ impl GoldLikelihoodRun {
                     rematched:if rematched_slot==fixed_slot {None} else {
                         rematched_slot.map(|slot|aliases(&mut unit_queries,&mut unit_groups,index,fact,slot))},
                     cost_matched:if cost_apart {cost_slot.map(|slot|aliases(&mut unit_queries,&mut unit_groups,index,fact,slot))} else {None},
-                    decoding:if same_temperature {None}else{
+                    decoding:if same_law {None}else{
                         fixed_slot.map(|slot|aliases(&mut decoding_queries,&mut decoding_groups,index,fact,slot))
                     },
                     reveal:reveal.map(|(slot,alias)|{
@@ -360,7 +372,7 @@ impl GoldLikelihoodRun {
         }
         let mut denominators=[0.;2];
         let (mut unit_masses,mut decoding_masses,mut reveal_laws)=(Vec::new(),Vec::new(),Vec::new());
-        if let Some(pass)=unit_pass {
+        if let Some(pass)=&unit_pass {
             let counts=&mut runs[0].queries;
             counts.score_evaluations+=unit_queries.len()+decoding_queries.len();
             counts.reveal_queries+=5*reveal_groups.len();
@@ -368,14 +380,14 @@ impl GoldLikelihoodRun {
             let untempered=pass.answers(&unit,&unit_queries,&reveal_queries);
             denominators[0]=untempered.log_condition[0];
             (unit_masses,reveal_laws)=(untempered.log_evidence,untempered.relation);
-            if let Some(pass)=decoding_pass.as_ref().filter(|_|!same_temperature) {
+            if let Some(pass)=&decoding_pass {
                 let decoding=pass.answers(&chain,&decoding_queries,&[]);
                 denominators[1]=decoding.log_condition[0];
                 decoding_masses=decoding.log_evidence;
             }
             if denominators.iter().any(|x|!x.is_finite()){return Err("zero or invalid diagnostic conditioning probability".into());}
         }
-        let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
+        let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner][0]));
         let has_fixed=plans.iter().flatten().any(|(_,fixed,_,_,_)|fixed.is_some());
         let soft_rows=soft.filter(|_|has_fixed).map(|mask|{
             let [_,slots,labels]=mask.relation.dims();
@@ -386,7 +398,7 @@ impl GoldLikelihoodRun {
             for (fact,(plan,fixed_slot,rematched_slot,cost_slot,reveal)) in run.gold.iter().zip(placements){
                 let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
                     let mask=soft?;let owner=slot_owners[slot];
-                    if !mask.present[owner] || state.revealed_indices()[owner][0].is_some(){return None;}
+                    if !mask.present[owner][0] || state.revealed_indices()[owner][0].is_some(){return None;}
                     let width=mask.relation.dims()[2];let column=owner-row*queries;
                     let values=&soft_rows.as_ref()?[column*width..(column+1)*width];
                     let (best,&max)=values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1))?;
@@ -399,7 +411,7 @@ impl GoldLikelihoodRun {
                 let cost_matched=if cost_slot==fixed_slot {fixed.clone()} else if cost_slot==rematched_slot {rematched.clone()} else {
                     plan.cost_matched.zip(cost_slot).map(|(query,slot)|target_score(unit_masses[query],denominators[0],slot)).transpose()?
                 };
-                let decoding_fixed=if same_temperature {fixed.clone()}else{
+                let decoding_fixed=if same_law {fixed.clone()}else{
                     plan.decoding.zip(fixed_slot).map(|(query,slot)|target_score(decoding_masses[query],denominators[1],slot)).transpose()?
                 };
                 if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}

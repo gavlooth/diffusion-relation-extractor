@@ -20,13 +20,17 @@ use crate::model::RELATION_DEFINITION_HEADS;
 use super::*;
 use super::super::checkpoint_bundle::{
     RETIRED_TRANSITION_RESIDUAL, validate_intrinsic_rows, validate_native_circuit_momentum,
-    verified_training_resume,
+    verified_training_resume, verify_native_training_payload,
 };
 use super::super::production_checkpoint::{OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, RESUME_FILE};
 use super::super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE as MOMENTUM;
 use super::super::production_loop::{CIRCUIT_EXECUTION_IDENTITY, CONTENT_SUPERVISION_POLICY};
 
 pub const MIGRATION_REPORT_FILE: &str = "migration_report.json";
+
+#[path = "migrate_revision.rs"]
+mod revision;
+pub use revision::RevisionCalibrationInput;
 
 const SHARED_BANK: &str = "encoder_bank_projection.weight";
 const BANK_WEIGHTS: [&str; 2] = [
@@ -42,7 +46,6 @@ const TERMINAL_RELAY: [&str; 4] = [
     "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_output.weight",
     "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_output.bias",
 ];
-const REMASK_INPUT: &str = "denoiser.remask_in.weight";
 const COUNT_INPUT: &str = "denoiser.count_first.weight";
 const FIELD_QUERY_INPUT: &str = "denoiser.field_query_in.weight";
 const ENDPOINT_INTERACTION_OUT: &str = "denoiser.endpoint_interaction_out.weight";
@@ -245,18 +248,14 @@ fn head_transfers<'a>(
         Ok(())
     };
     for (name, offset, rows) in [
-        (REMASK_INPUT, None, 10),
-        (COUNT_INPUT, Some(2 * dre_relations::triplet_head::COUNT_POOLED_WIDTH), 4),
-        (FIELD_QUERY_INPUT, Some(5 * hidden + 2 * CHAIN_FIELDS), 2 * CHAIN_FIELDS),
-        (LINKER_INPUT, Some(9 * hidden + 18), 6),
+        (COUNT_INPUT, 2 * dre_relations::triplet_head::COUNT_POOLED_WIDTH, 4),
+        (FIELD_QUERY_INPUT, 5 * hidden + 2 * CHAIN_FIELDS, 2 * CHAIN_FIELDS),
+        (LINKER_INPUT, 9 * hidden + 18, 6),
     ] {
         if let Some(old) = source.get(name) {
             let fresh = find(name)?;
             if old.shape != fresh.shape || old.dtype != fresh.dtype || old.param_id.is_none() {
-                add(name, old, TensorTransfer::InsertZeroInputRows {
-                    offset: offset.unwrap_or_else(|| old.shape.first().copied().unwrap_or(0)),
-                    rows,
-                })?;
+                add(name, old, TensorTransfer::InsertZeroInputRows { offset, rows })?;
             }
         }
     }
@@ -643,6 +642,15 @@ struct AdamState {
 }
 
 impl AdamState {
+    fn read(path: &Path) -> Result<Self, BundleError> {
+        let reader = Reader::from_file_exact(path).map_err(weights_error)?;
+        Ok(Self {
+            paths: reader.metadata().clone(),
+            scalars: reader.scalars().clone(),
+            moments: reader.into_tensors().map_err(weights_error)?,
+        })
+    }
+
     fn reject_intrinsic(&self, parameter: &Tensor) -> Result<(), BundleError> {
         let id = parameter.param_id.ok_or_else(|| invalid(format!("{} lacks a parameter ID", parameter.name)))?;
         let key = id.to_string();
@@ -735,6 +743,8 @@ pub struct MigrateOptions {
     pub config_patch: Option<Value>,
     /// Clear unfinished `pending.*` Eq. (9) circuit flows while keeping completed momentum.
     pub clear_pending: bool,
+    /// Pinned H162 choosing-state receipts for the new revision projection.
+    pub revision_calibration: Option<RevisionCalibrationInput>,
 }
 
 fn merge_json(target: &mut Value, patch: &Value) {
@@ -928,15 +938,23 @@ fn refresh_current_policies(config: &mut Value) {
 fn migrate_config(
     mut value: Value, legacy: bool, patch: Option<&Value>,
 ) -> Result<(RelationExtractorConfig, Value), BundleError> {
-    let retired_config_keys = if legacy { strip_retired_encoder_depth(&mut value) } else { Vec::new() };
-    let report = json!({
-        "retired_config_keys_removed": retired_config_keys,
-        "lngram_dilation_changed": legacy && migrate_lngram_dilation(&mut value),
-        "span_prior_precision_added": legacy && migrate_span_prior_precision(&mut value),
-    });
+    let pre_revision = value["model"].as_str() != Some(crate::config::TRIPLET_MODEL);
+    let mut retired_config_keys = if legacy { strip_retired_encoder_depth(&mut value) } else { Vec::new() };
+    let lngram_dilation_changed = legacy && migrate_lngram_dilation(&mut value);
+    let span_prior_precision_added = legacy && migrate_span_prior_precision(&mut value);
     if let Some(patch) = patch {
         merge_json(&mut value, patch);
     }
+    if pre_revision && value.get_mut("guidance").and_then(Value::as_object_mut)
+        .and_then(|guidance| guidance.remove("decoding_temperature")).is_some()
+    {
+        retired_config_keys.push("guidance.decoding_temperature".into());
+    }
+    let report = json!({
+        "retired_config_keys_removed": retired_config_keys,
+        "lngram_dilation_changed": lngram_dilation_changed,
+        "span_prior_precision_added": span_prior_precision_added,
+    });
     refresh_current_policies(&mut value);
     let config = RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     Ok((config, report))
@@ -953,6 +971,21 @@ pub fn convert_migrate(
         return Err(invalid("source manifest differs from the pinned conversion input"));
     }
     let original = closed_bundle(source)?;
+    let source_config = read_json(&source.join(CONFIG_FILE))?;
+    let source_model = original.ablation_switches.get("model").map(String::as_str);
+    let warm_start = source_model == Some(revision::PREVIOUS_MODEL);
+    if warm_start {
+        if source_config["model"].as_str() != source_model {
+            return Err(invalid("H162 source configuration and manifest name different models"));
+        }
+        if options.clear_pending || !options.reset.is_empty() || options.config_patch.is_some() {
+            return Err(invalid("H162 warm start preserves shared parameters, configuration and pending circuit momentum"));
+        }
+        let resume = verify_native_training_payload(source, &original)?;
+        if resume.packing_policy != crate::train::production_packing::PACKING_POLICY {
+            return Err(invalid("H162 source packing policy differs from the current trainer"));
+        }
+    }
     let has_resume = original.files.iter().any(|entry| {
         matches!(entry.file.as_str(), OPTIMIZER_FILE | RESUME_FILE)
     });
@@ -970,9 +1003,16 @@ pub fn convert_migrate(
         .into_iter()
         .map(|t| (t.name.clone(), t))
         .collect();
+    let revision_count = revision::PARAMETERS.iter().filter(|&&name| source_by_name.contains_key(name)).count();
+    let calibration = match (revision_count, &options.revision_calibration) {
+        (0, Some(input)) => Some(revision::RevisionCalibration::load(input)?),
+        (0, None) => return Err(invalid("adding the H162 revision head requires a pinned calibration receipt")),
+        (n, None) if n == revision::PARAMETERS.len() && !warm_start => None,
+        _ => return Err(invalid("H162 calibration requires a source without revision parameters")),
+    };
     let legacy_source = source_by_name.get(TRANSITION).is_some_and(|t| t.shape.len() == 2);
     let (config, config_report) = migrate_config(
-        read_json(&source.join(CONFIG_FILE))?, legacy_source, options.config_patch.as_ref(),
+        source_config, legacy_source, options.config_patch.as_ref(),
     )?;
 
     let mut manifest = original.clone();
@@ -1008,8 +1048,8 @@ pub fn convert_migrate(
         .max()
         .unwrap_or(0)
         .checked_add(1).ok_or_else(|| invalid("parameter IDs exhausted during migration"))?;
-    let native = original.ablation_switches.get("model").map(String::as_str)
-        == Some(crate::config::TRIPLET_MODEL);
+    let first_fresh_id = next_id;
+    let native = matches!(source_model, Some(crate::config::TRIPLET_MODEL | revision::PREVIOUS_MODEL));
     let circuit_identity = original.ablation_switches.get(CIRCUIT_UPGRADE).map(String::as_str);
     let native_h149 = matches!(circuit_identity, Some(H149_CIRCUIT_IDENTITY | CIRCUIT_EXECUTION_IDENTITY));
     check_h149_schema(&source_by_name, &fresh_tensors, native_h149)?;
@@ -1043,6 +1083,26 @@ pub fn convert_migrate(
 
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
+        if let Some(calibration) = &calibration {
+            if revision::PARAMETERS.contains(&name.as_str()) {
+                merged_tensors.push(calibration.initialize(fresh, &mut next_id)?);
+                added_names.push(name);
+                continue;
+            }
+        }
+        if warm_start {
+            let old = source_by_name.get(&name)
+                .ok_or_else(|| invalid(format!("H162 source lacks shared tensor {name}")))?;
+            if old.shape != fresh.shape || old.dtype != fresh.dtype
+                || old.param_id.is_some() != fresh.param_id.is_some()
+            {
+                return Err(invalid(format!("H162 shared tensor layout differs for {name}")));
+            }
+            kept_param_ids.extend(old.param_id);
+            merged_tensors.push(copy_tensor(old)?);
+            copied_names.push(name);
+            continue;
+        }
         if reset_set.contains(name.as_str()) {
             let bytes = initial_bytes(&fresh)?;
             reset_names.push(name);
@@ -1146,12 +1206,7 @@ pub fn convert_migrate(
     let mut retired_span_adam = BTreeSet::new();
 
     if has_resume {
-        let opt_reader = Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
-        let source_adam = AdamState {
-            paths: opt_reader.metadata().clone(),
-            scalars: opt_reader.scalars().clone(),
-            moments: opt_reader.into_tensors().map_err(weights_error)?,
-        };
+        let source_adam = AdamState::read(&source.join(OPTIMIZER_FILE))?;
         source_adam.reject_intrinsic(&source_by_name[TRANSITION])?;
         if let Some(initial) = source_by_name.get("denoiser.chain_circuit.initial") {
             source_adam.reject_intrinsic(initial)?;
@@ -1184,7 +1239,7 @@ pub fn convert_migrate(
             &temporary.0,
             config.denoiser.circuit_states,
             legacy_transition,
-            options.clear_pending || policy_changed,
+            !warm_start && (options.clear_pending || policy_changed),
             &device,
         )?);
         updated_files.extend([OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, MOMENTUM]);
@@ -1254,10 +1309,25 @@ pub fn convert_migrate(
         "head_retired_span_projection": retired_span_receipt,
         "span_strength_clamps": span_strength_clamps,
     });
+    if let Some(calibration) = &calibration {
+        report["h162_calibration"] = calibration.receipt();
+    }
+    if warm_start {
+        merge_json(&mut report, &revision::verify_transfer(
+            source, &temporary.0, &source_by_name, first_fresh_id,
+            calibration.as_ref().expect("verified H162 calibration"),
+        )?);
+        report["model"] = json!(config.model);
+        report["reverse_policy"] = json!(config.reverse_policy);
+        report["report_policy"] = json!(config.report_policy);
+    }
     merge_json(&mut report, &config_report);
     write_json(&temporary.0.join(MIGRATION_REPORT_FILE), &report)?;
     update_files(&temporary.0, &mut manifest, &updated_files)?;
     write_json(&temporary.0.join(MANIFEST_FILE), &manifest)?;
+    // The returned receipt can identify the final manifest. The checksummed report
+    // stored inside that manifest cannot include this hash.
+    report["target_manifest_sha256"] = json!(checksum(&temporary.0.join(MANIFEST_FILE))?);
     unchanged(source, &original, &hash)?;
     closed_bundle(&temporary.0)?;
     if has_resume {
@@ -1295,6 +1365,104 @@ mod tests {
             }
         }
         state
+    }
+
+    #[test]
+    fn h162_migrate_keeps_shared_resume_payloads_and_calibrates_fresh_revision_cpu() {
+        let root = super::super::TemporaryBundle::new(&std::env::temp_dir()).unwrap();
+        let source = super::super::tests::native_bundle(&root.0, 2);
+        let target = root.0.join("h162");
+        let mut manifest = closed_bundle(&source).unwrap();
+        let mut config = read_json(&source.join(CONFIG_FILE)).unwrap();
+        config["model"] = json!(revision::PREVIOUS_MODEL);
+        config["reverse_policy"] = json!("fieldwise_revision_fixture");
+        config["report_policy"] = json!("original_report_fixture");
+        config["guidance"]["decoding_temperature"] = json!(0.1);
+        write_json(&source.join(CONFIG_FILE), &config).unwrap();
+        for key in ["model", "reverse_policy", "report_policy"] {
+            manifest.ablation_switches.insert(key.into(), config[key].as_str().unwrap().into());
+        }
+
+        let load_owned = |path: &Path| {
+            let reader = Reader::from_file_exact(path).unwrap();
+            let (metadata, scalars) = (reader.metadata().clone(), reader.scalars().clone());
+            let tensors = reader.into_tensors().unwrap().into_iter().map(|tensor| {
+                let bytes = burn::tensor::Bytes::from_bytes_vec(tensor.to_bytes().unwrap().to_vec());
+                Tensor::new(tensor.name, tensor.dtype, tensor.shape.to_vec(), tensor.param_id, bytes)
+            }).collect::<Vec<_>>();
+            (tensors, metadata, scalars)
+        };
+        let weights_path = source.join(WEIGHTS_FILE);
+        let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
+        let max_id = weights.iter().filter_map(|tensor| tensor.param_id).max().unwrap();
+        weights.retain(|tensor| !revision::PARAMETERS.contains(&tensor.name.as_str()));
+        let old_parameters = revision::RETIRED_PARAMETERS.into_iter().enumerate().map(|(index, name)| {
+            tensor(name, max_id + index as u64 + 1, &[2], &[0.5, 1.0])
+        }).collect::<Vec<_>>();
+        let references = old_parameters.iter().collect::<Vec<_>>();
+        let old_revision_adam = saved_adam(&references);
+        weights.extend(old_parameters);
+        write_pack(&weights_path, weights, weight_meta, weight_scalars).unwrap();
+        let optimizer_path = source.join(OPTIMIZER_FILE);
+        let (mut moments, mut paths, mut scalars) = load_owned(&optimizer_path);
+        moments.extend(old_revision_adam.moments);
+        paths.extend(old_revision_adam.paths);
+        scalars.extend(old_revision_adam.scalars);
+        write_pack(&optimizer_path, moments, paths, scalars).unwrap();
+        super::super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
+
+        let momentum_path = source.join(MOMENTUM);
+        let (mut momentum, meta, scalars) = load_owned(&momentum_path);
+        for register in momentum.iter_mut().filter(|tensor| tensor.name.starts_with("pending.")) {
+            *register = tensor(&register.name, register.param_id.unwrap(), &register.shape,
+                &vec![1.0; register.shape.iter().product()]);
+        }
+        write_pack(&momentum_path, momentum, meta, scalars).unwrap();
+        update_files(&source, &mut manifest, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE, MOMENTUM]).unwrap();
+        write_json(&source.join(MANIFEST_FILE), &manifest).unwrap();
+        let source_hash = checksum(&source.join(MANIFEST_FILE)).unwrap();
+
+        let raw_receipts = root.0.join("raw_receipts.jsonl");
+        let observations = [
+            json!({"unit": "SubjectPair", "has_alternative": true, "event_log_p": -5.0, "complement_log_p": -1.0}),
+            json!({"unit": "SubjectPair", "has_alternative": true, "event_log_p": -3.0, "complement_log_p": -1.0}),
+            json!({"unit": "WholeFact", "has_alternative": true, "event_log_p": -1.0, "complement_log_p": -2.0}),
+            json!({"unit": "ObjectPair", "has_alternative": false, "event_log_p": 0.0, "complement_log_p": null}),
+        ];
+        std::fs::write(&raw_receipts, revision::choosing_receipt(&observations)).unwrap();
+        let sha256 = checksum(&raw_receipts).unwrap();
+        let options = MigrateOptions {
+            revision_calibration: Some(RevisionCalibrationInput { raw_receipts, sha256 }),
+            ..Default::default()
+        };
+        let report = convert_migrate(&source, &target, &source_hash, &options).unwrap();
+        assert_eq!(report["source_manifest_sha256"], source_hash);
+        assert_eq!(report["target_manifest_sha256"], checksum(&target.join(MANIFEST_FILE)).unwrap());
+        for check in [
+            "preserved_weights_adam_moments_and_clocks_verified", "fresh_revision_ids_and_empty_adam_verified",
+            "loader_seed_and_schedule_verified", "preserved_circuit_momentum_verified",
+        ] {
+            assert_eq!(report[check], true, "{check}");
+        }
+        assert_eq!(report["h162_calibration"]["observations"], json!([2,0,1]));
+        assert_eq!(report["h162_calibration"]["signed_strength_biases"], json!([-3.0,-2.0,1.0]));
+        assert_eq!(report["retired_revision_adam_param_ids"].as_array().unwrap().len(), 6);
+        assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(), source_hash);
+        assert_eq!(checksum(&target.join(MOMENTUM)).unwrap(), checksum(&source.join(MOMENTUM)).unwrap());
+        assert_eq!(checksum(&target.join(RESUME_FILE)).unwrap(), checksum(&source.join(RESUME_FILE)).unwrap());
+        let config = read_json(&target.join(CONFIG_FILE)).unwrap();
+        assert!(config["guidance"].get("decoding_temperature").is_none());
+    }
+
+    #[test]
+    fn h162_migrate_refuses_unpinned_or_unobserved_calibration_cpu() {
+        let root = super::super::TemporaryBundle::new(&std::env::temp_dir()).unwrap();
+        let raw_receipts = root.0.join("raw_receipts.jsonl");
+        std::fs::write(&raw_receipts, revision::choosing_receipt(&[])).unwrap();
+        let mut input = RevisionCalibrationInput { raw_receipts, sha256: "0".repeat(64) };
+        assert!(revision::RevisionCalibration::load(&input).err().unwrap().to_string().contains("pinned SHA256"));
+        input.sha256 = checksum(&input.raw_receipts).unwrap();
+        assert!(revision::RevisionCalibration::load(&input).err().unwrap().to_string().contains("no finite supported choosing observations"));
     }
 
     #[test]
@@ -1709,21 +1877,19 @@ mod tests {
     }
 
     #[test]
-    fn h160_migrate_widened_head_inputs_preserve_logits_and_moments_cpu() {
+    fn h160_migrate_widened_count_input_preserves_logits_and_moments_cpu() {
         use burn::prelude::{Device, Tensor as BurnTensor};
 
         let count_prefix = 2 * dre_relations::triplet_head::COUNT_POOLED_WIDTH;
         let old_count_inputs = count_prefix + 22;
-        let remask = tensor(REMASK_INPUT, 1, &[4, 2], &[0.25, -0.5, 0.75, 0.125, -0.0, 0.0, 0.5, 0.25]);
         let count_values = (0..old_count_inputs * 2).map(|i| (i % 7) as f32 * 0.125).collect::<Vec<_>>();
         let count = tensor(COUNT_INPUT, 2, &[old_count_inputs, 2], &count_values);
-        let source = [remask, count].into_iter().map(|t| (t.name.clone(), t)).collect::<BTreeMap<_, _>>();
+        let source = BTreeMap::from([(count.name.clone(), count)]);
         let target = [
-            tensor(REMASK_INPUT, 11, &[14, 2], &[0.5; 28]),
             tensor(COUNT_INPUT, 12, &[old_count_inputs + 4, 2], &vec![0.5; (old_count_inputs + 4) * 2]),
         ];
         let lifts = head_transfers(&source, &target, &BTreeSet::new(), 4).unwrap();
-        let old_adam = saved_adam(&[&source[REMASK_INPUT], &source[COUNT_INPUT]]);
+        let old_adam = saved_adam(&[&source[COUNT_INPUT]]);
         let mut new_adam = AdamState::default();
         let mut model = Vec::new();
         let device = Device::ndarray();
@@ -1733,38 +1899,36 @@ mod tests {
                 .matmul(BurnTensor::<2>::from_data(bridge::to_data(weight).unwrap(), &device))
                 .into_data().to_vec::<f32>().unwrap()
         };
-        for (fresh, offset, rows) in [(&target[0], 4, 10), (&target[1], count_prefix, 4)] {
-            let (old, transfer) = lifts[fresh.name.as_str()];
-            let parameter = LiftedParameter {
-                source: old, target_name: fresh.name.clone(), target_id: old.param_id.unwrap(),
-                target_shape: fresh.shape.to_vec(), transfer,
-            };
-            let lifted = parameter.tensor(fresh).unwrap();
-            let original_bytes = old.to_bytes().unwrap();
-            let widened_bytes = lifted.to_bytes().unwrap();
-            let row_bytes = 2 * std::mem::size_of::<f32>();
-            let before = offset * row_bytes;
-            let after = before + rows * row_bytes;
-            assert_eq!(widened_bytes[..before], original_bytes[..before]);
-            assert!(widened_bytes[before..after].iter().all(|&b| b == 0));
-            assert_eq!(widened_bytes[after..], original_bytes[before..]);
-            let input = (0..old.shape[0]).map(|index| (index % 5) as f32 * 0.25).collect::<Vec<_>>();
-            let mut augmented = input[..offset].to_vec();
-            augmented.extend(std::iter::repeat_n(0.75, rows));
-            augmented.extend_from_slice(&input[offset..]);
-            assert_eq!(affine(input, old), affine(augmented, &lifted));
-            assert!(new_adam.copy_lifted(&parameter, &old_adam).unwrap());
-            model.push(lifted);
-        }
+        let fresh = &target[0];
+        let (old, transfer) = lifts[COUNT_INPUT];
+        let parameter = LiftedParameter {
+            source: old, target_name: fresh.name.clone(), target_id: old.param_id.unwrap(),
+            target_shape: fresh.shape.to_vec(), transfer,
+        };
+        let lifted = parameter.tensor(fresh).unwrap();
+        let original_bytes = old.to_bytes().unwrap();
+        let widened_bytes = lifted.to_bytes().unwrap();
+        let row_bytes = 2 * std::mem::size_of::<f32>();
+        let before = count_prefix * row_bytes;
+        let after = before + 4 * row_bytes;
+        assert_eq!(widened_bytes[..before], original_bytes[..before]);
+        assert!(widened_bytes[before..after].iter().all(|&b| b == 0));
+        assert_eq!(widened_bytes[after..], original_bytes[before..]);
+        let input = (0..old.shape[0]).map(|index| (index % 5) as f32 * 0.25).collect::<Vec<_>>();
+        let mut augmented = input[..count_prefix].to_vec();
+        augmented.extend([0.75; 4]);
+        augmented.extend_from_slice(&input[count_prefix..]);
+        assert_eq!(affine(input, old), affine(augmented, &lifted));
+        assert!(new_adam.copy_lifted(&parameter, &old_adam).unwrap());
+        model.push(lifted);
         assert_eq!(old_adam.paths, new_adam.paths);
         assert_eq!(old_adam.scalars, new_adam.scalars);
         for (old, new) in old_adam.moments.iter().zip(&new_adam.moments) {
-            let (offset, rows) = if old.param_id == Some(1) { (4, 10) } else { (count_prefix, 4) };
             let old = values(old);
             let new = values(new);
-            assert_eq!(old[..offset * 2], new[..offset * 2]);
-            assert_eq!(new[offset * 2..(offset + rows) * 2], vec![0.0f32; rows * 2]);
-            assert_eq!(old[offset * 2..], new[(offset + rows) * 2..]);
+            assert_eq!(old[..count_prefix * 2], new[..count_prefix * 2]);
+            assert_eq!(new[count_prefix * 2..(count_prefix + 4) * 2], [0.0f32; 8]);
+            assert_eq!(old[count_prefix * 2..], new[(count_prefix + 4) * 2..]);
         }
         super::super::super::checkpoint_bundle::validate_optimizer_inventory(
             &model, &new_adam.moments, &new_adam.paths, &new_adam.scalars,

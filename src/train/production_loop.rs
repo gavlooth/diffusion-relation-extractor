@@ -200,9 +200,8 @@ static SOFT_MASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
 /// The shared gate head and the per-edge gate residual (S2 Table 5 "Router LR 10⁻³").
 static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
     r"^denoiser\.(gate_head\.|chain_circuit\.transition_gate_delta\.(weight|bias)$)").expect("gate parameter paths"));
-/// H145: H139 learned field revision MLP at its own 10⁻³ unclipped zero-WD rate so w(t) clip spikes
-/// and weight decay do not crush hidden gradients into Adam epsilon.
-static REMASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.remask_(in|hidden|out)\.").expect("remask parameter paths"));
+/// H162 coupled revision uses the learned-head rate, zero weight decay and no inverse-time clip.
+static REVISION:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.revision_(in|hidden|out)\.").expect("revision parameter paths"));
 static AUXILIARY_NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
     ParamGroup::from_regex(r"^(denoiser\.count_|same_entity_linker\.)")
         .expect("count and same-entity parameter paths")
@@ -211,11 +210,11 @@ static NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
     ParamGroup::from_regex(r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$|\.embedding\.table\.weight$|^denoiser\.span_pair_[^.]+$)")
         .expect("normalization, bias, scale, cache, embedding and span prior parameter paths")
         .exclude((*SOFT_MASK).clone()).exclude((*GATES).clone())
-        .exclude((*REMASK).clone()).exclude((*AUXILIARY_NO_DECAY).clone())
+        .exclude((*REVISION).clone()).exclude((*AUXILIARY_NO_DECAY).clone())
 });
 /// Parameter groups (plan §A3.3), installed before moments load so a native resume keeps every
 /// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars, the
-/// gate head and H139 revision MLP at their own rates without weight decay outside the clip,
+/// gate head and H162 revision MLP at their own rates without weight decay outside the clip,
 /// the count head, same-entity linker, normalization scales, biases and token embedding table
 /// at the network rate without decay, and the encoder's Lngram tables.
 /// The chain's initial law and shared transition weights take Eq.(9).
@@ -227,7 +226,7 @@ pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleO
         .with_group((*NO_DECAY).clone(),adam.clone().with_weight_decay(0.0).build(),None)
         .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),SOFT_MASK_GROUP),None)
         .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
-        .with_group((*REMASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
+        .with_group((*REVISION).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
         .with_group((*AUXILIARY_NO_DECAY).clone(),adam.clone().with_weight_decay(0.0).build(),None);
     if !config.lngram_tables_reference_rule {return (optimizer,rates);}
     static TABLES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
@@ -241,15 +240,15 @@ fn parameter_group_description(config:&OptimizerConfig)->Value {
     json!({"network":"AdamW, schedule, weight decay, global clip",
         "soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
         "gate_head":"AdamW 1e-3 after warm-up, outside the clip",
-        "remask":"AdamW 1e-3 after warm-up, zero weight decay, outside the clip",
+        "revision":"AdamW 1e-3 after warm-up, zero weight decay, outside the clip",
         "auxiliary_no_decay":"count and same-entity AdamW, scheduled rate, zero weight decay, outside the clip",
         "no_decay":"normalization, biases, scales, cache gate and sink, token embeddings, and span prior scalars, scheduled rate and global clip",
         "lngram_tables_reference_rule":config.lngram_tables_reference_rule,"intrinsic":"Eq.(9)"})
 }
-/// Parameters outside the global `w(t)` clip: the soft-mask scalars, κ, gate head, H139 remask MLP,
+/// Parameters outside the global `w(t)` clip: the soft-mask scalars, κ, gate head, H162 revision MLP,
 /// count head, and same-entity linker (WP-2.5: prevents dense low-t inverse-time spikes from crushing
 /// auxiliary gradients into Adam epsilon).
-// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, H139 revision, count, and linker parameters sit outside the neural global clip; the observed ~0.037 clip scale drove auxiliary Adam gradients into ε's regime.
+// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, H162 revision, count, and linker parameters sit outside the neural global clip; the observed ~0.037 clip scale drove auxiliary Adam gradients into ε's regime.
 fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     struct CollectIds(Vec<ParamId>);
     impl burn::module::ModuleVisitor for CollectIds {
@@ -258,7 +257,7 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let gates=&model.denoiser.gate_head;
     let gate_delta=&model.denoiser.chain_circuit.transition_gate_delta;
     let mut ids=model.denoiser.soft_mask_ids();
-    for layer in [&gates.transition,&gates.initial,gate_delta,&model.denoiser.remask_in,&model.denoiser.remask_hidden,&model.denoiser.remask_out,
+    for layer in [&gates.transition,&gates.initial,gate_delta,&model.denoiser.revision_in,&model.denoiser.revision_hidden,&model.denoiser.revision_out,
         &model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
         &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
@@ -269,6 +268,46 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     ids.extend(linker.0);
     ids
 }
+/// Normalize the accumulated auxiliary sums over the logical update's eligible documents.
+fn normalize_revision_gradients(model: &RelationExtractor, grads: &mut GradientsParams, documents: f64) {
+    if documents <= 1.0 {
+        return;
+    }
+    let head = &model.denoiser;
+    for layer in [&head.revision_in, &head.revision_hidden, &head.revision_out] {
+        let weight = layer.weight.id;
+        if let Some(grad) = grads.remove::<2>(weight) {
+            grads.register(weight, grad.div_scalar(documents));
+        }
+        if let Some(bias) = &layer.bias && let Some(grad) = grads.remove::<1>(bias.id) {
+            grads.register(bias.id, grad.div_scalar(documents));
+        }
+    }
+}
+
+fn revision_projection_gradient_norms(model: &RelationExtractor, grads: &GradientsParams) -> [f64; 2] {
+    let output = &model.denoiser.revision_out;
+    let weight = grads.get::<2>(output.weight.id);
+    let bias = output.bias.as_ref().and_then(|param| grads.get::<1>(param.id));
+    if weight.is_none() && bias.is_none() {
+        return [0.0; 2];
+    }
+    // Linear stores output channels on the last weight axis.
+    let width = dre_relations::triplet_head::REVISION_ACTIONS.len();
+    let sums = [0..width, width..2 * width].map(|channels| {
+        let columns = weight.as_ref().map(|weight| weight.clone()
+            .slice([0..weight.dims()[0], channels.clone()]).square().sum());
+        let bias = bias.as_ref().map(|bias| bias.clone().slice([channels]).square().sum());
+        match (columns, bias) {
+            (Some(weight), Some(bias)) => weight + bias,
+            (Some(sum), None) | (None, Some(sum)) => sum,
+            (None, None) => unreachable!("projection has at least one gradient"),
+        }
+    });
+    let values = host(Tensor::cat(Vec::from(sums), 0));
+    [f64::from(values[0]).sqrt(), f64::from(values[1]).sqrt()]
+}
+
 /// The circuit-first phase (plan §A3.4) trains the leaf projections by AdamW (ω takes Eq.(9));
 /// the network and the gate head are frozen with gates at zero (S2's LLaDA rows train no router).
 fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
@@ -776,7 +815,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
         // The injected failure skips the microbatches, so its two attempts cost no objective.
         let injected=failing_batch.as_ref()==Some(&hash)&&fail_at_step==Some(step);
-        let (grads,circuit_update,next_momentum,circuit_report,norm,group_norms,loss,denoising_values,tokens,slots)=loop{
+        let (grads,circuit_update,next_momentum,circuit_report,norm,group_norms,revision_gradients,loss,denoising_values,tokens,slots)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];
@@ -836,7 +875,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 if let Some(grads)=grads {recovery.accumulate_microbatch(&model,&mut accumulated,grads);}
             }
             drop(relations);
-            let (grads,norm,unclipped_norm,group_norms)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+            normalize_revision_gradients(&model, &mut accumulated,
+                denoising_values[DenoisingMetric::RevisionEligibleDocuments as usize]);
+            let (grads,norm,unclipped_norm,group_norms,revision_gradients)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
                 let unclipped=unclipped_parameters(&model);
                 let (grads,group_norms,norm,unclipped_norm)=if config.train.phase==TrainingPhase::CircuitFirst {
                     let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
@@ -849,10 +890,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         config.train.optimizer.gradient_clip_norm,&unclipped)
                 };
                 recovery.finish_gradient_clip(&model,&grads);
-                (grads,norm,unclipped_norm,group_norms)};
+                let revision_gradients = revision_projection_gradient_norms(&model, &grads);
+                (grads,norm,unclipped_norm,group_norms,revision_gradients)};
             // The gate head, soft-mask scalars and κ stay out of the clip, so their norm is checked too:
             // a non-finite gradient there never reaches AdamW or a save.
-            if objective_failure.is_none()&&norm.is_finite()&&unclipped_norm.is_finite()&&loss.is_finite(){
+            if objective_failure.is_none()&&norm.is_finite()&&unclipped_norm.is_finite()&&loss.is_finite()
+                &&revision_gradients.iter().all(|norm| norm.is_finite()){
                 // Eq.(9): add this update to the pending sums; at the phase's threshold, step with
                 // the momentum-corrected per-sequence flows and reach. A refused step leaves the
                 // momentum, T and the pending sums as they were before this update (its flows are not
@@ -865,15 +908,15 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         .map(|update|(update,(next,taken.completed_steps),report))
                 }).transpose();
                 match prepared {
-                    Ok(Some((update,next,report)))=>break(grads,update,Some(next),report,norm,group_norms,loss,denoising_values,tokens,slots),
-                    Ok(None)=>break(grads,None,None,serde_json::Value::Null,norm,group_norms,loss,denoising_values,tokens,slots),
+                    Ok(Some((update,next,report)))=>break(grads,update,Some(next),report,norm,group_norms,revision_gradients,loss,denoising_values,tokens,slots),
+                    Ok(None)=>break(grads,None,None,serde_json::Value::Null,norm,group_norms,revision_gradients,loss,denoising_values,tokens,slots),
                     Err(error)=>objective_failure=Some(error),
                 }
             }
             eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} unclipped_gradient_norm={unclipped_norm} objective_failure={objective_failure:?}");
             super::production_gradient::report_nonfinite_gradients(&model,&grads);
             state.nonfinite_gradient_failures+=1;
-            let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm} unclipped_gradient_norm={unclipped_norm}"));
+            let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm} unclipped_gradient_norm={unclipped_norm} revision_gradients={revision_gradients:?}"));
             // Both attempts start from the same memory: drop the failed attempt's buffers and return
             // its unused pages, as after every completed update.
             drop((grads,circuit_flows));device.memory_cleanup();
@@ -915,8 +958,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let clip=config.train.optimizer.gradient_clip_norm;
         let memory=memory_snapshot();
         let (graph_gate_bias,endpoint_prior_strengths)=head_diagnostics(&model);
+        let step_metric = |key: DenoisingMetric| denoising_values[key as usize];
+        let conditional_loss = step_metric(DenoisingMetric::TargetNll)
+            / step_metric(DenoisingMetric::Documents).max(1.0);
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"phase":config.train.phase,"loss":loss,"gradient_norm":norm,
             "gradient_group_norms":group_norms,"clip_scale":super::production_gradient::clip_scale(norm,clip),
+            "conditional_loss":conditional_loss,"gain_gradient":revision_gradients[0],"strength_gradient":revision_gradients[1],
+            "informative_gain_pairs":step_metric(DenoisingMetric::InformativeGainPairs),
+            "informative_strength_pairs":step_metric(DenoisingMetric::InformativeStrengthPairs),
             "learning_rate":rate,"soft_mask_learning_rate":group_rates[SOFT_MASK_GROUP],"gate_learning_rate":group_rates[GATE_GROUP],
             "circuit_step":circuit_step,"circuit_accumulation":circuit_report,"circuit_steps":circuit_steps,
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
@@ -1074,11 +1123,7 @@ pub(crate) use source_training::{CountState,UpdateRelations,gold_likelihood,trip
 #[cfg(test)]
 pub(crate) use source_training::exp004_tests;
 use source_training::{JOINT_METRIC_WIDTH,denoising_report,
-    denoising_values_report,accumulate_denoising_metrics};
-
-#[cfg(test)]
-#[path = "h162_roster_capture.rs"]
-mod h162_roster_capture;
+    denoising_values_report,accumulate_denoising_metrics,DenoisingMetric};
 
 #[cfg(test)]
 mod phase_telemetry_tests {
@@ -1465,7 +1510,7 @@ mod parameter_group_tests {
             "encoder.backbone.stages.1.operator.Lngram.tables.0.weight",
             "denoiser.gate_head.initial.bias",
             "denoiser.chain_circuit.transition_gate_delta.bias",
-            "denoiser.remask_out.bias",
+            "denoiser.revision_out.bias",
             "denoiser.count_output.bias",
             "same_entity_linker.score.bias",
         ] {assert!(!NO_DECAY.matches(&id,Some(path)),"{path}");}
@@ -1488,7 +1533,7 @@ mod parameter_group_tests {
         assert!(!NO_DECAY.matches(&id,Some("denoiser.count_gates")));
         assert!(!NO_DECAY.matches(&id,Some("mention_head.first.weight")));
         let groups=parameter_group_description(&OptimizerConfig::new());
-        assert!(groups["remask"].as_str().unwrap().contains("zero weight decay"));
+        assert!(groups["revision"].as_str().unwrap().contains("zero weight decay"));
         assert!(groups["auxiliary_no_decay"].as_str().unwrap().contains("count and same-entity"));
         assert!(groups["no_decay"].as_str().unwrap().contains("span prior scalars"));
     }
@@ -1657,15 +1702,17 @@ mod parameter_group_tests {
         let mut paths=Paths{path:Vec::new(),found:Vec::new()};model.visit(&mut paths);
         let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        let remask=paths.found.iter().filter(|(path,id)|REMASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
+        let revision=paths.found.iter().filter(|(path,id)|REVISION.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len(),remask.len()),(7,6,6),"six S1 scalars and κ; three gate layers and three H139 remask layers with biases");
+        assert_eq!((soft.len(),gates.len(),revision.len()),(7,6,6),"six S1 scalars and κ; three gate layers and three H162 revision layers with biases");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
-        assert!(soft.iter().all(|id|!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
-        assert!(gates.iter().all(|id|!remask.contains(id)),"no parameter is in two groups");
-        assert!(aux.iter().all(|id|!soft.contains(id)&&!gates.contains(id)&&!remask.contains(id)),"no parameter is in two groups");
+        assert!(soft.iter().all(|id|!gates.contains(id)&&!revision.contains(id)),"no parameter is in two groups");
+        assert!(gates.iter().all(|id|!revision.contains(id)),"no parameter is in two groups");
+        assert!(aux.iter().all(|id|!soft.contains(id)&&!gates.contains(id)&&!revision.contains(id)),"no parameter is in two groups");
+        assert!(paths.found.iter().filter(|(_, id)| revision.contains(id))
+            .all(|(path, id)| !NO_DECAY.matches(id, Some(path))));
         let mut unclipped=unclipped_parameters(&model);unclipped.sort();
-        let mut expected=[soft.clone(),gates.clone(),remask.clone(),aux].concat();expected.sort();
+        let mut expected=[soft.clone(),gates.clone(),revision.clone(),aux].concat();expected.sort();
         assert_eq!(unclipped,expected);
         let circuit=&model.denoiser.chain_circuit;
         let gate_delta=&circuit.transition_gate_delta;
@@ -1687,7 +1734,16 @@ mod parameter_group_tests {
                 grads.register(bias.id,Tensor::<1>::ones(bias.val().dims(),&device)*1e3);
             }
         }
+        let projection = &model.denoiser.revision_out;
+        let projection_bias = projection.bias.as_ref().unwrap();
+        let hidden = projection.weight.val().dims()[0];
+        let mut projection_grad = vec![0.0; hidden * 6];
+        projection_grad[..6].copy_from_slice(&[0.0, 0.0, 8.0, 24.0, 0.0, 0.0]);
+        grads.register(projection.weight.id, Tensor::<1>::from_floats(projection_grad.as_slice(), &device).reshape([hidden, 6]));
+        grads.register(projection_bias.id, Tensor::<1>::from_floats([0.0, 6.0, 0.0, 0.0, 10.0, 0.0], &device));
+        normalize_revision_gradients(&model, &mut grads, 2.0);
         let (grads,_,norm,unclipped_norm)=clip_neural_gradients_with_group_norms(&model,circuit,grads,1.0,&unclipped);
+        assert_eq!(revision_projection_gradient_norms(&model, &grads), [5.0, 13.0]);
         assert!(unclipped_norm.is_finite()&&unclipped_norm>0.0);
         assert!(norm>1.0);
         assert!(grads.get::<3>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");

@@ -83,12 +83,19 @@ pub struct StepStatistics {
     pub empty_commits:u64,pub returned_changed:u64,pub returned_same:u64,
     /// δ over the candidates (sum, maximum) and over the committed ones (sum).
     pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
-    /// Kept reveals, revision logits summed by action, and candidates' summed log probabilities.
+    /// Kept reveals and candidate log probabilities.
     pub kept_fields:u64,
+    /// Selected subject pairs, object pairs and whole facts, in that order.
     #[serde(default)]
-    pub kept_remask_logit_sum:f64,
+    pub revised_units:[u64;3],
     #[serde(default)]
-    pub remasked_logit_sum:f64,
+    pub drawn_same_units:u64,
+    #[serde(default)]
+    pub drawn_changed_units:u64,
+    #[serde(default)]
+    pub committed_same_units:u64,
+    #[serde(default)]
+    pub committed_changed_units:u64,
     pub candidate_sum:f64,
     /// The drawn fact count of the call's joint draws, summed.
     pub drawn_facts:u64,
@@ -117,8 +124,12 @@ impl StepStatistics {
         self.returned_changed+=report.returned_changed as u64;self.returned_same+=report.returned_same as u64;
         self.dependence_sum+=report.dependence_sum;self.dependence_max=self.dependence_max.max(report.dependence_max);
         self.committed_dependence_sum+=report.committed_dependence_sum;
-        self.kept_fields+=report.kept_fields as u64;self.kept_remask_logit_sum+=report.kept_remask_logit_sum;
-        self.remasked_logit_sum+=report.remasked_logit_sum;
+        self.kept_fields+=report.kept_fields as u64;
+        for (total, count) in self.revised_units.iter_mut().zip(report.revised_units) { *total += count as u64; }
+        self.drawn_same_units += report.drawn_same_units as u64;
+        self.drawn_changed_units += report.drawn_changed_units as u64;
+        self.committed_same_units += report.committed_same_units as u64;
+        self.committed_changed_units += report.committed_changed_units as u64;
         self.candidate_sum+=report.candidate_sum;self.drawn_facts+=drawn as u64;
         self.positive_hidden+=report.positive_hidden as u64;
         for (value,sum,calls) in [(report.best_positive,&mut self.best_positive_sum,&mut self.best_positive_calls),
@@ -137,8 +148,12 @@ impl StepStatistics {
         self.returned_changed+=other.returned_changed;self.returned_same+=other.returned_same;
         self.dependence_sum+=other.dependence_sum;self.dependence_max=self.dependence_max.max(other.dependence_max);
         self.committed_dependence_sum+=other.committed_dependence_sum;
-        self.kept_fields+=other.kept_fields;self.kept_remask_logit_sum+=other.kept_remask_logit_sum;
-        self.remasked_logit_sum+=other.remasked_logit_sum;
+        self.kept_fields+=other.kept_fields;
+        for (total, count) in self.revised_units.iter_mut().zip(other.revised_units) { *total += count; }
+        self.drawn_same_units += other.drawn_same_units;
+        self.drawn_changed_units += other.drawn_changed_units;
+        self.committed_same_units += other.committed_same_units;
+        self.committed_changed_units += other.committed_changed_units;
         self.candidate_sum+=other.candidate_sum;self.drawn_facts+=other.drawn_facts;self.soft_mask.add(&other.soft_mask);
         if let Some(draws)=other.pooled_drawn_facts {*self.pooled_drawn_facts.get_or_insert(0)+=draws;}
         self.positive_hidden+=other.positive_hidden;
@@ -163,7 +178,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"documents":self.documents,"steps":self.steps,
-            "semantics":"H070_frozen_preopening_normalized_count_law;four_keyed_count_draws;adaptive_births_and_clock;normalized_joint_over_materialized_slots;local_revisable_empty;supplied_fields_fixed;full_legal_soft_masks;first_and_actual_terminal_legal_readout;deadline_without_readout_is_failure",
+            "semantics":"H070_frozen_preopening_normalized_count_law;four_keyed_count_draws;adaptive_births_and_clock;unit_temperature_weighted_joint_over_materialized_slots;coupled_revisions_at_scheduled_calls;local_revisable_empty;supplied_fields_fixed;full_legal_soft_masks;first_and_actual_terminal_legal_readout;deadline_without_readout_is_failure",
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "fact_probability":"frequency_of_the_canonical_fact_over_the_trajectories_final_documents;uncalibrated;not_fact_correctness",
             "decision":"exact_expected_f1_maximiser_over_the_pooled_final_documents_dembczynski_2011"})

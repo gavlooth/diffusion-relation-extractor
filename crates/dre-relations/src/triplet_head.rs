@@ -1103,8 +1103,8 @@ impl TripletDenoiser {
                     ||mask.endpoint_interactions.dims()!=[batch,queries,4,endpoint_interaction_width(h)] {
                     return Err("soft mask differs from the slot set".into());
                 }
-                let present=Tensor::<1>::from_floats(mask.present.iter().map(|&present|if present {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device)
-                    .reshape([batch,queries,1]);
+                let present=Tensor::<1>::from_floats(mask.present.iter().flatten().map(|&present| if present { 1.0f32 } else { 0.0 }).collect::<Vec<_>>().as_slice(), &device)
+                    .reshape([batch, queries, CHAIN_FIELDS]);
                 let entropy=mask.entropy.clone();
                 let lambda=Tensor::cat(vec![soft_mask_strength(&self.soft_mask_relation,entropy.clone().slice([0..batch,0..queries,0..1])),
                     soft_mask_strength(&self.soft_mask_endpoint,entropy.slice([0..batch,0..queries,1..5]))],2);
@@ -1287,9 +1287,12 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,domains:&R
     let device=lambda.device();
     let column=|field:usize|lambda.clone().slice([0..batch,0..queries,field..field+1]);
     let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
-    let present=crate::plan::boolean(mask.present.iter().enumerate()
-        .map(|(owner,&present)|present&&reference.owner_slot(owner).is_some()).collect(),[batch,queries,1],&device);
-    let active=|field:usize|present.clone().bool_and(revealed.clone().slice([0..batch,0..queries,field..field+1]).equal_elem(0.0));
+    let present=crate::plan::boolean(mask.present.iter().enumerate().flat_map(|(owner,fields)|
+        fields.map(|present|present&&reference.owner_slot(owner).is_some())).collect(),[batch,queries,CHAIN_FIELDS],&device);
+    let active=|field:usize|{
+        let at=[0..batch,0..queries,field..field+1];
+        present.clone().slice(at.clone()).bool_and(revealed.clone().slice(at).equal_elem(0.0))
+    };
     let legal_relations=domains.mask_logits(Tensor::zeros([batch,queries,labels],&device)).equal_elem(0.0);
     let classes=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
     let positive=legal_relations.clone().bool_and(classes.not_equal_elem(no_relation as i64).expand([batch,queries,labels]));
@@ -1449,7 +1452,8 @@ pub struct SoftMask {
     pub(crate) endpoint_interactions:Tensor<4>,
     /// Entropy of each field's full marginal `[B,Q,5]`.
     pub entropy:Tensor<3>,
-    pub present:Arc<Vec<bool>>,
+    /// Which fields have feedback rather than a pure E_MASK input.
+    pub present:Arc<Vec<[bool;CHAIN_FIELDS]>>,
     /// Only the soft-evidence sign test (decision 3) sets this: the network input reads E_MASK
     /// while λ still sets the evidence strength.
     pub input_closed:bool,
@@ -1503,7 +1507,7 @@ impl SoftMask {
             token:token.try_into().expect("four endpoints"),inactive:log_inactive.exp(),
             byte:Tensor::cat(byte,2),
             endpoint_interactions:soft_endpoint_interactions(&marginals.log_aliases,context),
-            entropy:Tensor::cat(entropies,2),present:Arc::new(context.slot_documents.iter().flat_map(|row|row.iter().map(Option::is_some)).collect()),input_closed:false}
+            entropy:Tensor::cat(entropies,2),present:Arc::new(context.slot_documents.iter().flat_map(|row|row.iter().map(|slot| [slot.is_some(); CHAIN_FIELDS])).collect()),input_closed:false}
     }
 
     /// Remap physical rows after births. None is a newborn or padding and has no evidence.
@@ -1530,7 +1534,7 @@ impl SoftMask {
             endpoint_interactions:gather(self.endpoint_interactions.clone().reshape([batch,old_queries,4*rank])).reshape([batch,queries,4,rank]),
             entropy:gather(self.entropy.clone()),
             present:Arc::new(old_for_new.iter().enumerate().flat_map(|(row,map)|map.iter().map(move |old|
-                old.is_some_and(|old|self.present[row*old_queries+old]))).collect()),input_closed:self.input_closed}
+                old.map_or([false; CHAIN_FIELDS], |old|self.present[row*old_queries+old]))).collect()),input_closed:self.input_closed}
     }
 
     /// No soft mask for every owner whose flag is false (S1 Algorithm 1's coin per document).
@@ -1551,7 +1555,7 @@ impl SoftMask {
             byte:self.byte.clone()*flags.clone().reshape([batch,queries,1,1]),
             endpoint_interactions:self.endpoint_interactions.clone()*flags.reshape([batch,queries,1,1]),
             entropy:self.entropy.clone()*f3,
-            present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
+            present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)| if kept { present } else { [false; CHAIN_FIELDS] }).collect()),input_closed:self.input_closed}
     }
     /// Take `other`'s soft feedback only on the selected owner-fields.
     pub fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
@@ -1559,7 +1563,7 @@ impl SoftMask {
         assert!(replace.len()==owners&&other.present.len()==owners,"one flag set per owner of the slot set");
         let device=self.relation.device();
         let flags=|field:usize|Tensor::<1>::from_floats(replace.iter().zip(other.present.iter())
-            .map(|(replace,&present)|if replace[field]&&present {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device).reshape([batch,queries,1]);
+            .map(|(replace,&present)|if replace[field]&&present[field] {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device).reshape([batch,queries,1]);
         let mix=|new:Tensor<3>,old:Tensor<3>,flag:Tensor<3>|new*(flag.clone().neg()+1.0)+old*flag;
         let classes=self.byte.dims()[3];let width=self.token[0].dims()[2];
         let endpoint_flags=Tensor::cat((1..5).map(flags).collect(),2);
@@ -1576,7 +1580,8 @@ impl SoftMask {
             byte:self.byte.clone()*(byte_flags.clone().neg()+1.0)+other.byte.clone()*byte_flags,
             endpoint_interactions:self.endpoint_interactions.clone()*(flags4.clone().neg()+1.0)+other.endpoint_interactions.clone()*flags4,
             entropy:mix(self.entropy.clone(),other.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
-            present:self.present.clone(),input_closed:self.input_closed}
+            present:Arc::new(self.present.iter().zip(other.present.iter()).zip(replace).map(|((old, new), fields)|
+                std::array::from_fn(|field| old[field] || fields[field] && new[field])).collect()),input_closed:self.input_closed}
     }
     /// This mask with every owner flagged in `take` read from `other`, its presence included:
     /// rows that record a new soft mask beside rows that keep theirs.

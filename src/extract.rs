@@ -10,18 +10,18 @@ use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
-use dre_relations::chain_circuit::{CHAIN_FIELDS,CanonicalFieldMarginals,ChainEvidence,ChainUniforms,ConditionPass,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
+use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainUniforms,DocumentSample,FieldEvidence,FieldRef,RELATION};
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
-use dre_relations::triplet_head::{CountPriorInput,TripletDenoiser,TripletStep};
+use dre_relations::triplet_head::{CountPriorInput,TripletStep};
 use dre_relations::slot_born::{MissingCountLaw,SlotBirthPlan,opening_decision,slot_birth_plan};
 use dre_relations::same_entity::LinkMention;
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
 use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
-use crate::reverse::{CallReport,Condition,FieldValue,ReverseMarks,TrajectoryState,continue_after_revisions};
+use crate::reverse::{CallReport,FieldValue,TrajectoryState};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldCall,GoldLikelihoodRun};
@@ -29,12 +29,11 @@ mod steps;
 mod terminal;
 mod selection;
 mod decision;
-mod coupled;
+pub(crate) mod coupled;
 pub use steps::{OpeningTrace,RefinementDiagnostics,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalFact,Inventory};
 #[cfg(test)] mod tests;
 #[cfg(test)] mod live_tests;
-#[cfg(test)] pub(crate) mod h162_test1;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
@@ -227,32 +226,6 @@ impl SuppliedMentions {
         let mentions=mentions.into_iter().collect::<Vec<_>>();
         Ok(Self{mentions})
     }
-}
-
-/// A row condition as chain evidence of its document (`owners`: the chain positions' owners).
-/// The circuit draws complete token/byte endpoints, under the same mention constraints used for
-/// scoring; the decoder only maps each draw to canonical indices.
-fn condition_evidence(condition:&Condition,owners:&[usize],reference:&FieldReference,step:&TripletStep,
-    mentions:Option<&[[PointerEndpoint;2]]>)->ChainEvidence {
-    let mut evidence=ChainEvidence::hidden(owners.len());
-    for (&field,&value) in &condition.values {
-        let owner=owners[field.slot];
-        evidence.fields[field.slot][field.field]=if field.field==RELATION {
-            FieldEvidence::Values(vec![value])
-        }else if value==reference.none_index(owner) {
-            FieldEvidence::Values(vec![step.context.none])
-        }else {
-            FieldEvidence::EndpointValues(reference.aliases(owner,value).to_vec())
-        };
-    }
-    for &slot in &condition.empty_slots {
-        evidence.fields[slot][RELATION]=FieldEvidence::Values(vec![step.no_relation]);
-    }
-    for &field in &condition.inactive_endpoints {
-        evidence.fields[field.slot][field.field]=FieldEvidence::Values(vec![step.context.none+1]);
-    }
-    evidence.supplied_endpoint_mentions=mentions.map(<[_]>::to_vec);
-    evidence
 }
 
 /// A joint draw's canonical values per slot (inactive endpoints of EMPTY slots).
@@ -576,78 +549,6 @@ pub(crate) struct PrepassRow<'a> {
     pub document:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,
 }
 
-/// Populate the content pass's soft input from the frozen prepass, then apply H139 once.
-/// A reopened field reads its own temperature-one leave-one-out law under the pre-action
-/// condition. Simultaneous revisions therefore get independent feedback; the content pass
-/// conditions its new joint on all of the surviving observations together.
-pub(crate) fn apply_prepass_revisions(denoiser:&TripletDenoiser,pre:&TripletStep,state:&mut MaskedState,
-    reference:&FieldReference,rows:&mut [PrepassRow<'_>],marginals:Option<&CanonicalFieldMarginals>,pass:Option<&ConditionPass>)
-    ->Result<Vec<CallReport>,String>{
-    let documents=pre.call.documents();
-    let queries=pre.hidden.dims()[1];
-    let mut reports=vec![CallReport::default();rows.len()];
-    let mut active=Vec::new();
-    let mut eligible=vec![false;documents.len()];
-    #[cfg(test)]
-    let revise=!tests::RANDOM_MARKS.with(std::cell::Cell::get);
-    #[cfg(not(test))]
-    let revise=true;
-    for row in rows.iter() {
-        let document=documents.get(row.document).ok_or("revision addresses no chain document")?;
-        if document.slots.len()!=row.host.slots || row.births.first_newborn_id!=row.host.slots {
-            return Err("revision pass differs from pre-opening slots".into());
-        }
-        if !document.slots.is_empty() {active.push(document.row);}
-        eligible[row.document]=revise && row.host.has_predictions();
-    }
-    if active.is_empty() {return Ok(reports);}
-    let _phase=dre_core::profile::component("preopening_soft_mask",||pre.hidden.device());
-    let owned;
-    let marginals=if let Some(marginals)=marginals {marginals} else {
-        owned=pre.own_canonical_marginals(state,reference)?;
-        &owned
-    };
-    if !eligible.iter().any(|&candidate|candidate) {
-        state.set_soft_mask_rows(pre.soft_mask(marginals,reference),&active);
-        return Ok(reports);
-    }
-    let evidence=state.to_chain_evidence(documents);
-    let uncached;
-    let pass=if let Some(pass)=pass {pass} else {uncached=soft_mask_pass(pre,&evidence);&uncached};
-    let mut held=state.held_rows(pre);
-    for (flags,&eligible) in held.held.iter_mut().zip(&eligible) {
-        if !eligible {flags.fill([false;CHAIN_FIELDS]);}
-    }
-    let (logits,held_laws)=match &pre.remask_logits {
-        Some(logits)=>(logits.clone().inner(),None),
-        None=>{
-            let (logits,laws)=denoiser.remask_logits_with_held_laws(pre,state,pass,&held,&eligible)?;
-            (logits.inner(),Some(laws))
-        }
-    };
-    let logits=logits
-        .into_data().try_to_vec_as::<f32>().map_err(|error|format!("cannot read field revision logits: {error}"))?;
-    let owners=documents.iter().map(|document|document.slots.iter().map(|&slot|
-        document.row*queries+slot).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let mut remasked=vec![Vec::new();documents.len()];
-    for (row,report) in rows.iter().zip(&mut reports) {
-        if !eligible[row.document] {continue;}
-        *report=row.host.plan_revisions(row.births,|field|
-            f64::from(logits[owners[row.document][field.slot]*CHAIN_FIELDS+field.field]))?;
-        remasked[row.document]=report.remasked.clone();
-    }
-    #[cfg(test)]
-    tests::CALL_SHAPE.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(&evidence,&remasked);});
-    let laws=remasked_marginals(pass,&remasked,&held,&owners,reference,held_laws)?;
-    let feedback=pre.replace_soft_mask_rows(pre.soft_mask(marginals,reference),&laws,reference)?;
-    state.set_soft_mask_rows(feedback,&active);
-    for (row,report) in rows.iter_mut().zip(&reports) {
-        for field in &report.remasked {state.remask(owners[row.document][field.slot],field.field)?;}
-        row.host.apply_revisions(report);
-    }
-    Ok(reports)
-}
-
 /// One trajectory row of a batched reverse call: its chain document (= physical row), its
 /// trajectory index within its source document (logged by the terminal slot dump), host state,
 /// births and random stream.
@@ -658,178 +559,10 @@ pub(crate) struct RowCall<'a> {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: `refinement_calls` on every document of the call, unlisted ones under hidden evidence
-    /// and zero uniforms, computed and unread: the whole call the listed-document call replaced.
-    pub(crate) static EVERY_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static KEEP_STOPPED_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// One reverse call for every listed row at once. The rows share one circuit pass, draw,
-/// proposal score query and dependence query. Marks are computed before requesting scores,
-/// and ranked before requesting dependence. Returns outcomes in row order.
-pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
-    rows:&mut [RowCall<'_>],threshold:f64)->Result<Vec<(CallReport,Vec<[usize;CHAIN_FIELDS]>)>,String>{
-    Ok(refinement_calls_with_scores(step,state,reference,rows,threshold,&BTreeSet::new())?.into_iter()
-        .map(|(report,draw,_)|(report,draw)).collect())
-}
-
-type RefinedDraw=(CallReport,Vec<[usize;CHAIN_FIELDS]>,Option<Vec<f32>>);
-
-fn refinement_calls_with_scores(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
-    rows:&mut [RowCall<'_>],threshold:f64,readout_rows:&BTreeSet<usize>)->Result<Vec<RefinedDraw>,String>{
-    let all=step.call.documents();
-    for row in rows.iter() {
-        let document=all.get(row.document).ok_or("row call addresses no chain document")?;
-        if document.slots.len()!=row.host.slots {return Err("content call differs from materialized slots".into());}
-    }
-    let mut listed=rows.iter().map(|row|row.document).collect::<Vec<_>>();
-    #[cfg(test)]
-    if EVERY_DOCUMENT.with(std::cell::Cell::get) {listed=(0..all.len()).collect();}
-    listed.sort_unstable();listed.dedup();
-    // Each row's document in the call on the listed documents.
-    let at=rows.iter().map(|row|listed.binary_search(&row.document).expect("a row's document is listed")).collect::<Vec<_>>();
-    let step=&TripletStep{call:step.call.documents_subset(&listed),..step.clone()};
-    let documents=step.call.documents();
-    let queries=step.hidden.dims()[1];
-    let owners=documents.iter().map(|document|document.slots.iter().map(|&slot|document.row*queries+slot).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let mentions=|document:&dre_relations::chain_circuit::ChainDocument|reference.document_index(document.row,document.source_document)
-        .and_then(|index|state.supplied_endpoint_mentions(index));
-    let conditions=rows.iter().map(|row|row.host.condition()).collect::<Vec<_>>();
-    let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
-    let mut uniforms=documents.iter().map(|document|vec![0.0;ChainUniforms::per_document(document.slots.len())]).collect::<Vec<_>>();
-    for ((row,condition),&d) in rows.iter_mut().zip(&conditions).zip(&at) {
-        evidence[d]=condition_evidence(condition,&owners[d],reference,step,mentions(&documents[d]));
-        for value in &mut uniforms[d] {*value=row.rng.random::<f64>();}
-    }
-    let pass={let _phase=dre_core::profile::component("extract_call_pass",||step.hidden.device());step.call.condition_pass(&evidence)};
-    let sample={let _phase=dre_core::profile::component("extract_call_draw",||step.hidden.device());
-        step.call.sample(&pass,&ChainUniforms{documents:uniforms})};
-    let values=at.iter().map(|&d|record_values(&sample.documents[d],&owners[d],reference,step.no_relation))
-        .collect::<Result<Vec<_>,_>>()?;
-    let scored_rows=rows.iter().zip(&at).zip(&values).filter_map(|((row,&d),draw)|
-        readout_rows.contains(&row.document).then_some((d,draw.as_slice()))).collect::<Vec<_>>();
-    let mut readout_scores=if scored_rows.is_empty() {BTreeMap::new()} else {
-        decision::score_draws(&step.call,&evidence,&scored_rows,reference,step.no_relation)?.into_iter().collect()
-    };
-    if dre_core::profile::component_profile_enabled() && rows.iter().any(|row|row.births.next_level==0.0) {
-        terminal_slot_dump(step,&evidence,&values,&owners,rows,&at,reference)?;
-    }
-    let marks=rows.iter_mut().zip(&values).zip(&at).zip(&conditions)
-        .map(|(((row,values),&d),condition)|ReverseMarks::new(row.host,condition,&sample.documents[d],
-            row.births,std::mem::take(&mut row.revisions),|field|drawn_value(values,step.no_relation,field)))
-        .collect::<Result<Vec<_>,_>>()?;
-    let mut score_fields=vec![Vec::new();documents.len()];
-    for (&d,mark) in at.iter().zip(&marks) {
-        score_fields[d].extend_from_slice(mark.score_fields());
-    }
-    let scores=score_fields.iter().any(|fields|!fields.is_empty()).then(||{
-        let _phase=dre_core::profile::component("extract_call_scores",||step.hidden.device());
-        step.call.proposal_log_probabilities_for_fields(&pass,&sample,&score_fields)
-    });
-    let record=rows.iter().zip(&at).filter(|(row,_)|row.host.slots>0&&row.births.next_level!=0.0).map(|(_,&d)|d).collect::<Vec<_>>();
-    // The following prepass uses the temperature-one law of the updated condition.
-    let untempered=(!record.is_empty()&&step.call.temperature()!=1.0).then(||soft_mask_pass(step,&evidence));
-    let feedback_pass=untempered.as_ref().unwrap_or(&pass);
-    let marginals=(!record.is_empty()).then(||feedback_pass.canonical_marginals(reference)).transpose()?;
-    #[cfg(test)]
-    let random_marks=tests::RANDOM_MARKS.with(std::cell::Cell::get);
-    let mut ranked=Vec::with_capacity(rows.len());
-    for (((row,values),&d),mark) in rows.iter_mut().zip(&values).zip(&at).zip(marks) {
-        let read_scores=||mark.score_fields().iter().map(|field|{
-            scores.as_ref().and_then(|scores|scores[d][field.slot][field.field])
-                .ok_or_else(||format!("no proposal score at slot {} field {}",field.slot,field.field))
-        }).collect::<Result<Vec<_>,_>>();
-        #[cfg(not(test))]
-        let confidence=read_scores()?;
-        #[cfg(test)]
-        let confidence=if random_marks {
-            mark.score_fields().iter().map(|_|row.rng.random::<f64>()).collect()
-        }else{read_scores()?};
-        ranked.push(mark.rank(row.host.slots,confidence,|field|drawn_value(values,step.no_relation,field))?);
-    }
-    let mut candidates=vec![Vec::new();documents.len()];
-    for (&d,ranked) in at.iter().zip(&ranked) {
-        candidates[d].extend_from_slice(ranked.dependence_fields());
-    }
-    let dependence=if candidates.iter().any(|fields|!fields.is_empty()) {
-        let _phase=dre_core::profile::component("extract_call_dependence",||step.hidden.device());
-        #[cfg(test)]
-        if random_marks {
-            candidates.iter().map(|fields|vec![0.0;fields.len()]).collect()
-        }else{
-            step.call.dependence(&pass,&sample,&candidates)
-        }
-        #[cfg(not(test))]
-        step.call.dependence(&pass,&sample,&candidates)
-    }else{vec![Vec::new();documents.len()]};
-    let mut outcomes=Vec::with_capacity(rows.len());
-    for (((row,values),ranked),&d) in rows.iter_mut().zip(values).zip(ranked).zip(&at) {
-        let report=ranked.commit(row.host,&dependence[d],threshold,|field|drawn_value(&values,step.no_relation,field))?;
-        outcomes.push((report,values,d));
-    }
-    if let Some(marginals)=marginals {
-        let _phase=dre_core::profile::component("extract_soft_mask",||step.hidden.device());
-        state.record_call(step,&marginals,&[],&record.iter().map(|&document|documents[document].row).collect::<Vec<_>>());
-    }
-    outcomes.into_iter().map(|(report,values,document)|{
-        let owners=&owners[document];
-        for &(field,value) in &report.committed {
-            let owner=owners[field.slot];
-            let value=match value {FieldValue::Value(value)=>value,FieldValue::Empty if field.field==RELATION=>step.no_relation,
-                FieldValue::Empty=>reference.inactive_index(owner)};
-            state.reveal(owner,field.field,value)?;
-        }
-        Ok((report,values,readout_scores.remove(&document)))
-    }).collect()
-}
-
-/// Diagnostic (DRE_COMPONENT_PROFILE=1 only; decoding unchanged): at each row's last call, keyed by
-/// the row's chain row and its trajectory index within the document, per slot
-/// the call's canonical law under the stop's condition (P(no relation), the most likely relation and
-/// the most likely boundary of each endpoint, with their probabilities), which fields the condition
-/// holds, and the joint draw the readout reads (relation and endpoint bytes); beside it the same
-/// call's relation law at temperature 1 (`unit`: P(no relation), the most likely relation, and the
-/// relations above 1%) and the call's decoding temperature. `at[i]`: row i's document in `step`'s call.
-fn terminal_slot_dump(step:&TripletStep,evidence:&[ChainEvidence],values:&[Vec<[usize;CHAIN_FIELDS]>],
-    owners:&[Vec<usize>],rows:&[RowCall<'_>],at:&[usize],reference:&FieldReference)->Result<(),String>{
-    let marginals=step.call.canonical_field_marginals(evidence,reference)?;
-    let read=|log:Tensor<3>|->Result<(Vec<f32>,usize),String>{
-        let width=log.dims()[2];
-        Ok((log.exp().into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
-    };
-    let (relation,labels)=read(marginals.log_relation)?;
-    let (unit,_)=read(step.call.untempered().canonical_field_marginals(evidence,reference)?.log_relation)?;
-    let mut endpoints=Vec::with_capacity(4);
-    for tensor in marginals.log_endpoints {endpoints.push(read(tensor)?);}
-    let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
-    for ((row,values),&d) in rows.iter().zip(values).zip(at).filter(|((row,_),_)|row.births.next_level==0.0) {
-        let document=&step.call.documents()[d];
-        for (slot,&owner) in owners[d].iter().enumerate() {
-            let boundaries=reference.boundaries(owner);
-            let byte=|index:usize|boundaries.get(index).copied();
-            let law=&relation[owner*labels..(owner+1)*labels];
-            let best=argmax(&law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
-            let unit_law=&unit[owner*labels..(owner+1)*labels];
-            let unit_best=argmax(&unit_law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
-            let unit_above=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p>0.01).map(|(label,&p)|serde_json::json!([label,p])).collect::<Vec<_>>();
-            let unit_below=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p<=0.01).map(|(_,&p)|f64::from(p)).sum::<f64>();
-            let ends=endpoints.iter().map(|(values,width)|{
-                let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
-                serde_json::json!([byte(index),p])
-            }).collect::<Vec<_>>();
-            let hidden=(0..CHAIN_FIELDS).map(|field|matches!(evidence[d].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
-            let draw=values[slot];
-            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
-                "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
-                "temperature":step.call.temperature(),
-                "unit":{"p_no_relation":unit_law.get(step.no_relation),"relation":unit_best.map(|b|b.0),"p_relation":unit_best.map(|b|b.1),
-                    "relations_above_1pct":unit_above.len(),"above_1pct":unit_above,"mass_below_1pct":unit_below},
-                "endpoints":ends,"hidden":hidden,
-                "draw":{"relation":draw[RELATION],"subject":[byte(draw[1]),byte(draw[2])],"object":[byte(draw[3]),byte(draw[4])]}}));
-        }
-    }
-    Ok(())
-}
+pub(crate) type RefinedDraw = (CallReport, Vec<[usize; CHAIN_FIELDS]>, Option<Vec<f32>>);
 
 impl Extractor {
     pub fn from_bundle(dir:&Path)->Result<Self,ExtractError>{
@@ -988,14 +721,8 @@ impl Extractor {
                 termination:ExtractionExit::CallCap,done:false,error:None,statistics:None,zero_growth:None,current_gold:None})
         }).collect();
         let mut active=runs.iter_mut().filter_map(|run|run.as_mut().ok()).collect::<Vec<_>>();
-        #[cfg(test)]
-        let revision=h162_test1::policy();
-        #[cfg(test)]
-        let revision=revision.as_ref().map(|policy|policy as &dyn coupled::RevisionPolicy);
-        #[cfg(not(test))]
-        let revision=None;
         if !active.is_empty() {
-            if let Err(error)=self.run_batch(&mut active,relations,revision) {
+            if let Err(error)=self.run_batch(&mut active,relations) {
                 for run in active.iter_mut().filter(|run| !run.done) {
                     run.error.get_or_insert_with(|| ExtractError::Output(error.clone()));
                 }
@@ -1006,15 +733,13 @@ impl Extractor {
 
     /// The batched reverse calls of `runs` until every document has stopped. Errors that belong to
     /// one document stop only that document; an error of a shared call is returned.
-    fn run_batch(&self,runs:&mut [&mut DocumentRun<'_>],relations:&Tensor<2>,revision:Option<&dyn coupled::RevisionPolicy>)->Result<(),String>{
+    fn run_batch(&self,runs:&mut [&mut DocumentRun<'_>],relations:&Tensor<2>)->Result<(),String>{
         let phase=|name:&'static str|dre_core::profile::component(name,||self.device.clone());
         let trajectories=self.config.guidance.readout_trajectories;
         let labels=runs[0].ontology.labels.len();let no_relation=runs[0].ontology.no_relation;
         if runs.iter().any(|run|run.ontology.labels.len()!=labels||run.ontology.no_relation!=no_relation) {
             return Err("a batch shares one relation inventory".into());
         }
-        let old_temperature=self.config.guidance.decoding_temperature as f32;
-        let temperature=revision.map_or(old_temperature,|policy|policy.temperature(old_temperature));
         let threshold=self.config.guidance.dependence_threshold;
         let seed=self.config.train.sampling_seed;
         // Row r holds trajectory r % trajectories of document r / trajectories.
@@ -1094,9 +819,9 @@ impl Extractor {
             for run in runs.iter() {for row in &run.runs {if let Some(r)=row.row {
                 priors[r].context.level=row.level;priors[r].context.call=call;
             }}}
-            let (prepass,prepass_condition)={let _phase=phase("extract_preopening_pass");
+            let (prepass,_)={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,
-                    relations,&frame.domains,&state,&frame.reference,1.0,&priors,false)?};
+                    relations,&frame.domains,&state,&frame.reference,1.0,&priors)?};
             let preopening_marginals=prepass.call.documents().iter().any(|document|!document.slots.is_empty())
                 .then(||prepass.own_canonical_marginals(&state,&frame.reference)).transpose()?;
             let change_rows=preopening_marginals.as_ref().map(|marginals|
@@ -1146,31 +871,27 @@ impl Extractor {
             }}
             // A row that advances carries this call's measures to its next call (the trainer's rule).
             for row in (0..rows).filter(|&row|births[row].is_some()) {priors[row].context.carry(laws[row].measures);}
-            let mut revisions=vec![CallReport::default();rows];
-            let mut coupled_opening=None;
-            {
-                let mut advancing=runs.iter_mut().flat_map(|run|run.runs.iter_mut()).filter_map(|row|{
-                    let document=row.row?;
-                    let births=births[document].as_ref()?;
-                    Some(PrepassRow{document,host:&mut row.host,births})
+            let opening = {
+                let mut advancing = runs.iter_mut().flat_map(|run| run.runs.iter_mut()).filter_map(|row| {
+                    let document = row.row?;
+                    let births = births[document].as_ref()?;
+                    Some(PrepassRow { document, host: &mut row.host, births })
                 }).collect::<Vec<_>>();
-                if let Some(policy)=revision {
-                    let mut opening=coupled::open(policy,&self.model.denoiser,&prepass,&mut state,&frame.reference,
-                        &mut advancing,preopening_marginals.as_ref(),prepass_condition.as_ref())?;
-                    revisions=std::mem::take(&mut opening.reports);
-                    coupled_opening=Some(opening);
-                }else{
-                    let reports=apply_prepass_revisions(&self.model.denoiser,&prepass,&mut state,&frame.reference,
-                        &mut advancing,preopening_marginals.as_ref(),prepass_condition.as_ref())?;
-                    for (row,report) in advancing.iter().zip(reports) {revisions[row.document]=report;}
-                }
-            }
+                let documents = advancing.iter().map(|row| row.document).collect::<Vec<_>>();
+                let owners = coupled::eligible_owners(&prepass, &state, &documents);
+                let predictions = self.model.denoiser.revision_for_owners(&prepass, &state, &owners, &priors)?;
+                let actions = coupled::nominate(&prepass, &state, &owners, &predictions, &documents)?;
+                let soft_rows = documents.iter().copied()
+                    .filter(|&document| !prepass.call.documents()[document].slots.is_empty()).collect::<Vec<_>>();
+                let soft_mask = preopening_marginals.as_ref().map(|marginals| prepass.soft_mask(marginals, &frame.reference));
+                coupled::open(&prepass, &mut state, &frame.reference, &mut advancing, &actions,
+                    soft_mask.as_ref(), &soft_rows)?
+            };
+            let mut revisions = opening.reports;
             for run in runs.iter_mut() {
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     let Some(r)=row.row else {continue;};
-                    let Some(birth)=&mut births[r] else {continue;};
-                    let last=call+1==run.request.request.limits.max_calls;
-                    if revision.is_none() {continue_after_revisions(birth,&revisions[r],last);}
+                    let Some(birth)=births[r].as_ref() else {continue;};
                     if let Some(trace)=run.statistics.as_mut().and_then(|stats|stats.pressure.iter_mut()
                         .find(|trace|trace.trajectory==trajectory)) {
                         trace.executed_next_level=birth.next_level;
@@ -1192,32 +913,17 @@ impl Extractor {
                 }
             }
             drop(preopening_marginals);
-            drop(prepass_condition);
             drop(prepass);
             if slots.iter().enumerate().any(|(row,&count)|frame.plan.rows()[row].len()!=count) {
                 let _phase=phase("extract_slot_frame");
                 frame=self.slot_frame(&source,&allowed,labels,no_relation,&slots)?;
                 state=state.expanded(&frame.plan,&frame.domains,&frame.reference)?;
             }
-            let content_step=|excluded:Option<&[[bool;CHAIN_FIELDS]]>|{
-                let _phase=phase("extract_content_pass");
-                let head=&self.model.denoiser;
-                if let Some(excluded)=excluded {
-                    head.step_without_field_feedback(&frame.plan,&frame.slots,&source.cache,&frame.context,relations,
-                        &frame.domains,&state,&frame.reference,temperature,excluded)
-                }else{
-                    head.step(&frame.plan,&frame.slots,&source.cache,&frame.context,relations,
-                        &frame.domains,&state,&frame.reference,temperature)
-                }
+            let step = {
+                let _phase = phase("extract_content_pass");
+                self.model.denoiser.step(&frame.plan, &frame.slots, &source.cache, &frame.context, relations,
+                    &frame.domains, &state, &frame.reference, 1.0)?
             };
-            #[cfg(test)]
-            let excluded=coupled_opening.as_ref().filter(|opening|opening.has_releases()&&h162_test1::paired_attribution())
-                .map(|opening|opening.released_fields(frame.plan.slots_per_row()));
-            let step=content_step(None)?;
-            #[cfg(test)]
-            let alternate=excluded.as_deref().map(|excluded|content_step(Some(excluded))).transpose()?;
-            #[cfg(not(test))]
-            let alternate:Option<TripletStep>=None;
             let queries=frame.plan.slots_per_row();
             let owners=(0..rows).map(|row|row*queries..row*queries+slots[row]).collect::<Vec<_>>();
             let soft=soft_mask_statistics(&step,&state,&owners).map_err(|error|error.to_string())?;
@@ -1225,11 +931,6 @@ impl Extractor {
             let mut calls=Vec::new();
             let mut readout_rows=BTreeSet::new();
             let mut gold_frame=None;
-            #[cfg(test)]
-            if revision.is_some() {
-                h162_test1::begin_content(call+1,runs.iter().flat_map(|run|run.runs.iter().filter_map(|row|
-                    row.row.map(|row|(row,run.request.id)))).collect());
-            }
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let terminal=run.runs.iter().all(|row|row.exit.is_some()
                     ||row.row.and_then(|r|births[r]).is_some_and(|birth|birth.next_level==0.0));
@@ -1248,15 +949,12 @@ impl Extractor {
                 }
             }
             if documents.len()!=rows {return Err("the content call holds one document per row".into());}
-            let outcomes={let _phase=phase("extract_refinement");
-                if let (Some(policy),Some(opening))=(revision,&coupled_opening) {
-                    let result=coupled::refine(policy,&step,&mut state,&frame.reference,&mut calls,&opening.releases,
-                        threshold,&readout_rows,alternate.as_ref())?;
-                    if let Some(frame)=&gold_frame {*frame.2.borrow_mut()=Some(result.repeats);}
-                    result.outcomes
-                }else{
-                    refinement_calls_with_scores(&step,&mut state,&frame.reference,&mut calls,threshold,&readout_rows)?
-                }
+            let outcomes = {
+                let _phase = phase("extract_refinement");
+                let result = coupled::refine(&step, &mut state, &frame.reference, &mut calls, &opening.releases,
+                    threshold, &readout_rows)?;
+                if let Some(frame) = &gold_frame { *frame.2.borrow_mut() = Some(result.repeats); }
+                result.outcomes
             };
             drop(calls);
             let mut outcomes=outcomes.into_iter();
@@ -1266,14 +964,16 @@ impl Extractor {
                     let Some(r)=row.row else {continue;};
                     let Some(birth)=births[r].as_ref() else {continue;};
                     let (report,draw,scores)=outcomes.next().expect("one outcome per row call");
-                    if dre_core::profile::component_profile_enabled() && birth.next_level!=0.0 {
-                        // Revision logits and actions, with the circuit's independently selected proposals.
-                        let scored=|&(field,score):&(FieldRef,f64)|serde_json::json!([field.slot,field.field,score]);
-                        eprintln!("{}",serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
-                            "held_remask_logits":report.held_remask_logits.iter().map(scored).collect::<Vec<_>>(),
-                            "selected":report.selected.iter().map(scored).collect::<Vec<_>>(),
+                    if dre_core::profile::component_profile_enabled() {
+                        let selected = report.selected.iter().map(|&(field, score)|
+                            serde_json::json!([field.slot, field.field, score])).collect::<Vec<_>>();
+                        eprintln!("{}", serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
+                            "selected":selected,"revised_units":{"subject_pair":report.revised_units[0],
+                                "object_pair":report.revised_units[1],"whole_fact":report.revised_units[2]},
                             "remasked":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
                             "candidates":report.candidates,"deferred":report.deferred,"hidden":report.hidden,"due":report.due,
+                            "drawn_changed_units":report.drawn_changed_units,"drawn_same_units":report.drawn_same_units,
+                            "committed_changed_units":report.committed_changed_units,"committed_same_units":report.committed_same_units,
                             "returned_changed":report.returned_changed,"returned_same":report.returned_same}));
                     }
                     let drawn=draw.iter().filter(|fact|fact[RELATION]!=no_relation).count();
@@ -1281,12 +981,6 @@ impl Extractor {
                     row.draw_scores=scores;
                     row.level=birth.next_level;
                     row.exit=trajectory_exit(birth,row.capacity_reached);
-                    #[cfg(test)]
-                    if let Some(opening)=&coupled_opening {
-                        h162_test1::record_trajectory(run.request.id,call+1,trajectory,birth,row.exit,
-                            &opening.releases[r],&report,row.draw.as_deref().unwrap_or(&[]),no_relation,
-                            &frame.reference,owners[r].start,&row.host);
-                    }
                     let existing=birth.first_newborn_id;
                     statistics.preopening_slots+=existing as u64;
                     statistics.openings+=birth.newborn_count as u64;
@@ -1349,8 +1043,6 @@ impl Extractor {
         self.device.sync().map_err(|error|ExtractError::Output(format!("readout synchronization: {error:?}")))?;
         let completed_at=Instant::now();
         if limits.deadline.is_some_and(|deadline|completed_at>=deadline){run.termination=ExtractionExit::Deadline;run.done=true;return Ok(());}
-        #[cfg(test)]
-        h162_test1::record_readout(run.request.id,call+1,&legal.readout,terminal);
         legal.readout.completed_ms=completed_at.duration_since(run.started).as_secs_f64()*1000.0;
         if let Some(statistics)=run.refinement.steps.last_mut() {
             statistics.readout_ms=readout_started.elapsed().as_secs_f64()*1000.0;
@@ -1565,55 +1257,6 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
     Ok(())
 }
 
-/// The pass the next soft mask is built from: the call's circuit at temperature 1, whatever the
-/// decoding temperature (S1 Algorithm 2 takes the soft mask from the model's distribution; S2 §5
-/// puts γ on sampling), the same as training's first pass at temperature 1. Its marginals
-/// (`ConditionPass::canonical_marginals`) and the re-masked fields' laws share its sweeps.
-fn soft_mask_pass(step:&TripletStep,evidence:&[ChainEvidence])->dre_relations::chain_circuit::ConditionPass{
-    step.call.untempered().condition_pass(evidence)
-}
-
-/// The soft-mask law of each field the call re-masks, at temperature 1 like the rest of the soft
-/// mask, filtered to the reopened fields. The revision prediction can supply the laws it
-/// already computed. With attached logits, query just the reopened fields.
-fn remasked_marginals(
-    untempered:&ConditionPass,remasked:&[Vec<FieldRef>],held:&HeldRows,owners:&[Vec<usize>],reference:&FieldReference,
-    held_laws:Option<Vec<dre_relations::chain_circuit::HeldFieldLaws>>,
-) ->Result<Vec<dre_relations::chain_circuit::HeldFieldLaws>,String> {
-    if remasked.iter().all(Vec::is_empty){return Ok(Vec::new());}
-    let Some(held_laws)=held_laws else {
-        let mut at=owners.iter().map(|owners|vec![[false;CHAIN_FIELDS];owners.len()]).collect::<Vec<_>>();
-        for (fields,at) in remasked.iter().zip(&mut at) {
-            for field in fields {at[field.slot][field.field]=true;}
-        }
-        return untempered.left_out_canonical_rows(&at,held,reference);
-    };
-    let mut reopened: [BTreeSet<usize>;CHAIN_FIELDS]=Default::default();
-    for (fields,owners) in remasked.iter().zip(owners) {
-        for field in fields {reopened[field.field].insert(owners[field.slot]);}
-    }
-    let mut laws=Vec::new();
-    for mut law in held_laws {
-        if reopened[law.field].is_empty(){continue;}
-        let (indices,selected):(Vec<_>,Vec<_>)=law.owners.iter().copied().enumerate()
-            .filter(|&(_,owner)|reopened[law.field].remove(&owner))
-            .map(|(offset,owner)|(offset as i32,owner)).unzip();
-        if indices.is_empty(){continue;}
-        if indices.len()!=law.owners.len() {
-            let count=indices.len();
-            let at=Tensor::<1,Int>::from_data(TensorData::new(indices,[count]),&law.log_mass.device());
-            law.owners=selected;
-            law.log_mass=law.log_mass.select(0,at.clone());
-            law.log_aliases=law.log_aliases.map(|aliases|aliases.select(0,at));
-        }
-        laws.push(law);
-    }
-    if reopened.iter().any(|owners|!owners.is_empty()) {
-        return Err("a reopened field is missing its held law".into());
-    }
-    Ok(laws)
-}
-
 /// Per row (its owners): the soft-mask strength λ and the soft mask's entropy of every hidden
 /// field with a soft mask at one call (S1 Eq.(3)), summed per family: whether the graded inputs
 /// sharpen as fields are revealed. One device read for every row.
@@ -1625,9 +1268,9 @@ fn soft_mask_statistics(step:&TripletStep,state:&MaskedState,rows:&[std::ops::Ra
     let (strength,entropy)=values.split_at(owners);
     Ok(rows.iter().map(|range|{
         let mut statistics=SoftMaskStatistics::default();
-        for owner in range.clone().filter(|&owner|mask.present[owner]) {
-            for field in 0..5 {
-                if state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some() {continue;}
+        for owner in range.clone() {
+            for field in 0..CHAIN_FIELDS {
+                if !mask.present[owner][field] || state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some() {continue;}
                 let (lambda,entropy)=(f64::from(strength[owner*5+field]),f64::from(entropy[owner*5+field]));
                 let family=if field==0 {&mut statistics.relation} else {&mut statistics.endpoint};
                 family.fields+=1;family.strength_sum+=lambda;family.entropy_sum+=entropy;

@@ -1,124 +1,165 @@
-//! One scheduled coupled transition. The policy supplies action nominations and finite strengths.
+//! One coupled revision and draw on a scheduled reverse call.
 use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
-use dre_relations::chain_circuit::ChainCall;
-use dre_relations::coupled_revision::{
-    CoupledAction, RepeatPenalty, UnitEvent, UnitKind, WeightedPass,
-};
+use dre_relations::chain_circuit::{ChainCall, ChainSample};
+use dre_relations::coupled_revision::{CoupledAction, RepeatPenalty, UnitEvent, UnitKind, WeightedPass};
+use dre_relations::triplet_head::{REVISION_ACTIONS, RevisionPredictions, SoftMask, legal_revision_actions, select_coupled_action};
 
-/// Policy inputs contain source, observations and normalized circuit laws only.
-pub(super) trait RevisionPolicy {
-    fn actions(
-        &self,
-        denoiser: &TripletDenoiser,
-        pre: &TripletStep,
-        state: &MaskedState,
-        pass: Option<&ConditionPass>,
-        rows: &[PrepassRow<'_>],
-    ) -> Result<Vec<Vec<CoupledAction>>, String>;
-
-    fn penalties(
-        &self,
-        unit_law: &WeightedPass,
-        events: &[Vec<UnitEvent>],
-    ) -> Result<Vec<Vec<RepeatPenalty>>, String>;
-
-    /// The fixed-checkpoint policy still reads H139's saved law features.
-    fn uses_saved_laws(&self) -> bool {
-        false
-    }
-
-    /// The ordinary coupled content law uses the native temperature.
-    fn temperature(&self, _old_temperature: f32) -> f32 {
-        1.0
-    }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Nomination {
+    pub slot: usize,
+    pub action: CoupledAction,
+    pub strength: f32,
 }
 
-pub(super) struct Opening {
+pub(crate) fn eligible_owners(pre: &TripletStep, state: &MaskedState, documents: &[usize]) -> Vec<usize> {
+    let queries = pre.hidden.dims()[1];
+    let chain = pre.call.documents();
+    let mut owners = documents.iter().flat_map(|&document| {
+        let document = &chain[document];
+        document.slots.iter().map(move |&slot| document.row * queries + slot)
+    }).filter(|&owner| legal_revision_actions(state, owner).into_iter().any(|legal| legal)).collect::<Vec<_>>();
+    owners.sort_unstable();
+    owners.dedup();
+    owners
+}
+
+pub(crate) fn nominate(
+    pre: &TripletStep,
+    state: &MaskedState,
+    owners: &[usize],
+    predictions: &RevisionPredictions,
+    documents: &[usize],
+) -> Result<Vec<Vec<Nomination>>, String> {
+    let chain = pre.call.documents();
+    let mut nominations = vec![Vec::new(); chain.len()];
+    if owners.is_empty() {
+        return Ok(nominations);
+    }
+    let actions = REVISION_ACTIONS.len();
+    let scores = Tensor::cat(vec![predictions.gains.clone().inner(), predictions.strengths.clone().inner()], 1)
+        .into_data().try_to_vec_as::<f32>().map_err(|error| error.to_string())?;
+    let queries = pre.hidden.dims()[1];
+    for &index in documents {
+        let doc = &chain[index];
+        for (slot, &owner_slot) in doc.slots.iter().enumerate() {
+            let owner = doc.row * queries + owner_slot;
+            let Ok(features) = owners.binary_search(&owner) else { continue; };
+            let scores = &scores[features * 2 * actions..(features + 1) * 2 * actions];
+            let gains = std::array::from_fn(|action| scores[action]);
+            let action = select_coupled_action(gains, legal_revision_actions(state, owner))?;
+            if let Some(position) = REVISION_ACTIONS.iter().position(|&candidate| candidate == action) {
+                nominations[index].push(Nomination { slot, action, strength: scores[actions + position] });
+            }
+        }
+    }
+    Ok(nominations)
+}
+
+pub(crate) struct Opening {
     pub releases: Vec<Vec<CoupledRelease>>,
     pub reports: Vec<CallReport>,
 }
 
-impl Opening {
-    pub fn released_fields(&self, queries: usize) -> Vec<[bool; CHAIN_FIELDS]> {
-        let mut fields = vec![[false; CHAIN_FIELDS]; self.releases.len() * queries];
-        for (row, releases) in self.releases.iter().enumerate() {
-            for release in releases {
-                fields[row * queries + release.slot] = release.members;
-            }
-        }
-        fields
-    }
-
-    pub fn has_releases(&self) -> bool {
-        self.releases.iter().any(|rows| !rows.is_empty())
-    }
-}
-
-/// Apply all selected releases to the same frozen prepass before refreshing their soft evidence.
-pub(super) fn open(
-    policy: &dyn RevisionPolicy,
-    denoiser: &TripletDenoiser,
+/// Release every selected unit under the same frozen pre-opening law.
+pub(crate) fn open(
     pre: &TripletStep,
     state: &mut MaskedState,
     reference: &FieldReference,
     rows: &mut [PrepassRow<'_>],
-    marginals: Option<&CanonicalFieldMarginals>,
-    pass: Option<&ConditionPass>,
+    nominations: &[Vec<Nomination>],
+    ordinary_mask: Option<&SoftMask>,
+    soft_rows: &[usize],
 ) -> Result<Opening, String> {
-    let _phase = dre_core::profile::component("coupled_release_feedback", || pre.hidden.device());
+    let _phase = dre_core::profile::phase("release_feedback", || pre.hidden.device());
     let documents = pre.call.documents();
     let queries = pre.hidden.dims()[1];
+    if nominations.len() != documents.len() {
+        return Err("nominations do not match pre-opening documents".into());
+    }
     let mut opening = Opening {
         releases: vec![Vec::new(); documents.len()],
         reports: vec![CallReport::default(); documents.len()],
     };
-    let actions = policy.actions(denoiser, pre, state, pass, rows)?;
-    if actions.len() != rows.len() {
-        return Err("one coupled action list is required per advancing row".into());
-    }
-    let mut active = Vec::new();
-    for (row, actions) in rows.iter_mut().zip(actions) {
-        let document = documents
-            .get(row.document)
-            .ok_or("coupled revision addresses no document")?;
-        if document.row != row.document
-            || document.slots.len() != row.host.slots
+    let mut refresh_rows = soft_rows.iter().copied().collect::<BTreeSet<_>>();
+    let mut planned = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in rows.iter() {
+        let doc = documents.get(row.document).ok_or("revision addresses no chain document")?;
+        if !seen.insert(row.document) || doc.slots.len() != row.host.slots
             || row.births.first_newborn_id != row.host.slots
         {
-            return Err("coupled revision requires the extraction slot layout".into());
+            return Err("revision does not match the frozen pre-opening slots".into());
         }
-        let (report, releases) = row.host.release_coupled(&actions)?;
-        for field in &report.remasked {
-            state.remask(
-                document.row * queries + document.slots[field.slot],
-                field.field,
-            )?;
+        let mut selected = BTreeSet::new();
+        for nomination in &nominations[row.document] {
+            if !selected.insert(nomination.slot) || !nomination.strength.is_finite() || nomination.strength < 0.0 {
+                return Err("invalid or duplicate coupled revision nomination".into());
+            }
+            let mut release = row.host.coupled_release(nomination.slot, nomination.action)
+                .ok_or("illegal coupled revision nomination")?;
+            release.strength = nomination.strength;
+            let owner = doc.row * queries + doc.slots[release.slot];
+            for (field, &member) in release.members.iter().enumerate() {
+                if member && (state.supplied_indices()[owner][field].is_some()
+                    || state.revealed_indices()[owner][field] != release.old[field].map(|old| state_value(old, field, owner, state.no_relation, reference)))
+                {
+                    return Err("coupled release does not match the pre-opening evidence".into());
+                }
+            }
+            planned.push((owner, release));
+            opening.releases[row.document].push(release);
+            refresh_rows.insert(doc.row);
         }
-        if !document.slots.is_empty() {
-            active.push(document.row);
-        }
-        opening.releases[row.document] = releases;
-        opening.reports[row.document] = report;
     }
-    if let Some(marginals) = marginals {
-        let original = pre.soft_mask(marginals, reference);
-        let feedback = if opening.has_releases() {
-            let evidence = state.to_chain_evidence(documents);
-            let released = pre
-                .call
-                .condition_pass(&evidence)
-                .canonical_marginals(reference)?;
-            original.with_rows_of(
-                &pre.soft_mask(&released, reference),
-                &opening.released_fields(queries),
-            )
-        } else {
-            original
-        };
-        state.set_soft_mask_rows(feedback, &active);
+    #[cfg(test)]
+    tests::CALL_SHAPE.with(|hook| if let Some(hook) = hook.borrow_mut().as_mut() {
+        let released = opening.releases.iter().map(|releases| releases.iter().flat_map(|release|
+            release.old.iter().enumerate().filter(|(_, old)| old.is_some())
+                .map(|(field, _)| FieldRef { slot: release.slot, field })).collect()).collect::<Vec<_>>();
+        hook(&state.to_chain_evidence(documents), &released);
+    });
+    let ordinary = if soft_rows.is_empty() {
+        None
+    } else if let Some(mask) = ordinary_mask {
+        Some(mask.clone())
+    } else {
+        Some(pre.soft_mask(&pre.own_canonical_marginals(state, reference)?, reference))
+    };
+    if planned.is_empty() {
+        if let Some(mask) = ordinary { state.set_soft_mask_rows(mask, soft_rows); }
+    } else {
+        let mut next = state.clone();
+        let mut released_fields = vec![[false; CHAIN_FIELDS]; state.owners()];
+        for (owner, release) in planned {
+            released_fields[owner] = release.members;
+            for (field, old) in release.old.iter().enumerate() {
+                if old.is_some() { next.remask(owner, field)?; }
+            }
+        }
+        let evidence = next.to_chain_evidence(documents);
+        let reduced = pre.call.condition_pass(&evidence).canonical_marginals(reference)?;
+        let mut released = pre.soft_mask(&reduced, reference);
+        released.input_closed = ordinary_mask.or_else(|| state.soft_mask()).is_some_and(|mask| mask.input_closed);
+        let keep = (0..state.owners()).map(|owner| soft_rows.contains(&(owner / queries))).collect::<Vec<_>>();
+        let ordinary = ordinary.as_ref().unwrap_or(&released);
+        let ordinary = if keep.iter().all(|&keep| keep) { ordinary.clone() } else { ordinary.kept(&keep) };
+        let merged = ordinary.with_rows_of(&released, &released_fields);
+        next.set_soft_mask_rows(merged, &refresh_rows.into_iter().collect::<Vec<_>>());
+        *state = next;
+    }
+    for row in rows {
+        opening.reports[row.document] = row.host.release_coupled(&opening.releases[row.document]);
     }
     Ok(opening)
+}
+
+fn state_value(value: FieldValue, field: usize, owner: usize, no_relation: usize, reference: &FieldReference) -> usize {
+    match value {
+        FieldValue::Value(value) => value,
+        FieldValue::Empty if field == RELATION => no_relation,
+        FieldValue::Empty => reference.inactive_index(owner),
+    }
 }
 
 fn value_evidence(
@@ -171,20 +212,20 @@ fn proposal(
     }
 }
 
-fn draw_scores(
+pub(super) fn draw_scores(
     pass: &WeightedPass,
-    rows: &[RowCall<'_>],
+    documents: &[usize],
     drawn: &[Vec<[usize; CHAIN_FIELDS]>],
     owners: &[Vec<usize>],
     reference: &FieldReference,
-    step: &TripletStep,
+    no_relation: usize,
     readout_rows: &BTreeSet<usize>,
 ) -> Result<Vec<Option<Vec<f32>>>, String> {
-    let events = rows
+    let events = documents
         .iter()
         .enumerate()
-        .map(|(index, row)| {
-            if !readout_rows.contains(&row.document) {
+        .map(|(index, document)| {
+            if !readout_rows.contains(document) {
                 return Vec::new();
             }
             drawn[index]
@@ -193,7 +234,7 @@ fn draw_scores(
                 .filter_map(|(slot, values)| {
                     let owner = owners[index][slot];
                     let boundaries = reference.boundaries(owner);
-                    (values[RELATION] != step.no_relation
+                    (values[RELATION] != no_relation
                         && values[1..].iter().all(|&value| value < boundaries.len())
                         && values[1] < values[2]
                         && values[3] < values[4])
@@ -201,13 +242,11 @@ fn draw_scores(
                             slot,
                             unit: UnitKind::WholeFact,
                             fields: std::array::from_fn(|field| {
-                                value_evidence(
-                                    field,
-                                    FieldValue::Value(values[field]),
-                                    owner,
-                                    reference,
-                                    step,
-                                )
+                                if field == RELATION {
+                                    FieldEvidence::Values(vec![values[field]])
+                                } else {
+                                    FieldEvidence::EndpointValues(reference.aliases(owner, values[field]).to_vec())
+                                }
                             }),
                         })
                 })
@@ -215,12 +254,12 @@ fn draw_scores(
         })
         .collect::<Vec<Vec<_>>>();
     if events.iter().all(Vec::is_empty) {
-        return Ok(rows
+        return Ok(documents
             .iter()
             .enumerate()
-            .map(|(index, row)| {
+            .map(|(index, document)| {
                 readout_rows
-                    .contains(&row.document)
+                    .contains(document)
                     .then(|| vec![0.0; drawn[index].len()])
             })
             .collect());
@@ -231,10 +270,10 @@ fn draw_scores(
         .try_to_vec_as::<f64>()
         .map_err(|error| format!("cannot read weighted draw log evidence: {error}"))?;
     let probabilities = pass.alone_log_probabilities(&events);
-    rows.iter()
+    documents.iter()
         .enumerate()
-        .map(|(index, row)| {
-            if !readout_rows.contains(&row.document) {
+        .map(|(index, document)| {
+            if !readout_rows.contains(document) {
                 return Ok(None);
             }
             let total = totals.get(index).copied().unwrap_or(0.0);
@@ -262,13 +301,80 @@ fn draw_scores(
         .collect()
 }
 
-pub(super) struct Draws {
+pub(crate) struct Draws {
     pub outcomes: Vec<RefinedDraw>,
     pub repeats: Vec<Vec<RepeatPenalty>>,
 }
 
-pub(super) fn refine(
-    policy: &dyn RevisionPolicy,
+pub(crate) struct ContentLaw {
+    pub law: WeightedPass,
+    pub owners: Vec<Vec<usize>>,
+    pub repeats: Vec<Vec<RepeatPenalty>>,
+    call: ChainCall,
+    evidence: Vec<ChainEvidence>,
+}
+
+pub(crate) struct ContentDraw {
+    pub(crate) sample: ChainSample,
+    pub drawn: Vec<Vec<[usize; CHAIN_FIELDS]>>,
+}
+
+impl ContentLaw {
+    /// Complete FFBS outcomes for both the live transition and its detached intervention.
+    pub(crate) fn draw(&self, uniforms: &ChainUniforms, reference: &FieldReference, no_relation: usize)
+        -> Result<ContentDraw, String>
+    {
+        let _phase = dre_core::profile::component("extract_call_draw", || self.law.log_evidence().device());
+        let sample = self.law.sample_weighted(uniforms);
+        let drawn = sample.documents.iter().zip(&self.owners)
+            .map(|(draw, owners)| record_values(draw, owners, reference, no_relation))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ContentDraw { sample, drawn })
+    }
+}
+
+/// One normalized content law for all listed chain documents.
+pub(crate) fn content_law(
+    step: &TripletStep,
+    state: &MaskedState,
+    reference: &FieldReference,
+    documents: &[usize],
+    releases: &[Vec<CoupledRelease>],
+) -> Result<ContentLaw, String> {
+    if !documents.windows(2).all(|pair| pair[0] < pair[1])
+        || documents.iter().any(|&document| document >= step.call.documents().len())
+        || releases.len() != step.call.documents().len()
+    {
+        return Err("coupled content documents do not match the circuit layout".into());
+    }
+    let call = step.call.documents_subset(documents);
+    let queries = step.hidden.dims()[1];
+    let owners = call.documents().iter().map(|document| {
+        document.slots.iter().map(|&slot| document.row * queries + slot).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    let evidence = state.to_chain_evidence(call.documents());
+    let repeats = documents.iter().zip(&owners).map(|(&document, owners)| {
+        releases[document].iter().map(|release| {
+            let owner = *owners.get(release.slot).ok_or("repeat event outside the materialized slots")?;
+            let old_empty = release.old[RELATION] == Some(FieldValue::Empty);
+            let fields = std::array::from_fn(|field| {
+                if old_empty && field != RELATION { return FieldEvidence::Hidden; }
+                release.old[field].map_or(FieldEvidence::Hidden, |value| value_evidence(field, value, owner, reference, step))
+            });
+            Ok(RepeatPenalty {
+                event: UnitEvent { slot: release.slot, unit: release.kind(), fields },
+                strength: release.strength,
+            })
+        }).collect::<Result<Vec<_>, String>>()
+    }).collect::<Result<Vec<_>, _>>()?;
+    let law = {
+        let _phase = dre_core::profile::component("extract_call_pass", || step.hidden.device());
+        WeightedPass::new(&call, &evidence, &repeats)
+    };
+    Ok(ContentLaw { law, owners, repeats, call, evidence })
+}
+
+pub(crate) fn refine(
     step: &TripletStep,
     state: &mut MaskedState,
     reference: &FieldReference,
@@ -276,198 +382,126 @@ pub(super) fn refine(
     releases: &[Vec<CoupledRelease>],
     threshold: f64,
     readout_rows: &BTreeSet<usize>,
-    alternate: Option<&TripletStep>,
 ) -> Result<Draws, String> {
-    let _phase = dre_core::profile::component("coupled_content_law", || step.hidden.device());
-    let listed = rows.iter().map(|row| row.document).collect::<Vec<_>>();
-    if !listed.windows(2).all(|pair| pair[0] < pair[1]) {
-        return Err("coupled content rows must be in document order".into());
+    if rows.is_empty() {
+        return Ok(Draws { outcomes: Vec::new(), repeats: vec![Vec::new(); releases.len()] });
     }
-    let call = step.call.documents_subset(&listed);
-    let documents = call.documents();
-    let queries = step.hidden.dims()[1];
-    let owners = documents
-        .iter()
-        .map(|document| {
-            document
-                .slots
-                .iter()
-                .map(|&slot| document.row * queries + slot)
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let evidence = state.to_chain_evidence(documents);
-    let mut uniforms = ChainUniforms {
-        documents: Vec::with_capacity(rows.len()),
-    };
-    let mut old_events = Vec::with_capacity(rows.len());
-    for (index, row) in rows.iter_mut().enumerate() {
-        let document = &documents[index];
+    let listed = rows.iter().map(|row| row.document).collect::<Vec<_>>();
+    let content = content_law(step, state, reference, &listed, releases)?;
+    let documents = content.call.documents();
+    let owners = &content.owners;
+    let law = &content.law;
+    let mut uniforms = ChainUniforms { documents: Vec::with_capacity(rows.len()) };
+    for (row, document) in rows.iter_mut().zip(documents) {
         if document.slots.len() != row.host.slots {
             return Err("coupled content differs from materialized slots".into());
         }
-        uniforms.documents.push(
-            (0..ChainUniforms::per_document(document.slots.len()))
-                .map(|_| row.rng.random())
-                .collect(),
-        );
-        old_events.push(
-            releases[row.document]
-                .iter()
-                .map(|release| UnitEvent {
-                    slot: release.slot,
-                    unit: release.kind(),
-                    fields: std::array::from_fn(|field| {
-                        release.old[field].map_or(FieldEvidence::Hidden, |value| {
-                            value_evidence(
-                                field,
-                                value,
-                                owners[index][release.slot],
-                                reference,
-                                step,
-                            )
-                        })
-                    }),
-                })
-                .collect::<Vec<_>>(),
-        );
+        uniforms.documents.push((0..ChainUniforms::per_document(document.slots.len()))
+            .map(|_| row.rng.random()).collect());
     }
-    let native = WeightedPass::new(&call, &evidence, &vec![Vec::new(); rows.len()]);
-    let repeats = policy.penalties(&native, &old_events)?;
-    if repeats.len() != rows.len() {
-        return Err("coupled strengths differ from the content rows".into());
+    let ContentDraw { sample, drawn } = content.draw(&uniforms, reference, step.no_relation)?;
+    if dre_core::profile::component_profile_enabled() && rows.iter().any(|row| row.births.next_level == 0.0 && readout_rows.contains(&row.document)) {
+        terminal_slot_dump(step, &content, &drawn, rows, reference, readout_rows)?;
     }
-    let applied = repeats
-        .iter()
-        .any(|row| row.iter().any(|repeat| repeat.strength != 0.0));
-    let weighted = applied.then(|| WeightedPass::new(&call, &evidence, &repeats));
-    let law = weighted.as_ref().unwrap_or(&native);
-    let sample = law.sample_weighted(&uniforms);
-    let drawn = sample
-        .documents
-        .iter()
-        .zip(&owners)
-        .map(|(draw, owners)| record_values(draw, owners, reference, step.no_relation))
-        .collect::<Result<Vec<_>, _>>()?;
-    let scores = draw_scores(law, rows, &drawn, &owners, reference, step, readout_rows)?;
+    let scores = draw_scores(law, &listed, &drawn, owners, reference, step.no_relation, readout_rows)?;
 
-    #[cfg(test)]
-    if h162_test1::active() {
-        h162_test1::record_content(
-            step,
-            &call,
-            law,
-            &evidence,
-            &uniforms,
-            rows,
-            releases,
-            &old_events,
-            &repeats,
-            &drawn,
-            &scores,
-            &owners,
-            reference,
-            alternate,
-            &native,
-        )?;
-    }
-    #[cfg(not(test))]
-    let _ = alternate;
-
-    let marks = rows
-        .iter_mut()
-        .zip(&drawn)
-        .zip(&sample.documents)
-        .map(|((row, values), sample)| {
-            CoupledMarks::new(
-                row.host,
-                sample,
-                row.births,
-                std::mem::take(&mut row.revisions),
-                &releases[row.document],
-                |field| drawn_value(values, step.no_relation, field),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let events = marks
-        .iter()
-        .enumerate()
-        .map(|(row, marks)| {
-            marks
-                .score_marks()
-                .iter()
-                .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let alone = law.alone_log_probabilities(&events);
-    let ranked = rows
-        .iter()
-        .zip(&drawn)
-        .zip(marks)
-        .zip(alone)
-        .map(|(((row, values), marks), confidence)| {
-            marks.rank(row.host.slots, confidence, |field| {
-                drawn_value(values, step.no_relation, field)
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let events = ranked
-        .iter()
-        .enumerate()
-        .map(|(row, marks)| {
-            marks
-                .dependence_marks()
-                .iter()
-                .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let dependence = law.grouped_alone_and_dependence(&events).dependence;
-    let recorded = rows
-        .iter()
-        .zip(documents)
+    let marks = rows.iter_mut().zip(&drawn).zip(&sample.documents).map(|((row, values), sample)| {
+        CoupledMarks::new(row.host, sample, row.births, std::mem::take(&mut row.revisions),
+            &releases[row.document], |field| drawn_value(values, step.no_relation, field))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let events = marks.iter().enumerate().map(|(row, marks)| marks.score_marks().iter()
+        .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let alone = if events.iter().all(Vec::is_empty) { vec![Vec::new(); rows.len()] } else {
+        let _phase = dre_core::profile::component("extract_call_scores", || step.hidden.device());
+        law.alone_log_probabilities(&events)
+    };
+    let ranked = rows.iter().zip(&drawn).zip(marks).zip(alone).map(|(((row, values), marks), confidence)| {
+        marks.rank(row.host.slots, confidence, |field| drawn_value(values, step.no_relation, field))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let events = ranked.iter().enumerate().map(|(row, marks)| marks.dependence_marks().iter()
+        .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let dependence = {
+        let _phase = dre_core::profile::phase("grouped_dependence", || step.hidden.device());
+        if events.iter().all(Vec::is_empty) { vec![Vec::new(); rows.len()] }
+        else { law.grouped_alone_and_dependence(&events).dependence }
+    };
+    let recorded = rows.iter().zip(documents)
         .filter(|(row, _)| row.host.slots > 0 && row.births.next_level != 0.0)
-        .map(|(_, document)| document.row)
-        .collect::<Vec<_>>();
-    if !recorded.is_empty() {
-        let marginals = law.canonical_marginals(reference)?;
-        if policy.uses_saved_laws() {
-            state.record_call(step, &marginals, &[], &recorded);
-        } else {
-            state.set_soft_mask_rows(step.soft_mask(&marginals, reference), &recorded);
+        .map(|(_, document)| document.row).collect::<Vec<_>>();
+    let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
+
+    let mut outcomes = Vec::with_capacity(rows.len());
+    let mut hosts = Vec::with_capacity(rows.len());
+    let mut next = state.clone();
+    for (((((row, values), marks), dependence), scores), owners) in rows.iter().zip(drawn)
+        .zip(ranked).zip(dependence).zip(scores).zip(owners)
+    {
+        let report = marks.plan_commit(&dependence, threshold, &releases[row.document], |field| {
+            drawn_value(&values, step.no_relation, field)
+        })?;
+        let mut host = row.host.clone();
+        for &(field, value) in &report.committed {
+            let owner = owners[field.slot];
+            host.reveal(field, value)?;
+            next.reveal(owner, field.field, state_value(value, field.field, owner, step.no_relation, reference))?;
+        }
+        hosts.push(host);
+        outcomes.push((report, values, scores));
+    }
+    if let Some(marginals) = marginals {
+        next.record_call(step, &marginals, &recorded);
+    }
+    for (row, host) in rows.iter_mut().zip(hosts) {
+        *row.host = host;
+    }
+    *state = next;
+    let mut all_repeats = vec![Vec::new(); releases.len()];
+    for (document, repeats) in listed.into_iter().zip(content.repeats) {
+        all_repeats[document] = repeats;
+    }
+    Ok(Draws { outcomes, repeats: all_repeats })
+}
+
+/// The weighted terminal law and the plain unit-law reference for profiling.
+fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;CHAIN_FIELDS]>],
+    rows:&[RowCall<'_>],reference:&FieldReference,readout_rows:&BTreeSet<usize>)->Result<(),String>{
+    let marginals=content.law.canonical_marginals(reference)?;
+    let read=|log:Tensor<3>|->Result<(Vec<f32>,usize),String>{
+        let width=log.dims()[2];
+        Ok((log.exp().into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
+    };
+    let (relation,labels)=read(marginals.log_relation)?;
+    let unit=if content.repeats.iter().flatten().any(|penalty| penalty.strength != 0.0) {
+        read(content.call.canonical_field_marginals(&content.evidence,reference)?.log_relation)?.0
+    } else {relation.clone()};
+    let mut endpoints=Vec::with_capacity(4);
+    for tensor in marginals.log_endpoints {endpoints.push(read(tensor)?);}
+    let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
+    for (d,(row,values)) in rows.iter().zip(values).enumerate().filter(|(_, (row,_))|row.births.next_level==0.0 && readout_rows.contains(&row.document)) {
+        let document=&content.call.documents()[d];
+        for (slot,&owner) in content.owners[d].iter().enumerate() {
+            let boundaries=reference.boundaries(owner);
+            let byte=|index:usize|boundaries.get(index).copied();
+            let law=&relation[owner*labels..(owner+1)*labels];
+            let best=argmax(&law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let unit_law=&unit[owner*labels..(owner+1)*labels];
+            let unit_best=argmax(&unit_law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
+            let unit_above=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p>0.01).map(|(label,&p)|serde_json::json!([label,p])).collect::<Vec<_>>();
+            let unit_below=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p<=0.01).map(|(_,&p)|f64::from(p)).sum::<f64>();
+            let ends=endpoints.iter().map(|(values,width)|{
+                let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
+                serde_json::json!([byte(index),p])
+            }).collect::<Vec<_>>();
+            let hidden=(0..CHAIN_FIELDS).map(|field|matches!(content.evidence[d].fields[slot][field],FieldEvidence::Hidden)).collect::<Vec<_>>();
+            let draw=values[slot];
+            eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
+                "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
+                "temperature":step.call.temperature(),
+                "unit":{"p_no_relation":unit_law.get(step.no_relation),"relation":unit_best.map(|b|b.0),"p_relation":unit_best.map(|b|b.1),
+                    "relations_above_1pct":unit_above.len(),"above_1pct":unit_above,"mass_below_1pct":unit_below},
+                "endpoints":ends,"hidden":hidden,
+                "draw":{"relation":draw[RELATION],"subject":[byte(draw[1]),byte(draw[2])],"object":[byte(draw[3]),byte(draw[4])]}}));
         }
     }
-
-    let outcomes = rows
-        .iter_mut()
-        .zip(drawn)
-        .zip(ranked)
-        .zip(dependence)
-        .zip(scores)
-        .zip(&owners)
-        .map(|(((((row, values), marks), dependence), scores), owners)| {
-            let report = marks.commit(row.host, &dependence, threshold, |field| {
-                drawn_value(&values, step.no_relation, field)
-            })?;
-            for &(field, value) in &report.committed {
-                let owner = owners[field.slot];
-                let value = match value {
-                    FieldValue::Value(value) => value,
-                    FieldValue::Empty if field.field == RELATION => step.no_relation,
-                    FieldValue::Empty => reference.inactive_index(owner),
-                };
-                state.reveal(owner, field.field, value)?;
-            }
-            Ok((report, values, scores))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let mut physical_repeats = vec![Vec::new(); step.call.documents().len()];
-    for (row, repeats) in listed.into_iter().zip(repeats) {
-        physical_repeats[row] = repeats;
-    }
-    Ok(Draws {
-        outcomes,
-        repeats: physical_repeats,
-    })
+    Ok(())
 }

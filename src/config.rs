@@ -12,8 +12,8 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q).
 /// v19: replace averaged R19 field projections with a 5H+10 -> 2H -> 2H -> H field-query MLP.
 /// v20: add a single Multi-Subspace Grassmann Flow layer after graph_final to measure contribution.
-/// v21: H139 adds supervised per-field revision to the slot denoiser (stacked on v20 GrassmannFlow).
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v21";
+/// v22: H162 predicts coupled gains and repeat penalties from the pre-opening state.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v22";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.
@@ -45,8 +45,8 @@ pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_f
 /// Nested whole-fact deletion at level t, then independent masking of a survivor's fields.
 pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
-/// slots with local revisable EMPTY, learned per-field remasking and δ below threshold.
-pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_learned_field_remask_delta_threshold_v2";
+/// slots with local revisable EMPTY and coupled action gains, repeat penalties and grouped δ.
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_unit_temperature_coupled_revision_v3";
 /// Source-ordered prefix diffusion (H125): gold facts are sorted canonically by minimum alias
 /// source span coordinates and paired with descending order-statistic lifetimes τ_(0) ≥ … ≥ τ_(F-1),
 /// so forward survivors are always the source-ordered prefix and newborn/hidden slots take remaining
@@ -55,8 +55,8 @@ pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_dr
 pub const COMPLETION_POLICY:&str="slot_born_source_ordered_prefix_diffusion_v3";
 /// D9: first, growth-free and terminal readouts; the gold log probability at the slots source-ordered
 /// training placement gives the facts (held from the first frame, and placed again on each frame),
-/// with the cost-matched number of earlier reports beside it (H125).
-pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_gold_log_p_fixed_and_rematched_by_source_order_cost_matched_beside_v3";
+/// with the cost-matched number and the actual weighted decoder law beside the unit reference.
+pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_gold_log_p_unit_reference_and_weighted_decoder_v4";
 /// How a document's slots come to exist, written into bundle manifests.
 pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
@@ -168,11 +168,6 @@ pub struct GuidanceConfig {
     /// independent trajectory sets is within one standard error of the largest R measured); 4 is
     /// kept until that runs on a trained checkpoint (pending).
     #[config(default = 4)]pub readout_trajectories:usize,
-    /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets,
-    /// 4 and 8 tokens per step), until the validation sweep over {0.05, 0.1, 0.3, 0.5} sets it.
-    /// γ sharpens which fact given a fact; EMPTY against a fact is decided at temperature 1
-    /// (extra adaptation, H107 candidate 1: `ChainCircuit::relation_normalisers`).
-    #[config(default = 0.1)]pub decoding_temperature:f64,
     /// Dependence threshold τ of S2 Algorithm 3 (Eq. (12), §5): candidates with δ_i < τ commit,
     /// else the one of lowest δ. S2 does not report τ for its Pareto operating points (A.3.4
     /// Table 12 gives only the candidate width; its row for 4 tokens per step is "NFE 154.2,
@@ -299,9 +294,6 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("final learning rate fraction must be finite and in [0,1]".into()));
         }
         if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
-        if !self.guidance.decoding_temperature.is_finite()||self.guidance.decoding_temperature<=0.0 {
-            return Err(ConfigError::Train("decoding temperature must be finite and positive".into()));
-        }
         if !self.guidance.dependence_threshold.is_finite()||self.guidance.dependence_threshold<=0.0 {
             return Err(ConfigError::Train("dependence threshold must be finite and positive".into()));
         }
@@ -334,6 +326,9 @@ mod validation_tests {
         }
         let mut old=original.clone();old["model"]=serde_json::json!("multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12");
         assert!(RelationExtractorConfig::from_bundle_value(old).is_err());
+        let mut retired=original.clone();
+        retired["guidance"]["decoding_temperature"]=serde_json::json!(0.1);
+        assert!(RelationExtractorConfig::from_bundle_value(retired).unwrap_err().contains("undeclared fields"));
         let mut old=original;old["time_policy"]=serde_json::json!("five_semantic_fields_j_a_sigma_silu15_64_2h_v1");
         assert!(RelationExtractorConfig::from_bundle_value(old).unwrap_err().contains("undeclared fields"));
     }

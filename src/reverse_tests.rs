@@ -20,18 +20,41 @@ impl Law {
         Self{draw:DocumentSample{count:facts.iter().filter(|f|f[0]!=0).count(),facts,endpoints},draws:0,
             marked:Vec::new(),proposal:-1.0,delta:BTreeMap::new()}
     }
+
+    fn draw(&mut self) -> DocumentSample {
+        self.draws += 1;
+        self.draw.clone()
+    }
+    fn value(&self, draw: &DocumentSample, field: FieldRef) -> FieldValue {
+        if draw.facts[field.slot][0] == 0 { FieldValue::Empty } else { FieldValue::Value(draw.facts[field.slot][field.field]) }
+    }
 }
-impl CallLaw for Law {
-    fn draw(&mut self,_:&Condition)->Result<DocumentSample,String> {self.draws+=1;Ok(self.draw.clone())}
-    fn value(&self,d:&DocumentSample,f:FieldRef)->FieldValue {
-        if d.facts[f.slot][0]==0 {FieldValue::Empty}else{FieldValue::Value(d.facts[f.slot][f.field])}
-    }
-    fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef])->Result<Vec<f64>,String> {
-        self.marked=h.to_vec();Ok(vec![self.proposal;h.len()])
-    }
-    fn dependence(&mut self,_:&Condition,_:&DocumentSample,c:&[FieldRef])->Result<Vec<f64>,String>{
-        Ok(c.iter().map(|f|self.delta.get(f).copied().unwrap_or(0.0)).collect())
-    }
+
+fn apply_commit(state: &mut TrajectoryState, report: &CallReport) -> Result<(), String> {
+    for &(field, value) in &report.committed { state.reveal(field, value)?; }
+    Ok(())
+}
+
+fn transition(
+    state: &mut TrajectoryState, law: &mut Law, births: &SlotBirthPlan,
+    threshold: f64, report: CallReport, releases: &[CoupledRelease],
+) -> Result<CallReport, String> {
+    let draw = law.draw();
+    let value = |field: FieldRef| if draw.facts[field.slot][0] == 0 {
+        FieldValue::Empty
+    } else {
+        FieldValue::Value(draw.facts[field.slot][field.field])
+    };
+    let marks = CoupledMarks::new(state, &draw, births, report, releases, value)?;
+    law.marked = marks.score_marks().iter().flat_map(CoupledMark::fields).collect();
+    let confidence = vec![law.proposal; marks.score_marks().len()];
+    let candidates = marks.rank(state.slots, confidence, value)?;
+    let delta = candidates.dependence_marks().iter().map(|mark| {
+        mark.fields().map(|field| law.delta.get(&field).copied().unwrap_or(0.0)).fold(0.0, f64::max)
+    }).collect::<Vec<_>>();
+    let report = candidates.plan_commit(&delta, threshold, releases, value)?;
+    apply_commit(state, &report)?;
+    Ok(report)
 }
 
 #[test]
@@ -46,12 +69,13 @@ fn coupled_release_keeps_supplied_values_and_stored_levels() {
     assert!(state.coupled_release(0, CoupledAction::ObjectPair).is_none());
     assert!(state.coupled_release(1, CoupledAction::SubjectPair).is_none());
     let before = state.condition();
-    assert!(state.release_coupled(&[CoupledAction::SubjectPair, CoupledAction::ObjectPair]).is_err());
+    assert!(state.coupled_release(1, CoupledAction::ObjectPair).is_none());
     assert_eq!(state.condition(), before);
-    assert!(state.remasked_values.is_empty());
 
     let level = state.reveal_level(at(0, 2));
-    let (report, releases) = state.release_coupled(&[CoupledAction::SubjectPair, CoupledAction::WholeFact]).unwrap();
+    let releases = [state.coupled_release(0, CoupledAction::SubjectPair).unwrap(),
+        state.coupled_release(1, CoupledAction::WholeFact).unwrap()];
+    let report = state.release_coupled(&releases);
     assert_eq!(releases[0].members, [false, false, true, false, false]);
     assert_eq!(releases[0].old, [None, None, Some(FieldValue::Value(8)), None, None]);
     assert_eq!(releases[1].members, [true; CHAIN_FIELDS]);
@@ -73,24 +97,26 @@ fn coupled_marks_wait_for_all_members_and_use_grouped_dependence() {
     // The subject end was already hidden and still takes part in the bundle's due check.
     state.reveal(at(0, 1), FieldValue::Value(7)).unwrap();
     state.reveal(at(1, 3), FieldValue::Value(9)).unwrap();
-    let actions = [CoupledAction::SubjectPair, CoupledAction::ObjectPair];
+    let releases = [state.coupled_release(0, CoupledAction::SubjectPair).unwrap(),
+        state.coupled_release(1, CoupledAction::ObjectPair).unwrap()];
     let law = Law::new(vec![[2, 17, 18, 19, 20], [2, 21, 22, 23, 24]]);
     let value = |field| law.value(&law.draw, field);
 
     let mut deferred = state.clone();
-    let (report, releases) = deferred.release_coupled(&actions).unwrap();
+    let report = deferred.release_coupled(&releases);
     let marks = CoupledMarks::new(&deferred, &law.draw, &plan(2, 0, 1.0, 0.5), report, &releases, value).unwrap();
     assert_eq!(marks.score_marks().len(), 1);
     assert_eq!((marks.score_marks()[0].slot, marks.score_marks()[0].unit), (1, UnitKind::ObjectPair));
     assert_eq!(marks.score_marks()[0].members, [false, false, false, true, true]);
 
-    let (report, releases) = state.release_coupled(&actions).unwrap();
+    let report = state.release_coupled(&releases);
     let marks = CoupledMarks::new(&state, &law.draw, &plan(2, 0, 1.0, 0.4), report, &releases, value).unwrap();
     assert_eq!(marks.score_marks().iter().map(|mark| mark.unit).collect::<Vec<_>>(),
         [UnitKind::SubjectPair, UnitKind::ObjectPair]);
     let candidates = marks.rank(2, vec![-0.1, -0.5], value).unwrap();
     assert_eq!(candidates.dependence_marks().len(), 2);
-    let report = candidates.commit(&mut state, &[0.9, 0.8], 0.05, value).unwrap();
+    let report = candidates.plan_commit(&[0.9, 0.8], 0.05, &releases, value).unwrap();
+    apply_commit(&mut state, &report).unwrap();
     assert_eq!(report.committed, [(at(1, 3), FieldValue::Value(23)), (at(1, 4), FieldValue::Value(24))]);
     assert_eq!((report.candidates, report.deferred, report.returned_changed), (2, 1, 1));
     assert_eq!((state.value(at(0, 1)), state.value(at(0, 2))), (None, None));
@@ -111,15 +137,19 @@ fn coupled_terminal_commits_one_complete_draw_for_both_same_and_changed_returns(
         ([0; CHAIN_FIELDS], 1, 0, 1),
     ] {
         let mut state = start.clone();
-        let (report, releases) = state.release_coupled(&[CoupledAction::WholeFact]).unwrap();
+        let releases = [state.coupled_release(0, CoupledAction::WholeFact).unwrap()];
+        let report = state.release_coupled(&releases);
         let mut law = Law::new(vec![fact]);
-        let draw = law.draw(&state.condition()).unwrap();
+        let draw = law.draw();
         let value = |field| law.value(&draw, field);
         let marks = CoupledMarks::new(&state, &draw, &terminal, report, &releases, value).unwrap();
         assert!(marks.score_marks().is_empty());
         let candidates = marks.rank(1, Vec::new(), value).unwrap();
         assert!(candidates.dependence_marks().is_empty());
-        let report = candidates.commit(&mut state, &[], f64::NAN, value).unwrap();
+        let report = candidates.plan_commit(&[], f64::NAN, &releases, value).unwrap();
+        apply_commit(&mut state, &report).unwrap();
+        assert_eq!(report.committed_same_units, usize::from(changed == 0));
+        assert_eq!(report.committed_changed_units, usize::from(changed != 0));
         assert_eq!((law.draws, report.returned_changed, report.returned_same, report.committed.len()),
             (1, changed, same, committed));
         assert_eq!(terminal.kind, OpeningKind::NaturalStop);
@@ -137,7 +167,8 @@ fn coupled_marks_reject_a_draw_that_conflicts_with_supplied_endpoints() {
     let mut rng = StdRng::seed_from_u64(30);
     let mut state = TrajectoryState::new(BTreeMap::from([(at(0, 1), FieldValue::Value(7))]), &mut rng).unwrap();
     state.reveal(at(0, RELATION), FieldValue::Value(2)).unwrap();
-    let (report, releases) = state.release_coupled(&[CoupledAction::WholeFact]).unwrap();
+    let releases = [state.coupled_release(0, CoupledAction::WholeFact).unwrap()];
+        let report = state.release_coupled(&releases);
     let law = Law::new(vec![[0; CHAIN_FIELDS]]);
     let value = |field| law.value(&law.draw, field);
     assert!(CoupledMarks::new(&state, &law.draw, &plan(1, 0, 1.0, 0.0), report, &releases, value).is_err());
@@ -152,7 +183,7 @@ fn zero_birth_stop_completes_an_actual_joint_draw() {
     let step=plan(0,0,1.0,0.0);
     state.append_births(&step,&mut rng).unwrap();
     let mut law=Law::new(Vec::new());
-    let report=reverse_call(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
+    let report=transition(&mut state,&mut law,&step,0.05,CallReport::default(),&[]).unwrap();
     assert_eq!((law.draws,state.slots,report.hidden),(1,0,0));
     assert_eq!(state.hidden_reveal_levels(),None);
 }
@@ -162,7 +193,7 @@ fn zero_birth_stop_completes_an_actual_joint_draw() {
 /// is then hidden input with its stored level unchanged, and returns another value when due;
 /// the reopened slot exposes its endpoints' stored levels again.
 #[test]
-fn h154_prepass_predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
+fn predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
     let mut rng=StdRng::seed_from_u64(21);
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
     assert!(state.reveal(at(0,2),FieldValue::Value(1)).is_err());
@@ -173,16 +204,15 @@ fn h154_prepass_predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
     assert!(closed.iter().all(|f|f.slot!=1)&&closed.iter().all(|f|f.slot!=0),"closed slots hold no hidden field");
     let level=state.reveal_level(at(1,0));
     let step=plan(3,1,0.5,1e-15);
-    let revisions=state.plan_revisions(&step,|field|{assert_eq!(field,at(1,0));3.0}).unwrap();
-    state.apply_revisions(&revisions);
+    let releases = [state.coupled_release(1, CoupledAction::WholeFact).unwrap()];
+    let revisions = state.release_coupled(&releases);
     assert_eq!(state.condition().empty_slots,BTreeSet::from([0]));
     assert_eq!(state.reveal_level(at(1,0)),level,"a revision keeps the stored level");
     assert!(state.hidden_fields().any(|f|f==at(1,1)),"the reopened slot's endpoints are hidden again");
     state.append_births(&step,&mut rng).unwrap();
     let mut law=Law::new(vec![[0;5],[3;5],[2;5],[0;5]]);
-    let report=reverse_call(&mut state,&mut law,&step,0.05,revisions).unwrap();
+    let report=transition(&mut state,&mut law,&step,0.05,revisions,&releases).unwrap();
     assert_eq!(report.remasked,[at(1,0)]);
-    assert_eq!(report.held_remask_logits,[(at(1,0),3.0)]);
     assert!(law.marked.contains(&at(1,0)),"the reopened field is due without a new draw");
     assert!(!law.marked.contains(&at(3,0))); // not closed at birth
     assert_eq!(report.returned_changed,1,"the current draw can replace EMPTY");
@@ -191,7 +221,7 @@ fn h154_prepass_predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
     assert_eq!(state.birth_levels,[1.0,1.0,1.0,0.5]);
     assert!(state.append_births(&step,&mut rng).is_err()); // no recycled IDs
     let step=plan(4,0,5e-16,0.0);
-    let last=reverse_call(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
+    let last=transition(&mut state,&mut law,&step,0.05,CallReport::default(),&[]).unwrap();
     assert_eq!(state.condition().empty_slots,BTreeSet::from([0,3]));
     assert_eq!(report.empty_commits+last.empty_commits,1);
 }
@@ -207,7 +237,7 @@ fn local_observation_conflicts_fail_for_both_supplied_and_predicted_fields() {
     }
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
     let mut bad=Law::new(vec![[1;5]]);
-    assert!(reverse_call(&mut state,&mut bad,&plan(1,0,1.0,0.0),0.05,CallReport::default()).is_err());
+    assert!(transition(&mut state,&mut bad,&plan(1,0,1.0,0.0),0.05,CallReport::default(),&[]).is_err());
 }
 
 /// H113 tests[0], check 1: the stored levels give the forward law. Midpoint grids over the draw's
@@ -263,7 +293,7 @@ fn stored_levels_give_the_forward_law_on_mixed_grids() {
     state.reveal_levels[0]=[0.5,f64::NAN,0.9,0.9,0.9];
     assert_eq!(state.hidden_reveal_levels(),Some((0.5,0.9)));
     let mut law=Law::new(vec![[1;5]]);
-    reverse_call(&mut state,&mut law,&plan(1,0,1.0,0.5),1e3,CallReport::default()).unwrap();
+    transition(&mut state,&mut law,&plan(1,0,1.0,0.5),1e3,CallReport::default(),&[]).unwrap();
     assert!(state.value(at(0,0)).is_some(),"a level equal to the next level is due");
 }
 
@@ -281,11 +311,11 @@ fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
     let step=plan(2,0,0.5,0.25);
     let mut law=Law::new(vec![[1;5];2]);
     law.delta.insert(at(0,0),0.9);law.delta.insert(at(1,0),0.8);
-    let report=reverse_call(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
+    let report=transition(&mut state,&mut law,&step,0.05,CallReport::default(),&[]).unwrap();
     assert_eq!((report.candidates,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"one fallback commits");
     assert_eq!(state.value(at(0,0)),None);
     let next=plan(2,0,0.25,0.125);
-    let report=reverse_call(&mut state,&mut law,&next,0.05,CallReport::default()).unwrap();
+    let report=transition(&mut state,&mut law,&next,0.05,CallReport::default(),&[]).unwrap();
     assert_eq!(report.due,1);
     assert!(law.marked.contains(&at(0,0)),"the deferred field is a candidate again");
     assert_eq!(state.reveal_level(at(0,0)),0.9);
@@ -314,17 +344,20 @@ fn h158_due_zero_range_uses_only_eligible_hidden_fields() {
 #[test]
 fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals() {
     struct Binary { rng:StdRng,p:f64 }
-    impl CallLaw for Binary {
-        fn draw(&mut self,c:&Condition)->Result<DocumentSample,String> {
-            let bit=c.values.values().next().copied().unwrap_or_else(||1+usize::from(self.rng.random::<f64>()<self.p));
-            Ok(DocumentSample{count:2,facts:vec![[bit;5];2],
-                endpoints:vec![[dre_relations::pointer::PointerEndpoint {token:bit,byte_offset:0};4];2]})
+    impl Binary {
+        fn advance(&mut self, state: &mut TrajectoryState, births: &SlotBirthPlan) {
+            let bit = state.condition().values.values().next().copied()
+                .unwrap_or_else(|| 1 + usize::from(self.rng.random::<f64>() < self.p));
+            let draw = DocumentSample { count: 2, facts: vec![[bit; 5]; 2],
+                endpoints: vec![[dre_relations::pointer::PointerEndpoint { token: bit, byte_offset: 0 }; 4]; 2] };
+            let value = |_| FieldValue::Value(bit);
+            let marks = CoupledMarks::new(state, &draw, births, CallReport::default(), &[], value).unwrap();
+            let scores = vec![0.0; marks.score_marks().len()];
+            let candidates = marks.rank(state.slots, scores, value).unwrap();
+            let delta = vec![0.0; candidates.dependence_marks().len()];
+            let report = candidates.plan_commit(&delta, 0.05, &[], value).unwrap();
+            apply_commit(state, &report).unwrap();
         }
-        fn value(&self,d:&DocumentSample,f:FieldRef)->FieldValue {FieldValue::Value(d.facts[f.slot][f.field])}
-        fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef])->Result<Vec<f64>,String> {
-            Ok(vec![0.;h.len()])
-        }
-        fn dependence(&mut self,_:&Condition,_:&DocumentSample,c:&[FieldRef])->Result<Vec<f64>,String>{Ok(vec![0.;c.len()])}
     }
     let mut law=Binary{rng:StdRng::seed_from_u64(43),p:0.25};let mut rng=StdRng::seed_from_u64(91);
     let initial=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
@@ -334,9 +367,9 @@ fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals
         let mut high=0;let draws=8192;
         for _ in 0..draws {
             let mut state=initial.clone();state.append_births(&birth,&mut rng).unwrap();law.p=0.25;
-            reverse_call(&mut state,&mut law,&first,0.05,CallReport::default()).unwrap();
+            law.advance(&mut state, &first);
             law.p=terminal_probability;
-            reverse_call(&mut state,&mut law,&last,0.05,CallReport::default()).unwrap();
+            law.advance(&mut state, &last);
             let bit=state.value(at(0,0)).unwrap();
             assert!((0..2).all(|s|(0..5).all(|f|state.value(at(s,f))==Some(bit))));
             high+=usize::from(bit==FieldValue::Value(2));

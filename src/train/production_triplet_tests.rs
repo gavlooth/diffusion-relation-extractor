@@ -10,138 +10,6 @@ fn example() -> (ProductionExample, RelationExtractorConfig) {
     super::super::exp004_tests::example()
 }
 
-#[test]
-fn h154_label_regression_complete_aliases_and_supplied_fields_cpu() {
-    use dre_relations::field_state::FieldConstraint;
-    let device = Device::ndarray();
-    let layout = DocumentLayout::one_document_per_row(&[4], 4);
-    let plan = SlotPlan::queries(&layout, &[vec![3]]).unwrap();
-    let context = SourcePointerContext::new(
-        &plan,
-        Tensor::zeros([1, 4, 2], &device),
-        &[SourcePointerDocument {
-            row: 0,
-            document: 0,
-            first_token: 0,
-            text: "abcd",
-            token_offsets: &[(0, 1), (1, 2), (2, 3), (3, 4)],
-        }],
-        Tensor::zeros([2], &device),
-    )
-    .unwrap();
-    let domains = RelationDomains::all(&plan, 3, 0, &device);
-    let reference = FieldReference::new(&plan, &context).unwrap();
-    let first = RawAlternative {
-        tokens: [1, 0, 0, 3, 3],
-        bytes: [0, 1, 0, 1],
-    };
-    let second = RawAlternative {
-        tokens: [1, 1, 1, 3, 3],
-        bytes: [0, 1, 0, 1],
-    };
-    let gold = test_gold([0, 1, 1], vec![first, second.clone()]);
-    let assignment = second.assignment();
-    let constraints = [
-        Some(FieldConstraint {
-            values: assignment.clone(),
-            known: [false, false, true, false, false],
-        }),
-        None,
-        None,
-    ];
-    let mut state = MaskedState::hidden(&plan, &domains, &reference, 3, 0)
-        .unwrap()
-        .with_supplied(&constraints, &reference, &domains)
-        .unwrap();
-    let canonical = state.canonical_assignment(0, &assignment).unwrap();
-    state.reveal(0, 0, 1).unwrap();
-    state.reveal(0, 1, canonical[1]).unwrap();
-    assert_eq!(
-        remask_targets(&state, 0, Some(&gold)).unwrap(),
-        [Some(false), Some(false), None, None, None]
-    );
-    // The impossible other reveal must not turn a correct boundary into a revision target.
-    state
-        .reveal(
-            0,
-            3,
-            reference
-                .canonical_index(
-                    0,
-                    PointerEndpoint {
-                        token: 2,
-                        byte_offset: 0,
-                    },
-                )
-                .unwrap(),
-        )
-        .unwrap();
-    assert_eq!(
-        remask_targets(&state, 0, Some(&gold)).unwrap(),
-        [Some(false), Some(false), None, Some(true), None]
-    );
-    state.reveal(1, 0, 1).unwrap();
-    state.reveal(2, 0, 0).unwrap();
-    assert_eq!(
-        remask_targets(&state, 1, None).unwrap(),
-        [Some(true), None, None, None, None]
-    );
-    assert_eq!(
-        remask_targets(&state, 2, None).unwrap(),
-        [Some(false), None, None, None, None]
-    );
-}
-
-#[test]
-fn remask_loss_has_opposing_gradients_only_on_labelled_reveals_cpu(){
-    let device=Device::ndarray().autodiff();
-    let targets=[[Some(true),Some(false),None,None,None],[None;CHAIN_FIELDS],
-        [None;CHAIN_FIELDS],[None;CHAIN_FIELDS]];
-    let logits=Tensor::<3>::zeros([2,2,CHAIN_FIELDS],&device).require_grad();
-    let loss=remask_loss(logits.clone(),&targets);
-    let values=host(loss.clone().inner());
-    assert!((values[0]-2.0_f32.ln()).abs()<1e-6);
-    assert_eq!(values[1],0.0);
-    let gradients=loss.sum().backward();
-    let gradient=host(logits.grad(&gradients).unwrap());
-    assert_eq!(&gradient[..2],&[-0.25,0.25]);
-    assert!(gradient[2..].iter().all(|&value|value==0.0));
-}
-
-#[test]
-fn wave4b_plain_pre_keeps_revision_parameter_gradients_cpu() {
-    use dre_relations::triplet_head::TripletDenoiserConfig;
-    let device=Device::cpu().autodiff();
-    device.seed(139);
-    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
-        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
-    let output_shape=head.remask_out.weight.dims();
-    head.remask_out.weight=burn::module::Param::from_tensor(Tensor::<2>::zeros(output_shape,&device).detach()).set_require_grad(true);
-    let state=shown_state(2,&[Some(RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}.assignment())],
-        &[[true,false,false,false,false]]).detached_for(false);
-    let plain=device.clone().without_autodiff();
-    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&plain);
-    let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();
-    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&plain);
-    let detached=head.valid();
-    let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
-        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)],
-    }],detached.pointer_head.none.val()).unwrap();
-    let cache=detached.prepare(features.clone(),features,None,&layout);
-    let domains=RelationDomains::all(&plan,2,1,&plain);
-    let definitions=Tensor::zeros([2,2],&plain);
-    let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,4).unwrap();
-    let (step,pass)=detached.step_with_count_inputs(&plan,&plan.tensors(&plain),&cache,&context,&definitions,&domains,
-        &state,state.reference(),1.0,&[prior],false).unwrap();
-    assert!(!step.hidden.device().is_autodiff());
-    let logits=head.remask_logits_for_owners(&step,&state,&pass.unwrap(),&state.held_rows(&step),&[0]).unwrap();
-    let gradients=remask_loss(logits,&[[Some(true),None,None,None,None]]).sum().backward();
-    let output_bias=head.remask_out.bias.as_ref().unwrap().val();
-    assert_eq!(host(output_bias.grad(&gradients).unwrap()),vec![-0.5,0.0,0.0,0.0,0.0]);
-    assert!(head.pointer_head.none.val().grad(&gradients).is_none());
-}
-
-
 /// H089 tier 1: own-state coverage is the forward branch's. A slot covers a fact when its revealed
 /// fields are consistent with one of the fact's aliases; one slot covers at most one fact; a
 /// revealed EMPTY or revealed-inconsistent slot covers nothing. A row with more hidden slots than
@@ -583,7 +451,7 @@ fn shown_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[boo
 }
 
 /// `shown_state` with the fields the caller supplies for each slot (`MaskedState::with_supplied`).
-fn supplied_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]],
+pub(super) fn supplied_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]],
     supplied:&[Option<dre_relations::field_state::FieldConstraint>])->MaskedState{
     let device=Device::cpu().autodiff();
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
@@ -595,91 +463,6 @@ fn supplied_state(labels:usize,assignments:&[Option<FieldAssignment>],reveal:&[[
     let reference=FieldReference::new(&plan,&context).unwrap();
     MaskedState::revealed(&plan,&domains,&reference,labels,labels-1,assignments,reveal).unwrap()
         .with_supplied(supplied,&reference,&domains).unwrap()
-}
-
-#[test]
-fn h154_label_regression_partial_placement_and_complete_witness_cpu() {
-    use dre_relations::field_state::FieldConstraint;
-    let alternative = |tokens| RawAlternative {
-        tokens,
-        bytes: [0, 1, 0, 1],
-    };
-    let gold = [test_gold([0, 1, 0], vec![alternative([0, 0, 0, 1, 1]), alternative([0, 0, 1, 1, 1])])];
-    let fact = gold[0].assignment(0);
-    let alias = gold[0].assignment(1);
-    let order = [(0, 0.5)];
-    let (seed, key) = (331, 7);
-    let unknown = FieldAssignment {
-        relation: 1,
-        endpoints: fact.endpoints,
-    };
-    let state = shown_state(3, &[Some(unknown)], &[[true; CHAIN_FIELDS]]);
-    let placed = placed_facts(&state, 0..1, &gold, &order, None, seed, key);
-    assert!(
-        matches!(placed[0], Some((0, _))),
-        "at capacity the content matcher uses the only slot"
-    );
-    let mut targets = [[None; CHAIN_FIELDS]; 1];
-    partial_remask_targets(&state, 0..1, &placed, &gold, &[], &mut targets).unwrap();
-    assert_eq!(
-        targets, [[None; CHAIN_FIELDS]; 1],
-        "an unknown partial fact stays unscored"
-    );
-
-    let relation = [true, false, false, false, false];
-    let state = shown_state(
-        3,
-        &[Some(fact.clone()), Some(fact.clone())],
-        &[relation, [true; CHAIN_FIELDS]],
-    );
-    let placed = placed_facts(&state, 0..2, &gold, &order, None, seed, key);
-    assert!(matches!(placed.as_slice(), [Some((0, _)), None]));
-    let mut targets = [[None; CHAIN_FIELDS]; 2];
-    partial_remask_targets(&state, 0..2, &placed, &gold, &[], &mut targets).unwrap();
-    assert_eq!(
-        targets,
-        [[Some(false), None, None, None, None], [None; CHAIN_FIELDS]],
-        "a partial assignment does not erase the sole complete witness"
-    );
-
-    let supplied = [
-        None,
-        None,
-        Some(FieldConstraint {
-            values: alias.clone(),
-            known: [false, false, false, true, false],
-        }),
-        None,
-    ];
-    let state = supplied_state(
-        3,
-        &[
-            Some(fact.clone()),
-            Some(fact),
-            Some(alias.clone()),
-            Some(alias),
-        ],
-        &[
-            relation,
-            [true; CHAIN_FIELDS],
-            [true; CHAIN_FIELDS],
-            relation,
-        ],
-        &supplied,
-    );
-    let placed = placed_facts(&state, 0..4, &gold, &order, None, seed, key);
-    let mut targets = [[None; CHAIN_FIELDS]; 4];
-    partial_remask_targets(&state, 0..4, &placed, &gold, &[], &mut targets).unwrap();
-    assert_eq!(
-        targets,
-        [
-            [Some(false), None, None, None, None],
-            [None; CHAIN_FIELDS],
-            [Some(true), Some(true), Some(true), None, Some(true)],
-            [None; CHAIN_FIELDS]
-        ],
-        "a complete alias repeats the protected witness, and a partial alias or supplied field is unscored"
-    );
 }
 
 #[test]
@@ -716,37 +499,10 @@ fn h154_label_regression_uses_final_augmenting_assignment_cpu() {
         vec![Some((1, 0)), Some((0, 0))],
         "augmentation moves the original keeper to fact 1"
     );
-    let mut targets = [[None; CHAIN_FIELDS]; 2];
-    partial_remask_targets(&state, 0..2, &placed, &gold, &[], &mut targets).unwrap();
-    assert_eq!(
-        targets,
-        [[None, Some(false), None, None, None], [None; CHAIN_FIELDS]],
-        "a supplied-only final assignment cannot establish that the generated field is wrong"
-    );
 }
 
 #[test]
-fn wave4b_partial_remask_labels_checked_and_invalid_spans_cpu() {
-    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
-    let subject=[point(0,0),point(0,1)];
-    let object=[point(1,0),point(1,1)];
-    let gold=[GoldTriplet::new([0,1,0],vec![subject],vec![object])];
-    let [ss,se]=subject;
-    let [os,oe]=object;
-    let assign=|relation,a,b|Some(FieldAssignment{relation,endpoints:[a,b,os,oe]});
-    let state=shown_state(3,&[assign(1,ss,se),assign(0,oe,ss),assign(0,ss,point(2,0)),assign(0,ss,oe)],
-        &[[true;CHAIN_FIELDS];4]);
-    let absent=[TupleSet{relations:vec![1],subjects:vec![subject],objects:vec![object]}];
-    let mut targets=[[None;CHAIN_FIELDS];4];
-    partial_remask_targets(&state,0..4,&[None;4],&gold,&absent,&mut targets).unwrap();
-    assert_eq!(targets[0],[Some(true);CHAIN_FIELDS]);
-    assert_eq!(targets[1],[None,Some(true),Some(true),None,None]);
-    assert_eq!(targets[2],[None,None,Some(true),None,None]);
-    assert_eq!(targets[3],[None,None,Some(true),None,None]);
-}
-
-#[test]
-fn wave4b_h154_complete_remask_targets_precede_newborn_displacement_cpu() {
+fn slot_growth_moves_owner_indices_and_preserves_supplied_fields_cpu() {
     use dre_relations::field_state::FieldConstraint;
     let device = Device::cpu();
     let layout = DocumentLayout::one_document_per_row(&[2, 2], 2);
@@ -810,10 +566,6 @@ fn wave4b_h154_complete_remask_targets_precede_newborn_displacement_cpu() {
         7,
     );
     assert_eq!(pre, vec![Some((0, 0))]);
-    assert_eq!(
-        remask_targets(&state, pre_owner, Some(&gold[0])).unwrap(),
-        [Some(false), Some(true), None, None, None]
-    );
     let expanded = state
         .expanded(&after, &after_domains, &after_reference)
         .unwrap();
@@ -846,22 +598,6 @@ fn wave4b_h154_complete_remask_targets_precede_newborn_displacement_cpu() {
         after.tokens(),
     ).unwrap();
     assert_eq!(content.joint.fields[0][0], FieldEvidence::Values(vec![1]));
-    let mut targets = [[None; CHAIN_FIELDS]; 2];
-    complete_remask_targets(
-        &state,
-        pre_owner..pre_owner+1,
-        &gold,
-        &mut targets[pre_owner..pre_owner + 1],
-    )
-    .unwrap();
-    assert_eq!(
-        targets,
-        [
-            [None; CHAIN_FIELDS],
-            [Some(false), Some(true), None, None, None]
-        ],
-        "the existing slot keeps its correct relation and reopens its wrong boundary"
-    );
 }
 
 /// H120: on a forward row the survivors hold the first slots in descending lifetime order, and
@@ -1119,14 +855,13 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
-    let (pre,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,std::slice::from_ref(&prior),true).unwrap();
+    let (pre,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,std::slice::from_ref(&prior)).unwrap();
     let plain_state=state.detached_for(false);
     let (plain,_)=head.valid().step_with_count_inputs(&plan,&plan.tensors(&device).without_autodiff(),
         &cache.without_autodiff(),&context.without_autodiff(),&relations.clone().inner(),&domains,
-        &plain_state,plain_state.reference(),1.0,&[prior],false).unwrap();
+        &plain_state,plain_state.reference(),1.0,std::slice::from_ref(&prior)).unwrap();
     assert_eq!(host(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().inner()),
         host(plain.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone()));
-    assert!(plain.remask_logits.is_none());
     let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,hidden_reveal_levels:None}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
     // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with
@@ -1194,11 +929,16 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let grads=GradientsParams::from_grads(count_nll.backward(),&head);
     let residual=host(grads.get::<2>(head.count_output.weight.id).expect("trusted pre-birth count reaches residual weights"));
     assert!(residual.iter().all(|v|v.is_finite()) && residual.iter().any(|&v|v!=0.0));
-    let revision=remask_loss(pre.remask_logits.unwrap(),&[[Some(true);CHAIN_FIELDS],[Some(false);CHAIN_FIELDS],[None;CHAIN_FIELDS]]);
-    let grads=revision.sum().backward();
+    let predictions=head.revision_for_owners(&plain,&plain_state,&[0,1],&[prior.clone()]).unwrap();
+    let loss=(predictions.gains.clone() - Tensor::<2>::ones([2,3],&device)).square().sum()
+        + predictions.strengths.sum();
+    let grads=loss.backward();
     assert!(pre.hidden.grad(&grads).is_none());
     let grads=GradientsParams::from_grads(grads,&head);
-    assert!(grads.get::<2>(head.remask_out.weight.id).is_some());
+    assert!(grads.get::<2>(head.revision_out.weight.id).is_some());
+    let bias=host(grads.get::<1>(head.revision_out.bias.as_ref().unwrap().id).unwrap());
+    assert_eq!(&bias[..3],&[-4.0;3]);
+    assert_eq!(&bias[3..],&[1.0;3]);
     assert!(grads.get::<2>(head.count_output.weight.id).is_none());
 }
 
@@ -1502,7 +1242,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false,None).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
@@ -1561,7 +1301,7 @@ fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false,None).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
@@ -1619,7 +1359,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
             relays_final:fixture_relays(&config,&placement,&device)};
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false,None).unwrap()
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false).unwrap()
     };
     let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
     let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
@@ -1831,7 +1571,7 @@ impl MixedFixture {
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
         device.seed(draws);
         rollout(&self.model,&self.config,examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,
-            encoded,relations,tokens,false,None).unwrap()
+            encoded,relations,tokens,false).unwrap()
     }
 }
 
@@ -1869,8 +1609,8 @@ fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
         FULL_EXPOSURE_REFERENCE.with(|reference| reference.set(false));
         (objective, shapes, state)
     };
-    let (expected, full, (old, held_old)) = run(true);
-    let (actual, compact, (new, held_new)) = run(false);
+    let (expected, full, old) = run(true);
+    let (actual, compact, new) = run(false);
     assert_eq!(compact[0], (true, vec![0, 2], 0));
     assert!(full[0].2 > 0, "the full reference must include the forward survivor");
     assert!(compact.iter().any(|(before, active, width)| !before && !active.is_empty() && *width > 0));
@@ -1878,7 +1618,6 @@ fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
     assert!(compact.iter().any(|(_, active, _)| active.len() < 2), "test must retire an own row");
     assert_eq!(old.revealed_indices(), new.revealed_indices());
     assert_eq!(old.supplied_indices(), new.supplied_indices());
-    assert_eq!(held_old.held, held_new.held);
     assert_eq!(expected.slots, actual.slots);
 
     let check = Mismatches::new(2e-5);
@@ -1895,32 +1634,6 @@ fn active_own_exposure_matches_full_batch_state_loss_and_gradients_cpu() {
     }
     check.close(&host(old_mask.byte.clone()), &host(new_mask.byte.clone()), "soft-mask bytes");
 
-    let compare_held = |left: &Tensor<3>, right: &Tensor<3>, field: usize| {
-        let [_, queries, width] = left.dims();
-        assert_eq!(left.dims(), right.dims());
-        let (left, right) = (host(left.clone()), host(right.clone()));
-        for (row, fields) in held_old.held.iter().enumerate() {
-            for (slot, &flags) in fields.iter().enumerate() {
-                if !flags[field] { continue; }
-                let offset = (row * queries + slot) * width;
-                let (a, b) = (&left[offset..offset+width], &right[offset..offset+width]);
-                let finite = a.iter().zip(b).filter_map(|(&a, &b)| {
-                    if a.is_finite() && b.is_finite() { Some((a, b)) } else { assert_eq!(a, b); None }
-                }).unzip::<_, _, Vec<_>, Vec<_>>();
-                check.close(&finite.0, &finite.1, "saved held law");
-            }
-        }
-    };
-    compare_held(&held_old.relation, &held_new.relation, 0);
-    for field in 0..4 {
-        compare_held(&held_old.endpoints[field], &held_new.endpoints[field], field+1);
-        compare_held(&held_old.byte_queries[field], &held_new.byte_queries[field], field+1);
-    }
-    match (held_old.byte_sums, held_new.byte_sums) {
-        (Some(old), Some(new)) => for field in 0..4 { compare_held(&old[field], &new[field], field+1); },
-        (None, None) => (),
-        _ => panic!("held byte law inventory differs"),
-    }
     check.close(&host(expected.total.inner()), &host(actual.total.inner()), "total loss");
     check.close(&expected.denoising_metrics, &actual.denoising_metrics, "denoising metrics");
     check.close(&host(expected.relation_gradient.unwrap()), &host(actual.relation_gradient.unwrap()), "relation input gradient");
@@ -1989,53 +1702,6 @@ fn relations_once_per_update_equal_a_pass_per_microbatch_gpu(){
     relations_once_per_update_equal_a_pass_per_microbatch(dre_core::gpu_device().autodiff(),true);
 }
 
-/// The refinement call on its listed documents (`ChainCall::documents_subset`) gives the training
-/// objective of the whole call it replaced (`extract::EVERY_DOCUMENT`): one microbatch of the mixed
-/// fixture, one document per row, whose own rows run their exposure calls beside the forward rows
-/// (never listed) and stop at different calls. The same device seed on both sides; the total, every
-/// metric, every parameter's gradient and the circuit flows at 1e-5.
-fn listed_documents_objective_equals_the_whole_call(device:Device){
-    use DenoisingMetric as M;
-    let fixture=MixedFixture::new(device.clone());
-    let relations=Tensor::<2>::random([fixture.config.ontology.labels.len(),fixture.config.denoiser.hidden],
-        burn::tensor::Distribution::Normal(0.0,0.02),&device);
-    let run=|every:bool|{
-        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(every));
-        let objective=fixture.run((0..fixture.examples.len()).map(|document|vec![document]).collect(),2,4,relations.clone(),11);
-        crate::extract::EVERY_DOCUMENT.with(|cell|cell.set(false));
-        objective
-    };
-    let (whole,listed)=(run(true),run(false));
-    let mismatches=Mismatches::new(1e-5);
-    mismatches.close(&host(whole.total.clone().inner()),&host(listed.total.clone().inner()),"total");
-    let metrics=whole.denoising_metrics;
-    mismatches.close(&metrics,&listed.denoising_metrics,"metrics");
-    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
-    assert!(metrics[M::DetachedPasses as usize]>0.0,"own documents run detached exposure");
-    let flows=|objective:&JointObjective|objective.circuit_flows.as_ref().map(|flows|{
-        let set=|set:&dre_relations::chain_circuit::FlowSet|[host(set.initial.clone()),host(set.transition.clone())].concat();
-        ([set(&flows.flows.positive),set(&flows.flows.negative),set(&flows.reach)].concat(),flows.documents,flows.targets)
-    }).expect("scored documents have flows");
-    let (whole_flows,listed_flows)=(flows(&whole),flows(&listed));
-    mismatches.close(&whole_flows.0,&listed_flows.0,"circuit flows");
-    assert_eq!((whole_flows.1,whole_flows.2),(listed_flows.1,listed_flows.2));
-    let gradients=|objective:&JointObjective|parameter_gradients(&fixture.model,&[objective.gradients.as_ref().expect("an attached objective has gradients")]);
-    let compared=mismatches.gradients(&gradients(&whole),&gradients(&listed));
-    mismatches.assert_none(compared);
-}
-
-#[test]
-fn listed_documents_objective_equals_the_whole_call_cpu(){
-    listed_documents_objective_equals_the_whole_call(Device::cpu().autodiff());
-}
-
-#[test]
-fn listed_documents_objective_equals_the_whole_call_gpu(){
-    listed_documents_objective_equals_the_whole_call(dre_core::gpu_device().autodiff());
-}
-
-/// During the warm-up updates no occurrence takes its own trajectory; outside them the choice is
-/// exactly today's draw `< 0.5` for every key. An update at probability 0 runs only forward rows.
 #[test]
 fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu(){
     use crate::train::production_loop::ProductionOptions;
@@ -2072,7 +1738,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false,None).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
@@ -2142,7 +1808,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
         let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
         let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
-            encoded,relations.clone(),tokens,read,None).unwrap()
+            encoded,relations.clone(),tokens,read).unwrap()
     };
     let (plain,read)=(run(false),run(true));
     assert!(plain.count_states.is_empty());
@@ -2191,6 +1857,25 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
     let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:fixture_relays(&config,&plan.placement,&device)};
     let capped=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
-        encoded,relations.clone(),tokens,true,None).unwrap();
+        encoded,relations.clone(),tokens,true).unwrap();
     assert!(capped.count_states.iter().all(|state|state.call<=1),"a capped rollout stops at its cap");
+}
+
+#[test]
+fn detached_natural_stop_parks_for_one_attached_terminal_draw_cpu(){
+    let device=Device::cpu().autodiff();
+    let mut fixture=MixedFixture::with_small_heads(device.clone(),true);
+    fixture.seed=(0..100_000).find(|&seed| {
+        let key=source_key(&fixture.examples[0],0,0,seed);
+        own_trajectory(0.5,seed,key) && indexed_uniform(seed,key,0,0,0,TIME_PURPOSE)<0.001
+    }).expect("one own document with a late sampled level");
+    let relations=Tensor::<2>::zeros([fixture.config.ontology.labels.len(),fixture.config.denoiser.hidden],&device);
+    TERMINAL_REPLAY.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+    let objective=fixture.run(vec![vec![0]],1,16,relations,29);
+    let transitions=TERMINAL_REPLAY.with(|trace|trace.borrow_mut().take().unwrap());
+    assert_eq!(transitions.len(),2,"one detached park and one attached terminal draw: {transitions:?}");
+    assert!(!transitions[0].0 && transitions[1].0);
+    assert_eq!(transitions[0].1,transitions[1].1);
+    assert!(transitions[0].1.level>0.0);
+    assert!(objective.denoising_metrics[DenoisingMetric::RevisionInterventions as usize]>0.0);
 }

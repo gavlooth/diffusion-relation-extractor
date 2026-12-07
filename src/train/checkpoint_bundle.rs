@@ -532,6 +532,15 @@ pub(crate) fn validate_native_circuit_momentum(tensors:&[burn::store::burn_pack:
 /// Training alone requires checked optimizer/resume files and a matching global cursor.
 pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     -> Result<super::production_checkpoint::ResumeState,BundleError> {
+    if manifest.ablation_switches.get("model").map(String::as_str)!=Some(crate::config::TRIPLET_MODEL) {
+        return Err(BundleError::Format("training resumes only from the current model identity".into()));
+    }
+    verify_native_training_payload(dir,manifest)
+}
+
+/// Verify the current training-payload format after the caller has checked its model identity.
+pub(crate) fn verify_native_training_payload(dir:&Path,manifest:&BundleManifest)
+    -> Result<super::production_checkpoint::ResumeState,BundleError> {
     use burn::store::burn_pack::Reader;
     use super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE,OPTIMIZER_INVENTORY_FILE,read_resume};
     for required in [OPTIMIZER_FILE,RESUME_FILE] {
@@ -550,39 +559,33 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     let paths = optimizer.metadata().clone();
     let scalars = optimizer.scalars().clone();
     let moments = optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
-    let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
-    match model_identity {
-        Some(identity) if identity==crate::config::TRIPLET_MODEL => {
-            if manifest.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)
-                !=Some(crate::config::CIRCUIT_OPTIMIZER_POLICY) {
-                return Err(BundleError::Format("native intrinsic optimizer identity differs".into()));
-            }
-            if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
-                return Err(BundleError::Format("native selection score identity differs".into()));
-            }
-            validate_native_optimizer_inventory(&model,&moments,&paths,&scalars)?;
-            if !manifest.files.iter().any(|entry|entry.file==OPTIMIZER_INVENTORY_FILE) {
-                return Err(BundleError::Format("native training bundle lacks checksummed optimizer inventory".into()));
-            }
-            let receipt_path=dir.join(OPTIMIZER_INVENTORY_FILE);
-            let receipt:serde_json::Value=serde_json::from_slice(&std::fs::read(&receipt_path).map_err(io(&receipt_path))?)
-                .map_err(|error|BundleError::Json(receipt_path,error.to_string()))?;
-            let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
-                .expect("validated optimizer member").sha256;
-            if receipt!=super::production_checkpoint::optimizer_inventory_receipt(&model,&paths,&scalars,optimizer_sha256)? {
-                return Err(BundleError::Format("native mixed optimizer inventory differs from its checksummed receipt".into()));
-            }
-            let momentum_file=super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE;
-            if !manifest.files.iter().any(|entry|entry.file==momentum_file) {
-                return Err(BundleError::Format("native training bundle lacks checksummed circuit momentum".into()));
-            }
-            let momentum=Reader::from_file_exact(dir.join(momentum_file))
-                .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
-            let states=model.iter().find(|tensor|tensor.name==INTRINSIC_PARAMETERS[0]).expect("validated native initial").shape[0];
-            validate_native_circuit_momentum(&momentum,states)?;
-        },
-        _ => return Err(BundleError::Format("training resumes only from the current model identity".into())),
+    if manifest.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)
+        !=Some(crate::config::CIRCUIT_OPTIMIZER_POLICY) {
+        return Err(BundleError::Format("native intrinsic optimizer identity differs".into()));
     }
+    if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
+        return Err(BundleError::Format("native selection score identity differs".into()));
+    }
+    validate_native_optimizer_inventory(&model,&moments,&paths,&scalars)?;
+    if !manifest.files.iter().any(|entry|entry.file==OPTIMIZER_INVENTORY_FILE) {
+        return Err(BundleError::Format("native training bundle lacks checksummed optimizer inventory".into()));
+    }
+    let receipt_path=dir.join(OPTIMIZER_INVENTORY_FILE);
+    let receipt:serde_json::Value=serde_json::from_slice(&std::fs::read(&receipt_path).map_err(io(&receipt_path))?)
+        .map_err(|error|BundleError::Json(receipt_path,error.to_string()))?;
+    let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
+        .expect("validated optimizer member").sha256;
+    if receipt!=super::production_checkpoint::optimizer_inventory_receipt(&model,&paths,&scalars,optimizer_sha256)? {
+        return Err(BundleError::Format("native mixed optimizer inventory differs from its checksummed receipt".into()));
+    }
+    let momentum_file=super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE;
+    if !manifest.files.iter().any(|entry|entry.file==momentum_file) {
+        return Err(BundleError::Format("native training bundle lacks checksummed circuit momentum".into()));
+    }
+    let momentum=Reader::from_file_exact(dir.join(momentum_file))
+        .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+    let states=model.iter().find(|tensor|tensor.name==INTRINSIC_PARAMETERS[0]).expect("validated native initial").shape[0];
+    validate_native_circuit_momentum(&momentum,states)?;
     Ok(resume)
 }
 
