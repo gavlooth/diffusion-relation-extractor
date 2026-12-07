@@ -1,10 +1,13 @@
+use std::collections::BTreeSet;
+
 use burn::prelude::*;
 use dre_core::{BatchLayout, DocumentLayout};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde_json::{Value, json};
 
 use crate::chain_circuit::{
-    CHAIN_FIELDS, ChainDocument, ChainEvidence, ChainSample, FieldEvidence, RELATION, TupleSet,
+    CHAIN_FIELDS, ChainDocument, ChainEvidence, ChainSample, FieldEvidence, HeldFieldLaws,
+    RELATION, TupleSet,
 };
 use crate::field_state::{FieldAssignment, FieldConstraint, FieldReference, MaskedState};
 use crate::plan::{SlotPlan, SlotTensors, float};
@@ -455,6 +458,55 @@ impl Fixture {
         }
         let reduced = self.released_evidence(&state, &pinned, &actions);
         Ok((state, step, pinned, reduced, actions, requested))
+    }
+
+    pub(super) fn select_held_laws(
+        &self,
+        held_laws: Vec<HeldFieldLaws>,
+        requested: &[Vec<[bool; CHAIN_FIELDS]>],
+    ) -> Result<Vec<HeldFieldLaws>, String> {
+        let mut reopened: [BTreeSet<usize>; CHAIN_FIELDS] = Default::default();
+        for (flags, owners) in requested.iter().zip(&self.owners) {
+            for (slot_flags, &owner) in flags.iter().zip(owners) {
+                for (field, &flag) in slot_flags.iter().enumerate() {
+                    if flag {
+                        reopened[field].insert(owner);
+                    }
+                }
+            }
+        }
+        let mut laws = Vec::new();
+        for mut law in held_laws {
+            if reopened[law.field].is_empty() {
+                continue;
+            }
+            let (indices, selected): (Vec<_>, Vec<_>) = law
+                .owners
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, owner)| reopened[law.field].remove(&owner))
+                .map(|(offset, owner)| (offset as i32, owner))
+                .unzip();
+            if indices.is_empty() {
+                continue;
+            }
+            if indices.len() != law.owners.len() {
+                let count = indices.len();
+                let at = Tensor::<1, Int>::from_data(
+                    TensorData::new(indices, [count]),
+                    &law.log_mass.device(),
+                );
+                law.owners = selected;
+                law.log_mass = law.log_mass.select(0, at.clone());
+                law.log_aliases = law.log_aliases.map(|aliases| aliases.select(0, at));
+            }
+            laws.push(law);
+        }
+        if reopened.iter().any(|owners| !owners.is_empty()) {
+            return Err("a reopened field is missing its held law".into());
+        }
+        Ok(laws)
     }
 
     pub(super) fn released_evidence(

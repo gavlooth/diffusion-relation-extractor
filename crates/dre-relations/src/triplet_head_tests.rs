@@ -409,7 +409,7 @@ fn remask_logits_start_near_zero_and_reuse_the_preopening_posterior_cpu() {
     let scores=revised.call.held_log_probabilities(&pass,&held).unwrap();
     assert_eq!(scores[0][0],[None;CHAIN_FIELDS]);
     assert!(scores[0][1][0].is_some_and(|score|score.is_finite()&&score<=0.0));
-    let pair=held_margin_pairs(&revised,&hidden,&pass,&held,Some(&[1])).unwrap()[CHAIN_FIELDS].unwrap();
+    let pair=held_margin_pairs(&revised,&hidden,&pass,&held,Some(&[1]),None).unwrap().0[CHAIN_FIELDS].unwrap();
     assert!((f64::from(pair.0)-scores[0][1][0].unwrap()).abs()<1e-5);
     let from_step=revised.own_canonical_marginals(&hidden,&reference).unwrap();
     let kept=revised.own_posterior.as_ref().expect("pre-opening posterior");
@@ -450,7 +450,7 @@ fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
     });
     let selected = [1,4];
     let score = float(vec![0.0,1.0,0.0,0.0,-1.0,0.0], [2,3,1], &device);
-    let run = |compact| {
+    let run = |compact, dense_reference| {
         let head = head.clone().fork(&device);
         let context = SourcePointerContext::new(&plan, source.clone(), &[
             crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
@@ -466,13 +466,54 @@ fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
         state.reveal(0,0,1).unwrap();
         state.reveal(1,0,0).unwrap();
         state.reveal(4,0,1).unwrap();
-        let pre = if compact {
+        for owner in selected {
+            for (endpoint,byte) in [1,2,0,1].into_iter().enumerate() {
+                state.reveal(owner,endpoint+1,reference.boundary_index(owner,byte).unwrap()).unwrap();
+            }
+        }
+        let (pre,pass) = if dense_reference {
+            head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,
+                &state,&reference,1.0,&priors,false)
+        } else if compact {
             head.step_with_count_inputs_for_remask_owners(&plan,&slots,&cache,&context,&relations,&domains,
                 &state,&reference,1.0,&priors,&selected)
         } else {
             head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,1.0,&priors,true)
-        }.unwrap().0;
-        let logits = pre.remask_logits.unwrap();
+        }.unwrap();
+        let logits = if dense_reference {
+            let held=state.held_rows(&pre);
+            let [rows,queries,_]=pre.hidden.dims();
+            let mut at=held.held.clone();
+            let mut owners=Vec::new();
+            for (document,flags) in pre.call.documents().iter().zip(&mut at) {
+                let mut selected_owners=Vec::new();
+                for (&slot,flags) in document.slots.iter().zip(flags) {
+                    let owner=document.row*queries+slot;
+                    if !selected.contains(&owner) {flags.fill(false);}
+                    selected_owners.push(owner);
+                }
+                owners.push(selected_owners);
+            }
+            let mut pairs=vec![None;rows*queries*CHAIN_FIELDS];
+            for (field,laws) in pass.unwrap().left_out_canonical_marginals(&at,&held,&reference).unwrap() {
+                let log_mass=if field==RELATION {&laws.log_relation} else {&laws.log_endpoints[field-1]};
+                let width=log_mass.dims()[2];
+                let values=values(log_mass);
+                for (flags,owners) in at.iter().zip(&owners) {
+                    for (flags,&owner) in flags.iter().zip(owners) {
+                        if !flags[field] {continue;}
+                        let held=state.revealed_indices()[owner][field].unwrap();
+                        let row=&values[owner*width..(owner+1)*width];
+                        let alternative=row.iter().copied().enumerate().filter(|&(value,_)|value!=held)
+                            .map(|(_,mass)|mass).fold(f32::NEG_INFINITY,f32::max);
+                        pairs[owner*CHAIN_FIELDS+field]=Some((row[held],alternative));
+                    }
+                }
+            }
+            head.remask_logits_from_pairs(&pre,&state,Some(&selected),pairs).unwrap()
+        } else {
+            pre.remask_logits.unwrap()
+        };
         assert_eq!(logits.dims(),[2,3,CHAIN_FIELDS]);
         let logits_host = values(&logits);
         let laws = pre.missing_count_laws.unwrap();
@@ -488,8 +529,16 @@ fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
         (logits_host,count_host,gradients)
     };
 
-    let (full,full_counts,full_gradients) = run(false);
-    let (compact,compact_counts,compact_gradients) = run(true);
+    let (full,full_counts,full_gradients) = run(false,false);
+    let (compact,compact_counts,compact_gradients) = run(true,false);
+    let (dense,dense_counts,dense_gradients) = run(true,true);
+    let close_dense = |name: &str, actual: &[f32], expected: &[f32]| {
+        assert_eq!(actual.len(), expected.len(), "{name} shape");
+        for (index, (&a, &b)) in actual.iter().zip(expected).enumerate() {
+            assert!(a == b || (a - b).abs() <= 1e-5, "{name}[{index}]: {a} vs {b}");
+        }
+    };
+    close_dense("dense reference revision logits",&compact,&dense);
     for (owner,(actual,expected)) in compact.chunks_exact(CHAIN_FIELDS).zip(full.chunks_exact(CHAIN_FIELDS)).enumerate() {
         if selected.contains(&owner) {
             close_named("selected revision logits",actual,expected,1e-6);
@@ -499,10 +548,15 @@ fn selected_remask_owners_match_full_logits_and_gradients_cpu() {
         }
     }
     assert_eq!(compact_counts,full_counts);
+    assert_eq!(compact_counts,dense_counts);
     for ((weights,bias),(expected_weights,expected_bias)) in compact_gradients.iter().zip(&full_gradients) {
         assert!(weights.iter().all(|weight| weight.is_finite()) && weights.iter().any(|&weight| weight != 0.0));
         close_named("weight gradient",weights,expected_weights,1e-5);
         close_named("bias gradient",bias,expected_bias,1e-5);
+    }
+    for ((weights,bias),(expected_weights,expected_bias)) in compact_gradients.iter().zip(&dense_gradients) {
+        close_dense("dense reference weight gradient",weights,expected_weights);
+        close_dense("dense reference bias gradient",bias,expected_bias);
     }
 }
 
@@ -520,8 +574,9 @@ fn remask_warm_start_tensor_paths_and_shapes_cpu() {
     model.save_into(&mut store).unwrap();
     let tensors=Reader::from_bytes(store.get_bytes().unwrap()).unwrap().into_tensors().unwrap();
     let shapes=tensors.iter().map(|tensor|(tensor.name.as_str(),tensor.shape.to_vec())).collect::<BTreeMap<_,_>>();
+    // H154 adds two inputs for each of the five fields to H139's original width.
     assert_eq!(shapes,BTreeMap::from([
-        ("denoiser.remask_in.weight",vec![547,1024]),("denoiser.remask_in.bias",vec![1024]),
+        ("denoiser.remask_in.weight",vec![557,1024]),("denoiser.remask_in.bias",vec![1024]),
         ("denoiser.remask_hidden.weight",vec![1024,1024]),("denoiser.remask_hidden.bias",vec![1024]),
         ("denoiser.remask_out.weight",vec![1024,5]),("denoiser.remask_out.bias",vec![5]),
     ]));
@@ -1381,7 +1436,7 @@ fn h154_features_held_endpoint_margin_sums_boundary_aliases_cpu() {
     let next=step(&hidden);
     let held=hidden.held_rows(&next);
     let pass=next.call.condition_pass(&hidden.to_chain_evidence(next.call.documents()));
-    let features=held_margin_pairs(&next,&hidden,&pass,&held,Some(&[1])).unwrap();
+    let (features,_)=held_margin_pairs(&next,&hidden,&pass,&held,Some(&[1]),None).unwrap();
     let (_,law)=pass.left_out_canonical_marginals(&held.held,&held,&reference).unwrap().remove(0);
     let [_,_,tokens,classes]=law.log_aliases[0].dims();
     let aliases=values(&law.log_aliases[0]);

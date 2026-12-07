@@ -219,16 +219,17 @@ pub(super) fn measure_case(
         Ok(pre.call.condition_pass(&pinned))
     })?;
     let held = original.held_rows(&pre);
-    let old_output = time.run("baseline_held_margin_and_revision", || {
+    let eligible = vec![true; pre.call.documents().len()];
+    let (old_output, held_laws) = time.run("baseline_held_margin_and_revision", || {
         fixture
             .baseline_head
-            .remask_logits(&pre, &original, &prepass, &held)
+            .remask_logits_with_held_laws(&pre, &original, &prepass, &held, &eligible)
     })?;
     drop(time.run("baseline_revision_backward", || {
         Ok(old_output.mean().backward())
     })?);
     drop(time.run("baseline_leave_one_out", || {
-        prepass.left_out_canonical_marginals(&requested, &held, &fixture.reference)
+        fixture.select_held_laws(held_laws, &requested)
     })?);
     drop(held);
     drop(prepass);

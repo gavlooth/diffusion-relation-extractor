@@ -3,7 +3,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,HashMap}, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
-use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,EndpointLogFactors,FieldEvidence,HeldRows};
+use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,EndpointLogFactors,FieldEvidence,HeldFieldLaws,HeldRows};
 use crate::relation_domains::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
@@ -701,7 +701,7 @@ impl MaskedState {
     /// (`left_out`: per field index, the rows of the canonical held-row leave-one-out and the
     /// owners re-masked there; S1 Algorithm 2 line 6). Other rows keep their held rows and soft
     /// mask. Rows of fields that stay revealed are never read (λ is zero at revealed fields).
-    pub fn record_call(&mut self,step:&TripletStep,marginals:&CanonicalFieldMarginals,left_out:&[(usize,CanonicalFieldMarginals,Vec<usize>)],rows:&[usize]) {
+    pub fn record_call(&mut self,step:&TripletStep,marginals:&CanonicalFieldMarginals,left_out:&[HeldFieldLaws],rows:&[usize]) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];let owners=batch*queries;
         let device=step.hidden.device();
         let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|
@@ -724,12 +724,8 @@ impl MaskedState {
         self.held_byte_sums=step.call.byte_sums().map(|sums|std::array::from_fn(|field|
             keep(detach(sums[field].clone()),old.as_ref().map(|old|old[field].clone()),field+1)));
         for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
-        let mut next=step.soft_mask(marginals,&self.reference);
-        for (field,laws,remasked) in left_out {
-            let mut replace=vec![[false;5];owners];
-            for &owner in remasked { replace[owner][*field]=true; }
-            next=next.with_rows_of(&step.soft_mask(laws,&self.reference),&replace);
-        }
+        let next=step.replace_soft_mask_rows(step.soft_mask(marginals,&self.reference),left_out,&self.reference)
+            .expect("recorded replacement rows match the call");
         self.set_soft_mask_rows(next,rows);
     }
     /// Per-document held rows for the current step's circuit. When no field has ever been
@@ -915,6 +911,99 @@ mod tests {
         (plan,domains,reference,vec![a,b,c,None],context)
     }
     fn values<const D:usize>(value:Tensor<D>)->Vec<f32> {value.inner().to_data().try_to_vec_as::<f32>().unwrap()}
+
+    #[test]
+    fn sparse_soft_mask_rows_match_dense_feedback_cpu() {
+        let device=Device::ndarray();
+        let (_,_,reference,_,mut context)=fixture(&device);
+        let (batch,queries,owners)=(2,2,4);
+        let width=context.none+1;
+        let classes=context.byte_classes;
+        let support=reference.maximum_support();
+        context.values=float(vec![0.3,-1.7,0.0,2.1,0.8,0.0],[batch,width,1],&device);
+        let marginals=|changed:bool| {
+            let relations=(0..owners).flat_map(|owner| {
+                let mut weights=[0.0f32;5];
+                for (value,weight) in weights.iter_mut().enumerate() {
+                    if reference.owner_slot(owner).is_some(){
+                        *weight=(1+owner+(value+usize::from(changed))%5) as f32;
+                    }
+                }
+                let sum=weights.iter().sum::<f32>().max(1.0);
+                weights.map(|weight|(weight/sum).ln())
+            }).collect();
+            let endpoints=std::array::from_fn::<_,4,_>(|field| {
+                let mut aliases=vec![f32::NEG_INFINITY;owners*width*classes];
+                let mut inactive=vec![f32::NEG_INFINITY;owners];
+                for (owner,inactive) in inactive.iter_mut().enumerate() {
+                    if reference.owner_slot(owner).is_none(){continue;}
+                    let points=reference.legal_pairs(owner);
+                    let weights=(0..points.len()).map(|i|(1+(i+field+usize::from(changed))%points.len()) as f32)
+                        .collect::<Vec<_>>();
+                    let sum=weights.iter().sum::<f32>();
+                    let mass=if owner==2&&field==3&&changed {1.0f32} else if changed {0.24} else {0.09};
+                    *inactive=mass.ln();
+                    for (&point,weight) in points.iter().zip(weights) {
+                        aliases[(owner*width+point.token)*classes+point.byte_offset]=((1.0-mass)*weight/sum).ln();
+                    }
+                }
+                let aliases=float(aliases,[batch,queries,width,classes],&device);
+                let canonical=reference.canonical_log_mass(aliases.clone(),float(inactive,[batch,queries,1],&device)).unwrap();
+                (canonical,aliases)
+            });
+            CanonicalFieldMarginals {
+                log_relation:float(relations,[batch,queries,5],&device),
+                log_endpoints:endpoints.clone().map(|(log,_)|log),
+                log_aliases:endpoints.map(|(_,aliases)|aliases),
+            }
+        };
+        let first=SoftMask::from_canonical(&marginals(false),&reference,&context);
+        let revised=marginals(true);
+        let dense=SoftMask::from_canonical(&revised,&reference,&context);
+        let requests=[&[2,0][..],&[1,2],&[0],&[2,1],&[0,2]];
+        let mut flags=vec![[false;5];owners];
+        let laws=requests.iter().enumerate().map(|(field,&selected)| {
+            for &owner in selected { flags[owner][field]=true; }
+            let at=int(selected.iter().map(|&owner|owner as i32).collect(),[selected.len()],&device);
+            let log_mass=if field==0 {
+                revised.log_relation.clone().reshape([owners,5]).select(0,at)
+            } else {
+                revised.log_endpoints[field-1].clone().reshape([owners,support]).select(0,at)
+            };
+            let log_aliases=(field!=0).then(||{
+                let raw=values(revised.log_aliases[field-1].clone());
+                let max=selected.iter().map(|&owner|reference.legal_pairs(owner).len()).max().unwrap();
+                let mut masses=Vec::new();
+                for &owner in selected {
+                    let start=masses.len();
+                    masses.extend(reference.legal_pairs(owner).iter()
+                        .map(|&point|raw[(owner*width+point.token)*classes+point.byte_offset]));
+                    masses.resize(start+max,f32::NEG_INFINITY);
+                }
+                float(masses,[selected.len(),max],&device)
+            });
+            HeldFieldLaws{field,owners:selected.to_vec(),log_mass,log_aliases}
+        }).collect::<Vec<_>>();
+        let expected=first.with_rows_of(&dense,&flags);
+        let actual=first.replace_canonical_rows(&laws,&reference,&context).unwrap();
+        let compare=|name:&str,a:Vec<f32>,b:Vec<f32>|{
+            assert_eq!(a.len(),b.len(),"{name}");
+            for (index,(a,b)) in a.into_iter().zip(b).enumerate() {
+                assert!(a==b||(a-b).abs()<=1e-5,"{name}[{index}] = {a}, expected {b}");
+            }
+        };
+        compare("relation",values(actual.relation),values(expected.relation));
+        compare("relation evidence",values(actual.evidence_relation),values(expected.evidence_relation));
+        compare("inactive",values(actual.inactive),values(expected.inactive));
+        compare("byte",values(actual.byte),values(expected.byte));
+        compare("endpoint interaction",values(actual.endpoint_interactions),values(expected.endpoint_interactions));
+        compare("entropy",values(actual.entropy),values(expected.entropy));
+        for (a,b) in actual.token.into_iter().zip(expected.token) {compare("token",values(a),values(b));}
+        for (a,b) in actual.evidence_canonical.into_iter().zip(expected.evidence_canonical) {
+            compare("endpoint evidence",values(a),values(b));
+        }
+        assert_eq!(actual.present,expected.present);
+    }
 
     #[test]
     fn wave4b_slot_positions_follow_logical_ids_and_zero_padding_cpu() {
