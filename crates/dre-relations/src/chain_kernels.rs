@@ -650,9 +650,8 @@ pub(crate) struct SlotProgram {
     /// Documents at this slot whose positive branch uses the ordinary leaves.
     pub plain_documents: Vec<usize>,
     pub segments: [Segment; 3],
+    /// Output document and log weight for each link from a program row.
     pub targets: Vec<Vec<(usize, f32)>>,
-    #[cfg(test)]
-    pub(crate) log_row_weights: Option<Vec<f32>>,
     pub outputs: usize,
     pub masks: Vec<Vec<usize>>,
     pub endpoint_masks:Vec<Vec<crate::pointer::PointerEndpoint>>,
@@ -670,11 +669,6 @@ impl SlotProgram {
         let mut owners: [Vec<usize>; 3] = Default::default();
         let mut leaves: [Vec<Vec<Tensor<2>>>; 3] = Default::default();
         let mut ordered: [Vec<OrderedPair>; 2] = Default::default();
-        #[cfg(test)]
-        let log_row_weights = programs.iter().any(|program| program.log_row_weights.is_some()).then(|| {
-            programs.iter().flat_map(|program| (0..program.sources.len()).map(move |row|
-                program.log_row_weight(row))).collect()
-        });
         for (k, program) in programs.iter().enumerate() {
             let (rows, shift) = (sources.len(), k * documents);
             sources.extend(program.sources.iter().map(|&source| source + shift));
@@ -694,8 +688,6 @@ impl SlotProgram {
         let mut leaves = leaves.into_iter();
         SlotProgram {
             sources, gates, targets, plain_documents, outputs: programs.len() * documents, masks: Vec::new(), endpoint_masks: Vec::new(), ordered,
-            #[cfg(test)]
-            log_row_weights,
             segments: std::array::from_fn(|_| Segment {
                 owners: owners.next().expect("three segments"),
                 leaves: leaves.next().expect("three segments").into_iter().map(|sides| Tensor::cat(sides, 0)).collect(),
@@ -704,10 +696,6 @@ impl SlotProgram {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn log_row_weight(&self, row: usize) -> f32 {
-        self.log_row_weights.as_ref().map_or(0.0, |weights| weights[row])
-    }
 }
 
 /// Weigh each row by e^{leaf}: a sum in log space.
@@ -716,7 +704,7 @@ pub(crate) fn weigh(x: Tensor<2>, scale: Tensor<1>, leaf: Tensor<2>) -> (Tensor<
 }
 
 /// Weighted links from input rows to output rows: output t = Σ weight · input r over its
-/// links. Program rows carry nonnegative mass (`SlotProgram`), so the weights are too.
+/// links. The links store the logarithms of their weights.
 #[derive(Debug, Clone)]
 pub(crate) struct Links {
     from: Tensor<1, Int>,
@@ -729,15 +717,6 @@ pub(crate) struct Links {
 
 impl Links {
     pub fn new(links: &[(usize, usize, f32)], outputs: usize, device: &Device) -> Self {
-        assert!(links.iter().all(|link| link.2 >= 0.0), "program rows add nonnegative mass");
-        let count = links.len();
-        let index = |pick: fn(&(usize, usize, f32)) -> usize| crate::plan::int(links.iter().map(|link| pick(link) as i32).collect(), [count], device);
-        Self { from: index(|link| link.0), to: index(|link| link.1),
-            weight: crate::plan::float(links.iter().map(|link| link.2.ln()).collect(), [count], device), count, outputs }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_log(links: &[(usize, usize, f32)], outputs: usize, device: &Device) -> Self {
         assert!(links.iter().all(|link| link.2.is_finite() || link.2 == f32::NEG_INFINITY));
         let count = links.len();
         let index = |pick: fn(&(usize, usize, f32)) -> usize| crate::plan::int(
@@ -751,6 +730,17 @@ impl Links {
             outputs,
         }
     }
+}
+
+pub(crate) fn log_link_mass(weights: impl Iterator<Item = f32>) -> f64 {
+    weights.map(f64::from).fold(f64::NEG_INFINITY, |sum, weight| {
+        let top = sum.max(weight);
+        if top.is_finite() {
+            top + (sum.min(weight) - top).exp().ln_1p()
+        } else {
+            top
+        }
+    })
 }
 
 fn nothing(outputs: usize, states: usize, device: &Device) -> (Tensor<2>, Tensor<1>) {
@@ -778,7 +768,7 @@ pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, links: &Links) -> (Tensor<
 /// The log rows `[E,W]` summed into `outputs` rows, row e into `to[e]`, in log space `[outputs,W]`.
 pub(crate) fn log_scatter(rows: Tensor<2>, to: &[usize], outputs: usize) -> Tensor<2> {
     let device = rows.device();
-    let links: Vec<(usize, usize, f32)> = to.iter().enumerate().map(|(row, &output)| (row, output, 1.0)).collect();
+    let links: Vec<(usize, usize, f32)> = to.iter().enumerate().map(|(row, &output)| (row, output, 0.0)).collect();
     log_masses(combine(rows, Tensor::zeros([to.len()], &device), &Links::new(&links, outputs, &device)))
 }
 
@@ -849,15 +839,6 @@ pub(crate) fn program_emissions(program: &SlotProgram, gated: &SlotTransfers) ->
 
 /// The links from a program's rows to its outputs.
 fn target_links(program: &SlotProgram, device: &Device) -> Links {
-    #[cfg(test)]
-    if program.log_row_weights.is_some() {
-        let links = program.targets.iter().enumerate().flat_map(|(row, targets)| {
-            targets.iter().map(move |&(target, weight)| {
-                (row, target, weight.ln() + program.log_row_weight(row))
-            })
-        }).collect::<Vec<_>>();
-        return Links::from_log(&links, program.outputs, device);
-    }
     let links: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
         .flat_map(|(row, targets)| targets.iter().map(move |&(target, weight)| (row, target, weight))).collect();
     Links::new(&links, program.outputs, device)
@@ -1816,12 +1797,9 @@ fn program_adjoint<'a>(sweep: &mut Sweep, slot: usize, program: &'a SlotProgram,
     let documents=gated.documents();
     let index=|list:&[usize]|crate::plan::int(list.iter().map(|&row|row as i32).collect(),[list.len()],&device);
     let source=index(&program.sources);
-    let weights:Vec<_>=program.targets.iter().enumerate().map(|(_row,targets)| {
-        let weight = targets.iter().map(|&(_,weight)|weight).sum::<f32>().ln();
-        #[cfg(test)]
-        let weight = weight + program.log_row_weight(_row);
-        weight
-    }).collect();
+    let weights: Vec<_> = program.targets.iter().map(|targets| log_link_mass(
+        targets.iter().map(|&(_, weight)| weight),
+    ) as f32).collect();
     let root=(root.0.clone().select(0,source.clone()),root.1.clone().select(0,source)+crate::plan::float(weights,[rows],&device));
     let select=|message:&Message, owners:&[usize]| {
         let at=index(owners);
@@ -2231,8 +2209,7 @@ mod tests {
                     leaves: fields.iter().map(|&field| inputs.leaf(slot, field).narrow(0, document, 1).expand([2, S])).collect(),
                     specs: fields.iter().map(|_| vec![(slot, Leaf::Plain(document)); 2]).collect(),
                 }),
-                targets: vec![vec![(document, 0.25)], vec![(document, 0.75)]],
-                log_row_weights: None,
+                targets: vec![vec![(document, 0.25_f32.ln())], vec![(document, 0.75_f32.ln())]],
                 outputs: D, masks: Vec::new(), endpoint_masks: Vec::new(),
                 plain_documents: vec![1 - document], ordered: Default::default(),
             };

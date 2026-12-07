@@ -7,11 +7,41 @@
 //! disjoint union of the fact's exact raw-boundary aliases at one real slot, never a law over
 //! final lists.
 use super::*;
-use dre_relations::chain_circuit::{SlotQuery, SlotRoleQuery};
+use dre_relations::chain_circuit::{ChainCall, ConditionPass, FieldMarginals, SlotAnswers, SlotQuery, SlotRoleQuery};
+use dre_relations::coupled_revision::{RepeatPenalty, WeightedPass};
 use dre_relations::field_state::MaskedState;
 use dre_relations::pointer::SourcePointerContext;
 use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet_head::TripletStep;
+
+enum DiagnosticLaw {
+    Plain(ConditionPass),
+    Weighted(WeightedPass),
+}
+
+impl DiagnosticLaw {
+    fn new(call:&ChainCall,evidence:&[ChainEvidence],repeats:Option<&[RepeatPenalty]>)->Self {
+        match repeats.filter(|repeats|repeats.iter().any(|repeat|repeat.strength!=0.0)) {
+            Some(repeats)=>Self::Weighted(WeightedPass::new(call,evidence,&[repeats.to_vec()])),
+            None=>Self::Plain(call.condition_pass(evidence)),
+        }
+    }
+
+    fn relation(&self)->Tensor<3> {
+        match self {Self::Plain(pass)=>pass.relation_marginals(),Self::Weighted(pass)=>pass.relation_marginals()}
+    }
+
+    fn tokens(&self)->FieldMarginals {
+        match self {Self::Plain(pass)=>pass.token_marginals(),Self::Weighted(pass)=>pass.token_marginals()}
+    }
+
+    fn answers(&self,call:&ChainCall,targets:&[SlotRoleQuery],reveals:&[SlotQuery])->SlotAnswers {
+        match self {
+            Self::Plain(pass)=>call.role_slot_queries(pass,0,targets,reveals),
+            Self::Weighted(pass)=>pass.role_slot_queries(0,targets,reveals),
+        }
+    }
+}
 
 #[derive(Debug,Clone,Serialize)]
 pub(crate) struct TargetScore {
@@ -226,11 +256,16 @@ impl GoldLikelihoodRun {
     /// The second run carries the same gold inventory with its own first-frame placement.
     pub(crate) fn measure_paired(&mut self,settled:Option<&mut Self>,call:usize,step:&TripletStep,state:&MaskedState,
         row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
+        self.measure_paired_with_repeats(settled,call,step,state,row,supplied_mentions,None)
+    }
+
+    pub(crate) fn measure_paired_with_repeats(&mut self,settled:Option<&mut Self>,call:usize,step:&TripletStep,state:&MaskedState,
+        row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>,repeats:Option<&[RepeatPenalty]>)->Result<(),String>{
         if settled.as_ref().is_some_and(|run|run.key!=self.key || run.gold!=self.gold) {
             return Err("D9 paired measurements have different labelled facts".into());
         }
         #[cfg(test)]
-        if tests::ONE_AT_A_TIME.with(std::cell::Cell::get) {
+        if repeats.is_none() && tests::ONE_AT_A_TIME.with(std::cell::Cell::get) {
             tests::one_at_a_time(self,call,step,state,row,supplied_mentions)?;
             if let Some(run)=settled {tests::one_at_a_time(run,call,step,state,row,supplied_mentions)?;}
             return Ok(());
@@ -257,12 +292,12 @@ impl GoldLikelihoodRun {
         let measured=slots>0 && !self.gold.is_empty();
         let same_temperature=chain.temperature()==1.0;
         let unit=if same_temperature {chain.clone()}else{chain.untempered()};
-        let decoding_pass=measured.then(||chain.condition_pass(&evidence));
-        let untempered_pass=(measured&&!same_temperature).then(||unit.condition_pass(&evidence));
+        let decoding_pass=measured.then(||DiagnosticLaw::new(&chain,&evidence,repeats));
+        let untempered_pass=(measured&&!same_temperature).then(||DiagnosticLaw::new(&unit,&evidence,repeats));
         let unit_pass=untempered_pass.as_ref().or(decoding_pass.as_ref());
         let cost_positions=match &decoding_pass {
             Some(pass)=>fact_positions(matched_aliases(&chain,queries,&evidence,0,&self.gold,
-                pass.token_marginals())?,self.gold.len()),
+                pass.tokens())?,self.gold.len()),
             None=>vec![None;self.gold.len()],
         };
         let mut common=GoldCall{call,slots,decoding_temperature:chain.temperature(),revealed_fields:slot_owners.iter()
@@ -272,7 +307,7 @@ impl GoldLikelihoodRun {
         self.queries.calls+=1;
         if let Some(pass)=unit_pass {
             self.queries.conditioning+=if same_temperature {1}else{2};
-            let relation=pass.relation_marginals();
+            let relation=pass.relation();
             labels=relation.dims()[2];
             marginal=relation.slice([row..row+1,0..slots,0..labels]).into_data().convert::<f32>()
                 .try_to_vec::<f32>().map_err(|e|e.to_string())?;
@@ -330,11 +365,11 @@ impl GoldLikelihoodRun {
             counts.score_evaluations+=unit_queries.len()+decoding_queries.len();
             counts.reveal_queries+=5*reveal_groups.len();
             counts.slot_queries+=unit_queries.len()+decoding_queries.len()+reveal_queries.len();
-            let untempered=unit.role_slot_queries(pass,0,&unit_queries,&reveal_queries);
+            let untempered=pass.answers(&unit,&unit_queries,&reveal_queries);
             denominators[0]=untempered.log_condition[0];
             (unit_masses,reveal_laws)=(untempered.log_evidence,untempered.relation);
             if let Some(pass)=decoding_pass.as_ref().filter(|_|!same_temperature) {
-                let decoding=chain.role_slot_queries(pass,0,&decoding_queries,&[]);
+                let decoding=pass.answers(&chain,&decoding_queries,&[]);
                 denominators[1]=decoding.log_condition[0];
                 decoding_masses=decoding.log_evidence;
             }

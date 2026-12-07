@@ -1241,12 +1241,12 @@ fn wave4a_sampled_event_scores_and_dependence_match_dense_alias_laws_cpu() {
         for (d,fields) in candidates.iter().enumerate() {
             for at in fields {joint[d].fields[at.slot][at.field]=raw_event(d,at.slot,at.field);}
         }
-        let joint_mass=host(ConditionPass::new(pass.call.clone(),&joint,&pass.condition).forward.log_evidence);
+        let joint_mass=host(ConditionPass::new(pass.call.clone(),&joint,&pass.condition,&[]).forward.log_evidence);
         for (d,fields) in candidates.iter().enumerate() {
             for (i,at) in fields.iter().enumerate() {
                 let mut rest=joint.clone();
                 rest[d].fields[at.slot][at.field]=pass.condition[d].fields[at.slot][at.field].clone();
-                let rest_mass=host(ConditionPass::new(pass.call.clone(),&rest,&pass.condition).forward.log_evidence);
+                let rest_mass=host(ConditionPass::new(pass.call.clone(),&rest,&pass.condition,&[]).forward.log_evidence);
                 let alone=dense_proposal_probability(&pass,d,at.slot,at.field,&raw_event(d,at.slot,at.field));
                 let expected=(joint_mass[d]-rest_mass[d]-alone).abs();
                 near(&[delta[d][i] as f32],&[expected as f32],"drawn dependence");
@@ -1291,7 +1291,7 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
     let dependence=call.dependence(&pass,&sample,&candidates);
     let mut all=condition.clone();
     for (d,list) in candidates.iter().enumerate() {for at in list {all[d].fields[at.slot][at.field]=pass.proposal_event(d,at.slot,at.field,&sample.documents[d]);}}
-    let joint=ConditionPass::new(pass.call.clone(),&all,&condition);
+    let joint=ConditionPass::new(pass.call.clone(),&all,&condition,&[]);
     let log_z=values(joint.forward.log_evidence.clone());
     for (d,list) in candidates.iter().enumerate() {for (i,at) in list.iter().enumerate() {
         let mut rest=all.clone();

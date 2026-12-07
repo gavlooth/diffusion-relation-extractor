@@ -35,6 +35,117 @@ impl CallLaw for Law {
 }
 
 #[test]
+fn coupled_release_keeps_supplied_values_and_stored_levels() {
+    let mut rng = StdRng::seed_from_u64(27);
+    let supplied = BTreeMap::from([(at(0, RELATION), FieldValue::Value(2)), (at(0, 1), FieldValue::Value(7))]);
+    let mut state = TrajectoryState::new(supplied, &mut rng).unwrap();
+    state.append_births(&plan(1, 1, 1.0, 0.5), &mut rng).unwrap();
+    state.reveal(at(0, 2), FieldValue::Value(8)).unwrap();
+    state.reveal(at(1, RELATION), FieldValue::Empty).unwrap();
+
+    assert!(state.coupled_release(0, CoupledAction::ObjectPair).is_none());
+    assert!(state.coupled_release(1, CoupledAction::SubjectPair).is_none());
+    let before = state.condition();
+    assert!(state.release_coupled(&[CoupledAction::SubjectPair, CoupledAction::ObjectPair]).is_err());
+    assert_eq!(state.condition(), before);
+    assert!(state.remasked_values.is_empty());
+
+    let level = state.reveal_level(at(0, 2));
+    let (report, releases) = state.release_coupled(&[CoupledAction::SubjectPair, CoupledAction::WholeFact]).unwrap();
+    assert_eq!(releases[0].members, [false, false, true, false, false]);
+    assert_eq!(releases[0].old, [None, None, Some(FieldValue::Value(8)), None, None]);
+    assert_eq!(releases[1].members, [true; CHAIN_FIELDS]);
+    assert_eq!(releases[1].old[RELATION], Some(FieldValue::Empty));
+    assert_eq!(report.remasked, [at(0, 2), at(1, RELATION)]);
+    assert_eq!(report.remasked_positive, 1);
+    assert_eq!(state.reveal_level(at(0, 2)), level);
+    assert_eq!(state.condition().values, BTreeMap::from([(at(0, RELATION), 2), (at(0, 1), 7)]));
+    assert!(state.condition().empty_slots.is_empty());
+}
+
+#[test]
+fn coupled_marks_wait_for_all_members_and_use_grouped_dependence() {
+    let mut rng = StdRng::seed_from_u64(28);
+    let supplied = BTreeMap::from([(at(0, RELATION), FieldValue::Value(2)), (at(1, RELATION), FieldValue::Value(2))]);
+    let mut state = TrajectoryState::new(supplied, &mut rng).unwrap();
+    state.reveal_levels[0] = [f64::NAN, 0.9, 0.4, 0.2, 0.2];
+    state.reveal_levels[1] = [f64::NAN, 0.2, 0.2, 0.9, 0.9];
+    // The subject end was already hidden and still takes part in the bundle's due check.
+    state.reveal(at(0, 1), FieldValue::Value(7)).unwrap();
+    state.reveal(at(1, 3), FieldValue::Value(9)).unwrap();
+    let actions = [CoupledAction::SubjectPair, CoupledAction::ObjectPair];
+    let law = Law::new(vec![[2, 17, 18, 19, 20], [2, 21, 22, 23, 24]]);
+    let value = |field| law.value(&law.draw, field);
+
+    let mut deferred = state.clone();
+    let (report, releases) = deferred.release_coupled(&actions).unwrap();
+    let marks = CoupledMarks::new(&deferred, &law.draw, &plan(2, 0, 1.0, 0.5), report, &releases, value).unwrap();
+    assert_eq!(marks.score_marks().len(), 1);
+    assert_eq!((marks.score_marks()[0].slot, marks.score_marks()[0].unit), (1, UnitKind::ObjectPair));
+    assert_eq!(marks.score_marks()[0].members, [false, false, false, true, true]);
+
+    let (report, releases) = state.release_coupled(&actions).unwrap();
+    let marks = CoupledMarks::new(&state, &law.draw, &plan(2, 0, 1.0, 0.4), report, &releases, value).unwrap();
+    assert_eq!(marks.score_marks().iter().map(|mark| mark.unit).collect::<Vec<_>>(),
+        [UnitKind::SubjectPair, UnitKind::ObjectPair]);
+    let candidates = marks.rank(2, vec![-0.1, -0.5], value).unwrap();
+    assert_eq!(candidates.dependence_marks().len(), 2);
+    let report = candidates.commit(&mut state, &[0.9, 0.8], 0.05, value).unwrap();
+    assert_eq!(report.committed, [(at(1, 3), FieldValue::Value(23)), (at(1, 4), FieldValue::Value(24))]);
+    assert_eq!((report.candidates, report.deferred, report.returned_changed), (2, 1, 1));
+    assert_eq!((state.value(at(0, 1)), state.value(at(0, 2))), (None, None));
+}
+
+#[test]
+fn coupled_terminal_commits_one_complete_draw_for_both_same_and_changed_returns() {
+    let mut rng = StdRng::seed_from_u64(29);
+    let mut start = TrajectoryState::new(BTreeMap::new(), &mut rng).unwrap();
+    start.append_births(&plan(0, 1, 1.0, 0.5), &mut rng).unwrap();
+    for (field, value) in [2, 7, 8, 9, 10].into_iter().enumerate() {
+        start.reveal(at(0, field), FieldValue::Value(value)).unwrap();
+    }
+    let terminal = plan(1, 0, 0.5, 0.0);
+    for (fact, changed, same, committed) in [
+        ([2, 7, 8, 9, 10], 0, 5, 5),
+        ([3, 7, 8, 9, 10], 1, 4, 5),
+        ([0; CHAIN_FIELDS], 1, 0, 1),
+    ] {
+        let mut state = start.clone();
+        let (report, releases) = state.release_coupled(&[CoupledAction::WholeFact]).unwrap();
+        let mut law = Law::new(vec![fact]);
+        let draw = law.draw(&state.condition()).unwrap();
+        let value = |field| law.value(&draw, field);
+        let marks = CoupledMarks::new(&state, &draw, &terminal, report, &releases, value).unwrap();
+        assert!(marks.score_marks().is_empty());
+        let candidates = marks.rank(1, Vec::new(), value).unwrap();
+        assert!(candidates.dependence_marks().is_empty());
+        let report = candidates.commit(&mut state, &[], f64::NAN, value).unwrap();
+        assert_eq!((law.draws, report.returned_changed, report.returned_same, report.committed.len()),
+            (1, changed, same, committed));
+        assert_eq!(terminal.kind, OpeningKind::NaturalStop);
+        assert!(terminal.terminal && !terminal.cap_terminal);
+        if fact[RELATION] == 0 {
+            assert_eq!(state.condition().empty_slots, BTreeSet::from([0]));
+            assert!(state.condition().inactive_endpoints.is_empty());
+            assert_eq!(state.hidden_reveal_levels(), None);
+        }
+    }
+}
+
+#[test]
+fn coupled_marks_reject_a_draw_that_conflicts_with_supplied_endpoints() {
+    let mut rng = StdRng::seed_from_u64(30);
+    let mut state = TrajectoryState::new(BTreeMap::from([(at(0, 1), FieldValue::Value(7))]), &mut rng).unwrap();
+    state.reveal(at(0, RELATION), FieldValue::Value(2)).unwrap();
+    let (report, releases) = state.release_coupled(&[CoupledAction::WholeFact]).unwrap();
+    let law = Law::new(vec![[0; CHAIN_FIELDS]]);
+    let value = |field| law.value(&law.draw, field);
+    assert!(CoupledMarks::new(&state, &law.draw, &plan(1, 0, 1.0, 0.0), report, &releases, value).is_err());
+    assert_eq!(state.condition().values, BTreeMap::from([(at(0, 1), 7)]));
+    assert_eq!(state.value(at(0, RELATION)), None);
+}
+
+#[test]
 fn zero_birth_stop_completes_an_actual_joint_draw() {
     let mut rng=StdRng::seed_from_u64(9);
     let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();

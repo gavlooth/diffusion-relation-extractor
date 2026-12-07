@@ -756,17 +756,26 @@ impl TripletDenoiser {
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32)
         ->Result<TripletStep,String>{
-        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false)
+        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false,None)
+    }
+
+    /// Run the same content pass with soft input and evidence suppressed for selected fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_without_field_feedback(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
+        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
+        reference:&FieldReference,temperature:f32,excluded:&[[bool;CHAIN_FIELDS]])->Result<TripletStep,String>{
+        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false,Some(excluded))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn step_at(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32,detached_predictions:bool)
+        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32,
+        detached_predictions:bool,excluded_feedback:Option<&[[bool;CHAIN_FIELDS]]>)
         ->Result<TripletStep,String>{
         let _component=dre_core::profile::component("triplet_network",||context.values.device());
         let detached=(detached_predictions&&context.values.device().is_autodiff()).then(||(self.valid(),context.without_autodiff()));
         let prediction=detached.as_ref().map(|(model,context)|(model,context));
-        let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference,prediction)?;
+        let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference,prediction,excluded_feedback)?;
         let projected=cache.prepared_extraction.as_ref().map(|source|&source.tables);
         let call=if let Some((plain,plain_context))=prediction {
             plain.chain_circuit.call_with_source_and_hidden(plain_context,&outputs.heads,temperature,projected,&outputs.hidden.clone().inner())
@@ -813,7 +822,7 @@ impl TripletDenoiser {
     fn step_with_count_and_remask(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
         reference:&FieldReference,temperature:f32,priors:&[CountPriorInput],owners:RemaskOwners<'_>)->Result<(TripletStep,Option<ConditionPass>),String>{
-        let mut step=self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,true)?;
+        let mut step=self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,true,None)?;
         let chain_docs=step.call.documents();
         let pass=if !chain_docs.is_empty() {
             let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
@@ -1160,7 +1169,7 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn outputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,
-        predictions:Option<(&Self,&SourcePointerContext)>)
+        predictions:Option<(&Self,&SourcePointerContext)>,excluded_feedback:Option<&[[bool;CHAIN_FIELDS]]>)
         ->Result<NetworkOutputs,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);
         let (labels,width,classes)=(relations.dims()[0],context.none+1,context.byte_classes);
@@ -1168,6 +1177,15 @@ impl TripletDenoiser {
             return Err("masked state/source/inventory shape mismatch".into());
         }
         let device=context.values.device();let no_relation=state.no_relation;
+        if excluded_feedback.is_some_and(|fields|fields.len()!=batch*queries) {
+            return Err("feedback exclusions differ from the slot set".into());
+        }
+        let excluded_feedback=excluded_feedback.map(|fields|
+            crate::plan::boolean(fields.iter().flatten().copied().collect(),[batch,queries,CHAIN_FIELDS],&device));
+        let suppress=|values:Tensor<3>|match &excluded_feedback {
+            Some(excluded)=>values.mask_fill(excluded.clone(),0.0),
+            None=>values,
+        };
         let revealed=state.revealed_mask().float();
         let column=|value:&Tensor<3>,field:usize|value.clone().slice([0..batch,0..queries,field..field+1]);
         let (relation_value,token_value,byte_value,inactive_value)=state.revealed_inputs();
@@ -1187,7 +1205,7 @@ impl TripletDenoiser {
                 let entropy=mask.entropy.clone();
                 let lambda=Tensor::cat(vec![soft_mask_strength(&self.soft_mask_relation,entropy.clone().slice([0..batch,0..queries,0..1])),
                     soft_mask_strength(&self.soft_mask_endpoint,entropy.slice([0..batch,0..queries,1..5]))],2);
-                Some((lambda*present*(revealed.clone().neg()+1.0)).mask_fill(closed,0.0))
+                Some(suppress((lambda*present*(revealed.clone().neg()+1.0)).mask_fill(closed,0.0)))
             }
             None=>None,
         };
@@ -1229,8 +1247,8 @@ impl TripletDenoiser {
         let input_lambda=input.cloned().unwrap_or_else(||Tensor::zeros([batch,queries,5],&device));
         let supplied=crate::plan::boolean(state.supplied_indices().iter().flatten().map(Option::is_some).collect(),
             [batch,queries,CHAIN_FIELDS],&device).float();
-        let entropy=mask.filter(|mask|!mask.input_closed)
-            .map_or_else(||Tensor::zeros([batch,queries,CHAIN_FIELDS],&device),|mask|mask.entropy.clone());
+        let entropy=suppress(mask.filter(|mask|!mask.input_closed)
+            .map_or_else(||Tensor::zeros([batch,queries,CHAIN_FIELDS],&device),|mask|mask.entropy.clone()));
         let field_input=Tensor::cat(vec![relation,s0,s1,o0,o1,revealed.clone(),input_lambda,supplied,entropy],2);
         let field_query=project(&self.field_query_out,
             gelu(project(&self.field_query_mid,
@@ -1747,12 +1765,8 @@ impl SoftMask {
         Ok(self)
     }
 
-    /// Dense reference replacement for parity tests.
-    /// This mask with `other`'s rows for every field flagged in `replace` (`[owner][field]`): a
-    /// re-masked field reads this call's leave-one-out law of it (plan §A4 step 6; S1 Algorithm 2
-    /// line 6, sm with the current p).
-    #[cfg(test)]
-    pub(crate) fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
+    /// Take `other`'s soft feedback only on the selected owner-fields.
+    pub fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
         let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
         assert!(replace.len()==owners&&other.present.len()==owners,"one flag set per owner of the slot set");
         let device=self.relation.device();

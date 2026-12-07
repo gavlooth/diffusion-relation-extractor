@@ -110,6 +110,43 @@ fn wave4b_h139_prepass_reopens_a_fully_revealed_natural_stop_cpu() {
     assert_eq!(births.next_level,0.25);
 }
 
+#[test]
+fn h162_coupled_content_draw_finishes_the_scheduled_natural_stop_cpu() {
+    let (frame,device)=frame(1);
+    let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+    let mut rng=StdRng::seed_from_u64(162);
+    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
+    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,birth_level:1.0,
+        next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false},&mut rng).unwrap();
+    let relation=FieldRef{slot:0,field:RELATION};
+    host.reveal(relation,FieldValue::Empty).unwrap();
+    state.reveal(0,RELATION,0).unwrap();
+    let pre=step(&frame,&device,true,0,1);
+    let decision=one_opening(&pre,0.5,3,7,1,host.hidden_reveal_levels()).unwrap();
+    let births=slot_birth_plan(1,0.5,&decision).unwrap();
+    assert!(births.terminal);
+    let heads=revision_head(&device,2.0);
+    let pass=pre.call.condition_pass(&state.to_chain_evidence(pre.call.documents()));
+    let marginals=pass.canonical_marginals(&frame.reference).unwrap();
+    let (_,events)=h162_test1::with_replay(h162_test1::ReplayVariant::Coupled,||{
+        let policy=h162_test1::policy().unwrap();
+        let mut opening=coupled::open(&policy,&heads,&pre,&mut state,&frame.reference,
+            &mut [PrepassRow{document:0,host:&mut host,births:&births}],Some(&marginals),Some(&pass)).unwrap();
+        assert_eq!(opening.reports[0].remasked,[relation]);
+        assert_eq!(state.revealed_indices()[0][RELATION],None);
+        h162_test1::begin_content(2,BTreeMap::from([(0,"cpu-fixture")]));
+        let content=step(&frame,&device,false,0,1);
+        let outcome=coupled::refine(&policy,&content,&mut state,&frame.reference,
+            &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,
+                revisions:opening.reports.remove(0)}],&opening.releases,0.05,&BTreeSet::from([0]),None).unwrap();
+        assert_eq!(outcome.outcomes[0].1[0][RELATION],1);
+        assert_eq!(state.revealed_indices()[0][RELATION],Some(1));
+        assert_eq!(trajectory_exit(&births,false),Some(ExtractionExit::NaturalStop));
+        assert_eq!(births.next_level,0.0);
+    });
+    assert_eq!(events.iter().filter(|event|event["kind"]=="h162_content").count(),1);
+}
+
 fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
     threshold:f64,rng:&mut StdRng,revisions:CallReport)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
     Ok(refinement_calls(step,state,reference,&mut [RowCall{document:0,trajectory:0,host,births,rng,revisions}],threshold)?.remove(0))

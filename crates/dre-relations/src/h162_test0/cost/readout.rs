@@ -9,7 +9,7 @@ use crate::factor_constraints::{
 };
 use crate::field_state::FieldReference;
 
-use super::super::weighted::Grouped;
+use crate::coupled_revision::Grouped;
 
 pub(super) fn project(
     sample: &ChainSample,

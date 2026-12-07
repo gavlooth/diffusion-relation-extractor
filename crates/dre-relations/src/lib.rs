@@ -11,6 +11,7 @@ mod chain_likelihood;
 #[cfg(test)]
 mod chain_likelihood_tests;
 mod chain_queries;
+pub use chain_queries::coupled_revision;
 mod chain_partial;
 #[cfg(test)]
 mod chain_partial_tests;

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap,BTreeSet};
 use rand::Rng;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
+use dre_relations::coupled_revision::{CoupledAction,UnitKind};
 use dre_relations::slot_born::{OpeningKind,SlotBirthPlan};
 
 pub(crate) fn reveal_level_range(levels:impl Iterator<Item=f64>)->Option<(f64,f64)> {
@@ -172,6 +173,75 @@ impl TrajectoryState {
             self.remasked_values.insert(field,value);
         }
     }
+
+    pub(crate) fn coupled_release(&self, slot: usize, action: CoupledAction) -> Option<CoupledRelease> {
+        if slot >= self.slots {
+            return None;
+        }
+        let fields = match action {
+            CoupledAction::Keep => return None,
+            CoupledAction::SubjectPair => 1..3,
+            CoupledAction::ObjectPair => 3..CHAIN_FIELDS,
+            CoupledAction::WholeFact => 0..CHAIN_FIELDS,
+        };
+        if action != CoupledAction::WholeFact
+            && !matches!(self.value(FieldRef { slot, field: RELATION }), Some(FieldValue::Value(_)))
+        {
+            return None;
+        }
+        let members = std::array::from_fn(|field| {
+            fields.contains(&field) && !self.supplied.contains_key(&FieldRef { slot, field })
+        });
+        let old = std::array::from_fn(|field| {
+            if members[field] { self.revealed.get(&FieldRef { slot, field }).copied() } else { None }
+        });
+        old.iter().any(Option::is_some).then_some(CoupledRelease { slot, action, members, old })
+    }
+
+    pub(crate) fn release_coupled(&mut self, actions: &[CoupledAction])
+        -> Result<(CallReport, Vec<CoupledRelease>), String>
+    {
+        if actions.len() != self.slots {
+            return Err("coupled actions must cover the existing slots".into());
+        }
+        let releases = actions.iter().copied().enumerate()
+            .filter(|&(_, action)| action != CoupledAction::Keep)
+            .map(|(slot, action)| self.coupled_release(slot, action)
+                .ok_or_else(|| format!("illegal coupled action for slot {slot}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut report = CallReport::default();
+        for release in &releases {
+            for (field, old) in release.old.iter().copied().enumerate() {
+                if let Some(old) = old {
+                    let at = FieldRef { slot: release.slot, field };
+                    report.remasked.push(at);
+                    report.remasked_positive += usize::from(old != FieldValue::Empty);
+                }
+            }
+        }
+        report.kept_fields = self.revealed.len() - report.remasked.len();
+        self.apply_revisions(&report);
+        Ok((report, releases))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CoupledRelease {
+    pub slot: usize,
+    pub action: CoupledAction,
+    pub members: [bool; CHAIN_FIELDS],
+    pub old: [Option<FieldValue>; CHAIN_FIELDS],
+}
+
+impl CoupledRelease {
+    pub(crate) fn kind(&self) -> UnitKind {
+        match self.action {
+            CoupledAction::Keep => unreachable!("keep releases no fields"),
+            CoupledAction::SubjectPair => UnitKind::SubjectPair,
+            CoupledAction::ObjectPair => UnitKind::ObjectPair,
+            CoupledAction::WholeFact => UnitKind::WholeFact,
+        }
+    }
 }
 
 pub(crate) fn continue_after_revisions(births:&mut SlotBirthPlan,report:&CallReport,at_call_cap:bool) {
@@ -190,8 +260,8 @@ pub(crate) fn continue_after_revisions(births:&mut SlotBirthPlan,report:&CallRep
 /// What one call did to one document, for the per-call report.
 #[derive(Debug,Clone,Default,PartialEq)]
 pub(crate) struct CallReport {
-    /// Number of hidden fields, due fields (stored reveal level at or above the next level), the
-    /// call's marks (due fields that may be proposed) and revisable predicted fields.
+    /// Number of hidden fields, due fields (stored reveal level at or above the next level),
+    /// proposal marks (fields or coupled units) and revisable predicted fields.
     pub hidden:usize,pub due:usize,pub width:usize,pub revealed:usize,
     /// Fields re-masked, of them positive values; candidates 𝒞; committed; deferred.
     pub remasked:Vec<FieldRef>,pub remasked_positive:usize,pub candidates:usize,
@@ -225,14 +295,7 @@ pub(crate) struct ReverseMarks {
 impl ReverseMarks {
     pub(crate) fn new(state:&TrajectoryState,condition:&Condition,draw:&DocumentSample,
         births:&SlotBirthPlan,mut report:CallReport,value:impl Fn(FieldRef)->FieldValue)->Result<Self,String> {
-        if births.first_newborn_id.checked_add(births.newborn_count)!=Some(state.slots)
-            || state.birth_levels[births.first_newborn_id..].iter().any(|&t|t!=births.birth_level) {
-            return Err("reverse call does not match appended births".into());
-        }
-        if draw.facts.len()!=state.slots {return Err("joint draw must contain every materialized slot".into());}
-        for (&field,&held) in state.supplied.iter().chain(&state.revealed) {
-            if value(field)!=held {return Err(format!("joint draw contradicts slot {} field {}",field.slot,field.field));}
-        }
+        validate_reverse_draw(state, draw, births, &value)?;
         let last=births.next_level==0.0;
         report.revealed=state.revealed.len()+report.remasked.len();
         let mut marked=Vec::new();
@@ -307,22 +370,226 @@ impl ReverseCandidates {
             for field in fields {commit(state,&mut report,field,value(field))?;}
             return Ok(report);
         }
-        let dependence=if fields.len()<=1 {&[0.0][..fields.len()]} else {dependence};
-        if dependence.len()!=fields.len()||dependence.iter().any(|value|value.is_nan()) {
-            return Err("dependence scores do not match the candidates or are not numbers".into());
-        }
-        report.dependence_sum=dependence.iter().sum();
-        report.dependence_max=dependence.iter().copied().fold(0.0,f64::max);
-        // Lowest δ first, then the higher confidence, then field order: the fallback when no δ < τ.
-        let lowest=(0..fields.len()).min_by(|&a,&b|dependence[a].total_cmp(&dependence[b])
-            .then(confidence[b].total_cmp(&confidence[a])).then(fields[a].cmp(&fields[b])));
-        // Simplification X01 (design choice): use S2's δ-threshold rule, with one minimum-δ fallback when none qualifies; τ is the configured 0.05 placeholder, not an approximate dependence query.
-        let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>();
-        if chosen.is_empty() {chosen.extend(lowest);}
-        report.deferred=report.width-chosen.len();
-        report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
+        let chosen=choose_by_dependence(&fields,&confidence,dependence,threshold,&mut report)?;
         report.selected=chosen.iter().map(|&i|(fields[i],confidence[i])).collect();
         for i in chosen {commit(state,&mut report,fields[i],value(fields[i]))?;}
+        Ok(report)
+    }
+}
+
+fn validate_reverse_draw(
+    state: &TrajectoryState,
+    draw: &DocumentSample,
+    births: &SlotBirthPlan,
+    value: &impl Fn(FieldRef) -> FieldValue,
+) -> Result<(), String> {
+    if births.first_newborn_id.checked_add(births.newborn_count) != Some(state.slots)
+        || state.birth_levels[births.first_newborn_id..].iter().any(|&t| t != births.birth_level)
+    {
+        return Err("reverse call does not match appended births".into());
+    }
+    if draw.facts.len() != state.slots {
+        return Err("joint draw must contain every materialized slot".into());
+    }
+    for (&field, &held) in state.supplied.iter().chain(&state.revealed) {
+        if value(field) != held {
+            return Err(format!("joint draw contradicts slot {} field {}", field.slot, field.field));
+        }
+    }
+    Ok(())
+}
+
+fn choose_by_dependence<T: Ord>(
+    marks: &[T],
+    confidence: &[f64],
+    dependence: &[f64],
+    threshold: f64,
+    report: &mut CallReport,
+) -> Result<Vec<usize>, String> {
+    let dependence = if marks.len() <= 1 { &[0.0][..marks.len()] } else { dependence };
+    if dependence.len() != marks.len() || dependence.iter().any(|value| value.is_nan()) {
+        return Err("dependence scores do not match the candidates or are not numbers".into());
+    }
+    report.dependence_sum = dependence.iter().sum();
+    report.dependence_max = dependence.iter().copied().fold(0.0, f64::max);
+    // Simplification X01: S2 uses the configured δ threshold with one deterministic fallback.
+    let mut chosen = (0..marks.len()).filter(|&i| dependence[i] < threshold).collect::<Vec<_>>();
+    if chosen.is_empty() {
+        chosen.extend((0..marks.len()).min_by(|&a, &b| {
+            dependence[a].total_cmp(&dependence[b])
+                .then(confidence[b].total_cmp(&confidence[a]))
+                .then(marks[a].cmp(&marks[b]))
+        }));
+    }
+    report.deferred = report.width - chosen.len();
+    report.committed_dependence_sum = chosen.iter().map(|&i| dependence[i]).sum();
+    Ok(chosen)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CoupledMark {
+    pub slot: usize,
+    pub unit: UnitKind,
+    pub members: [bool; CHAIN_FIELDS],
+}
+
+impl CoupledMark {
+    fn fields(&self) -> impl Iterator<Item = FieldRef> + '_ {
+        (0..CHAIN_FIELDS).filter(|&field| self.members[field])
+            .map(|field| FieldRef { slot: self.slot, field })
+    }
+}
+
+pub(crate) struct CoupledMarks {
+    marks: Vec<CoupledMark>,
+    last: bool,
+    report: CallReport,
+}
+
+impl CoupledMarks {
+    pub(crate) fn new(
+        state: &TrajectoryState,
+        draw: &DocumentSample,
+        births: &SlotBirthPlan,
+        mut report: CallReport,
+        releases: &[CoupledRelease],
+        value: impl Fn(FieldRef) -> FieldValue,
+    ) -> Result<Self, String> {
+        validate_reverse_draw(state, draw, births, &value)?;
+        let last = births.next_level == 0.0;
+        report.revealed = state.revealed.len() + report.remasked.len();
+        let mut release_by_slot = vec![None; births.first_newborn_id];
+        for release in releases {
+            let entry = release_by_slot.get_mut(release.slot).ok_or("release outside existing slots")?;
+            if entry.replace(release).is_some() {
+                return Err("more than one release for a slot".into());
+            }
+            if release.members.iter().enumerate().any(|(field, &member)| {
+                member && state.value(FieldRef { slot: release.slot, field }).is_some()
+            }) {
+                return Err("coupled release still holds one of its members".into());
+            }
+        }
+        let mut marks = Vec::new();
+        for slot in 0..state.slots {
+            let release = release_by_slot.get(slot).copied().flatten();
+            let newborn = slot >= births.first_newborn_id;
+            let relation = FieldRef { slot, field: RELATION };
+            let closed = state.value(relation) == Some(FieldValue::Empty);
+            let drawn_empty = value(relation) == FieldValue::Empty;
+            let mut due = [false; CHAIN_FIELDS];
+            for (field, due) in due.iter_mut().enumerate() {
+                let at = FieldRef { slot, field };
+                if (value(at) == FieldValue::Empty) != drawn_empty {
+                    return Err(format!("joint draw mixes EMPTY and positive fields in slot {slot}"));
+                }
+                if state.value(at).is_some() || field != RELATION && closed {
+                    continue;
+                }
+                report.hidden += 1;
+                *due = last || state.reveal_level(at) >= births.next_level;
+                report.due += usize::from(*due);
+            }
+            if let Some(release) = release {
+                if release.members.iter().zip(due).all(|(&member, due)| !member || due) {
+                    let members = if drawn_empty {
+                        // EMPTY is a relation observation. Its endpoints are structural.
+                        std::array::from_fn(|field| field == RELATION && release.members[field])
+                    } else {
+                        release.members
+                    };
+                    if members.iter().any(|&member| member) {
+                        marks.push(CoupledMark { slot, unit: release.kind(), members });
+                    }
+                }
+            }
+            for (field, unit) in [
+                (RELATION, UnitKind::Relation),
+                (1, UnitKind::SubjectStart),
+                (2, UnitKind::SubjectEnd),
+                (3, UnitKind::ObjectStart),
+                (4, UnitKind::ObjectEnd),
+            ] {
+                if due[field]
+                    && !release.is_some_and(|release| release.members[field])
+                    && !(drawn_empty && (field != RELATION || newborn))
+                {
+                    let members = std::array::from_fn(|member| member == field);
+                    marks.push(CoupledMark { slot, unit, members });
+                }
+            }
+        }
+        report.width = marks.len();
+        Ok(Self { marks, last, report })
+    }
+
+    pub(crate) fn score_marks(&self) -> &[CoupledMark] {
+        if self.last { &[] } else { &self.marks }
+    }
+
+    pub(crate) fn rank(
+        self, slots: usize, confidence: Vec<f64>, value: impl Fn(FieldRef) -> FieldValue,
+    ) -> Result<CoupledCandidates, String> {
+        let Self { marks, last, mut report } = self;
+        if last {
+            return Ok(CoupledCandidates { marks, confidence, last, report });
+        }
+        if confidence.len() != marks.len() || confidence.iter().any(|score| score.is_nan()) {
+            return Err("invalid coupled proposal log probabilities".into());
+        }
+        for (mark, &score) in marks.iter().zip(&confidence) {
+            let best = if value(FieldRef { slot: mark.slot, field: RELATION }) == FieldValue::Empty {
+                &mut report.best_empty
+            } else {
+                report.positive_hidden += mark.fields().count();
+                &mut report.best_positive
+            };
+            *best = Some(best.map_or(score, |v| v.max(score)));
+        }
+        let mut candidates = marks.into_iter().zip(confidence).collect::<Vec<_>>();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut slot_has_candidate = vec![false; slots];
+        candidates.retain(|(mark, _)| !std::mem::replace(&mut slot_has_candidate[mark.slot], true));
+        report.candidates = candidates.len();
+        report.candidate_sum = candidates.iter().map(|(_, score)| score).sum();
+        let (marks, confidence) = candidates.into_iter().unzip();
+        Ok(CoupledCandidates { marks, confidence, last, report })
+    }
+}
+
+pub(crate) struct CoupledCandidates {
+    marks: Vec<CoupledMark>,
+    confidence: Vec<f64>,
+    last: bool,
+    report: CallReport,
+}
+
+impl CoupledCandidates {
+    pub(crate) fn dependence_marks(&self) -> &[CoupledMark] {
+        if !self.last && self.marks.len() > 1 { &self.marks } else { &[] }
+    }
+
+    pub(crate) fn commit(
+        self,
+        state: &mut TrajectoryState,
+        dependence: &[f64],
+        threshold: f64,
+        value: impl Fn(FieldRef) -> FieldValue,
+    ) -> Result<CallReport, String> {
+        let Self { marks, confidence, last, mut report } = self;
+        if last {
+            for field in marks.iter().flat_map(CoupledMark::fields) {
+                commit(state, &mut report, field, value(field))?;
+            }
+            return Ok(report);
+        }
+        let chosen = choose_by_dependence(&marks, &confidence, dependence, threshold, &mut report)?;
+        for i in chosen {
+            for field in marks[i].fields() {
+                report.selected.push((field, confidence[i]));
+                commit(state, &mut report, field, value(field))?;
+            }
+        }
         Ok(report)
     }
 }

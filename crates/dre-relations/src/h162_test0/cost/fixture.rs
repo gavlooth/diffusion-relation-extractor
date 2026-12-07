@@ -17,7 +17,7 @@ use crate::triplet_head::{
     TripletDenoiser, TripletDenoiserConfig, TripletSourceCache, TripletStep,
 };
 
-use super::super::weighted::{Event, Grouped, Repeat, Strength, Unit};
+use crate::coupled_revision::{UnitEvent as Event, Grouped, RepeatPenalty as Repeat, Strength, UnitKind as Unit};
 use super::Case;
 
 const HIDDEN: usize = 512;
@@ -425,12 +425,12 @@ impl Fixture {
                     continue;
                 }
                 let unit = if empty {
-                    Unit::Fact
+                    Unit::WholeFact
                 } else {
                     match slot % 3 {
-                        0 => Unit::Subject,
-                        1 => Unit::Object,
-                        _ => Unit::Fact,
+                        0 => Unit::SubjectPair,
+                        1 => Unit::ObjectPair,
+                        _ => Unit::WholeFact,
                     }
                 };
                 let mut fields = std::array::from_fn(|_| FieldEvidence::Hidden);
@@ -556,9 +556,9 @@ fn member_fields(unit: Unit) -> std::ops::Range<usize> {
         Unit::SubjectEnd => 2..3,
         Unit::ObjectStart => 3..4,
         Unit::ObjectEnd => 4..5,
-        Unit::Subject => 1..3,
-        Unit::Object => 3..5,
-        Unit::Fact => 0..5,
+        Unit::SubjectPair => 1..3,
+        Unit::ObjectPair => 3..5,
+        Unit::WholeFact => 0..5,
     }
 }
 
@@ -573,14 +573,14 @@ pub(super) fn teacher_actions(actions: &[Vec<Repeat>]) -> Vec<Vec<Repeat>> {
             } else {
                 // Rotate the units over eligible documents so the small stress rectangle
                 // measures both endpoint roles as well as positive and EMPTY facts.
-                let unit = [Unit::Subject, Unit::Object, Unit::Fact, Unit::Fact][document % 4];
+                let unit = [Unit::SubjectPair, Unit::ObjectPair, Unit::WholeFact, Unit::WholeFact][document % 4];
                 let mut preferred = options
                     .iter()
                     .filter(|repeat| {
                         if repeat.event.unit != unit {
                             return false;
                         }
-                        if unit != Unit::Fact {
+                        if unit != Unit::WholeFact {
                             return true;
                         }
                         let old_empty = match &repeat.event.fields[RELATION] {
@@ -608,8 +608,8 @@ pub(super) fn action_counts(actions: &[Vec<Repeat>]) -> Value {
     let mut counts = [0usize; 3];
     for action in actions.iter().flatten() {
         let group = match action.event.unit {
-            Unit::Subject => 0,
-            Unit::Object => 1,
+            Unit::SubjectPair => 0,
+            Unit::ObjectPair => 1,
             _ => 2,
         };
         counts[group] += 1;
@@ -662,7 +662,7 @@ pub(super) fn sample_events(
                 Unit::ObjectEnd,
             ];
             let unit = if matches!(request, DrawQueries::AllFacts) {
-                Unit::Fact
+                Unit::WholeFact
             } else if relation == no_relation {
                 Unit::Relation
             } else {
@@ -741,8 +741,8 @@ pub(super) fn strength_gradients(
                 return Err("nonfinite strength ratio".into());
             }
             let output = match repeat.event.unit {
-                Unit::Subject => 0,
-                Unit::Object => 1,
+                Unit::SubjectPair => 0,
+                Unit::ObjectPair => 1,
                 _ => 2,
             };
             let owner = doc.row * queries + doc.slots[repeat.event.slot];

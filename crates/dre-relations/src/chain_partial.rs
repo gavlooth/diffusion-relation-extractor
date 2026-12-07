@@ -232,7 +232,6 @@ pub(crate) struct OrderedPair {
     geometry: Arc<OrderedEndpoints>,
     fields: [FieldEvidence; 2],
     excluded: BTreeSet<[PointerEndpoint; 2]>,
-    #[cfg(test)]
     excluded_points: [BTreeSet<PointerEndpoint>; 2],
     banks: Arc<[FieldBank; CHAIN_FIELDS]>,
 }
@@ -247,7 +246,6 @@ impl std::fmt::Debug for OrderedPair {
 
 impl OrderedPair {
     fn matches(&self, side: usize, point: PointerEndpoint) -> bool {
-        #[cfg(test)]
         if self.excluded_points[side].contains(&point) {
             return false;
         }
@@ -429,10 +427,8 @@ struct Rows<'a> {
     masks: Vec<Vec<usize>>,
     endpoint_masks: Vec<Vec<PointerEndpoint>>,
     ordered: [Vec<OrderedPair>; 2],
-    #[cfg(test)]
     excluded_points: Option<(usize, BTreeSet<PointerEndpoint>)>,
-    #[cfg(test)]
-    log_row_weights: Vec<f32>,
+    log_weight: f32,
 }
 
 impl<'a> Rows<'a> {
@@ -440,19 +436,14 @@ impl<'a> Rows<'a> {
         ordered_banks: &'a Option<Arc<[FieldBank; CHAIN_FIELDS]>>, slot: usize) -> Self {
         Self { banks, geometry, ordered_banks, slot, sources: Vec::new(), gates: Vec::new(), plain_documents: Vec::new(), targets: Vec::new(),
             owners: Default::default(), specs: Default::default(), masks: Vec::new(), endpoint_masks:Vec::new(), ordered: Default::default(),
-            #[cfg(test)]
-            excluded_points: None,
-            #[cfg(test)]
-            log_row_weights: Vec::new(),
+            excluded_points: None, log_weight: 0.0,
         }
     }
 
-    fn row(&mut self, source: usize, document: usize, targets: Vec<(usize, f32)>) -> usize {
+    fn row(&mut self, source: usize, document: usize) -> usize {
         self.sources.push(source);
         self.gates.push(document);
-        self.targets.push(targets);
-        #[cfg(test)]
-        self.log_row_weights.push(0.0);
+        self.targets.push(vec![(document, self.log_weight)]);
         self.sources.len() - 1
     }
 
@@ -483,9 +474,7 @@ impl<'a> Rows<'a> {
     /// start falls outside a checked-negative set.
     fn endpoint_outside(&mut self, document: usize, evidence: &ChainEvidence, field: usize,
         excluded: &BTreeSet<PointerEndpoint>) -> Leaf {
-        #[cfg(test)]
         let union;
-        #[cfg(test)]
         let excluded = if let Some((at, points)) = &self.excluded_points {
             if *at == field {
                 union = excluded.union(points).copied().collect();
@@ -537,7 +526,6 @@ impl<'a> Rows<'a> {
         if let Some(geometry) = &self.geometry[document] {
             self.ordered[segment - 1].push(OrderedPair { owner: row, document, slot: self.slot, geometry: Arc::clone(geometry),
                 fields: fields.map(|field| evidence.fields[self.slot][field].clone()), excluded: excluded.clone(),
-                #[cfg(test)]
                 excluded_points: fields.map(|field| self.excluded_points.as_ref()
                     .filter(|(at, _)| *at == field).map_or_else(BTreeSet::new, |(_, points)| points.clone())),
                 banks: Arc::clone(self.ordered_banks.as_ref().expect("ordered banks")) });
@@ -562,7 +550,6 @@ impl<'a> Rows<'a> {
     }
 
     fn allows_endpoint(&self, evidence: &ChainEvidence, field: usize, point: PointerEndpoint) -> bool {
-        #[cfg(test)]
         if self.excluded_points.as_ref().is_some_and(|(at, points)| *at == field && points.contains(&point)) {
             return false;
         }
@@ -596,7 +583,7 @@ impl<'a> Rows<'a> {
     /// nonnegative terms, and overlapping sets are excluded once.
     fn avoiding(&mut self, source: usize, document: usize, evidence: &ChainEvidence) {
         let (excluded, groups) = exclusion_groups(evidence.absent_at(self.slot));
-        let row = self.row(source, document, vec![(document, 1.0)]);
+        let row = self.row(source, document);
         let relations = self.except(document, evidence, 0, excluded.into_iter());
         self.entry(0, row, [relations; 2]);
         self.pairs_outside(1, row, document, evidence, &BTreeSet::new());
@@ -604,13 +591,13 @@ impl<'a> Rows<'a> {
         for (mut relations, mut subjects) in groups {
             relations.retain(|&relation| allowed(evidence, self.slot, 0, relation));
             if relations.is_empty() { continue; }
-            let row = self.row(source, document, vec![(document, 1.0)]);
+            let row = self.row(source, document);
             for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
             self.pairs_outside(1, row, document, evidence, &subjects.keys().copied().collect());
             self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
             subjects.retain(|&subject, _| self.allowed_pair(1, document, evidence, subject));
             for (objects, pairs) in by_objects(subjects) {
-                let row = self.row(source, document, vec![(document, 1.0)]);
+                let row = self.row(source, document);
                 for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
                 for [start, end] in pairs { self.entry(1, row, [Leaf::EndpointValue(document, start), Leaf::EndpointValue(document, end)]); }
                 self.pairs_outside(2, row, document, evidence, &objects);
@@ -631,8 +618,6 @@ impl<'a> Rows<'a> {
         });
         SlotProgram { sources: self.sources, gates: self.gates, plain_documents: self.plain_documents,
             segments, targets: self.targets, outputs, masks: self.masks, endpoint_masks:self.endpoint_masks, ordered: self.ordered,
-            #[cfg(test)]
-            log_row_weights: self.log_row_weights.iter().any(|weight| *weight != 0.0).then_some(self.log_row_weights),
         }
     }
 }
@@ -695,19 +680,17 @@ pub(crate) fn program_slot(call: &ChainCall, evidence: &[ChainEvidence], slot: u
     (0..call.counts.len()).any(|d| slot < call.counts[d] && program_document(&evidence[d], slot))
 }
 
-#[cfg(test)]
 pub(crate) struct WeightedBranch {
     pub(crate) fields: [FieldEvidence; CHAIN_FIELDS],
     pub(crate) excluded_points: Option<(usize, BTreeSet<PointerEndpoint>)>,
     pub(crate) log_weight: f32,
 }
 
-#[cfg(test)]
 pub(crate) type WeightedBranches = [Vec<Option<Vec<WeightedBranch>>>];
 
 /// Slot programs for evidences with tuple-set constraints or supplied mentions.
 pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
-    leaves: &[Tensor<3>; CHAIN_FIELDS], #[cfg(test)] weighted: Option<&WeightedBranches>) -> Vec<Option<SlotProgram>> {
+    leaves: &[Tensor<3>; CHAIN_FIELDS], weighted: Option<&WeightedBranches>) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
     let _setup = dre_core::profile::columns(dre_core::profile::Column::ProgramSetup, 0);
     let none = PointerEndpoint { token: call.byte_dims(0)[2] - 1, byte_offset: 0 };
@@ -718,27 +701,23 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
             Arc::new(OrderedEndpoints { raw, aliases, strict_bytes: call.endpoint_order.is_some(), none })
         })).collect();
     let ordered_banks = geometry.iter().any(Option::is_some).then(|| Arc::new((*banks).clone()));
-    #[cfg(test)]
     let mut branch_evidence = weighted.map(|_| evidence.to_vec());
     let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
-        let required = program_slot(call, evidence, slot);
-        #[cfg(test)]
-        let required = required || weighted.is_some_and(|docs| docs.iter().any(|doc| doc.get(slot).is_some_and(Option::is_some)));
+        let required = program_slot(call, evidence, slot) || weighted.is_some_and(|docs| docs.iter().any(|doc| doc.get(slot).is_some_and(Option::is_some)));
         if !required { return None; }
         let mut rows = Rows::new(banks, &geometry, &ordered_banks, slot);
         for (document, evidence) in evidence.iter().enumerate() {
-            #[cfg(test)]
             if let Some(branches) = weighted.and_then(|docs| docs[document].get(slot)).and_then(Option::as_ref) {
                 let local = &mut branch_evidence.as_mut().expect("weighted evidence")[document];
                 for branch in branches {
                     let old = std::mem::replace(&mut local.fields[slot], branch.fields.clone());
                     rows.excluded_points = branch.excluded_points.clone();
-                    let first = rows.sources.len();
+                    rows.log_weight = branch.log_weight;
                     rows.avoiding(document, document, local);
-                    rows.log_row_weights[first..].fill(branch.log_weight);
                     local.fields[slot] = old;
                 }
                 rows.excluded_points = None;
+                rows.log_weight = 0.0;
                 continue;
             }
             if slot >= call.counts[document] || !program_document(evidence, slot) {
@@ -746,7 +725,7 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
                 continue;
             }
             if evidence.absent_at(slot).next().is_none() {
-                let row = rows.row(document, document, vec![(document, 1.0)]);
+                let row = rows.row(document, document);
                 rows.positive(row, document, evidence);
             } else {
                 rows.avoiding(document, document, evidence);

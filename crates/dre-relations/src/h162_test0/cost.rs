@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::chain_circuit::ChainUniforms;
 
 use super::head::RevisionHead;
-use super::weighted::{Repeat, WeightedPass};
+use crate::coupled_revision::{RepeatPenalty as Repeat, WeightedPass};
 
 #[path = "cost/fixture.rs"]
 mod fixture;
@@ -294,7 +294,7 @@ pub(super) fn measure_case(
     })?;
     let weighted_program_rows = pass.program_rows();
     let reopen_draw = time.run("teacher_reopen_weighted_ffbs", || {
-        Ok(pass.sample(&keep_uniforms))
+        Ok(pass.sample_weighted(&keep_uniforms))
     })?;
     let ratio = time.run("paired_strength_partitions", || {
         let gold = fixture::sample_events(
@@ -335,7 +335,7 @@ pub(super) fn measure_case(
         Ok(WeightedPass::new(&content.call, &reduced, &actions))
     })?;
     let pending = time.run("scheduled_weighted_ffbs", || {
-        Ok(pass.sample(&ChainUniforms::from_seed(163, content.call.documents())))
+        Ok(pass.sample_weighted(&ChainUniforms::from_seed(163, content.call.documents())))
     })?;
     let grouped = time.run("grouped_alone_and_dependence", || {
         let groups = fixture::sample_events(
@@ -346,7 +346,7 @@ pub(super) fn measure_case(
             labels - 1,
             fixture::DrawQueries::Refinement(&actions),
         )?;
-        Ok(pass.grouped(&groups))
+        Ok(pass.grouped_alone_and_dependence(&groups))
     })?;
     let (unit_passes, candidate_events) = fixture::check_grouped(&grouped)?;
     let normalizer_range = time.run("weighted_canonical_feedback", || {
@@ -363,7 +363,7 @@ pub(super) fn measure_case(
                 labels - 1,
                 fixture::DrawQueries::AllFacts,
             )?;
-            Ok(pass.grouped(&facts))
+            Ok(pass.grouped_alone_and_dependence(&facts))
         })?;
         time.run("terminal_legal_projection", || {
             readout::project(

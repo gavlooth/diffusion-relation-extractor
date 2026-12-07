@@ -398,7 +398,7 @@ impl ChainCall {
             });
         }
         let banks = banks.expect("field banks for a call with slots");
-        let inputs = self.inputs_with(evidence, condition, banks, None, #[cfg(test)] None);
+        let inputs = self.inputs_with(evidence, condition, banks, None, None);
         let pass = forward(&inputs, intrinsic, transfer, true);
         let derivatives = self.swept_derivatives(evidence, condition, banks, &inputs, intrinsic, transfer, &pass, masked, flows, weights);
         (pass.log_evidence, derivatives)
@@ -776,13 +776,13 @@ impl ChainCall {
     #[cfg(test)]
     pub(crate) fn log_posteriors_between(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
         prior_transfer:Option<&Transfer>)->(Tensor<1>,Tensor<3>,[Tensor<4>;4]) {
-        let (log_z,relation,endpoints)=self.log_laws_between::<true,true>(evidence,condition,boundary,prior_transfer,None);
+        let (log_z,relation,endpoints)=self.log_laws_between::<true,true>(evidence,condition,boundary,prior_transfer,None,&[]);
         (log_z,relation,endpoints.map(|law| law.expect("endpoint posterior").1.expect("endpoint aliases")))
     }
 
     pub(crate) fn log_relation_between(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
-        prior_transfer:Option<&Transfer>)->Tensor<3> {
-        self.log_laws_between::<false,false>(evidence,condition,boundary,prior_transfer,None).1
+        prior_transfer:Option<&Transfer>, repeats: &[Vec<crate::coupled_revision::RepeatPenalty>])->Tensor<3> {
+        self.log_laws_between::<false,false>(evidence,condition,boundary,prior_transfer,None,repeats).1
     }
 
     /// One field's law, with the full relation law for relation queries or the
@@ -792,14 +792,14 @@ impl ChainCall {
         -> (Tensor<1>, Tensor<3>, Option<Tensor<4>>) {
         assert!(field < CHAIN_FIELDS);
         let (log_z, relation, endpoints) =
-            self.log_laws_between::<true, true>(evidence, condition, boundary, prior_transfer, Some(field));
+            self.log_laws_between::<true, true>(evidence, condition, boundary, prior_transfer, Some(field), &[]);
         let aliases = field.checked_sub(1).map(|endpoint|
             endpoints.into_iter().nth(endpoint).flatten().expect("requested endpoint posterior").1.expect("requested byte law"));
         (log_z, relation, aliases)
     }
 
     fn log_laws_between<const ENDPOINTS:bool,const ALIASES:bool>(&self,evidence:&[ChainEvidence],condition:&[ChainEvidence],boundary:Option<Boundary>,
-        prior_transfer:Option<&Transfer>,only_field:Option<usize>)->(Tensor<1>,Tensor<3>,[Option<(Tensor<3>,Option<Tensor<4>>)>;4]) {
+        prior_transfer:Option<&Transfer>,only_field:Option<usize>, repeats: &[Vec<crate::coupled_revision::RepeatPenalty>])->(Tensor<1>,Tensor<3>,[Option<(Tensor<3>,Option<Tensor<4>>)>;4]) {
         let call = self.conditioned_bytes(condition);
         let (documents, slots, _) = call.dims();
         let device = call.gates.device();
@@ -820,7 +820,11 @@ impl ChainCall {
             None=>{owned=call.transfer(&intrinsic); &owned}
         };
         let banks=call.banks(condition);
-        let mut inputs=call.inputs_with(evidence,condition,&banks,None,#[cfg(test)] None);
+        let mut inputs = if repeats.iter().all(Vec::is_empty) {
+            call.inputs_with(evidence,condition,&banks,None,None)
+        } else {
+            crate::coupled_revision::weighted_inputs(&call,evidence,condition,&banks,repeats,None)
+        };
         inputs.boundary=boundary;
         let pass=forward(&inputs,&intrinsic,transfer,true);
         let (relation,endpoints,_)=call.swept_log_posteriors::<ENDPOINTS,ALIASES>(evidence,&banks,&inputs,&intrinsic,transfer,&pass,only_field);
@@ -1149,7 +1153,7 @@ where DispatchTensor: DispatchKindConversion<B> {
     let term = &likelihood.term;
     let log_z = match &context.banks {
         Some(banks) => {
-            let inputs = call.inputs_with(&term.evidence, condition, banks, None, #[cfg(test)] None);
+            let inputs = call.inputs_with(&term.evidence, condition, banks, None, None);
             forward(&inputs, &context.intrinsic, &context.transfer, false).log_evidence
         }
         None => {
@@ -1239,7 +1243,7 @@ where DispatchTensor: DispatchKindConversion<B> {
     let term = &likelihood.term;
     let condition = &likelihood.call.condition;
     let kept = context.banks.as_ref().map(|banks| {
-        let inputs = call.inputs_with(&term.evidence, condition, banks, None, #[cfg(test)] None);
+        let inputs = call.inputs_with(&term.evidence, condition, banks, None, None);
         let pass = likelihood_forward(&inputs, &context.intrinsic, &context.transfer, context.normalisers.get().cloned());
         context.normalisers.get_or_init(|| pass.log_normalisers.clone());
         KeptTerm { inputs, pass }

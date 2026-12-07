@@ -139,7 +139,7 @@ impl Fixture {
     fn run(&self,state:&MaskedState)->NetworkOutputs {
         let device=self.context.values.device();
         self.head.outputs(&self.plan,&self.plan.tensors(&device),&self.cache,&self.context,&self.relations,&self.domains,
-            state,&self.reference,None).unwrap()
+            state,&self.reference,None,None).unwrap()
     }
     /// Exact-looking marginals of a toy call: relation masses joint with "the slot holds a fact",
     /// endpoint masses over the source width, and P(EMPTY); each field's full law sums to one.
@@ -727,7 +727,7 @@ fn graph_messages_respect_documents(device:&Device) {
         None,None,None,None],&reference,&domains).unwrap();
     let definitions=float(vec![1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],[3,4],device);
     let slots=plan.tensors(device);
-    let run=|state:&MaskedState|head.outputs(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
+    let run=|state:&MaskedState|head.outputs(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None,None).unwrap();
     let a=values(&run(&hidden).hidden);let b=values(&run(&changed).hidden);
     assert!(a[4..8].iter().zip(&b[4..8]).any(|(a,b)|(a-b).abs()>1e-6),"a slot reads another slot of its document");
     close_named("document boundaries hold",&a[8..],&b[8..],5e-6);

@@ -1,14 +1,16 @@
-//! Exhaustive FP64 reference for the disposable H162 weighted circuit.
+//! Exhaustive FP64 reference for the coupled revision circuit.
 use burn::prelude::*;
 use dre_core::DocumentLayout;
 
-use super::weighted::{Event, Repeat, Unit, WeightedPass};
 use crate::chain_circuit::endpoints::EndpointLayout;
 use crate::chain_circuit::{
     CHAIN_FIELDS, ChainCall, ChainDocument, ChainEvidence, ChainUniforms, EndpointOrder,
-    FieldEvidence, TupleSet,
+    FieldEvidence, SlotQuery, SlotRoleQuery, TupleSet,
 };
 use crate::chain_oracle::{Toy, Tuple};
+use crate::coupled_revision::{
+    RepeatPenalty as Repeat, UnitEvent as Event, UnitKind as Unit, WeightedPass,
+};
 use crate::field_state::FieldReference;
 use crate::plan::{SlotPlan, float};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, SourcePointerDocument};
@@ -383,8 +385,8 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
             objects: pairs(&[(0, 2)]),
         }],
     ];
-    let old_subject = event(0, Unit::Subject, None, [Some(0), Some(1), None, None]);
-    let old_object = event(1, Unit::Object, None, [None, None, Some(0), Some(2)]);
+    let old_subject = event(0, Unit::SubjectPair, None, [Some(0), Some(1), None, None]);
+    let old_object = event(1, Unit::ObjectPair, None, [None, None, Some(0), Some(2)]);
     let repeats = vec![
         Repeat {
             event: old_subject.clone(),
@@ -396,7 +398,7 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
         },
     ];
     let oracle = Oracle::new(&fixture.toy, &evidence);
-    let pass = WeightedPass::new(&call, &[evidence], &[repeats.clone()]);
+    let pass = WeightedPass::new(&call, std::slice::from_ref(&evidence), &[repeats.clone()]);
     close(
         host(pass.log_evidence())[0],
         oracle.log_mass(&repeats, |_| true),
@@ -438,9 +440,46 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
             }
         }
     }
-    let allowed_fact = event(1, Unit::Fact, Some(1), [Some(0), Some(1), Some(0), Some(1)]);
+    let allowed_fact = event(
+        1,
+        Unit::WholeFact,
+        Some(1),
+        [Some(0), Some(1), Some(0), Some(1)],
+    );
     let queries = vec![old_subject.clone(), allowed_fact.clone()];
-    let answer = pass.grouped(&[queries.clone()]);
+    let answer = pass.grouped_alone_and_dependence(&[queries.clone()]);
+    let standalone = pass.alone_log_probabilities(&[queries.clone()]);
+    assert_eq!(standalone, answer.alone);
+    let role_query = SlotRoleQuery {
+        slot: 1,
+        relation: 1,
+        pairs: [pairs(&[(0, 1), (0, 2)]), pairs(&[(0, 1), (1, 2)])],
+    };
+    let law_query = SlotQuery {
+        slot: 1,
+        evidence: evidence.fields[1].clone(),
+        condition: evidence.fields[1].clone(),
+    };
+    let gold = pass.role_slot_queries(0, std::slice::from_ref(&role_query), &[law_query]);
+    close(
+        gold.log_evidence[0] - gold.log_condition[0],
+        oracle.log_probability(&repeats, |s| {
+            let at = s[1];
+            at[0] == 1
+                && role_query.pairs[0].contains(&[POINTS[at[1]], POINTS[at[2]]])
+                && role_query.pairs[1].contains(&[POINTS[at[3]], POINTS[at[4]]])
+        }),
+        "weighted gold role union",
+    );
+    for (relation, &probability) in gold.relation[0].iter().enumerate() {
+        close(
+            probability,
+            oracle
+                .log_probability(&repeats, |s| s[1][0] == relation)
+                .exp(),
+            "weighted relation diagnostic",
+        );
+    }
     let joint = oracle.log_probability(&repeats, |s| queries.iter().all(|q| matches(q, s)));
     for (index, query) in queries.iter().enumerate() {
         let alone = oracle.log_probability(&repeats, |s| matches(query, s));
@@ -457,8 +496,13 @@ fn h162_weighted_support_aliases_and_grouped_queries_cpu() {
         );
     }
     assert_eq!(answer.unit_passes, 2);
-    let excluded = event(0, Unit::Fact, Some(1), [Some(0), Some(1), Some(1), Some(2)]);
-    let absent_answer = pass.grouped(&[vec![excluded]]);
+    let excluded = event(
+        0,
+        Unit::WholeFact,
+        Some(1),
+        [Some(0), Some(1), Some(1), Some(2)],
+    );
+    let absent_answer = pass.grouped_alone_and_dependence(&[vec![excluded]]);
     assert_eq!(absent_answer.alone[0][0], f64::NEG_INFINITY);
 }
 
@@ -468,12 +512,21 @@ fn h162_log_weights_preserve_extreme_and_empty_singletons_cpu() {
     let device = device();
     let (call, _) = fixture.call(&device, 1);
     for old in [
-        event(0, Unit::Fact, Some(0), [None; 4]),
-        event(0, Unit::Fact, Some(1), [Some(0), Some(1), Some(0), Some(2)]),
+        event(0, Unit::WholeFact, Some(0), [None; 4]),
+        event(
+            0,
+            Unit::WholeFact,
+            Some(1),
+            [Some(0), Some(1), Some(0), Some(2)],
+        ),
     ] {
         let mut evidence = fixture.evidence();
         evidence.fields[0] = old.fields.clone();
         let oracle = Oracle::new(&fixture.toy, &evidence);
+        let baseline = WeightedPass::new(&call, std::slice::from_ref(&evidence), &[vec![]]);
+        let masses = baseline.repeat_log_masses(&[vec![old.clone()]]);
+        close(masses[0][0].event, 0.0, "singleton repeat log probability");
+        assert_eq!(masses[0][0].complement, f64::NEG_INFINITY);
         let repeats = vec![Repeat {
             event: old.clone(),
             strength: 900.0,
@@ -499,7 +552,7 @@ fn h162_log_weights_preserve_extreme_and_empty_singletons_cpu() {
         close(answer.gradient, 0.0, "singleton gradient");
         let incompatible = event(
             0,
-            Unit::Fact,
+            Unit::WholeFact,
             Some(if old.fields[0] == FieldEvidence::Values(vec![0]) {
                 1
             } else {
@@ -520,10 +573,10 @@ fn h162_strength_gradient_matches_fp64_and_finite_differences_cpu() {
     // A surviving supplied start stays pinned while the previous end is penalized.
     evidence.fields[0][1] = FieldEvidence::EndpointValues(aliases(0));
     let oracle = Oracle::new(&fixture.toy, &evidence);
-    let old = event(0, Unit::Subject, None, [None, Some(1), None, None]);
-    let gold = event(0, Unit::Subject, None, [Some(0), Some(2), None, None]);
+    let old = event(0, Unit::SubjectPair, None, [None, Some(1), None, None]);
+    let gold = event(0, Unit::SubjectPair, None, [Some(0), Some(2), None, None]);
     let other = Repeat {
-        event: event(1, Unit::Fact, Some(0), [None; 4]),
+        event: event(1, Unit::WholeFact, Some(0), [None; 4]),
         strength: 0.625,
     };
     let repeats = |strength| {
@@ -592,7 +645,7 @@ fn h162_strength_gradient_matches_fp64_and_finite_differences_cpu() {
                 + roundoff(measured.gradient)
     );
 
-    let conflicting_gold = event(0, Unit::Subject, None, [Some(1), Some(2), None, None]);
+    let conflicting_gold = event(0, Unit::SubjectPair, None, [Some(1), Some(2), None, None]);
     let pass = WeightedPass::new(&call, &[evidence], &[original]);
     assert!(pass.strength(0, &old, &conflicting_gold).is_none());
 }
@@ -607,7 +660,7 @@ fn h162_sampled_joint_law_and_source_isolation_cpu() {
     first.fields[0][0] = FieldEvidence::Values(vec![1]);
     let mut second = ChainEvidence::hidden(2);
     second.fields[1][0] = FieldEvidence::Values(vec![0]);
-    let old = event(0, Unit::Subject, None, [Some(0), Some(1), None, None]);
+    let old = event(0, Unit::SubjectPair, None, [Some(0), Some(1), None, None]);
     let repeats = vec![Repeat {
         event: old.clone(),
         strength: 1.25,
@@ -633,16 +686,23 @@ fn h162_sampled_joint_law_and_source_isolation_cpu() {
     {
         close(a, b, "other source's relation law");
     }
-    let foreign = event(0, Unit::Subject, None, [Some(0), Some(1), None, None]);
+    let foreign = event(0, Unit::SubjectPair, None, [Some(0), Some(1), None, None]);
     assert_eq!(
-        revised.grouped(&[vec![], vec![foreign]]).alone[1][0],
+        revised
+            .grouped_alone_and_dependence(&[vec![], vec![foreign]])
+            .alone[1][0],
         f64::NEG_INFINITY
     );
 
     let queries = [
         old,
-        event(1, Unit::Fact, Some(0), [None; 4]),
-        event(0, Unit::Fact, Some(1), [Some(0), Some(1), Some(1), Some(2)]),
+        event(1, Unit::WholeFact, Some(0), [None; 4]),
+        event(
+            0,
+            Unit::WholeFact,
+            Some(1),
+            [Some(0), Some(1), Some(1), Some(2)],
+        ),
     ];
     let mut counts = [0usize; 4];
     let samples = 512;
@@ -653,11 +713,11 @@ fn h162_sampled_joint_law_and_source_isolation_cpu() {
         .collect();
     for seed in 0..samples {
         let u = ChainUniforms::from_seed(seed, call.documents());
-        let draw = revised.sample(&u);
+        let draw = revised.sample_weighted(&u);
         if seed < 8 {
             assert_eq!(
                 draw.documents[1],
-                baseline.sample(&u).documents[1],
+                baseline.sample_weighted(&u).documents[1],
                 "other source's keyed draw"
             );
         }
@@ -720,7 +780,7 @@ fn h162_grouped_pass_count_follows_unit_types_cpu() {
         let device = device();
         let (call, _) = fixture.call(&device, 1);
         let evidence = fixture.evidence();
-        let empty = event(0, Unit::Fact, Some(0), [None; 4]);
+        let empty = event(0, Unit::WholeFact, Some(0), [None; 4]);
         let pass = WeightedPass::new(
             &call,
             &[evidence],
@@ -732,13 +792,18 @@ fn h162_grouped_pass_count_follows_unit_types_cpu() {
         let groups = (0..slots)
             .map(|slot| {
                 if slot % 2 == 0 {
-                    event(slot, Unit::Subject, None, [Some(0), Some(1), None, None])
+                    event(
+                        slot,
+                        Unit::SubjectPair,
+                        None,
+                        [Some(0), Some(1), None, None],
+                    )
                 } else {
-                    event(slot, Unit::Object, None, [None, None, Some(0), Some(2)])
+                    event(slot, Unit::ObjectPair, None, [None, None, Some(0), Some(2)])
                 }
             })
             .collect::<Vec<_>>();
-        let result = pass.grouped(&[groups]);
+        let result = pass.grouped_alone_and_dependence(&[groups]);
         assert_eq!(result.alone[0].len(), slots);
         assert!(result.alone[0].iter().all(|p| p.is_finite() && *p <= 0.0));
         assert!(
@@ -765,8 +830,8 @@ fn h162_tiny_complement_and_absent_old_event_cpu() {
     evidence.set_slot_endpoint_pairs(0, 0, vec![[POINTS[0], POINTS[3]], [POINTS[2], POINTS[3]]]);
     evidence.set_slot_endpoint_pairs(0, 1, vec![[POINTS[0], POINTS[3]]]);
     let oracle = Oracle::new(&fixture.toy, &evidence);
-    let old = event(0, Unit::Subject, None, [Some(0), None, None, None]);
-    let alternate = event(0, Unit::Subject, None, [Some(1), None, None, None]);
+    let old = event(0, Unit::SubjectPair, None, [Some(0), None, None, None]);
+    let alternate = event(0, Unit::SubjectPair, None, [Some(1), None, None, None]);
     let repeats = vec![Repeat {
         event: old.clone(),
         strength: 64.0,
@@ -777,8 +842,20 @@ fn h162_tiny_complement_and_absent_old_event_cpu() {
         oracle.log_mass(&repeats, |_| true),
         "tiny complement log mass",
     );
-    let old_score = pass.grouped(&[vec![old]]).alone[0][0];
-    let alternate_score = pass.grouped(&[vec![alternate]]).alone[0][0];
+    let unweighted = WeightedPass::new(&call, std::slice::from_ref(&evidence), &[vec![]]);
+    let masses = unweighted.repeat_log_masses(&[vec![old.clone()]]);
+    close(
+        masses[0][0].event,
+        oracle.log_probability(&[], |s| matches(&old, s)),
+        "old event log probability",
+    );
+    close(
+        masses[0][0].complement,
+        oracle.log_probability(&[], |s| !matches(&old, s)),
+        "tiny complement log probability",
+    );
+    let old_score = pass.grouped_alone_and_dependence(&[vec![old]]).alone[0][0];
+    let alternate_score = pass.grouped_alone_and_dependence(&[vec![alternate]]).alone[0][0];
     assert!(
         old_score.is_finite(),
         "finite penalty preserves the old answer"
@@ -793,8 +870,18 @@ fn h162_tiny_complement_and_absent_old_event_cpu() {
         subjects: vec![[POINTS[0], POINTS[3]]],
         objects: vec![[POINTS[0], POINTS[3]]],
     });
-    let banned = event(0, Unit::Fact, Some(1), [Some(0), Some(2), Some(0), Some(2)]);
-    let gold = event(0, Unit::Fact, Some(1), [Some(1), Some(2), Some(0), Some(2)]);
+    let banned = event(
+        0,
+        Unit::WholeFact,
+        Some(1),
+        [Some(0), Some(2), Some(0), Some(2)],
+    );
+    let gold = event(
+        0,
+        Unit::WholeFact,
+        Some(1),
+        [Some(1), Some(2), Some(0), Some(2)],
+    );
     let baseline = WeightedPass::new(&call, &[evidence.clone()], &[vec![]]);
     let revised = WeightedPass::new(
         &call,

@@ -1,59 +1,75 @@
-//! Test-only candidate law over the existing compact chain and ordered slot programs.
+//! Exact repeat penalties on the compact chain and ordered slot programs.
 use super::*;
 use crate::chain_partial::WeightedBranch;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum Unit {
+pub enum UnitKind {
     Relation,
     SubjectStart,
     SubjectEnd,
     ObjectStart,
     ObjectEnd,
-    Subject,
-    Object,
-    Fact,
+    SubjectPair,
+    ObjectPair,
+    WholeFact,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoupledAction {
+    Keep,
+    SubjectPair,
+    ObjectPair,
+    WholeFact,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RepeatLogMasses {
+    pub event: f64,
+    pub complement: f64,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Event {
+pub struct UnitEvent {
     pub slot: usize,
-    pub unit: Unit,
+    pub unit: UnitKind,
     pub fields: [FieldEvidence; CHAIN_FIELDS],
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Repeat {
-    pub event: Event,
+pub struct RepeatPenalty {
+    pub event: UnitEvent,
     pub strength: f32,
 }
 
 #[derive(Debug)]
-pub(crate) struct Grouped {
+pub struct Grouped {
     /// Normalized log probability of each event with the other proposals free.
     pub alone: Vec<Vec<f64>>,
     pub dependence: Vec<Vec<f64>>,
     /// Distinct named units processed together by the two replacement contractions.
     pub unit_passes: usize,
     /// Full chain sweeps measured inside this query, including the first use of cached suffixes.
+    #[cfg(test)]
     pub forward_sweeps: usize,
+    #[cfg(test)]
     pub backward_sweeps: usize,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Strength {
+pub struct Strength {
     pub nll: f64,
     pub gradient: f64,
     pub repeat_probability: f64,
     pub gold_repeat_probability: f64,
 }
 
-pub(crate) struct WeightedPass {
+pub struct WeightedPass {
     pass: ConditionPass,
-    repeats: Vec<Vec<Repeat>>,
+    repeats: Vec<Vec<RepeatPenalty>>,
 }
 
-impl Event {
+impl UnitEvent {
     fn compact(&self, call: &ChainCall, document: usize) -> Self {
         let fields = call
             .endpoint_layout
@@ -147,7 +163,7 @@ fn endpoint_points(
 fn positive_branches(
     call: &ChainCall,
     allowed: &[FieldEvidence; CHAIN_FIELDS],
-    repetition: &Repeat,
+    repetition: &RepeatPenalty,
     support: &[PointerEndpoint],
 ) -> Option<Vec<WeightedBranch>> {
     let relation_classes = call.potentials[RELATION].dims()[2];
@@ -195,20 +211,22 @@ fn positive_branches(
             FieldEvidence::EndpointValues(endpoint_points(&matching, field - 1, call, support))
         };
     }
-    pieces.push(WeightedBranch {
-        fields: prefix,
-        excluded_points: None,
-        log_weight: -repetition.strength,
-    });
+    if repetition.strength.is_finite() {
+        pieces.push(WeightedBranch {
+            fields: prefix,
+            excluded_points: None,
+            log_weight: -repetition.strength,
+        });
+    }
     Some(pieces)
 }
 
-fn weighted_inputs(
+pub(crate) fn weighted_inputs(
     call: &ChainCall,
     evidence: &[ChainEvidence],
     condition: &[ChainEvidence],
     banks: &[FieldBank; CHAIN_FIELDS],
-    repeats: &[Vec<Repeat>],
+    repeats: &[Vec<RepeatPenalty>],
     reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>,
 ) -> ChainInputs {
     if repeats.iter().all(Vec::is_empty) {
@@ -267,10 +285,10 @@ fn weighted_inputs(
 }
 
 impl WeightedPass {
-    pub(crate) fn new(
+    pub fn new(
         call: &ChainCall,
         evidence: &[ChainEvidence],
-        repeats: &[Vec<Repeat>],
+        repeats: &[Vec<RepeatPenalty>],
     ) -> Self {
         assert_eq!(repeats.len(), evidence.len());
         let compact = call.compact_evidence(evidence);
@@ -295,7 +313,7 @@ impl WeightedPass {
                                 .iter()
                                 .any(|field| !matches!(field, FieldEvidence::Hidden))
                         );
-                        Repeat {
+                        RepeatPenalty {
                             event: repeat.event.compact(&call, document),
                             strength: repeat.strength,
                         }
@@ -303,52 +321,145 @@ impl WeightedPass {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let intrinsic = call.intrinsic();
-        let transfer = call.transfer(&intrinsic);
-        let banks = (call.dims().1 > 0).then(|| call.banks(&compact));
-        let inputs = if let Some(banks) = &banks {
-            weighted_inputs(&call, &compact, &compact, banks, &repeats, None)
-        } else {
-            call.inputs(&compact, &compact)
-        };
-        let forward = forward(&inputs, &intrinsic, &transfer, true);
-        let physical_condition = matches!(&compact, Cow::Owned(_)).then(|| evidence.to_vec());
-        Self {
-            repeats,
-            pass: ConditionPass {
-                condition: compact.into_owned(),
-                physical_condition,
-                own: true,
-                call,
-                banks,
-                inputs,
-                transfer,
-                forward,
-                generic_draw: OnceCell::new(),
-                swept: OnceCell::new(),
-                swept_tokens: OnceCell::new(),
-                proposal_aliases: OnceCell::new(),
-                scored: RefCell::new(None),
-                right: OnceCell::new(),
-            },
+        let mut pass = ConditionPass::new(call, &compact, &compact, &repeats);
+        if matches!(&compact, Cow::Owned(_)) {
+            pass.physical_condition = Some(evidence.to_vec());
         }
+        Self { pass, repeats }
     }
 
-    pub(crate) fn log_evidence(&self) -> Tensor<1> {
+    pub fn log_evidence(&self) -> Tensor<1> {
         self.pass.forward.log_evidence.clone()
     }
 
-    pub(crate) fn sample(&self, uniforms: &ChainUniforms) -> ChainSample {
+    pub fn sample_weighted(&self, uniforms: &ChainUniforms) -> ChainSample {
         self.pass.call.sample(&self.pass, uniforms)
     }
 
-    pub(crate) fn canonical_marginals(
+    pub fn canonical_marginals(
         &self,
         reference: &FieldReference,
     ) -> Result<CanonicalFieldMarginals, String> {
         self.pass.canonical_marginals(reference)
     }
 
+    pub fn relation_marginals(&self) -> Tensor<3> {
+        self.pass.relation_marginals()
+    }
+
+    pub fn token_marginals(&self) -> FieldMarginals {
+        self.pass.token_marginals()
+    }
+
+    pub fn role_slot_queries(
+        &self,
+        document: usize,
+        targets: &[SlotRoleQuery],
+        laws: &[SlotQuery],
+    ) -> SlotAnswers {
+        self.pass.call.role_slot_queries_with_repeats(
+            &self.pass,
+            document,
+            targets,
+            laws,
+            &self.repeats[document],
+        )
+    }
+
+    /// Normalized log probability of each event with the other proposals free.
+    pub fn alone_log_probabilities(&self, proposals: &[Vec<UnitEvent>]) -> Vec<Vec<f64>> {
+        let events = self.compact_events(proposals);
+        if events.iter().all(Vec::is_empty) {
+            return vec![vec![]; events.len()];
+        }
+        self.alternatives(&events)
+    }
+
+    /// Event and complement log probabilities before applying repeat penalties.
+    /// The complement is contracted from disjoint legal branches, including when
+    /// only one outcome has support.
+    pub fn repeat_log_masses(&self, proposals: &[Vec<UnitEvent>]) -> Vec<Vec<RepeatLogMasses>> {
+        assert!(self.repeats.iter().all(Vec::is_empty));
+        let pass = &self.pass;
+        let events = self.compact_events(proposals);
+        if events.iter().all(Vec::is_empty) {
+            return vec![vec![]; events.len()];
+        }
+        let mut selected = BTreeSet::new();
+        let mut evidence = pass.condition.clone();
+        let exclude = events
+            .iter()
+            .zip(&mut evidence)
+            .map(|(events, evidence)| {
+                let mut used = BTreeSet::new();
+                events
+                    .iter()
+                    .map(|event| {
+                        assert!(used.insert(event.slot), "use one repeat event per slot");
+                        selected.insert(event.slot);
+                        event.apply(evidence);
+                        // An infinite internal penalty drops the matching positive and EMPTY branches.
+                        RepeatPenalty {
+                            event: event.clone(),
+                            strength: f32::INFINITY,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let complement = weighted_inputs(
+            &pass.call,
+            &pass.condition,
+            &pass.condition,
+            pass.banks.as_ref().expect("query has slots"),
+            &exclude,
+            Some([Some(&pass.inputs); CHAIN_FIELDS]),
+        );
+        let (_, width) = pass.inputs.dims();
+        let slots = vec![selected.into_iter().collect::<Vec<_>>(); 2];
+        let (log_z, scores) = self.replacements(
+            &pass.forward,
+            pass.right(),
+            &[self.replaced_inputs(&evidence), complement],
+            &slots,
+        );
+        events
+            .iter()
+            .enumerate()
+            .map(|(document, events)| {
+                events
+                    .iter()
+                    .map(|event| {
+                        let row = document * width + event.slot;
+                        RepeatLogMasses {
+                            event: scores[0][row] - log_z[document],
+                            complement: scores[1][row] - log_z[document],
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn compact_events(&self, proposals: &[Vec<UnitEvent>]) -> Vec<Vec<UnitEvent>> {
+        let pass = &self.pass;
+        assert_eq!(proposals.len(), pass.condition.len());
+        proposals
+            .iter()
+            .enumerate()
+            .map(|(document, events)| {
+                events
+                    .iter()
+                    .map(|event| {
+                        assert!(event.slot < pass.call.counts[document]);
+                        event.compact(&pass.call, document)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn program_rows(&self) -> usize {
         self.pass
             .inputs
@@ -400,8 +511,9 @@ impl WeightedPass {
         )
     }
 
-    pub(crate) fn grouped(&self, proposals: &[Vec<Event>]) -> Grouped {
+    pub fn grouped_alone_and_dependence(&self, proposals: &[Vec<UnitEvent>]) -> Grouped {
         let pass = &self.pass;
+        #[cfg(test)]
         let (forward_before, backward_before) = crate::chain_kernels::sweep_counts();
         assert_eq!(proposals.len(), pass.condition.len());
         let mut query_slots = BTreeSet::new();
@@ -429,7 +541,9 @@ impl WeightedPass {
                 alone: empty.clone(),
                 dependence: empty,
                 unit_passes: 0,
+                #[cfg(test)]
                 forward_sweeps: 0,
+                #[cfg(test)]
                 backward_sweeps: 0,
             };
         }
@@ -442,7 +556,7 @@ impl WeightedPass {
         }
         let joint_inputs = self.replaced_inputs(&joint_evidence);
         let (_, width) = pass.inputs.dims();
-        let use_joint = |document: usize, event: &Event| document * width + event.slot;
+        let use_joint = |document: usize, event: &UnitEvent| document * width + event.slot;
         let alone: Vec<Vec<f64>> = if duplicate_slots {
             self.alternatives(&compact)
         } else {
@@ -491,18 +605,21 @@ impl WeightedPass {
                 })
                 .collect()
         };
+        #[cfg(test)]
         let (forward_after, backward_after) = crate::chain_kernels::sweep_counts();
         Grouped {
             alone,
             dependence,
             unit_passes: units.len(),
+            #[cfg(test)]
             forward_sweeps: forward_after - forward_before,
+            #[cfg(test)]
             backward_sweeps: backward_after - backward_before,
         }
     }
 
     /// Score alternate proposals for one slot without treating them as one event.
-    fn alternatives(&self, compact: &[Vec<Event>]) -> Vec<Vec<f64>> {
+    fn alternatives(&self, compact: &[Vec<UnitEvent>]) -> Vec<Vec<f64>> {
         let (inputs, slots, at) = self.alternate_inputs(compact, false);
         let (log_z, scores) =
             self.replacements(&self.pass.forward, self.pass.right(), &inputs, &slots);
@@ -518,7 +635,7 @@ impl WeightedPass {
 
     fn dependence_with_alternatives(
         &self,
-        compact: &[Vec<Event>],
+        compact: &[Vec<UnitEvent>],
         inputs: ChainInputs,
         alone: &[Vec<f64>],
     ) -> Vec<Vec<f64>> {
@@ -548,7 +665,7 @@ impl WeightedPass {
 
     fn alternate_inputs(
         &self,
-        compact: &[Vec<Event>],
+        compact: &[Vec<UnitEvent>],
         omit: bool,
     ) -> (Vec<ChainInputs>, Vec<Vec<usize>>, Vec<Vec<(usize, usize)>>) {
         let pass = &self.pass;
@@ -600,18 +717,18 @@ impl WeightedPass {
         )
     }
 
-    pub(crate) fn strength(
+    pub fn strength(
         &self,
         document: usize,
-        repeat: &Event,
-        gold: &Event,
+        repeat: &UnitEvent,
+        gold: &UnitEvent,
     ) -> Option<Strength> {
         let mut paired = vec![Vec::new(); self.pass.condition.len()];
         paired[document].push((repeat.clone(), gold.clone()));
         self.strengths(&paired)[document].pop().flatten()
     }
 
-    pub(crate) fn strengths(&self, paired: &[Vec<(Event, Event)>]) -> Vec<Vec<Option<Strength>>> {
+    pub fn strengths(&self, paired: &[Vec<(UnitEvent, UnitEvent)>]) -> Vec<Vec<Option<Strength>>> {
         let pass = &self.pass;
         assert_eq!(paired.len(), pass.condition.len());
         if paired.iter().all(Vec::is_empty) {

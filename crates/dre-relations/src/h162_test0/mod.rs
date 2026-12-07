@@ -4,4 +4,3 @@ mod cost;
 mod head;
 mod oracle;
 mod report;
-pub(crate) use crate::chain_queries::h162_weighted as weighted;
