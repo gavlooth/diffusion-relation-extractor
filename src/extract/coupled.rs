@@ -225,6 +225,11 @@ fn draw_scores(
             })
             .collect());
     }
+    let totals = pass
+        .log_evidence()
+        .into_data()
+        .try_to_vec_as::<f64>()
+        .map_err(|error| format!("cannot read weighted draw log evidence: {error}"))?;
     let probabilities = pass.alone_log_probabilities(&events);
     rows.iter()
         .enumerate()
@@ -232,12 +237,23 @@ fn draw_scores(
             if !readout_rows.contains(&row.document) {
                 return Ok(None);
             }
+            let total = totals.get(index).copied().unwrap_or(0.0);
+            if !total.is_finite() {
+                return Err(format!(
+                    "weighted draw condition has invalid log evidence {total}"
+                ));
+            }
             let mut result = vec![0.0; drawn[index].len()];
             for (event, &log) in events[index].iter().zip(&probabilities[index]) {
+                let event_log = total + log;
                 let rounding = f64::from(f32::EPSILON)
+                    * (1.0 + event_log.abs().max(total.abs()))
                     * (1.0 + drawn[index].len() as f64 * CHAIN_FIELDS as f64);
                 if !log.is_finite() || log > rounding {
-                    return Err("weighted draw has invalid canonical mass".into());
+                    return Err(format!(
+                        "weighted draw has invalid canonical mass at slot {}: log={log} total={total} rounding={rounding}",
+                        event.slot
+                    ));
                 }
                 result[event.slot] = log.min(0.0).exp() as f32;
             }
