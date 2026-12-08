@@ -837,7 +837,9 @@ mod tests {
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
-            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,trusted_inventory:None,trusted_inventory_sha256:None,deadlines:None,gold_likelihood:true,
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,
+            trusted_inventory:saved.trusted_inventory,trusted_inventory_sha256:saved.trusted_inventory_sha256,
+            deadlines:None,gold_likelihood:true,
             max_slots:std::env::var("DRE_MAX_SLOTS").unwrap().parse().unwrap(),max_calls:std::env::var("DRE_MAX_CALLS").unwrap().parse().unwrap(),
             max_padded_tokens:saved.max_padded_tokens};
         let started=Instant::now();
