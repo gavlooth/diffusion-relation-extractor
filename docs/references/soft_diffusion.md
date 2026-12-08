@@ -155,7 +155,13 @@ Two hidden layers of 512 units give one logit per field. A positive logit says t
 
 The network has its own parameter group at the gate head's rate (S2 Table 5, 10⁻³), without weight decay, outside the global clip. The attached terminal call is always a last call, so it adds no example.
 
-**Conversion and fit.** `convert_bundle migrate` adds the network fresh to a v21–v23 bundle, with a zero output layer (it keeps nothing on ordinary calls until fitted) and no Adam state, and strips `guidance.dependence_threshold`; every shared weight, Adam clock and pending flow is preserved. `keep_fit` then fits the network alone on trusted training documents. Each pass redraws their own trajectories under the network's current weights, so the fit states are the ones its own rule makes. A stopping part of held-out training documents ends the fit. Every other weight of the bundle copy is the source's.
+**Conversion and fit.** `convert_bundle migrate` adds the network fresh to a v21–v23 bundle, with a zero output layer (it keeps nothing on ordinary calls until fitted) and no Adam state, and strips `guidance.dependence_threshold`; every shared weight, Adam clock and pending flow is preserved. `keep_fit` then fits the network alone on trusted training documents:
+
+- A pass draws the fit documents' own trajectories under the network's current weights and keeps the calls' keep inputs and labels, so the fit states are the ones its own rule makes.
+- On the states kept so far, from every pass, it takes steps over epochs until the loss on the stopping documents' kept states stops improving (the count fit's patience and rate reductions; no epoch count is set).
+- It then redraws the stopping documents' trajectories under the fitted network. While that redrawn loss improves it writes the bundle copy again and runs another pass; the first pass that does not improve ends the fit. An interrupted fit leaves the best pass so far.
+- The starting network keeps nothing on an ordinary call and is not a candidate; the first fitted pass is. The states of every pass stay in the fit because the first fitted network has seen no slot that holds a kept field.
+- Every other weight in the copy is the source's, byte for byte.
 
 **Retired with it.** `guidance.dependence_threshold` and its 0.05 placeholder (simplification X01), the least-dependent fallback, the one-field-per-slot cut, the grouped dependence pass of each call, and the report fields that described them.
 
