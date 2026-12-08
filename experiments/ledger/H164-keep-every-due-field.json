@@ -1,11 +1,11 @@
 {
   "id": "H164-keep-every-due-field",
   "created": "2026-12-08T20:30:00Z",
-  "status": "registered",
+  "status": "approved",
   "claim": "On ordinary calls the reverse update keeps far fewer fields than the forward corruption shows at the same level, so most of the answer is fixed by one draw on the last call. Keeping every due field from the call's joint draw moves kept fields to earlier calls and raises the share of labelled subject/object pairs present in the final candidates.",
-  "mechanism": "The forward process shows field f of a surviving fact at level t when tau*u_f >= t, independently per field. The reverse update already marks a hidden field due by the same rule. It then applies two further cuts: the best-scored due field per slot, and a dependence threshold with the hand-set value 0.05. Test A switches off only the threshold (configuration value far above any dependence). Test B also removes the one-field-per-slot cut, so every due field is kept from the same joint draw; this is the exact reverse of the forward visibility rule. H163 revision, births, the reveal schedule, soft feedback and the last call are unchanged. Zero-shot on saved weights that were trained with own-trajectory states produced under the current cuts.",
+  "mechanism": "The forward process shows field f of a surviving fact at level t when tau*u_f >= t, independently per field. The reverse update already marks a hidden field due by the same rule. It then applies two further cuts: the best-scored due field per slot, and a dependence threshold with the hand-set value 0.05. Test A switches off only the threshold (configuration value far above any dependence). Test B also removes the one-field-per-slot cut, so every marked due field is kept from the same joint draw; a due endpoint of a slot drawn EMPTY and a newborn EMPTY relation still wait (src/reverse.rs:324-325). For positive slots this is the exact reverse of the forward visibility rule. The threshold is set to a large finite value (src/config.rs:320 requires finite). H163 revision, births, the reveal schedule, soft feedback and the last call are unchanged. Zero-shot on saved weights that were trained with own-trajectory states produced under the current cuts.",
   "retired_mechanisms": [
-    "If test B is kept: the one-field-per-slot cut in CoupledMarks::rank, the per-mark confidence call used only for that ranking, the grouped dependence call, choose_by_dependence, guidance.dependence_threshold and its 0.05 placeholder (simplification X01)",
+    "If test B is kept: the one-field-per-slot cut in CoupledMarks::rank, the per-mark confidence call, which besides the ranking feeds only diagnostics, the grouped dependence call, choose_by_dependence, guidance.dependence_threshold and its 0.05 placeholder (simplification X01)",
     "If only test A is kept: the dependence threshold and grouped dependence call"
   ],
   "code_facts": [
@@ -15,19 +15,33 @@
     "src/reverse.rs:254: only candidates with dependence below the threshold are kept, with one fallback; src/config.rs:188 default 0.05; src/extract.rs:743 reads guidance.dependence_threshold from the bundle configuration.",
     "src/reverse.rs:344 and :389: the last call keeps every due field from one joint draw.",
     "src/extract/coupled.rs:419 and :457-465: one joint draw per call supplies every kept value; tensor shapes of the content call do not depend on how many fields are kept.",
-    "Saved replay of H163 start-12080 on the 47-document cohort (trace.log in work/h163-pair-trace.w4PzuP7u): 139,183 due field-calls on ordinary calls, 37,782 after one per slot, 9,165 kept; the 188 last calls kept 14,757 fields, 62% of all kept fields."
+    "Saved replay of H163 start-12080 on the 47-document cohort (trace.log in work/h163-pair-trace.w4PzuP7u): 139,183 due field-calls on ordinary calls; 128,555 of them carry a mark (src/reverse.rs:324-325 gives none to endpoint fields of a slot drawn EMPTY, nor to a newborn slot's EMPTY relation); 37,782 after one per slot; 9,165 kept; the 188 last calls kept 14,757 fields, 62% of all kept fields."
   ],
   "signature": [
-    { "metric": "pair_coverage", "direction": "up", "min_effect": 0 }
+    {
+      "metric": "pair_coverage",
+      "direction": "up",
+      "min_effect": 0
+    }
   ],
   "guardrails": [
-    { "metric": "tp", "direction": "not_down", "tolerance": 0 }
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "precision",
+      "direction": "not_down",
+      "tolerance": 0
+    }
   ],
   "confounders": [
     "The saved weights saw own-trajectory states made under the current cuts; a zero-shot change can lose from that mismatch although the rule is the exact reverse. A loss here is one fixed checkpoint, not an adapted-training verdict.",
     "Keeping more fields per call changes when trajectories stop and how many calls run; report calls and seconds beside quality.",
     "Fields kept early from a wrong draw stay unless H163 revision reopens them; report FP and precision beside pair coverage.",
-    "The control report came from the unlogged run; the logged replay of the same build differed by 3 FP. Document bootstrap covers documents only."
+    "The control report came from the unlogged run. The logged replay of the same build and weights (/home/christos/dre-scratch/experiments/work/h163-pair-trace.w4PzuP7u/report.json) differs on 9 of 47 documents: pair_covered 536 -> 528 of 1,356, TP 233 -> 233, FP 305 -> 308. Document bootstrap covers documents only, so each treatment is decided against both the control and this replay report; the signature counts only when its interval excludes zero against both.",
+    "pair_coverage counts a labelled pair when both entities occur anywhere in the output entity bank (src/eval/modes.rs:374-379), so it can rise from more opened slots without better pairing; precision is a guardrail for that."
   ],
   "tests": [
     {
@@ -35,23 +49,48 @@
       "kind": "fixed_checkpoint",
       "cost_minutes": 10,
       "cost_basis": "The control took 372 s. No tensor shape changes; the run's own seconds, calls and peak memory are the cost measurement and are reported beside the control's.",
-      "purpose": "H163 start-12080, 47-document exhaustive Re-DocRED cohort, proposed entities. Treatment is a copy of the bundle whose only change is guidance.dependence_threshold set above any dependence value, run with the control's evaluator. Report first and last TP/FP/F1, pair coverage, span recall, gold log probability, calls, seconds and the share of fields kept on the last call.",
-      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/cohorts/results/h163-12080-exhaustive-redocred-h107-47.json" },
-      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H164-keep-every-due-field/test-0/threshold-off.json" },
-      "differs": ["model", "settings"]
+      "purpose": "H163 start-12080, 47-document exhaustive Re-DocRED cohort, proposed entities. Treatment is a copy of the bundle whose only change is guidance.dependence_threshold set above any dependence value, run with the control's evaluator. Report first and last TP/FP/F1, pair coverage, span recall, gold log probability, calls, seconds and the share of fields kept on the last call. Also decide against the saved replay report. Report emitted_positive_slots and decoded_spans, paired_settled_terminal.fixed_target_gold_log_p, and the check that kept equals candidates on every ordinary call.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/cohorts/results/h163-12080-exhaustive-redocred-h107-47.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H164-keep-every-due-field/test-0/threshold-off.json"
+      },
+      "differs": [
+        "model",
+        "settings"
+      ]
     },
     {
       "tier": 2,
       "kind": "fixed_checkpoint",
       "cost_minutes": 20,
       "cost_basis": "One release build of eval_modes plus one cohort run; same shapes as the control.",
-      "runs_regardless_of": [0],
-      "purpose": "Same checkpoint and cohort. Treatment is the threshold-off bundle run with an evaluator that also removes the one-field-per-slot cut, so every due field is kept. Same reported quantities as test 0.",
-      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/cohorts/results/h163-12080-exhaustive-redocred-h107-47.json" },
-      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H164-keep-every-due-field/test-1/every-due-field.json" },
-      "differs": ["model", "evaluator", "settings"]
+      "runs_regardless_of": [
+        0
+      ],
+      "purpose": "Same checkpoint and cohort. Treatment is the threshold-off bundle run with an evaluator that also removes the one-field-per-slot cut, so every due field is kept. Same reported quantities as test 0. Also decide against the saved replay report. Report emitted_positive_slots, decoded_spans, paired_settled_terminal.fixed_target_gold_log_p, and the check that deferred is 0 on every ordinary call.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/cohorts/results/h163-12080-exhaustive-redocred-h107-47.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H164-keep-every-due-field/test-1/every-due-field.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ]
     }
   ],
-  "review": { "status": "pending", "notes": "" },
-  "decision": null
+  "review": {
+    "status": "approved",
+    "notes": "One independent critic pass; all its exact changes adopted here: precision guardrail, mark counts, decide against both same-build reports, pair_coverage artifact named. Critic found no D1-D10 or must requirement weakened; removing the S2 Algorithm 3 threshold is a departure to record in the reference note if kept (docs/soft_masked_diffusion_design.md:114 gives the joint-draw reason)."
+  },
+  "decision": null,
+  "amended": "2026-12-08T19:18:59Z"
 }
