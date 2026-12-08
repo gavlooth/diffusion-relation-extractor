@@ -153,7 +153,10 @@ fn count_fit_reset_preserves_attention_pooler_parameters_cpu() {
     assert_eq!(snapshot(&denoiser.count_doc_pool), document);
     assert_eq!(snapshot(&denoiser.count_slot_pool), slots);
     assert_eq!(denoiser.count_output.weight.id, output_id);
-    assert!(denoiser.count_output.weight.val().into_data().iter::<f32>().all(|value| value == 0.0));
+    let (_, weights, bias) = snapshot(&denoiser.count_output);
+    assert!(weights.iter().all(|value| value.abs() < 1.0), "replaces the planted unit weights");
+    assert!(weights.iter().any(|&value| value != 0.0), "allows gradients into the count projections");
+    assert!(bias.unwrap().1.iter().all(|&value| value == 0.0));
 }
 
 fn inventory() -> Value {
