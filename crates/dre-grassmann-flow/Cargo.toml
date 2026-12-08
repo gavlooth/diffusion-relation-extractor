@@ -16,4 +16,3 @@ dre-core.workspace = true
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray", "cpu"] }
-rand = "=0.9.5"
