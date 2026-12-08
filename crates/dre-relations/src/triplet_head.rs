@@ -2,7 +2,8 @@
 //! masked state gives, for every slot, the Eq.(10) potentials of its five fields, the Eq.(11)
 //! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
 //! evidence of hidden fields. The chain circuit
-//! (`chain_circuit`) reads these outputs.
+//! (`chain_circuit`) reads these outputs. The keep network reads a slot's final hidden state and
+//! its drawn proposals and decides which due fields a reverse call keeps.
 use std::sync::Arc;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -99,6 +100,12 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
+/// Units of each hidden layer of the keep network (generous per AGENTS.md "Faithful first").
+pub const KEEP_WIDTH:usize=512;
+/// The keep network's inputs beside a slot's hidden state: the call's next noise level; per field
+/// its held flag, its due flag and the circuit's log probability of its drawn value alone (0 where
+/// the field is not due); the slot's count of due fields; whether the slot's drawn relation is EMPTY.
+pub const KEEP_SCALARS:usize=3*CHAIN_FIELDS+3;
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
     #[config(default = "Precision::Fp32")] pub precision:Precision,
@@ -220,6 +227,7 @@ impl TripletDenoiserConfig {
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
+            keep_network:KeepNetwork::new(h,device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         };
         // H155: seed the fresh readout so task gradients reach the learned flow on its first update.
@@ -237,6 +245,59 @@ impl TripletDenoiserConfig {
 pub struct GateHead {
     pub transition:Linear,
     pub initial:Linear,
+}
+
+// ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08: "you have to mark the mlp as an
+// architectural derivation desicion"): S2 Algorithm 3 keeps the proposals whose dependence is
+// below a fixed threshold. This network replaces that threshold (H165).
+/// The keep network: from one slot's detached final hidden state and `KEEP_SCALARS` call inputs,
+/// two hidden layers of `KEEP_WIDTH` units give one logit per field. A positive logit says the
+/// field's drawn value is more likely right than wrong. Its inputs carry no gradient, so its loss
+/// reaches no other parameter. Its own parameter group at the gate head's rate, outside the clip.
+#[derive(Module, Debug)]
+pub struct KeepNetwork {
+    pub first:Linear,
+    pub second:Linear,
+    pub output:Linear,
+}
+
+impl KeepNetwork {
+    pub fn new(hidden:usize,device:&Device)->Self {
+        Self {
+            first:LinearConfig::new(hidden+KEEP_SCALARS,KEEP_WIDTH).init(device),
+            second:LinearConfig::new(KEEP_WIDTH,KEEP_WIDTH).init(device),
+            // Zero logits keep nothing on an ordinary call until the network is fitted (`keep_fit`).
+            output:LinearConfig::new(KEEP_WIDTH,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
+        }
+    }
+
+    /// Logits `[N,5]` of `[N, hidden + KEEP_SCALARS]` inputs, detached on this network's device.
+    pub fn logits(&self,inputs:Tensor<2>,mixed:bool)->Tensor<2> {
+        let inputs=if self.first.weight.val().device().is_autodiff() {inputs.autodiff().detach()} else {inputs};
+        let hidden=gelu(project(&self.first,inputs,mixed));
+        let hidden=gelu(project(&self.second,hidden,mixed));
+        project(&self.output,hidden,mixed)
+    }
+}
+
+/// One slot's call inputs of the keep network, in the order of `KEEP_SCALARS`.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct KeepSlotInput {
+    /// The slot's row in the step's hidden states (`row * queries + query`).
+    pub owner:usize,
+    pub next_level:f64,
+    pub held:[bool;CHAIN_FIELDS],
+    /// Log probability of the drawn value alone for each due field with a proposal.
+    pub due:[Option<f64>;CHAIN_FIELDS],
+    pub drawn_empty:bool,
+}
+
+/// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
+/// the fields whose label is `known` (1 where known). Fields with an unknown label add no loss.
+pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,known:Tensor<2>)->Tensor<1> {
+    let positive=logits.clone().clamp_min(0.0);
+    let tail=(logits.clone().abs().neg().exp()+1.0).log();
+    ((positive-logits*labels+tail)*known).sum()
 }
 
 #[derive(Module, Debug)]
@@ -287,6 +348,7 @@ pub struct TripletDenoiser {
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
+    pub keep_network:KeepNetwork,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -673,6 +735,11 @@ impl TripletDenoiser {
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
             Some(self.missing_count_laws(plan,context,&step,state,priors,None,cache.prepared_extraction.as_ref())?)};
         Ok((step,pass))
+    }
+
+    /// Keep logits `[N,5]` of `keep_inputs` rows.
+    pub fn keep_logits(&self,inputs:Tensor<2>)->Tensor<2> {
+        self.keep_network.logits(inputs,self.mixed)
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
