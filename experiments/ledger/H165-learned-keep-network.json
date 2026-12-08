@@ -1,0 +1,62 @@
+{
+  "id": "H165-learned-keep-network",
+  "created": "2026-12-08T21:00:00Z",
+  "status": "registered",
+  "claim": "A network that scores each due field's drawn value as right or wrong, trained on the model's own trajectories, replaces the hand-set 0.05 dependence threshold and the one-field-per-slot cut. It keeps more right fields and fewer wrong ones on ordinary calls, so last-call F1 rises against the current rule.",
+  "mechanism": "ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08: 'why ... do we have a placeholder and not something trainalbe and per case tunable', 'you have to mark the mlp as an architectural derivation desicion'). S2 Algorithm 3 keeps proposals whose dependence is below a configured threshold; here a learned keep network makes that decision. Per slot and call it reads the detached slot hidden state, the next noise level, per field: held flag, due flag, the circuit's log probability of the drawn value alone, and the slot's count of due fields; it outputs one logit per field. On an ordinary call a due field is kept when its logit is positive (more likely right than wrong); deferred fields stay due; the last call keeps every due field as now. Training: binary cross-entropy on own-trajectory calls, label 1 when the slot's held values plus this drawn value agree with a labelled fact (agrees_with_fact), 0 when they do not on a fully labelled document, no loss where the label is unknown. Inputs are detached, so the main objective's gradients do not change. Forward corruption, the due schedule, the joint circuit draw, the last call, H163 revision and circuit-only output are unchanged. A keep_fit step (as count_fit) fits the new network on a converted bundle with every other weight untouched, so a resumed run starts with a trained keep rule.",
+  "retired_mechanisms": [
+    "guidance.dependence_threshold and its 0.05 placeholder (simplification X01), choose_by_dependence and its least-dependent fallback",
+    "the one-field-per-slot cut in CoupledMarks::rank",
+    "the grouped dependence pass per call (grouped_alone_and_dependence in the reveal path) and its report fields",
+    "The S2 threshold text moves to the history section of docs/references/soft_diffusion.md; the placeholder lines in AGENTS.md are the owner's to change"
+  ],
+  "code_facts": [
+    "src/reverse.rs:299-334: one mark per due field per slot; :359-362 one per slot; :254 threshold; :344,:389 last call keeps all.",
+    "src/extract/coupled.rs:395-477: refine() is the shared reveal path; src/train/production_triplet.rs:1311 (detached exposure) and :1597 (attached terminal) call it, so training and extraction use the same keep rule (D6).",
+    "crates/dre-relations/src/triplet_head.rs:352: TripletStep.hidden is [B,Q,512], one row per slot.",
+    "src/train/production_triplet.rs:470 agrees_with_fact gives the label on own rows.",
+    "src/train/count_fit.rs: precedent for fitting one auxiliary network into a bundle copy.",
+    "git show 7f20e0c7 removed the H162 revision network, its optimizer group and its checkpoint migration; its reverse is the template for adding a head network."
+  ],
+  "prior_evidence": "Look on H163 start-12080, threshold-off states, 47 documents split by document 24/23 (59,901 due fields; ~/dre-scratch/experiments/work/keep-probe, .agents/keep-probe/fit.mjs): held-out AUC for right against wrong draws 0.46 for low dependence, 0.60 for the circuit probability alone, 0.786 for a small network on the scalar inputs (0.786 with the hidden state added). At the 0.05 rule's kept count the network's kept fields are 82.8% right against 55.3%; keeping where the network says more likely right gives 17,014 fields, 75.5% right, against 17,336 fields, 57.9% right for best per slot.",
+  "signature": [
+    { "metric": "f1", "direction": "up", "min_effect": 0 }
+  ],
+  "guardrails": [
+    { "metric": "tp", "direction": "not_down", "tolerance": 0 }
+  ],
+  "confounders": [
+    "The look labelled states made under the threshold-off rule; states under the network's own rule differ. The fixed-checkpoint test measures the closed loop.",
+    "The main weights were trained on own-trajectory states made under the 0.05 rule; this is a zero-shot test of the keep rule, not of adapted training.",
+    "A field can agree with some labelled fact while the slot duplicates another slot's fact; report distinct facts and duplicates.",
+    "keep_fit documents must be training documents, disjoint from the 47 validation documents.",
+    "Precision is reported beside F1 against both the current rule and the threshold-off run (H164 test 0: 372 TP, 790 FP)."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "Cost before build: time the keep network forward and its loss with gradient on random tensors at the largest allowed shape (11 documents x 256 slots x 512 hidden) and on the corpus-scanned hardest batches' shapes, beside the grouped dependence pass it removes and the current seconds per update and per extraction. Report seconds and peak memory.",
+      "purpose": "Cost admission of the keep network against the pass it removes.",
+      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/inputs/test-0/baseline.json" },
+      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/inputs/test-0/candidate.json" },
+      "differs": ["model", "evaluator"],
+      "signature": [],
+      "guardrails": [ { "metric": "stage:cost_admission_failures", "direction": "not_up", "tolerance": 0 } ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "cost_basis": "keep_fit on training documents with all other weights fixed, then one 47-document run (control 372 s).",
+      "purpose": "H163 start-12080 with only the keep network fitted, 47-document exhaustive Re-DocRED cohort, proposed entities, against the current rule's report. Report first and last TP/FP/precision/F1, pair coverage, gold log probability, facts per document, duplicates, calls, seconds, the share of fields kept on the last call, and the same numbers beside the H164 threshold-off run.",
+      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/cohorts/results/h163-12080-exhaustive-redocred-h107-47.json" },
+      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network.json" },
+      "differs": ["model", "evaluator", "settings"]
+    }
+  ],
+  "review": { "status": "pending", "notes": "" },
+  "decision": null
+}
