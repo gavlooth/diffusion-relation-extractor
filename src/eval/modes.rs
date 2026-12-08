@@ -834,12 +834,6 @@ mod tests {
     fn native54_real_bundle_step_diagnostics_and_document_cost_gpu(){
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
         let bundle=PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("immutable converted real bundle"));
-        let revision_scope = std::env::var("DRE_NATIVE54_REVISION_SCOPE").unwrap_or_else(|_| "one".into());
-        match revision_scope.as_str() {
-            "one" => crate::extract::coupled::set_single_revision_scope(true),
-            "multiple" => crate::extract::coupled::set_single_revision_scope(false),
-            value => panic!("unknown native54 revision scope {value}"),
-        }
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
@@ -895,7 +889,7 @@ mod tests {
                     "refinement":extraction.refinement,"gold_likelihood":likelihood}));
             }
         }
-        println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,"revision_scope":revision_scope,
+        println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,
             "manifest_sha256":crate::train::checkpoint_bundle::checksum(&bundle.join(MANIFEST_FILE)).unwrap(),
             "cohort":identity,"selection":if std::env::var_os("DRE_NATIVE54_DOCUMENTS").is_some() {"the listed cohort indices"} else {"the median token count of the fixed cohort"},
             "cuda_memory":crate::train::production_memory::cuda_memory_snapshot(),

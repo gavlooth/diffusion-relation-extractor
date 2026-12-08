@@ -4,18 +4,6 @@ use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
 use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
 use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
 use dre_relations::triplet_head::SoftMask;
-#[cfg(test)]
-thread_local! { static SINGLE_REVISION_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
-
-/// Select the proposal width for the registered fixed-checkpoint validation.
-#[cfg(test)]
-pub(crate) fn set_single_revision_scope(single: bool) { SINGLE_REVISION_SCOPE.with(|value|value.set(single)); }
-
-fn single_revision_scope() -> bool {
-    #[cfg(test)] { SINGLE_REVISION_SCOPE.with(std::cell::Cell::get) }
-    #[cfg(not(test))] { true }
-}
-
 pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -75,33 +63,30 @@ pub(crate) fn open(
     });
     let logs = if scopes.iter().all(Vec::is_empty) { vec![Vec::new(); documents.len()] }
         else { pre.call.held_scope_log_probabilities(&evidence, &scopes)? };
-    let mut selected = vec![Vec::<CoupledRelease>::new(); documents.len()];
+    let mut selected = vec![None; documents.len()];
     let mut uniforms = ChainUniforms { documents: vec![Vec::new(); documents.len()] };
     for row in rows.iter() {
         let mut rng = StdRng::seed_from_u64(row.revision_key);
-        let mut ranked = BTreeMap::<usize, (f64, f64, CoupledRelease)>::new();
+        let mut best_by_slot = BTreeMap::<usize, (f64, CoupledRelease)>::new();
         if logs[row.document].len() != candidates[row.document].len() { return Err("missing held-scope score".into()); }
         for (release, &log) in candidates[row.document].iter().zip(&logs[row.document]) {
             if log.is_nan() || log == f64::INFINITY { return Err("invalid held-scope conditional probability".into()); }
             let meaningful = if release.old[RELATION] == Some(FieldValue::Empty) { 1 }
                 else { release.old.iter().filter(|value| value.is_some()).count() };
             let surprise = -log.min(0.0) / meaningful as f64;
-            let disagreement = -log.min(0.0).exp_m1();
-            let entry = ranked.entry(release.slot).or_insert((surprise, disagreement, *release));
-            if surprise > entry.0 { *entry = (surprise, disagreement, *release); }
+            let entry = best_by_slot.entry(release.slot).or_insert((surprise, *release));
+            if surprise > entry.0 { *entry = (surprise, *release); }
         }
-        let mut ranked = ranked.into_values().collect::<Vec<_>>();
-        ranked.sort_by(|a,b| b.0.total_cmp(&a.0).then(a.2.slot.cmp(&b.2.slot)));
-        let mass = ranked.iter().map(|entry| entry.1).sum::<f64>();
-        let rounding = rng.random::<f64>();
-        let count = if single_revision_scope() { usize::from(!ranked.is_empty()) }
-            else { mass.floor() as usize + usize::from(rounding < mass.fract()) };
-        selected[row.document] = ranked.into_iter().take(count).map(|entry| entry.2).collect();
+        selected[row.document] = best_by_slot.into_values()
+            .reduce(|first, next| if next.0.total_cmp(&first.0).is_gt() { next } else { first })
+            .map(|(_, release)| release);
+        // Keep the circuit uniforms at the same offsets as the validated rank-one replay.
+        let _ = rng.random::<f64>();
         uniforms.documents[row.document] = (0..ChainUniforms::per_document(row.host.slots)).map(|_| rng.random()).collect();
     }
     let mut reduced = evidence.clone();
-    for (document, list) in selected.iter().enumerate() {
-        for release in list {
+    for (document, release) in selected.iter().enumerate() {
+        if let Some(release) = release {
             for (field, old) in release.old.iter().enumerate() {
                 if old.is_some() { reduced[document].fields[release.slot][field] = FieldEvidence::Hidden; }
             }
@@ -111,7 +96,7 @@ pub(crate) fn open(
     let mut next = state.clone();
     let mut hosts = rows.iter().map(|row| row.host.clone()).collect::<Vec<_>>();
     for (index,row) in rows.iter().enumerate() { reports[row.document] = hosts[index].release_coupled(&[]); }
-    if selected.iter().any(|list| !list.is_empty()) {
+    if selected.iter().any(Option::is_some) {
         // Include only active rows: an inactive packed document has no random draw to consume.
         let listed = rows.iter().map(|row| row.document).collect::<Vec<_>>();
         let call = pre.call.documents_subset(&listed);
@@ -151,16 +136,16 @@ pub(crate) fn open(
             let resolution = f64::from(f32::EPSILON) * (1.0 + scale)
                 * (1.0 + call.documents()[index].slots.len() as f64 * CHAIN_FIELDS as f64);
             let gain = pair[1]-pair[0];
-            let accepted = !selected[document].is_empty() && !same_event && pair[1].is_finite()
+            let accepted = selected[document].is_some() && !same_event && pair[1].is_finite()
                 && (old_zero || gain > resolution);
             if accepted {
-                reports[document] = hosts[index].release_coupled(&selected[document]);
-                for release in &selected[document] {
+                reports[document] = hosts[index].release_coupled(selected[document].as_slice());
+                if let Some(release) = selected[document] {
                     for (field, old) in release.old.iter().enumerate() {
                         if old.is_some() { next.remask(owners[index][release.slot],field)?; }
                     }
                 }
-                for release in &selected[document] {
+                if let Some(release) = selected[document] {
                     let mut same = true;
                     for (field, old) in release.old.iter().enumerate() {
                         if let Some(old) = old {
@@ -186,7 +171,7 @@ pub(crate) fn open(
             reports[document].kept_fields = hosts[index].release_coupled(&[]).kept_fields;
             if dre_core::profile::component_profile_enabled() {
                 eprintln!("{}",serde_json::json!({"kind":"revision","row":documents[document].row,
-                    "revision_eligible":candidates[document].len(),"revision_selected":selected[document].len(),
+                    "revision_eligible":candidates[document].len(),"revision_selected":usize::from(selected[document].is_some()),
                     "revision_accepted":accepted,"revision_log_gain":if accepted && !old_zero {gain} else {0.0},
                     "revision_zero_mass_recovered":accepted && old_zero,"revision_comparison_resolution":resolution,
                     "revision_old_log_p":pair[0].is_finite().then_some(pair[0]),
@@ -194,7 +179,7 @@ pub(crate) fn open(
             }
         }
     }
-    if dre_core::profile::component_profile_enabled() && selected.iter().all(Vec::is_empty) {
+    if dre_core::profile::component_profile_enabled() && selected.iter().all(Option::is_none) {
         for row in rows.iter() {
             eprintln!("{}",serde_json::json!({"kind":"revision","row":documents[row.document].row,
                 "revision_eligible":candidates[row.document].len(),"revision_selected":0,
