@@ -358,8 +358,8 @@ impl CoupledMarks {
         }
         let mut candidates = marks.into_iter().zip(confidence).collect::<Vec<_>>();
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut slot_has_candidate = vec![false; slots];
-        candidates.retain(|(mark, _)| !std::mem::replace(&mut slot_has_candidate[mark.slot], true));
+        // H164 treatment build: every marked due field is a candidate.
+        let _ = slots;
         report.candidates = candidates.len();
         report.candidate_sum = candidates.iter().map(|(_, score)| score).sum();
         let (marks, confidence) = candidates.into_iter().unzip();
@@ -376,7 +376,7 @@ pub(crate) struct CoupledCandidates {
 
 impl CoupledCandidates {
     pub(crate) fn dependence_marks(&self) -> &[CoupledMark] {
-        if !self.last && self.marks.len() > 1 { &self.marks } else { &[] }
+        &[]
     }
 
     pub(crate) fn plan_commit(
@@ -386,11 +386,9 @@ impl CoupledCandidates {
         value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<CallReport, String> {
         let Self { marks, confidence, last, mut report } = self;
-        let chosen = if last {
-            (0..marks.len()).collect()
-        } else {
-            choose_by_dependence(&marks, &confidence, dependence, threshold, &mut report)?
-        };
+        // H164 treatment build: keep every candidate from the joint draw.
+        let _ = (dependence, threshold, last, choose_by_dependence::<CoupledMark>);
+        let chosen: Vec<usize> = (0..marks.len()).collect();
         for index in chosen {
             let mark = &marks[index];
             for field in mark.fields() {
