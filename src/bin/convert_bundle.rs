@@ -3,8 +3,9 @@
 //!   schema-aware migration copying every matching `(name, shape, dtype)` tensor + `ParamId` + Adam
 //!   moments/clock, initializing new/reshaped/`--reset` parameters fresh, dropping obsolete parameters,
 //!   optionally clearing unfinished `pending.*` circuit flows, updating policy metadata, and verifying
-//!   with `load_bundle`. Retiring a legacy revision head preserves all shared parameters, Adam
-//!   clocks and pending flows.
+//!   with `load_bundle`. A warm start from an earlier slots-born model (v21 to v23) preserves all
+//!   shared parameters, Adam clocks and pending flows, drops a retired revision head, adds the
+//!   keep network fresh without Adam state and strips `guidance.dependence_threshold`.
 //! - `convert_bundle schedule SOURCE NEW_DIR MANIFEST_SHA256 SHIFT`: restart the learning-rate
 //!   schedule from the rate it had SHIFT steps earlier, with the same shape (schedule start and end
 //!   both move by SHIFT); everything else is copied unchanged.

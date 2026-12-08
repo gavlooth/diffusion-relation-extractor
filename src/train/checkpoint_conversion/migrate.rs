@@ -942,10 +942,13 @@ fn migrate_config(
     if let Some(patch) = patch {
         merge_json(&mut value, patch);
     }
-    if pre_revision && value.get_mut("guidance").and_then(Value::as_object_mut)
-        .and_then(|guidance| guidance.remove("decoding_temperature")).is_some()
-    {
-        retired_config_keys.push("guidance.decoding_temperature".into());
+    if pre_revision && let Some(guidance) = value.get_mut("guidance").and_then(Value::as_object_mut) {
+        // H107 retired the decoding temperature; the keep network replaced the dependence threshold (H165).
+        for key in ["decoding_temperature", "dependence_threshold"] {
+            if guidance.remove(key).is_some() {
+                retired_config_keys.push(format!("guidance.{key}"));
+            }
+        }
     }
     let report = json!({
         "retired_config_keys_removed": retired_config_keys,
@@ -1079,6 +1082,12 @@ pub fn convert_migrate(
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
         if retired_revision.is_some() {
+            if revision::KEEP_PARAMETERS.contains(&name.as_str()) {
+                let bytes = initial_bytes(&fresh)?;
+                merged_tensors.push(initialize_parameter(fresh, bytes, &mut next_id)?);
+                added_names.push(name);
+                continue;
+            }
             let old = source_by_name.get(&name)
                 .ok_or_else(|| invalid(format!("revision retirement source lacks shared tensor {name}")))?;
             if old.shape != fresh.shape || old.dtype != fresh.dtype
@@ -1351,15 +1360,16 @@ mod tests {
         state
     }
 
-    fn check_legacy_revision_retirement(source_model: &str) {
+    fn check_warm_start(source_model: &str) {
         let root = super::super::TemporaryBundle::new(&std::env::temp_dir()).unwrap();
         let source = super::super::tests::native_bundle(&root.0, 2);
-        let target = root.0.join("retired-revision");
+        let target = root.0.join("warm-start");
         let mut manifest = closed_bundle(&source).unwrap();
         let mut config = read_json(&source.join(CONFIG_FILE)).unwrap();
         config["model"] = json!(source_model);
         config["reverse_policy"] = json!("original_revision_fixture");
         config["report_policy"] = json!("original_report_fixture");
+        config["guidance"]["dependence_threshold"] = json!(0.05);
         if source_model == revision::FIELDWISE_MODEL {
             config["guidance"]["decoding_temperature"] = json!(0.1);
         }
@@ -1379,6 +1389,12 @@ mod tests {
         };
         let weights_path = source.join(WEIGHTS_FILE);
         let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
+        // No earlier model holds the keep network or Adam state for it.
+        let keep_ids = weights.iter().filter(|tensor| revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()))
+            .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
+        assert_eq!(keep_ids.len(), revision::KEEP_PARAMETERS.len());
+        weights.retain(|tensor| !revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()));
+        let of_keep = |key: &str| key.split('.').next().and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| keep_ids.contains(&id));
         let max_id = weights.iter().filter_map(|tensor| tensor.param_id).max().unwrap();
         let retired_names = revision::retired_parameters(Some(source_model)).unwrap();
         let old_parameters = retired_names.iter().enumerate().map(|(index, name)| {
@@ -1390,6 +1406,9 @@ mod tests {
         write_pack(&weights_path, weights, weight_meta, weight_scalars).unwrap();
         let optimizer_path = source.join(OPTIMIZER_FILE);
         let (mut moments, mut paths, mut scalars) = load_owned(&optimizer_path);
+        moments.retain(|tensor| !tensor.param_id.is_some_and(|id| keep_ids.contains(&id)));
+        paths.retain(|key, _| !of_keep(key.as_str()));
+        scalars.retain(|key, _| !of_keep(key.as_str()));
         moments.extend(old_revision_adam.moments);
         paths.extend(old_revision_adam.paths);
         scalars.extend(old_revision_adam.scalars);
@@ -1413,30 +1432,47 @@ mod tests {
         for check in [
             "preserved_weights_adam_moments_and_clocks_verified", "preserved_shared_weights_verified",
             "loader_seed_and_schedule_verified", "preserved_circuit_momentum_verified",
+            "fresh_keep_network_ids_and_empty_adam_verified",
         ] {
             assert_eq!(report[check], true, "{check}");
         }
         let mut names = retired_names.to_vec();
         names.sort_unstable();
         assert_eq!(report["dropped_tensors"], json!(names));
-        assert_eq!(report["added_tensors"], json!([]));
-        assert_eq!(report["optimizer_dropped_param_ids"], 6);
-        assert_eq!(report["retired_revision_adam_param_ids"].as_array().unwrap().len(), 6);
+        let mut added = report["added_tensors"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect::<Vec<_>>();
+        added.sort_unstable();
+        let mut keep = revision::KEEP_PARAMETERS.to_vec();
+        keep.sort_unstable();
+        assert_eq!(added, keep);
+        assert_eq!(report["optimizer_dropped_param_ids"], retired_names.len());
+        assert_eq!(report["retired_revision_adam_param_ids"].as_array().unwrap().len(), retired_names.len());
         assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(), source_hash);
         assert_eq!(checksum(&target.join(MOMENTUM)).unwrap(), checksum(&source.join(MOMENTUM)).unwrap());
         assert_eq!(checksum(&target.join(RESUME_FILE)).unwrap(), checksum(&source.join(RESUME_FILE)).unwrap());
         let config = read_json(&target.join(CONFIG_FILE)).unwrap();
         assert!(config["guidance"].get("decoding_temperature").is_none());
+        assert!(config["guidance"].get("dependence_threshold").is_none());
+        // The fresh keep network keeps nothing on an ordinary call: its output layer starts at zero.
+        let (weights, _, _) = load_owned(&target.join(WEIGHTS_FILE));
+        for name in ["denoiser.keep_network.output.weight", "denoiser.keep_network.output.bias"] {
+            let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
+            assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
+        }
+    }
+
+    #[test]
+    fn migrate_circuit_revision_adds_the_keep_network_and_strips_the_threshold_cpu() {
+        check_warm_start(revision::CIRCUIT_REVISION_MODEL);
     }
 
     #[test]
     fn migrate_bandit_revision_keeps_shared_weights_adam_and_resume_cpu() {
-        check_legacy_revision_retirement(revision::BANDIT_MODEL);
+        check_warm_start(revision::BANDIT_MODEL);
     }
 
     #[test]
     fn migrate_fieldwise_revision_keeps_shared_weights_adam_and_resume_cpu() {
-        check_legacy_revision_retirement(revision::FIELDWISE_MODEL);
+        check_warm_start(revision::FIELDWISE_MODEL);
     }
 
     #[test]

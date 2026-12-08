@@ -100,6 +100,11 @@ impl TrajectoryState {
         self.supplied.get(&field).or_else(||self.revealed.get(&field)).copied()
     }
 
+    /// Which of a slot's five fields hold a value, supplied or revealed.
+    pub(crate) fn held(&self,slot:usize)->[bool;CHAIN_FIELDS] {
+        std::array::from_fn(|field|self.value(FieldRef{slot,field}).is_some())
+    }
+
     pub(crate) fn reveal(&mut self,field:FieldRef,value:FieldValue)->Result<(),String> {
         if field.slot>=self.slots || field.field>=CHAIN_FIELDS {return Err("prediction outside materialized fields".into());}
         if self.value(field).is_some() {return Err("prediction cannot replace a supplied or revealed field".into());}
@@ -193,18 +198,16 @@ impl CoupledRelease {
 #[derive(Debug,Clone,Default,PartialEq)]
 pub(crate) struct CallReport {
     /// Number of hidden fields, due fields (stored reveal level at or above the next level),
-    /// proposal marks (fields or coupled units) and revisable predicted fields.
+    /// proposal marks (due fields with a drawn value to keep) and revisable predicted fields.
     pub hidden:usize,pub due:usize,pub width:usize,pub revealed:usize,
-    /// Fields re-masked, of them positive values; candidates 𝒞; committed; deferred.
-    pub remasked:Vec<FieldRef>,pub remasked_positive:usize,pub candidates:usize,
+    /// Fields re-masked, of them positive values; committed; marks the keep network deferred.
+    pub remasked:Vec<FieldRef>,pub remasked_positive:usize,
     pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
     /// Locally closed slots.
     pub empty_commits:usize,
     /// Returned fields after re-masking: with another value, with the same one.
     pub returned_changed:usize,pub returned_same:usize,
-    /// δ over 𝒞: sum and maximum; δ of the committed fields: sum.
-    pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
-    pub kept_fields:usize,pub candidate_sum:f64,
+    pub kept_fields:usize,
     pub revised_units:[usize;3],
     pub drawn_same_units:usize,pub drawn_changed_units:usize,
     pub committed_same_units:usize,pub committed_changed_units:usize,
@@ -235,33 +238,6 @@ fn validate_reverse_draw(
         }
     }
     Ok(())
-}
-
-fn choose_by_dependence<T: Ord>(
-    marks: &[T],
-    confidence: &[f64],
-    dependence: &[f64],
-    threshold: f64,
-    report: &mut CallReport,
-) -> Result<Vec<usize>, String> {
-    let dependence = if marks.len() <= 1 { &[0.0][..marks.len()] } else { dependence };
-    if dependence.len() != marks.len() || dependence.iter().any(|value| value.is_nan()) {
-        return Err("dependence scores do not match the candidates or are not numbers".into());
-    }
-    report.dependence_sum = dependence.iter().sum();
-    report.dependence_max = dependence.iter().copied().fold(0.0, f64::max);
-    // Simplification X01: S2 uses the configured δ threshold with one deterministic fallback.
-    let mut chosen = (0..marks.len()).filter(|&i| dependence[i] < threshold).collect::<Vec<_>>();
-    if chosen.is_empty() {
-        chosen.extend((0..marks.len()).min_by(|&a, &b| {
-            dependence[a].total_cmp(&dependence[b])
-                .then(confidence[b].total_cmp(&confidence[a]))
-                .then(marks[a].cmp(&marks[b]))
-        }));
-    }
-    report.deferred = report.width - chosen.len();
-    report.committed_dependence_sum = chosen.iter().map(|&i| dependence[i]).sum();
-    Ok(chosen)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -333,66 +309,43 @@ impl CoupledMarks {
         Ok(Self { marks, last, report })
     }
 
+    /// The marks an ordinary call scores: each needs the circuit's log probability of its drawn
+    /// value alone and a keep logit. The last call keeps every due field and scores none.
     pub(crate) fn score_marks(&self) -> &[CoupledMark] {
         if self.last { &[] } else { &self.marks }
     }
 
-    pub(crate) fn rank(
-        self, slots: usize, confidence: Vec<f64>, value: impl Fn(FieldRef) -> FieldValue,
-    ) -> Result<CoupledCandidates, String> {
-        let Self { marks, last, mut report } = self;
-        if last {
-            return Ok(CoupledCandidates { marks, confidence, last, report });
-        }
-        if confidence.len() != marks.len() || confidence.iter().any(|score| score.is_nan()) {
-            return Err("invalid coupled proposal log probabilities".into());
-        }
-        for (mark, &score) in marks.iter().zip(&confidence) {
-            let best = if value(FieldRef { slot: mark.slot, field: RELATION }) == FieldValue::Empty {
-                &mut report.best_empty
-            } else {
-                report.positive_hidden += mark.fields().count();
-                &mut report.best_positive
-            };
-            *best = Some(best.map_or(score, |v| v.max(score)));
-        }
-        let mut candidates = marks.into_iter().zip(confidence).collect::<Vec<_>>();
-        candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut slot_has_candidate = vec![false; slots];
-        candidates.retain(|(mark, _)| !std::mem::replace(&mut slot_has_candidate[mark.slot], true));
-        report.candidates = candidates.len();
-        report.candidate_sum = candidates.iter().map(|(_, score)| score).sum();
-        let (marks, confidence) = candidates.into_iter().unzip();
-        Ok(CoupledCandidates { marks, confidence, last, report })
-    }
-}
-
-pub(crate) struct CoupledCandidates {
-    marks: Vec<CoupledMark>,
-    confidence: Vec<f64>,
-    last: bool,
-    report: CallReport,
-}
-
-impl CoupledCandidates {
-    pub(crate) fn dependence_marks(&self) -> &[CoupledMark] {
-        if !self.last && self.marks.len() > 1 { &self.marks } else { &[] }
-    }
-
+    // ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08): S2 Algorithm 3 keeps the
+    // proposals whose dependence is below a fixed threshold. Here the keep network decides (H165).
+    /// The call's commits. On an ordinary call a marked field is kept when its keep logit is
+    /// positive, that is when its drawn value is more likely right than wrong; the other marked
+    /// fields stay due, and a call may keep none. The last call keeps every marked field.
+    /// `confidence` and `keep` hold one value per `score_marks` entry.
     pub(crate) fn plan_commit(
-        self,
-        dependence: &[f64],
-        threshold: f64,
-        value: impl Fn(FieldRef) -> FieldValue,
+        self, confidence: &[f64], keep: &[f32], value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<CallReport, String> {
-        let Self { marks, confidence, last, mut report } = self;
-        let chosen = if last {
-            (0..marks.len()).collect()
-        } else {
-            choose_by_dependence(&marks, &confidence, dependence, threshold, &mut report)?
-        };
-        for index in chosen {
-            let mark = &marks[index];
+        let Self { marks, last, mut report } = self;
+        if !last {
+            if confidence.len() != marks.len() || keep.len() != marks.len()
+                || confidence.iter().any(|score| score.is_nan()) || keep.iter().any(|logit| logit.is_nan())
+            {
+                return Err("invalid proposal log probabilities or keep logits".into());
+            }
+            for (mark, &score) in marks.iter().zip(confidence) {
+                let best = if value(FieldRef { slot: mark.slot, field: RELATION }) == FieldValue::Empty {
+                    &mut report.best_empty
+                } else {
+                    report.positive_hidden += mark.fields().count();
+                    &mut report.best_positive
+                };
+                *best = Some(best.map_or(score, |v| v.max(score)));
+            }
+        }
+        for (index, mark) in marks.iter().enumerate() {
+            if !last && keep[index] <= 0.0 {
+                report.deferred += 1;
+                continue;
+            }
             for field in mark.fields() {
                 let drawn = value(field);
                 if !last { report.selected.push((field, confidence[index])); }

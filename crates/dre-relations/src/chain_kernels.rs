@@ -1033,23 +1033,8 @@ pub(crate) fn likelihood_forward(inputs: &ChainInputs, intrinsic: &Intrinsic, tr
     forward_inner(inputs, intrinsic, transfer, true, false, normalisers)
 }
 
-#[cfg(test)]
-thread_local! {
-    static SWEEP_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-#[cfg(test)]
-pub(crate) fn sweep_counts() -> (usize, usize) {
-    SWEEP_COUNTS.with(std::cell::Cell::get)
-}
-
 fn forward_inner(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool, keep_outputs: bool,
     normalisers: Option<Tensor<2>>) -> Forward {
-    #[cfg(test)]
-    SWEEP_COUNTS.with(|counts| {
-        let (forward, backward) = counts.get();
-        counts.set((forward + 1, backward));
-    });
     let (documents, slots) = inputs.dims();
     let device=inputs.gates.device();
     if slots==0 {return Forward {log_evidence:Tensor::zeros([documents],&device),
@@ -1908,11 +1893,6 @@ pub(crate) fn backward_weighted(inputs: &ChainInputs, intrinsic: &Intrinsic, tra
 
 fn backward_inner(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, forward: &Forward,
     differentiate: Option<Differentiate>, weights: Option<WeightedFlows<'_>>) -> Backward {
-    #[cfg(test)]
-    SWEEP_COUNTS.with(|counts| {
-        let (forward, backward) = counts.get();
-        counts.set((forward, backward + 1));
-    });
     let (documents,slots)=inputs.dims();
     let states=transfer.states;
     let device=inputs.gates.device();

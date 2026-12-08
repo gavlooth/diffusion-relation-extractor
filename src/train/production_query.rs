@@ -7,7 +7,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::{CountState,gold_likelihood};
+pub(crate) use triplet::{CountState,KeepCounts,KeepExamples,ObjectivePart,gold_likelihood};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -23,6 +23,7 @@ pub(super) enum DenoisingMetric {
     CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
     DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, RepeatExcludedSlots,
     ForwardHiddenFields, ForwardHiddenNll, ForwardHiddenExtraNll, UnitRemainderNll,
+    KeepLoss, KeepLabelledFields, KeepMarkedFields, KeepKeptFields, KeepKeptLabelledFields, KeepKeptRightFields,
     Count,
 }
 /// Additive sums. Count likelihood has its own trusted-record denominator; surplus slots
@@ -41,6 +42,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
     "missing_beyond_capacity", "repeat_excluded_slots",
     "forward_hidden_fields", "forward_hidden_nll", "forward_hidden_extra_nll", "unit_remainder_nll",
+    "keep_loss", "keep_labelled_fields", "keep_marked_fields", "keep_kept_fields", "keep_kept_labelled_fields", "keep_kept_right_fields",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -141,6 +143,12 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "unit_remainder_nll":value(M::UnitRemainderNll as usize),
         "policy":"forward_hidden_survivor_joint_inverse_time; remaining_content_conditional_and_count_unit; own_unit"}));
     report.insert("assignment_coverage".into(),json!(ratio(value(M::AssignedFacts as usize),value(M::LabelledFacts as usize))));
+    // The keep network on own-trajectory exposure calls: its mean loss over labelled fields, the
+    // share of marked fields it kept, and the share of its kept labelled fields that were right.
+    report.insert("keep_network".into(),json!({
+        "loss_mean":ratio(value(M::KeepLoss as usize),value(M::KeepLabelledFields as usize)),
+        "kept_share":ratio(value(M::KeepKeptFields as usize),value(M::KeepMarkedFields as usize)),
+        "kept_right_share":ratio(value(M::KeepKeptRightFields as usize),value(M::KeepKeptLabelledFields as usize))}));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
@@ -158,7 +166,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "training_passes": "Document-keyed mixture of whole-slot forward corruption and detached own-trajectory exposure. The pre-birth step selects openings from its own count law and supplies full-support detached feedback on the S1 coin. The attached content step runs only over materialized slots.",
         "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll", "supervised_positive_fields", "noise_time"],
-        "auxiliary_semantics": "The span prior trains through content likelihood only. The same-entity linker trains on its own parameters. Circuit revision changes the detached own state under the same conditional score.",
+        "auxiliary_semantics": "The span prior trains through content likelihood only. The same-entity linker trains on its own parameters. Circuit revision changes the detached own state under the same conditional score. The keep network trains by binary cross-entropy on its own parameters over the exposure calls of fully labelled documents, from detached inputs; its loss is outside the objective value.",
         "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})
 }
 
@@ -167,8 +175,10 @@ pub(crate) struct JointObjective {
     pub circuit_flows:Option<crate::train::production_circuit_optimizer::UpdateFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
-    /// The pre-opening states read when the objective was asked to (`read_counts`); empty otherwise.
+    /// The pre-opening states read when the objective was asked to (`ObjectivePart::CountStates`); empty otherwise.
     pub count_states:Vec<CountState>,
+    /// The keep network's examples when the objective was asked for them (`ObjectivePart::KeepExamples`); empty otherwise.
+    pub keep_examples:KeepExamples,
     /// The objective's gradient in the relation definitions it read, when they are a gradient leaf
     /// (`UpdateRelations::leaf`); the encoder's own gradients come from `UpdateRelations::backward`.
     pub relation_gradient:Option<Tensor<2>>,
@@ -178,7 +188,7 @@ impl JointObjective {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:[0.0; JOINT_METRIC_WIDTH],
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new(),relation_gradient:None}
+            timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new(),keep_examples:KeepExamples::default(),relation_gradient:None}
     }
 }
 
@@ -332,8 +342,8 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    relations:&Tensor<2>,device:&Device,read_counts:bool)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relations,device,read_counts)
+    relations:&Tensor<2>,device:&Device,part:ObjectivePart)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relations,device,part)
 }
 #[cfg(test)]
 pub(crate) mod exp004_tests {

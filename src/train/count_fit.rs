@@ -2,7 +2,7 @@
 //! `count_second`, `count_output` giving one state vector scored against a fixed basis of m; the group
 //! gates `count_gates`) fitted alone on states read from the trainer's own rollouts of trusted training documents.
 //!
-//! Reading runs the trainer's objective with `read_counts` (its own state construction, keys and
+//! Reading runs the trainer's objective for `ObjectivePart::CountStates` (its own state construction, keys and
 //! levels; forward branch at own probability 0, own branch at 1) and keeps every pre-opening state
 //! the law decides at: the law's inputs (pooled states, the state scalars of `count_features`), n̂,
 //! the prior slice and the trainer's count target under its coverage (`consistent_slots`). Given
@@ -28,7 +28,7 @@ use dre_text::source::{sha256, sha256_hex};
 use crate::RelationExtractor;
 use crate::data::Record;
 use super::production_data::{ProductionExample, TrustedFactInventory, TrustedFactSplit, prepare_example};
-use super::production_loop::{CountState, triplet_objective};
+use super::production_loop::{CountState, ObjectivePart, triplet_objective};
 use super::production_packing::PlannedMicrobatch;
 
 /// Passes without a new minimum of the stopping part's mean NLL before the fit stops (count_fit, H065: Prechelt 1998, s = 3).
@@ -181,7 +181,7 @@ fn read_microbatch(model: &RelationExtractor, config: &crate::RelationExtractorC
         tokens: documents.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
         slots_per_row: draw.max_slots, oversized_document: false };
     Ok(triplet_objective(model, config, examples, &physical, draw.max_slots, max_calls,
-        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relations, device, true)?.count_states)
+        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relations, device, ObjectivePart::CountStates)?.count_states)
 }
 
 /// The law's inputs of kept states, on `device`.

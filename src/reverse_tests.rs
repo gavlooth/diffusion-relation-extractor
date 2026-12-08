@@ -12,13 +12,15 @@ fn plan(existing:usize,newborn:usize,t:f64,next:f64)->SlotBirthPlan {
 
 struct Law {
     draw:DocumentSample,draws:usize,marked:Vec<FieldRef>,
-    proposal:f64,delta:BTreeMap<FieldRef,f64>,
+    proposal:f64,
+    /// Keep logits by field; a field without one is kept.
+    keep:BTreeMap<FieldRef,f32>,
 }
 impl Law {
     fn new(facts:Vec<[usize;CHAIN_FIELDS]>)->Self {
         let endpoints=facts.iter().map(|f|std::array::from_fn(|i|dre_relations::pointer::PointerEndpoint {token:f[i+1],byte_offset:0})).collect();
         Self{draw:DocumentSample{count:facts.iter().filter(|f|f[0]!=0).count(),facts,endpoints},draws:0,
-            marked:Vec::new(),proposal:-1.0,delta:BTreeMap::new()}
+            marked:Vec::new(),proposal:-1.0,keep:BTreeMap::new()}
     }
 
     fn draw(&mut self) -> DocumentSample {
@@ -36,8 +38,7 @@ fn apply_commit(state: &mut TrajectoryState, report: &CallReport) -> Result<(), 
 }
 
 fn transition(
-    state: &mut TrajectoryState, law: &mut Law, births: &SlotBirthPlan,
-    threshold: f64, report: CallReport,
+    state: &mut TrajectoryState, law: &mut Law, births: &SlotBirthPlan, report: CallReport,
 ) -> Result<CallReport, String> {
     let draw = law.draw();
     let value = |field: FieldRef| if draw.facts[field.slot][0] == 0 {
@@ -47,12 +48,9 @@ fn transition(
     };
     let marks = CoupledMarks::new(state, &draw, births, report, value)?;
     law.marked = marks.score_marks().iter().flat_map(CoupledMark::fields).collect();
-    let confidence = vec![law.proposal; marks.score_marks().len()];
-    let candidates = marks.rank(state.slots, confidence, value)?;
-    let delta = candidates.dependence_marks().iter().map(|mark| {
-        mark.fields().map(|field| law.delta.get(&field).copied().unwrap_or(0.0)).fold(0.0, f64::max)
-    }).collect::<Vec<_>>();
-    let report = candidates.plan_commit(&delta, threshold, value)?;
+    let confidence = vec![law.proposal; law.marked.len()];
+    let keep = law.marked.iter().map(|field| law.keep.get(field).copied().unwrap_or(1.0)).collect::<Vec<_>>();
+    let report = marks.plan_commit(&confidence, &keep, value)?;
     apply_commit(state, &report)?;
     Ok(report)
 }
@@ -106,7 +104,7 @@ fn zero_birth_stop_completes_an_actual_joint_draw() {
     let step=plan(0,0,1.0,0.0);
     state.append_births(&step,&mut rng).unwrap();
     let mut law=Law::new(Vec::new());
-    let report=transition(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
+    let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
     assert_eq!((law.draws,state.slots,report.hidden),(1,0,0));
     assert_eq!(state.hidden_reveal_levels(),None);
 }
@@ -134,7 +132,7 @@ fn predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
     assert!(state.hidden_fields().any(|f|f==at(1,1)),"the reopened slot's endpoints are hidden again");
     state.append_births(&step,&mut rng).unwrap();
     let mut law=Law::new(vec![[0;5],[3;5],[2;5],[0;5]]);
-    let report=transition(&mut state,&mut law,&step,0.05,revisions).unwrap();
+    let report=transition(&mut state,&mut law,&step,revisions).unwrap();
     assert_eq!(report.remasked,[at(1,0)]);
     assert!(law.marked.contains(&at(1,0)),"the reopened field is due without a new draw");
     assert!(!law.marked.contains(&at(3,0))); // not closed at birth
@@ -143,7 +141,7 @@ fn predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
     assert_eq!(state.birth_levels,[1.0,1.0,1.0,0.5]);
     assert!(state.append_births(&step,&mut rng).is_err()); // no recycled IDs
     let step=plan(4,0,5e-16,0.0);
-    let last=transition(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
+    let last=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
     assert_eq!(state.condition().empty_slots,BTreeSet::from([0,3]));
     assert_eq!(report.empty_commits+last.empty_commits,1);
 }
@@ -159,7 +157,7 @@ fn local_observation_conflicts_fail_for_both_supplied_and_predicted_fields() {
     }
     let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
     let mut bad=Law::new(vec![[1;5]]);
-    assert!(transition(&mut state,&mut bad,&plan(1,0,1.0,0.0),0.05,CallReport::default()).is_err());
+    assert!(transition(&mut state,&mut bad,&plan(1,0,1.0,0.0),CallReport::default()).is_err());
 }
 
 /// H113 tests[0], check 1: the stored levels give the forward law. Midpoint grids over the draw's
@@ -215,14 +213,14 @@ fn stored_levels_give_the_forward_law_on_mixed_grids() {
     state.reveal_levels[0]=[0.5,f64::NAN,0.9,0.9,0.9];
     assert_eq!(state.hidden_reveal_levels(),Some((0.5,0.9)));
     let mut law=Law::new(vec![[1;5]]);
-    transition(&mut state,&mut law,&plan(1,0,1.0,0.5),1e3,CallReport::default()).unwrap();
+    transition(&mut state,&mut law,&plan(1,0,1.0,0.5),CallReport::default()).unwrap();
     assert!(state.value(at(0,0)).is_some(),"a level equal to the next level is due");
 }
 
-/// H113 tests[0], check 2: with two correlated candidates above the dependence threshold, the fallback commits
-/// one and the other stays due: it is a candidate again at the next call without a new draw.
+/// H113 tests[0], check 2 under the keep rule (H165): a field the keep network defers stays due.
+/// It is marked again at the next call with its stored level, without a new draw of that level.
 #[test]
-fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
+fn a_deferred_field_stays_due_with_its_stored_level() {
     let mut rng=StdRng::seed_from_u64(4);
     let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
     state.append_births(&plan(0,2,1.0,0.5),&mut rng).unwrap();
@@ -232,14 +230,14 @@ fn dependence_defers_correlated_fields_and_the_deferred_field_stays_due() {
     }
     let step=plan(2,0,0.5,0.25);
     let mut law=Law::new(vec![[1;5];2]);
-    law.delta.insert(at(0,0),0.9);law.delta.insert(at(1,0),0.8);
-    let report=transition(&mut state,&mut law,&step,0.05,CallReport::default()).unwrap();
-    assert_eq!((report.candidates,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"one fallback commits");
+    law.keep.insert(at(0,0),-1.0);
+    let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
+    assert_eq!((report.width,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"the other field commits");
     assert_eq!(state.value(at(0,0)),None);
     let next=plan(2,0,0.25,0.125);
-    let report=transition(&mut state,&mut law,&next,0.05,CallReport::default()).unwrap();
+    let report=transition(&mut state,&mut law,&next,CallReport::default()).unwrap();
     assert_eq!(report.due,1);
-    assert!(law.marked.contains(&at(0,0)),"the deferred field is a candidate again");
+    assert!(law.marked.contains(&at(0,0)),"the deferred field is marked again");
     assert_eq!(state.reveal_level(at(0,0)),0.9);
 }
 
@@ -275,9 +273,8 @@ fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals
             let value = |_| FieldValue::Value(bit);
             let marks = CoupledMarks::new(state, &draw, births, CallReport::default(), value).unwrap();
             let scores = vec![0.0; marks.score_marks().len()];
-            let candidates = marks.rank(state.slots, scores, value).unwrap();
-            let delta = vec![0.0; candidates.dependence_marks().len()];
-            let report = candidates.plan_commit(&delta, 0.05, value).unwrap();
+            let keep = vec![1.0; scores.len()];
+            let report = marks.plan_commit(&scores, &keep, value).unwrap();
             apply_commit(state, &report).unwrap();
         }
     }

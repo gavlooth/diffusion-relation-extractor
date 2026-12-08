@@ -1,9 +1,7 @@
-//! Pre-opening revisions, joint-draw conditioning and dependence deferral.
+//! Pre-opening revisions, joint-draw conditioning and the keep rule's deferral.
 use super::*;
 use dre_relations::slot_born::OpeningKind;
 use rand::{SeedableRng,rngs::StdRng};
-
-const TAU:f64=0.05;
 
 fn at(slot:usize,field:usize)->FieldRef {FieldRef{slot,field}}
 
@@ -26,70 +24,45 @@ fn fixture(slots:usize,held:&[(FieldRef,usize)],hidden:&[FieldRef])->TrajectoryS
     state
 }
 
-/// A joint over the values of a few fields: Eq. (12)'s δ from exact marginals.
-struct Joint {vars:Vec<FieldRef>,table:Vec<(Vec<usize>,f64)>}
-impl Joint {
-    fn mass(&self,fixed:&[(usize,usize)])->f64 {
-        self.table.iter().filter(|(row,_)|fixed.iter().all(|&(i,v)|row[i]==v)).map(|(_,p)|p).sum()
-    }
-    fn delta(&self,candidates:&[FieldRef],value:impl Fn(FieldRef)->usize)->Vec<f64> {
-        let all=candidates.iter().map(|&field|(self.vars.iter().position(|&v|v==field).expect("candidate outside the joint"),value(field)))
-            .collect::<Vec<_>>();
-        let joint=self.mass(&all).ln();
-        (0..all.len()).map(|k|{
-            let rest=all.iter().enumerate().filter(|&(j,_)|j!=k).map(|(_,&x)|x).collect::<Vec<_>>();
-            (joint-self.mass(&rest).ln()-self.mass(&[all[k]]).ln()).abs()
-        }).collect()
-    }
-}
-
 fn draw(slots: usize) -> DocumentSample {
     DocumentSample { count: slots, facts: vec![[1; CHAIN_FIELDS]; slots],
         endpoints: vec![[dre_relations::pointer::PointerEndpoint { token: 1, byte_offset: 0 }; 4]; slots] }
 }
 
+/// H165: an ordinary call keeps exactly the marked fields whose keep logit is positive, several of
+/// one slot or none at all. A deferred field keeps its stored level and stays due, and the last
+/// call keeps every due field.
 #[test]
-fn exact_joint_defers_dependent_singletons_with_a_kept_prediction() {
-    let (a,b,c,d) = (at(0,0),at(1,0),at(2,0),at(3,0));
-    let state = fixture(4, &[(a,1)], &[b,c,d]);
-    let joint = Joint { vars: vec![b,c,d], table: (1..=2).flat_map(|x| (1..=2).map(move |y| (vec![x,y,x],0.25))).collect() };
-    let value = |_| FieldValue::Value(1);
-    let marks = CoupledMarks::new(&state, &draw(4), &plan(4,0.5), CallReport::default(), value).unwrap();
-    let candidates = marks.rank(4, vec![-0.5,-0.01,-0.5], value).unwrap();
-    let fields = candidates.dependence_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
-    let deltas = joint.delta(&fields, |_| 1);
-    assert!((deltas[1]-2f64.ln()).abs()<1e-12 && deltas[0].abs()<1e-12 && (deltas[2]-2f64.ln()).abs()<1e-12);
-    let report = candidates.plan_commit(&deltas, TAU, value).unwrap();
-    assert!(report.remasked.is_empty());
-    assert_eq!(report.committed, [(c, FieldValue::Value(1))]);
-    assert_eq!(report.deferred, 2);
-}
-
-#[test]
-fn grouped_marks_send_only_the_highest_confidence_due_proposal_per_slot() {
+fn keep_logits_decide_ordinary_calls_and_a_deferred_field_is_kept_on_the_last_call() {
     let (a0,a1,a2,b0,b1) = (at(0,0),at(0,1),at(0,2),at(1,0),at(1,1));
     let mut state = fixture(2, &[], &[a0,a1,a2,b0,b1]);
     state.reveal_levels[b1.slot][b1.field] = 0.1;
     let value = |_| FieldValue::Value(1);
     let sample = draw(2);
+    let marked = |marks: &CoupledMarks| marks.score_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
     let marks = CoupledMarks::new(&state, &sample, &plan(2,0.5), CallReport::default(), value).unwrap();
-    let candidates = marks.rank(2, vec![-0.5,-0.2,-0.2,-0.1], value).unwrap();
-    let fields = candidates.dependence_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
-    assert_eq!(fields, [b0,a1]);
-    let report = candidates.plan_commit(&[0.9,0.0], TAU, value).unwrap();
-    assert_eq!((report.due,report.candidates,report.deferred),(4,2,3));
-    assert_eq!(report.committed,[(a1,FieldValue::Value(1))]);
-    assert_eq!(report.dependence_sum,0.9);
+    assert_eq!(marked(&marks), [a0,a1,a2,b0]);
+    let report = marks.plan_commit(&[-0.5,-0.2,-0.2,-0.1], &[0.3,1.0,-0.2,0.0], value).unwrap();
+    assert_eq!((report.due,report.width,report.deferred),(4,4,2));
+    assert_eq!(report.committed,[(a0,FieldValue::Value(1)),(a1,FieldValue::Value(1))],"two fields of one slot are kept together");
+    assert_eq!(report.selected,[(a0,-0.5),(a1,-0.2)]);
     for &(field, value) in &report.committed { state.reveal(field, value).unwrap(); }
-    for field in [a0,a2,b0] {
+    for field in [a2,b0] {
         assert_eq!(state.value(field),None);
         assert_eq!(state.reveal_level(field),1.0);
     }
+    // A call may keep nothing: every marked field stays due.
+    let marks = CoupledMarks::new(&state, &sample, &plan(2,0.25), CallReport::default(), value).unwrap();
+    assert_eq!(marked(&marks), [a2,b0],"the deferred fields are marked again");
+    let report = marks.plan_commit(&[-0.2,-0.1], &[-1.0,-1.0], value).unwrap();
+    assert_eq!((report.due,report.deferred,report.committed.len()),(2,2,0));
+    let marks = CoupledMarks::new(&state, &sample, &plan(2,0.25), CallReport::default(), value).unwrap();
+    assert!(marks.plan_commit(&[-0.2,-0.1], &[f32::NAN,1.0], value).is_err(),"a keep logit must be a number");
+    // The last call scores nothing and keeps every due field, the deferred ones included.
     let marks = CoupledMarks::new(&state, &sample, &plan(2,0.0), CallReport::default(), value).unwrap();
-    let candidates = marks.rank(2, vec![], value).unwrap();
-    assert!(candidates.dependence_marks().is_empty());
-    let last = candidates.plan_commit(&[], TAU, value).unwrap();
-    assert_eq!(last.committed.iter().map(|&(field,_)|field).collect::<Vec<_>>(),[a0,a2,b0,b1]);
+    assert!(marks.score_marks().is_empty());
+    let last = marks.plan_commit(&[], &[], value).unwrap();
+    assert_eq!(last.committed.iter().map(|&(field,_)|field).collect::<Vec<_>>(),[a2,b0,b1]);
 }
 
 #[test]

@@ -200,6 +200,8 @@ static SOFT_MASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
 /// The shared gate head and the per-edge gate residual (S2 Table 5 "Router LR 10⁻³").
 static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
     r"^denoiser\.(gate_head\.|chain_circuit\.transition_gate_delta\.(weight|bias)$)").expect("gate parameter paths"));
+/// The keep network (H165) takes the gate head's rate, zero weight decay and no clip.
+static KEEP:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.keep_network\.").expect("keep network parameter paths"));
 static AUXILIARY_NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
     ParamGroup::from_regex(r"^(denoiser\.count_|same_entity_linker\.)")
         .expect("count and same-entity parameter paths")
@@ -208,11 +210,11 @@ static NO_DECAY: LazyLock<ParamGroup> = LazyLock::new(|| {
     ParamGroup::from_regex(r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$|\.embedding\.table\.weight$|^denoiser\.span_pair_[^.]+$)")
         .expect("normalization, bias, scale, cache, embedding and span prior parameter paths")
         .exclude((*SOFT_MASK).clone()).exclude((*GATES).clone())
-        .exclude((*AUXILIARY_NO_DECAY).clone())
+        .exclude((*KEEP).clone()).exclude((*AUXILIARY_NO_DECAY).clone())
 });
 /// Parameter groups (plan §A3.3), installed before moments load so a native resume keeps every
 /// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars, the
-/// gate head at its own rate without weight decay outside the clip,
+/// gate head and the keep network at their own rate without weight decay outside the clip,
 /// the count head, same-entity linker, normalization scales, biases and token embedding table
 /// at the network rate without decay, and the encoder's Lngram tables.
 /// The chain's initial law and shared transition weights take Eq.(9).
@@ -224,6 +226,7 @@ pub(crate) fn production_optimizer_with_rates(config:&OptimizerConfig)->(ModuleO
         .with_group((*NO_DECAY).clone(),adam.clone().with_weight_decay(0.0).build(),None)
         .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),SOFT_MASK_GROUP),None)
         .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
+        .with_group((*KEEP).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),Arc::clone(&rates.0),GATE_GROUP),None)
         .with_group((*AUXILIARY_NO_DECAY).clone(),adam.clone().with_weight_decay(0.0).build(),None);
     if !config.lngram_tables_reference_rule {return (optimizer,rates);}
     static TABLES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
@@ -237,14 +240,15 @@ fn parameter_group_description(config:&OptimizerConfig)->Value {
     json!({"network":"AdamW, schedule, weight decay, global clip",
         "soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
         "gate_head":"AdamW 1e-3 after warm-up, outside the clip",
+        "keep_network":"AdamW 1e-3 after warm-up, zero weight decay, outside the clip",
         "auxiliary_no_decay":"count and same-entity AdamW, scheduled rate, zero weight decay, outside the clip",
         "no_decay":"normalization, biases, scales, cache gate and sink, token embeddings, and span prior scalars, scheduled rate and global clip",
         "lngram_tables_reference_rule":config.lngram_tables_reference_rule,"intrinsic":"Eq.(9)"})
 }
-/// Parameters outside the global `w(t)` clip: the soft-mask scalars, κ, and gate head,
+/// Parameters outside the global `w(t)` clip: the soft-mask scalars, κ, gate head, keep network,
 /// count head, and same-entity linker (WP-2.5: prevents dense low-t inverse-time spikes from crushing
 /// auxiliary gradients into Adam epsilon).
-// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, count, and linker parameters sit outside the neural global clip; the observed ~0.037 clip scale drove auxiliary Adam gradients into ε's regime.
+// Simplification T14 (optimizer adaptation): soft-mask scalars, soft evidence κ, router, keep network, count, and linker parameters sit outside the neural global clip; the observed ~0.037 clip scale drove auxiliary Adam gradients into ε's regime.
 fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     struct CollectIds(Vec<ParamId>);
     impl burn::module::ModuleVisitor for CollectIds {
@@ -253,7 +257,8 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let gates=&model.denoiser.gate_head;
     let gate_delta=&model.denoiser.chain_circuit.transition_gate_delta;
     let mut ids=model.denoiser.soft_mask_ids();
-    for layer in [&gates.transition,&gates.initial,gate_delta,
+    let keep=&model.denoiser.keep_network;
+    for layer in [&gates.transition,&gates.initial,gate_delta,&keep.first,&keep.second,&keep.output,
         &model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
         &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
@@ -792,7 +797,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,relations.leaf(),&device,false){
+                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,relations.leaf(),&device,ObjectivePart::All){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -1039,7 +1044,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let cached_relation_h=model.encode_relation_backbone(&relation_inventory).detach();
         device.seed(seed(options.seed,0,0));
         let relations=model.pool_relation_definitions(cached_relation_h,&relation_inventory);
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relations,&device,false)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relations,&device,ObjectivePart::All)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=objective.denoising_metrics;
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
@@ -1073,7 +1078,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{CountState,UpdateRelations,gold_likelihood,triplet_objective,triplet_plans};
+pub(crate) use source_training::{CountState,KeepCounts,KeepExamples,ObjectivePart,UpdateRelations,gold_likelihood,triplet_objective,triplet_plans};
 #[cfg(test)]
 pub(crate) use source_training::exp004_tests;
 use source_training::{JOINT_METRIC_WIDTH,denoising_report,
@@ -1464,6 +1469,7 @@ mod parameter_group_tests {
             "encoder.backbone.stages.1.operator.Lngram.tables.0.weight",
             "denoiser.gate_head.initial.bias",
             "denoiser.chain_circuit.transition_gate_delta.bias",
+            "denoiser.keep_network.output.bias",
             "denoiser.count_output.bias",
             "same_entity_linker.score.bias",
         ] {assert!(!NO_DECAY.matches(&id,Some(path)),"{path}");}
@@ -1486,6 +1492,7 @@ mod parameter_group_tests {
         assert!(!NO_DECAY.matches(&id,Some("denoiser.count_gates")));
         assert!(!NO_DECAY.matches(&id,Some("mention_head.first.weight")));
         let groups=parameter_group_description(&OptimizerConfig::new());
+        assert!(groups["keep_network"].as_str().unwrap().contains("zero weight decay"));
         assert!(groups["auxiliary_no_decay"].as_str().unwrap().contains("count and same-entity"));
         assert!(groups["no_decay"].as_str().unwrap().contains("span prior scalars"));
     }
@@ -1654,13 +1661,15 @@ mod parameter_group_tests {
         let mut paths=Paths{path:Vec::new(),found:Vec::new()};model.visit(&mut paths);
         let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
+        let keep=paths.found.iter().filter(|(path,id)|KEEP.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len()),(7,6),"six S1 scalars and κ; three gate layers with biases");
+        assert_eq!((soft.len(),gates.len(),keep.len()),(7,6,6),"six S1 scalars and κ; three gate layers and three keep layers with biases");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
-        assert!(aux.iter().all(|id|!soft.contains(id)&&!gates.contains(id)),"no parameter is in two groups");
+        assert!(aux.iter().chain(&keep).all(|id|!soft.contains(id)&&!gates.contains(id)),"no parameter is in two groups");
+        assert!(keep.iter().all(|id|!aux.contains(id)),"no parameter is in two groups");
         let mut unclipped=unclipped_parameters(&model);unclipped.sort();
-        let mut expected=[soft.clone(),gates.clone(),aux].concat();expected.sort();
+        let mut expected=[soft.clone(),gates.clone(),keep,aux].concat();expected.sort();
         assert_eq!(unclipped,expected);
         let circuit=&model.denoiser.chain_circuit;
         let gate_delta=&circuit.transition_gate_delta;

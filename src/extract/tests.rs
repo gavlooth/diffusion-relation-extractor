@@ -361,7 +361,7 @@ fn extraction_speed_per_call_cpu(){
             eprintln!("{}",serde_json::json!({"kind":"speed_call","run":run,"call":call+1,"documents":steps.len(),
                 "preopening_slots":sum(|step|step.preopening_slots),"openings":sum(|step|step.openings),
                 "slot_calls":sum(|step|step.slot_calls),"trajectories":sum(|step|step.trajectories),
-                "remasked":sum(|step|step.remasked),"committed":sum(|step|step.committed),"candidates":sum(|step|step.candidates),
+                "remasked":sum(|step|step.remasked),"committed":sum(|step|step.committed),"deferred":sum(|step|step.deferred),
                 "operations":counts.operations,"blocks":counts.blocks,
                 "call_ms":steps.first().map_or(0.0,|step|step.call_ms),"readout_ms":steps.iter().map(|step|step.readout_ms).sum::<f64>()}));
         }
@@ -450,13 +450,12 @@ fn batched_documents_equal_each_document_alone_cpu(){
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
-    // In this untrained model the δ of one slot's fields agree to about 1e-7, so the lowest-δ
-    // choice would rest on f32 rounding, which differs between batch shapes; above every δ the
-    // threshold commits all candidates and no decision rests on a near tie.
-    config.guidance.dependence_threshold=1e3;
     let device=Device::cpu();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    // The untrained keep network keeps every due field: its logit is one for every input, so no
+    // decision rests on f32 rounding, which differs between batch shapes.
+    let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -502,10 +501,10 @@ fn compacted_trajectories_keep_the_same_draws_and_readouts_cpu(){
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
-    // Above every δ of this untrained model: no decision rests on a near tie (as the batched test).
-    config.guidance.dependence_threshold=1e3;
+    // The keep network keeps every due field: no decision rests on a near tie (as the batched test).
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -551,10 +550,10 @@ fn gold_likelihood_off_changes_only_the_gold_block_cpu(){
     let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
-    config.guidance.dependence_threshold=1e3;
     let device=Device::cpu();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -631,10 +630,10 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
     assert!(example.tokenized.len()<longer.tokenized.len());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
-    config.guidance.dependence_threshold=1e3;
     let device=Device::cpu();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -754,10 +753,10 @@ fn extraction_count_context_follows_the_trainer_rule_cpu(){
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
-    config.guidance.dependence_threshold=1e3;
     let device=Device::cpu();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();

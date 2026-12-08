@@ -740,7 +740,6 @@ impl Extractor {
         if runs.iter().any(|run|run.ontology.labels.len()!=labels||run.ontology.no_relation!=no_relation) {
             return Err("a batch shares one relation inventory".into());
         }
-        let threshold=self.config.guidance.dependence_threshold;
         let seed=self.config.train.sampling_seed;
         // Row r holds trajectory r % trajectories of document r / trajectories.
         let mut rows=runs.len()*trajectories;
@@ -949,7 +948,7 @@ impl Extractor {
             let outcomes = {
                 let _phase = phase("extract_refinement");
                 let result = coupled::refine(&step, &mut state, &frame.reference, &mut calls,
-                    threshold, &readout_rows)?;
+                    |inputs| self.model.denoiser.keep_logits(inputs), &readout_rows)?;
                 result.outcomes
             };
             drop(calls);
@@ -963,11 +962,20 @@ impl Extractor {
                     if dre_core::profile::component_profile_enabled() {
                         let selected = report.selected.iter().map(|&(field, score)|
                             serde_json::json!([field.slot, field.field, score])).collect::<Vec<_>>();
+                        // Every slot a field was kept in, as the offline right/wrong count reads it:
+                        // its drawn relation, drawn endpoint bytes and the fields it holds after the call.
+                        let kept_slots = report.committed.iter().map(|(field, _)| field.slot).collect::<BTreeSet<_>>().into_iter().map(|slot| {
+                            let boundaries = frame.reference.boundaries(r * queries + slot);
+                            serde_json::json!({"slot": slot, "relation": draw[slot][RELATION],
+                                "bytes": draw[slot][1..].iter().map(|&index| boundaries.get(index).copied()).collect::<Vec<_>>(),
+                                "held": row.host.held(slot)})
+                        }).collect::<Vec<_>>();
                         eprintln!("{}", serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
-                            "selected":selected,"revised_units":{"subject_pair":report.revised_units[0],
+                            "last":birth.next_level==0.0,"selected":selected,"kept_slots":kept_slots,
+                            "revised_units":{"subject_pair":report.revised_units[0],
                                 "object_pair":report.revised_units[1],"whole_fact":report.revised_units[2]},
                             "remasked":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
-                            "candidates":report.candidates,"deferred":report.deferred,"hidden":report.hidden,"due":report.due,
+                            "marks":report.width,"kept":report.committed.len(),"deferred":report.deferred,"hidden":report.hidden,"due":report.due,
                             "drawn_changed_units":report.drawn_changed_units,"drawn_same_units":report.drawn_same_units,
                             "committed_changed_units":report.committed_changed_units,"committed_same_units":report.committed_same_units,
                             "returned_changed":report.returned_changed,"returned_same":report.returned_same}));

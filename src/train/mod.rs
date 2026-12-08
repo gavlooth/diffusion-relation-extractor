@@ -9,6 +9,7 @@ pub mod production_gradient;
 pub mod dataset_label_conversion;
 pub mod checkpoint_conversion;
 pub mod count_fit;
+pub mod keep_fit;
 pub mod production_loop;
 pub mod production_memory;
 pub mod production_packing;

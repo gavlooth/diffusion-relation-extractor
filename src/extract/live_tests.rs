@@ -93,9 +93,10 @@ fn circuit_revision_rejects_a_lower_score_and_keeps_the_natural_stop_cpu() {
     let mut opening=one_prepass(&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
     assert!(opening.reports[0].remasked.is_empty());
     assert_eq!(state.revealed_indices()[0][RELATION],Some(0));
+    let keep=dre_relations::triplet_head::KeepNetwork::new(2,&device);
     let outcome=coupled::refine(&pre,&mut state,&frame.reference,
         &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,
-            revisions:opening.reports.remove(0)}],0.05,&BTreeSet::from([0])).unwrap();
+            revisions:opening.reports.remove(0)}],|inputs|keep.logits(inputs,false),&BTreeSet::from([0])).unwrap();
     assert_eq!(outcome.outcomes[0].1[0][RELATION],0);
     assert_eq!(trajectory_exit(&births,false),Some(ExtractionExit::NaturalStop));
 }
@@ -124,11 +125,14 @@ fn revision_of_empty_discards_inactive_endpoints_without_filling_unscored_fields
     assert_eq!(host.condition().values,BTreeMap::from([(FieldRef{slot:0,field:RELATION},1)]));
 }
 
+/// One content call under a fresh keep network, which keeps nothing on an ordinary call.
 fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
-    threshold:f64,rng:&mut StdRng,mut opening:coupled::Opening)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
+    rng:&mut StdRng,mut opening:coupled::Opening)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
+    let [_,_,hidden]=step.hidden.dims();
+    let keep=dre_relations::triplet_head::KeepNetwork::new(hidden,&step.hidden.device());
     let (report, draw, _) = coupled::refine(step,state,reference,
         &mut [RowCall{document:0,trajectory:0,host,births,rng,revisions:opening.reports.remove(0)}],
-        threshold,&BTreeSet::new())?.outcomes.remove(0);
+        |inputs|keep.logits(inputs,false),&BTreeSet::new())?.outcomes.remove(0);
     Ok((report, draw))
 }
 
@@ -147,7 +151,7 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (one,_)=frame(1);
     state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
     let content=step(&one,&device,false,2,4);
-    let (_,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,0.05,&mut rng,revisions).unwrap();
+    let (_,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert_eq!(draw.len(),1);
     assert_eq!(one.reference.logical_slot(0),Some(0));
     let decision=one_opening(&content,birth.next_level,3,7,1,host.hidden_reveal_levels()).unwrap();
@@ -162,7 +166,7 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     assert_eq!(state.revealed_indices()[1..],[[None;CHAIN_FIELDS];2]);
     assert_eq!((0..3).map(|slot|three.reference.logical_slot(slot)).collect::<Vec<_>>(),vec![Some(0),Some(1),Some(2)]);
     let content=step(&three,&device,false,0,4);
-    let (_,draw)=one_call(&content,&mut state,&three.reference,&mut host,&birth,0.05,&mut rng,revisions).unwrap();
+    let (_,draw)=one_call(&content,&mut state,&three.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert_eq!(draw.len(),3);
 }
 
@@ -193,7 +197,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     assert_eq!(state.revealed_indices()[0][RELATION],Some(1));
     assert!(host.condition().empty_slots.is_empty());
     assert!(state.soft_mask().is_some());
-    let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng,revisions).unwrap();
+    let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert_eq!(report.remasked,[relation]);
     assert_eq!(draw.len(),2,"local EMPTY never removes a later slot");
     assert_eq!(draw[0][RELATION],1,"the current content draw can reopen the same logical slot");
@@ -213,7 +217,7 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
     let revisions=one_prepass(&step,&mut state,&zero.reference,&mut host,&birth).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
-    let (_,draw)=one_call(&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut rng,revisions).unwrap();
+    let (_,draw)=one_call(&step,&mut state,&zero.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert!(draw.is_empty());
     let source=SourceText::new("ab");
     let inventory=terminal::inventory(Vec::new(),OutputDiagnostics::default());

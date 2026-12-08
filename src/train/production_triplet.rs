@@ -5,7 +5,7 @@
 use super::*;
 use burn::tensor::{DType, IndexingUpdateOp, activation::log_softmax};
 use std::collections::{BTreeMap, BTreeSet};
-use crate::extract::coupled;
+use crate::extract::coupled::{self,KeepCall};
 use dre_relations::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,HeadOutputs,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
@@ -36,7 +36,7 @@ struct TerminalSnapshot {
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::triplet::indexed_uniform;
-use dre_relations::triplet_head::{CountPriorInput,TripletSourceCache};
+use dre_relations::triplet_head::{CountPriorInput,TripletDenoiser,TripletSourceCache,keep_loss};
 use dre_relations::{SlotPlan,SlotTensors};
 
 /// Indexed streams (`indexed_uniform` channels).
@@ -421,17 +421,28 @@ fn exposure_cache(cache: &TripletSourceCache, scope:&ExposureRows) -> TripletSou
     selected
 }
 
-/// `relations`: the encoded relation definitions (`UpdateRelations::leaf` in training). With
-/// `read_counts`: return every pre-opening state's count-law inputs and target (`CountState`, H091)
-/// and stop at the decision pass, with no objective.
+/// What one objective call computes.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum ObjectivePart {
+    /// The whole training objective.
+    All,
+    /// Every pre-opening state's count-law inputs and target (`CountState`, H091); the call stops
+    /// at the decision pass with no objective.
+    CountStates,
+    /// The keep network's examples on own-trajectory exposure calls (`KeepExamples`, `keep_fit`):
+    /// each trajectory runs to its last ordinary call and the call stops there with no objective.
+    KeepExamples,
+}
+
+/// `relations`: the encoded relation definitions (`UpdateRelations::leaf` in training).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots:usize, max_calls:usize, own_probability:f64, step: usize, rng_seed: u64,
     occurrence_offset: usize, pad: u32, relations: &Tensor<2>,
-    device: &Device, read_counts: bool) -> Result<JointObjective, String> {
+    device: &Device, part: ObjectivePart) -> Result<JointObjective, String> {
     let objective_phase = profile::phase("objective", || device.clone());
     let (encoded, tokens) = encode_objective(model, config, examples, physical, pad, device)?;
-    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations.clone(), tokens, read_counts)?;
+    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations.clone(), tokens, part)?;
     if let Some(timer) = objective_phase { result.timing = timer.finish(); }
     Ok(result)
 }
@@ -603,7 +614,102 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     placed
 }
 
-/// One pre-opening state read for the count fit (H091, `rollout` with `read_counts`): what the
+/// Field counts over the exposure calls an objective read: due fields with a proposal, those the
+/// keep network kept, and of the kept ones with a known label how many were right.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub(crate) struct KeepCounts {pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize}
+
+/// The keep network's examples of one objective call (H165): its inputs on the own-trajectory
+/// exposure calls of fully labelled documents and, per field, the label and whether it is known.
+/// A partly labelled document gives no example. There a right draw could be labelled and a wrong
+/// one could not, and only judgements where both labels are possible keep a positive logit
+/// meaning more likely right than wrong.
+#[derive(Default)]
+pub(crate) struct KeepExamples {
+    /// `[N, hidden + KEEP_SCALARS]` blocks off the graph, one row per slot the network read.
+    inputs:Vec<Tensor<2>>,
+    /// Row-major `[N,5]`: 1 where the field's drawn value is right; 1 where the label is known.
+    labels:Vec<f32>,
+    known:Vec<f32>,
+    pub counts:KeepCounts,
+}
+
+impl KeepExamples {
+    /// Labels one exposure call. `state` is the state the call drew from, `rows[i]` the document
+    /// of the call's row `i` with its real slots' owners there, and `drawn[i]` its drawn values.
+    ///
+    /// Labels are joint within a slot: the fields the network keeps on the call are right only if
+    /// they and the slot's held values agree together with one labelled fact, and a deferred field
+    /// is right only if it agrees together with them. A due relation drawn EMPTY takes the
+    /// objective's own target at this state: right when the placement gives the slot no fact.
+    fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>)],
+        drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
+        let mut placements:Vec<Option<Vec<Option<(usize,usize)>>>>=vec![None;rows.len()];
+        let mut taken=Vec::new();
+        for (index,slot) in call.slots.iter().enumerate() {
+            let (doc,owners)=&rows[slot.row];
+            self.counts.marked+=slot.logits.iter().flatten().count();
+            self.counts.kept+=slot.logits.iter().flatten().filter(|&&logit|logit>0.0).count();
+            if !doc.complete {continue;}
+            let values=&drawn[slot.row][slot.slot];
+            let labels:[Option<bool>;CHAIN_FIELDS]=if values[0]==state.no_relation {
+                let placed=placements[slot.row].get_or_insert_with(||
+                    placed_facts(state,owners.clone(),&doc.gold,&doc.order,None,seed,doc.key));
+                let empty=placed[slot.owner-owners.start].is_none();
+                slot.logits.map(|logit|logit.map(|_|empty))
+            } else {
+                let mut together=state.owner_conditioning(slot.owner);
+                for field in 0..CHAIN_FIELDS {
+                    if slot.logits[field].is_some_and(|logit|logit>0.0) {together[field]=Some(values[field]);}
+                }
+                let agreeing=doc.gold.iter().filter(|fact|agrees_with_fact(state,slot.owner,fact,&together)).collect::<Vec<_>>();
+                std::array::from_fn(|field|slot.logits[field].map(|logit|{
+                    if logit>0.0 {return !agreeing.is_empty();}
+                    let mut shown=together;
+                    shown[field]=Some(values[field]);
+                    agreeing.iter().any(|fact|agrees_with_fact(state,slot.owner,fact,&shown))
+                }))
+            };
+            taken.push(index as i32);
+            for (label,logit) in labels.into_iter().zip(slot.logits) {
+                self.labels.push(if label==Some(true) {1.0} else {0.0});
+                self.known.push(if label.is_some() {1.0} else {0.0});
+                if let (Some(right),Some(logit))=(label,logit) && logit>0.0 {
+                    self.counts.kept_labelled+=1;
+                    self.counts.kept_right+=usize::from(right);
+                }
+            }
+        }
+        if taken.is_empty() {return;}
+        let kept=taken.len();
+        self.inputs.push(if kept==call.slots.len() {call.inputs} else {
+            let device=call.inputs.device();
+            call.inputs.select(0,Tensor::<1,Int>::from_data(TensorData::new(taken,[kept]),&device))
+        });
+    }
+
+    /// The number of fields with a known label.
+    pub(crate) fn labelled(&self)->usize {self.known.iter().filter(|&&known|known>0.0).count()}
+
+    /// The binary cross-entropy of `denoiser`'s keep network summed over the labelled fields;
+    /// `None` without one. The inputs carry no gradient.
+    pub(crate) fn loss(&self,denoiser:&TripletDenoiser)->Option<Tensor<1>> {
+        if self.labelled()==0 {return None;}
+        let rows=self.labels.len()/CHAIN_FIELDS;
+        let logits=denoiser.keep_logits(Tensor::cat(self.inputs.clone(),0));
+        let device=logits.device();
+        let fields=|values:&[f32]|Tensor::<2>::from_data(TensorData::new(values.to_vec(),[rows,CHAIN_FIELDS]),&device);
+        Some(keep_loss(logits,fields(&self.labels),fields(&self.known)))
+    }
+
+    /// Test fixture: examples with given inputs `[N, hidden + KEEP_SCALARS]` and row-major labels.
+    #[cfg(test)]
+    pub(crate) fn from_rows(inputs:Tensor<2>,labels:Vec<f32>,known:Vec<f32>)->Self {
+        Self{inputs:vec![inputs],labels,known,counts:KeepCounts::default()}
+    }
+}
+
+/// One pre-opening state read for the count fit (H091, `rollout` with `ObjectivePart::CountStates`): what the
 /// count law reads, on the host, and the trainer's count target at that state.
 #[derive(Debug,Clone)]
 pub(crate) struct CountState {
@@ -1022,7 +1128,7 @@ fn soft_parameter_metrics(model:&RelationExtractor)->Tensor<1> {
 #[allow(clippy::too_many_arguments)]
 fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,
-    encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize,read_counts:bool)->Result<JointObjective,String>{
+    encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize,part:ObjectivePart)->Result<JointObjective,String>{
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
     use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
@@ -1036,6 +1142,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
     let mut count_states:Vec<CountState>=Vec::new();
+    let mut keep_examples=KeepExamples::default();
+    let read_counts=part==ObjectivePart::CountStates;
     // Simplification T07 (paper rule): each row contributes one document-level joint event; no division by target-field count, so rows with more scored variables can carry larger NLLs.
     let normalizer=examples.len().max(1) as f64;
     let labels=relations.dims()[0];
@@ -1161,7 +1269,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             };
             loop {
                 for &row in &scope.originals {
-                    exposed[row] &= calls[row] + 1 < max_calls && levels[row] > docs[row].sampled_level;
+                    // The keep fit follows a trajectory past its occurrence's sampled level.
+                    exposed[row] &= calls[row] + 1 < max_calls
+                        && (part==ObjectivePart::KeepExamples || levels[row] > docs[row].sampled_level);
                 }
                 let active = scope.originals.iter().copied().filter(|&row| exposed[row]).collect::<Vec<_>>();
                 if active.is_empty() { break; }
@@ -1307,8 +1417,19 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
                     (program,aliases)
                 });
-                coupled::refine(&post,&mut state,&current.reference,&mut row_calls,
-                    config.guidance.dependence_threshold,&BTreeSet::new())?;
+                // The state the call draws from, for the keep network's labels.
+                let drawn_from=advancing.iter().any(|&row|docs[row].complete).then(||state.clone());
+                let draws=coupled::refine(&post,&mut state,&current.reference,&mut row_calls,
+                    |inputs|detached.keep_logits(inputs),&BTreeSet::new())?;
+                if let Some(call)=draws.keep {
+                    let queries=current.plan.slots_per_row();
+                    let call_rows=advancing.iter().map(|&row|{
+                        let first=scope.originals.binary_search(&row).expect("advancing row in exposure scope")*queries;
+                        (&docs[row],first..first+counts[row])
+                    }).collect::<Vec<_>>();
+                    let drawn=draws.outcomes.iter().map(|outcome|outcome.1.as_slice()).collect::<Vec<_>>();
+                    keep_examples.record(drawn_from.as_ref().unwrap_or(&state),call,&call_rows,&drawn,rng_seed);
+                }
                 if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
                     device.sync().expect("exposure call synchronization");
                     eprintln!("{}",serde_json::json!({"kind":"exposure_call","call":calls[advancing[0]],"rows":scope.originals.len(),"rows_advancing":advancing.len(),
@@ -1323,6 +1444,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
             }
             finished.push((scope.originals, state));
+        }
+        if part==ObjectivePart::KeepExamples {
+            // A keep fit reads the exposure calls alone: no attached pass follows.
+            result.keep_examples=keep_examples;
+            result.denoising_metrics=metric;
+            return Ok(result);
         }
         let mut slots = TrainingSlots::new(&layout.host, &source, &allowed, &counts, labels, no_relation)?;
         let state = if finished.is_empty() {
@@ -1594,7 +1721,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             if !attached_calls.is_empty() {
                 let mut next=state.clone();
                 coupled::refine(&attached,&mut next,&slots.reference,&mut attached_calls,
-                    config.guidance.dependence_threshold,&BTreeSet::new())?;
+                    |inputs|model.denoiser.keep_logits(inputs),&BTreeSet::new())?;
                 #[cfg(test)]
                 TERMINAL_REPLAY.with(|trace| if let Some(trace)=trace.borrow_mut().as_mut() {
                     trace.extend(attached_terminal.into_iter().map(|snapshot|(true,snapshot)));
@@ -1698,6 +1825,16 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     }
     metric[M::Microbatches as usize]=1.0;
     result.total=loss.clone().detach();
+    // The keep network's own loss. Its inputs are detached, so it reaches no other parameter.
+    let keep=keep_examples.counts;
+    for (field,count) in [(M::KeepMarkedFields,keep.marked),(M::KeepKeptFields,keep.kept),(M::KeepKeptLabelledFields,keep.kept_labelled),
+        (M::KeepKeptRightFields,keep.kept_right),(M::KeepLabelledFields,keep_examples.labelled())] {
+        metric[field as usize]=count as f32;
+    }
+    if let Some(keep)=keep_examples.loss(&model.denoiser) {
+        metric[M::KeepLoss as usize]=host(keep.clone().inner())[0];
+        loss=loss+keep/normalizer;
+    }
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());
         let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};

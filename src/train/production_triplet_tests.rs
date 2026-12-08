@@ -1168,7 +1168,7 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
             for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
-                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &relations, &device, false).unwrap();
+                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &relations, &device, ObjectivePart::All).unwrap();
                 soft[usize::from(closed)] = objective.denoising_metrics[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");
@@ -1231,7 +1231,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,ObjectivePart::All).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
@@ -1290,7 +1290,7 @@ fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0.0,0,seed,0,encoded,relations,plan.tokens,ObjectivePart::All).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
@@ -1314,10 +1314,6 @@ fn batched_objective_equals_each_document_alone_cpu(){
     use DenoisingMetric as M;
     let (partial,mut config)=example();
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
-    // In this untrained model the δ of one slot's fields agree to about 1e-7 (measured), so the
-    // lowest-δ choice would rest on f32 rounding, which differs between batch shapes; above
-    // every δ the threshold commits all candidates and no decision rests on a near tie.
-    config.guidance.dependence_threshold=1e3;
     let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
     let one=gold_identities(&partial,&config).unwrap();
     let two=vec![one[0],[2,one[0][1],one[0][2]]];
@@ -1328,7 +1324,10 @@ fn batched_objective_equals_each_document_alone_cpu(){
     let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
     let device=Device::cpu().autodiff();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    // The keep network keeps every due field: its logit is one for every input, so no decision
+    // rests on f32 rounding, which differs between batch shapes.
+    let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     let hidden=config.denoiser.hidden;
     let labels=config.ontology.labels.len();
     let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
@@ -1348,7 +1347,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
             relays_final:fixture_relays(&config,&placement,&device)};
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false).unwrap()
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,ObjectivePart::All).unwrap()
     };
     let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
     let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
@@ -1493,9 +1492,6 @@ impl MixedFixture {
         use burn::module::{Module,ModuleVisitor,Param};
         let (partial,mut config)=example();
         config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
-        // In this untrained model the δ of one slot's fields agree to about 1e-7, so the lowest-δ
-        // choice would rest on f32 rounding; above every δ the threshold commits all candidates.
-        config.guidance.dependence_threshold=1e3;
         config.train.freeze_encoder=false;
         let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
         let one=gold_identities(&partial,&config).unwrap();
@@ -1507,6 +1503,8 @@ impl MixedFixture {
         let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
         device.seed(7);
         let mut model=config.init(&device).unwrap();
+        // The keep network keeps every due field, so no decision rests on f32 rounding.
+        model.keep_every_due_field();
         if small {
             // The test starts after the encoder. Smaller consumers still exercise every rollout,
             // pointer and circuit path while keeping CPU kernel compilation practical.
@@ -1560,7 +1558,7 @@ impl MixedFixture {
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
         device.seed(draws);
         rollout(&self.model,&self.config,examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,
-            encoded,relations,tokens,false).unwrap()
+            encoded,relations,tokens,ObjectivePart::All).unwrap()
     }
 }
 
@@ -1727,7 +1725,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,ObjectivePart::All).unwrap();
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
@@ -1769,7 +1767,6 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     use DenoisingMetric as M;
     let (partial,mut config)=example();
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
-    config.guidance.dependence_threshold=1e3;
     let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
     let one=gold_identities(&partial,&config).unwrap();
     let two=vec![one[0],[2,one[0][1],one[0][2]]];
@@ -1781,6 +1778,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     let device=Device::cpu().autodiff();
     device.seed(7);
     let mut model=config.init(&device).unwrap();
+    model.keep_every_due_field();
     // A nonzero output layer and gates, so the law reads every input, the state scalars included.
     model.denoiser.count_output.weight=model.denoiser.count_output.weight.clone()
         .map(|weight|weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)));
@@ -1792,14 +1790,14 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     let bank=||Tensor::<3>::random([examples.len(),tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let (early,last)=(bank(),bank());
     let (max_slots,max_calls)=(3,3);
-    let run=|read:bool|{
+    let run=|part:ObjectivePart|{
         device.seed(19);
         let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
         let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:fixture_relays(&config,&plan.placement,&device)};
         rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
-            encoded,relations.clone(),tokens,read).unwrap()
+            encoded,relations.clone(),tokens,part).unwrap()
     };
-    let (plain,read)=(run(false),run(true));
+    let (plain,read)=(run(ObjectivePart::All),run(ObjectivePart::CountStates));
     assert!(plain.count_states.is_empty());
     let metrics=plain.denoising_metrics;
     assert!(read.gradients.is_none(),"a read ends at the decision pass, before any objective");
@@ -1846,7 +1844,7 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
     let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:fixture_relays(&config,&plan.placement,&device)};
     let capped=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
-        encoded,relations.clone(),tokens,true).unwrap();
+        encoded,relations.clone(),tokens,ObjectivePart::CountStates).unwrap();
     assert!(capped.count_states.iter().all(|state|state.call<=1),"a capped rollout stops at its cap");
 }
 
@@ -1866,4 +1864,106 @@ fn detached_natural_stop_parks_for_one_attached_terminal_draw_cpu(){
     assert!(!transitions[0].0 && transitions[1].0);
     assert_eq!(transitions[0].1,transitions[1].1);
     assert!(transitions[0].1.level>0.0);
+}
+
+/// H165 labels. Within a slot the fields the keep network keeps on a call are right only if they
+/// and the held values agree together with one labelled fact, and a deferred field only if it
+/// agrees together with them: a field right alone is wrong beside a kept field of another fact.
+/// A due relation drawn EMPTY takes the objective's target (right where the placement gives the
+/// slot no fact). A partly labelled document gives no example.
+#[test]
+fn keep_labels_are_joint_within_a_slot_and_unknown_on_partial_documents_cpu(){
+    let device=Device::cpu();
+    let no_relation=2;
+    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
+        test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![3]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let context=SourcePointerContext::new(&plan,features,&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],Tensor::<1>::from_floats([0.0,0.0],&device)).unwrap();
+    let domains=RelationDomains::all(&plan,3,no_relation,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
+    let first=state.canonical_assignment(0,&gold[0].assignment(0)).unwrap();
+    let second=state.canonical_assignment(0,&gold[1].assignment(0)).unwrap();
+    let empty=[no_relation,reference.inactive_index(2),reference.inactive_index(2),reference.inactive_index(2),reference.inactive_index(2)];
+    // Slot 0 draws the first fact's relation and subject beside the second fact's object.
+    let drawn=vec![[first[0],first[1],first[2],second[3],second[4]],first,empty];
+    let (seed,key)=(5,11);
+    let occurrence=|complete:bool|Occurrence{key,sampled_level:0.5,soft:false,own:true,gold:gold.clone(),complete,
+        order:creation_order(gold.len(),seed,key),survivors:Vec::new(),overflow:false};
+    let slot=|slot:usize,logits:[Option<f32>;CHAIN_FIELDS]|coupled::KeepSlot{row:0,slot,owner:slot,logits};
+    let call=|slots:Vec<coupled::KeepSlot>|KeepCall{inputs:Tensor::<2>::zeros([slots.len(),4],&device),slots};
+    let mut examples=KeepExamples::default();
+    let trusted=occurrence(true);
+    examples.record(&state,call(vec![
+        // Relation and object start are kept, each right alone; the subject start is deferred.
+        slot(0,[Some(1.0),Some(-1.0),None,Some(1.0),None]),
+        // Relation and subject start of one fact are kept; its other fields are deferred.
+        slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)]),
+        // Three hidden slots and two facts: the placement gives the third slot none.
+        slot(2,[Some(-1.0),None,None,None,None]),
+    ]),&[(&trusted,0..3)],&[drawn.as_slice()],seed);
+    assert_eq!(examples.labels,[0.0,0.0,0.0,0.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
+    assert_eq!(examples.known,[1.0,1.0,0.0,1.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
+    assert_eq!(examples.counts,KeepCounts{marked:9,kept:4,kept_labelled:4,kept_right:2});
+    assert_eq!((examples.labelled(),examples.inputs.len()),(9,1));
+    // EMPTY at a slot the placement gives a fact is wrong.
+    let closed=vec![empty,first,first];
+    examples.record(&state,call(vec![slot(0,[Some(1.0),None,None,None,None])]),&[(&trusted,0..3)],&[closed.as_slice()],seed);
+    assert_eq!((examples.labels[15],examples.known[15]),(0.0,1.0));
+    assert_eq!(examples.counts,KeepCounts{marked:10,kept:5,kept_labelled:5,kept_right:2});
+    // The same call on a partly labelled document: counted, never labelled.
+    let mut unknown=KeepExamples::default();
+    let partial=occurrence(false);
+    unknown.record(&state,call(vec![slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)])]),&[(&partial,0..3)],&[drawn.as_slice()],seed);
+    assert_eq!(unknown.counts,KeepCounts{marked:5,kept:2,kept_labelled:0,kept_right:0});
+    assert_eq!((unknown.labelled(),unknown.inputs.len()),(0,0));
+}
+
+/// H165: the keep network's examples come from own-trajectory exposure calls. A partly labelled
+/// document's labels are unknown and give no loss, and the loss of a fully labelled document
+/// reaches no parameter outside the keep network.
+#[test]
+fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    let trusted=gold_identities(&partial,&config).unwrap();
+    let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let mut model=config.init(&device).unwrap();
+    // An output layer that reads its inputs, so the logits take both signs and every layer has a gradient.
+    model.denoiser.keep_network.output.weight=model.denoiser.keep_network.output.weight.clone().map(|weight|{
+        let tracked=weight.is_require_grad();
+        weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
+    });
+    let hidden=config.denoiser.hidden;
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let read=|example:ProductionExample|{
+        device.seed(19);
+        let examples=[example];
+        let tokens=examples[0].tokenized.len();
+        let bank=||Tensor::<3>::random([1,tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let plan=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:8,oversized_document:false};
+        let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
+        rollout(&model,&config,&examples,&plan,8,6,1.0,0,7,0,encoded,relations.clone(),tokens,ObjectivePart::KeepExamples).unwrap()
+    };
+    let unknown=read(copy("partial",None));
+    assert!(unknown.keep_examples.counts.marked>0,"the keep network read the partly labelled document's calls");
+    assert_eq!(unknown.keep_examples.labelled(),0);
+    assert!(unknown.keep_examples.loss(&model.denoiser).is_none(),"unknown labels give no loss");
+    let known=read(copy("trusted",Some(trusted)));
+    assert!(known.gradients.is_none(),"a keep read ends with the exposure calls");
+    let examples=&known.keep_examples;
+    assert!(examples.labelled()>0);
+    assert_eq!(examples.labelled(),examples.counts.marked,"every marked field of a fully labelled document has a label");
+    let loss=examples.loss(&model.denoiser).expect("labelled fields give a loss");
+    let gradients=GradientsParams::from_grads(loss.backward(),&model);
+    let reached=parameter_gradients(&model,&[&gradients]).into_iter()
+        .filter(|(_,gradient)|gradient.as_ref().is_some_and(|values|values.iter().any(|&value|value!=0.0)))
+        .map(|(name,_)|name).collect::<Vec<_>>();
+    assert_eq!(reached.len(),6,"three keep layers with their biases: {reached:?}");
+    assert!(reached.iter().all(|name|name.starts_with("denoiser.keep_network.")),"the keep loss reached {reached:?}");
 }

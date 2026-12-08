@@ -425,7 +425,7 @@ fn canonical_and_physical_alias_marginals_match_fp64_cpu() {
 }
 
 #[test]
-fn grouped_and_role_union_queries_match_fp64_cpu() {
+fn alone_and_role_union_queries_match_fp64_cpu() {
     let (fixture, evidence) = canonical_query_fixture();
     let (call, _) = fixture.call(&device(), 1);
     let oracle = Oracle::new(&fixture.toy, &evidence);
@@ -438,9 +438,7 @@ fn grouped_and_role_union_queries_match_fp64_cpu() {
     );
     let subject = event(0, Unit::SubjectPair, None, [Some(0), Some(1), None, None]);
     let queries = vec![subject, allowed_fact];
-    let answer = pass.grouped_alone_and_dependence(&[queries.clone()]);
-    let standalone = pass.alone_log_probabilities(&[queries.clone()]);
-    assert_eq!(standalone, answer.alone);
+    let answer = pass.alone_log_probabilities(&[queries.clone()]);
     let role_query = SlotRoleQuery {
         slot: 1,
         relation: 1,
@@ -469,30 +467,21 @@ fn grouped_and_role_union_queries_match_fp64_cpu() {
             "relation diagnostic",
         );
     }
-    let joint = oracle.log_probability(|s| queries.iter().all(|q| matches(q, s)));
-    for (index, query) in queries.iter().enumerate() {
-        let alone = oracle.log_probability(|s| matches(query, s));
-        let other = oracle.log_probability(|s| matches(&queries[1 - index], s));
+    for (query, &actual) in queries.iter().zip(&answer[0]) {
         close(
-            answer.alone[0][index],
-            alone,
+            actual,
+            oracle.log_probability(|s| matches(query, s)),
             "standalone canonical log score",
         );
-        close(
-            answer.dependence[0][index],
-            (joint - other - alone).abs(),
-            "bundled dependence",
-        );
     }
-    assert_eq!(answer.unit_passes, 2);
     let excluded = event(
         0,
         Unit::WholeFact,
         Some(1),
         [Some(0), Some(1), Some(1), Some(2)],
     );
-    let absent_answer = pass.grouped_alone_and_dependence(&[vec![excluded]]);
-    assert_eq!(absent_answer.alone[0][0], f64::NEG_INFINITY);
+    let absent_answer = pass.alone_log_probabilities(&[vec![excluded]]);
+    assert_eq!(absent_answer[0][0], f64::NEG_INFINITY);
 }
 
 #[test]

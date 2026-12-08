@@ -28,20 +28,6 @@ pub struct UnitEvent {
     pub fields: [FieldEvidence; CHAIN_FIELDS],
 }
 
-#[derive(Debug)]
-pub struct Grouped {
-    /// Normalized log probability of each event with the other proposals free.
-    pub alone: Vec<Vec<f64>>,
-    pub dependence: Vec<Vec<f64>>,
-    /// Distinct named units processed together by the two replacement contractions.
-    pub unit_passes: usize,
-    /// Full chain sweeps measured inside this query, including the first use of cached suffixes.
-    #[cfg(test)]
-    pub forward_sweeps: usize,
-    #[cfg(test)]
-    pub backward_sweeps: usize,
-}
-
 impl UnitEvent {
     fn compact(&self, call: &ChainCall, document: usize) -> Self {
         let fields = call
@@ -206,116 +192,9 @@ impl ConditionPass {
         )
     }
 
-    pub fn grouped_alone_and_dependence(&self, proposals: &[Vec<UnitEvent>]) -> Grouped {
-        let pass = self;
-        #[cfg(test)]
-        let (forward_before, backward_before) = crate::chain_kernels::sweep_counts();
-        assert_eq!(proposals.len(), pass.condition.len());
-        let mut query_slots = BTreeSet::new();
-        let mut units = BTreeSet::new();
-        let mut duplicate_slots = false;
-        let compact = proposals
-            .iter()
-            .enumerate()
-            .map(|(document, events)| {
-                let mut occupied = BTreeSet::new();
-                events
-                    .iter()
-                    .map(|event| {
-                        units.insert(event.unit);
-                        query_slots.insert(event.slot);
-                        duplicate_slots |= !occupied.insert(event.slot);
-                        event.compact(&pass.call, document)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        if query_slots.is_empty() {
-            let empty = vec![Vec::new(); proposals.len()];
-            return Grouped {
-                alone: empty.clone(),
-                dependence: empty,
-                unit_passes: 0,
-                #[cfg(test)]
-                forward_sweeps: 0,
-                #[cfg(test)]
-                backward_sweeps: 0,
-            };
-        }
-        let slots = vec![query_slots.into_iter().collect::<Vec<_>>()];
-        let mut joint_evidence = pass.condition.clone();
-        for (events, evidence) in compact.iter().zip(&mut joint_evidence) {
-            for event in events {
-                event.apply(evidence);
-            }
-        }
-        let joint_inputs = self.replaced_inputs(&joint_evidence);
-        let (_, width) = pass.inputs.dims();
-        let use_joint = |document: usize, event: &UnitEvent| document * width + event.slot;
-        let alone: Vec<Vec<f64>> = if duplicate_slots {
-            self.alternatives(&compact)
-        } else {
-            let (z, masses) =
-                self.replacements(&pass.forward, pass.right(), &[joint_inputs.clone()], &slots);
-            compact
-                .iter()
-                .enumerate()
-                .map(|(document, events)| {
-                    events
-                        .iter()
-                        .map(|event| masses[0][use_joint(document, event)] - z[document])
-                        .collect()
-                })
-                .collect()
-        };
-        let dependence = if duplicate_slots {
-            self.dependence_with_alternatives(&compact, joint_inputs, &alone)
-        } else {
-            let intrinsic = pass.call.intrinsic();
-            let joint = likelihood_forward(
-                &joint_inputs,
-                &intrinsic,
-                &pass.transfer,
-                Some(pass.forward.log_normalisers.clone()),
-            );
-            let right =
-                backward(&joint_inputs, &intrinsic, &pass.transfer, &joint, None).empty_beta;
-            let (joint_log_z, rest) =
-                self.replacements(&joint, &right, std::slice::from_ref(&pass.inputs), &slots);
-            compact
-                .iter()
-                .enumerate()
-                .map(|(document, events)| {
-                    events
-                        .iter()
-                        .zip(&alone[document])
-                        .map(|(event, alone)| {
-                            dependence_value(
-                                joint_log_z[document],
-                                rest[0][use_joint(document, event)],
-                                *alone,
-                            )
-                        })
-                        .collect()
-                })
-                .collect()
-        };
-        #[cfg(test)]
-        let (forward_after, backward_after) = crate::chain_kernels::sweep_counts();
-        Grouped {
-            alone,
-            dependence,
-            unit_passes: units.len(),
-            #[cfg(test)]
-            forward_sweeps: forward_after - forward_before,
-            #[cfg(test)]
-            backward_sweeps: backward_after - backward_before,
-        }
-    }
-
     /// Score alternate proposals for one slot without treating them as one event.
     fn alternatives(&self, compact: &[Vec<UnitEvent>]) -> Vec<Vec<f64>> {
-        let (inputs, slots, at) = self.alternate_inputs(compact, false);
+        let (inputs, slots, at) = self.alternate_inputs(compact);
         let (log_z, scores) = self.replacements(&self.forward, self.right(), &inputs, &slots);
         at.into_iter()
             .enumerate()
@@ -327,40 +206,9 @@ impl ConditionPass {
             .collect()
     }
 
-    fn dependence_with_alternatives(
-        &self,
-        compact: &[Vec<UnitEvent>],
-        inputs: ChainInputs,
-        alone: &[Vec<f64>],
-    ) -> Vec<Vec<f64>> {
-        let pass = self;
-        let intrinsic = pass.call.intrinsic();
-        let joint = likelihood_forward(
-            &inputs,
-            &intrinsic,
-            &pass.transfer,
-            Some(pass.forward.log_normalisers.clone()),
-        );
-        let right = backward(&inputs, &intrinsic, &pass.transfer, &joint, None).empty_beta;
-        let (inputs, slots, at) = self.alternate_inputs(compact, true);
-        let (log_z, rest) = self.replacements(&joint, &right, &inputs, &slots);
-        at.into_iter()
-            .enumerate()
-            .map(|(document, rows)| {
-                rows.into_iter()
-                    .zip(&alone[document])
-                    .map(|((pass, row), alone)| {
-                        dependence_value(log_z[document], rest[pass][row], *alone)
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-
     fn alternate_inputs(
         &self,
         compact: &[Vec<UnitEvent>],
-        omit: bool,
     ) -> (Vec<ChainInputs>, Vec<Vec<usize>>, Vec<Vec<(usize, usize)>>) {
         let pass = self;
         let (_, width) = pass.inputs.dims();
@@ -373,23 +221,13 @@ impl ConditionPass {
                 let mut used = BTreeMap::<usize, usize>::new();
                 events
                     .iter()
-                    .enumerate()
-                    .map(|(index, event)| {
+                    .map(|event| {
                         let layer = used.entry(event.slot).or_default();
                         if *layer == evidence.len() {
                             evidence.push(pass.condition.clone());
                             slots.push(BTreeSet::new());
                         }
-                        let query = &mut evidence[*layer][document];
-                        if omit {
-                            for (other, sibling) in events.iter().enumerate() {
-                                if other != index && sibling.slot == event.slot {
-                                    sibling.apply(query);
-                                }
-                            }
-                        } else {
-                            event.apply(query);
-                        }
+                        event.apply(&mut evidence[*layer][document]);
                         slots[*layer].insert(event.slot);
                         let address = (*layer, document * width + event.slot);
                         *layer += 1;
@@ -484,14 +322,6 @@ impl ChainCall {
                 Ok(log_p.min(0.0))
             }).collect()
         }).collect()
-    }
-}
-
-fn dependence_value(joint: f64, rest: f64, alone: f64) -> f64 {
-    if joint.is_finite() && rest.is_finite() && alone.is_finite() {
-        (joint - rest - alone).abs()
-    } else {
-        f64::INFINITY
     }
 }
 

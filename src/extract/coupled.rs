@@ -1,9 +1,10 @@
-//! Circuit-scored revision followed by ordinary fresh-field draws.
+//! Circuit-scored revision followed by ordinary fresh-field draws, whose due fields the keep
+//! network keeps or defers.
 use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
 use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
 use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
-use dre_relations::triplet_head::SoftMask;
+use dre_relations::triplet_head::{KeepSlotInput, SoftMask};
 pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -341,8 +342,26 @@ pub(super) fn draw_scores(
         .collect()
 }
 
+/// One slot's reading by the keep network on an ordinary call.
+pub(crate) struct KeepSlot {
+    /// The call row (index into the call's rows), the slot there and its row in the state.
+    pub row: usize,
+    pub slot: usize,
+    pub owner: usize,
+    /// Per field: the keep logit of a due field with a proposal.
+    pub logits: [Option<f32>; CHAIN_FIELDS],
+}
+
+/// The keep network's reading of one call: one input row per slot with a scored proposal.
+pub(crate) struct KeepCall {
+    /// `[N, hidden + KEEP_SCALARS]` off the graph, in the order of `slots`.
+    pub inputs: Tensor<2>,
+    pub slots: Vec<KeepSlot>,
+}
+
 pub(crate) struct Draws {
     pub outcomes: Vec<RefinedDraw>,
+    pub keep: Option<KeepCall>,
 }
 
 pub(crate) struct ContentLaw {
@@ -392,16 +411,19 @@ pub(crate) fn content_law(
     Ok(ContentLaw { law, owners, call, evidence })
 }
 
+/// One reverse call of the listed rows: the joint draw, the keep network's decision on every
+/// due field with a proposal, and the commits. `keep` gives the deciding network's logits for
+/// its input rows; training reads the inputs and logits from the returned `KeepCall`.
 pub(crate) fn refine(
     step: &TripletStep,
     state: &mut MaskedState,
     reference: &FieldReference,
     rows: &mut [RowCall<'_>],
-    threshold: f64,
+    keep: impl Fn(Tensor<2>) -> Tensor<2>,
     readout_rows: &BTreeSet<usize>,
 ) -> Result<Draws, String> {
     if rows.is_empty() {
-        return Ok(Draws { outcomes: Vec::new() });
+        return Ok(Draws { outcomes: Vec::new(), keep: None });
     }
     let listed = rows.iter().map(|row| row.document).collect::<Vec<_>>();
     let content = content_law(step, state, &listed)?;
@@ -432,17 +454,51 @@ pub(crate) fn refine(
         let _phase = dre_core::profile::component("extract_call_scores", || step.hidden.device());
         law.alone_log_probabilities(&events)
     };
-    let ranked = rows.iter().zip(&drawn).zip(marks).zip(alone).map(|(((row, values), marks), confidence)| {
-        marks.rank(row.host.slots, confidence, |field| drawn_value(values, step.no_relation, field))
-    }).collect::<Result<Vec<_>, _>>()?;
-    let events = ranked.iter().enumerate().map(|(row, marks)| marks.dependence_marks().iter()
-        .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step)).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let dependence = if events.iter().all(Vec::is_empty) {
-        vec![Vec::new(); rows.len()]
-    } else {
-        let _phase = dre_core::profile::phase("grouped_dependence", || step.hidden.device());
-        law.grouped_alone_and_dependence(&events).dependence
+    if alone.iter().flatten().any(|log| log.is_nan()) {
+        return Err("invalid proposal log probabilities".into());
+    }
+    // One keep input row per slot with a scored mark, in row then slot order.
+    let mut keep_inputs = Vec::new();
+    let mut keep_slots = Vec::new();
+    for (index, ((row, marks), alone)) in rows.iter().zip(&marks).zip(&alone).enumerate() {
+        let mut due = BTreeMap::<usize, [Option<f64>; CHAIN_FIELDS]>::new();
+        for (mark, &log) in marks.score_marks().iter().zip(alone) {
+            for (field, member) in mark.members.iter().enumerate() {
+                if *member { due.entry(mark.slot).or_insert([None; CHAIN_FIELDS])[field] = Some(log); }
+            }
+        }
+        for (slot, due) in due {
+            let owner = owners[index][slot];
+            keep_inputs.push(KeepSlotInput { owner, next_level: row.births.next_level, held: row.host.held(slot), due,
+                drawn_empty: drawn[index][slot][RELATION] == step.no_relation });
+            keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS] });
+        }
+    }
+    let keep_call = if keep_inputs.is_empty() { None } else {
+        let _phase = dre_core::profile::component("extract_call_keep", || step.hidden.device());
+        let inputs = dre_relations::triplet_head::keep_inputs(step, &keep_inputs);
+        let logits = keep(inputs.clone()).into_data().try_to_vec_as::<f32>()
+            .map_err(|error| format!("cannot read keep logits: {error}"))?;
+        for ((slot, input), logits) in keep_slots.iter_mut().zip(&keep_inputs).zip(logits.chunks_exact(CHAIN_FIELDS)) {
+            slot.logits = std::array::from_fn(|field| input.due[field].map(|_| logits[field]));
+        }
+        Some(KeepCall { inputs, slots: keep_slots })
     };
+    // The keep logit of every scored mark, in the order of its row's marks.
+    let mut mark_logits = vec![Vec::new(); rows.len()];
+    if let Some(call) = &keep_call {
+        let mut at = 0;
+        for (index, marks) in marks.iter().enumerate() {
+            let first = at;
+            while at < call.slots.len() && call.slots[at].row == index { at += 1; }
+            let slots = &call.slots[first..at];
+            for mark in marks.score_marks() {
+                let slot = &slots[slots.binary_search_by_key(&mark.slot, |slot| slot.slot).map_err(|_| "a scored mark has no keep input")?];
+                let field = mark.members.iter().position(|&member| member).ok_or("a mark names no field")?;
+                mark_logits[index].push(slot.logits[field].ok_or("a scored mark has no keep logit")?);
+            }
+        }
+    }
     let recorded = rows.iter().zip(documents)
         .filter(|(row, _)| row.host.slots > 0 && row.births.next_level != 0.0)
         .map(|(_, document)| document.row).collect::<Vec<_>>();
@@ -451,10 +507,10 @@ pub(crate) fn refine(
     let mut outcomes = Vec::with_capacity(rows.len());
     let mut hosts = Vec::with_capacity(rows.len());
     let mut next = state.clone();
-    for (((((row, values), marks), dependence), scores), owners) in rows.iter().zip(drawn)
-        .zip(ranked).zip(dependence).zip(scores).zip(owners)
+    for ((((((row, values), marks), confidence), logits), scores), owners) in rows.iter().zip(drawn)
+        .zip(marks).zip(alone).zip(mark_logits).zip(scores).zip(owners)
     {
-        let report = marks.plan_commit(&dependence, threshold, |field| {
+        let report = marks.plan_commit(&confidence, &logits, |field| {
             drawn_value(&values, step.no_relation, field)
         })?;
         let mut host = row.host.clone();
@@ -473,7 +529,7 @@ pub(crate) fn refine(
         *row.host = host;
     }
     *state = next;
-    Ok(Draws { outcomes })
+    Ok(Draws { outcomes, keep: keep_call })
 }
 
 /// Terminal circuit marginals for profiling.

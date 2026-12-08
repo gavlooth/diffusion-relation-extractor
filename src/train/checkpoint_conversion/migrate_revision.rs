@@ -4,13 +4,27 @@ use super::{
     read_json, weights_error,
 };
 
+pub(super) const CIRCUIT_REVISION_MODEL: &str =
+    "multilingual_semantic_relation_soft_masked_slots_born_s1024_v23";
 pub(super) const BANDIT_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v22";
 pub(super) const FIELDWISE_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v21";
+/// The keep network (H165): no earlier model holds it, so every warm start adds it fresh, with
+/// new parameter IDs and no Adam state.
+pub(super) const KEEP_PARAMETERS: [&str; 6] = [
+    "denoiser.keep_network.first.weight",
+    "denoiser.keep_network.first.bias",
+    "denoiser.keep_network.second.weight",
+    "denoiser.keep_network.second.bias",
+    "denoiser.keep_network.output.weight",
+    "denoiser.keep_network.output.bias",
+];
 
+/// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
+        Some(CIRCUIT_REVISION_MODEL) => Some(&[]),
         Some(BANDIT_MODEL) => Some(&[
             "denoiser.revision_in.weight",
             "denoiser.revision_in.bias",
@@ -62,9 +76,20 @@ pub(super) fn verify_schema(
             "revision retirement found unexpected removed tensors: {removed:?}"
         )));
     }
-    if let Some(name) = target_names.iter().find(|name| !before.contains_key(*name)) {
+    if let Some(name) = target_names
+        .iter()
+        .find(|name| !before.contains_key(*name) && !KEEP_PARAMETERS.contains(&name.as_str()))
+    {
         return Err(invalid(format!(
             "revision retirement source lacks shared tensor {name}"
+        )));
+    }
+    if let Some(name) = KEEP_PARAMETERS
+        .iter()
+        .find(|name| before.contains_key(**name) || !target_names.contains(**name))
+    {
+        return Err(invalid(format!(
+            "warm start does not add a fresh keep network tensor {name}"
         )));
     }
     Ok(())
@@ -145,10 +170,23 @@ pub(super) fn verify_transfer(
         .iter()
         .map(|tensor| (tensor.name.as_str(), tensor))
         .collect::<BTreeMap<_, _>>();
-    if before.len() != after.len() + retired_names.len() {
+    if before.len() + KEEP_PARAMETERS.len() != after.len() + retired_names.len() {
         return Err(invalid(
             "revision retirement changed the shared tensor inventory",
         ));
+    }
+    let source_ids = before
+        .values()
+        .filter_map(|tensor| tensor.param_id)
+        .collect::<BTreeSet<_>>();
+    let mut added = BTreeMap::new();
+    for name in KEEP_PARAMETERS {
+        let id = after
+            .get(name)
+            .and_then(|tensor| tensor.param_id)
+            .filter(|id| !source_ids.contains(id))
+            .ok_or_else(|| invalid(format!("keep network tensor {name} lacks a fresh ID")))?;
+        added.insert(name, id);
     }
     let mut retired = BTreeMap::new();
     for (name, tensor) in before {
@@ -185,6 +223,7 @@ pub(super) fn verify_transfer(
     let mut report = json!({
         "preserved_shared_weights_verified": true,
         "retired_revision_param_ids": retired,
+        "added_keep_network_param_ids": added,
     });
     if has_resume {
         let retired_ids = retired.values().copied().collect();
@@ -193,6 +232,8 @@ pub(super) fn verify_transfer(
         report["preserved_weights_adam_moments_and_clocks_verified"] = json!(true);
         report["loader_seed_and_schedule_verified"] = json!(true);
         report["preserved_circuit_momentum_verified"] = json!(true);
+        // The shared Adam inventory is unchanged, so the fresh keep network has no state there.
+        report["fresh_keep_network_ids_and_empty_adam_verified"] = json!(true);
     }
     Ok(report)
 }
