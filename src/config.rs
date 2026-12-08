@@ -120,6 +120,8 @@ pub struct OptimizerConfig {
     /// First update of the current schedule: warm-up and decay count from here, so a rebuilt model
     /// starts a fresh schedule at its converted step.
     #[config(default = 0)]pub schedule_start:usize,
+    /// Actual step and former schedule end used to stretch the remaining cosine.
+    #[config(default = "None")]pub schedule_continuation:Option<[usize;2]>,
 }
 pub const LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER:f64=5.0;
 pub const LNGRAM_TABLE_WEIGHT_DECAY:f64=0.0;
@@ -133,11 +135,21 @@ impl OptimizerConfig {
         let length=total_steps.saturating_sub(self.schedule_start).max(1);
         (step.saturating_sub(self.schedule_start).min(length),length)
     }
+    fn cosine_progress(&self,step:usize,total_steps:usize)->(f64,usize) {
+        let Some([at,former_end])=self.schedule_continuation else {
+            let (step,length)=self.progress(step,total_steps);
+            return (step as f64,length);
+        };
+        let (offset,length)=self.progress(step.min(at),former_end);
+        let elapsed=step.saturating_sub(at).min(total_steps.saturating_sub(at));
+        let fraction=elapsed as f64/total_steps.saturating_sub(at).max(1) as f64;
+        (offset as f64+fraction*(length-offset) as f64,length)
+    }
     pub fn learning_rate_at(&self,step:usize,total_steps:usize)->f64 {
-        let (step,length)=self.progress(step,total_steps);
+        let (step,length)=self.cosine_progress(step,total_steps);
         let warmup=self.warmup_steps.min(length);
-        if step<warmup{return self.learning_rate*(step+1) as f64/warmup as f64;}
-        let progress=((step-warmup) as f64/length.saturating_sub(warmup).max(1) as f64).min(1.0);
+        if step<(warmup as f64){return self.learning_rate*(step+1.0)/warmup as f64;}
+        let progress=((step-warmup as f64)/length.saturating_sub(warmup).max(1) as f64).min(1.0);
         self.learning_rate*(self.final_learning_rate_fraction+(1.0-self.final_learning_rate_fraction)*0.5*(1.0+(std::f64::consts::PI*progress).cos()))
     }
     /// Warm-up then constant: the soft-mask scalars (S1 App. B.1) and the gate head.
@@ -149,10 +161,10 @@ impl OptimizerConfig {
     /// Eq.(9) step α of `phase` (S2 Table 5): flat for the first tenth, then cosine to the last.
     pub fn circuit_step_at(&self,phase:TrainingPhase,step:usize,total_steps:usize)->f64 {
         let [first,last]=CIRCUIT_STEP[phase as usize];
-        let (step,length)=self.progress(step,total_steps);
+        let (step,length)=self.cosine_progress(step,total_steps);
         let flat=(CIRCUIT_STEP_FLAT_FRACTION*length as f64).ceil() as usize;
-        if step<flat {return first;}
-        let progress=((step-flat) as f64/length.saturating_sub(flat).max(1) as f64).min(1.0);
+        if step<(flat as f64) {return first;}
+        let progress=((step-flat as f64)/length.saturating_sub(flat).max(1) as f64).min(1.0);
         last+(first-last)*0.5*(1.0+(std::f64::consts::PI*progress).cos())
     }
 }
@@ -237,7 +249,12 @@ impl RelationExtractorConfig {
             return Err("native loading requires the explicit fixed radius24 identity".into());
         }
         let config:Self=serde::Deserialize::deserialize(&value).map_err(|e:serde_json::Error|e.to_string())?;
-        if serde_json::to_value(&config).map_err(|e|e.to_string())?!=value{return Err("bundle config contains omitted or undeclared fields".into());}
+        let mut serialized=serde_json::to_value(&config).map_err(|e|e.to_string())?;
+        if value.pointer("/train/optimizer/schedule_continuation").is_none()
+            && let Some(optimizer)=serialized["train"]["optimizer"].as_object_mut() {
+            optimizer.remove("schedule_continuation");
+        }
+        if serialized!=value{return Err("bundle config contains omitted or undeclared fields".into());}
         config.validate().map_err(|e|e.to_string())?;Ok(config)
     }
     pub fn posterior_policy_sha256(&self)->String {
@@ -246,6 +263,12 @@ impl RelationExtractorConfig {
         )).expect("current posterior policy serializes")))
     }
     pub fn validate(&self)->Result<(),ConfigError> {
+        let optimizer=&self.train.optimizer;
+        if let Some([at,former_end])=optimizer.schedule_continuation
+            && (at<optimizer.schedule_start.saturating_add(optimizer.warmup_steps)
+                || at>=former_end) {
+            return Err(ConfigError::Train("schedule continuation must start after warm-up and before the former end".into()));
+        }
         self.encoder.validate().map_err(|e|ConfigError::Encoder(e.to_string()))?;
         self.ontology.ontology().map_err(|e|ConfigError::Ontology(e.to_string()))?;
         self.ontology.validate_definitions().map_err(ConfigError::Ontology)?;
@@ -423,6 +446,27 @@ mod validation_tests {
             assert_eq!(optimizer.circuit_step_at(phase,7992,9992),first);
             assert_eq!(optimizer.circuit_step_at(phase,7992+199,9992),first);
             assert!((optimizer.circuit_step_at(phase,9992,9992)-last).abs()<1e-12);
+        }
+    }
+
+    #[test]
+    fn extending_cosine_keeps_both_rates_at_the_checkpoint_and_reaches_the_same_floors() {
+        let mut optimizer=OptimizerConfig::new().with_schedule_start(10537).with_warmup_steps(212);
+        let (at,former_end,end)=(12080,12545,16537);
+        let rates=|optimizer:&OptimizerConfig,step,end| [
+            optimizer.learning_rate_at(step,end),
+            optimizer.circuit_step_at(TrainingPhase::Joint,step,end),
+        ];
+        let previous=rates(&optimizer,at-1,former_end);
+        let initial=rates(&optimizer,at,former_end);
+        let floor=rates(&optimizer,former_end,former_end);
+        optimizer.schedule_continuation=Some([at,former_end]);
+        assert_eq!(rates(&optimizer,at-1,end),previous);
+        assert_eq!(rates(&optimizer,at,end),initial);
+        assert_eq!(rates(&optimizer,end,end),floor);
+        let next=rates(&optimizer,at+1,end);
+        for ((first,next),floor) in initial.into_iter().zip(next).zip(floor) {
+            assert!(next<first && next>floor);
         }
     }
 

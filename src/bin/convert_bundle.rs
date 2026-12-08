@@ -10,7 +10,7 @@
 //!   both move by SHIFT); everything else is copied unchanged.
 use std::path::Path;
 use diffusion_relation_extractor::train::checkpoint_conversion::{
-    MigrateOptions, convert_migrate, convert_schedule,
+    MigrateOptions, convert_migrate, convert_schedule, extend_schedule,
 };
 use serde_json::{Value, json};
 
@@ -50,7 +50,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
         }
         ["schedule",source,target,manifest_sha256,shift]=>
             (*source,*target,convert_schedule(Path::new(source),Path::new(target),manifest_sha256,shift.parse()?)?),
-        _=>return Err("usage: convert_bundle migrate SOURCE NEW_DIR MANIFEST_SHA256 [--reset PARAM]... [--clear-pending] [--config-patch JSON_FILE] | schedule SOURCE NEW_DIR MANIFEST_SHA256 SHIFT".into()),
+        ["extend-schedule",source,target,manifest_sha256,end]=>
+            (*source,*target,extend_schedule(Path::new(source),Path::new(target),manifest_sha256,end.parse()?)?),
+        _=>return Err("usage: convert_bundle migrate SOURCE NEW_DIR MANIFEST_SHA256 [--reset PARAM]... [--clear-pending] [--config-patch JSON_FILE] | schedule SOURCE NEW_DIR MANIFEST_SHA256 SHIFT | extend-schedule SOURCE NEW_DIR MANIFEST_SHA256 END".into()),
     };
     // The output loads as training and extraction load it (CPU backend, no GPU). Every conversion
     // refuses to finish when its source changed (`unchanged`); callers compare the bytes they keep.

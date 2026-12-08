@@ -175,7 +175,7 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
 mod migrate;
 pub use migrate::{MIGRATION_REPORT_FILE, MigrateOptions, convert_migrate};
 mod schedule;
-pub use schedule::{SCHEDULE_CONVERSION_FILE, convert_schedule};
+pub use schedule::{SCHEDULE_CONVERSION_FILE, convert_schedule, extend_schedule};
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]
 pub(crate) mod tests;

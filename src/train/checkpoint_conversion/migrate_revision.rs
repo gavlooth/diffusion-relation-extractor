@@ -169,8 +169,11 @@ pub(super) fn verify_transfer(
             require_same_tensor(tensor, same)?;
         }
     }
-    let before_config = read_json(&source.join(CONFIG_FILE))?;
+    let mut before_config = read_json(&source.join(CONFIG_FILE))?;
     let after_config = read_json(&target.join(CONFIG_FILE))?;
+    if let Some(optimizer)=before_config.pointer_mut("/train/optimizer").and_then(Value::as_object_mut) {
+        optimizer.entry("schedule_continuation").or_insert(Value::Null);
+    }
     for path in ["/train/optimizer", "/train/sampling_seed"] {
         let value = before_config.pointer(path);
         if value.is_none() || value != after_config.pointer(path) {

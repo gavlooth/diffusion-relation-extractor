@@ -369,7 +369,8 @@ pub(crate) fn enter_phase(train:&mut crate::config::TrainConfig,momentum:&mut Ci
     if train.phase==phase{return None;}
     let record=json!({"previous":train.phase,"current":phase,"schedule_start":next_step,
         "circuit_momentum":"pending flows, momentum buffers and T of the previous phase dropped","dropped_circuit_steps":momentum.steps()});
-    train.phase=phase;train.optimizer.schedule_start=next_step;*momentum=momentum.cleared();
+    train.phase=phase;train.optimizer.schedule_start=next_step;train.optimizer.schedule_continuation=None;
+    *momentum=momentum.cleared();
     Some(record)
 }
 
@@ -666,6 +667,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     model.same_entity_linker.set_precision(options.precision);
     let mut momentum=momentum;
     let phase_transition=enter_phase(&mut config.train,&mut momentum,options.phase,state.next_step);
+    if config.train.optimizer.schedule_continuation.is_some_and(|[_,former_end]|state.total_steps<=former_end) {
+        return Err("continued cosine needs a schedule end later than its former end".into());
+    }
     let schedule_end=schedule_end(&config.train.optimizer,state.total_steps,options);
     config.validate().map_err(|e|e.to_string())?;
     model=phase_gates(model,config.train.phase);
