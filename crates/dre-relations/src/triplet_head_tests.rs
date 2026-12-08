@@ -1252,3 +1252,75 @@ fn h155_init_fresh_flow_contribution_gradients_and_document_isolation_cpu() {
     println!("GRASSMANN_LAYER_CHECK ortho={:.2e} chord={:.4} cos2={:.4} contrib={:.4} doc0_leak={:.2e} skew_g={:.4}",
         inv.max_orthonormality_error,inv.mean_chordal_overlap,inv.mean_principal_cos2,contrib,doc0_leak,skew_g);
 }
+
+/// The CUDA backing peak since the last call, restarted (`None` without CUDA).
+fn restart_cuda_peak()->Option<u64> {
+    #[cfg(feature="cuda")]
+    {
+        let peak=burn::cubecl::cuda::cuda_memory_usage().peak_committed_bytes as u64;
+        burn::cubecl::cuda::reset_cuda_memory_peaks();
+        Some(peak)
+    }
+    #[cfg(not(feature="cuda"))]
+    None
+}
+
+/// H165 test 0 (AGENTS.md "Cost before build"). For each case of a roster file
+/// (`DRE_KEEP_COST_ROSTER`: `cases[].id` and `cases[].documents[].slots`), on random tensors: the
+/// keep network's decision pass and its loss with gradient over every slot of the case, beside
+/// the grouped dependence pass it removes on a random circuit of the production size (1,024
+/// states, 32 gate groups, 638 relations, token width 300) holding the case's documents at its
+/// widest slot count, with one proposal per slot. One warm-up, then the median of five runs
+/// between device synchronizations and the CUDA backing peak of those runs. One line per case.
+#[test]
+#[ignore="CUDA timing; run with DRE_TEST_GPU=1"]
+fn keep_network_cost_beside_grouped_dependence_gpu() {
+    use burn::tensor::Distribution;
+    use crate::chain_circuit::ChainUniforms;
+    use crate::chain_oracle::Toy;
+    use crate::coupled_revision::{UnitEvent,UnitKind};
+    const UNITS:[UnitKind;CHAIN_FIELDS]=[UnitKind::Relation,UnitKind::SubjectStart,UnitKind::SubjectEnd,
+        UnitKind::ObjectStart,UnitKind::ObjectEnd];
+    let roster:serde_json::Value=serde_json::from_slice(&std::fs::read(std::env::var("DRE_KEEP_COST_ROSTER")
+        .expect("DRE_KEEP_COST_ROSTER names the roster file")).unwrap()).unwrap();
+    let plain=dre_core::gpu_device();
+    let attached=plain.clone().autodiff();
+    let hidden=TripletDenoiserConfig::new().hidden;
+    let measure=|device:&Device,run:&mut dyn FnMut()|{
+        device.sync().unwrap();run();device.sync().unwrap();
+        restart_cuda_peak();
+        let mut seconds=(0..5).map(|_|{
+            let timer=std::time::Instant::now();run();device.sync().unwrap();timer.elapsed().as_secs_f64()
+        }).collect::<Vec<_>>();
+        seconds.sort_by(f64::total_cmp);
+        (seconds[2],restart_cuda_peak())
+    };
+    for case in roster["cases"].as_array().expect("roster cases") {
+        let slots=case["documents"].as_array().expect("case documents").iter()
+            .map(|document|document["slots"].as_u64().expect("document slots") as usize).collect::<Vec<_>>();
+        let (total,widest)=(slots.iter().sum::<usize>(),slots.iter().copied().max().expect("a case has documents"));
+        let inputs=Tensor::<2>::random([total,hidden+KEEP_SCALARS],Distribution::Normal(0.0,1.0),&plain);
+        let network=KeepNetwork::new(hidden,&plain);
+        let (decision,decision_peak)=measure(&plain,&mut ||{let _=network.logits(inputs.clone(),false).into_data();});
+        let trained=KeepNetwork::new(hidden,&attached);
+        let labels=Tensor::<2>::random([total,CHAIN_FIELDS],Distribution::Bernoulli(0.5),&attached);
+        let known=Tensor::<2>::ones([total,CHAIN_FIELDS],&attached);
+        let (gradient,gradient_peak)=measure(&attached,&mut ||{
+            let grads=keep_loss(trained.logits(inputs.clone(),false),labels.clone(),known.clone()).backward();
+            let _=trained.first.weight.grad(&grads).expect("keep network gradient").into_data();
+        });
+        let call=Toy::random(7,widest,1024,32,638,300,true).call_repeated(&plain,slots.len());
+        let pass=call.condition_pass(&vec![ChainEvidence::hidden(widest);slots.len()]);
+        let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
+        let events=sample.documents.iter().zip(&slots).map(|(draw,&live)|(0..live).map(|slot|{
+            let field=if draw.facts[slot][RELATION]==call.no_relation {RELATION} else {slot%CHAIN_FIELDS};
+            UnitEvent{slot,unit:UNITS[field],fields:std::array::from_fn(|at|
+                if at==field {FieldEvidence::Values(vec![draw.facts[slot][at]])} else {FieldEvidence::Hidden})}
+        }).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let (dependence,dependence_peak)=measure(&plain,&mut ||{let _=pass.grouped_alone_and_dependence(&events);});
+        println!("KEEP_COST {}",serde_json::json!({"case":case["id"],"documents":slots.len(),"slots":total,"widest_slots":widest,
+            "hidden":hidden,"keep_inputs":hidden+KEEP_SCALARS,"keep_decision_seconds":decision,"keep_decision_peak_committed_bytes":decision_peak,
+            "keep_loss_gradient_seconds":gradient,"keep_loss_gradient_peak_committed_bytes":gradient_peak,
+            "grouped_dependence_seconds":dependence,"grouped_dependence_peak_committed_bytes":dependence_peak,"timed_runs":5}));
+    }
+}

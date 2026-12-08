@@ -292,6 +292,28 @@ pub struct KeepSlotInput {
     pub drawn_empty:bool,
 }
 
+/// The keep network's inputs `[N, hidden + KEEP_SCALARS]` for the listed slots of `step`, off the
+/// graph on the step's plain device.
+pub fn keep_inputs(step:&TripletStep,slots:&[KeepSlotInput])->Tensor<2> {
+    let [batch,queries,hidden]=step.hidden.dims();
+    let device=step.hidden.device().without_autodiff();
+    let rows=slots.len();
+    let at=int(slots.iter().map(|slot|slot.owner as i32).collect(),[rows],&device);
+    let states=step.hidden.clone().inner().reshape([batch*queries,hidden]).select(0,at);
+    let flag=|value:bool|if value {1.0f32} else {0.0};
+    // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
+    let floor=f64::from(f32::MIN_POSITIVE).ln();
+    let scalars=slots.iter().flat_map(|slot| {
+        let due=slot.due.iter().filter(|value|value.is_some()).count();
+        std::iter::once(slot.next_level as f32)
+            .chain(slot.held.map(flag))
+            .chain(slot.due.map(|value|flag(value.is_some())))
+            .chain(slot.due.map(|value|value.map_or(0.0,|log|log.max(floor) as f32)))
+            .chain([due as f32,flag(slot.drawn_empty)])
+    }).collect::<Vec<_>>();
+    Tensor::cat(vec![states,crate::plan::float(scalars,[rows,KEEP_SCALARS],&device)],1)
+}
+
 /// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
 /// the fields whose label is `known` (1 where known). Fields with an unknown label add no loss.
 pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,known:Tensor<2>)->Tensor<1> {
