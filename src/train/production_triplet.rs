@@ -702,6 +702,39 @@ impl KeepExamples {
         Some(keep_loss(logits,fields(&self.labels),fields(&self.known)))
     }
 
+    /// The number of slots read.
+    pub(crate) fn rows(&self)->usize {self.labels.len()/CHAIN_FIELDS}
+
+    /// Appends `other`'s examples and counts.
+    pub(crate) fn extend(&mut self,other:KeepExamples) {
+        self.inputs.extend(other.inputs);
+        self.labels.extend(other.labels);
+        self.known.extend(other.known);
+        self.counts.marked+=other.counts.marked;
+        self.counts.kept+=other.counts.kept;
+        self.counts.kept_labelled+=other.counts.kept_labelled;
+        self.counts.kept_right+=other.counts.kept_right;
+    }
+
+    /// Holds the inputs as one block, so a selection of rows does not concatenate them again.
+    pub(crate) fn compact(&mut self) {
+        if self.inputs.len()>1 {self.inputs=vec![Tensor::cat(std::mem::take(&mut self.inputs),0)];}
+    }
+
+    /// As `loss` over the listed slots alone, with their number of labelled fields.
+    pub(crate) fn loss_of_rows(&self,denoiser:&TripletDenoiser,rows:&[usize])->Option<(Tensor<1>,usize)> {
+        let take=|values:&[f32]|rows.iter().flat_map(|&row|values[row*CHAIN_FIELDS..(row+1)*CHAIN_FIELDS].iter().copied()).collect::<Vec<_>>();
+        let (labels,known)=(take(&self.labels),take(&self.known));
+        let labelled=known.iter().filter(|&&known|known>0.0).count();
+        if labelled==0 {return None;}
+        let inputs=match &self.inputs[..] {[one]=>one.clone(),many=>Tensor::cat(many.to_vec(),0)};
+        let at=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|&row|row as i32).collect::<Vec<_>>(),[rows.len()]),&inputs.device());
+        let logits=denoiser.keep_logits(inputs.select(0,at));
+        let device=logits.device();
+        let fields=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,[rows.len(),CHAIN_FIELDS]),&device);
+        Some((keep_loss(logits,fields(labels),fields(known)),labelled))
+    }
+
     /// Test fixture: examples with given inputs `[N, hidden + KEEP_SCALARS]` and row-major labels.
     #[cfg(test)]
     pub(crate) fn from_rows(inputs:Tensor<2>,labels:Vec<f32>,known:Vec<f32>)->Self {

@@ -2,23 +2,27 @@
 //! trajectories of trusted training documents, into a bundle copy whose other weights are the
 //! source's.
 //!
-//! A pass redraws every fit document's own trajectory under the network's current weights (the
+//! A pass draws every fit document's own trajectory under the network's current weights (the
 //! trainer's objective for `ObjectivePart::KeepExamples`: own branch, each trajectory to its last
-//! ordinary call), so the network is fitted on the states its own keep rule makes; the build has
-//! no other keep rule. Each microbatch gives one AdamW step on the mean binary cross-entropy of
-//! its labelled fields, at the keep group's rate without weight decay. After each pass the
-//! stopping documents' trajectories are redrawn under their fixed keys and their mean loss
-//! decides: `count_fit`'s patience stop and rate reductions, keeping the best pass. The documents
-//! come from a `count_fit select` split, which refuses the validation cohort.
+//! ordinary call) and keeps the calls' keep inputs and labels, so the network is fitted on the
+//! states its own keep rule makes; the build has no other keep rule. On those kept states it takes
+//! AdamW steps on the mean binary cross-entropy of shuffled groups of slots, at the keep group's
+//! rate without weight decay, epoch after epoch until the loss on the stopping documents' kept
+//! states stops improving (`count_fit`'s patience and rate reductions, best epoch kept). Then the
+//! stopping documents' trajectories are redrawn under the fitted network with their fixed keys.
+//! While that redrawn loss improves the copy is written again and another pass follows; the first
+//! pass that does not improve ends the fit, and the copy holds the best pass. The documents come
+//! from a `count_fit select` split, which refuses the validation cohort.
 use std::time::Instant;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
+use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use dre_relations::triplet_head::KeepNetwork;
 use crate::RelationExtractor;
 use super::count_fit::{KEY_SET_STRIDE, MAX_PASSES, PATIENCE, RATE_FACTOR, RATE_REDUCTIONS, append, load_examples, part_hashes, training_rows};
 use super::production_data::ProductionExample;
-use super::production_loop::{KeepCounts, KeepExamples, ObjectivePart, triplet_objective};
+use super::production_loop::{KeepExamples, ObjectivePart, triplet_objective};
 use super::production_packing::PlannedMicrobatch;
 
 /// How the fit draws trajectories: the trainer's seed and limits, and the step its keys start from.
@@ -37,89 +41,109 @@ fn microbatch_examples(model: &RelationExtractor, config: &crate::RelationExtrac
         relations, device, ObjectivePart::KeepExamples)?.keep_examples)
 }
 
-/// Sums over a part's microbatches: the loss over labelled fields, their number, and the field counts.
-#[derive(Default)]
-struct PartSums { loss: f64, labelled: usize, counts: KeepCounts }
-
-impl PartSums {
-    fn add(&mut self, loss: f64, examples: &KeepExamples) {
-        self.loss += loss;
-        self.labelled += examples.labelled();
-        self.counts.marked += examples.counts.marked;
-        self.counts.kept += examples.counts.kept;
-        self.counts.kept_labelled += examples.counts.kept_labelled;
-        self.counts.kept_right += examples.counts.kept_right;
-    }
-
-    fn mean_loss(&self) -> f64 { self.loss / self.labelled as f64 }
-
-    fn report(&self) -> Value {
-        let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
-        json!({"loss": self.mean_loss(), "labelled_fields": self.labelled, "marked_fields": self.counts.marked,
-            "kept_fields": self.counts.kept, "kept_share": share(self.counts.kept, self.counts.marked),
-            "kept_right_share": share(self.counts.kept_right, self.counts.kept_labelled)})
-    }
-}
-
 fn scalar(loss: Tensor<1>) -> f64 {
     f64::from(loss.into_data().try_to_vec_as::<f32>().expect("keep loss readback")[0])
 }
 
-/// The stopping part under `model`'s current network, off the graph.
-fn stopping_sums(model: &RelationExtractor, stopping: &[Vec<usize>], step: usize,
-    examples: &mut impl FnMut(&RelationExtractor, &[usize], usize) -> Result<KeepExamples, String>) -> Result<PartSums, String> {
+/// The states `model`'s network makes on a part's microbatches with the keys of `step`, as one
+/// block off the graph. A part without a labelled field is an error.
+fn drawn(model: &RelationExtractor, part: &[Vec<usize>], step: usize,
+    examples: &mut impl FnMut(&RelationExtractor, &[usize], usize) -> Result<KeepExamples, String>) -> Result<KeepExamples, String> {
     let plain = model.valid();
-    let mut sums = PartSums::default();
-    for documents in stopping {
-        let read = examples(&plain, documents, step)?;
-        let loss = read.loss(&plain.denoiser).map_or(0.0, scalar);
-        sums.add(loss, &read);
+    let mut states = KeepExamples::default();
+    for documents in part { states.extend(examples(&plain, documents, step)?); }
+    if states.labelled() == 0 { return Err("the documents gave no labelled keep field".into()); }
+    states.compact();
+    Ok(states)
+}
+
+/// The mean loss of `model`'s network over the labelled fields of `states`.
+fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
+    states.loss(&model.denoiser).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
+}
+
+fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
+    let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
+    let counts = states.counts;
+    json!({"loss": loss, "slots": states.rows(), "labelled_fields": states.labelled(), "marked_fields": counts.marked,
+        "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
+        "kept_right_share": share(counts.kept_right, counts.kept_labelled)})
+}
+
+/// Fits `model`'s network on one pass's kept states: steps on shuffled groups of `slots_per_step`
+/// slots of `fit`, epoch after epoch, until the loss on `stopping` stops improving. Returns the
+/// model with the best epoch's network and what the epochs did.
+fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExamples, slots_per_step: usize,
+    rng: &mut StdRng) -> Result<(RelationExtractor, Value), String> {
+    let mut optimizer = AdamWConfig::new().with_weight_decay(0.0).init();
+    let start = mean_loss(&model, stopping);
+    let mut best = (start, 0usize, model.denoiser.keep_network.clone());
+    let (mut epochs, mut steps, mut since, mut rate, mut reductions) = (0usize, 0usize, 0usize, crate::config::GATE_LEARNING_RATE, 0usize);
+    let mut order = (0..fit.rows()).collect::<Vec<_>>();
+    while epochs < MAX_PASSES {
+        if since >= PATIENCE {
+            if reductions == RATE_REDUCTIONS { break; }
+            // Plateau: continue from the best epoch at a lower rate.
+            model.denoiser.keep_network = best.2.clone();
+            rate *= RATE_FACTOR; reductions += 1; since = 0;
+        }
+        epochs += 1;
+        order.shuffle(rng);
+        for slots in order.chunks(slots_per_step) {
+            let Some((loss, labelled)) = fit.loss_of_rows(&model.denoiser, slots) else { continue; };
+            let gradients = GradientsParams::from_grads((loss / labelled as f64).backward(), &model);
+            model = optimizer.step(rate, model, gradients);
+            steps += 1;
+        }
+        let loss = mean_loss(&model, stopping);
+        if !loss.is_finite() { return Err(format!("non-finite keep fit loss at epoch {epochs}")); }
+        if loss < best.0 { best = (loss, epochs, model.denoiser.keep_network.clone()); since = 0; } else { since += 1; }
     }
-    if sums.labelled == 0 { return Err("the stopping documents gave no labelled keep field".into()); }
-    Ok(sums)
+    let (loss, epoch, network) = best;
+    model.denoiser.keep_network = network;
+    Ok((model, json!({"epochs": epochs, "steps": steps, "best_epoch": epoch, "start_loss": start, "loss": loss, "learning_rate": rate})))
 }
 
 /// Fits `model`'s keep network. `examples(model, documents, step)` gives one microbatch's examples
 /// under the plain `model` with the keys of `step`; fit pass `p` draws at `step + KEY_SET_STRIDE p`
-/// and the stopping part always at `step`. Returns the best pass's network and one line per pass.
-pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[Vec<usize>], step: usize,
+/// and the stopping part always at `step`. `save` receives the network of every pass that improves
+/// the redrawn stopping loss and returns what it wrote. Returns the best pass's network and one
+/// line per pass; pass 0 is the starting network.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[Vec<usize>], step: usize, slots_per_step: usize, seed: u64,
     mut examples: impl FnMut(&RelationExtractor, &[usize], usize) -> Result<KeepExamples, String>,
+    mut save: impl FnMut(&KeepNetwork) -> Result<Value, String>,
     mut report: impl FnMut(Value) -> Result<(), String>) -> Result<(KeepNetwork, Vec<Value>), String> {
-    if fit.is_empty() || stopping.is_empty() { return Err("the keep fit needs fit and stopping documents".into()); }
-    let mut optimizer = AdamWConfig::new().with_weight_decay(0.0).init();
+    if fit.is_empty() || stopping.is_empty() || slots_per_step == 0 {
+        return Err("the keep fit needs fit and stopping documents and slots in a step".into());
+    }
+    let mut rng = StdRng::seed_from_u64(seed);
     let started = Instant::now();
-    let start = stopping_sums(&model, stopping, step, &mut examples)?;
-    let mut best = (start.mean_loss(), 0usize, model.denoiser.keep_network.clone());
-    let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "steps": 0, "stopping": start.report(), "best": true,
+    let mut held = drawn(&model, stopping, step, &mut examples)?;
+    let mut best = (mean_loss(&model, &held), 0usize, model.denoiser.keep_network.clone());
+    let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "stopping": part_report(Some(best.0), &held), "best": true,
         "seconds": started.elapsed().as_secs_f64()})];
     report(passes[0].clone())?;
-    let (mut steps, mut since, mut rate, mut reductions) = (0usize, 0usize, crate::config::GATE_LEARNING_RATE, 0usize);
     while passes.len() <= MAX_PASSES {
-        if since >= PATIENCE {
-            if reductions == RATE_REDUCTIONS { break; }
-            // Plateau: continue from the best pass at a lower rate.
-            model.denoiser.keep_network = best.2.clone();
-            rate *= RATE_FACTOR; reductions += 1; since = 0;
-            report(json!({"kind": "fit_rate", "pass": passes.len() - 1, "from_pass": best.1, "learning_rate": rate}))?;
-        }
         let pass = passes.len();
-        let mut fitted = PartSums::default();
-        for documents in fit {
-            let read = examples(&model.valid(), documents, step + KEY_SET_STRIDE * pass)?;
-            let Some(loss) = read.loss(&model.denoiser) else { fitted.add(0.0, &read); continue; };
-            fitted.add(scalar(loss.clone()), &read);
-            let gradients = GradientsParams::from_grads((loss / read.labelled() as f64).backward(), &model);
-            model = optimizer.step(rate, model, gradients);
-            steps += 1;
+        let states = drawn(&model, fit, step + KEY_SET_STRIDE * pass, &mut examples)?;
+        let (fitted, kept) = fit_kept(model, &states, &held, slots_per_step, &mut rng)?;
+        model = fitted;
+        let redrawn = drawn(&model, stopping, step, &mut examples)?;
+        let loss = mean_loss(&model, &redrawn);
+        if !loss.is_finite() { return Err(format!("non-finite keep fit loss after pass {pass}")); }
+        let improved = loss < best.0;
+        let mut line = json!({"kind": "fit_pass", "pass": pass, "fit": part_report(None, &states), "kept_states": kept,
+            "stopping": part_report(Some(loss), &redrawn), "best": improved});
+        if improved {
+            best = (loss, pass, model.denoiser.keep_network.clone());
+            line["saved"] = save(&best.2)?;
+            held = redrawn;
         }
-        let stop = stopping_sums(&model, stopping, step, &mut examples)?;
-        if !stop.mean_loss().is_finite() { return Err(format!("non-finite keep fit loss after pass {pass}")); }
-        let improved = stop.mean_loss() < best.0;
-        if improved { best = (stop.mean_loss(), pass, model.denoiser.keep_network.clone()); since = 0; } else { since += 1; }
-        let line = json!({"kind": "fit_pass", "pass": pass, "steps": steps, "learning_rate": rate, "fit": fitted.report(),
-            "stopping": stop.report(), "best": improved, "seconds": started.elapsed().as_secs_f64()});
+        line["seconds"] = json!(started.elapsed().as_secs_f64());
         report(line.clone())?;
         passes.push(line);
+        if !improved { break; }
     }
     let (loss, chosen, network) = best;
     report(json!({"kind": "fit_chosen", "pass": chosen, "passes": passes.len() - 1, "stopping_loss": loss}))?;
@@ -132,20 +156,25 @@ fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
 }
 
 /// The `keep_fit` binary:
-/// `fit --bundle DIR --inventory P --prepared ROOT --split SPLIT [--first fit=N,stopping=M] --batch N --out COPY --log LOG`
+/// `fit --bundle DIR --inventory P --prepared ROOT --split SPLIT [--first fit=N,stopping=M] --batch N --slots N --out COPY --log LOG`
 /// fits the keep network on the split's `fit` part, stopped on its `stopping` part, and writes it
-/// into the bundle copy `COPY`. `SPLIT` is a `count_fit select` output.
+/// into the bundle copy `COPY` after every pass that improves, so an interrupted fit leaves the
+/// best pass so far. `--batch` is the documents drawn together, `--slots` the slots in one step.
+/// `SPLIT` is a `count_fit select` output.
 pub fn command(args: &[String]) -> Result<Value, String> {
     if args.first().map(String::as_str) != Some("fit") { return Err("usage: keep_fit fit ...".into()); }
     let path = |name: &str| flag(args, name).map(std::path::PathBuf::from);
+    let count = |name: &str| flag(args, name)?.parse::<usize>().map_err(|e| format!("{name}: {e}"));
     let device = dre_core::gpu_device().autodiff();
     let plain_device = dre_core::gpu_device();
     let source = path("--bundle")?;
+    let target = path("--out")?;
+    if target.exists() { return Err(format!("{} exists; the copy needs a fresh directory", target.display())); }
     let bundle = super::checkpoint_bundle::load_bundle(&source, &device).map_err(|e| e.to_string())?;
     let resume = bundle.validated_resume.as_ref().ok_or("the bundle has no training state")?;
     let limit = |key: &str| resume.recorded_options[key].as_u64().map(|v| v as usize).ok_or_else(|| format!("the bundle records no {key}"));
     let draw = KeepDraw { step: resume.next_step, rng_seed: resume.rng_seed, max_slots: limit("max_slots")?, max_calls: limit("max_calls")? };
-    let batch = flag(args, "--batch")?.parse::<usize>().map_err(|e| format!("--batch: {e}"))?.max(1);
+    let (batch, slots_per_step) = (count("--batch")?.max(1), count("--slots")?);
     let split: Value = serde_json::from_slice(&std::fs::read(path("--split")?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let inventory_path = path("--inventory")?;
     let inventory: Value = serde_json::from_slice(&std::fs::read(&inventory_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -171,20 +200,30 @@ pub fn command(args: &[String]) -> Result<Value, String> {
         .map_err(|e| format!("{e} (the log must be fresh)"))?;
     append(&mut log, &json!({"kind": "fit_start", "bundle": source, "step": draw.step, "rng_seed": draw.rng_seed,
         "fit_documents": fit_documents.len(), "stopping_documents": stopping_documents.len(), "over_length": over_length,
-        "documents_per_step": batch, "max_slots": draw.max_slots, "max_calls": draw.max_calls,
+        "documents_per_draw": batch, "slots_per_step": slots_per_step, "max_slots": draw.max_slots, "max_calls": draw.max_calls,
         "learning_rate": crate::config::GATE_LEARNING_RATE, "rate_factor": RATE_FACTOR, "rate_reductions": RATE_REDUCTIONS,
         "weight_decay": 0.0, "patience": PATIENCE,
         "states": "own trajectories redrawn each pass under the network's current weights"}))?;
-    let (network, passes) = fit(bundle.model.clone(), &batches(&fit_documents), &batches(&stopping_documents), draw.step,
+    let next = std::path::PathBuf::from(format!("{}.next", target.display()));
+    let io = |error: std::io::Error| error.to_string();
+    let save = |network: &KeepNetwork| -> Result<Value, String> {
+        // Every other weight is the loaded one.
+        let mut copy = bundle.model.clone();
+        copy.denoiser.keep_network = network.clone();
+        if next.exists() { std::fs::remove_dir_all(&next).map_err(io)?; }
+        super::checkpoint_bundle::write_weights_copy(&source, &next, &copy).map_err(|e| e.to_string())?;
+        if target.exists() { std::fs::remove_dir_all(&target).map_err(io)?; }
+        std::fs::rename(&next, &target).map_err(io)?;
+        let model_sha256 = super::checkpoint_bundle::checksum(&target.join(super::checkpoint_bundle::WEIGHTS_FILE)).map_err(|e| e.to_string())?;
+        Ok(json!({"copy": target, "model_sha256": model_sha256}))
+    };
+    let (_, passes) = fit(bundle.model.clone(), &batches(&fit_documents), &batches(&stopping_documents), draw.step, slots_per_step, draw.rng_seed,
         |model, documents, step| microbatch_examples(model, &bundle.config, &examples, pad, &relations, &plain_device, draw, documents, step),
-        |line| { eprintln!("{line}"); append(&mut log, &line) })?;
-    // Every other weight is the loaded one.
-    let mut model = bundle.model;
-    model.denoiser.keep_network = network;
-    let target = path("--out")?;
-    super::checkpoint_bundle::write_weights_copy(&source, &target, &model).map_err(|e| e.to_string())?;
-    let model_sha256 = super::checkpoint_bundle::checksum(&target.join(super::checkpoint_bundle::WEIGHTS_FILE)).map_err(|e| e.to_string())?;
-    let done = json!({"kind": "fit_complete", "copy": target, "model_sha256": model_sha256, "passes": passes.len() - 1});
+        save, |line| { eprintln!("{line}"); append(&mut log, &line) })?;
+    let Some(saved) = passes.iter().rev().find_map(|pass| pass.get("saved")) else {
+        return Err("no pass improved on the starting network; no copy was written".into());
+    };
+    let done = json!({"kind": "fit_complete", "saved": saved, "passes": passes.len() - 1});
     append(&mut log, &done)?;
     Ok(done)
 }

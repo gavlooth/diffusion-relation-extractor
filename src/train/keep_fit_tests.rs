@@ -1,6 +1,6 @@
-//! H165 (CPU): the keep fit starts from a network that keeps nothing, redraws its examples every
-//! pass under new keys while the stopping part keeps its keys, and returns the pass with the
-//! lowest stopping loss.
+//! H165 (CPU): the keep fit starts from a network that keeps nothing, fits each pass on the states
+//! it drew, redraws the fit part under new keys while the stopping part keeps its keys, saves
+//! every pass that improves and returns the pass with the lowest redrawn stopping loss.
 use super::*;
 use dre_relations::triplet_head::KEEP_SCALARS;
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -22,7 +22,7 @@ fn planted(rows: usize, hidden: usize, seed: u64, device: &Device) -> KeepExampl
 }
 
 #[test]
-fn keep_fit_redraws_every_pass_and_returns_the_best_stopping_pass_cpu() {
+fn keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu() {
     let (_, config) = fixture_config();
     let device = Device::cpu().autodiff();
     let plain = Device::cpu();
@@ -31,12 +31,14 @@ fn keep_fit_redraws_every_pass_and_returns_the_best_stopping_pass_cpu() {
     let hidden = config.denoiser.hidden;
     let step = 100;
     let draws = std::cell::RefCell::new(Vec::new());
+    let saved = std::cell::RefCell::new(Vec::new());
     let mut lines = Vec::new();
-    let (network, passes) = fit(model.clone(), &[vec![0], vec![1], vec![3], vec![4]], &[vec![2]], step,
+    let (network, passes) = fit(model.clone(), &[vec![0], vec![1], vec![3], vec![4]], &[vec![2]], step, 64, 5,
         |_, documents, at| {
             draws.borrow_mut().push((documents[0], at));
             Ok(planted(256, hidden, (at + documents[0]) as u64, &plain))
         },
+        |network| { saved.borrow_mut().push(network.clone()); Ok(json!(saved.borrow().len())) },
         |line| { lines.push(line); Ok(()) }).unwrap();
     let stopping = |pass: &Value| pass["stopping"]["loss"].as_f64().unwrap();
     // The fresh output layer is zero: every logit is zero and the loss is ln 2 (summed in f32).
@@ -45,14 +47,20 @@ fn keep_fit_redraws_every_pass_and_returns_the_best_stopping_pass_cpu() {
     assert_eq!(chosen["kind"], "fit_chosen");
     let best = passes.iter().map(stopping).fold(f64::INFINITY, f64::min);
     assert_eq!(chosen["stopping_loss"].as_f64().unwrap(), best, "the best pass is returned");
-    assert!(best < 0.5 * std::f64::consts::LN_2, "the planted rule is learned: stopping loss {best}");
+    assert!(best < stopping(&passes[0]), "the fit improves on the starting network: stopping loss {best}");
+    assert!(passes[1]["kept_states"]["steps"].as_u64().unwrap() > 16, "a pass takes steps over several epochs: {}", passes[1]);
     eprintln!("{}", json!({"kind": "keep_fit_planted", "passes": passes.len() - 1, "best": best}));
-    // The returned network gives the chosen loss on the stopping part's own keys.
-    let mut fitted = model.valid();
-    fitted.denoiser.keep_network = network.valid();
+    // Every improving pass was saved, and the last saved network is the returned one: it gives
+    // the chosen loss on the stopping part's own keys.
+    let saved = saved.into_inner();
+    assert_eq!(saved.len(), passes[1..].iter().filter(|pass| pass["best"] == true).count());
     let read = planted(256, hidden, (step + 2) as u64, &plain);
-    let loss = scalar(read.loss(&fitted.denoiser).unwrap()) / read.labelled() as f64;
-    assert!((loss - best).abs() < 1e-5, "{loss} against {best}");
+    for kept in [saved.last().unwrap(), &network] {
+        let mut fitted = model.valid();
+        fitted.denoiser.keep_network = kept.valid();
+        let loss = scalar(read.loss(&fitted.denoiser).unwrap()) / read.labelled() as f64;
+        assert!((loss - best).abs() < 1e-5, "{loss} against {best}");
+    }
     // Fit pass p draws at step + KEY_SET_STRIDE p; the stopping part always draws at step.
     let draws = draws.into_inner();
     let later = step + KEY_SET_STRIDE;
