@@ -229,7 +229,7 @@ fn gfm_score_matches_unit_temperature_canonical_tuple_probability_cpu() {
     }
     let expected = call.untempered().event_nll(&[target], std::slice::from_ref(&condition))
         .neg().exp().to_data().try_to_vec_as::<f32>().unwrap()[0];
-    let law = dre_relations::coupled_revision::WeightedPass::new(&call.untempered(), &[condition], &[vec![]]);
+    let law = call.untempered().condition_pass(&[condition]);
     let actual = coupled::draw_scores(&law, &[0], &[values.to_vec()], &[vec![0]], &reference, 0, &BTreeSet::from([0])).unwrap();
     assert!(expected > 0.0 && expected < 1.0);
     assert!((actual[0].as_ref().unwrap()[0] - expected).abs() < 3e-6);

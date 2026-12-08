@@ -127,7 +127,6 @@ impl TrajectoryState {
             return None;
         }
         let fields = match action {
-            CoupledAction::Keep => return None,
             CoupledAction::SubjectPair => 1..3,
             CoupledAction::ObjectPair => 3..CHAIN_FIELDS,
             CoupledAction::WholeFact => 0..CHAIN_FIELDS,
@@ -137,13 +136,13 @@ impl TrajectoryState {
         {
             return None;
         }
-        let members = std::array::from_fn(|field| {
+        let members: [bool; CHAIN_FIELDS] = std::array::from_fn(|field| {
             fields.contains(&field) && !self.supplied.contains_key(&FieldRef { slot, field })
         });
         let old = std::array::from_fn(|field| {
             if members[field] { self.revealed.get(&FieldRef { slot, field }).copied() } else { None }
         });
-        old.iter().any(Option::is_some).then_some(CoupledRelease { slot, action, members, old, strength: 0.0 })
+        old.iter().any(Option::is_some).then_some(CoupledRelease { slot, action, old })
     }
 
     pub(crate) fn release_coupled(&mut self, releases: &[CoupledRelease]) -> CallReport {
@@ -169,9 +168,7 @@ impl TrajectoryState {
 pub(crate) struct CoupledRelease {
     pub slot: usize,
     pub action: CoupledAction,
-    pub members: [bool; CHAIN_FIELDS],
     pub old: [Option<FieldValue>; CHAIN_FIELDS],
-    pub strength: f32,
 }
 
 impl CoupledRelease {
@@ -180,13 +177,11 @@ impl CoupledRelease {
             CoupledAction::SubjectPair => 0,
             CoupledAction::ObjectPair => 1,
             CoupledAction::WholeFact => 2,
-            CoupledAction::Keep => unreachable!("keep releases no fields"),
         }
     }
 
     pub(crate) fn kind(&self) -> UnitKind {
         match self.action {
-            CoupledAction::Keep => unreachable!("keep releases no fields"),
             CoupledAction::SubjectPair => UnitKind::SubjectPair,
             CoupledAction::ObjectPair => UnitKind::ObjectPair,
             CoupledAction::WholeFact => UnitKind::WholeFact,
@@ -295,32 +290,13 @@ impl CoupledMarks {
         draw: &DocumentSample,
         births: &SlotBirthPlan,
         mut report: CallReport,
-        releases: &[CoupledRelease],
         value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<Self, String> {
         validate_reverse_draw(state, draw, births, &value)?;
         let last = births.next_level == 0.0;
-        report.revealed = state.revealed.len() + report.remasked.len();
-        let mut release_by_slot = vec![None; births.first_newborn_id];
-        for release in releases {
-            let entry = release_by_slot.get_mut(release.slot).ok_or("release outside existing slots")?;
-            if entry.replace(release).is_some() {
-                return Err("more than one release for a slot".into());
-            }
-            let same = release.old.iter().enumerate().all(|(field, &old)| {
-                old.is_none_or(|old| value(FieldRef { slot: release.slot, field }) == old)
-            });
-            report.drawn_same_units += usize::from(same);
-            report.drawn_changed_units += usize::from(!same);
-            if release.members.iter().enumerate().any(|(field, &member)| {
-                member && state.value(FieldRef { slot: release.slot, field }).is_some()
-            }) {
-                return Err("coupled release still holds one of its members".into());
-            }
-        }
+        report.revealed = state.revealed.len();
         let mut marks = Vec::new();
         for slot in 0..state.slots {
-            let release = release_by_slot.get(slot).copied().flatten();
             let newborn = slot >= births.first_newborn_id;
             let relation = FieldRef { slot, field: RELATION };
             let closed = state.value(relation) == Some(FieldValue::Empty);
@@ -338,19 +314,6 @@ impl CoupledMarks {
                 *due = last || state.reveal_level(at) >= births.next_level;
                 report.due += usize::from(*due);
             }
-            if let Some(release) = release {
-                if release.members.iter().zip(due).all(|(&member, due)| !member || due) {
-                    let members = if drawn_empty {
-                        // EMPTY is a relation observation. Its endpoints are structural.
-                        std::array::from_fn(|field| field == RELATION && release.members[field])
-                    } else {
-                        release.members
-                    };
-                    if members.iter().any(|&member| member) {
-                        marks.push(CoupledMark { slot, unit: release.kind(), members });
-                    }
-                }
-            }
             for (field, unit) in [
                 (RELATION, UnitKind::Relation),
                 (1, UnitKind::SubjectStart),
@@ -359,7 +322,6 @@ impl CoupledMarks {
                 (4, UnitKind::ObjectEnd),
             ] {
                 if due[field]
-                    && !release.is_some_and(|release| release.members[field])
                     && !(drawn_empty && (field != RELATION || newborn && !last))
                 {
                     let members = std::array::from_fn(|member| member == field);
@@ -421,7 +383,6 @@ impl CoupledCandidates {
         self,
         dependence: &[f64],
         threshold: f64,
-        releases: &[CoupledRelease],
         value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<CallReport, String> {
         let Self { marks, confidence, last, mut report } = self;
@@ -430,32 +391,14 @@ impl CoupledCandidates {
         } else {
             choose_by_dependence(&marks, &confidence, dependence, threshold, &mut report)?
         };
-        let mut accepted = BTreeMap::new();
         for index in chosen {
             let mark = &marks[index];
-            if matches!(mark.unit, UnitKind::SubjectPair | UnitKind::ObjectPair | UnitKind::WholeFact) { accepted.insert((mark.slot, mark.unit), mark.members); }
             for field in mark.fields() {
                 let drawn = value(field);
                 if !last { report.selected.push((field, confidence[index])); }
                 if drawn == FieldValue::Empty && field.field == RELATION { report.empty_commits += 1; }
                 report.committed.push((field, drawn));
             }
-        }
-        for release in releases {
-            let Some(members) = accepted.get(&(release.slot, release.kind())) else { continue; };
-            let mut same = true;
-            for (field, old) in release.old.iter().copied().enumerate() {
-                if let Some(old) = old {
-                    let unchanged = old == value(FieldRef { slot: release.slot, field });
-                    same &= unchanged;
-                    if members[field] {
-                        report.returned_same += usize::from(unchanged);
-                        report.returned_changed += usize::from(!unchanged);
-                    }
-                }
-            }
-            report.committed_same_units += usize::from(same);
-            report.committed_changed_units += usize::from(!same);
         }
         Ok(report)
     }

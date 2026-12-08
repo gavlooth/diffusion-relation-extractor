@@ -1,157 +1,212 @@
-//! One coupled revision and draw on a scheduled reverse call.
+//! Circuit-scored revision followed by ordinary fresh-field draws.
 use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
-use dre_relations::chain_circuit::{ChainCall, ChainSample};
-use dre_relations::coupled_revision::{CoupledAction, RepeatPenalty, UnitEvent, UnitKind, WeightedPass};
-use dre_relations::triplet_head::{REVISION_ACTIONS, RevisionPredictions, SoftMask, legal_revision_actions, select_coupled_action};
+use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
+use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
+use dre_relations::triplet_head::SoftMask;
+#[cfg(test)]
+thread_local! { static SINGLE_REVISION_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Nomination {
-    pub slot: usize,
-    pub action: CoupledAction,
-    pub strength: f32,
+/// Select the proposal width for the registered fixed-checkpoint validation.
+#[cfg(test)]
+pub(crate) fn set_single_revision_scope(single: bool) { SINGLE_REVISION_SCOPE.with(|value|value.set(single)); }
+
+fn single_revision_scope() -> bool {
+    #[cfg(test)] { SINGLE_REVISION_SCOPE.with(std::cell::Cell::get) }
+    #[cfg(not(test))] { true }
 }
 
-pub(crate) fn eligible_owners(pre: &TripletStep, state: &MaskedState, documents: &[usize]) -> Vec<usize> {
-    let queries = pre.hidden.dims()[1];
-    let chain = pre.call.documents();
-    let mut owners = documents.iter().flat_map(|&document| {
-        let document = &chain[document];
-        document.slots.iter().map(move |&slot| document.row * queries + slot)
-    }).filter(|&owner| legal_revision_actions(state, owner).into_iter().any(|legal| legal)).collect::<Vec<_>>();
-    owners.sort_unstable();
-    owners.dedup();
-    owners
+pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"held-scope-circuit-revision");
+    hash.update(key.to_le_bytes());
+    hash.update((call as u64).to_le_bytes());
+    u64::from_le_bytes(hash.finalize()[..8].try_into().expect("eight hash bytes"))
 }
 
-pub(crate) fn nominate(
-    pre: &TripletStep,
-    state: &MaskedState,
-    owners: &[usize],
-    predictions: &RevisionPredictions,
-    documents: &[usize],
-) -> Result<Vec<Vec<Nomination>>, String> {
-    let chain = pre.call.documents();
-    let mut nominations = vec![Vec::new(); chain.len()];
-    if owners.is_empty() {
-        return Ok(nominations);
-    }
-    let actions = REVISION_ACTIONS.len();
-    let scores = Tensor::cat(vec![predictions.gains.clone().inner(), predictions.strengths.clone().inner()], 1)
-        .into_data().try_to_vec_as::<f32>().map_err(|error| error.to_string())?;
-    let queries = pre.hidden.dims()[1];
-    for &index in documents {
-        let doc = &chain[index];
-        for (slot, &owner_slot) in doc.slots.iter().enumerate() {
-            let owner = doc.row * queries + owner_slot;
-            let Ok(features) = owners.binary_search(&owner) else { continue; };
-            let scores = &scores[features * 2 * actions..(features + 1) * 2 * actions];
-            let gains = std::array::from_fn(|action| scores[action]);
-            let action = select_coupled_action(gains, legal_revision_actions(state, owner))?;
-            if let Some(position) = REVISION_ACTIONS.iter().position(|&candidate| candidate == action) {
-                nominations[index].push(Nomination { slot, action, strength: scores[actions + position] });
-            }
-        }
-    }
-    Ok(nominations)
-}
+pub(crate) struct Opening { pub reports: Vec<CallReport> }
 
-pub(crate) struct Opening {
-    pub releases: Vec<Vec<CoupledRelease>>,
-    pub reports: Vec<CallReport>,
-}
-
-/// Release every selected unit under the same frozen pre-opening law.
+/// Compare complete replacement events before changing either representation of the state.
 pub(crate) fn open(
-    pre: &TripletStep,
-    state: &mut MaskedState,
-    reference: &FieldReference,
-    rows: &mut [PrepassRow<'_>],
-    nominations: &[Vec<Nomination>],
-    ordinary_mask: Option<&SoftMask>,
-    soft_rows: &[usize],
+    pre: &TripletStep, state: &mut MaskedState, reference: &FieldReference,
+    rows: &mut [PrepassRow<'_>], ordinary_mask: Option<&SoftMask>, soft_rows: &[usize],
 ) -> Result<Opening, String> {
     let documents = pre.call.documents();
     let queries = pre.hidden.dims()[1];
-    if nominations.len() != documents.len() {
-        return Err("nominations do not match pre-opening documents".into());
-    }
-    let mut opening = Opening {
-        releases: vec![Vec::new(); documents.len()],
-        reports: vec![CallReport::default(); documents.len()],
-    };
-    let mut refresh_rows = soft_rows.iter().copied().collect::<BTreeSet<_>>();
-    let mut planned = Vec::new();
+    let evidence = state.to_chain_evidence(documents);
+    let mut candidates = vec![Vec::<CoupledRelease>::new(); documents.len()];
     let mut seen = BTreeSet::new();
     for row in rows.iter() {
+        if !seen.insert(row.document) { return Err("duplicate revision document".into()); }
         let doc = documents.get(row.document).ok_or("revision addresses no chain document")?;
-        if !seen.insert(row.document) || doc.slots.len() != row.host.slots
-            || row.births.first_newborn_id != row.host.slots
-        {
-            return Err("revision does not match the frozen pre-opening slots".into());
+        if doc.slots.len() != row.host.slots || row.births.first_newborn_id != row.host.slots {
+            return Err("revision differs from existing slots".into());
         }
-        let mut selected = BTreeSet::new();
-        for nomination in &nominations[row.document] {
-            if !selected.insert(nomination.slot) || !nomination.strength.is_finite() || nomination.strength < 0.0 {
-                return Err("invalid or duplicate coupled revision nomination".into());
-            }
-            let mut release = row.host.coupled_release(nomination.slot, nomination.action)
-                .ok_or("illegal coupled revision nomination")?;
-            release.strength = nomination.strength;
-            let owner = doc.row * queries + doc.slots[release.slot];
-            for (field, &member) in release.members.iter().enumerate() {
-                if member && (state.supplied_indices()[owner][field].is_some()
-                    || state.revealed_indices()[owner][field] != release.old[field].map(|old| state_value(old, field, owner, state.no_relation, reference)))
-                {
-                    return Err("coupled release does not match the pre-opening evidence".into());
+        for slot in 0..row.host.slots {
+            for action in [CoupledAction::SubjectPair, CoupledAction::ObjectPair, CoupledAction::WholeFact] {
+                if let Some(release) = row.host.coupled_release(slot, action) {
+                    let owner = doc.row * queries + doc.slots[slot];
+                    for (field, old) in release.old.iter().enumerate() {
+                        if let Some(old) = old {
+                            if state.supplied_indices()[owner][field].is_some()
+                                || state.revealed_indices()[owner][field] != Some(state_value(*old,field,owner,state.no_relation,reference)) {
+                                return Err("revision differs from the held input state".into());
+                            }
+                        }
+                    }
+                    if !candidates[row.document].iter().any(|old| old.slot == release.slot
+                        && old.old.map(|value|value.is_some()) == release.old.map(|value|value.is_some())) {
+                        candidates[row.document].push(release);
+                    }
                 }
             }
-            planned.push((owner, release));
-            opening.releases[row.document].push(release);
-            refresh_rows.insert(doc.row);
         }
     }
+    let scopes = candidates.iter().map(|list| list.iter().map(|release| HeldScope {
+        slot: release.slot, fields: std::array::from_fn(|field| release.old[field].is_some()),
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
     #[cfg(test)]
     tests::CALL_SHAPE.with(|hook| if let Some(hook) = hook.borrow_mut().as_mut() {
-        let released = opening.releases.iter().map(|releases| releases.iter().flat_map(|release|
-            release.old.iter().enumerate().filter(|(_, old)| old.is_some())
-                .map(|(field, _)| FieldRef { slot: release.slot, field })).collect()).collect::<Vec<_>>();
-        hook(&state.to_chain_evidence(documents), &released);
+        let released = candidates.iter().map(|list| list.iter().flat_map(|release|
+            release.old.iter().enumerate().filter(|(_,old)|old.is_some())
+                .map(|(field,_)|FieldRef{slot:release.slot,field})).collect()).collect::<Vec<_>>();
+        hook(&evidence,&released);
     });
-    let ordinary = if soft_rows.is_empty() {
-        None
-    } else if let Some(mask) = ordinary_mask {
-        Some(mask.clone())
-    } else {
-        Some(pre.soft_mask(&pre.own_canonical_marginals(state, reference)?, reference))
-    };
-    if planned.is_empty() {
-        if let Some(mask) = ordinary { state.set_soft_mask_rows(mask, soft_rows); }
-    } else {
-        let _phase = dre_core::profile::phase("release_feedback", || pre.hidden.device());
-        let mut next = state.clone();
-        let mut released_fields = vec![[false; CHAIN_FIELDS]; state.owners()];
-        for (owner, release) in planned {
-            released_fields[owner] = release.members;
+    let logs = if scopes.iter().all(Vec::is_empty) { vec![Vec::new(); documents.len()] }
+        else { pre.call.held_scope_log_probabilities(&evidence, &scopes)? };
+    let mut selected = vec![Vec::<CoupledRelease>::new(); documents.len()];
+    let mut uniforms = ChainUniforms { documents: vec![Vec::new(); documents.len()] };
+    for row in rows.iter() {
+        let mut rng = StdRng::seed_from_u64(row.revision_key);
+        let mut ranked = BTreeMap::<usize, (f64, f64, CoupledRelease)>::new();
+        if logs[row.document].len() != candidates[row.document].len() { return Err("missing held-scope score".into()); }
+        for (release, &log) in candidates[row.document].iter().zip(&logs[row.document]) {
+            if log.is_nan() || log == f64::INFINITY { return Err("invalid held-scope conditional probability".into()); }
+            let meaningful = if release.old[RELATION] == Some(FieldValue::Empty) { 1 }
+                else { release.old.iter().filter(|value| value.is_some()).count() };
+            let surprise = -log.min(0.0) / meaningful as f64;
+            let disagreement = -log.min(0.0).exp_m1();
+            let entry = ranked.entry(release.slot).or_insert((surprise, disagreement, *release));
+            if surprise > entry.0 { *entry = (surprise, disagreement, *release); }
+        }
+        let mut ranked = ranked.into_values().collect::<Vec<_>>();
+        ranked.sort_by(|a,b| b.0.total_cmp(&a.0).then(a.2.slot.cmp(&b.2.slot)));
+        let mass = ranked.iter().map(|entry| entry.1).sum::<f64>();
+        let rounding = rng.random::<f64>();
+        let count = if single_revision_scope() { usize::from(!ranked.is_empty()) }
+            else { mass.floor() as usize + usize::from(rounding < mass.fract()) };
+        selected[row.document] = ranked.into_iter().take(count).map(|entry| entry.2).collect();
+        uniforms.documents[row.document] = (0..ChainUniforms::per_document(row.host.slots)).map(|_| rng.random()).collect();
+    }
+    let mut reduced = evidence.clone();
+    for (document, list) in selected.iter().enumerate() {
+        for release in list {
             for (field, old) in release.old.iter().enumerate() {
-                if old.is_some() { next.remask(owner, field)?; }
+                if old.is_some() { reduced[document].fields[release.slot][field] = FieldEvidence::Hidden; }
             }
         }
-        let evidence = next.to_chain_evidence(documents);
-        let reduced = pre.call.condition_pass(&evidence).canonical_marginals(reference)?;
-        let mut released = pre.soft_mask(&reduced, reference);
-        released.input_closed = ordinary_mask.or_else(|| state.soft_mask()).is_some_and(|mask| mask.input_closed);
-        let keep = (0..state.owners()).map(|owner| soft_rows.contains(&(owner / queries))).collect::<Vec<_>>();
-        let ordinary = ordinary.as_ref().unwrap_or(&released);
-        let ordinary = if keep.iter().all(|&keep| keep) { ordinary.clone() } else { ordinary.kept(&keep) };
-        let merged = ordinary.with_rows_of(&released, &released_fields);
-        next.set_soft_mask_rows(merged, &refresh_rows.into_iter().collect::<Vec<_>>());
-        *state = next;
     }
-    for row in rows {
-        opening.reports[row.document] = row.host.release_coupled(&opening.releases[row.document]);
+    let mut reports = vec![CallReport::default(); documents.len()];
+    let mut next = state.clone();
+    let mut hosts = rows.iter().map(|row| row.host.clone()).collect::<Vec<_>>();
+    for (index,row) in rows.iter().enumerate() { reports[row.document] = hosts[index].release_coupled(&[]); }
+    if selected.iter().any(|list| !list.is_empty()) {
+        // Include only active rows: an inactive packed document has no random draw to consume.
+        let listed = rows.iter().map(|row| row.document).collect::<Vec<_>>();
+        let call = pre.call.documents_subset(&listed);
+        let condition = listed.iter().map(|&document| reduced[document].clone()).collect::<Vec<_>>();
+        let pass = call.condition_pass(&condition);
+        let uniforms = ChainUniforms { documents: listed.iter().map(|&document| uniforms.documents[document].clone()).collect() };
+        let sample = call.sample(&pass, &uniforms);
+        let owners = call.documents().iter().map(|doc| doc.slots.iter().map(|&slot|doc.row*queries+slot).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let drawn = sample.documents.iter().zip(&owners).map(|(draw, owners)| record_values(draw,owners,reference,pre.no_relation)).collect::<Result<Vec<_>,_>>()?;
+        let per_document = listed.iter().enumerate().map(|(index,&document)| {
+            let old = selected[document].iter().map(|release| UnitEvent { slot: release.slot, unit: release.kind(),
+                fields: std::array::from_fn(|field| if field != RELATION && release.old[RELATION] == Some(FieldValue::Empty) { FieldEvidence::Hidden } else { release.old[field].map_or(FieldEvidence::Hidden, |value|
+                    value_evidence(field,value,owners[index][release.slot],reference,pre)) }) }).collect::<Vec<_>>();
+            let proposed = selected[document].iter().map(|release| UnitEvent { slot: release.slot, unit: release.kind(),
+                fields: std::array::from_fn(|field| if release.old[field].is_some()
+                    && (field == RELATION || release.old[RELATION] != Some(FieldValue::Empty)
+                        && drawn[index][release.slot][RELATION] != pre.no_relation) {
+                    value_evidence(field,drawn_value(&drawn[index],pre.no_relation,FieldRef {slot:release.slot,field}),owners[index][release.slot],reference,pre)
+                } else {FieldEvidence::Hidden}) }).collect::<Vec<_>>();
+            vec![old,proposed]
+        }).collect::<Vec<_>>();
+        let alternatives = (0..2).map(|alternative| per_document.iter().map(|document|document[alternative].clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let scores = pass.joint_log_probabilities(&alternatives);
+        let normalizers = pass.log_evidence().into_data().try_to_vec_as::<f64>()
+            .map_err(|error|format!("cannot read revision normalizers: {error}"))?;
+        for (index, row) in rows.iter().enumerate() {
+            let document = row.document;
+            let pair = [scores[0][index],scores[1][index]];
+            if pair.iter().any(|log|log.is_nan() || *log == f64::INFINITY)
+                || !normalizers[index].is_finite() { return Err("invalid joint revision scores".into()); }
+            let same_event = alternatives[0][index].iter().zip(&alternatives[1][index])
+                .all(|(old,new)|old.slot == new.slot && old.fields == new.fields);
+            let old_zero = pair[0] == f64::NEG_INFINITY;
+            let scale = pair.iter().filter(|log|log.is_finite()).map(|log|(normalizers[index]+log).abs())
+                .fold(normalizers[index].abs(),f64::max);
+            // FP32 partition sums set the resolution; this does not select a model threshold.
+            let resolution = f64::from(f32::EPSILON) * (1.0 + scale)
+                * (1.0 + call.documents()[index].slots.len() as f64 * CHAIN_FIELDS as f64);
+            let gain = pair[1]-pair[0];
+            let accepted = !selected[document].is_empty() && !same_event && pair[1].is_finite()
+                && (old_zero || gain > resolution);
+            if accepted {
+                reports[document] = hosts[index].release_coupled(&selected[document]);
+                for release in &selected[document] {
+                    for (field, old) in release.old.iter().enumerate() {
+                        if old.is_some() { next.remask(owners[index][release.slot],field)?; }
+                    }
+                }
+                for release in &selected[document] {
+                    let mut same = true;
+                    for (field, old) in release.old.iter().enumerate() {
+                        if let Some(old) = old {
+                            let at = FieldRef {slot:release.slot,field};
+                            let value = drawn_value(&drawn[index],pre.no_relation,at);
+                            let meaningful = field == RELATION || release.old[RELATION] != Some(FieldValue::Empty);
+                            if meaningful { same &= value == *old; }
+                            let owner = owners[index][release.slot];
+                            if meaningful && (field == RELATION || drawn[index][release.slot][RELATION] != pre.no_relation) {
+                                reports[document].returned_same += usize::from(value == *old);
+                                reports[document].returned_changed += usize::from(value != *old);
+                                hosts[index].reveal(at,value)?;
+                                next.reveal(owner,field,state_value(value,field,owner,pre.no_relation,reference))?;
+                            }
+                        }
+                    }
+                    reports[document].drawn_same_units += usize::from(same);
+                    reports[document].drawn_changed_units += usize::from(!same);
+                    reports[document].committed_same_units += usize::from(same);
+                    reports[document].committed_changed_units += usize::from(!same);
+                }
+            }
+            reports[document].kept_fields = hosts[index].release_coupled(&[]).kept_fields;
+            if dre_core::profile::component_profile_enabled() {
+                eprintln!("{}",serde_json::json!({"kind":"revision","row":documents[document].row,
+                    "revision_eligible":candidates[document].len(),"revision_selected":selected[document].len(),
+                    "revision_accepted":accepted,"revision_log_gain":if accepted && !old_zero {gain} else {0.0},
+                    "revision_zero_mass_recovered":accepted && old_zero,"revision_comparison_resolution":resolution,
+                    "revision_old_log_p":pair[0].is_finite().then_some(pair[0]),
+                    "revision_proposed_log_p":pair[1].is_finite().then_some(pair[1]),"invalid":false}));
+            }
+        }
     }
-    Ok(opening)
+    if dre_core::profile::component_profile_enabled() && selected.iter().all(Vec::is_empty) {
+        for row in rows.iter() {
+            eprintln!("{}",serde_json::json!({"kind":"revision","row":documents[row.document].row,
+                "revision_eligible":candidates[row.document].len(),"revision_selected":0,
+                "revision_accepted":false,"revision_log_gain":0.0,"invalid":false}));
+        }
+    }
+    let ordinary = if soft_rows.is_empty() {None} else if let Some(mask) = ordinary_mask {Some(mask.clone())}
+        else {Some(pre.soft_mask(&pre.own_canonical_marginals(state,reference)?,reference))};
+    if let Some(mask) = ordinary { next.set_soft_mask_rows(mask,soft_rows); }
+    for (row, host) in rows.iter_mut().zip(hosts) { *row.host = host; }
+    *state = next;
+    Ok(Opening {reports})
 }
 
 fn state_value(value: FieldValue, field: usize, owner: usize, no_relation: usize, reference: &FieldReference) -> usize {
@@ -213,7 +268,7 @@ fn proposal(
 }
 
 pub(super) fn draw_scores(
-    pass: &WeightedPass,
+    pass: &ConditionPass,
     documents: &[usize],
     drawn: &[Vec<[usize; CHAIN_FIELDS]>],
     owners: &[Vec<usize>],
@@ -268,7 +323,7 @@ pub(super) fn draw_scores(
         .log_evidence()
         .into_data()
         .try_to_vec_as::<f64>()
-        .map_err(|error| format!("cannot read weighted draw log evidence: {error}"))?;
+        .map_err(|error| format!("cannot read draw log evidence: {error}"))?;
     let probabilities = pass.alone_log_probabilities(&events);
     documents.iter()
         .enumerate()
@@ -279,7 +334,7 @@ pub(super) fn draw_scores(
             let total = totals.get(index).copied().unwrap_or(0.0);
             if !total.is_finite() {
                 return Err(format!(
-                    "weighted draw condition has invalid log evidence {total}"
+                    "draw condition has invalid log evidence {total}"
                 ));
             }
             let mut result = vec![0.0; drawn[index].len()];
@@ -290,7 +345,7 @@ pub(super) fn draw_scores(
                     * (1.0 + drawn[index].len() as f64 * CHAIN_FIELDS as f64);
                 if !log.is_finite() || log > rounding {
                     return Err(format!(
-                        "weighted draw has invalid canonical mass at slot {}: log={log} total={total} rounding={rounding}",
+                        "draw has invalid canonical mass at slot {}: log={log} total={total} rounding={rounding}",
                         event.slot
                     ));
                 }
@@ -303,13 +358,11 @@ pub(super) fn draw_scores(
 
 pub(crate) struct Draws {
     pub outcomes: Vec<RefinedDraw>,
-    pub repeats: Vec<Vec<RepeatPenalty>>,
 }
 
 pub(crate) struct ContentLaw {
-    pub law: WeightedPass,
+    pub law: ConditionPass,
     pub owners: Vec<Vec<usize>>,
-    pub repeats: Vec<Vec<RepeatPenalty>>,
     call: ChainCall,
     evidence: Vec<ChainEvidence>,
 }
@@ -325,7 +378,7 @@ impl ContentLaw {
         -> Result<ContentDraw, String>
     {
         let _phase = dre_core::profile::component("extract_call_draw", || self.law.log_evidence().device());
-        let sample = self.law.sample_weighted(uniforms);
+        let sample = self.call.sample(&self.law, uniforms);
         let drawn = sample.documents.iter().zip(&self.owners)
             .map(|(draw, owners)| record_values(draw, owners, reference, no_relation))
             .collect::<Result<Vec<_>, _>>()?;
@@ -337,13 +390,10 @@ impl ContentLaw {
 pub(crate) fn content_law(
     step: &TripletStep,
     state: &MaskedState,
-    reference: &FieldReference,
     documents: &[usize],
-    releases: &[Vec<CoupledRelease>],
 ) -> Result<ContentLaw, String> {
     if !documents.windows(2).all(|pair| pair[0] < pair[1])
         || documents.iter().any(|&document| document >= step.call.documents().len())
-        || releases.len() != step.call.documents().len()
     {
         return Err("coupled content documents do not match the circuit layout".into());
     }
@@ -353,25 +403,8 @@ pub(crate) fn content_law(
         document.slots.iter().map(|&slot| document.row * queries + slot).collect::<Vec<_>>()
     }).collect::<Vec<_>>();
     let evidence = state.to_chain_evidence(call.documents());
-    let repeats = documents.iter().zip(&owners).map(|(&document, owners)| {
-        releases[document].iter().map(|release| {
-            let owner = *owners.get(release.slot).ok_or("repeat event outside the materialized slots")?;
-            let old_empty = release.old[RELATION] == Some(FieldValue::Empty);
-            let fields = std::array::from_fn(|field| {
-                if old_empty && field != RELATION { return FieldEvidence::Hidden; }
-                release.old[field].map_or(FieldEvidence::Hidden, |value| value_evidence(field, value, owner, reference, step))
-            });
-            Ok(RepeatPenalty {
-                event: UnitEvent { slot: release.slot, unit: release.kind(), fields },
-                strength: release.strength,
-            })
-        }).collect::<Result<Vec<_>, String>>()
-    }).collect::<Result<Vec<_>, _>>()?;
-    let law = {
-        let _phase = dre_core::profile::component("extract_call_pass", || step.hidden.device());
-        WeightedPass::new(&call, &evidence, &repeats)
-    };
-    Ok(ContentLaw { law, owners, repeats, call, evidence })
+    let law = call.condition_pass(&evidence);
+    Ok(ContentLaw { law, owners, call, evidence })
 }
 
 pub(crate) fn refine(
@@ -379,15 +412,14 @@ pub(crate) fn refine(
     state: &mut MaskedState,
     reference: &FieldReference,
     rows: &mut [RowCall<'_>],
-    releases: &[Vec<CoupledRelease>],
     threshold: f64,
     readout_rows: &BTreeSet<usize>,
 ) -> Result<Draws, String> {
     if rows.is_empty() {
-        return Ok(Draws { outcomes: Vec::new(), repeats: vec![Vec::new(); releases.len()] });
+        return Ok(Draws { outcomes: Vec::new() });
     }
     let listed = rows.iter().map(|row| row.document).collect::<Vec<_>>();
-    let content = content_law(step, state, reference, &listed, releases)?;
+    let content = content_law(step, state, &listed)?;
     let documents = content.call.documents();
     let owners = &content.owners;
     let law = &content.law;
@@ -407,7 +439,7 @@ pub(crate) fn refine(
 
     let marks = rows.iter_mut().zip(&drawn).zip(&sample.documents).map(|((row, values), sample)| {
         CoupledMarks::new(row.host, sample, row.births, std::mem::take(&mut row.revisions),
-            &releases[row.document], |field| drawn_value(values, step.no_relation, field))
+            |field| drawn_value(values, step.no_relation, field))
     }).collect::<Result<Vec<_>, _>>()?;
     let events = marks.iter().enumerate().map(|(row, marks)| marks.score_marks().iter()
         .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step)).collect::<Vec<_>>()).collect::<Vec<_>>();
@@ -437,7 +469,7 @@ pub(crate) fn refine(
     for (((((row, values), marks), dependence), scores), owners) in rows.iter().zip(drawn)
         .zip(ranked).zip(dependence).zip(scores).zip(owners)
     {
-        let report = marks.plan_commit(&dependence, threshold, &releases[row.document], |field| {
+        let report = marks.plan_commit(&dependence, threshold, |field| {
             drawn_value(&values, step.no_relation, field)
         })?;
         let mut host = row.host.clone();
@@ -456,14 +488,10 @@ pub(crate) fn refine(
         *row.host = host;
     }
     *state = next;
-    let mut all_repeats = vec![Vec::new(); releases.len()];
-    for (document, repeats) in listed.into_iter().zip(content.repeats) {
-        all_repeats[document] = repeats;
-    }
-    Ok(Draws { outcomes, repeats: all_repeats })
+    Ok(Draws { outcomes })
 }
 
-/// The weighted terminal law and the plain unit-law reference for profiling.
+/// Terminal circuit marginals for profiling.
 fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;CHAIN_FIELDS]>],
     rows:&[RowCall<'_>],reference:&FieldReference,readout_rows:&BTreeSet<usize>)->Result<(),String>{
     let marginals=content.law.canonical_marginals(reference)?;
@@ -472,9 +500,6 @@ fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;
         Ok((log.exp().into_data().convert::<f32>().to_vec::<f32>().map_err(|error|format!("{error:?}"))?,width))
     };
     let (relation,labels)=read(marginals.log_relation)?;
-    let unit=if content.repeats.iter().flatten().any(|penalty| penalty.strength != 0.0) {
-        read(content.call.canonical_field_marginals(&content.evidence,reference)?.log_relation)?.0
-    } else {relation.clone()};
     let mut endpoints=Vec::with_capacity(4);
     for tensor in marginals.log_endpoints {endpoints.push(read(tensor)?);}
     let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
@@ -485,10 +510,8 @@ fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;
             let byte=|index:usize|boundaries.get(index).copied();
             let law=&relation[owner*labels..(owner+1)*labels];
             let best=argmax(&law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
-            let unit_law=&unit[owner*labels..(owner+1)*labels];
-            let unit_best=argmax(&unit_law.iter().enumerate().map(|(label,&p)|if label==step.no_relation {f32::NEG_INFINITY} else {p}).collect::<Vec<_>>());
-            let unit_above=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p>0.01).map(|(label,&p)|serde_json::json!([label,p])).collect::<Vec<_>>();
-            let unit_below=unit_law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p<=0.01).map(|(_,&p)|f64::from(p)).sum::<f64>();
+            let unit_above=law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p>0.01).map(|(label,&p)|serde_json::json!([label,p])).collect::<Vec<_>>();
+            let unit_below=law.iter().enumerate().filter(|&(label,&p)|label!=step.no_relation&&p<=0.01).map(|(_,&p)|f64::from(p)).sum::<f64>();
             let ends=endpoints.iter().map(|(values,width)|{
                 let (index,p)=argmax(&values[owner*width..(owner+1)*width]).unwrap_or((usize::MAX,0.0));
                 serde_json::json!([byte(index),p])
@@ -498,7 +521,7 @@ fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;
             eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
                 "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
                 "temperature":step.call.temperature(),
-                "unit":{"p_no_relation":unit_law.get(step.no_relation),"relation":unit_best.map(|b|b.0),"p_relation":unit_best.map(|b|b.1),
+                "unit":{"p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
                     "relations_above_1pct":unit_above.len(),"above_1pct":unit_above,"mass_below_1pct":unit_below},
                 "endpoints":ends,"hidden":hidden,
                 "draw":{"relation":draw[RELATION],"subject":[byte(draw[1]),byte(draw[2])],"object":[byte(draw[3]),byte(draw[4])]}}));

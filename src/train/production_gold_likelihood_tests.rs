@@ -72,7 +72,7 @@ fn reveal_curve(circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,owne
 
 /// `GoldLikelihoodRun::measure` with every score and reveal point a query of the whole circuit.
 pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletStep,state:&MaskedState,row:usize,
-    supplied_mentions:Option<&[[PointerEndpoint;2]]>,repeats:Option<&[RepeatPenalty]>)->Result<(),String>{
+    supplied_mentions:Option<&[[PointerEndpoint;2]]>,actual_condition:bool)->Result<(),String>{
     let documents=step.call.documents();
     let document=documents.iter().position(|document|document.row==row&&document.source_document==0)
         .ok_or("D9 circuit holds no document in the measured row")?;
@@ -87,10 +87,9 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     }
     let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
     evidence[document]=condition;
-    let weighted = repeats.is_some_and(|repeats| repeats.iter().any(|repeat| repeat.strength != 0.0));
-    let actual = repeats.map(|_| {
+    let actual = actual_condition.then(|| {
         let chain = step.call.documents_subset(&[document]);
-        let law = DiagnosticLaw::new(&chain, &[raw], repeats);
+        let law = DiagnosticLaw::new(&chain, &[raw]);
         (chain, law)
     });
     let positions=fact_positions(placed_facts(state,row*queries..row*queries+slots,&run.gold,&run.order,None,PLACEMENT_SEED,run.key),run.gold.len());
@@ -98,8 +97,8 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
         step.call.marginals(&evidence))?,run.gold.len());
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
     let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),
-        decoding_law:if weighted {"coupled_repeat_penalties"} else {"plain"},
-        decoding_condition:if repeats.is_some() {"surviving_observations"} else {"supplied_only"},
+        decoding_law:"plain",
+        decoding_condition:if actual_condition {"surviving_observations"} else {"supplied_only"},
         revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
         no_relation_label:state.no_relation,..Default::default()};
@@ -195,8 +194,8 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
     for (call,state) in [(1,&hidden),(2,&shown)] {
         let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference,temperature).unwrap();
         let before=run.queries.conditioning;
-        if call==1 {run.measure(call,&step,state,0,None).unwrap();}
-        else {run.measure_paired(Some(&mut partial),call,&step,state,0,None).unwrap();}
+        let settled=if call==1 {None} else {Some(&mut partial)};
+        run.measure_paired_with_actual_condition(settled,call,&step,state,0,None,false).unwrap();
         assert_eq!(run.queries.conditioning-before,2,"one conditioned sweep per temperature");
         steps.push((step,state));
     }
@@ -259,28 +258,20 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
         assert!(largest(&untempered)<1e-4,"saved law {law:?}, untempered {untempered:?}");
         assert!(largest(&tempered)>1e-4,"saved law {law:?}, tempered {tempered:?}");
     }
-    use dre_relations::coupled_revision::{UnitEvent, UnitKind};
     let unit_step = head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
     let mut baseline = GoldLikelihoodRun { gold: gold.clone(), order: creation_order(gold.len(),PLACEMENT_SEED,key),
         key, fixed: None, result: DocumentGoldLikelihood::default(), queries: GoldQueries::default() };
-    let mut weighted = GoldLikelihoodRun { gold: gold.clone(), order: baseline.order.clone(), key, fixed: None,
+    let mut actual = GoldLikelihoodRun { gold: gold.clone(), order: baseline.order.clone(), key, fixed: None,
         result: DocumentGoldLikelihood::default(), queries: GoldQueries::default() };
-    let repeats = [RepeatPenalty {
-        event: UnitEvent { slot: 0, unit: UnitKind::WholeFact, fields: std::array::from_fn(|field| {
-            if field == 0 { FieldEvidence::Values(vec![gold[first].label]) } else { FieldEvidence::Hidden }
-        }) },
-        strength: 1.0,
-    }];
-    baseline.measure_paired_with_repeats(None,1,&unit_step,&hidden,0,None,Some(&[])).unwrap();
-    weighted.measure_paired_with_repeats(None,1,&unit_step,&hidden,0,None,Some(&repeats)).unwrap();
-    let (baseline, weighted) = (&baseline.result.calls[0], &weighted.result.calls[0]);
-    assert_eq!(weighted.decoding_law, "coupled_repeat_penalties");
-    assert_eq!(weighted.decoding_condition, "surviving_observations");
-    assert_eq!(weighted.decoding_temperature, 1.0);
-    assert_eq!(baseline.fixed_log_p_sum, weighted.fixed_log_p_sum);
-    assert_eq!(baseline.cost_matched_log_p_sum, weighted.cost_matched_log_p_sum);
-    let before = baseline.targets[first].decoding_fixed.as_ref().unwrap().log_p;
-    let after = weighted.targets[first].decoding_fixed.as_ref().unwrap().log_p;
-    assert!(after.is_finite() && after < before, "the penalty reduces the repeated gold event");
+    let mut held = hidden.clone();
+    held.reveal(0,0,gold[first].label).unwrap();
+    baseline.measure_paired_with_actual_condition(None,1,&unit_step,&held,0,None,false).unwrap();
+    actual.measure_paired_with_actual_condition(None,1,&unit_step,&held,0,None,true).unwrap();
+    let (baseline, actual) = (&baseline.result.calls[0], &actual.result.calls[0]);
+    assert_eq!(actual.decoding_law,"plain");
+    assert_eq!(actual.decoding_condition,"surviving_observations");
+    assert_eq!(baseline.fixed_log_p_sum,actual.fixed_log_p_sum);
+    assert_eq!(baseline.cost_matched_log_p_sum,actual.cost_matched_log_p_sum);
+    assert!(actual.targets[first].decoding_fixed.as_ref().unwrap().log_p.is_finite());
 
 }

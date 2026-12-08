@@ -232,7 +232,6 @@ pub(crate) struct OrderedPair {
     geometry: Arc<OrderedEndpoints>,
     fields: [FieldEvidence; 2],
     excluded: BTreeSet<[PointerEndpoint; 2]>,
-    excluded_points: [BTreeSet<PointerEndpoint>; 2],
     banks: Arc<[FieldBank; CHAIN_FIELDS]>,
 }
 
@@ -246,9 +245,6 @@ impl std::fmt::Debug for OrderedPair {
 
 impl OrderedPair {
     fn matches(&self, side: usize, point: PointerEndpoint) -> bool {
-        if self.excluded_points[side].contains(&point) {
-            return false;
-        }
         endpoint_matches(&self.fields[side], point)
     }
 
@@ -313,7 +309,7 @@ mod ordered_pair_tests {
             geometry: Arc::new(OrderedEndpoints { raw: BTreeMap::from([(start, 0), (end, 1)]),
                 aliases: vec![start, end, none], strict_bytes: true, none }),
             fields: [FieldEvidence::EndpointValues(vec![none]), FieldEvidence::EndpointValues(Vec::new())],
-            excluded: BTreeSet::new(), excluded_points: Default::default(),
+            excluded: BTreeSet::new(),
             banks: Arc::new(call.banks(&[ChainEvidence::hidden(1)])) };
         assert!(pair.visit(&mut |_| panic!("a NONE start has no legal end")));
         pair.fields = [FieldEvidence::EndpointValues(vec![start]), FieldEvidence::EndpointValues(vec![end])];
@@ -427,8 +423,6 @@ struct Rows<'a> {
     masks: Vec<Vec<usize>>,
     endpoint_masks: Vec<Vec<PointerEndpoint>>,
     ordered: [Vec<OrderedPair>; 2],
-    excluded_points: Option<(usize, BTreeSet<PointerEndpoint>)>,
-    log_weight: f32,
 }
 
 impl<'a> Rows<'a> {
@@ -436,14 +430,13 @@ impl<'a> Rows<'a> {
         ordered_banks: &'a Option<Arc<[FieldBank; CHAIN_FIELDS]>>, slot: usize) -> Self {
         Self { banks, geometry, ordered_banks, slot, sources: Vec::new(), gates: Vec::new(), plain_documents: Vec::new(), targets: Vec::new(),
             owners: Default::default(), specs: Default::default(), masks: Vec::new(), endpoint_masks:Vec::new(), ordered: Default::default(),
-            excluded_points: None, log_weight: 0.0,
         }
     }
 
     fn row(&mut self, source: usize, document: usize) -> usize {
         self.sources.push(source);
         self.gates.push(document);
-        self.targets.push(vec![(document, self.log_weight)]);
+        self.targets.push(vec![(document, 0.0)]);
         self.sources.len() - 1
     }
 
@@ -474,17 +467,6 @@ impl<'a> Rows<'a> {
     /// start falls outside a checked-negative set.
     fn endpoint_outside(&mut self, document: usize, evidence: &ChainEvidence, field: usize,
         excluded: &BTreeSet<PointerEndpoint>) -> Leaf {
-        let union;
-        let excluded = if let Some((at, points)) = &self.excluded_points {
-            if *at == field {
-                union = excluded.union(points).copied().collect();
-                &union
-            } else {
-                excluded
-            }
-        } else {
-            excluded
-        };
         let points = match &evidence.fields[self.slot][field] {
             FieldEvidence::EndpointValues(allowed) => allowed.iter().copied()
                 .filter(|p| !excluded.contains(p)).collect::<BTreeSet<_>>(),
@@ -526,8 +508,6 @@ impl<'a> Rows<'a> {
         if let Some(geometry) = &self.geometry[document] {
             self.ordered[segment - 1].push(OrderedPair { owner: row, document, slot: self.slot, geometry: Arc::clone(geometry),
                 fields: fields.map(|field| evidence.fields[self.slot][field].clone()), excluded: excluded.clone(),
-                excluded_points: fields.map(|field| self.excluded_points.as_ref()
-                    .filter(|(at, _)| *at == field).map_or_else(BTreeSet::new, |(_, points)| points.clone())),
                 banks: Arc::clone(self.ordered_banks.as_ref().expect("ordered banks")) });
             return;
         }
@@ -542,18 +522,11 @@ impl<'a> Rows<'a> {
         let second = self.endpoint_outside(document, evidence, fields[1], &BTreeSet::new());
         self.entry(segment, row, [first, second]);
         for start in starts {
-            if !self.allows_endpoint(evidence,fields[0],start) {continue;}
+            if !allowed_endpoint(evidence, self.slot, fields[0], start) {continue;}
             let objects:BTreeSet<PointerEndpoint>=excluded.iter().filter(|pair|pair[0]==start).map(|pair|pair[1]).collect();
             let second = self.endpoint_outside(document, evidence, fields[1], &objects);
             self.entry(segment,row,[Leaf::EndpointValue(document,start),second]);
         }
-    }
-
-    fn allows_endpoint(&self, evidence: &ChainEvidence, field: usize, point: PointerEndpoint) -> bool {
-        if self.excluded_points.as_ref().is_some_and(|(at, points)| *at == field && points.contains(&point)) {
-            return false;
-        }
-        allowed_endpoint(evidence, self.slot, field, point)
     }
 
     fn allowed_pair(&self, segment: usize, document: usize, evidence: &ChainEvidence, pair: [PointerEndpoint; 2]) -> bool {
@@ -568,7 +541,7 @@ impl<'a> Rows<'a> {
             && fields.into_iter().zip(pair).all(|(field, point)| {
                 let [documents, _, tokens, bytes] = self.banks[field].byte_law.as_ref().unwrap().dims();
                 document < documents && point.token < tokens && point.byte_offset < bytes
-                    && self.allows_endpoint(evidence, field, point)
+                    && allowed_endpoint(evidence, self.slot, field, point)
             })
     }
 
@@ -680,17 +653,9 @@ pub(crate) fn program_slot(call: &ChainCall, evidence: &[ChainEvidence], slot: u
     (0..call.counts.len()).any(|d| slot < call.counts[d] && program_document(&evidence[d], slot))
 }
 
-pub(crate) struct WeightedBranch {
-    pub(crate) fields: [FieldEvidence; CHAIN_FIELDS],
-    pub(crate) excluded_points: Option<(usize, BTreeSet<PointerEndpoint>)>,
-    pub(crate) log_weight: f32,
-}
-
-pub(crate) type WeightedBranches = [Vec<Option<Vec<WeightedBranch>>>];
-
 /// Slot programs for evidences with tuple-set constraints or supplied mentions.
 pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
-    leaves: &[Tensor<3>; CHAIN_FIELDS], weighted: Option<&WeightedBranches>) -> Vec<Option<SlotProgram>> {
+    leaves: &[Tensor<3>; CHAIN_FIELDS]) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
     let _setup = dre_core::profile::columns(dre_core::profile::Column::ProgramSetup, 0);
     let none = PointerEndpoint { token: call.byte_dims(0)[2] - 1, byte_offset: 0 };
@@ -701,25 +666,11 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
             Arc::new(OrderedEndpoints { raw, aliases, strict_bytes: call.endpoint_order.is_some(), none })
         })).collect();
     let ordered_banks = geometry.iter().any(Option::is_some).then(|| Arc::new((*banks).clone()));
-    let mut branch_evidence = weighted.map(|_| evidence.to_vec());
     let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
-        let required = program_slot(call, evidence, slot) || weighted.is_some_and(|docs| docs.iter().any(|doc| doc.get(slot).is_some_and(Option::is_some)));
+        let required = program_slot(call, evidence, slot);
         if !required { return None; }
         let mut rows = Rows::new(banks, &geometry, &ordered_banks, slot);
         for (document, evidence) in evidence.iter().enumerate() {
-            if let Some(branches) = weighted.and_then(|docs| docs[document].get(slot)).and_then(Option::as_ref) {
-                let local = &mut branch_evidence.as_mut().expect("weighted evidence")[document];
-                for branch in branches {
-                    let old = std::mem::replace(&mut local.fields[slot], branch.fields.clone());
-                    rows.excluded_points = branch.excluded_points.clone();
-                    rows.log_weight = branch.log_weight;
-                    rows.avoiding(document, document, local);
-                    local.fields[slot] = old;
-                }
-                rows.excluded_points = None;
-                rows.log_weight = 0.0;
-                continue;
-            }
             if slot >= call.counts[document] || !program_document(evidence, slot) {
                 rows.plain_documents.push(document);
                 continue;

@@ -834,6 +834,12 @@ mod tests {
     fn native54_real_bundle_step_diagnostics_and_document_cost_gpu(){
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
         let bundle=PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("immutable converted real bundle"));
+        let revision_scope = std::env::var("DRE_NATIVE54_REVISION_SCOPE").unwrap_or_else(|_| "one".into());
+        match revision_scope.as_str() {
+            "one" => crate::extract::coupled::set_single_revision_scope(true),
+            "multiple" => crate::extract::coupled::set_single_revision_scope(false),
+            value => panic!("unknown native54 revision scope {value}"),
+        }
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
@@ -859,6 +865,7 @@ mod tests {
         {
             for &index in &representatives{
                 let example=&examples[index];
+                eprintln!("{}",json!({"kind":"native54_document_start","index":index,"record_sha256":example.record.sha256()}));
                 let started=Instant::now();
                 let (extraction,likelihood)=extract_batch(&extractor,&relations,std::slice::from_ref(example),
                     ExtractionMode::ProposedEntities,true,&|example|options.limits(None,example))
@@ -874,18 +881,24 @@ mod tests {
                 assert!(likelihood.calls.last().unwrap().call<=extraction.step_readouts.last().unwrap().step);
                 // The first and last call scored on the same document (D9): judged-only [tp, fp, missed]
                 // overall and on exhaustive documents, drawn facts, and the call's exact log P.
-                let steps=crate::eval::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,Some(&likelihood)).unwrap().steps;
+                let diagnostic=crate::eval::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,Some(&likelihood)).unwrap();
+                let judged_right=|step|diagnostic.rows.iter().filter(|row|row.step==step)
+                    .flat_map(|row|row.judged_right.iter().copied()).collect::<std::collections::BTreeSet<_>>();
+                let first_right=judged_right(1);
+                let last_right=judged_right(calls);
                 measurements.push(json!({"max_slots":options.max_slots,"max_calls":options.max_calls,"calls":calls,"index":index,"id":example.record.id,
                     "record_sha256":example.record.sha256(),"tokens":example.tokenized.len(),"gold":example.gold.len(),
                     "seconds_including_gold_diagnostics":seconds,
                     "metrics":score(example,&extraction,&extractor.config,false).metrics(),
-                    "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),"steps":steps,
+                    "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),"steps":diagnostic.steps,
+                    "settled_steps":diagnostic.settled_steps,"judged_right_first":first_right,"judged_right_last":last_right,
                     "refinement":extraction.refinement,"gold_likelihood":likelihood}));
             }
         }
-        println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,
+        println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,"revision_scope":revision_scope,
             "manifest_sha256":crate::train::checkpoint_bundle::checksum(&bundle.join(MANIFEST_FILE)).unwrap(),
             "cohort":identity,"selection":if std::env::var_os("DRE_NATIVE54_DOCUMENTS").is_some() {"the listed cohort indices"} else {"the median token count of the fixed cohort"},
+            "cuda_memory":crate::train::production_memory::cuda_memory_snapshot(),
             "setup_seconds":setup_seconds,"measurements":measurements,"seconds":started.elapsed().as_secs_f64(),
             "scope":"real checkpoint and unmodified native54 documents; not full-cohort quality or a claimed upper bound"}));
     }

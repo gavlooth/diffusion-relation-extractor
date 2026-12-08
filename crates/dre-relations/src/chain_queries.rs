@@ -55,6 +55,13 @@ impl EvidencePosterior {
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct SlotQuery {pub slot:usize,pub evidence:[FieldEvidence;CHAIN_FIELDS],pub condition:[FieldEvidence;CHAIN_FIELDS]}
 
+/// One slot's held coordinates that a revision can release together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldScope {
+    pub slot: usize,
+    pub fields: [bool; CHAIN_FIELDS],
+}
+
 /// One positive event at a slot, with independent unions of exact pairs for
 /// the subject and object. All endpoints are in the physical source layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,11 +124,11 @@ fn query_edge_elements(transfer:&Transfer,gate_edges:usize,states:usize,uses_swe
 }
 
 impl ConditionPass {
-    fn new(call:ChainCall,evidence:&[ChainEvidence],condition:&[ChainEvidence], repeats: &[Vec<coupled_revision::RepeatPenalty>])->Self {
+    fn new(call:ChainCall,evidence:&[ChainEvidence],condition:&[ChainEvidence])->Self {
         let intrinsic=call.intrinsic();let transfer=call.transfer(&intrinsic);
         let banks=(call.dims().1>0).then(||call.banks(condition));
         let inputs=match &banks {
-            Some(banks)=>coupled_revision::weighted_inputs(&call,evidence,condition,banks,repeats,None),
+            Some(banks)=>call.inputs_with(evidence,condition,banks,None),
             None=>call.inputs(evidence,condition),
         };
         let forward=forward(&inputs,&intrinsic,&transfer,true);
@@ -428,7 +435,7 @@ impl ChainCall {
     pub fn condition_pass(&self,condition:&[ChainEvidence])->ConditionPass {
         let compact=self.compact_evidence(condition);
         let call=self.without_autodiff().conditioned_bytes(&compact);
-        let mut pass=ConditionPass::new(call,&compact,&compact,&[]);
+        let mut pass=ConditionPass::new(call,&compact,&compact);
         if matches!(&compact,std::borrow::Cow::Owned(_)) {pass.physical_condition=Some(condition.to_vec());}
         pass
     }
@@ -449,18 +456,13 @@ impl ChainCall {
     /// one shared set of document tables. One host read.
     pub fn slot_queries(&self,condition:&[ChainEvidence],document:usize,log_evidence:&[SlotQuery],laws:&[SlotQuery])->SlotAnswers {
         let pass=self.condition_pass(condition);
-        self.slot_queries_on_pass(&pass,document,log_evidence,laws,None,&[])
+        self.slot_queries_on_pass(&pass,document,log_evidence,laws,None)
     }
 
     /// Score exact paired-endpoint unions and relation reveals using one already
     /// conditioned pass. The original slot's legal support remains part of each
     /// event; the other slots keep their forward and backward messages.
     pub fn role_slot_queries(&self,pass:&ConditionPass,document:usize,targets:&[SlotRoleQuery],laws:&[SlotQuery])->SlotAnswers {
-        self.role_slot_queries_with_repeats(pass, document, targets, laws, &[])
-    }
-
-    fn role_slot_queries_with_repeats(&self, pass: &ConditionPass, document: usize,
-        targets: &[SlotRoleQuery], laws: &[SlotQuery], repeats: &[coupled_revision::RepeatPenalty]) -> SlotAnswers {
         let own=&pass.physical_condition.as_ref().unwrap_or(&pass.condition)[document];
         let mut queries=Vec::with_capacity(targets.len());
         let mut pairs=Vec::with_capacity(targets.len());
@@ -501,11 +503,11 @@ impl ChainCall {
             queries.push(SlotQuery{slot:target.slot,evidence,condition});
             pairs.push(pairs_at_slot);
         }
-        self.slot_queries_on_pass(pass,document,&queries,laws,Some(&pairs),repeats)
+        self.slot_queries_on_pass(pass,document,&queries,laws,Some(&pairs))
     }
 
     fn slot_queries_on_pass(&self,pass:&ConditionPass,document:usize,log_evidence:&[SlotQuery],laws:&[SlotQuery],
-        target_pairs:Option<&[[Option<Vec<[PointerEndpoint;2]>>;2]]>, repeats: &[coupled_revision::RepeatPenalty])->SlotAnswers {
+        target_pairs:Option<&[[Option<Vec<[PointerEndpoint;2]>>;2]]>)->SlotAnswers {
         use crate::chain_kernels::{add_messages,log_total,positive_slot,weigh};
         let plain_call=self.without_autodiff();
         let log_condition=host(pass.forward.log_evidence.clone());
@@ -535,11 +537,6 @@ impl ChainCall {
         let size=1<<(available/per_row.max(1)).min(GATED_ELEMENTS/gated_row.max(1)).max(1).ilog2();
         let own=&pass.condition[document];
         let one=|fields:Vec<[FieldEvidence;CHAIN_FIELDS]>,at:&[usize]|picked_evidence(own,fields,at);
-        let picked_repeats = |slots: &[usize]| slots.iter().enumerate().filter_map(|(picked, &slot)| {
-            let mut repeat = repeats.iter().find(|repeat| repeat.event.slot == slot)?.clone();
-            repeat.event.slot = picked;
-            Some(repeat)
-        }).collect::<Vec<_>>();
         // Per contraction, each row's query (None for a repeat) and the rows' slot masses and message scales.
         let (mut order,mut parts)=(Vec::new(),Vec::new());
         for (chunk,start) in queries.chunks(size).zip((0..).step_by(size)) {
@@ -564,13 +561,7 @@ impl ChainCall {
             }else{
                 plain_call.picked_slots(document,&[at.clone()]).conditioned_bytes(&condition)
             };
-            let local_repeats = picked_repeats(&at);
-            let inputs = if local_repeats.is_empty() {
-                call.inputs(&evidence,&condition)
-            } else {
-                let banks = call.banks(&condition);
-                coupled_revision::weighted_inputs(&call, &evidence, &condition, &banks, &[local_repeats], None)
-            };
+            let inputs = call.inputs(&evidence,&condition);
             let gates=inputs.gates.clone().reshape([n,gate_edges,groups,groups]);
             let empty=inputs.empty.clone().reshape([n,states]);
             let (plain,programs):(Vec<usize>,Vec<usize>)=(0..n).partition(|&row|inputs.programs[row].is_none());
@@ -601,9 +592,8 @@ impl ChainCall {
             let at=int(padded.iter().map(|query|(query.slot*documents+document) as i32).collect(),[n],&device);
             let boundary=Boundary{start:(entries.0.clone().select(0,at.clone()),entries.1.clone().select(0,at.clone())),
                 end:(after.0.clone().select(0,at.clone()),after.1.clone().select(0,at))};
-            let local_repeats: Vec<_> = padded.iter().map(|query| picked_repeats(&[query.slot])).collect();
             let relation=call.log_relation_between(
-                &evidence,&conditions,Some(boundary),Some(&pass.transfer),&local_repeats,
+                &evidence,&conditions,Some(boundary),Some(&pass.transfer),
             );
             parts.push(relation.reshape([n*labels]).slice([0..chunk.len()*labels]));
         }
@@ -779,7 +769,7 @@ impl ChainCall {
         }).collect::<Vec<_>>();
         let banks=base.banks.as_ref().expect("candidate slots have field banks");
         let reused=std::array::from_fn(|field|(!fields.contains(&field)).then_some(&base.inputs));
-        let joint=call.inputs_with(&all,&base.condition,banks,Some(reused),None);
+        let joint=call.inputs_with(&all,&base.condition,banks,Some(reused));
         let intrinsic=call.intrinsic();
         let forward=likelihood_forward(&joint,&intrinsic,&base.transfer,Some(base.forward.log_normalisers.clone()));
         let right=backward(&joint,&intrinsic,&base.transfer,&forward,None).empty_beta;
@@ -789,7 +779,7 @@ impl ChainCall {
                 rest[d].fields[at.slot][field]=base.condition[d].fields[at.slot][field].clone();
             }}
             let reused=std::array::from_fn(|f|Some(if f==field {&base.inputs} else {&joint}));
-            call.inputs_with(&rest,&base.condition,banks,Some(reused),None)
+            call.inputs_with(&rest,&base.condition,banks,Some(reused))
         }).collect::<Vec<_>>();
         let (log_z,denominators)=base.replacement_partitions(&forward,&right,&variants,&slots,Some(forward.log_evidence.clone()));
         for (&field,denom) in fields.iter().zip(&denominators) {

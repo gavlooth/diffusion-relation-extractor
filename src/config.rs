@@ -12,8 +12,8 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// H112: v18 — the count residual belongs to the level-conditioned baseline NegBin(k + n, t·q).
 /// v19: replace averaged R19 field projections with a 5H+10 -> 2H -> 2H -> H field-query MLP.
 /// v20: add a single Multi-Subspace Grassmann Flow layer after graph_final to measure contribution.
-/// v22: H162 predicts coupled gains and repeat penalties from the pre-opening state.
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v22";
+/// v23: held revision is proposed and scored under the same circuit conditional.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v23";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.
@@ -46,7 +46,7 @@ pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_f
 pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
 /// slots with local revisable EMPTY and coupled action gains, repeat penalties and grouped δ.
-pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_unit_temperature_coupled_revision_v3";
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_unit_temperature_circuit_revision_v4";
 /// Source-ordered prefix diffusion (H125): gold facts are sorted canonically by minimum alias
 /// source span coordinates and paired with descending order-statistic lifetimes τ_(0) ≥ … ≥ τ_(F-1),
 /// so forward survivors are always the source-ordered prefix and newborn/hidden slots take remaining
@@ -56,7 +56,7 @@ pub const COMPLETION_POLICY:&str="slot_born_source_ordered_prefix_diffusion_v3";
 /// D9: first, growth-free and terminal readouts; the gold log probability at the slots source-ordered
 /// training placement gives the facts (held from the first frame, and placed again on each frame),
 /// with the cost-matched number and the actual weighted decoder law beside the unit reference.
-pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_gold_log_p_unit_reference_and_weighted_decoder_v4";
+pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_gold_log_p_unit_reference_and_circuit_decoder_v5";
 /// How a document's slots come to exist, written into bundle manifests.
 pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";

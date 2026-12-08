@@ -301,7 +301,7 @@ pub(crate) struct ExampleRequest<'a> {
     pub facts:Option<&'a [dre_relations::factor_constraints::EntityFacts]>,pub limits:ExtractionLimits,
 }
 /// A gold-measured call: its number, the batch's content step and state, and the document's row.
-type GoldFrame=(TripletStep,MaskedState,std::cell::RefCell<Option<Vec<Vec<dre_relations::coupled_revision::RepeatPenalty>>>>);
+type GoldFrame=(TripletStep,MaskedState);
 type GoldStep=(usize,Rc<GoldFrame>,usize);
 
 /// One document's progress through a batched extraction.
@@ -546,7 +546,7 @@ fn represented_facts(state:&MaskedState,owners:std::ops::Range<usize>,labels:&[S
 }
 
 pub(crate) struct PrepassRow<'a> {
-    pub document:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,
+    pub document:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub revision_key:u64,
 }
 
 /// One trajectory row of a batched reverse call: its chain document (= physical row), its
@@ -875,16 +875,13 @@ impl Extractor {
                 let mut advancing = runs.iter_mut().flat_map(|run| run.runs.iter_mut()).filter_map(|row| {
                     let document = row.row?;
                     let births = births[document].as_ref()?;
-                    Some(PrepassRow { document, host: &mut row.host, births })
+                    Some(PrepassRow { document, revision_key: coupled::revision_seed(row.key,call), host: &mut row.host, births })
                 }).collect::<Vec<_>>();
                 let documents = advancing.iter().map(|row| row.document).collect::<Vec<_>>();
-                let owners = coupled::eligible_owners(&prepass, &state, &documents);
-                let predictions = self.model.denoiser.revision_for_owners(&prepass, &state, &owners, &priors)?;
-                let actions = coupled::nominate(&prepass, &state, &owners, &predictions, &documents)?;
                 let soft_rows = documents.iter().copied()
                     .filter(|&document| !prepass.call.documents()[document].slots.is_empty()).collect::<Vec<_>>();
                 let soft_mask = preopening_marginals.as_ref().map(|marginals| prepass.soft_mask(marginals, &frame.reference));
-                coupled::open(&prepass, &mut state, &frame.reference, &mut advancing, &actions,
+                coupled::open(&prepass, &mut state, &frame.reference, &mut advancing,
                     soft_mask.as_ref(), &soft_rows)?
             };
             let mut revisions = opening.reports;
@@ -936,7 +933,7 @@ impl Extractor {
                     ||row.row.and_then(|r|births[r]).is_some_and(|birth|birth.next_level==0.0));
                 let score_all=needs_readout(run,terminal);
                 if let Some(row)=run.runs[0].row.filter(|&row|run.request.gold.is_some()&&births[row].is_some()) {
-                    let frame=gold_frame.get_or_insert_with(||Rc::new((step.clone(),state.clone(),std::cell::RefCell::new(None))));
+                    let frame=gold_frame.get_or_insert_with(||Rc::new((step.clone(),state.clone())));
                     run.current_gold=Some((call+1,Rc::clone(frame),row));
                 }
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
@@ -951,9 +948,8 @@ impl Extractor {
             if documents.len()!=rows {return Err("the content call holds one document per row".into());}
             let outcomes = {
                 let _phase = phase("extract_refinement");
-                let result = coupled::refine(&step, &mut state, &frame.reference, &mut calls, &opening.releases,
+                let result = coupled::refine(&step, &mut state, &frame.reference, &mut calls,
                     threshold, &readout_rows)?;
-                if let Some(frame) = &gold_frame { *frame.2.borrow_mut() = Some(result.repeats); }
                 result.outcomes
             };
             drop(calls);
@@ -1087,9 +1083,7 @@ impl Extractor {
             let anchor=settled.as_ref().and_then(|(_,gold)|gold.as_ref());
             let new_run=|(_,frame,row):&GoldStep| GoldLikelihoodRun::new(&self.config,example,&frame.0.context,*row).map_err(output);
             let measure=|run:&mut GoldLikelihoodRun,(call,frame,row):&GoldStep|{
-                let repeats=frame.2.borrow();
-                run.measure_paired_with_repeats(None,*call,&frame.0,&frame.1,*row,mentions,
-                    repeats.as_ref().and_then(|repeats|repeats.get(*row)).map(Vec::as_slice)).map_err(output)
+                run.measure_paired_with_actual_condition(None,*call,&frame.0,&frame.1,*row,mentions,true).map_err(output)
             };
             let mut initial=new_run(first)?;
             if first.0!=terminal.0 {measure(&mut initial,first)?;}
@@ -1099,9 +1093,7 @@ impl Extractor {
                 Some(run)
             } else {None};
             let (call,frame,row)=terminal;
-            let repeats=frame.2.borrow();
-            initial.measure_paired_with_repeats(shifted.as_mut(),*call,&frame.0,&frame.1,*row,mentions,
-                repeats.as_ref().and_then(|repeats|repeats.get(*row)).map(Vec::as_slice)).map_err(output)?;
+            initial.measure_paired_with_actual_condition(shifted.as_mut(),*call,&frame.0,&frame.1,*row,mentions,true).map_err(output)?;
             self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
             let mut queries=initial.queries;
             if let Some(run)=&shifted {

@@ -536,7 +536,7 @@ fn wave4a_likelihood_retains_plain_messages_and_matches_full_sweep_exactly() {
     let intrinsic = call.intrinsic();
     let transfer = call.transfer(&intrinsic);
     let banks = call.banks(&conditions);
-    let inputs = call.inputs_with(&evidence, &conditions, &banks, None, None);
+    let inputs = call.inputs_with(&evidence, &conditions, &banks, None);
     let full = forward(&inputs, &intrinsic, &transfer, true);
     let compact = likelihood_forward(&inputs, &intrinsic, &transfer, None);
     assert_eq!(host(full.log_evidence.clone()), host(compact.log_evidence.clone()));
@@ -1337,7 +1337,7 @@ fn repeat_excluded_swept_posteriors_match_dense_alias_and_token_laws_cpu() {
     let intrinsic = call.intrinsic();
     let transfer = call.transfer(&intrinsic);
     let banks = call.banks(&condition);
-    let inputs = call.inputs_with(&condition, &condition, &banks, None, None);
+    let inputs = call.inputs_with(&condition, &condition, &banks, None);
     let pass = forward(&inputs, &intrinsic, &transfer, true);
     let complements = backward(&inputs, &intrinsic, &transfer, &pass,
         Some(Differentiate { posterior: true, flows: false })).derivatives.unwrap();

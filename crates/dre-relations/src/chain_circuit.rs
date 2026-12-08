@@ -264,7 +264,7 @@ pub struct FlowSet {
 pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
 pub use crate::chain_likelihood::EventFlowLeaves;
-pub use crate::chain_queries::{ConditionPass, EvidencePosterior, SlotAnswers, SlotQuery, SlotRoleQuery};
+pub use crate::chain_queries::{ConditionPass, EvidencePosterior, HeldScope, SlotAnswers, SlotQuery, SlotRoleQuery};
 
 /// Soft evidence gathered to the chain's documents: κλ log m per field value `[Dd,Qm,V_f]`.
 /// EMPTY receives its single factor from `values[RELATION][..., no_relation]` (H146).
@@ -1673,7 +1673,7 @@ impl ChainCall {
     /// in the condition.
     pub(crate) fn inputs(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> ChainInputs {
         if self.dims().1==0 {return self.inputs_without_slots(evidence, condition);}
-        self.inputs_with(evidence, condition, &self.banks(condition), None, None)
+        self.inputs_with(evidence, condition, &self.banks(condition), None)
     }
 
     /// The inputs of a call without slots.
@@ -1692,8 +1692,7 @@ impl ChainCall {
     /// `inputs` from this call's `banks` under `condition`. A field can reuse its leaf and
     /// event total from inputs with the same evidence, condition and bank for that field.
     pub(crate) fn inputs_with(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence],
-        banks: &[FieldBank; CHAIN_FIELDS], reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>,
-        weighted: Option<&crate::chain_partial::WeightedBranches>) -> ChainInputs {
+        banks: &[FieldBank; CHAIN_FIELDS], reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>) -> ChainInputs {
         let (documents, slots, states) = self.dims();
         if slots==0 {return self.inputs_without_slots(evidence, condition);}
         assert_eq!(evidence.len(), documents, "one evidence per chain document");
@@ -1725,7 +1724,7 @@ impl ChainCall {
             }
         });
         let event_totals = totals.try_into().expect("one event total per field");
-        let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves, weighted);
+        let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves);
         let empty = self.empty_leaves(evidence, condition, banks);
         ChainInputs { leaves, event_totals, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(),
             slot_counts:self.counts.clone(), padded, programs, boundary:None }

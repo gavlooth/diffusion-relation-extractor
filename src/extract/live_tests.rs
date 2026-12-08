@@ -2,8 +2,7 @@
 use super::*;
 use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
 use dre_relations::pointer::SourcePointerDocument;
-use dre_relations::coupled_revision::CoupledAction;
-use dre_relations::triplet_head::{MissingCountDistribution,TripletDenoiser,TripletDenoiserConfig};
+use dre_relations::triplet_head::{MissingCountDistribution};
 use dre_relations::slot_born::{CountPrior,OpeningKind};
 
 fn frame(slots:usize)->(SlotFrame,Device){
@@ -49,30 +48,16 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
         document_legal_labels:vec![vec![2]]}
 }
 
-fn revision_head(device:&Device,whole_gain:f32)->TripletDenoiser {
-    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
-        .with_graph_hidden(2).with_circuit_states(1).with_gate_groups(1).init(device);
-    head.revision_out.weight=head.revision_out.weight.map(|w|w.zeros_like());
-    head.revision_out.bias=Some(burn::module::Param::from_tensor(
-        Tensor::from_floats([0.0,0.0,whole_gain,0.0,0.0,0.0],device)));
-    head
-}
-
 /// The pre-opening decision of the only row, given its hidden reveal range.
 fn one_opening(step:&TripletStep,level:f64,seed:u64,key:u64,call:usize,hidden_reveal_levels:Option<(f64,f64)>)
     ->Result<dre_relations::slot_born::OpeningDecision,String>{
     Ok(pre_openings(step,&[OpeningRow{row:0,level,key,call,hidden_reveal_levels}],seed)?.remove(0))
 }
 
-fn one_prepass(denoiser:&TripletDenoiser,step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
+fn one_prepass(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     host:&mut TrajectoryState,births:&SlotBirthPlan)->Result<coupled::Opening,String>{
-    let mut prior = CountPriorInput::h070_document(0, 0, "redocred", "en", 2, 256)?;
-    prior.context.level = births.birth_level;
-    let owners = coupled::eligible_owners(step, state, &[0]);
-    let predictions = denoiser.revision_for_owners(step, state, &owners, &[prior])?;
-    let nominations = coupled::nominate(step, state, &owners, &predictions, &[0])?;
     let soft_rows: &[usize] = if host.slots > 0 { &[0] } else { &[] };
-    coupled::open(step, state, reference, &mut [PrepassRow {document:0,host,births}], &nominations, None, soft_rows)
+    coupled::open(step,state,reference,&mut [PrepassRow {document:0,host,births,revision_key:coupled::revision_seed(701,1)}],None,soft_rows)
 }
 
 #[test]
@@ -92,10 +77,10 @@ fn wave4b_zero_width_normal_piece_does_not_extend_into_the_next_token() {
 }
 
 #[test]
-fn h162_coupled_content_draw_finishes_the_scheduled_natural_stop_cpu() {
+fn circuit_revision_rejects_a_lower_score_and_keeps_the_natural_stop_cpu() {
     let (frame,device)=frame(1);
     let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
-    let mut rng=StdRng::seed_from_u64(162);
+    let mut rng=StdRng::seed_from_u64(163);
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
     host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,birth_level:1.0,
         next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false},&mut rng).unwrap();
@@ -105,74 +90,51 @@ fn h162_coupled_content_draw_finishes_the_scheduled_natural_stop_cpu() {
     let pre=step(&frame,&device,true,0,1);
     let decision=one_opening(&pre,0.5,3,7,1,host.hidden_reveal_levels()).unwrap();
     let births=slot_birth_plan(1,0.5,&decision).unwrap();
-    assert!(births.terminal);
-    let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&phases);
-    let _session = dre_core::profile::phase_session(Default::default(), true, Arc::new(move |row| {
-        if row.kind == "phase_end" {
-            recorded.lock().unwrap().push(row.phase.to_owned());
-        }
-    }));
-    coupled::open(&pre, &mut state, &frame.reference,
-        &mut [PrepassRow { document: 0, host: &mut host, births: &births }],
-        &[vec![]], None, &[]).unwrap();
-    let mut opening = one_prepass(&revision_head(&device, 2.0), &pre, &mut state, &frame.reference, &mut host, &births).unwrap();
-    assert_eq!(opening.reports[0].remasked, [relation]);
-    assert_eq!(opening.releases[0][0].action, CoupledAction::WholeFact);
-    assert_eq!(state.revealed_indices()[0][RELATION], None);
-    let content=step(&frame,&device,false,0,1);
-    let outcome=coupled::refine(&content,&mut state,&frame.reference,
+    let mut opening=one_prepass(&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
+    assert!(opening.reports[0].remasked.is_empty());
+    assert_eq!(state.revealed_indices()[0][RELATION],Some(0));
+    let outcome=coupled::refine(&pre,&mut state,&frame.reference,
         &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,
-            revisions:opening.reports.remove(0)}],&opening.releases,0.05,&BTreeSet::from([0])).unwrap();
-    assert_eq!(outcome.outcomes[0].1[0][RELATION],1);
-    assert_eq!(state.revealed_indices()[0][RELATION],Some(1));
-    assert_eq!(outcome.repeats[0].len(), 1);
-    assert!(matches!(outcome.repeats[0][0].event.fields[RELATION], FieldEvidence::Values(ref values) if values == &[0]));
-    assert!(outcome.repeats[0][0].event.fields[1..].iter().all(|field| matches!(field, FieldEvidence::Hidden)));
+            revisions:opening.reports.remove(0)}],0.05,&BTreeSet::from([0])).unwrap();
+    assert_eq!(outcome.outcomes[0].1[0][RELATION],0);
     assert_eq!(trajectory_exit(&births,false),Some(ExtractionExit::NaturalStop));
-    assert_eq!(births.next_level,0.0);
-    assert_eq!(&*phases.lock().unwrap(), &["release_feedback"]);
 }
 
 #[test]
-fn coupled_release_feedback_reaches_only_released_fields_without_ordinary_feedback_cpu() {
-    let (frame, device) = frame(1);
-    let mut state = MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
-    let mut rng = StdRng::seed_from_u64(162);
-    let mut host = TrajectoryState::new(BTreeMap::new(), &mut rng).unwrap();
-    host.append_births(&SlotBirthPlan {first_newborn_id:0,newborn_count:1,birth_level:1.0,
-        next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false}, &mut rng).unwrap();
-    for (field, value) in [(0,1),(1,0)] {
-        host.reveal(FieldRef {slot:0,field}, FieldValue::Value(value)).unwrap();
-        state.reveal(0,field,value).unwrap();
+fn revision_of_empty_discards_inactive_endpoints_without_filling_unscored_fields_cpu() {
+    let (frame,device)=frame(1);
+    let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+    let mut rng=StdRng::seed_from_u64(163);
+    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
+    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,birth_level:1.0,
+        next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false},&mut rng).unwrap();
+    for field in 0..CHAIN_FIELDS {
+        host.reveal(FieldRef{slot:0,field},FieldValue::Empty).unwrap();
+        state.reveal(0,field,if field==RELATION {0} else {frame.reference.inactive_index(0)}).unwrap();
     }
-    let pre = step(&frame,&device,false,0,1);
-    let decision = one_opening(&pre,0.5,3,7,1,host.hidden_reveal_levels()).unwrap();
-    let births = slot_birth_plan(1,0.5,&decision).unwrap();
-    let selected = vec![vec![coupled::Nomination {slot:0,action:CoupledAction::SubjectPair,strength:1.0}]];
-    let mut rows = [PrepassRow {document:0,host:&mut host,births:&births}];
-    let invalid = vec![vec![selected[0][0], selected[0][0]]];
-    assert!(coupled::open(&pre,&mut state,&frame.reference,&mut rows,&invalid,None,&[]).is_err());
-    assert_eq!(state.revealed_indices()[0], [Some(1),Some(0),None,None,None]);
-
-    let opening = coupled::open(&pre,&mut state,&frame.reference,&mut rows,&selected,None,&[]).unwrap();
-    assert_eq!(opening.reports[0].remasked, [FieldRef {slot:0,field:1}]);
-    assert_eq!(state.revealed_indices()[0], [Some(1),None,None,None,None]);
-    assert_eq!(state.soft_mask().unwrap().present[0], [false,true,true,false,false]);
+    let pre=step(&frame,&device,false,0,1);
+    let births=SlotBirthPlan{first_newborn_id:1,newborn_count:0,birth_level:0.5,
+        next_level:0.25,kind:OpeningKind::Continue,terminal:false,cap_terminal:false};
+    let opening=one_prepass(&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
+    assert_eq!(opening.reports[0].remasked.len(),CHAIN_FIELDS);
+    assert_eq!(opening.reports[0].returned_changed,1);
+    assert_eq!(state.revealed_indices()[0],[Some(1),None,None,None,None]);
+    assert!(host.condition().empty_slots.is_empty());
+    assert!(host.condition().inactive_endpoints.is_empty());
+    assert_eq!(host.condition().values,BTreeMap::from([(FieldRef{slot:0,field:RELATION},1)]));
 }
 
 fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
     threshold:f64,rng:&mut StdRng,mut opening:coupled::Opening)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
     let (report, draw, _) = coupled::refine(step,state,reference,
         &mut [RowCall{document:0,trajectory:0,host,births,rng,revisions:opening.reports.remove(0)}],
-        &opening.releases,threshold,&BTreeSet::new())?.outcomes.remove(0);
+        threshold,&BTreeSet::new())?.outcomes.remove(0);
     Ok((report, draw))
 }
 
 #[test]
 fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (zero,device)=frame(0);
-    let denoiser=revision_head(&device,0.0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let mut rng=StdRng::seed_from_u64(700);
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
@@ -180,7 +142,7 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let decision=one_opening(&initial,1.0,3,7,0,host.hidden_reveal_levels()).unwrap();
     assert_eq!(decision.openings,1);
     let birth=slot_birth_plan(0,1.0,&decision).unwrap();
-    let revisions=one_prepass(&denoiser,&initial,&mut state,&zero.reference,&mut host,&birth).unwrap();
+    let revisions=one_prepass(&initial,&mut state,&zero.reference,&mut host,&birth).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
     let (one,_)=frame(1);
     state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
@@ -191,7 +153,7 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let decision=one_opening(&content,birth.next_level,3,7,1,host.hidden_reveal_levels()).unwrap();
     assert_eq!(decision.openings,2,"the second call opens a registered multi-slot batch");
     let birth=slot_birth_plan(1,birth.next_level,&decision).unwrap();
-    let revisions=one_prepass(&denoiser,&content,&mut state,&one.reference,&mut host,&birth).unwrap();
+    let revisions=one_prepass(&content,&mut state,&one.reference,&mut host,&birth).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
     let (three,_)=frame(3);
     let old=state.revealed_indices()[0];
@@ -207,7 +169,6 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
 #[test]
 fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let (frame,device)=frame(2);
-    let denoiser=revision_head(&device,1.0);
     let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
     // A wrong, previously predicted local EMPTY is an ordinary reachable exposure state.
     let relation=FieldRef{slot:0,field:RELATION};
@@ -227,9 +188,9 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
         openings:0,next_level:0.25,kind:OpeningKind::Continue};
     let birth=slot_birth_plan(2,0.5,&decision).unwrap();
-    let revisions=one_prepass(&denoiser,&content,&mut state,&frame.reference,&mut host,&birth).unwrap();
+    let revisions=one_prepass(&content,&mut state,&frame.reference,&mut host,&birth).unwrap();
     assert_eq!(revisions.reports[0].remasked,[relation]);
-    assert_eq!(state.revealed_indices()[0][RELATION],None);
+    assert_eq!(state.revealed_indices()[0][RELATION],Some(1));
     assert!(host.condition().empty_slots.is_empty());
     assert!(state.soft_mask().is_some());
     let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng,revisions).unwrap();
@@ -243,7 +204,6 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
 #[test]
 fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(){
     let (zero,device)=frame(0);
-    let denoiser=revision_head(&device,0.0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let step=step(&zero,&device,true,0,4);
     let decision=one_opening(&step,1.0,3,7,0,None).unwrap();
@@ -251,7 +211,7 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
     let birth=slot_birth_plan(0,1.0,&decision).unwrap();
     let mut rng=StdRng::seed_from_u64(702);
     let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    let revisions=one_prepass(&denoiser,&step,&mut state,&zero.reference,&mut host,&birth).unwrap();
+    let revisions=one_prepass(&step,&mut state,&zero.reference,&mut host,&birth).unwrap();
     host.append_births(&birth,&mut rng).unwrap();
     let (_,draw)=one_call(&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut rng,revisions).unwrap();
     assert!(draw.is_empty());

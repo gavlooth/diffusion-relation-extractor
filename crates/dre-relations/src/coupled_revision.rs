@@ -1,7 +1,6 @@
-//! Exact repeat penalties on the compact chain and ordered slot programs.
+//! Canonical unit events and their exact scores under a shared circuit condition.
 use super::*;
-use crate::chain_partial::WeightedBranch;
-use std::{borrow::Cow, collections::BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum UnitKind {
@@ -17,16 +16,9 @@ pub enum UnitKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoupledAction {
-    Keep,
     SubjectPair,
     ObjectPair,
     WholeFact,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct RepeatLogMasses {
-    pub event: f64,
-    pub complement: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -34,12 +26,6 @@ pub struct UnitEvent {
     pub slot: usize,
     pub unit: UnitKind,
     pub fields: [FieldEvidence; CHAIN_FIELDS],
-}
-
-#[derive(Clone, Debug)]
-pub struct RepeatPenalty {
-    pub event: UnitEvent,
-    pub strength: f32,
 }
 
 #[derive(Debug)]
@@ -54,32 +40,6 @@ pub struct Grouped {
     pub forward_sweeps: usize,
     #[cfg(test)]
     pub backward_sweeps: usize,
-}
-
-/// Detached log probability ratios for one gold target at one slot.
-#[derive(Clone, Copy, Debug)]
-pub struct StrengthPartitions {
-    gold_log_probability: f64,
-    repeat_log_probability: f64,
-    repeat_given_gold_log_probability: f64,
-}
-
-impl StrengthPartitions {
-    /// Derivative of the single-unit NLL with respect to the repeat penalty.
-    /// Use this value as a constant when differentiating the learned strength.
-    pub fn detached_gradient(&self) -> f64 {
-        self.repeat_given_gold_log_probability.exp() - self.repeat_log_probability.exp()
-    }
-
-    /// Exact single-unit gold NLL for reporting.
-    pub fn single_unit_nll(&self) -> f64 {
-        -self.gold_log_probability
-    }
-}
-
-pub struct WeightedPass {
-    pass: ConditionPass,
-    repeats: Vec<Vec<RepeatPenalty>>,
 }
 
 impl UnitEvent {
@@ -135,248 +95,49 @@ fn intersection(a: &FieldEvidence, b: &FieldEvidence) -> FieldEvidence {
     }
 }
 
-fn contains_value(evidence: &FieldEvidence, value: usize) -> bool {
-    match evidence {
-        FieldEvidence::Hidden => true,
-        FieldEvidence::Values(values) => values.contains(&value),
-        FieldEvidence::EndpointValues(_) => false,
-    }
-}
-
-fn endpoint_points(
-    evidence: &FieldEvidence,
-    endpoint: usize,
-    call: &ChainCall,
-    support: &[PointerEndpoint],
-) -> Vec<PointerEndpoint> {
-    let [_, _, tokens, bytes] = call.byte_dims(endpoint);
-    match evidence {
-        FieldEvidence::Hidden => support
-            .iter()
-            .copied()
-            .filter(|p| p.token < tokens && p.byte_offset < bytes)
-            .collect(),
-        FieldEvidence::Values(values) => support
-            .iter()
-            .copied()
-            .filter(|p| p.token < tokens && p.byte_offset < bytes && values.contains(&p.token))
-            .collect(),
-        FieldEvidence::EndpointValues(points) => points
-            .iter()
-            .copied()
-            .filter(|p| p.token < tokens && p.byte_offset < bytes)
-            .collect(),
-    }
-}
-
-/// Disjointly split the legal positive branch by the first old field that failed
-/// to repeat. The final piece matches every observed old field. Absent sets and
-/// geometry are still the original ones in every piece. Only selected aliases
-/// enter a complement predicate and no joint endpoint table is constructed.
-fn positive_branches(
-    call: &ChainCall,
-    allowed: &[FieldEvidence; CHAIN_FIELDS],
-    repetition: &RepeatPenalty,
-    support: &[PointerEndpoint],
-) -> Option<Vec<WeightedBranch>> {
-    let relation_classes = call.potentials[RELATION].dims()[2];
-    let old = &repetition.event.fields;
-    if repetition.strength == 0.0
-        || !(0..relation_classes)
-            .any(|value| value != call.no_relation && contains_value(&old[RELATION], value))
-        || (1..CHAIN_FIELDS).any(|field| {
-            matches!(&old[field], FieldEvidence::Values(values)
-            if values.iter().all(|&value| value >= call.byte_dims(field - 1)[2]))
-        })
-    {
-        // An EMPTY-only repeat changes the EMPTY leaf and leaves all positive rows alone.
-        return None;
-    }
-    let mut prefix = allowed.clone();
-    let mut pieces = Vec::new();
-    for (field, old_field) in old.iter().enumerate() {
-        if matches!(old_field, FieldEvidence::Hidden) {
-            continue;
-        }
-        let mut fields = prefix.clone();
-        let excluded_points = if field == RELATION {
-            fields[field] = FieldEvidence::Values(
-                (0..relation_classes)
-                    .filter(|&value| {
-                        contains_value(&prefix[field], value) && !contains_value(old_field, value)
-                    })
-                    .collect(),
-            );
-            None
-        } else {
-            let points = endpoint_points(old_field, field - 1, call, support);
-            Some((field, points.into_iter().collect()))
-        };
-        pieces.push(WeightedBranch {
-            fields,
-            excluded_points,
-            log_weight: 0.0,
-        });
-        let matching = intersection(&prefix[field], old_field);
-        prefix[field] = if field == RELATION {
-            matching
-        } else {
-            FieldEvidence::EndpointValues(endpoint_points(&matching, field - 1, call, support))
-        };
-    }
-    if repetition.strength.is_finite() {
-        pieces.push(WeightedBranch {
-            fields: prefix,
-            excluded_points: None,
-            log_weight: -repetition.strength,
-        });
-    }
-    Some(pieces)
-}
-
-pub(crate) fn weighted_inputs(
-    call: &ChainCall,
-    evidence: &[ChainEvidence],
-    condition: &[ChainEvidence],
-    banks: &[FieldBank; CHAIN_FIELDS],
-    repeats: &[Vec<RepeatPenalty>],
-    reuse: Option<[Option<&ChainInputs>; CHAIN_FIELDS]>,
-) -> ChainInputs {
-    if repeats.iter().all(Vec::is_empty) {
-        return call.inputs_with(evidence, condition, banks, reuse, None);
-    }
-    let (documents, slots, _) = call.dims();
-    let mut empty_shift = vec![0.0; documents * slots];
-    let branches = evidence
-        .iter()
-        .zip(repeats)
-        .enumerate()
-        .map(|(document, (evidence, repeats))| {
-            let mut slots_for_doc: Vec<Option<Vec<WeightedBranch>>> =
-                (0..evidence.fields.len()).map(|_| None).collect();
-            if repeats.is_empty() {
-                return slots_for_doc;
-            }
-            let mut support = call
-                .endpoint_coordinates(document)
-                .into_iter()
-                .map(|(point, _)| point)
-                .collect::<Vec<_>>();
-            support.push(PointerEndpoint {
-                token: call.byte_dims(0)[2] - 1,
-                byte_offset: 0,
-            });
-            for repetition in repeats {
-                let slot = repetition.event.slot;
-                let old = &repetition.event.fields;
-                let repeats_empty = contains_value(&old[RELATION], call.no_relation)
-                    && (1..CHAIN_FIELDS)
-                        .all(|field| contains_value(&old[field], call.byte_dims(field - 1)[2]));
-                if repeats_empty {
-                    empty_shift[document * slots + slot] = -repetition.strength;
-                }
-                slots_for_doc[slot] =
-                    positive_branches(call, &evidence.fields[slot], repetition, &support);
-            }
-            slots_for_doc
-        })
-        .collect::<Vec<_>>();
-    let has_program = branches.iter().flatten().any(Option::is_some);
-    let mut inputs = call.inputs_with(
-        evidence,
-        condition,
-        banks,
-        reuse,
-        has_program.then_some(branches.as_slice()),
-    );
-    if empty_shift.iter().any(|shift| *shift != 0.0) {
-        let device = call.gates.device();
-        inputs.empty =
-            inputs.empty + crate::plan::float(empty_shift, [documents, slots, 1], &device);
-    }
-    inputs
-}
-
-impl WeightedPass {
-    pub fn new(
-        call: &ChainCall,
-        evidence: &[ChainEvidence],
-        repeats: &[Vec<RepeatPenalty>],
-    ) -> Self {
-        assert_eq!(repeats.len(), evidence.len());
-        let compact = call.compact_evidence(evidence);
-        let call = call.without_autodiff().conditioned_bytes(&compact);
-        let repeats = repeats
-            .iter()
-            .enumerate()
-            .map(|(document, repeats)| {
-                let mut used = BTreeSet::new();
-                repeats
-                    .iter()
-                    .map(|repeat| {
-                        assert!(repeat.strength.is_finite() && repeat.strength >= 0.0);
-                        assert!(
-                            repeat.event.slot < compact[document].fields.len()
-                                && used.insert(repeat.event.slot)
-                        );
-                        assert!(
-                            repeat
-                                .event
-                                .fields
-                                .iter()
-                                .any(|field| !matches!(field, FieldEvidence::Hidden))
-                        );
-                        RepeatPenalty {
-                            event: repeat.event.compact(&call, document),
-                            strength: repeat.strength,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let mut pass = ConditionPass::new(call, &compact, &compact, &repeats);
-        if matches!(&compact, Cow::Owned(_)) {
-            pass.physical_condition = Some(evidence.to_vec());
-        }
-        Self { pass, repeats }
-    }
-
+impl ConditionPass {
+    /// The condition partition of each document on this pass.
     pub fn log_evidence(&self) -> Tensor<1> {
-        self.pass.forward.log_evidence.clone()
+        self.forward.log_evidence.clone()
     }
 
-    pub fn sample_weighted(&self, uniforms: &ChainUniforms) -> ChainSample {
-        self.pass.call.sample(&self.pass, uniforms)
-    }
-
-    pub fn canonical_marginals(
-        &self,
-        reference: &FieldReference,
-    ) -> Result<CanonicalFieldMarginals, String> {
-        self.pass.canonical_marginals(reference)
-    }
-
-    pub fn relation_marginals(&self) -> Tensor<3> {
-        self.pass.relation_marginals()
-    }
-
-    pub fn token_marginals(&self) -> FieldMarginals {
-        self.pass.token_marginals()
-    }
-
-    pub fn role_slot_queries(
-        &self,
-        document: usize,
-        targets: &[SlotRoleQuery],
-        laws: &[SlotQuery],
-    ) -> SlotAnswers {
-        self.pass.call.role_slot_queries_with_repeats(
-            &self.pass,
-            document,
-            targets,
-            laws,
-            &self.repeats[document],
-        )
+    /// Log probability of each alternative's joint event, one value per document.
+    /// The condition and its leaf banks stay fixed for every alternative.
+    pub fn joint_log_probabilities(&self, alternatives: &[Vec<Vec<UnitEvent>>]) -> Vec<Vec<f64>> {
+        let normalizers = host(self.log_evidence());
+        let intrinsic = self.call.intrinsic();
+        alternatives
+            .iter()
+            .map(|alternative| {
+                let events = self.compact_events(alternative);
+                if events.iter().all(Vec::is_empty) {
+                    return vec![0.0; events.len()];
+                }
+                let mut evidence = self.condition.clone();
+                for (row, events) in evidence.iter_mut().zip(&events) {
+                    for event in events {
+                        event.apply(row);
+                    }
+                }
+                let inputs = self.replaced_inputs(&evidence);
+                let joint = likelihood_forward(
+                    &inputs,
+                    &intrinsic,
+                    &self.transfer,
+                    Some(self.forward.log_normalisers.clone()),
+                );
+                host(joint.log_evidence)
+                    .into_iter()
+                    .zip(&normalizers)
+                    .zip(&events)
+                    .map(
+                        |((joint, base), events)| {
+                            if events.is_empty() { 0.0 } else { joint - base }
+                        },
+                    )
+                    .collect()
+            })
+            .collect()
     }
 
     /// Normalized log probability of each event with the other proposals free.
@@ -388,74 +149,8 @@ impl WeightedPass {
         self.alternatives(&events)
     }
 
-    /// Event and complement log probabilities before applying repeat penalties.
-    /// The complement is contracted from disjoint legal branches, including when
-    /// only one outcome has support.
-    pub fn repeat_log_masses(&self, proposals: &[Vec<UnitEvent>]) -> Vec<Vec<RepeatLogMasses>> {
-        assert!(self.repeats.iter().all(Vec::is_empty));
-        let pass = &self.pass;
-        let events = self.compact_events(proposals);
-        if events.iter().all(Vec::is_empty) {
-            return vec![vec![]; events.len()];
-        }
-        let mut selected = BTreeSet::new();
-        let mut evidence = pass.condition.clone();
-        let exclude = events
-            .iter()
-            .zip(&mut evidence)
-            .map(|(events, evidence)| {
-                let mut used = BTreeSet::new();
-                events
-                    .iter()
-                    .map(|event| {
-                        assert!(used.insert(event.slot), "use one repeat event per slot");
-                        selected.insert(event.slot);
-                        event.apply(evidence);
-                        // An infinite internal penalty drops the matching positive and EMPTY branches.
-                        RepeatPenalty {
-                            event: event.clone(),
-                            strength: f32::INFINITY,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let complement = weighted_inputs(
-            &pass.call,
-            &pass.condition,
-            &pass.condition,
-            pass.banks.as_ref().expect("query has slots"),
-            &exclude,
-            Some([Some(&pass.inputs); CHAIN_FIELDS]),
-        );
-        let (_, width) = pass.inputs.dims();
-        let slots = vec![selected.into_iter().collect::<Vec<_>>(); 2];
-        let (log_z, scores) = self.replacements(
-            &pass.forward,
-            pass.right(),
-            &[self.replaced_inputs(&evidence), complement],
-            &slots,
-        );
-        events
-            .iter()
-            .enumerate()
-            .map(|(document, events)| {
-                events
-                    .iter()
-                    .map(|event| {
-                        let row = document * width + event.slot;
-                        RepeatLogMasses {
-                            event: scores[0][row] - log_z[document],
-                            complement: scores[1][row] - log_z[document],
-                        }
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-
     fn compact_events(&self, proposals: &[Vec<UnitEvent>]) -> Vec<Vec<UnitEvent>> {
-        let pass = &self.pass;
+        let pass = self;
         assert_eq!(proposals.len(), pass.condition.len());
         proposals
             .iter()
@@ -473,7 +168,7 @@ impl WeightedPass {
     }
 
     fn replaced_inputs(&self, evidence: &[ChainEvidence]) -> ChainInputs {
-        let pass = &self.pass;
+        let pass = self;
         let reuse = std::array::from_fn(|field| {
             evidence
                 .iter()
@@ -487,12 +182,10 @@ impl WeightedPass {
                 })
                 .then_some(&pass.inputs)
         });
-        weighted_inputs(
-            &pass.call,
+        pass.call.inputs_with(
             evidence,
             &pass.condition,
             pass.banks.as_ref().expect("query has slots"),
-            &self.repeats,
             Some(reuse),
         )
     }
@@ -504,7 +197,7 @@ impl WeightedPass {
         variants: &[ChainInputs],
         slots: &[Vec<usize>],
     ) -> (Vec<f64>, Vec<Vec<f64>>) {
-        self.pass.replacement_partitions(
+        self.replacement_partitions(
             forward,
             right,
             variants,
@@ -514,7 +207,7 @@ impl WeightedPass {
     }
 
     pub fn grouped_alone_and_dependence(&self, proposals: &[Vec<UnitEvent>]) -> Grouped {
-        let pass = &self.pass;
+        let pass = self;
         #[cfg(test)]
         let (forward_before, backward_before) = crate::chain_kernels::sweep_counts();
         assert_eq!(proposals.len(), pass.condition.len());
@@ -623,8 +316,7 @@ impl WeightedPass {
     /// Score alternate proposals for one slot without treating them as one event.
     fn alternatives(&self, compact: &[Vec<UnitEvent>]) -> Vec<Vec<f64>> {
         let (inputs, slots, at) = self.alternate_inputs(compact, false);
-        let (log_z, scores) =
-            self.replacements(&self.pass.forward, self.pass.right(), &inputs, &slots);
+        let (log_z, scores) = self.replacements(&self.forward, self.right(), &inputs, &slots);
         at.into_iter()
             .enumerate()
             .map(|(document, rows)| {
@@ -641,7 +333,7 @@ impl WeightedPass {
         inputs: ChainInputs,
         alone: &[Vec<f64>],
     ) -> Vec<Vec<f64>> {
-        let pass = &self.pass;
+        let pass = self;
         let intrinsic = pass.call.intrinsic();
         let joint = likelihood_forward(
             &inputs,
@@ -670,7 +362,7 @@ impl WeightedPass {
         compact: &[Vec<UnitEvent>],
         omit: bool,
     ) -> (Vec<ChainInputs>, Vec<Vec<usize>>, Vec<Vec<(usize, usize)>>) {
-        let pass = &self.pass;
+        let pass = self;
         let (_, width) = pass.inputs.dims();
         let mut evidence: Vec<Vec<ChainEvidence>> = Vec::new();
         let mut slots: Vec<BTreeSet<usize>> = Vec::new();
@@ -718,68 +410,80 @@ impl WeightedPass {
             at,
         )
     }
+}
 
-    /// Get each selected unit's gold, repeat, and joint masses by replacing its
-    /// slot against the current weighted prefix and suffix. Gold events in other
-    /// slots stay out of each ratio. A zero-mass gold event (including a conflict
-    /// with a supplied value) has no strength target.
-    pub fn strength_partitions(
+impl ChainCall {
+    /// Score each old held event with just that scope released. A single pinned
+    /// sweep supplies the prefix and suffix for every replacement slot.
+    pub fn held_scope_log_probabilities(
         &self,
-        paired: &[Vec<(UnitEvent, UnitEvent)>],
-    ) -> Vec<Vec<Option<StrengthPartitions>>> {
-        let pass = &self.pass;
-        assert_eq!(paired.len(), pass.condition.len());
-        if paired.iter().all(Vec::is_empty) {
-            return vec![vec![]; paired.len()];
+        evidence: &[ChainEvidence],
+        scopes: &[Vec<HeldScope>],
+    ) -> Result<Vec<Vec<f64>>, String> {
+        if scopes.len() != self.documents().len() || evidence.len() != scopes.len() {
+            return Err("held revision scopes must follow circuit document order".into());
         }
-        let (_, width) = pass.inputs.dims();
-        let mut selected = BTreeSet::new();
-        let mut evidence = std::array::from_fn::<_, 3, _>(|_| pass.condition.clone());
-        for (document, events) in paired.iter().enumerate() {
-            let mut used = BTreeSet::new();
-            for (repeat, gold) in events {
-                assert_eq!(repeat.slot, gold.slot);
-                assert!(gold.slot < pass.call.counts[document]);
-                assert!(used.insert(gold.slot), "use one strength target per slot");
-                selected.insert(gold.slot);
-                let repeat = repeat.compact(&pass.call, document);
-                let gold = gold.compact(&pass.call, document);
-                repeat.apply(&mut evidence[0][document]);
-                gold.apply(&mut evidence[1][document]);
-                repeat.apply(&mut evidence[2][document]);
-                gold.apply(&mut evidence[2][document]);
+        if scopes.iter().all(Vec::is_empty) {
+            return Ok(vec![vec![]; scopes.len()]);
+        }
+        let pass = self.condition_pass(evidence);
+        let mut variants = std::array::from_fn::<_, 3, _>(|_| pass.condition.clone());
+        let mut slots: [BTreeSet<usize>; 3] = Default::default();
+        let layer = |fields: &[bool; CHAIN_FIELDS]| {
+            let subject = fields[1..3].contains(&true);
+            let object = fields[3..5].contains(&true);
+            if fields[0] || (subject && object) {
+                2
+            } else if subject {
+                0
+            } else {
+                1
+            }
+        };
+        for (document, events) in scopes.iter().enumerate() {
+            let mut seen: [BTreeSet<usize>; 3] = Default::default();
+            for event in events {
+                let kind = layer(&event.fields);
+                let Some(held) = variants[kind][document].fields.get_mut(event.slot) else {
+                    return Err("held revision scope is outside the materialized slots".into());
+                };
+                if !event.fields.contains(&true) || !seen[kind].insert(event.slot) {
+                    return Err(
+                        "held revision scope must be nonempty and unique within its slot and role"
+                            .into(),
+                    );
+                }
+                for (field, &release) in held.iter_mut().zip(&event.fields) {
+                    if release {
+                        if matches!(field, FieldEvidence::Hidden) {
+                            return Err("held revision scope contains a hidden field".into());
+                        }
+                        *field = FieldEvidence::Hidden;
+                    }
+                }
+                slots[kind].insert(event.slot);
             }
         }
-        let variants = evidence
+        let inputs = variants
             .each_ref()
-            .map(|evidence| self.replaced_inputs(evidence));
-        let slots = vec![selected.into_iter().collect::<Vec<_>>(); variants.len()];
-        let (normalizers, masses) =
-            self.replacements(&pass.forward, pass.right(), &variants, &slots);
-        let [repeat, gold, overlap] = masses.as_slice() else {
-            unreachable!("repeat, gold and overlap were contracted");
-        };
-        paired
-            .iter()
-            .enumerate()
-            .map(|(document, events)| {
-                events
-                    .iter()
-                    .map(|(_, target)| {
-                        let row = document * width + target.slot;
-                        let gold_mass = gold[row];
-                        let normalizer = normalizers[document];
-                        (gold_mass.is_finite() && normalizer.is_finite()).then(|| {
-                            StrengthPartitions {
-                                gold_log_probability: gold_mass - normalizer,
-                                repeat_log_probability: repeat[row] - normalizer,
-                                repeat_given_gold_log_probability: overlap[row] - gold_mass,
-                            }
-                        })
-                    })
-                    .collect()
-            })
-            .collect()
+            .map(|variant| pass.replaced_inputs(variant));
+        let slots = slots.map(|set| set.into_iter().collect::<Vec<_>>());
+        let (pinned, released) = pass.replacements(&pass.forward, pass.right(), &inputs, &slots);
+        let (_, width) = pass.inputs.dims();
+        scopes.iter().enumerate().map(|(document, events)| {
+            events.iter().map(|event| {
+                let reduced = released[layer(&event.fields)][document * width + event.slot];
+                let log_p = pinned[document] - reduced;
+                let precision = f64::from(f32::EPSILON)
+                    * (1.0 + pinned[document].abs().max(reduced.abs()))
+                    * (1.0 + (pass.call.counts[document] * CHAIN_FIELDS) as f64);
+                if !reduced.is_finite() || !(log_p.is_finite() || log_p == f64::NEG_INFINITY)
+                    || log_p > precision {
+                    return Err(format!("invalid held revision log probability {log_p} for document {document}, slot {}", event.slot));
+                }
+                Ok(log_p.min(0.0))
+            }).collect()
+        }).collect()
     }
 }
 

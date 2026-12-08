@@ -54,12 +54,12 @@ fn exact_joint_defers_dependent_singletons_with_a_kept_prediction() {
     let state = fixture(4, &[(a,1)], &[b,c,d]);
     let joint = Joint { vars: vec![b,c,d], table: (1..=2).flat_map(|x| (1..=2).map(move |y| (vec![x,y,x],0.25))).collect() };
     let value = |_| FieldValue::Value(1);
-    let marks = CoupledMarks::new(&state, &draw(4), &plan(4,0.5), CallReport::default(), &[], value).unwrap();
+    let marks = CoupledMarks::new(&state, &draw(4), &plan(4,0.5), CallReport::default(), value).unwrap();
     let candidates = marks.rank(4, vec![-0.5,-0.01,-0.5], value).unwrap();
     let fields = candidates.dependence_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
     let deltas = joint.delta(&fields, |_| 1);
     assert!((deltas[1]-2f64.ln()).abs()<1e-12 && deltas[0].abs()<1e-12 && (deltas[2]-2f64.ln()).abs()<1e-12);
-    let report = candidates.plan_commit(&deltas, TAU, &[], value).unwrap();
+    let report = candidates.plan_commit(&deltas, TAU, value).unwrap();
     assert!(report.remasked.is_empty());
     assert_eq!(report.committed, [(c, FieldValue::Value(1))]);
     assert_eq!(report.deferred, 2);
@@ -72,11 +72,11 @@ fn grouped_marks_send_only_the_highest_confidence_due_proposal_per_slot() {
     state.reveal_levels[b1.slot][b1.field] = 0.1;
     let value = |_| FieldValue::Value(1);
     let sample = draw(2);
-    let marks = CoupledMarks::new(&state, &sample, &plan(2,0.5), CallReport::default(), &[], value).unwrap();
+    let marks = CoupledMarks::new(&state, &sample, &plan(2,0.5), CallReport::default(), value).unwrap();
     let candidates = marks.rank(2, vec![-0.5,-0.2,-0.2,-0.1], value).unwrap();
     let fields = candidates.dependence_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
     assert_eq!(fields, [b0,a1]);
-    let report = candidates.plan_commit(&[0.9,0.0], TAU, &[], value).unwrap();
+    let report = candidates.plan_commit(&[0.9,0.0], TAU, value).unwrap();
     assert_eq!((report.due,report.candidates,report.deferred),(4,2,3));
     assert_eq!(report.committed,[(a1,FieldValue::Value(1))]);
     assert_eq!(report.dependence_sum,0.9);
@@ -85,10 +85,10 @@ fn grouped_marks_send_only_the_highest_confidence_due_proposal_per_slot() {
         assert_eq!(state.value(field),None);
         assert_eq!(state.reveal_level(field),1.0);
     }
-    let marks = CoupledMarks::new(&state, &sample, &plan(2,0.0), CallReport::default(), &[], value).unwrap();
+    let marks = CoupledMarks::new(&state, &sample, &plan(2,0.0), CallReport::default(), value).unwrap();
     let candidates = marks.rank(2, vec![], value).unwrap();
     assert!(candidates.dependence_marks().is_empty());
-    let last = candidates.plan_commit(&[], TAU, &[], value).unwrap();
+    let last = candidates.plan_commit(&[], TAU, value).unwrap();
     assert_eq!(last.committed.iter().map(|&(field,_)|field).collect::<Vec<_>>(),[a0,a2,b0,b1]);
 }
 

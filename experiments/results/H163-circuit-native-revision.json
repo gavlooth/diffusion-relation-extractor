@@ -1,0 +1,278 @@
+[
+  {
+    "id": "H163-circuit-native-revision",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "b06816ed56fea140c3ea10cdc0dd9da85e7d31ca19107a6ec9aef656f2b51284",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "437dd13af501126eb9ff7a87b7035e4343133e64",
+    "entry_sha256": "ce63f4989dd1da4e816d112a677af617247e995b2074d16aadccc6b0edbb1a79",
+    "report_inventory": {
+      "control": {
+        "sha256": "5e6f1b9d7a36931650ec6479acd37c375965ddbc2ab4a12f5852a6f8c1cd9a7d",
+        "evaluator_sha256": "a94d4ce0fb01967a376a80f1c2ffc4d71515b732ea99af0ba7a0e8cae6e129a1",
+        "model_sha256": "13462c873d232db02d1dc9467f065b1925d92d9c6da7cf778e0abdc2a9656432",
+        "cohort_sha256": "b06816ed56fea140c3ea10cdc0dd9da85e7d31ca19107a6ec9aef656f2b51284"
+      },
+      "treatment": {
+        "sha256": "a845df299da3b8ddac03a55c88bd72d59aa5cfa41f65bf11e24b9406c8deff3c",
+        "evaluator_sha256": "f01ad6dd1344fad6a0ca46093ad419b7f2f9e3fb1b99e77727eaae2e949235b1",
+        "model_sha256": "43b4948678747ad8194fff007784285042970e017da9d4748a36e7fac1201de2",
+        "cohort_sha256": "b06816ed56fea140c3ea10cdc0dd9da85e7d31ca19107a6ec9aef656f2b51284"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-12-08T12:34:11.516Z"
+  },
+  {
+    "id": "H163-circuit-native-revision",
+    "test_index": 1,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:conditional_contract_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "437dd13af501126eb9ff7a87b7035e4343133e64",
+    "entry_sha256": "ce63f4989dd1da4e816d112a677af617247e995b2074d16aadccc6b0edbb1a79",
+    "report_inventory": {
+      "control": {
+        "sha256": "1983829c1e1eb036ad7274c580e1cbbe906ff4ba0dfc7d3ad3bda02d30ab1099",
+        "evaluator_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5",
+        "model_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5",
+        "cohort_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5"
+      },
+      "treatment": {
+        "sha256": "1983829c1e1eb036ad7274c580e1cbbe906ff4ba0dfc7d3ad3bda02d30ab1099",
+        "evaluator_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5",
+        "model_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5",
+        "cohort_sha256": "6509842dae080cac47d111953262cadf8c795f3a4036c288cdccca6b894d66d5"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-1/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-1/treatment/report.json"
+    },
+    "decided_at": "2026-12-08T12:57:18.030Z"
+  },
+  {
+    "id": "H163-circuit-native-revision",
+    "test_index": 2,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] stage:score_gain_per_trajectory_call: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+    "n_documents": 12,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "stage:score_gain_per_trajectory_call",
+        "sources": [],
+        "direction": "up",
+        "control": 0.5774843619440561,
+        "treatment": 0.28891402479049305,
+        "point_estimate": -0.288570337153563,
+        "ci95": [
+          -0.48209030188768986,
+          -0.12549434360381642
+        ],
+        "n_documents": 12,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "stage:invalid_accepted_comparisons",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 12,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "437dd13af501126eb9ff7a87b7035e4343133e64",
+    "entry_sha256": "ce63f4989dd1da4e816d112a677af617247e995b2074d16aadccc6b0edbb1a79",
+    "report_inventory": {
+      "control": {
+        "sha256": "cd27b6c71d3e506fab2b4559fcb3da57b99335a2aab04e94baef60108659cc0b",
+        "evaluator_sha256": "50fe3f3cf987fbedb68826bfa745ec764db28491f9c723e3516109400f063070",
+        "model_sha256": "63ceb25a1863af78641a09a1bec969c547879b65476758dfbac79cdd511f1ad1",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      },
+      "treatment": {
+        "sha256": "185171539bd8de7d10b6705854e61c0168286eac051b4dac575d2d89d67bde66",
+        "evaluator_sha256": "50fe3f3cf987fbedb68826bfa745ec764db28491f9c723e3516109400f063070",
+        "model_sha256": "63ceb25a1863af78641a09a1bec969c547879b65476758dfbac79cdd511f1ad1",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-2/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-2/treatment/report.json"
+    },
+    "decided_at": "2026-12-08T13:07:05.224Z"
+  },
+  {
+    "id": "H163-circuit-native-revision",
+    "test_index": 3,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] stage:score_gain_per_trajectory_call: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+    "n_documents": 12,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "stage:score_gain_per_trajectory_call",
+        "sources": [],
+        "direction": "up",
+        "control": 0.5914552771420795,
+        "treatment": 0.3427630941246471,
+        "point_estimate": -0.24869218301743234,
+        "ci95": [
+          -0.5156690269757134,
+          -0.03437462585157037
+        ],
+        "n_documents": 12,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "stage:invalid_accepted_comparisons",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 12,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "437dd13af501126eb9ff7a87b7035e4343133e64",
+    "entry_sha256": "ce63f4989dd1da4e816d112a677af617247e995b2074d16aadccc6b0edbb1a79",
+    "report_inventory": {
+      "control": {
+        "sha256": "db209a55ab4dd47551205a47b5b3f4f853bd9436fe1f700dacc36ebc478af58a",
+        "evaluator_sha256": "50fe3f3cf987fbedb68826bfa745ec764db28491f9c723e3516109400f063070",
+        "model_sha256": "063886ca417625ea02fa4db948d3ad0b4d033a29c288a9592391974ad97f0aae",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      },
+      "treatment": {
+        "sha256": "a4b4bf305e628457e62e44d383c7fb700f7aac76661d90016a066f93d9292eb2",
+        "evaluator_sha256": "50fe3f3cf987fbedb68826bfa745ec764db28491f9c723e3516109400f063070",
+        "model_sha256": "063886ca417625ea02fa4db948d3ad0b4d033a29c288a9592391974ad97f0aae",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-3/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/work/h163-validation.NWlbHhZz/.git/runner-results/H163-circuit-native-revision/test-3/treatment/report.json"
+    },
+    "decided_at": "2026-12-08T13:11:52.932Z"
+  }
+]

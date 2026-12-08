@@ -929,17 +929,6 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let grads=GradientsParams::from_grads(count_nll.backward(),&head);
     let residual=host(grads.get::<2>(head.count_output.weight.id).expect("trusted pre-birth count reaches residual weights"));
     assert!(residual.iter().all(|v|v.is_finite()) && residual.iter().any(|&v|v!=0.0));
-    let predictions=head.revision_for_owners(&plain,&plain_state,&[0,1],&[prior.clone()]).unwrap();
-    let loss=(predictions.gains.clone() - Tensor::<2>::ones([2,3],&device)).square().sum()
-        + predictions.strengths.sum();
-    let grads=loss.backward();
-    assert!(pre.hidden.grad(&grads).is_none());
-    let grads=GradientsParams::from_grads(grads,&head);
-    assert!(grads.get::<2>(head.revision_out.weight.id).is_some());
-    let bias=host(grads.get::<1>(head.revision_out.bias.as_ref().unwrap().id).unwrap());
-    assert_eq!(&bias[..3],&[-4.0;3]);
-    assert_eq!(&bias[3..],&[1.0;3]);
-    assert!(grads.get::<2>(head.count_output.weight.id).is_none());
 }
 
 /// T09 keeps the original full target, weighting only the forward survivors' hidden
@@ -1871,11 +1860,10 @@ fn detached_natural_stop_parks_for_one_attached_terminal_draw_cpu(){
     }).expect("one own document with a late sampled level");
     let relations=Tensor::<2>::zeros([fixture.config.ontology.labels.len(),fixture.config.denoiser.hidden],&device);
     TERMINAL_REPLAY.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
-    let objective=fixture.run(vec![vec![0]],1,16,relations,29);
+    fixture.run(vec![vec![0]],1,16,relations,29);
     let transitions=TERMINAL_REPLAY.with(|trace|trace.borrow_mut().take().unwrap());
     assert_eq!(transitions.len(),2,"one detached park and one attached terminal draw: {transitions:?}");
     assert!(!transitions[0].0 && transitions[1].0);
     assert_eq!(transitions[0].1,transitions[1].1);
     assert!(transitions[0].1.level>0.0);
-    assert!(objective.denoising_metrics[DenoisingMetric::RevisionInterventions as usize]>0.0);
 }

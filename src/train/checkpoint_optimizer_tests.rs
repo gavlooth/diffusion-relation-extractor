@@ -85,6 +85,7 @@ fn optimizer_training_resume_requires_checked_members_and_matching_cursor() {
     let verified = publish(&manifest);
     let error = verified_training_resume(&root,&verified).unwrap_err().to_string();
     assert!(error.contains("current model identity"),"{error}");
+    manifest.ablation_switches.insert("model".into(), crate::config::TRIPLET_MODEL.into());
     for missing in [OPTIMIZER_FILE,RESUME_FILE] {
         let mut incomplete = manifest.clone(); incomplete.files.retain(|entry|entry.file != missing);
         assert!(verified_training_resume(&root,&publish(&incomplete)).unwrap_err().to_string().contains("missing checksum"));

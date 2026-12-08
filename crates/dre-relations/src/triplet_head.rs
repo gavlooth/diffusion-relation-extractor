@@ -2,9 +2,8 @@
 //! masked state gives, for every slot, the Eq.(10) potentials of its five fields, the Eq.(11)
 //! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
 //! evidence of hidden fields. The chain circuit
-//! (`chain_circuit`) reads these outputs. The revision head reads the current slot state
-//! to choose a unit to reopen and a soft penalty for repeating its previous values.
-use std::{collections::BTreeMap,sync::Arc};
+//! (`chain_circuit`) reads these outputs.
+use std::sync::Arc;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -12,10 +11,9 @@ use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
-use crate::chain_circuit::{CHAIN_FIELDS,ChainDocument,ConditionPass,ProjectedChainSource,RELATION};
+use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,ProjectedChainSource};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
-use crate::coupled_revision::CoupledAction;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
 use crate::count_features::{COUNT_CONDITIONING_WIDTH,COUNT_GROUPS,COUNT_SCALARS,COUNT_SCALAR_GROUPS,CountContext,StateMeasures,count_conditioning,count_relation_features,count_scalars,state_measures};
@@ -101,140 +99,6 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
-const REVISION_FEATURES: usize = 4 * CHAIN_FIELDS + 5;
-
-/// Output order for both the signed gains and the repeat penalties.
-pub const REVISION_ACTIONS: [CoupledAction; 3] = [
-    CoupledAction::SubjectPair,
-    CoupledAction::ObjectPair,
-    CoupledAction::WholeFact,
-];
-
-#[derive(Debug, Clone)]
-pub struct RevisionPredictions {
-    /// Signed expected gains, with one row per requested physical owner.
-    pub gains: Tensor<2>,
-    /// Nonnegative penalties on repeating the old values, in the same order as the gains.
-    pub strengths: Tensor<2>,
-}
-
-pub fn legal_revision_actions(state: &MaskedState, owner: usize) -> [bool; REVISION_ACTIONS.len()] {
-    if state.reference().owner_slot(owner).is_none() {
-        return [false; REVISION_ACTIONS.len()];
-    }
-    let supplied = state.supplied_indices()[owner];
-    let revealed = state.revealed_indices()[owner];
-    let held = std::array::from_fn::<_, CHAIN_FIELDS, _>(|field| {
-        supplied[field].is_none() && revealed[field].is_some()
-    });
-    let positive_relation = supplied[RELATION].or(revealed[RELATION])
-        .is_some_and(|relation| relation != state.no_relation);
-    [
-        positive_relation && (held[1] || held[2]),
-        positive_relation && (held[3] || held[4]),
-        held.into_iter().any(|held| held),
-    ]
-}
-
-pub fn select_coupled_action(
-    gains: [f32; REVISION_ACTIONS.len()],
-    legal: [bool; REVISION_ACTIONS.len()],
-) -> Result<CoupledAction, String> {
-    let mut best = CoupledAction::Keep;
-    let mut best_gain = 0.0;
-    for (action, (gain, legal)) in REVISION_ACTIONS.into_iter().zip(gains.into_iter().zip(legal)) {
-        if !legal { continue; }
-        if !gain.is_finite() { return Err("nonfinite coupled revision gain".into()); }
-        if gain > best_gain {
-            best = action;
-            best_gain = gain;
-        }
-    }
-    Ok(best)
-}
-
-fn complete_held_fact(state:&MaskedState,owner:usize,no_relation:usize)->Option<[usize;CHAIN_FIELDS]> {
-    let [Some(relation),Some(ss),Some(se),Some(os),Some(oe)]=state.owner_conditioning(owner) else{return None;};
-    if relation==no_relation {return None;}
-    let bytes=state.reference().boundaries(owner);
-    let (ss,se,os,oe)=(*bytes.get(ss)?,*bytes.get(se)?,*bytes.get(os)?,*bytes.get(oe)?);
-    (ss<se&&os<oe).then_some([relation,ss,se,os,oe])
-}
-
-/// Number of complete slots holding the same directed fact within each document.
-fn canonical_fact_multiplicities(documents:&[ChainDocument],state:&MaskedState,queries:usize,no_relation:usize)->Vec<f32> {
-    let mut feature=vec![0.0;state.owners()];
-    for document in documents {
-        let facts=document.slots.iter().filter_map(|&slot|{
-            let owner=document.row*queries+slot;
-            complete_held_fact(state,owner,no_relation).map(|key|(owner,key))
-        }).collect::<Vec<_>>();
-        let mut multiplicity=BTreeMap::new();
-        for &(_,key) in &facts {*multiplicity.entry(key).or_insert(0usize)+=1;}
-        for (owner,key) in facts {feature[owner]=multiplicity[&key] as f32;}
-    }
-    feature
-}
-
-fn revision_features(
-    step: &TripletStep, state: &MaskedState, owners: &[usize], priors: &[CountPriorInput],
-) -> Result<Tensor<2>, String> {
-    let [batch, queries, hidden] = step.hidden.dims();
-    let slots = batch * queries;
-    if slots != state.owners() || owners.windows(2).any(|pair| pair[0] >= pair[1])
-        || owners.iter().any(|&owner| !legal_revision_actions(state, owner).into_iter().any(|legal| legal))
-    {
-        return Err("revision owners must be distinct, increasing, and eligible in the slot layout".into());
-    }
-    let contexts = priors.iter().map(|prior| ((prior.row, prior.document), prior.context))
-        .collect::<BTreeMap<_, _>>();
-    if contexts.len() != priors.len() {
-        return Err("duplicate revision document context".into());
-    }
-    let counts = canonical_fact_multiplicities(step.call.documents(), state, queries, step.no_relation);
-    let mut supplied = Vec::with_capacity(owners.len() * CHAIN_FIELDS);
-    let mut scalar = Vec::with_capacity(owners.len() * (REVISION_FEATURES - 4 * CHAIN_FIELDS));
-    for &owner in owners {
-        let reference = state.reference();
-        let document = reference.owner_document(owner).ok_or("revision owner has no source document")?;
-        let context = contexts.get(&document).ok_or("revision owner has no document context")?;
-        if !(0.0..=1.0).contains(&context.level) {
-            return Err("invalid noise level for revision".into());
-        }
-        supplied.extend(state.supplied_indices()[owner].iter().map(|value| u8::from(value.is_some()) as f32));
-        let observed = state.owner_conditioning(owner);
-        let bytes = reference.boundaries(owner);
-        let length = reference.source_byte_length(owner);
-        let span_width = |start: usize, end: usize| {
-            if length == 0 { return 0.0; }
-            match (observed[start].and_then(|at| bytes.get(at)), observed[end].and_then(|at| bytes.get(at))) {
-                (Some(&start), Some(&end)) => ((end as f64 - start as f64) / length as f64) as f32,
-                _ => 0.0,
-            }
-        };
-        scalar.extend([
-            counts[owner], span_width(1, 2), span_width(3, 4), context.level as f32,
-            (context.call as f64).ln_1p() as f32,
-        ]);
-    }
-
-    let device = step.hidden.device().without_autodiff();
-    let rows = owners.len();
-    let at = int(owners.iter().map(|&owner| owner as i32).collect(), [rows], &device);
-    let gather = |tensor: &Tensor<3>, width| tensor.clone().inner().reshape([slots, width]).select(0, at.clone());
-    let dims = [rows, CHAIN_FIELDS];
-    let revealed = gather(&step.revealed, CHAIN_FIELDS);
-    let strength = step.soft_mask_strength.as_ref()
-        .map_or_else(|| Tensor::zeros(dims, &device), |strength| gather(strength, CHAIN_FIELDS));
-    let entropy = state.soft_mask().map_or_else(|| Tensor::zeros(dims, &device), |mask| {
-        gather(&mask.entropy, CHAIN_FIELDS) * (revealed.clone().neg() + 1.0)
-    });
-    Ok(Tensor::cat(vec![
-        gather(&step.hidden, hidden), revealed, crate::plan::float(supplied, dims, &device),
-        strength, entropy, crate::plan::float(scalar, [rows, REVISION_FEATURES - 4 * CHAIN_FIELDS], &device),
-    ], 1))
-}
-
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
     #[config(default = "Precision::Fp32")] pub precision:Precision,
@@ -356,12 +220,6 @@ impl TripletDenoiserConfig {
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
-            // H162: two layers of twice the slot width combine the current field state.
-            revision_in:LinearConfig::new(h+REVISION_FEATURES,2*h).init(device),
-            revision_hidden:LinearConfig::new(2*h,2*h).init(device),
-            // Zero gain starts at Keep. The converter calibrates the strength biases.
-            revision_out:LinearConfig::new(2*h,2*REVISION_ACTIONS.len())
-                .with_initializer(Initializer::Zeros).init(device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         };
         // H155: seed the fresh readout so task gradients reach the learned flow on its first update.
@@ -429,7 +287,6 @@ pub struct TripletDenoiser {
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
-    pub revision_in:Linear,pub revision_hidden:Linear,pub revision_out:Linear,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -816,32 +673,6 @@ impl TripletDenoiser {
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
             Some(self.missing_count_laws(plan,context,&step,state,priors,None,cache.prepared_extraction.as_ref())?)};
         Ok((step,pass))
-    }
-
-    /// Predict gains and repeat penalties on eligible physical owners, in the requested order.
-    /// The feature tensors are detached so the auxiliary losses update only the revision layers.
-    pub fn revision_for_owners(
-        &self, step: &TripletStep, state: &MaskedState, owners: &[usize], priors: &[CountPriorInput],
-    ) -> Result<RevisionPredictions, String> {
-        let _component = dre_core::profile::component("coupled_revision_head", || step.hidden.device().without_autodiff());
-        let output_device = self.revision_in.weight.val().device();
-        let actions = REVISION_ACTIONS.len();
-        if owners.is_empty() {
-            let zeros = Tensor::zeros([0, actions], &output_device);
-            return Ok(RevisionPredictions { gains: zeros.clone(), strengths: zeros });
-        }
-        let features = revision_features(step, state, owners, priors)?;
-        let features = if output_device.is_autodiff() { features.autodiff().detach() } else { features };
-        let values = self.revision_values(features);
-        let gains = values.clone().slice([0..owners.len(), 0..actions]);
-        let strengths = softplus(values.slice([0..owners.len(), actions..(2*actions)]), 1.0);
-        Ok(RevisionPredictions { gains, strengths })
-    }
-
-    fn revision_values(&self, features: Tensor<2>) -> Tensor<2> {
-        let hidden = gelu(project(&self.revision_in, features, self.mixed));
-        let hidden = gelu(project(&self.revision_hidden, hidden, self.mixed));
-        project(&self.revision_out, hidden, self.mixed)
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only

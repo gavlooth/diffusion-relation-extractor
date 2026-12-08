@@ -8,38 +8,19 @@
 //! final lists.
 use super::*;
 use dre_relations::chain_circuit::{ChainCall, ConditionPass, FieldMarginals, SlotAnswers, SlotQuery, SlotRoleQuery};
-use dre_relations::coupled_revision::{RepeatPenalty, WeightedPass};
 use dre_relations::field_state::MaskedState;
 use dre_relations::pointer::SourcePointerContext;
 use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet_head::TripletStep;
 
-enum DiagnosticLaw {
-    Plain(ConditionPass),
-    Weighted(WeightedPass),
-}
+struct DiagnosticLaw(ConditionPass);
 
 impl DiagnosticLaw {
-    fn new(call:&ChainCall,evidence:&[ChainEvidence],repeats:Option<&[RepeatPenalty]>)->Self {
-        match repeats.filter(|repeats|repeats.iter().any(|repeat|repeat.strength!=0.0)) {
-            Some(repeats)=>Self::Weighted(WeightedPass::new(call,evidence,&[repeats.to_vec()])),
-            None=>Self::Plain(call.condition_pass(evidence)),
-        }
-    }
-
-    fn relation(&self)->Tensor<3> {
-        match self {Self::Plain(pass)=>pass.relation_marginals(),Self::Weighted(pass)=>pass.relation_marginals()}
-    }
-
-    fn tokens(&self)->FieldMarginals {
-        match self {Self::Plain(pass)=>pass.token_marginals(),Self::Weighted(pass)=>pass.token_marginals()}
-    }
-
+    fn new(call:&ChainCall,evidence:&[ChainEvidence])->Self { Self(call.condition_pass(evidence)) }
+    fn relation(&self)->Tensor<3> { self.0.relation_marginals() }
+    fn tokens(&self)->FieldMarginals { self.0.token_marginals() }
     fn answers(&self,call:&ChainCall,targets:&[SlotRoleQuery],reveals:&[SlotQuery])->SlotAnswers {
-        match self {
-            Self::Plain(pass)=>call.role_slot_queries(pass,0,targets,reveals),
-            Self::Weighted(pass)=>pass.role_slot_queries(0,targets,reveals),
-        }
+        call.role_slot_queries(&self.0,0,targets,reveals)
     }
 }
 
@@ -247,29 +228,17 @@ impl GoldLikelihoodRun {
         let order=creation_order(gold.len(),PLACEMENT_SEED,key);
         Ok(Self{gold,order,key,fixed:None,result,queries:GoldQueries::default()})
     }
-    /// Measure the document of physical `row` on `step` (a call over any number of rows). Every
-    /// fact's queries are slot queries of one condition: one sweep of it per circuit, then all of
-    /// them together (`ChainCall::slot_queries`).
-    pub(crate) fn measure(&mut self,call:usize,step:&TripletStep,state:&MaskedState,row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
-        self.measure_paired(None,call,step,state,row,supplied_mentions)
-    }
-
     /// Score one physical frame under both fixed placements with a common conditioned sweep.
     /// The second run carries the same gold inventory with its own first-frame placement.
-    pub(crate) fn measure_paired(&mut self,settled:Option<&mut Self>,call:usize,step:&TripletStep,state:&MaskedState,
-        row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
-        self.measure_paired_with_repeats(settled,call,step,state,row,supplied_mentions,None)
-    }
-
-    pub(crate) fn measure_paired_with_repeats(&mut self,settled:Option<&mut Self>,call:usize,step:&TripletStep,state:&MaskedState,
-        row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>,repeats:Option<&[RepeatPenalty]>)->Result<(),String>{
+    pub(crate) fn measure_paired_with_actual_condition(&mut self,settled:Option<&mut Self>,call:usize,step:&TripletStep,state:&MaskedState,
+        row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>,actual_condition:bool)->Result<(),String>{
         if settled.as_ref().is_some_and(|run|run.key!=self.key || run.gold!=self.gold) {
             return Err("D9 paired measurements have different labelled facts".into());
         }
         #[cfg(test)]
         if tests::ONE_AT_A_TIME.with(std::cell::Cell::get) {
-            tests::one_at_a_time(self,call,step,state,row,supplied_mentions,repeats)?;
-            if let Some(run)=settled {tests::one_at_a_time(run,call,step,state,row,supplied_mentions,repeats)?;}
+            tests::one_at_a_time(self,call,step,state,row,supplied_mentions,actual_condition)?;
+            if let Some(run)=settled {tests::one_at_a_time(run,call,step,state,row,supplied_mentions,actual_condition)?;}
             return Ok(());
         }
         let document=step.call.documents().iter().position(|document|document.row==row&&document.source_document==0)
@@ -294,11 +263,10 @@ impl GoldLikelihoodRun {
         let measured=slots>0 && !self.gold.is_empty();
         let same_temperature = chain.temperature() == 1.0;
         let unit = if same_temperature { chain.clone() } else { chain.untempered() };
-        let weighted = repeats.is_some_and(|repeats| repeats.iter().any(|repeat| repeat.strength != 0.0));
-        let actual = if repeats.is_some() { [raw] } else { evidence.clone() };
-        let same_law = same_temperature && !weighted && actual == evidence;
-        let unit_pass = measured.then(|| DiagnosticLaw::new(&unit, &evidence, None));
-        let decoding_pass = (measured && !same_law).then(|| DiagnosticLaw::new(&chain, &actual, repeats));
+        let actual = if actual_condition { [raw] } else { evidence.clone() };
+        let same_law = same_temperature && actual == evidence;
+        let unit_pass = measured.then(|| DiagnosticLaw::new(&unit, &evidence));
+        let decoding_pass = (measured && !same_law).then(|| DiagnosticLaw::new(&chain, &actual));
         let cost_positions=match unit_pass.as_ref() {
             Some(pass)=>{
                 // Cost matching remains a supplied-only comparison on the frame.
@@ -310,8 +278,8 @@ impl GoldLikelihoodRun {
             None=>vec![None;self.gold.len()],
         };
         let mut common=GoldCall{call,slots,decoding_temperature:chain.temperature(),
-            decoding_law:if weighted {"coupled_repeat_penalties"} else {"plain"},
-            decoding_condition:if repeats.is_some() {"surviving_observations"} else {"supplied_only"},
+            decoding_law:"plain",
+            decoding_condition:if actual_condition {"surviving_observations"} else {"supplied_only"},
             revealed_fields:slot_owners.iter()
             .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
             no_relation_label:state.no_relation,..Default::default()};

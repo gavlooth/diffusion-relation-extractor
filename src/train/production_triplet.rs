@@ -39,9 +39,6 @@ use dre_relations::triplet::indexed_uniform;
 use dre_relations::triplet_head::{CountPriorInput,TripletSourceCache};
 use dre_relations::{SlotPlan,SlotTensors};
 
-#[path = "production_triplet_revision.rs"]
-mod revision;
-
 /// Indexed streams (`indexed_uniform` channels).
 const TIME_PURPOSE: usize = 40;
 const SOFT_MASK_PURPOSE: usize = 41;
@@ -1038,7 +1035,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut role_diagnostics=[0.0f32;3];
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
-    let mut revision_loss = None;
     let mut count_states:Vec<CountState>=Vec::new();
     // Simplification T07 (paper rule): each row contributes one document-level joint event; no division by target-field count, so rows with more scored variables can carry larger NLLs.
     let normalizer=examples.len().max(1) as f64;
@@ -1256,22 +1252,16 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let births=births[row].as_ref()?;
                     Some(chain.iter().position(|document|document.row==local(row))
                         .ok_or("an exposure row has no pre-opening document")
-                        .map(|document|PrepassRow{document,host,births}))
+                        .map(|document|PrepassRow{document,host,births,revision_key:coupled::revision_seed(docs[row].key,calls[row])}))
                 }).collect::<Result<Vec<_>,_>>()?;
-                let advancing_documents=pre_rows.iter().map(|row|row.document).collect::<Vec<_>>();
-                let owners=coupled::eligible_owners(&pre,&state,&advancing_documents);
-                let predictions=detached.revision_for_owners(&pre,&state,&owners,&selected_priors)?;
-                let choices=coupled::nominate(&pre,&state,&owners,&predictions,&advancing_documents)?;
                 let soft_rows=advancing.iter().copied().filter(|&row|counts[row]>0)
                     .map(local).collect::<Vec<_>>();
-                let opening=coupled::open(&pre,&mut state,&current.reference,&mut pre_rows,&choices,
+                let opening=coupled::open(&pre,&mut state,&current.reference,&mut pre_rows,
                     None,&soft_rows)?;
                 drop(pre_rows);
-                let mut releases=vec![Vec::new();rows];
                 let mut revisions=vec![crate::reverse::CallReport::default();rows];
-                for ((document,released),report) in chain.iter().zip(opening.releases).zip(opening.reports) {
+                for (document,report) in chain.iter().zip(opening.reports) {
                     let row=scope.originals[document.row];
-                    releases[row]=released;
                     revisions[row]=report;
                 }
                 // A stopped row keeps the preterminal state and the previous count context.
@@ -1302,7 +1292,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     shapes.push((false, scope.originals.clone(), current.plan.slots_per_row()));
                 } });
                 let chain=post.call.documents();
-                let releases=chain.iter().map(|row|std::mem::take(&mut releases[scope.originals[row.row]])).collect::<Vec<_>>();
                 let mut row_calls=Vec::with_capacity(advancing.len());
                 for ((row,host),rng) in trajectories.iter_mut().enumerate().zip(rngs.iter_mut()){
                     let Some(births)=births[row].as_ref() else {continue;};
@@ -1318,7 +1307,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
                     (program,aliases)
                 });
-                coupled::refine(&post,&mut state,&current.reference,&mut row_calls,&releases,
+                coupled::refine(&post,&mut state,&current.reference,&mut row_calls,
                     config.guidance.dependence_threshold,&BTreeSet::new())?;
                 if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
                     device.sync().expect("exposure call synchronization");
@@ -1446,11 +1435,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }).collect()
         });
         let chain=pre.call.documents();
-        let own_documents=chain.iter().enumerate().filter(|(_,doc)|docs[doc.row].own)
-            .map(|(document,_)|document).collect::<Vec<_>>();
-        let revision_owners=coupled::eligible_owners(&pre,&state,&own_documents);
-        let predictions=model.denoiser.revision_for_owners(&pre,&state,&revision_owners,&priors)?;
-        let choices=coupled::nominate(&pre,&state,&revision_owners,&predictions,&own_documents)?;
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         let reference=state.reference().clone();
         let ordinary_mask=if soft_rows.is_empty() {None} else {
@@ -1461,16 +1445,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let mask=mask.kept(&(0..rows*pre_queries).map(|owner|soft_rows.contains(&(owner/pre_queries))).collect::<Vec<_>>());
             state=state.with_soft_mask(mask);
         }
-        let teacher=if revision_owners.is_empty() {None} else {
-            revision::PairedInterventions::prepare(&pre,&state,&trajectories,&own_documents,&revision_owners,
-                &predictions,&birth_plans,ordinary_mask.as_ref(),&soft_rows,&docs,&calls)?
-        };
         let mut pre_rows=trajectories.iter_mut().enumerate().filter(|(row,_)|docs[*row].own)
             .map(|(row,host)| {
                 let document=chain.iter().position(|doc|doc.row==row).ok_or("an attached row has no chain document")?;
-                Ok(PrepassRow{document,host,births:&birth_plans[row]})
+                Ok(PrepassRow{document,host,births:&birth_plans[row],revision_key:coupled::revision_seed(docs[row].key,calls[row])})
             }).collect::<Result<Vec<_>,String>>()?;
-        let opening=coupled::open(&pre,&mut state,&reference,&mut pre_rows,&choices,ordinary_mask.as_ref(),&soft_rows)?;
+        let opening=coupled::open(&pre,&mut state,&reference,&mut pre_rows,ordinary_mask.as_ref(),&soft_rows)?;
         #[cfg(test)]
         if CLOSED_SOFT_INPUT.with(std::cell::Cell::get) && let Some(mask)=state.soft_mask() {
             state.set_soft_mask(mask.clone().with_input_closed());
@@ -1504,10 +1484,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             placed_facts(&state,row*queries..row*queries+after[row],&doc.gold,&doc.order,
                 (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key))
             .collect::<Vec<_>>();
-        if let Some(teacher)=teacher {
-            revision_loss=Some(teacher.loss(&model.denoiser.valid(),&cache,&relations,&layout.host,&source,
-                &allowed,&pointer_documents,&docs,&batch,examples,&after,&absent,rng_seed,no_relation,&mut metric)?);
-        }
         role_diagnostics[2]=docs.iter().zip(&after).zip(&absent_count)
             .filter(|&((doc,&slots),&sets)|doc.gold.is_empty()&&slots==0&&sets>0).count() as f32;
         let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
@@ -1617,7 +1593,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 .collect::<Vec<_>>();
             if !attached_calls.is_empty() {
                 let mut next=state.clone();
-                coupled::refine(&attached,&mut next,&slots.reference,&mut attached_calls,&opening.releases,
+                coupled::refine(&attached,&mut next,&slots.reference,&mut attached_calls,
                     config.guidance.dependence_threshold,&BTreeSet::new())?;
                 #[cfg(test)]
                 TERMINAL_REPLAY.with(|trace| if let Some(trace)=trace.borrow_mut().as_mut() {
@@ -1722,7 +1698,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     }
     metric[M::Microbatches as usize]=1.0;
     result.total=loss.clone().detach();
-    let loss=revision_loss.map_or_else(||loss.clone(),|revision|loss.clone()+revision);
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());
         let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};
