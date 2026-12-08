@@ -45,7 +45,7 @@ fn keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu() {
     assert!((stopping(&passes[0]) - std::f64::consts::LN_2).abs() < 1e-5, "{}", passes[0]);
     let chosen = lines.last().unwrap();
     assert_eq!(chosen["kind"], "fit_chosen");
-    let best = passes.iter().map(stopping).fold(f64::INFINITY, f64::min);
+    let best = passes[1..].iter().map(stopping).fold(f64::INFINITY, f64::min);
     assert_eq!(chosen["stopping_loss"].as_f64().unwrap(), best, "the best pass is returned");
     assert!(best < stopping(&passes[0]), "the fit improves on the starting network: stopping loss {best}");
     assert!(passes[1]["kept_states"]["steps"].as_u64().unwrap() > 16, "a pass takes steps over several epochs: {}", passes[1]);
