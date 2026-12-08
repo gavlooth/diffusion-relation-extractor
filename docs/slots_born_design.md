@@ -62,7 +62,7 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t. Each newborn slot draws one lifetime τ ~ U(t′, t] and each of its fields a reveal level r = τ(1 − u) ∈ (0, τ] (design §1's forward law, one lifetime per slot; unchanged REVERSE_POLICY in H125 after H124 within-batch birth sorting was killed at Tier 2); the levels are stored with the state and never redrawn.
 5. **Second pass and circuit** over all slots: the exact chain joint. EMPTY is an ordinary relation value with null endpoints. One joint draw is made:
    - a hidden field is due when its stored reveal level is at or above t′ (H113). A deferred or re-masked field keeps its level for the next call.
-   - Every mark is a candidate for S2 Algorithm 3's dependence deferral under the draw's condition. On a nonterminal call H139 re-masks each held prediction whose learned wrong-field logit is positive. Revision can occur without a due candidate. The earlier H110 place competition is recorded in [the reference history](references/soft_diffusion.md#adaptations-adopted-on-slots-born-2026-11-27-lead-under-the-owners-autonomy-rule-h110-h112-h113).
+   - Every mark (a due field with a drawn value) is scored by the keep network, which keeps it on an ordinary call when its logit is positive; several fields of a slot may be kept, or none, and the last call keeps every due field (H165, 2026-12-08, an architectural deviation from S2 Algorithm 3's dependence threshold: [reference note](references/soft_diffusion.md#extra-adaptation--learned-keep-network-h165-owner-2026-12-08)). Held predictions are revised by the circuit-native revision of H163. The earlier H110 place competition is recorded in [the reference history](references/soft_diffusion.md#adaptations-adopted-on-slots-born-2026-11-27-lead-under-the-owners-autonomy-rule-h110-h112-h113).
 6. **Closing** (item 3). A slot closes when its relation field is revealed as EMPTY. It keeps its ID and stays in the chain, so a later re-mask can reopen it (D2). No slot is closed while its relation field is hidden, and no slot is closed in the call that created it.
 
 **Why the openings are rounded, not drawn.**
@@ -210,7 +210,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | inverse-mask floor 10⁻² (production_triplet.rs:44); Eq. (9) steps, accumulation, momentum 0.9, gate lr 10⁻³ (config.rs:24–36) | KEEP FIXED: S2 Table 5 and Anemone. |
 | network lr 2·10⁻⁴, warm-up 100, final fraction 0.1, weight decay 0.05, β, ε, clip 1.0; soft-mask lr 10⁻² (config.rs:93–104) | KEEP FIXED: lr from S2 Table 5; the rest inherited and recorded as such (plan §A3). |
 | initial soft-mask scalars (triplet_head.rs:55) | KEEP FIXED as starting values: S1 App. B.2's rule; learned after. |
-| decoding temperature 0.1, readout trajectories 4, dependence threshold 0.05 (config.rs:155–168) | KEEP FIXED until set from a checkpoint by their stated rules (AGENTS.md placeholders; the threshold is S2 Algorithm 3's). The temperature applies to content only, never to the count (toy: 10–25 facts lost). |
+| decoding temperature 0.1, readout trajectories 4, dependence threshold 0.05 (config.rs:155–168) | The temperature was retired with H162 and the dependence threshold on 2026-12-08 with H165: a learned keep network decides which due fields a call keeps. Readout trajectories 4: KEEP FIXED until set from a checkpoint by its stated rule. |
 | span prior width 28 (config.rs:187) | KEEP FIXED pending the owner's rule (plan §A3). |
 | source mix 0.35/0.20/0.20/0.15/0.10 (production_data.rs:28) | KEEP FIXED. No derivation is recorded; it decides how much trusted-list supervision creation gets, so it is flagged for a stated rule. |
 | distance buckets 14, same-entity features | KEEP FIXED: feature definitions of the kept linker. |
@@ -219,7 +219,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | new: cost ceiling C; memory ceiling M | Chosen by measured gain against cost (C) and from device memory (M); reported when hit. M bounds the count law's support. |
 | new: F\*/2 opening cut | Derived for listing: the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. Used for opening, it assumes the count law knows as much about a newborn as the circuit will; where the circuit knows more, opening lower would pay. Left open. |
 | new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). |
-| one half in "U < 1/2"; FUTILITY_PATIENCE = 2 (H097) | REMOVED with their rules (H113): the stop is the forward schedule's (§1 step 3). The 0.05 dependence threshold stays an unchanged placeholder, not a paper-derived value. |
+| one half in "U < 1/2"; FUTILITY_PATIENCE = 2 (H097) | REMOVED with their rules (H113): the stop is the forward schedule's (§1 step 3). The 0.05 dependence threshold stayed a placeholder until the keep network replaced it (H165, 2026-12-08). |
 
 ## 7. Native input partition and operational admission (2026-11-24)
 
