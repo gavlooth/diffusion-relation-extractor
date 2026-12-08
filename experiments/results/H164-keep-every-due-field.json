@@ -1,0 +1,16 @@
+{
+  "id": "H164-keep-every-due-field",
+  "entry_commit": "bdde511929e4557482c5493abb80ecf07390ed0e",
+  "checkpoint": "slot-born-v26-h163/start-12080",
+  "cohort": "exhaustive-redocred-h107-47-v1 (47 documents, 1,747 labelled facts)",
+  "host_directory": "/home/christos/dre-scratch/experiments/H164-keep-every-due-field",
+  "arms": {
+    "control": {"tp": 233, "fp": 305, "precision": 0.4331, "recall": 0.1334, "first_f1": 0.0325, "last_f1": 0.2037, "pair_coverage": 0.3953, "last_fixed_gold_log_p": -3.014, "last_rematched_gold_log_p": -9.246, "facts_per_document": 11.68, "calls": 2343, "seconds": 372, "share_of_fields_kept_on_last_call": 0.62},
+    "threshold_off": {"tp": 372, "fp": 790, "precision": 0.3201, "recall": 0.2129, "first_f1": 0.0325, "last_f1": 0.2558, "pair_coverage": 0.6291, "last_fixed_gold_log_p": -4.519, "last_rematched_gold_log_p": -14.247, "facts_per_document": 25.21, "calls": 2452, "seconds": 355, "ordinary_kept": 30182, "last_call_due": 746, "ordinary_calls_with_deferred": 0},
+    "every_due_field": {"tp": 296, "fp": 1128, "precision": 0.2079, "recall": 0.1694, "first_f1": 0.0325, "last_f1": 0.1867, "pair_coverage": 0.7080, "last_fixed_gold_log_p": -5.005, "last_rematched_gold_log_p": -15.758, "facts_per_document": 30.74, "calls": 2486, "seconds": 402, "ordinary_kept": 33109, "last_call_due": 224, "ordinary_calls_with_deferred": 0}
+  },
+  "decisions": [
+    {"test": 0, "verdict": "KILLED", "reason": "precision guardrail", "against_control": {"pair_coverage": [0.2338, [0.1817, 0.2803]], "tp": [139, [95, 185]], "precision": [-0.1129, [-0.1579, -0.0687]]}, "against_logged_replay": {"pair_coverage": [0.2397, [0.1854, 0.2863]], "tp": [139, [96, 186]], "precision": [-0.1105, [-0.1570, -0.0648]]}},
+    {"test": 1, "verdict": "KILLED", "reason": "precision guardrail", "against_control": {"pair_coverage": [0.3127, [0.2592, 0.3671]], "tp": [63, [23, 107]], "precision": [-0.2252, [-0.2697, -0.1841]]}, "against_threshold_off": {"pair_coverage": [0.0789, [0.0303, 0.1315]], "tp": [-76, [-108, -44]], "precision": [-0.1123, [-0.1402, -0.0858]]}}
+  ]
+}

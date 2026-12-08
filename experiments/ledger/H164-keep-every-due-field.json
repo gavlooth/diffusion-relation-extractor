@@ -1,7 +1,7 @@
 {
   "id": "H164-keep-every-due-field",
   "created": "2026-12-08T20:30:00Z",
-  "status": "approved",
+  "status": "killed",
   "claim": "On ordinary calls the reverse update keeps far fewer fields than the forward corruption shows at the same level, so most of the answer is fixed by one draw on the last call. Keeping every due field from the call's joint draw moves kept fields to earlier calls and raises the share of labelled subject/object pairs present in the final candidates.",
   "mechanism": "The forward process shows field f of a surviving fact at level t when tau*u_f >= t, independently per field. The reverse update already marks a hidden field due by the same rule. It then applies two further cuts: the best-scored due field per slot, and a dependence threshold with the hand-set value 0.05. Test A switches off only the threshold (configuration value far above any dependence). Test B also removes the one-field-per-slot cut, so every marked due field is kept from the same joint draw; a due endpoint of a slot drawn EMPTY and a newborn EMPTY relation still wait (src/reverse.rs:324-325). For positive slots this is the exact reverse of the forward visibility rule. The threshold is set to a large finite value (src/config.rs:320 requires finite). H163 revision, births, the reveal schedule, soft feedback and the last call are unchanged. Zero-shot on saved weights that were trained with own-trajectory states produced under the current cuts.",
   "retired_mechanisms": [
@@ -91,6 +91,12 @@
     "status": "approved",
     "notes": "One independent critic pass; all its exact changes adopted here: precision guardrail, mark counts, decide against both same-build reports, pair_coverage artifact named. Critic found no D1-D10 or must requirement weakened; removing the S2 Algorithm 3 threshold is a departure to record in the reference note if kept (docs/soft_masked_diffusion_design.md:114 gives the joint-draw reason)."
   },
-  "decision": null,
-  "amended": "2026-12-08T19:18:59Z"
+  "decision": {
+    "verdict": "KILLED on both tests by the registered precision guardrail (decide.mjs, against both same-build reports)",
+    "effect": "Threshold off: pair coverage 39.5% -> 62.9%, TP 233 -> 372 (+139 [95,185]), FP 305 -> 790, precision 43.3% -> 32.0%, last-call F1 20.4% -> 25.6%, last fixed gold log p -3.01 -> -4.52, 355 s against 372 s. Also removing one field per slot: TP 296, FP 1,128, F1 18.7%, worse than threshold off on TP (-76 [-108,-44]) and precision.",
+    "cost": "No added time or memory for threshold off; it removes the grouped dependence result from the decision.",
+    "reading": "The signature and the TP rise are real and large; the guardrail failed because outputs per document rose from 11.7 to 25.2 (labelled: 37.2) with lower precision. The one-field-per-slot cut is not to be removed on these weights. The 0.05 threshold costs 139 correct facts on this checkpoint; adopting a derived threshold or none needs a new entry judged on F1 with its precision cost stated, and is the owner's call since this entry is killed by its own guardrail.",
+    "results": "experiments/results/H164-keep-every-due-field.json"
+  },
+  "amended": "2026-12-08T19:54:41Z"
 }
