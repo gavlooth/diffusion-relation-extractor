@@ -3,7 +3,7 @@
   "created": "2026-12-08T12:15:00Z",
   "status": "approved",
   "claim": "A revision proposed by the normalized circuit can replace the learned action and repeat penalty. Every accepted replacement increases the canonical event probability under the same frozen conditional. The cost check and zero-shot replay will measure whether this produces useful changes at practical cost.",
-  "mechanism": "Use a separate document, trajectory and call keyed random stream to select one legal held slot and scope among the distinct eligible scopes. Temporarily release its predicted held evidence while keeping all supplied values and the other held evidence. Draw from the exact ChainCall conditional. Compare the old and drawn events over the same released held fields, summing canonical endpoint aliases and handling EMPTY as a structural relation event. Disagreement in the draw is the posterior nomination signal. Carry a changed candidate into the live state only when its canonical event score is strictly larger under that same frozen conditional. Otherwise retain the held values and their eligibility on later calls. The ordinary content draw conditions on the accepted or retained values. Extraction and both own-trajectory training paths share the transition.",
+  "mechanism": "Freeze one prepass circuit law and all supplied pins. For each distinct legal held scope, use the common full-held log partition minus a batched exact leave-scope-out log partition to obtain the old canonical log probability; use one slot replacement with boundaries from the shared conditioned sweep. Preserve the same virtual factors on both sides. Rank by descending mean surprisal per meaningful held coordinate, with stable slot and scope order for ties. Count only removed held predicted fields and count structural EMPTY as one coordinate. Keep the highest ranked scope per slot. Rank-1 attempts its best legal scope. The multi-slot arm takes the top K distinct slots, where K is stochastically rounded from the sum of their individual old-event disagreement probabilities using an independent semantic-keyed draw. Release the selected union in scratch, draw it jointly by exact FFBS, and compare the old and drawn canonical joint events over the identical projection under that one released conditional. Accept the changed union only if its joint score strictly increases, before changing any state. Use accepted or retained values in the ordinary content conditioning, including terminal readout, and preserve eligibility on later calls. Extraction and both own-trajectory training paths share the transition.",
   "retired_mechanisms": [
     "Revision input, hidden and output layers and their calibrated gain and strength outputs",
     "PairedInterventions judged F1 regression and detached linear strength surrogate, and their metrics and optimizer group",
@@ -12,23 +12,34 @@
   ],
   "code_facts": [
     "crates/dre-relations/src/chain_queries.rs:428 and :1237 build a detached conditional and draw from its normalized chain. Slot evidence replaces the selected scope while the document's other slots remain in the chain.",
-    "crates/dre-relations/src/coupled_revision.rs:383 and :516 already score exact replacement events and grouped dependence on a shared pass. Conditional normalizers are per chain document.",
+    "crates/dre-relations/src/chain_queries.rs:771-799 shows replacement denominators for omitted fields using a shared forward/backward boundary and banks. Generalize the replacement to legal scopes. crates/dre-relations/src/coupled_revision.rs:383 scores added events under a fixed pass, so a held event needs the denominator from removing its evidence first.",
     "crates/dre-relations/src/chain_queries.rs:523-535 shows per-slot and per-document message and gate sizes, and the per-query byte and normalization tables that make an exhaustive list materially more expensive.",
     "src/extract/coupled.rs:65-152 currently releases held values before the content draw and :402-406 scores that draw before any commit; H163 must decide before mutation and prevent a second unrestricted draw over the decision.",
-    "src/train/production_triplet.rs:1262-1268 and :1451-1473 are the detached and attached own-trajectory entry points. src/extract/coupled.rs supplies the shared path. Corrupted clean targets stay in the primary objective."
+    "src/train/production_triplet.rs:1262-1268 and :1451-1473 are the detached and attached own-trajectory entry points. src/extract/coupled.rs supplies the shared path. Corrupted clean targets stay in the primary objective.",
+    "crates/dre-relations/src/chain_circuit.rs:1367-1406 and :1565-1571 show that virtual byte factors and banks use the condition to select active factors. Freeze the same banks and factor law over the ranking comparisons; an independently rebuilt condition must not silently change the comparison law."
   ],
   "signature": [
-    {"metric": "stage:score_increasing_canonical_replacements", "direction": "up", "min_effect": 0}
+    {
+      "metric": "stage:score_gain_per_trajectory_call",
+      "direction": "up",
+      "min_effect": 0
+    }
   ],
   "guardrails": [
-    {"metric": "stage:invalid_accepted_comparisons", "direction": "not_up", "tolerance": 0}
+    {
+      "metric": "stage:invalid_accepted_comparisons",
+      "direction": "not_up",
+      "tolerance": 0
+    }
   ],
   "confounders": [
     "Higher probability under the frozen comparison law does not guarantee gold correctness or later-call improvement. Report gold retention and newly recovered facts separately.",
     "Canonical aliases and EMPTY can make raw sampled coordinates differ even when the event is unchanged.",
     "Growth and ordinary reveal decisions can independently change terminal counts. Match checkpoint, document hashes, seed, slots and call ceiling, and show first, growth-free and last measurements.",
     "The older H123 isolated-field results mixed different placement and temperature. They do not measure same-law canonical acceptance.",
-    "The 12-document zero-shot result is an initial quality measurement, not an adapted-training or deployment verdict."
+    "The 12-document zero-shot result is an initial quality measurement, not an adapted-training or deployment verdict.",
+    "A wider scope naturally has lower raw event probability; rank by mean surprisal and derive cardinality from raw disagreement, never equate a ranking statistic with a marginal score gain.",
+    "Separate positive per-slot gains do not imply a positive joint gain. Compare and accept the union as one assignment."
   ],
   "tests": [
     {
@@ -36,48 +47,103 @@
       "kind": "offline",
       "cost_minutes": 20,
       "cost_basis": "First test is a locked standalone CUDA component probe before production edits. Reuse the frozen H162 twelve-profile roster and the corpus-scanned hardest facts, tokens and candidate spans, plus the synthetic maximum allowed sizes. Compare to the H162 saved synchronous component and real update and extraction timing. Include fixture setup, compilation and scoring in the time budget.",
-      "purpose": "Time exact conditional construction, one FFBS proposal per row, scoring the two canonical events, and the ordinary content pass and its gradient. Record peak allocated and committed memory, candidate incremental cost and H162 comparison. The revision pass is detached. Report measured cost and any shape that cannot complete, and do not infer whole-update timing from the detached component alone.",
-      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-0/baseline.json"},
-      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-0/candidate.json"},
-      "differs": ["model", "evaluator"],
+      "purpose": "Compare full H162 component timings to rank-1 and ranked multi-slot using identical fixtures. Time shared held numerator, three exact scope denominator layers using shared boundaries, rank and cardinality, union conditional construction, one FFBS and two exact joint-event scores, and ordinary content forward and gradient. Capture peak allocated and committed memory on corpus-scanned hardest and synthetic maximum shapes. Revision itself is detached. Report any incomplete shape and keep component cost separate from observed whole-update timing.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
       "signature": [],
-      "guardrails": [{"metric": "stage:cost_admission_failures", "direction": "not_up", "tolerance": 0}]
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
     },
     {
       "tier": 1,
       "kind": "offline",
-      "requires_survival": [0],
+      "requires_survival": [
+        0
+      ],
       "cost_minutes": 12,
-      "purpose": "Use exhaustive tiny legal circuits to check proposal and score parity, alias identity, EMPTY, partly held and supplied fields, canonical equality, strict gain, rejection and tie retention, terminal readout, future eligibility and normalized support. Then run Rust tests. Check a fixed hidden target across another-slot evidence as required by D9.",
-      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-1/baseline.json"},
-      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-1/candidate.json"},
-      "differs": ["model", "evaluator"],
+      "purpose": "Enumerate a tiny exact conditional to check the common numerator and all scope denominators, aliases, EMPTY, partly held and supplied fields, score and union sample parity, stable ties, rejection retention, terminal readout, renewed eligibility, normalized support and a case where locally attractive simultaneous replacements lower the joint score. Then run Rust tests including D9 fixed-hidden cross-slot evidence.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-1/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-1/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
       "signature": [],
-      "guardrails": [{"metric": "stage:conditional_contract_failures", "direction": "not_up", "tolerance": 0}]
+      "guardrails": [
+        {
+          "metric": "stage:conditional_contract_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
     },
     {
       "tier": 2,
       "kind": "fixed_checkpoint",
-      "cost_minutes": 8,
-      "purpose": "Replay the exact 12-document cohort at converted 11768. Compare first and last TP, exhaustive TP/FP and F1, fixed and rematched gold NLL, fact retention, proposals and score gains by scope, calls, latency and peak memory. Archive baseline H162 values with 14 last-call TP. Treat observed regressions as evidence about immediate use of this checkpoint.",
-      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-2/baseline.json"},
-      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-2/candidate.json"},
-      "differs": ["model", "evaluator"]
+      "cost_minutes": 18,
+      "purpose": "On the exact 12-document cohort at converted 11768, compare rank-1 against ranked multi-slot, and retain the archived H162 14-TP reference beside both. Report attempted/eligible count by scope, selected union size, skipped/rejected/accepted rates by size, accepted joint log gain per trajectory call and per extraction second with zero for skipped/rejected, judged gold lost and gained, first and last TP, exhaustive TP/FP and F1, fixed and rematched gold NLL, fact counts, calls, latency and peak memory. Judge the initial operating point by measured quality and incremental cost, preserving both outcomes and paired uncertainty.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-2/rank-one.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-2/rank-multiple.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ]
     },
     {
       "tier": 2,
       "kind": "fixed_checkpoint",
-      "cost_minutes": 8,
-      "runs_regardless_of": [2],
-      "purpose": "Replay the same cohort and diagnostics as test 2 at converted 12008. Archive baseline H162 values with 7 last-call TP. Report both checkpoint effects and keep the training service stopped.",
-      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-3/baseline.json"},
-      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-3/candidate.json"},
-      "differs": ["model", "evaluator"]
+      "cost_minutes": 18,
+      "runs_regardless_of": [
+        2
+      ],
+      "purpose": "On the exact 12-document cohort at converted 12008, compare rank-1 against ranked multi-slot, and retain the archived H162 7-TP reference beside both. Report attempted/eligible count by scope, selected union size, skipped/rejected/accepted rates by size, accepted joint log gain per trajectory call and per extraction second with zero for skipped/rejected, judged gold lost and gained, first and last TP, exhaustive TP/FP and F1, fixed and rematched gold NLL, fact counts, calls, latency and peak memory. Judge the initial operating point by measured quality and incremental cost, preserving both outcomes and paired uncertainty.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-3/rank-one.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H163-circuit-native-revision/inputs/test-3/rank-multiple.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ]
     }
   ],
   "review": {
     "status": "approved",
-    "notes": "Independent different-model review approved with corrections adopted here. Use disagreement from the draw itself, freeze one conditional for both alternatives, compare canonical events on identical held fields with structural EMPTY, score before mutation, preserve later eligibility and separate score acceptance from gold retention. Measure the actual removed work before production edits and treat zero-shot quality as a fixed-checkpoint result."
+    "notes": "Independent different-model review of ranked multi-slot revised and approved with all corrections recorded. Rank under a frozen law, use stochastic rounding of expected disagreement, require exact joint acceptance including interactions, report gain per call/second across rejected calls, and show both 12-document policies and the H162 reference. D2 revisability is retained; gold retention is measured separately under the approved circuit-score guarantee."
   },
-  "decision": null
+  "decision": null,
+  "amended": "2026-12-08T12:17:19.705Z"
 }
