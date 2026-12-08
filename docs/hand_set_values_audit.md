@@ -36,7 +36,7 @@ By class: architecture 129, safety cap 82, initial value 76, numerical 65, outpu
 | T56 | `src/train/count_fit.rs:46-48` | pooled dropout 0.5 | "judgement" |
 | X14 | `src/extract.rs` (Simplification X14) | "finite R-trajectory pooling stands in for integrating the final document law" | "stands in" |
 | C: `chain_queries.rs:119` | | "currently allocates all five normaliser rows" | "currently" |
-| all slices | | 117 `Simplification` markers; those tagged "design choice" are not forced by a task fact | listed per slice below |
+| all slices | | 73 `Simplification` markers; those tagged "design choice" are not forced by a task fact | listed per slice below |
 
 ## Values most likely to distort the model silently
 
