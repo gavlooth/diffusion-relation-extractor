@@ -1,0 +1,215 @@
+[
+  {
+    "id": "H165-learned-keep-network",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "b06816ed56fea140c3ea10cdc0dd9da85e7d31ca19107a6ec9aef656f2b51284",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "eb328bc2e1f82f19b9178ef346e0eef06631de12",
+    "entry_sha256": "fe647da91d4f759333f04b2efc0e6440dd7536631fe89f1ae96a1b3d835ff2ad",
+    "report_inventory": {
+      "control": {
+        "sha256": "3d11cd564b60b5850b25abb1258ffc0efa9c9a36d953d9dd17655c69e67cf14f",
+        "evaluator_sha256": "2e0c571ec572ea88f2e961dc1e52dcb5db7e25da194b457cd56b26b3f2588bde",
+        "model_sha256": "c12a501c4656196341e7b57f56349cee9a9985cbfe7730d7b41ea0aa6338a902",
+        "cohort_sha256": "b06816ed56fea140c3ea10cdc0dd9da85e7d31ca19107a6ec9aef656f2b51284"
+      },
+      "treatment": {
+        "sha256": "7033f2f105ef942603e722b5207d5b5f3398a6daa69b19b91afb338f3f6e69b0",
+        "evaluator_sha256": "2e0c571ec572ea88f2e961dc1e52dcb5db7e25da194b457cd56b26b3f2588bde",
+        "model_sha256": "3ae708319b6f0e6583ead388b876c786d4da34652736a46dacab769d40be83aa",
+        "cohort_sha256": "b06816ed56fea140c3ea10cdc0dd9da85e7d31ca19107a6ec9aef656f2b51284"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-08T20:45:37.629Z"
+  },
+  {
+    "id": "H165-learned-keep-network",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c",
+    "n_documents": 47,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.20393873085339168,
+        "treatment": 0.25716332378223494,
+        "point_estimate": 0.05322459292884327,
+        "ci95": [
+          0.020029497829570527,
+          0.08822499834969649
+        ],
+        "n_documents": 47,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 233,
+        "treatment": 359,
+        "point_estimate": 126,
+        "ci95": [
+          75,
+          186.02499999999986
+        ],
+        "n_documents": 47,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "eb328bc2e1f82f19b9178ef346e0eef06631de12",
+    "entry_sha256": "fe647da91d4f759333f04b2efc0e6440dd7536631fe89f1ae96a1b3d835ff2ad",
+    "report_inventory": {
+      "control": {
+        "sha256": "af74e60e8a8abdcc33e62ab5dca323a1c24ce6119fef4da5b5789acd6cad363a",
+        "evaluator_sha256": "9e380c27c9932694fe69612d71c28709d04f85a477b277fc1e3c0681b6c139e1",
+        "model_sha256": "224595d7e176bf0e1b6d1edc45748fa03d53264b2d8a7fdc50b9981760ce9ddd",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      },
+      "treatment": {
+        "sha256": "a5ec15bca0e5d6a733e3da2b1f578f26082a85271ef3397169b8e223d1ef465b",
+        "evaluator_sha256": "14756fc0dbd0b6c02adfe5f763a741d5d8b1688a1f07e010ad96099fd7e101c2",
+        "model_sha256": "b8b564ee2c4dc6c48f8383fb572cd8ca78d4fbe37d132387151351d7364f9c42",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/cohorts/results/h163-12080-exhaustive-redocred-h107-47.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network.json"
+    },
+    "decided_at": "2026-12-08T22:12:04.997Z"
+  },
+  {
+    "id": "H165-learned-keep-network",
+    "test_index": 2,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] precision: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c",
+    "n_documents": 47,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "precision",
+        "sources": [],
+        "direction": "up",
+        "control": 0.32013769363166955,
+        "treatment": 0.3435406698564593,
+        "point_estimate": 0.023402976224789762,
+        "ci95": [
+          -0.004645675351852879,
+          0.05012462033827089
+        ],
+        "n_documents": 47,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.25575799243726366,
+        "treatment": 0.25716332378223494,
+        "point_estimate": 0.0014053313449712834,
+        "ci95": [
+          -0.0178845633155322,
+          0.021847842382647368
+        ],
+        "n_documents": 47,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "eb328bc2e1f82f19b9178ef346e0eef06631de12",
+    "entry_sha256": "fe647da91d4f759333f04b2efc0e6440dd7536631fe89f1ae96a1b3d835ff2ad",
+    "report_inventory": {
+      "control": {
+        "sha256": "797d20149fd49a2ad2fa0e26d014bc27293694005c710ba1ddf4cd29953c6c54",
+        "evaluator_sha256": "9e380c27c9932694fe69612d71c28709d04f85a477b277fc1e3c0681b6c139e1",
+        "model_sha256": "224595d7e176bf0e1b6d1edc45748fa03d53264b2d8a7fdc50b9981760ce9ddd",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      },
+      "treatment": {
+        "sha256": "a5ec15bca0e5d6a733e3da2b1f578f26082a85271ef3397169b8e223d1ef465b",
+        "evaluator_sha256": "14756fc0dbd0b6c02adfe5f763a741d5d8b1688a1f07e010ad96099fd7e101c2",
+        "model_sha256": "b8b564ee2c4dc6c48f8383fb572cd8ca78d4fbe37d132387151351d7364f9c42",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H164-keep-every-due-field/test-0/threshold-off.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network.json"
+    },
+    "decided_at": "2026-12-08T22:12:06.805Z"
+  }
+]
