@@ -30,8 +30,6 @@ use crate::swiglu::{SwiGluStage, SwiGluStageConfig};
 
 /// Stage after which `H_early` is read out (spec §4, §13 `cache_early_bank_at_stage`).
 pub const EARLY_BANK_STAGE: usize = 5;
-/// A4 final-bank block. A5 uses its last block (20) with the same readout parameters.
-pub const FINAL_BANK_STAGE: usize = STAGE_COUNT;
 
 /// Source padding is excluded before oHC normalization and trainable mixing.
 fn mask_source_streams(streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {

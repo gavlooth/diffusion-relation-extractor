@@ -5,7 +5,7 @@ use burn::config::Config;
 use dre_lngram::SurrogateGradient;
 use dre_ohc::{ROTATION_LOGITS, STREAMS};
 
-use crate::{EARLY_BANK_STAGE, EncoderConfig, FINAL_BANK_STAGE, OperatorKind, STAGE_COUNT};
+use crate::{EARLY_BANK_STAGE, EncoderConfig, OperatorKind, STAGE_COUNT};
 
 #[test]
 fn config_contract_defaults_are_spec_values() {
@@ -86,9 +86,8 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(backbone.swiglu.d_ff, 1024);
     assert_eq!(backbone.swiglu.d_model, 512);
 
-    // denoiser.cache_early_bank_at_stage: 5, cache_final_bank_at_stage: 15
+    // denoiser.cache_early_bank_at_stage: 5; the final bank is read after the last block.
     assert_eq!(EARLY_BANK_STAGE, 5);
-    assert_eq!(FINAL_BANK_STAGE, 15);
 }
 
 #[test]

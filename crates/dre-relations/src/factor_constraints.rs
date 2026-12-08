@@ -1,5 +1,6 @@
 //! Explicit ontology rules, Level 1 masks, and exact small-component MAP decoding (§7.2).
-//! Empirical training regularities are candidates, never automatically hard ontology rules.
+//! Empirical training regularities are candidates, never automatically hard ontology rules;
+//! `scripts/prepare_ontology_constraints.py` derives them from the training shards.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, LazyLock};
 use parking_lot::Mutex;
@@ -663,89 +664,4 @@ pub struct RuleCandidate {
     pub violations: usize,
     pub active: bool,
     pub source: String,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct DerivationThresholds { pub min_support: usize, pub min_opportunities: usize }
-impl Default for DerivationThresholds {
-    fn default() -> Self { Self { min_support: 1000, min_opportunities: 100 } }
-}
-/// Streaming, train-only observed-hard candidate derivation. Completeness must mean exhaustive
-/// relation annotation, not just presence of positive labels. Incomplete silver graphs cannot
-/// establish antisymmetry, exclusions or functionality by absence of an annotation.
-#[derive(Default)]
-pub struct TrainingRuleDeriver {
-    support: BTreeMap<String,usize>,
-    opportunities: BTreeMap<String,usize>,
-    reverse_violations: BTreeMap<String,usize>,
-    functional_violations: BTreeMap<String,usize>,
-    domains: BTreeMap<String,BTreeSet<String>>,
-    ranges: BTreeMap<String,BTreeSet<String>>,
-    typed: BTreeMap<String,usize>,
-    complete_support: BTreeMap<String,usize>,
-    cooccurrence: BTreeMap<(String,String),usize>,
-}
-impl TrainingRuleDeriver {
-    pub fn observe(&mut self, split: &str, complete: bool, entities: &[EntityFacts], relations: &[(usize,usize,String)]) -> Result<(),String> {
-        if split != "train" { return Err("ontology candidates may use only training records".into()); }
-        let mut by_label: BTreeMap<&str,BTreeSet<(usize,usize)>> = BTreeMap::new();
-        for (s,o,r) in relations {
-            if *s >= entities.len() || *o >= entities.len() { return Err("training relation entity outside graph".into()); }
-            by_label.entry(r).or_default().insert((*s,*o));
-        }
-        if complete {
-            for (index,(&r,pairs)) in by_label.iter().enumerate(){
-                *self.complete_support.entry(r.into()).or_default()+=pairs.len();
-                for (&q,other) in by_label.iter().skip(index+1){
-                    *self.cooccurrence.entry((r.into(),q.into())).or_default()+=pairs.intersection(other).count();
-                }
-            }
-        }
-        for (r,pairs) in by_label {
-            *self.support.entry(r.into()).or_default() += pairs.len();
-            for &(s,o) in &pairs {
-                let certain = |e: &EntityFacts| e.types_complete && matches!(e.provenance, TypeProvenance::Gold | TypeProvenance::Provided);
-                if certain(&entities[s]) && certain(&entities[o]) {
-                    *self.typed.entry(r.into()).or_default() += 1;
-                    self.domains.entry(r.into()).or_default().extend(entities[s].types.iter().cloned());
-                    self.ranges.entry(r.into()).or_default().extend(entities[o].types.iter().cloned());
-                }
-            }
-            if complete {
-                *self.opportunities.entry(r.into()).or_default() += pairs.iter().map(|(s,_)| s).collect::<BTreeSet<_>>().len();
-                *self.reverse_violations.entry(r.into()).or_default() += pairs.iter().filter(|&&(s,o)| pairs.contains(&(o,s))).count();
-                let mut targets: BTreeMap<usize,BTreeSet<usize>> = BTreeMap::new();
-                for &(s,o) in &pairs { targets.entry(s).or_default().insert(o); }
-                *self.functional_violations.entry(r.into()).or_default() += targets.values().filter(|set| set.len() > 1).count();
-            }
-        }
-        Ok(())
-    }
-    pub fn candidates(&self, thresholds: DerivationThresholds) -> Vec<RuleCandidate> {
-        let mut result = Vec::new();
-        for (r,&support) in &self.support {
-            if support < thresholds.min_support { continue; }
-            let opportunities = self.opportunities.get(r).copied().unwrap_or(0);
-            let mut push = |rule, opportunities| result.push(RuleCandidate { rule, support, opportunities, violations: 0, active: false, source: "training-only zero-observed-violation candidate; requires ontology review".into() });
-            if opportunities >= thresholds.min_opportunities && self.complete_support.get(r).copied().unwrap_or(0)>=thresholds.min_support {
-                if self.reverse_violations.get(r).copied().unwrap_or(0) == 0 { push(Rule::Antisymmetric { label: r.clone() }, opportunities); }
-                if self.functional_violations.get(r).copied().unwrap_or(0) == 0 { push(Rule::Cardinality { label: r.clone(), anchor: Anchor::Subject, maximum: 1 }, opportunities); }
-            }
-            if self.typed.get(r).copied().unwrap_or(0) == support {
-                push(Rule::TypeDomainRange { label: r.clone(), domain: self.domains[r].iter().cloned().collect(), range: self.ranges[r].iter().cloned().collect() }, support);
-            }
-        }
-        for (index,(r,&support)) in self.complete_support.iter().enumerate(){
-            if support<thresholds.min_support{continue;}
-            for (q,&other_support) in self.complete_support.iter().skip(index+1){
-                if other_support<thresholds.min_support||r.split(':').next()!=q.split(':').next(){continue;}
-                let opportunities=support+other_support;
-                if opportunities>=thresholds.min_opportunities&&self.cooccurrence.get(&(r.clone(),q.clone())).copied().unwrap_or(0)==0{
-                    result.push(RuleCandidate{rule:Rule::MutualExclusion{labels:vec![r.clone(),q.clone()],scope:Scope::DirectedPair},
-                        support:support.min(other_support),opportunities,violations:0,active:false,
-                        source:"training-only exhaustive same-pair label sets; ontology review required".into()});
-                }
-            }
-        }
-        result
-    }
 }

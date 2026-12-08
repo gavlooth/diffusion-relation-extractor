@@ -24,7 +24,7 @@ mod schedule;
 mod swiglu;
 
 pub use backbone::{
-    Backbone15, Backbone15Config, BackboneOutput, BackboneStage, EARLY_BANK_STAGE, FINAL_BANK_STAGE,
+    Backbone15, Backbone15Config, BackboneOutput, BackboneStage, EARLY_BANK_STAGE,
     BlockOperatorConfig, StageOperator,
 };
 pub use embedding::{FactorizedEmbedding, FactorizedEmbeddingConfig};

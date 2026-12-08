@@ -70,23 +70,6 @@ fn constraints_fallback_and_infeasibility_status_are_serializable() {
     assert!(infeasible.report.fallback);assert_eq!(infeasible.report.components[0].status,ComponentStatus::NoFeasibleAssignment);
 }
 #[test]
-fn constraints_candidates_use_training_only_and_do_not_activate() {
-    let entities=vec![facts("a","person",TypeProvenance::Gold),facts("b","person",TypeProvenance::Gold)];
-    let mut derivation=TrainingRuleDeriver::default();
-    let relation=vec![(0,1,"toy:a".into())];
-    assert!(derivation.observe("test",true,&entities,&relation).is_err());
-    derivation.observe("train",false,&entities,&relation).unwrap();
-    let threshold=DerivationThresholds{min_support:1,min_opportunities:1};
-    let candidates=derivation.candidates(threshold);
-    assert_eq!(candidates.len(),1,"incomplete graphs give only observed type candidates");
-    assert!(candidates.iter().all(|c| !c.active));
-    derivation.observe("train",true,&entities,&relation).unwrap();
-    assert_eq!(derivation.candidates(threshold).len(),3);
-    derivation.observe("train",true,&entities,&[(0,1,"toy:a".into()),(1,0,"toy:a".into())]).unwrap();
-    assert!(!derivation.candidates(threshold).iter().any(|c|matches!(c.rule,Rule::Antisymmetric{..})));
-}
-
-#[test]
 fn constraints_local_types_do_not_create_artificial_dense_fallback() {
     let mut spec=spec();spec.rules.retain(|r|matches!(r.rule,Rule::TypeDomainRange{..}));
     let solver=spec.compile(&labels(),0).unwrap();
@@ -94,18 +77,6 @@ fn constraints_local_types_do_not_create_artificial_dense_fallback() {
     let slots=[ConstraintSlot{subject:0,object:1},ConstraintSlot{subject:0,object:2}];
     let solution=solver.solve(&slots,&entities,&[vec![0.0,10.0,-1.0],vec![0.0,10.0,-1.0]],SolverLimits{max_component_slots:1,max_assignments:3,..SolverLimits::default()}).unwrap();
     assert!(!solution.report.fallback);assert_eq!(solution.labels,vec![0,0]);assert_eq!(solution.report.components.len(),2);
-}
-
-#[test]
-fn constraints_multilabel_cooccurrence_prevents_exclusion_candidate() {
-    let entities=vec![facts("a","person",TypeProvenance::Gold),facts("b","person",TypeProvenance::Gold)];
-    let mut derivation=TrainingRuleDeriver::default();
-    let threshold=DerivationThresholds{min_support:1,min_opportunities:1};
-    derivation.observe("train",true,&entities,&[(0,1,"toy:a".into())]).unwrap();
-    derivation.observe("train",true,&entities,&[(0,1,"toy:b".into())]).unwrap();
-    assert!(derivation.candidates(threshold).iter().any(|c|matches!(c.rule,Rule::MutualExclusion{..})));
-    derivation.observe("train",true,&entities,&[(0,1,"toy:a".into()),(0,1,"toy:b".into())]).unwrap();
-    assert!(!derivation.candidates(threshold).iter().any(|c|matches!(c.rule,Rule::MutualExclusion{..})));
 }
 
 #[test]
