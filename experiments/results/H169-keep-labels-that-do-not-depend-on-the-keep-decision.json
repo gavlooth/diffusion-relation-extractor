@@ -1,0 +1,582 @@
+[
+  {
+    "id": "H169-keep-labels-that-do-not-depend-on-the-keep-decision",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "a4ecd28eb9959efc47463f9270e6fdd26177dd805ba4ab7d309f9583322ecd6c",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "1e7a5e0cd99988954b8fc3b257251053dfee52f4",
+    "entry_sha256": "5be02eeb40c5c0bd9b9ea52be092bb1341008efae4d242a0e02ddc2147d1e25c",
+    "report_inventory": {
+      "control": {
+        "sha256": "eada6d73f1ca0604bd3b9d1f3351637f254bc5f7c8c01b1c0318e5e3b5dc8238",
+        "evaluator_sha256": "82f1219416211d645c6589059c9e43d18101a4863ea721ddaed0383a9c1416fa",
+        "model_sha256": "6d7c6f9e4ed40cbf4af8b130cb40555ce7acc6fe7ec0c67009692faee1d11d79:old",
+        "cohort_sha256": "a4ecd28eb9959efc47463f9270e6fdd26177dd805ba4ab7d309f9583322ecd6c"
+      },
+      "treatment": {
+        "sha256": "4cbb3b99b6866fdda9a77ada2d8540468416807e7254afe082992d64397d484c",
+        "evaluator_sha256": "82f1219416211d645c6589059c9e43d18101a4863ea721ddaed0383a9c1416fa",
+        "model_sha256": "6d7c6f9e4ed40cbf4af8b130cb40555ce7acc6fe7ec0c67009692faee1d11d79:new",
+        "cohort_sha256": "a4ecd28eb9959efc47463f9270e6fdd26177dd805ba4ab7d309f9583322ecd6c"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T14:47:47.009Z"
+  },
+  {
+    "id": "H169-keep-labels-that-do-not-depend-on-the-keep-decision",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "ad111f001a98c4331f530f4e29f34c7a00e658eb6e9ff7cc6d0ff48145130e27",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:last_round_loss_at_or_above_label_entropy",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "1e7a5e0cd99988954b8fc3b257251053dfee52f4",
+    "entry_sha256": "5be02eeb40c5c0bd9b9ea52be092bb1341008efae4d242a0e02ddc2147d1e25c",
+    "report_inventory": {
+      "control": {
+        "sha256": "1e74297c43ca477fc400bb3eece0a6fcaefec93c27d2032250ecb81826ae6f17",
+        "evaluator_sha256": "edf02cc51d94e7e9d3a820f7f63005d00b95530c0e87add087728839a32a3e83",
+        "model_sha256": "fixed-target",
+        "cohort_sha256": "ad111f001a98c4331f530f4e29f34c7a00e658eb6e9ff7cc6d0ff48145130e27"
+      },
+      "treatment": {
+        "sha256": "03cf3f1b5dcb11da96530dec008e3bcd19bdb9fe93f29db302c00b1e701edf58",
+        "evaluator_sha256": "edf02cc51d94e7e9d3a820f7f63005d00b95530c0e87add087728839a32a3e83",
+        "model_sha256": "fb46dc2c4f402b0e820feee892e810053bf3c2a39a744ed0746814e5f07bcbb3",
+        "cohort_sha256": "ad111f001a98c4331f530f4e29f34c7a00e658eb6e9ff7cc6d0ff48145130e27"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/inputs/test-1/fixed-target.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/test-1/fit-rounds.json"
+    },
+    "decided_at": "2026-12-09T15:12:06.127Z"
+  },
+  {
+    "id": "H169-keep-labels-that-do-not-depend-on-the-keep-decision",
+    "test_index": 2,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c",
+    "n_documents": 47,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.22899728997289973,
+        "treatment": 0.2590847913862719,
+        "point_estimate": 0.03008750141337216,
+        "ci95": [
+          0.014498325488434667,
+          0.04525517780276292
+        ],
+        "n_documents": 47,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "1e7a5e0cd99988954b8fc3b257251053dfee52f4",
+    "entry_sha256": "5be02eeb40c5c0bd9b9ea52be092bb1341008efae4d242a0e02ddc2147d1e25c",
+    "report_inventory": {
+      "control": {
+        "sha256": "6296550491ad86576a8619e932f07098121adf7a0ac9014096b9a0b3302f77da",
+        "evaluator_sha256": "1fae02b46b3aa61a33b240b8725c0934e23f23c6d292db265611c390f13418f5",
+        "model_sha256": "18fdbcc42e71c7b4c1c3fd8a0e1071b37ac9fec293264c6e3fddbf7d3b01e56d",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      },
+      "treatment": {
+        "sha256": "dccaa597522259e0b9e8c4609027d77ae812a1e0676b9fd8a575ee37eae457bd",
+        "evaluator_sha256": "edf02cc51d94e7e9d3a820f7f63005d00b95530c0e87add087728839a32a3e83",
+        "model_sha256": "fb46dc2c4f402b0e820feee892e810053bf3c2a39a744ed0746814e5f07bcbb3",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H168-keep-network-with-memory-and-the-text-of-the-guess/test-1/memory.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/test-2/fixed-labels.json"
+    },
+    "decided_at": "2026-12-09T15:23:13.093Z"
+  },
+  {
+    "id": "H169-keep-labels-that-do-not-depend-on-the-keep-decision",
+    "kind": "summary",
+    "recorded": "2026-12-09",
+    "source_commits": {
+      "entry": "1e7a5e0cd99988954b8fc3b257251053dfee52f4",
+      "mechanism": "badf03ce",
+      "scorer": "3b91b824",
+      "binaries": "3b91b824263fdb7bc3e3e73adc49f3ed6ea1d08e (clean tree); keep_fit 38d58e673c6417bcec7e6cba38802fc7815c414634ec2c5b864f76cd6284c14b, eval_modes edf02cc51d94e7e9d3a820f7f63005d00b95530c0e87add087728839a32a3e83, convert_bundle 937577079ff333fa22b43bc1675d80f305d368d8aade3c9521e27c25c167ce2f"
+    },
+    "files": "dgx: /home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision (inputs/test-0, test-1, test-2, scorer, bin)",
+    "code_facts_confirmed": [
+      "src/train/production_triplet.rs:646-711 KeepExamples::record; 664-674 together/agreeing labels; 683-686 kept_labelled and kept_right",
+      "src/train/production_triplet.rs:467-472 agrees_with_fact",
+      "src/extract/coupled.rs:346-353 KeepSlot (row, slot, owner, logits); 478-483 offered given to KeepSlotInput::offered, not kept on KeepSlot",
+      "src/train/production_triplet.rs:658-662 EMPTY branch from placed_facts",
+      "src/train/keep_fit.rs:82-88 part_report without a count of labels that are right",
+      "src/train/production_triplet_tests.rs:1784 the H165 label test",
+      "docs/references/soft_diffusion.md:144-147 and :193 the old labels",
+      "src/train/keep_fit.rs:166 fitted_on.extend",
+      "crates/dre-relations/src/triplet_head.rs:338 zero output layer; :508 floored f32 log probability",
+      "src/eval/modes.rs:242 record count must equal --documents"
+    ],
+    "test_0_cost": {
+      "verdict": "SURVIVES",
+      "scan": {
+        "training_documents": 3116,
+        "largest_alias_sum_document": "Super Mario World (redocred/en, record dc2c06a231f2ab9c3a43338effd98745f157b50d635f3e3cc116b87279374934)",
+        "alias_sum": 529,
+        "facts": 142,
+        "most_facts_of_a_document": 142,
+        "most_aliases_of_one_role": 22,
+        "most_aliases_of_one_fact": 31,
+        "alias_definition": "distinct mention spans of the subject entity plus those of the object entity"
+      },
+      "shape": "256 slots per document, five fields offered, nothing held, 11 documents per call, 43 calls per update, 5 timed runs, one CPU core of the DGX Spark",
+      "seconds_per_update_median_old_new": {
+        "every_subset_agrees": {
+          "none_kept": [
+            6.494,
+            2.331
+          ],
+          "all_kept": [
+            1.076,
+            2.331
+          ],
+          "first_three_kept": [
+            1.108,
+            2.331
+          ]
+        },
+        "only_agreeing_alias_tried_last": {
+          "none_kept": [
+            4.616,
+            2.752
+          ],
+          "all_kept": [
+            1.282,
+            2.753
+          ],
+          "first_three_kept": [
+            1.283,
+            2.751
+          ]
+        },
+        "no_endpoint_agrees": {
+          "none_kept": [
+            6.469,
+            2.330
+          ],
+          "all_kept": [
+            1.069,
+            2.330
+          ],
+          "first_three_kept": [
+            1.070,
+            2.330
+          ]
+        }
+      },
+      "worst": {
+        "old": {
+          "input": "every_subset_agrees",
+          "logits": "none_kept",
+          "seconds_per_call": 0.151,
+          "seconds_per_update_max": 6.549
+        },
+        "new": {
+          "input": "only_agreeing_alias_tried_last",
+          "logits": "all_kept",
+          "seconds_per_call": 0.064,
+          "seconds_per_update_max": 2.795
+        }
+      },
+      "admission": "new label seconds per update (slowest run, worst input and keep pattern, counted whole) 2.80 s against the hardest batches' spread 14.05 s (updates 31.5 to 45.6 s): 0 failures in both arms",
+      "keep_fit_pass_bound": "[INFERENCE] at 0.0058 s per document-call in the worst shape, a pass of 80 documents and at most 43 calls spends at most about 20 s on labels; the measured passes took 147 s and 381 s"
+    },
+    "test_1": {
+      "verdict": "SURVIVES",
+      "stage_last_round_loss_at_or_above_label_entropy": 0,
+      "conditions": {
+        "a": true,
+        "b": true,
+        "c": true
+      },
+      "fit": {
+        "wall_seconds": 572,
+        "stopped": "by the fit's own rule: pass 2 did not improve the redrawn stopping loss; the saved copy is pass 1 (model fb46dc2c4f402b0e820feee892e810053bf3c2a39a744ed0746814e5f07bcbb3); no continuation (pass 2 below its per-field entropy)",
+        "passes": [
+          {
+            "pass": 0,
+            "seconds": 33.5,
+            "redrawn_stopping_loss": 0.6931,
+            "label_entropy_by_field": 0.6295,
+            "label_entropy_pooled": 0.6512,
+            "right_share_by_field": [
+              0.499,
+              0.748,
+              0.763,
+              0.603,
+              0.616
+            ],
+            "kept_share": 0.0,
+            "kept_right_share": null,
+            "tied_share": 0.199
+          },
+          {
+            "pass": 1,
+            "seconds": 180.0,
+            "redrawn_stopping_loss": 0.5940,
+            "label_entropy_by_field": 0.6733,
+            "label_entropy_pooled": 0.6806,
+            "right_share_by_field": [
+              0.329,
+              0.434,
+              0.436,
+              0.481,
+              0.469
+            ],
+            "kept_share": 0.466,
+            "kept_right_share": 0.426,
+            "tied_share": 0.093,
+            "fit_epochs": 29,
+            "fit_loss": 0.4768
+          },
+          {
+            "pass": 2,
+            "seconds": 560.9,
+            "redrawn_stopping_loss": 0.6045,
+            "label_entropy_by_field": 0.6715,
+            "label_entropy_pooled": 0.6719,
+            "right_share_by_field": [
+              0.376,
+              0.408,
+              0.399,
+              0.407,
+              0.406
+            ],
+            "kept_share": 0.211,
+            "kept_right_share": 0.562,
+            "tied_share": 0.067,
+            "fit_epochs": 19,
+            "fit_loss": 0.4755
+          }
+        ],
+        "h168_old_label_passes": {
+          "redrawn_stopping_loss": [
+            1.369,
+            1.169,
+            0.961
+          ],
+          "bar": "ln 2 = 0.693",
+          "kept_share": [
+            0.888,
+            0.307,
+            0.275
+          ],
+          "kept_right_share": [
+            0.134,
+            0.383,
+            0.241
+          ],
+          "seconds": [
+            371,
+            796
+          ]
+        }
+      },
+      "three_documents": {
+        "cohort": "first three records of exhaustive-redocred-h107-47-v1 (Çağlar Söyüncü, Robert K. Huntington, Ali Akbar Moradi), cohort-3.json sha256 ad111f001a98c4331f530f4e29f34c7a00e658eb6e9ff7cc6d0ff48145130e27 recorded before the run; 12 trajectories each",
+        "columns": [
+          "kept_sets",
+          "right_together",
+          "right_together_share",
+          "set_sizes_1_to_5",
+          "five_field_sets",
+          "five_field_right",
+          "revealed_on_last_call_share",
+          "calls_per_trajectory"
+        ],
+        "h169": [
+          778,
+          384,
+          0.494,
+          [
+            70,
+            399,
+            184,
+            31,
+            94
+          ],
+          94,
+          23,
+          0.056,
+          18.75
+        ],
+        "h168_saved": [
+          480,
+          186,
+          0.388,
+          [
+            54,
+            92,
+            46,
+            21,
+            267
+          ],
+          267,
+          69,
+          0.112,
+          22.25
+        ],
+        "h168_continued_fit": [
+          516,
+          187,
+          0.362,
+          [
+            27,
+            169,
+            50,
+            23,
+            247
+          ],
+          247,
+          33,
+          0.131,
+          27.75
+        ],
+        "h167_saved": [
+          737,
+          446,
+          0.605,
+          [
+            305,
+            278,
+            133,
+            10,
+            20
+          ],
+          20,
+          14,
+          0.261,
+          17.75
+        ],
+        "note": "kept sets exclude kept EMPTY relations (H167 has 9 more, 746 with them); H168 and H167 rows are their saved 47-document traces filtered to the 3 documents; the H168 continued-fit row is a new 3-document run of H168's own eval_modes on its fitted-continued copy"
+      }
+    },
+    "test_2": {
+      "verdict": "SURVIVES",
+      "f1_difference": {
+        "point": 0.0301,
+        "ci95": [
+          0.0145,
+          0.0453
+        ]
+      },
+      "table": {
+        "columns": [
+          "tp",
+          "fp",
+          "precision",
+          "recall",
+          "f1_first",
+          "f1_growth_free",
+          "f1_last",
+          "gold_log_p_first",
+          "gold_log_p_last_fixed_target",
+          "gold_log_p_last_rematched",
+          "facts_per_document_last",
+          "calls_per_trajectory",
+          "calls_per_document",
+          "seconds"
+        ],
+        "h169": [
+          385,
+          840,
+          0.3143,
+          0.2204,
+          0.0281,
+          0.2349,
+          0.2591,
+          -2.519,
+          -5.090,
+          -14.007,
+          26.55,
+          18.86,
+          23.72,
+          655
+        ],
+        "h168": [
+          338,
+          867,
+          0.2805,
+          0.1935,
+          0.0281,
+          0.2012,
+          0.2290,
+          -2.519,
+          -4.415,
+          -13.189,
+          26.30,
+          21.84,
+          28.96,
+          833
+        ],
+        "h167": [
+          266,
+          340,
+          0.4389,
+          0.1523,
+          0.0281,
+          0.2090,
+          0.2261,
+          -2.519,
+          -4.362,
+          -10.676,
+          13.13,
+          16.31,
+          20.23,
+          563
+        ],
+        "h165_with_waiting": [
+          356,
+          545,
+          0.395,
+          0.204,
+          null,
+          null,
+          0.269,
+          null,
+          null,
+          null,
+          null,
+          13.3,
+          null,
+          352
+        ]
+      },
+      "kept_fields_47": {
+        "h169": {
+          "kept_sets": 13696,
+          "right_together": 6213,
+          "right_together_share": 0.454,
+          "set_sizes_1_to_5": [
+            1407,
+            6053,
+            3853,
+            508,
+            1875
+          ],
+          "five_field_sets": 1875,
+          "five_field_right": 559,
+          "fields_right_share": 0.423,
+          "revealed_on_last_call_share": 0.033
+        },
+        "h168": {
+          "kept_sets": 8628,
+          "right_together": 3309,
+          "right_together_share": 0.384,
+          "set_sizes_1_to_5": [
+            850,
+            2042,
+            1060,
+            409,
+            4267
+          ],
+          "five_field_sets": 4267,
+          "five_field_right": 948,
+          "fields_right_share": 0.308,
+          "revealed_on_last_call_share": 0.111
+        },
+        "corrected_shares_of_earlier_runs": {
+          "h165": 0.667,
+          "h167": 0.714
+        }
+      }
+    },
+    "not_run_or_not_verified": [
+      "keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu (over 20 minutes) and keep_memory_cost_gpu were skipped",
+      "keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu fails at its precondition (no own row retires in the fixture) on the entry commit 1e7a5e0c as well as with this change: not caused by the label",
+      "the 3-document counts are one run on 12 trajectories; no interval"
+    ]
+  }
+]
