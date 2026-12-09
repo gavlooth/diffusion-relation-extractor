@@ -486,6 +486,45 @@ fn consistent_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[Gold
     owners.map(|slot|consistent_slot(state,slot,gold)).collect()
 }
 
+/// Per slot of `owners`, whether it can close: whether every distinct labelled fact still fits,
+/// one to one, on the other open slots. An edge needs agreement with every field the slot holds
+/// and with its legal relations, under any legal alias (`agrees_with_fact`). Slots holding the
+/// same fact cover it once, and a closed slot holds none. A slot left out of a maximum matching
+/// that places every fact can close, and so can every slot whose fact such a slot can take in its
+/// place, step after step.
+fn slots_that_can_close(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->Vec<bool> {
+    let open=owners.clone().enumerate().filter_map(|(slot,owner)|{
+        let held=state.owner_conditioning(owner);
+        (held[0]!=Some(state.no_relation)).then_some((slot,owner,held))
+    }).collect::<Vec<_>>();
+    let mut can_close=vec![false;owners.len()];
+    if open.len()<=gold.len() {return can_close;}
+    let compatible=open.iter().map(|&(_,owner,held)|{
+        gold.iter().enumerate().filter_map(|(fact,gold)|agrees_with_fact(state,owner,gold,&held).then_some(fact)).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    let mut slot_for_fact=vec![None;gold.len()];
+    let mut unused=Vec::new();
+    let mut matched=0;
+    let mut seen=vec![false;gold.len()];
+    for slot in 0..open.len() {
+        if matched==gold.len() {unused.push(slot); continue;}
+        seen.fill(false);
+        if augment(slot,&compatible,&mut slot_for_fact,&mut seen) {matched+=1;} else {unused.push(slot);}
+    }
+    if matched!=gold.len() {return can_close;}
+    for &slot in &unused {can_close[open[slot].0]=true;}
+    while let Some(slot)=unused.pop() {
+        for &fact in &compatible[slot] {
+            let other=slot_for_fact[fact].expect("every labelled fact has a slot");
+            if !can_close[open[other].0] {
+                can_close[open[other].0]=true;
+                unused.push(other);
+            }
+        }
+    }
+    can_close
+}
+
 /// An own row's coverage at a pre-opening state, `[covered, fully revealed, duplicates]`: the
 /// identities its slots cover (`consistent_slots`, one-to-one), those covered by fully revealed
 /// slots alone (the H089 R1 count), and the fully revealed slots that repeat a covered identity.
@@ -835,11 +874,12 @@ impl KeepExamples {
     /// drawn relation is not EMPTY, a field is right when it belongs to the slot's target set
     /// (`keep_target`), the right-together subset of the offered fields with the most fields.
     /// Every set of fields labelled right is right together, and held values that agree with no
-    /// labelled fact make every offered field wrong. An offered relation drawn EMPTY takes the
-    /// objective's own target at this state: right when the placement gives the slot no fact.
+    /// labelled fact make every offered field wrong. An offered relation drawn EMPTY is right when
+    /// its slot can close while the other open slots still fit every labelled fact
+    /// (`slots_that_can_close`), a function of the call's state and the labelled facts alone.
     fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>,usize)],
-        drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
-        let mut placements:Vec<Option<Vec<Option<(usize,usize)>>>>=vec![None;rows.len()];
+        drawn:&[&[[usize;CHAIN_FIELDS]]]) {
+        let mut can_close:Vec<Option<Vec<bool>>>=vec![None;rows.len()];
         let mut taken=Vec::new();
         // Per call row with a labelled slot: the row, its slots and their labels.
         let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>,Vec<KeepSetLabels>)>=Vec::new();
@@ -852,9 +892,8 @@ impl KeepExamples {
             if !doc.complete {continue;}
             let values=drawn[slot.row][slot.slot];
             let (labels,right)=if values[0]==state.no_relation {
-                let placed=placements[slot.row].get_or_insert_with(||
-                    placed_facts(state,owners.clone(),&doc.gold,&doc.order,None,seed,doc.key));
-                let empty=placed[slot.owner-owners.start].is_none();
+                let closing=can_close[slot.row].get_or_insert_with(||slots_that_can_close(state,owners.clone(),&doc.gold));
+                let empty=closing[slot.owner-owners.start];
                 // Every nonempty subset of the offered fields takes the slot's one EMPTY label.
                 let right=if empty {KeepSetLabels{offered,right:0}.subsets().fold(0u32,|bits,(mask,_)|bits|1<<mask)} else {0};
                 (slot.alone.map(|log|log.map(|_|empty)),right)
@@ -1712,7 +1751,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         (&docs[row],first..first+counts[row],row)
                     }).collect::<Vec<_>>();
                     let drawn=draws.outcomes.iter().map(|outcome|outcome.1.as_slice()).collect::<Vec<_>>();
-                    keep_examples.record(drawn_from.as_ref().unwrap_or(&state),call,&call_rows,&drawn,rng_seed);
+                    keep_examples.record(drawn_from.as_ref().unwrap_or(&state),call,&call_rows,&drawn);
                 }
                 if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
                     device.sync().expect("exposure call synchronization");

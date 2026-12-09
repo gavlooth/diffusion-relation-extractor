@@ -1778,9 +1778,8 @@ fn detached_natural_stop_parks_for_one_attached_terminal_draw_cpu(){
 /// H169 labels. For a slot not drawn EMPTY the target set is the right-together subset of the
 /// offered fields with the most fields, ties by the larger sum of the read log probabilities, and
 /// a field is right when it is in it, whatever the network keeps on the call. Held values that
-/// agree with no fact make every offered field wrong. A relation drawn EMPTY takes the
-/// objective's target (right where the placement gives the slot no fact). A partly labelled
-/// document gives no example.
+/// agree with no fact make every offered field wrong. A relation drawn EMPTY is right when the
+/// other open slots can still fit every fact. A partly labelled document gives no example.
 #[test]
 fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_on_partial_documents_cpu(){
     let device=Device::cpu();
@@ -1822,9 +1821,9 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
         slot(0,&[0,3],&[0,3],relation_first),
         // Nothing kept: the four fields with the subject start, whose log probability is larger.
         slot(1,&all,&[],subject_start_first),
-        // Three hidden slots and two facts: the placement gives the third slot none.
+        // Three hidden slots and two facts: the other two slots can fit both facts.
         slot(2,&[0],&[],[0.0;CHAIN_FIELDS]),
-    ]),&[(&trusted,0..3,0)],&[drawn.as_slice()],seed);
+    ]),&[(&trusted,0..3,0)],&[drawn.as_slice()]);
     let read=&examples.trajectories[0][0];
     assert_eq!(read.slots,[0,1,2]);
     assert_eq!(read.labels,[1.0,0.0,0.0,0.0,0.0, 1.0,1.0,0.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
@@ -1850,7 +1849,7 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     // The same slots under other decisions, on the next call of the same exposure row: the same
     // labels. The kept object start alone is right; the five kept fields together are not.
     examples.record(&state,call(vec![slot(0,&[0,3],&[3],relation_first),slot(1,&all,&all,subject_start_first)]),
-        &[(&trusted,0..3,0)],&[drawn.as_slice()],seed);
+        &[(&trusted,0..3,0)],&[drawn.as_slice()]);
     assert_eq!(examples.trajectories.len(),1,"one exposure row is one trajectory");
     let later=&examples.trajectories[0][1];
     assert_eq!((&later.labels[..],&later.known[..]),(&examples.trajectories[0][0].labels[..10],&examples.trajectories[0][0].known[..10]));
@@ -1860,7 +1859,7 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     let mut swapped=KeepExamples::default();
     for kept in [&[][..],&[0][..],&all[..]] {
         swapped.record(&state,call(vec![slot(0,&[0,3],kept,[-2.0,-9.0,-9.0,-0.5,-9.0]),slot(1,&all,kept,[-1.0,-0.3,-0.1,-1.0,-1.0])]),
-            &[(&trusted,0..3,0)],&[drawn.as_slice()],seed);
+            &[(&trusted,0..3,0)],&[drawn.as_slice()]);
         assert_eq!(swapped.trajectories[0].last().unwrap().labels,[0.0,0.0,0.0,1.0,0.0, 1.0,0.0,1.0,1.0,1.0],"kept {kept:?}");
     }
     // Held values that agree with no fact: the second fact's relation beside the first fact's
@@ -1870,23 +1869,31 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     holding.reveal(2,3,near[3]).unwrap();
     let held=vec![empty,empty,[second[0],second[1],second[2],near[3],second[4]]];
     let mut none=KeepExamples::default();
-    none.record(&holding,call(vec![slot(2,&[1,2,4],&[1],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,0)],&[held.as_slice()],seed);
+    none.record(&holding,call(vec![slot(2,&[1,2,4],&[1],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,0)],&[held.as_slice()]);
     assert_eq!((&none.trajectories[0][0].labels[..],&none.trajectories[0][0].known[..]),
         (&[0.0;CHAIN_FIELDS][..],&[0.0,1.0,1.0,0.0,1.0][..]));
     assert_eq!((none.counts.kept_labelled,none.counts.kept_right,none.counts.tied_slots),(1,0,0));
     assert!(none.trajectories[0][0].sets[0].subsets().all(|(_,right)|!right));
-    // EMPTY at a slot the placement gives a fact is wrong. Another exposure row, even of the same
-    // document, is a trajectory of its own.
+    // With the third slot closed, both open slots are needed, so EMPTY is wrong. Another exposure
+    // row, even of the same document, is a trajectory of its own.
+    let mut one_closed=state.clone();
+    one_closed.reveal(2,0,no_relation).unwrap();
     let closed=vec![empty,near,near];
-    examples.record(&state,call(vec![slot(0,&[0],&[0],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,1)],&[closed.as_slice()],seed);
+    examples.record(&one_closed,call(vec![slot(0,&[0],&[0],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,1)],&[closed.as_slice()]);
     assert_eq!((examples.trajectories.len(),examples.trajectories[1].len()),(2,1));
     assert_eq!((examples.trajectories[1][0].labels[0],examples.trajectories[1][0].known[0]),(0.0,1.0));
     assert_eq!(examples.trajectories[1][0].sets[0].subsets().collect::<Vec<_>>(),[(1,false)]);
     assert_eq!((examples.counts.kept_labelled,examples.counts.kept_right),(9,1));
+    // Two slots hold the same fact: either can close, but the one slot that can fit the second fact cannot.
+    let mut repeated=state.clone();
+    for owner in [0,1] {
+        for (field,&value) in near.iter().enumerate() {repeated.reveal(owner,field,value).unwrap();}
+    }
+    assert_eq!(slots_that_can_close(&repeated,0..3,&gold),[true,true,false]);
     // The same call on a partly labelled document: counted, never labelled.
     let mut unknown=KeepExamples::default();
     let partial=occurrence(false);
-    unknown.record(&state,call(vec![slot(1,&all,&[0,1],subject_start_first)]),&[(&partial,0..3,0)],&[drawn.as_slice()],seed);
+    unknown.record(&state,call(vec![slot(1,&all,&[0,1],subject_start_first)]),&[(&partial,0..3,0)],&[drawn.as_slice()]);
     assert_eq!(unknown.counts,KeepCounts{marked:5,kept:2,..KeepCounts::default()});
     assert_eq!((unknown.labelled(),unknown.trajectories.len()),(0,0));
 }
