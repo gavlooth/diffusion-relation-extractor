@@ -3,7 +3,7 @@ use super::*;
 use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
 use dre_relations::pointer::SourcePointerDocument;
 use dre_relations::triplet_head::{MissingCountDistribution};
-use dre_relations::slot_born::{CountPrior,OpeningKind};
+use dre_relations::slot_born::CountPrior;
 
 fn frame(slots:usize)->(SlotFrame,Device){
     frame_on(slots,Device::cpu())
@@ -48,10 +48,9 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
         document_legal_labels:vec![vec![2]]}
 }
 
-/// The pre-opening decision of the only row, given its hidden reveal range.
-fn one_opening(step:&TripletStep,level:f64,seed:u64,key:u64,call:usize,hidden_reveal_levels:Option<(f64,f64)>)
-    ->Result<dre_relations::slot_born::OpeningDecision,String>{
-    Ok(pre_openings(step,&[OpeningRow{row:0,level,key,call,hidden_reveal_levels}],seed)?.remove(0))
+/// The pre-opening decision and plan of the only row, an ordinary call of `host`'s state.
+fn one_opening(step:&TripletStep,level:f64,seed:u64,key:u64,call:usize,host:&TrajectoryState)->Result<Opening,String>{
+    Ok(pre_openings(step,&[OpeningRow{row:0,level,key,call,after_nothing_added:false,has_hidden:host.has_hidden(),at_call_cap:false}],seed)?.remove(0))
 }
 
 fn one_prepass(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
@@ -81,15 +80,13 @@ fn circuit_revision_rejects_a_lower_score_and_keeps_the_natural_stop_cpu() {
     let (frame,device)=frame(1);
     let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
     let mut rng=StdRng::seed_from_u64(163);
-    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,birth_level:1.0,
-        next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false},&mut rng).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,next_level:0.5,last:false,cap_terminal:false}).unwrap();
     let relation=FieldRef{slot:0,field:RELATION};
     host.reveal(relation,FieldValue::Empty).unwrap();
     state.reveal(0,RELATION,0).unwrap();
     let pre=step(&frame,&device,true,0,1);
-    let decision=one_opening(&pre,0.5,3,7,1,host.hidden_reveal_levels()).unwrap();
-    let births=slot_birth_plan(1,0.5,&decision).unwrap();
+    let births=one_opening(&pre,0.5,3,7,1,&host).unwrap().plan;
     let mut opening=one_prepass(&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
     assert!(opening.reports[0].remasked.is_empty());
     assert_eq!(state.revealed_indices()[0][RELATION],Some(0));
@@ -105,17 +102,14 @@ fn circuit_revision_rejects_a_lower_score_and_keeps_the_natural_stop_cpu() {
 fn revision_of_empty_discards_inactive_endpoints_without_filling_unscored_fields_cpu() {
     let (frame,device)=frame(1);
     let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
-    let mut rng=StdRng::seed_from_u64(163);
-    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,birth_level:1.0,
-        next_level:0.5,kind:OpeningKind::Open,terminal:false,cap_terminal:false},&mut rng).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:1,next_level:0.5,last:false,cap_terminal:false}).unwrap();
     for field in 0..CHAIN_FIELDS {
         host.reveal(FieldRef{slot:0,field},FieldValue::Empty).unwrap();
         state.reveal(0,field,if field==RELATION {0} else {frame.reference.inactive_index(0)}).unwrap();
     }
     let pre=step(&frame,&device,false,0,1);
-    let births=SlotBirthPlan{first_newborn_id:1,newborn_count:0,birth_level:0.5,
-        next_level:0.25,kind:OpeningKind::Continue,terminal:false,cap_terminal:false};
+    let births=SlotBirthPlan{first_newborn_id:1,newborn_count:0,next_level:0.25,last:false,cap_terminal:false};
     let opening=one_prepass(&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
     assert_eq!(opening.reports[0].remasked.len(),CHAIN_FIELDS);
     assert_eq!(opening.reports[0].returned_changed,1);
@@ -141,24 +135,24 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (zero,device)=frame(0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let mut rng=StdRng::seed_from_u64(700);
-    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
     let initial=step(&zero,&device,false,2,4);
-    let decision=one_opening(&initial,1.0,3,7,0,host.hidden_reveal_levels()).unwrap();
-    assert_eq!(decision.openings,1);
-    let birth=slot_birth_plan(0,1.0,&decision).unwrap();
+    let opening=one_opening(&initial,1.0,3,7,0,&host).unwrap();
+    assert_eq!(opening.decision.openings,1);
+    let birth=opening.plan;
     let revisions=one_prepass(&initial,&mut state,&zero.reference,&mut host,&birth).unwrap();
-    host.append_births(&birth,&mut rng).unwrap();
+    host.append_births(&birth).unwrap();
     let (one,_)=frame(1);
     state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
     let content=step(&one,&device,false,2,4);
     let (_,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert_eq!(draw.len(),1);
     assert_eq!(one.reference.logical_slot(0),Some(0));
-    let decision=one_opening(&content,birth.next_level,3,7,1,host.hidden_reveal_levels()).unwrap();
-    assert_eq!(decision.openings,2,"the second call opens a registered multi-slot batch");
-    let birth=slot_birth_plan(1,birth.next_level,&decision).unwrap();
+    let opening=one_opening(&content,birth.next_level,3,7,1,&host).unwrap();
+    assert_eq!(opening.decision.openings,2,"the second call opens a registered multi-slot batch");
+    let birth=opening.plan;
     let revisions=one_prepass(&content,&mut state,&one.reference,&mut host,&birth).unwrap();
-    host.append_births(&birth,&mut rng).unwrap();
+    host.append_births(&birth).unwrap();
     let (three,_)=frame(3);
     let old=state.revealed_indices()[0];
     state=state.expanded(&three.plan,&three.domains,&three.reference).unwrap();
@@ -180,7 +174,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let endpoint=PointerEndpoint{token:0,byte_offset:0};
     let value=frame.reference.canonical_index(1,endpoint).unwrap();
     let mut rng=StdRng::seed_from_u64(701);
-    let mut host=TrajectoryState::new(BTreeMap::from([(supplied,FieldValue::Value(value))]),&mut rng).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::from([(supplied,FieldValue::Value(value))])).unwrap();
     state=state.with_supplied(&[None,Some(dre_relations::field_state::FieldConstraint{
         values:dre_relations::field_state::FieldAssignment{relation:1,endpoints:[endpoint;4]},
         known:[false,true,false,false,false]})],&frame.reference,&frame.domains).unwrap();
@@ -190,8 +184,8 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     host.reveal(relation,FieldValue::Empty).unwrap();
     state.reveal(0,RELATION,0).unwrap();
     let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
-        openings:0,next_level:0.25,kind:OpeningKind::Continue};
-    let birth=slot_birth_plan(2,0.5,&decision).unwrap();
+        openings:0,next_level:0.25};
+    let birth=slot_birth_plan(2,0.5,&decision,false).unwrap();
     let revisions=one_prepass(&content,&mut state,&frame.reference,&mut host,&birth).unwrap();
     assert_eq!(revisions.reports[0].remasked,[relation]);
     assert_eq!(state.revealed_indices()[0][RELATION],Some(1));
@@ -210,13 +204,13 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
     let (zero,device)=frame(0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let step=step(&zero,&device,true,0,4);
-    let decision=one_opening(&step,1.0,3,7,0,None).unwrap();
-    assert_eq!(decision.kind,OpeningKind::NaturalStop);
-    let birth=slot_birth_plan(0,1.0,&decision).unwrap();
     let mut rng=StdRng::seed_from_u64(702);
-    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    let opening=one_opening(&step,1.0,3,7,0,&host).unwrap();
+    assert!(opening.plan.last&&opening.decision.openings==0,"no slot and no hidden field: the last call");
+    let birth=opening.plan;
     let revisions=one_prepass(&step,&mut state,&zero.reference,&mut host,&birth).unwrap();
-    host.append_births(&birth,&mut rng).unwrap();
+    host.append_births(&birth).unwrap();
     let (_,draw)=one_call(&step,&mut state,&zero.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert!(draw.is_empty());
     let source=SourceText::new("ab");
@@ -239,43 +233,39 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
 /// The traced decision of a one-row step, as extraction takes it for that row (no hidden field).
 #[allow(clippy::too_many_arguments)]
 fn row_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&CountPrior>,at_call_cap:bool)
-    ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
+    ->Result<(Opening,Option<steps::OpeningTrace>),String>{
     let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
     let [law]=laws.as_slice() else {return Err("one row's pressure measures exactly one document".into());};
     let [content_change]=step.content_changes(state)?[..] else {return Err("one row's pressure measures exactly one document".into());};
-    opening_pressure(law,&count_logs(laws)?[0],state.owners(),None,level,seed,key,call,total_prior.map(|prior|(prior,content_change)),
-        at_call_cap,Instant::now())
+    let row=OpeningRow{row:0,level,key,call,after_nothing_added:false,has_hidden:false,at_call_cap};
+    opening_pressure(law,&count_logs(laws)?[0],state.owners(),&row,seed,total_prior.map(|prior|(prior,content_change)),Instant::now())
 }
 
-/// H113 tests[0], check 3: on identical clocks the decision training reads (detached exposure and
-/// the attached pass, both through `pre_openings`) is extraction's (`opening_pressure` with its
-/// trace), and with c* = 0 the stop fires exactly when the halved level reaches the trajectory's
-/// lowest hidden reveal level.
+/// On identical rows the decision and plan training reads (detached exposure and the attached
+/// pass, both through `pre_openings`) are extraction's (`opening_pressure` with its trace), and the
+/// call is the last exactly when the previous ordinary call added nothing, or when the count law
+/// opens no slot and no eligible field is hidden.
 #[test]
-fn detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu(){
+fn detached_attached_and_extraction_decisions_agree_on_identical_rows_and_the_stop_follows_the_rule_cpu(){
     let (two,device)=frame(2);
     let state=MaskedState::hidden(&two.plan,&two.domains,&two.reference,2,0).unwrap();
-    let mut rng=StdRng::seed_from_u64(703);
-    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    let birth=slot_birth_plan(0,1.0,&dre_relations::slot_born::OpeningDecision{expected_missing:3.0,expected_f1:1.0,tail_cut:2,
-        openings:2,next_level:0.5,kind:OpeningKind::Open}).unwrap();
-    host.append_births(&birth,&mut rng).unwrap();
-    let hidden_reveal_levels=host.hidden_reveal_levels();
-    let (lowest,highest)=hidden_reveal_levels.unwrap();
-    let settled=step(&two,&device,false,0,4);
-    let laws=settled.missing_count_laws.as_ref().unwrap();
-    let [content_change]=settled.content_changes(&state).unwrap()[..] else {panic!("one row")};
     let prior=CountPrior{mean:24.5,dispersion:3.9};
-    for (level,stops) in [(2.0*lowest,true),(2.0*lowest*(1.0+1e-9),false)] {
-        let level=level.min(0.5);
-        let stops=stops||level==0.5&&lowest>=0.25;
-        let training=one_opening(&settled,level,3,7,1,hidden_reveal_levels).unwrap();
-        let (extraction,_)=opening_pressure(&laws[0],&count_logs(laws).unwrap()[0],2,hidden_reveal_levels,level,3,7,1,
-            Some((&prior,content_change)),false,Instant::now()).unwrap();
-        assert_eq!(training,extraction,"level {level}: one decision on identical clocks");
-        assert_eq!(training.kind==OpeningKind::NaturalStop,stops,"level {level}, lowest {lowest}");
-        if !stops && highest<level/2.0 {
-            assert_eq!(training.next_level,highest);
+    // One slot is left: a law that opens it, and a law that opens nothing.
+    let (opening_step,quiet_step)=(step(&two,&device,false,1,3),step(&two,&device,false,0,3));
+    for (settled,opens) in [(&opening_step,true),(&quiet_step,false)] {
+        let laws=settled.missing_count_laws.as_ref().unwrap();
+        let [content_change]=settled.content_changes(&state).unwrap()[..] else {panic!("one row")};
+        for (after_nothing_added,has_hidden) in [(false,false),(false,true),(true,false),(true,true)] {
+            let row=OpeningRow{row:0,level:0.5,key:7,call:1,after_nothing_added,has_hidden,at_call_cap:false};
+            let training=pre_openings(settled,&[row],3).unwrap().remove(0);
+            let row=OpeningRow{row:0,level:0.5,key:7,call:1,after_nothing_added,has_hidden,at_call_cap:false};
+            let (extraction,_)=opening_pressure(&laws[0],&count_logs(laws).unwrap()[0],2,&row,3,Some((&prior,content_change)),Instant::now()).unwrap();
+            assert_eq!((training.decision,training.plan),(extraction.decision,extraction.plan),"one decision on identical rows");
+            assert_eq!(training.decision.openings>0,opens);
+            let last=after_nothing_added||!opens&&!has_hidden;
+            assert_eq!(training.plan.last,last,"after_nothing_added {after_nothing_added}, has_hidden {has_hidden}, opens {opens}");
+            assert_eq!(training.plan.newborn_count,if last {0} else {training.decision.openings},"a last call opens no slot");
+            assert!(!training.plan.cap_terminal);
         }
     }
 }
@@ -286,16 +276,15 @@ fn live_extraction_cap_records_executed_batches_not_natural_stop_cpu(){
     let state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let learned=step(&zero,&device,false,3,4);
     let prior=CountPrior{mean:24.5,dispersion:3.9};
-    let (decision,trace)=row_opening(&learned,&state,1.0,3,7,0,Some(&prior),true).unwrap();
+    let (opening,trace)=row_opening(&learned,&state,1.0,3,7,0,Some(&prior),true).unwrap();
     let trace=trace.unwrap();
-    assert_eq!(decision.openings,1,"ordinary pressure would double from zero");
-    assert!(trace.at_call_cap);
+    assert_eq!(opening.decision.openings,1,"ordinary pressure would double from zero");
+    assert!(trace.at_call_cap&&trace.last&&opening.plan.cap_terminal);
     assert_eq!(trace.tail_cut,3);
     assert_eq!(trace.executed_openings,3,"the registered cap call opens the whole optimal cut");
     assert_eq!(trace.prior_executed_openings,trace.prior_tail_cut,"the baseline's counterfactual at the cap opens its whole cut too");
-    assert_eq!(trace.executed_next_level,0.0);
-    assert_eq!(trace.prior_executed_next_level,0.0);
-    assert_ne!(trace.kind,"NaturalStop");
+    assert_eq!(trace.executed_next_level,trace.next_level,"the cap leaves the level clock as it is");
+    assert_eq!(trajectory_exit(&opening.plan,false),Some(ExtractionExit::CallCap));
     assert!((trace.probabilities.iter().sum::<f64>()-1.0).abs()<1e-12);
 }
 
@@ -307,17 +296,17 @@ fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
     let state=MaskedState::hidden(&two.plan,&two.domains,&two.reference,2,0).unwrap();
     let full=step(&two,&device,true,0,2);
     let prior=CountPrior{mean:24.5,dispersion:3.9};
-    let (decision,trace)=row_opening(&full,&state,0.5,3,7,4,Some(&prior),true).unwrap();
-    let trace=trace.unwrap();
+    let (opening,trace)=row_opening(&full,&state,0.5,3,7,4,Some(&prior),true).unwrap();
+    let (decision,trace)=(opening.decision,trace.unwrap());
     assert_eq!((decision.openings,trace.probabilities.len()),(0,1));
     assert!(trace.capacity_reached);
     let beyond=1.0-(1.0-0.5*prior.ratio()).powf(prior.dispersion);
     assert!((trace.prior_mass_beyond_capacity-beyond).abs()<1e-12,"P(m > 0 | n = 0, t = 1/2) of the posterior");
-    let births=slot_birth_plan(2,0.5,&decision).unwrap().at_call_cap(&decision);
+    let births=opening.plan;
     assert_eq!(trajectory_exit(&births,true),Some(ExtractionExit::Capacity));
     assert_ne!(trajectory_exit(&births,false),Some(ExtractionExit::Capacity));
-    let ordinary=slot_birth_plan(2,0.5,&decision).unwrap();
-    assert_eq!(trajectory_exit(&ordinary,true),(ordinary.terminal).then_some(ExtractionExit::Capacity));
+    let ordinary=slot_birth_plan(2,0.5,&decision,false).unwrap();
+    assert_eq!(trajectory_exit(&ordinary,true),None,"an ordinary call ends nothing, even at capacity");
     let exits=[Some(ExtractionExit::CallCap),Some(ExtractionExit::Capacity),Some(ExtractionExit::NaturalStop)];
     assert_eq!(document_termination(exits.iter().copied()),ExtractionExit::Capacity);
     assert_eq!(document_termination([exits[0],exits[2]].into_iter()),ExtractionExit::CallCap);
@@ -372,20 +361,21 @@ fn count_state_features_cost_at_256_slots_cpu(){
     assert!(seconds<1e-3,"{seconds} s per state");
 }
 
-/// H113 (tests[0], check 3): the schedule's last call is reported as NaturalStop for the trajectory
-/// and the document; capacity and the call cap come first; there is no other exit label.
+/// The last call by the stop is reported as NaturalStop for the trajectory and the document;
+/// capacity and the call cap come first; there is no other exit label.
 #[test]
-fn schedule_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu(){
+fn the_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu(){
     let none=MissingCountLaw::from_log_masses(&[0.0,f64::NEG_INFINITY],0,1,None).unwrap();
-    let last=slot_birth_plan(0,0.5,&opening_decision(&none,0,0,1,0.5,Some((0.25,0.25))).unwrap()).unwrap();
-    let go_on=slot_birth_plan(0,0.5,&opening_decision(&none,0,0,1,0.5,Some((0.2,0.2))).unwrap()).unwrap();
-    assert!(last.terminal&&!go_on.terminal);
+    let decision=opening_decision(&none,0,0,1,0.5).unwrap();
+    let last=slot_birth_plan(0,0.5,&decision,true).unwrap();
+    let go_on=slot_birth_plan(0,0.5,&decision,false).unwrap();
+    assert!(last.last&&!go_on.last);
     assert_eq!(trajectory_exit(&last,false),Some(ExtractionExit::NaturalStop));
     assert_eq!(trajectory_exit(&last,true),Some(ExtractionExit::Capacity));
     assert_eq!(trajectory_exit(&go_on,false),None);
     let one=MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY,0.0],0,1,None).unwrap();
-    let open=opening_decision(&one,0,0,1,0.5,Some((0.9,0.9))).unwrap();
-    let capped=slot_birth_plan(0,0.5,&open).unwrap().at_call_cap(&open);
+    let open=opening_decision(&one,0,0,1,0.5).unwrap();
+    let capped=slot_birth_plan(0,0.5,&open,false).unwrap().at_call_cap(&open);
     assert!(capped.cap_terminal&&capped.newborn_count==1,"a cap call with newborns opens its cut and ends");
     assert_eq!(trajectory_exit(&capped,false),Some(ExtractionExit::CallCap));
     let exits=[Some(ExtractionExit::NaturalStop),Some(ExtractionExit::CallCap)];

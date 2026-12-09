@@ -51,8 +51,8 @@ pub struct ExtractionLimits {pub max_slots:usize,pub max_calls:usize,pub deadlin
 pub struct ExtractionRequest<'a> {pub source:&'a str,pub language:&'a str,pub limits:ExtractionLimits}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-/// Why a document or trajectory ended: the forward schedule's last call (H113: c* = 0 and the
-/// halved level at or below every hidden field's reveal level), capacity, the call cap or a deadline.
+/// Why a document or trajectory ended: the stop (a call added nothing, or no eligible field was
+/// left hidden, and the last call followed), capacity, the call cap or a deadline.
 pub enum ExtractionExit {NaturalStop,CallCap,Capacity,Deadline}
 impl ExtractionLimits {
     fn before_readout(self)->Result<(),ExtractError>{
@@ -285,6 +285,8 @@ struct SlotFrame {plan:SlotPlan,context:SourcePointerContext,domains:RelationDom
 struct ExtractionTrajectory {
     host:TrajectoryState,row:Option<usize>,level:f64,key:u64,rng:StdRng,
     draw:Option<Vec<[usize;CHAIN_FIELDS]>>,draw_scores:Option<Vec<f32>>,exit:Option<ExtractionExit>,
+    /// The previous ordinary call opened no slot, kept no field and accepted no revision: the next call is the last.
+    last_next:bool,
     /// A pre-opening state had no slot left while the prior still held mass beyond the ceiling.
     capacity_reached:bool,
 }
@@ -415,14 +417,26 @@ fn count_logs_and_changes(laws:&[dre_relations::triplet_head::MissingCountDistri
     Ok((logs,changes))
 }
 
-/// One row of `pre_openings`: its physical row (one document per row), level, count key, call and
-/// the smallest stored reveal level over its hidden fields (`None` when none is hidden; H113).
-pub(crate) struct OpeningRow {pub row:usize,pub level:f64,pub key:u64,pub call:usize,pub hidden_reveal_levels:Option<(f64,f64)>}
+/// One row of `pre_openings`: its physical row (one document per row), level, count key and call;
+/// whether the previous ordinary call added nothing, whether any eligible field is hidden, and
+/// whether the call ceiling makes this call the last.
+pub(crate) struct OpeningRow {
+    pub row:usize,pub level:f64,pub key:u64,pub call:usize,
+    pub after_nothing_added:bool,pub has_hidden:bool,pub at_call_cap:bool,
+}
+
+/// A row's frozen count decision and the call's slot growth and stop it gives.
+pub(crate) struct Opening {pub decision:dre_relations::slot_born::OpeningDecision,pub plan:SlotBirthPlan}
+
+/// The stop: the call is the last when the previous ordinary call added nothing, or when the
+/// count law opens no slot and no eligible field is hidden.
+fn stops(row:&OpeningRow,decision:&dre_relations::slot_born::OpeningDecision)->bool {
+    row.after_nothing_added||decision.openings==0&&!row.has_hidden
+}
 
 /// Frozen pre-opening decisions of `rows` on one step, shared with detached training exposure and
 /// the attached decision: one read of the count laws for all of them.
-pub(crate) fn pre_openings(step:&TripletStep,rows:&[OpeningRow],seed:u64)
-    ->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
+pub(crate) fn pre_openings(step:&TripletStep,rows:&[OpeningRow],seed:u64)->Result<Vec<Opening>,String>{
     if rows.is_empty() {return Ok(Vec::new());}
     let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
     pre_openings_with_laws(step,rows,seed,laws)
@@ -430,56 +444,58 @@ pub(crate) fn pre_openings(step:&TripletStep,rows:&[OpeningRow],seed:u64)
 /// `pre_openings` under the given count laws (one per row), with the same opening code;
 /// the H078 trace's counterfactual at n̂ = fact-target slots reads it.
 pub(crate) fn pre_openings_with_laws(step:&TripletStep,rows:&[OpeningRow],seed:u64,
-    laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
+    laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<Opening>,String>{
     if rows.is_empty() {return Ok(Vec::new());}
     let logs=count_logs(laws)?;
     let documents=step.call.documents();
     rows.iter().map(|row|{
         let existing=documents.iter().find(|document|document.row==row.row).ok_or("pressure addresses no chain document")?.slots.len();
         let (Some(law),Some(logs))=(laws.get(row.row),logs.get(row.row)) else {return Err("pressure addresses no row".into());};
-        Ok(opening_pressure(law,logs,existing,row.hidden_reveal_levels,row.level,seed,row.key,row.call,None,false,Instant::now())?.0)
+        Ok(opening_pressure(law,logs,existing,row,seed,None,Instant::now())?.0)
     }).collect()
 }
 
-/// One row's decision from its normalized missing-count law (`logs`, its log masses, read with
-/// the other rows'), its existing slots and the smallest stored reveal level over its hidden
-/// fields; host arithmetic only. With the document's prior and the call's content change U (a
-/// reading only, H113), the trace also reads the zero-residual baseline law (H108's posterior at
-/// this level and the law's unrounded filled slots) and its mass beyond the remaining slots.
-#[allow(clippy::too_many_arguments)]
+/// One row's decision and plan from its normalized missing-count law (`logs`, its log masses,
+/// read with the other rows'), its existing slots and its stop; host arithmetic only. With the
+/// document's prior and the call's content change U (a reading only, H113), the trace also reads
+/// the zero-residual baseline law (H108's posterior at this level and the law's unrounded filled
+/// slots) and its mass beyond the remaining slots.
 fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistribution,logs:&[f64],existing_slots:usize,
-    hidden_reveal_levels:Option<(f64,f64)>,level:f64,seed:u64,key:u64,call:usize,trace:Option<(&dre_relations::slot_born::CountPrior,f64)>,
-    at_call_cap:bool,started:Instant)
-    ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
+    row:&OpeningRow,seed:u64,trace:Option<(&dre_relations::slot_born::CountPrior,f64)>,started:Instant)
+    ->Result<(Opening,Option<steps::OpeningTrace>),String>{
+    let level=row.level;
+    let plan_of=|decision:&dre_relations::slot_born::OpeningDecision|->Result<SlotBirthPlan,String>{
+        let plan=slot_birth_plan(existing_slots,level,decision,stops(row,decision))?;
+        Ok(if row.at_call_cap {plan.at_call_cap(decision)} else {plan})
+    };
     // Simplification X17 (operational limit): the caller's remaining slot capacity truncates the count-law support; this is reported as capacity, never treated as a learned count decision.
     let remaining=distribution.max_slots.checked_sub(existing_slots).ok_or("existing slots exceed memory limit")?;
     let law=MissingCountLaw::from_log_masses(logs,0,remaining,None)?;
     // Simplification X02 (design choice): openings use the law's expected-F1 cut and rounded expected share, not reverse sampling of missing counts; toy comparisons favored recovering facts over count-sample fidelity (slots_born_design.md §1).
-    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,hidden_reveal_levels)?;
+    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level)?;
+    let births=plan_of(&decision)?;
     let trace=if let Some((total_prior,content_change))=trace {
         let prior=MissingCountLaw::from_log_masses(&total_prior.missing_log_weights(distribution.filled,level,remaining)?,0,remaining,None)?;
         // Keep the keyed draws in the trace for comparisons with saved validation runs.
-        let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,key,call,0,draw,70)));
+        let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,row.key,row.call,0,draw,70)));
         let count_draws=missing_count_draws(&law,count_uniforms);
         let prior_count_draws=missing_count_draws(&prior,count_uniforms);
-        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,hidden_reveal_levels)?;
-        let mut prior_births=slot_birth_plan(existing_slots,level,&baseline)?;
-        let mut births=slot_birth_plan(existing_slots,level,&decision)?;
-        if at_call_cap {prior_births=prior_births.at_call_cap(&baseline);births=births.at_call_cap(&decision);}
+        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level)?;
+        let prior_births=plan_of(&baseline)?;
         Some(steps::OpeningTrace{trajectory:0,existing_slots,n_hat:distribution.n_hat,max_slots:distribution.max_slots,
             level,next_level:decision.next_level,content_change,expected_missing:decision.expected_missing,
-            answer_expected:distribution.measures.answer_expected,lowest_hidden:hidden_reveal_levels.map(|(min,_)|min),
+            answer_expected:distribution.measures.answer_expected,
             expected_f1:decision.expected_f1,probabilities:law.probabilities().to_vec(),prior_probabilities:prior.probabilities().to_vec(),
             count_draws,count_uniforms,represented_facts:Vec::new(),executed_openings:births.newborn_count,executed_next_level:births.next_level,
-            openings:decision.openings,tail_cut:decision.tail_cut,at_call_cap,kind:format!("{:?}",decision.kind),
+            openings:decision.openings,tail_cut:decision.tail_cut,at_call_cap:row.at_call_cap,last:births.last,
             capacity_reached:remaining==0,
             prior_mass_beyond_capacity:total_prior.missing_mass_beyond(distribution.filled,level,remaining)?,
-            prior_openings:baseline.openings,prior_next_level:baseline.next_level,prior_kind:format!("{:?}",baseline.kind),
+            prior_openings:baseline.openings,prior_next_level:baseline.next_level,
             prior_expected_f1:baseline.expected_f1,prior_tail_cut:baseline.tail_cut,prior_count_draws,
             prior_executed_openings:prior_births.newborn_count,prior_executed_next_level:prior_births.next_level,
             elapsed_ms:started.elapsed().as_secs_f64()*1000.0})
     }else{None};
-    Ok((decision,trace))
+    Ok((Opening{decision,plan:births},trace))
 }
 
 fn missing_count_draws(law:&MissingCountLaw,uniforms:[f64;4])->[usize;4] {
@@ -493,11 +509,11 @@ fn missing_count_draws(law:&MissingCountLaw,uniforms:[f64;4])->[usize;4] {
 /// Why one trajectory ended at this call, if it did. A trajectory that met the slot ceiling while
 /// the prior still held mass beyond it ends for capacity, whichever rule then stopped it.
 pub(crate) fn trajectory_exit(births:&SlotBirthPlan,capacity_reached:bool)->Option<ExtractionExit>{
-    (births.terminal||births.cap_terminal).then(||if capacity_reached {ExtractionExit::Capacity}
-        else if births.terminal {ExtractionExit::NaturalStop} else {ExtractionExit::CallCap})
+    births.last.then(||if capacity_reached {ExtractionExit::Capacity}
+        else if births.cap_terminal {ExtractionExit::CallCap} else {ExtractionExit::NaturalStop})
 }
 
-/// A document ends for capacity if any trajectory did, else for the call cap, else by the schedule.
+/// A document ends for capacity if any trajectory did, else for the call cap, else by the stop.
 fn document_termination(exits:impl Iterator<Item=Option<ExtractionExit>>+Clone)->ExtractionExit{
     let any=|exit|exits.clone().any(|value|value==Some(exit));
     if any(ExtractionExit::Capacity) {ExtractionExit::Capacity}
@@ -667,13 +683,12 @@ impl Extractor {
         let mut identity=request.id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
         let seed=self.config.train.sampling_seed;
-        // No supplied slot is materialised here, so no reveal level is drawn.
-        let host=TrajectoryState::new(BTreeMap::new(),&mut StdRng::seed_from_u64(seed)).map_err(ExtractError::Output)?;
+        let host=TrajectoryState::new(BTreeMap::new()).map_err(ExtractError::Output)?;
         let runs=(0..trajectories).map(|trajectory|{
             let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
             let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
             ExtractionTrajectory{host:host.clone(),row:None,level:1.0,key,rng:StdRng::seed_from_u64(key),
-                draw:None,draw_scores:None,exit:None,capacity_reached:false}
+                draw:None,draw_scores:None,exit:None,last_next:false,capacity_reached:false}
         }).collect();
         Ok((started,source,snapshot,total_prior,tokenized,runs))
     }
@@ -839,15 +854,14 @@ impl Extractor {
                         #[cfg(test)]
                         tests::COUNT_CONTEXT.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){
                             hook(r,call,row.level,row.host.slots,priors[r].context,laws[r].measures);});
-                        let (decision,trace)=opening_pressure(&laws[r],&logs[r],row.host.slots,row.host.hidden_reveal_levels(),row.level,seed,row.key,call,
-                            Some((&run.total_prior,content[r])),last,Instant::now())?;
+                        let opening_row=OpeningRow{row:r,level:row.level,key:row.key,call,after_nothing_added:row.last_next,
+                            has_hidden:row.host.has_hidden(),at_call_cap:last};
+                        let (opening,trace)=opening_pressure(&laws[r],&logs[r],row.host.slots,&opening_row,seed,
+                            Some((&run.total_prior,content[r])),Instant::now())?;
                         let mut trace=trace.expect("inference pressure capture was requested");
                         trace.trajectory=trajectory;
                         trace.represented_facts=represented_facts(&state,r*queries..r*queries+row.host.slots,&run.ontology.labels,no_relation);
-                        let mut birth=slot_birth_plan(row.host.slots,row.level,&decision)?;
-                        if last {birth=birth.at_call_cap(&decision);}
-                        trace.executed_openings=birth.newborn_count;
-                        trace.executed_next_level=birth.next_level;
+                        let birth=opening.plan;
                         let at_capacity=trace.capacity_reached&&trace.prior_mass_beyond_capacity>0.0;
                         row.capacity_reached|=at_capacity;
                         traces.push((trace,at_capacity));
@@ -890,15 +904,15 @@ impl Extractor {
                             let law=&laws[r];
                             eprintln!("{}",serde_json::json!({"kind":"extract_opening","call":call,"trajectory":trajectory,
                                 "slots":row.host.slots,"n_hat":law.n_hat,"empty_mass":law.empty_mass,
-                                "mu":trace.expected_missing,"c_star":trace.tail_cut,"u":trace.content_change,"decision":&trace.kind,
+                                "mu":trace.expected_missing,"c_star":trace.tail_cut,"u":trace.content_change,
                                 "newborns":birth.newborn_count,"level":row.level,"next_level":birth.next_level,
-                                "terminal":birth.terminal,"cap_terminal":birth.cap_terminal,"capacity_reached":trace.capacity_reached,
-                                "p_zero":trace.probabilities.first(),"f_star":trace.expected_f1,"lowest_hidden":trace.lowest_hidden,
+                                "last":birth.last,"cap_terminal":birth.cap_terminal,"capacity_reached":trace.capacity_reached,
+                                "p_zero":trace.probabilities.first(),"f_star":trace.expected_f1,
                                 "answer_slots":law.measures.answer_slots,"answer_expected":law.measures.answer_expected,
                                 "represented":&trace.represented_facts}));
                         }
                     }
-                    row.host.append_births(birth,&mut row.rng)?;
+                    row.host.append_births(birth)?;
                     slots[r]=row.host.slots;
                     if trajectory==0 {run.zero_growth=Some(birth.newborn_count==0);}
                 }
@@ -924,7 +938,7 @@ impl Extractor {
             let mut gold_frame=None;
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let terminal=run.runs.iter().all(|row|row.exit.is_some()
-                    ||row.row.and_then(|r|births[r]).is_some_and(|birth|birth.next_level==0.0));
+                    ||row.row.and_then(|r|births[r]).is_some_and(|birth|birth.last));
                 let score_all=needs_readout(run,terminal);
                 if let Some(row)=run.runs[0].row.filter(|&row|run.request.gold.is_some()&&births[row].is_some()) {
                     let frame=gold_frame.get_or_insert_with(||Rc::new((step.clone(),state.clone())));
@@ -933,7 +947,7 @@ impl Extractor {
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {
                     let Some(r)=row.row else {continue;};
                     if let Some(birth)=births[r].as_ref() {
-                        if score_all||birth.next_level==0.0 {readout_rows.insert(r);}
+                        if score_all||birth.last {readout_rows.insert(r);}
                         calls.push(RowCall{document:r,trajectory,host:&mut row.host,births:birth,rng:&mut row.rng,
                             revisions:std::mem::take(&mut revisions[r])});
                     }
@@ -954,6 +968,7 @@ impl Extractor {
                     let Some(r)=row.row else {continue;};
                     let Some(birth)=births[r].as_ref() else {continue;};
                     let (report,draw,scores)=outcomes.next().expect("one outcome per row call");
+                    let nothing_added=!birth.last&&report.added_nothing(birth);
                     if dre_core::profile::component_profile_enabled() {
                         let selected = report.selected.iter().map(|&(field, score)|
                             serde_json::json!([field.slot, field.field, score])).collect::<Vec<_>>();
@@ -966,11 +981,12 @@ impl Extractor {
                                 "held": row.host.held(slot)})
                         }).collect::<Vec<_>>();
                         eprintln!("{}", serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
-                            "last":birth.next_level==0.0,"selected":selected,"kept_slots":kept_slots,
+                            "last":birth.last,"selected":selected,"kept_slots":kept_slots,
                             "revised_units":{"subject_pair":report.revised_units[0],
                                 "object_pair":report.revised_units[1],"whole_fact":report.revised_units[2]},
                             "remasked":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
-                            "marks":report.width,"kept":report.committed.len(),"deferred":report.deferred,"hidden":report.hidden,"due":report.due,
+                            "offered":report.offered,"kept":report.committed.len(),"deferred":report.deferred,"hidden":report.hidden,
+                            "added_nothing":nothing_added,
                             "drawn_changed_units":report.drawn_changed_units,"drawn_same_units":report.drawn_same_units,
                             "committed_changed_units":report.committed_changed_units,"committed_same_units":report.committed_same_units,
                             "returned_changed":report.returned_changed,"returned_same":report.returned_same}));
@@ -979,13 +995,14 @@ impl Extractor {
                     row.draw=Some(draw);
                     row.draw_scores=scores;
                     row.level=birth.next_level;
+                    row.last_next=nothing_added;
                     row.exit=trajectory_exit(birth,row.capacity_reached);
                     let existing=birth.first_newborn_id;
                     statistics.preopening_slots+=existing as u64;
                     statistics.openings+=birth.newborn_count as u64;
                     // Both network passes are charged; newborns occur only in pass two.
                     statistics.slot_calls+=(existing+row.host.slots) as u64;
-                    statistics.add_call(&report,drawn);
+                    statistics.add_call(&report,drawn,nothing_added);
                     let soft=&soft[r];
                     statistics.soft_mask.relation.fields+=soft.relation.fields;
                     statistics.soft_mask.relation.strength_sum+=soft.relation.strength_sum;
@@ -993,7 +1010,7 @@ impl Extractor {
                     statistics.soft_mask.endpoint.fields+=soft.endpoint.fields;
                     statistics.soft_mask.endpoint.strength_sum+=soft.endpoint.strength_sum;
                     statistics.soft_mask.endpoint.entropy_sum+=soft.endpoint.entropy_sum;
-                    match row.exit {Some(ExtractionExit::NaturalStop)=>statistics.natural_stops+=1,
+                    match row.exit {Some(ExtractionExit::NaturalStop)=>{statistics.natural_stops+=1;statistics.nothing_hidden_stops+=u64::from(report.hidden==0);}
                         Some(ExtractionExit::CallCap)=>statistics.call_caps+=1,Some(ExtractionExit::Capacity)=>statistics.capacity_exits+=1,_=>{}}
                 }
                 statistics.call_ms=call_started.elapsed().as_secs_f64()*1000.0;

@@ -419,28 +419,22 @@ fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
     }
 }
 
-/// H113 tests[0], check 1: a forward-corrupted row's stored levels are its keyed lifetime and field
-/// uniforms (the uniform's midpoint, so every level is positive): a field is hidden exactly as the
-/// forward corruption hides it, and the attached decision receives the hidden reveal range.
+/// A forward-corrupted row hides a field exactly when its keyed uniform is below the level over its
+/// lifetime, independently of every other field and of the row's other facts.
 #[test]
-fn h158_due_zero_forward_rows_reconstruct_keyed_reveal_levels_cpu(){
+fn forward_rows_hide_a_field_when_its_keyed_uniform_is_below_level_over_lifetime_cpu(){
     let gold=(0..32).map(|label|test_gold([0,1,label], vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}])).collect::<Vec<_>>();
     let order=creation_order(gold.len(),331,7);
     for level in [0.8,0.5,0.2] {
         let survivors=forward_slots(&gold,&order,level,331,7);
-        let mut hidden=Vec::new();
+        assert!(!survivors.is_empty());
         for (survivor,&(fact,lifetime)) in survivors.iter().zip(&order) {
             assert_eq!(survivor.fact,fact,"slots hold the facts in descending lifetime order");
             for field in 0..CHAIN_FIELDS {
                 let uniform=f64::from(indexed_uniform(331,7,0,survivor.fact,field,REVEAL_PURPOSE));
-                assert_eq!(survivor.levels[field],lifetime*(uniform+0.5/16_777_216.0));
-                assert!(survivor.levels[field]>0.0);
                 assert_eq!(survivor.reveal[field],uniform>=level/lifetime);
-                if !survivor.reveal[field] {hidden.push(survivor.levels[field]);}
             }
         }
-        hidden.sort_by(f64::total_cmp);
-        assert_eq!(forward_hidden_reveal_levels(&survivors),hidden.first().copied().zip(hidden.last().copied()),"level {level}");
     }
 }
 
@@ -862,8 +856,10 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
         &plain_state,plain_state.reference(),std::slice::from_ref(&prior)).unwrap();
     assert_eq!(host(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().inner()),
         host(plain.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone()));
-    let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,hidden_reveal_levels:None}],31).unwrap()
+    let [opening]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,
+        after_nothing_added:false,has_hidden:false,at_call_cap:false}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
+    let decision=opening.decision;
     // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with
     // fact 1, so both facts are covered and the own target is 0 (H089).
     let slots=consistent_slots(&state,0..state.owners(),&gold);
@@ -1324,10 +1320,10 @@ fn batched_objective_equals_each_document_alone_cpu(){
     let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
     let device=Device::cpu().autodiff();
     device.seed(7);
-    // The keep network keeps every due field: its logit is one for every input, so no decision
+    // The keep network keeps every offered field: its logit is one for every input, so no decision
     // rests on f32 rounding, which differs between batch shapes.
     let mut model=config.init(&device).unwrap();
-    model.keep_every_due_field();
+    model.keep_every_offered_field();
     let hidden=config.denoiser.hidden;
     let labels=config.ontology.labels.len();
     let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
@@ -1503,8 +1499,8 @@ impl MixedFixture {
         let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
         device.seed(7);
         let mut model=config.init(&device).unwrap();
-        // The keep network keeps every due field, so no decision rests on f32 rounding.
-        model.keep_every_due_field();
+        // The keep network keeps every offered field, so no decision rests on f32 rounding.
+        model.keep_every_offered_field();
         if small {
             // The test starts after the encoder. Smaller consumers still exercise every rollout,
             // pointer and circuit path while keeping CPU kernel compilation practical.
@@ -1735,26 +1731,25 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
 /// n̂ = the fact-target slots included.
 #[test]
 fn opening_trace_prints_every_field_cpu(){
-    use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
+    use dre_relations::slot_born::{OpeningDecision,SlotBirthPlan};
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,filled:0.25,max_slots:8,
         measures:Default::default(),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
-    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
-    let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,
-        kind:OpeningKind::Open,terminal:false,cap_terminal:false};
-    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open};
+    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96};
+    let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,next_level:0.96,last:false,cap_terminal:false};
+    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88};
     let counterfactual_plan=SlotBirthPlan{newborn_count:3,next_level:0.88,..plan};
     let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16,&counterfactual,&counterfactual_plan);
     for key in ["kind","step","row","key","call","slots","n_hat","empty_mass","mu","tail_cut","expected_f1","content_change",
-        "branch","newborns","level","next_level","terminal","fact_target_slots","gold_facts",
-        "cf_n_hat","cf_mu","cf_tail_cut","cf_branch","cf_newborns","cf_next_level","cf_terminal"] {
+        "branch","newborns","level","next_level","last","fact_target_slots","gold_facts",
+        "cf_n_hat","cf_mu","cf_tail_cut","cf_branch","cf_newborns","cf_next_level","cf_last"] {
         assert!(record.get(key).is_some(),"{key}");
     }
     assert_eq!((record["kind"].as_str(),record["branch"].as_str(),record["cf_branch"].as_str()),(Some("opening_trace"),Some("open_scale"),Some("open_scale")));
     assert_eq!((record["n_hat"].as_u64(),record["newborns"].as_u64(),record["fact_target_slots"].as_u64()),(Some(0),Some(1),Some(2)));
     assert_eq!((record["cf_n_hat"].as_u64(),record["cf_newborns"].as_u64(),record["cf_next_level"].as_f64()),(Some(2),Some(3),Some(0.88)));
     assert_eq!(record["empty_mass"].as_f64(),Some(2.75));
-    let tail=OpeningDecision{expected_missing:1.0,kind:OpeningKind::Open,..decision};
+    let tail=OpeningDecision{expected_missing:1.0,..decision};
     assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1,&tail,&plan)["branch"].as_str(),Some("open_tail"));
 }
 

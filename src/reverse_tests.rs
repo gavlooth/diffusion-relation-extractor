@@ -1,13 +1,11 @@
 //! Host transition checks with fixed keys. EMPTY is test label zero, not a suffix.
 use super::*;
-use dre_relations::slot_born::OpeningKind;
-use rand::{SeedableRng,rngs::StdRng};
+use rand::{Rng,SeedableRng,rngs::StdRng};
 
 fn at(slot:usize,field:usize)->FieldRef {FieldRef{slot,field}}
-fn plan(existing:usize,newborn:usize,t:f64,next:f64)->SlotBirthPlan {
-    SlotBirthPlan{first_newborn_id:existing,newborn_count:newborn,birth_level:t,next_level:next,
-        kind:if next==0.0 {OpeningKind::NaturalStop}else if newborn>0 {OpeningKind::Open}else{OpeningKind::Continue},
-        terminal:next==0.0,cap_terminal:false}
+/// The plan of a call that finds `existing` slots, opens `newborn` more, and is the last or not.
+fn plan(existing:usize,newborn:usize,last:bool)->SlotBirthPlan {
+    SlotBirthPlan{first_newborn_id:existing,newborn_count:newborn,next_level:0.5,last,cap_terminal:false}
 }
 
 struct Law {
@@ -56,11 +54,10 @@ fn transition(
 }
 
 #[test]
-fn coupled_release_keeps_supplied_values_and_stored_levels() {
-    let mut rng = StdRng::seed_from_u64(27);
+fn coupled_release_keeps_supplied_values() {
     let supplied = BTreeMap::from([(at(0, RELATION), FieldValue::Value(2)), (at(0, 1), FieldValue::Value(7))]);
-    let mut state = TrajectoryState::new(supplied, &mut rng).unwrap();
-    state.append_births(&plan(1, 1, 1.0, 0.5), &mut rng).unwrap();
+    let mut state = TrajectoryState::new(supplied).unwrap();
+    state.append_births(&plan(1, 1, false)).unwrap();
     state.reveal(at(0, 2), FieldValue::Value(8)).unwrap();
     state.reveal(at(1, RELATION), FieldValue::Empty).unwrap();
 
@@ -70,7 +67,6 @@ fn coupled_release_keeps_supplied_values_and_stored_levels() {
     assert!(state.coupled_release(1, CoupledAction::ObjectPair).is_none());
     assert_eq!(state.condition(), before);
 
-    let level = state.reveal_level(at(0, 2));
     let releases = [state.coupled_release(0, CoupledAction::SubjectPair).unwrap(),
         state.coupled_release(1, CoupledAction::WholeFact).unwrap()];
     let report = state.release_coupled(&releases);
@@ -78,194 +74,193 @@ fn coupled_release_keeps_supplied_values_and_stored_levels() {
     assert_eq!(releases[1].old[RELATION], Some(FieldValue::Empty));
     assert_eq!(report.remasked, [at(0, 2), at(1, RELATION)]);
     assert_eq!(report.remasked_positive, 1);
-    assert_eq!(state.reveal_level(at(0, 2)), level);
     assert_eq!(state.condition().values, BTreeMap::from([(at(0, RELATION), 2), (at(0, 1), 7)]));
     assert!(state.condition().empty_slots.is_empty());
 }
 
 #[test]
 fn coupled_marks_reject_a_draw_that_conflicts_with_supplied_endpoints() {
-    let mut rng = StdRng::seed_from_u64(30);
-    let mut state = TrajectoryState::new(BTreeMap::from([(at(0, 1), FieldValue::Value(7))]), &mut rng).unwrap();
+    let mut state = TrajectoryState::new(BTreeMap::from([(at(0, 1), FieldValue::Value(7))])).unwrap();
     state.reveal(at(0, RELATION), FieldValue::Value(2)).unwrap();
     let releases = [state.coupled_release(0, CoupledAction::WholeFact).unwrap()];
-        let report = state.release_coupled(&releases);
+    let report = state.release_coupled(&releases);
     let law = Law::new(vec![[0; CHAIN_FIELDS]]);
     let value = |field| law.value(&law.draw, field);
-    assert!(CoupledMarks::new(&state, &law.draw, &plan(1, 0, 1.0, 0.0), report, value).is_err());
+    assert!(CoupledMarks::new(&state, &law.draw, &plan(1, 0, true), report, value).is_err());
     assert_eq!(state.condition().values, BTreeMap::from([(at(0, 1), 7)]));
     assert_eq!(state.value(at(0, RELATION)), None);
 }
 
 #[test]
-fn zero_birth_stop_completes_an_actual_joint_draw() {
-    let mut rng=StdRng::seed_from_u64(9);
-    let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    let step=plan(0,0,1.0,0.0);
-    state.append_births(&step,&mut rng).unwrap();
+fn a_last_call_with_no_slot_completes_an_actual_joint_draw() {
+    let mut state=TrajectoryState::new(BTreeMap::new()).unwrap();
+    let step=plan(0,0,true);
+    state.append_births(&step).unwrap();
     let mut law=Law::new(Vec::new());
     let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
     assert_eq!((law.draws,state.slots,report.hidden),(1,0,0));
-    assert_eq!(state.hidden_reveal_levels(),None);
+    assert!(!state.has_hidden());
 }
 
-/// H113 tests[0], check 2: a supplied EMPTY is fixed; a predicted EMPTY closes its slot (its
-/// endpoints are not hidden fields and their levels are excluded), can be reopened before births,
-/// is then hidden input with its stored level unchanged, and returns another value when due;
-/// the reopened slot exposes its endpoints' stored levels again.
+/// A supplied EMPTY is fixed; a predicted EMPTY closes its slot (its endpoints are not hidden
+/// fields), can be reopened before births, is then hidden input, and returns another value on the
+/// next call; the reopened slot's endpoints are hidden fields again.
 #[test]
 fn predicted_empty_can_reopen_and_supplied_empty_stays_fixed() {
-    let mut rng=StdRng::seed_from_u64(21);
-    let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
+    let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)])).unwrap();
     assert!(state.reveal(at(0,2),FieldValue::Value(1)).is_err());
-    assert!(state.reveal_level(at(0,0)).is_nan(),"a supplied field carries no level");
-    state.append_births(&plan(1,2,1.0,0.5),&mut rng).unwrap();
+    state.append_births(&plan(1,2,false)).unwrap();
     state.reveal(at(1,0),FieldValue::Empty).unwrap();
     let closed=state.hidden_fields().collect::<Vec<_>>();
     assert!(closed.iter().all(|f|f.slot!=1)&&closed.iter().all(|f|f.slot!=0),"closed slots hold no hidden field");
-    let level=state.reveal_level(at(1,0));
-    let step=plan(3,1,0.5,1e-15);
+    let step=plan(3,1,false);
     let releases = [state.coupled_release(1, CoupledAction::WholeFact).unwrap()];
     let revisions = state.release_coupled(&releases);
     assert_eq!(state.condition().empty_slots,BTreeSet::from([0]));
-    assert_eq!(state.reveal_level(at(1,0)),level,"a revision keeps the stored level");
     assert!(state.hidden_fields().any(|f|f==at(1,1)),"the reopened slot's endpoints are hidden again");
-    state.append_births(&step,&mut rng).unwrap();
+    state.append_births(&step).unwrap();
     let mut law=Law::new(vec![[0;5],[3;5],[2;5],[0;5]]);
     let report=transition(&mut state,&mut law,&step,revisions).unwrap();
     assert_eq!(report.remasked,[at(1,0)]);
-    assert!(law.marked.contains(&at(1,0)),"the reopened field is due without a new draw");
+    assert!(law.marked.contains(&at(1,0)),"the reopened field is offered without waiting");
     assert!(!law.marked.contains(&at(3,0))); // not closed at birth
     assert_eq!(state.value(at(1,0)),Some(FieldValue::Value(3)));
     assert_eq!(state.value(at(2,0)),Some(FieldValue::Value(2)));
-    assert_eq!(state.birth_levels,[1.0,1.0,1.0,0.5]);
-    assert!(state.append_births(&step,&mut rng).is_err()); // no recycled IDs
-    let step=plan(4,0,5e-16,0.0);
-    let last=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
+    assert!(state.append_births(&step).is_err()); // no recycled IDs
+    let last=transition(&mut state,&mut law,&plan(4,0,true),CallReport::default()).unwrap();
     assert_eq!(state.condition().empty_slots,BTreeSet::from([0,3]));
     assert_eq!(report.empty_commits+last.empty_commits,1);
 }
 
 #[test]
 fn local_observation_conflicts_fail_for_both_supplied_and_predicted_fields() {
-    let mut rng=StdRng::seed_from_u64(4);
     for (a,b) in [(at(0,0),at(0,1)),(at(0,1),at(0,0)),(at(0,1),at(0,2))] {
-        assert!(TrajectoryState::new(BTreeMap::from([(a,FieldValue::Empty),(b,FieldValue::Value(1))]),&mut rng).is_err());
-        let mut state=TrajectoryState::new(BTreeMap::from([(a,FieldValue::Value(1))]),&mut rng).unwrap();
+        assert!(TrajectoryState::new(BTreeMap::from([(a,FieldValue::Empty),(b,FieldValue::Value(1))])).is_err());
+        let mut state=TrajectoryState::new(BTreeMap::from([(a,FieldValue::Value(1))])).unwrap();
         assert!(state.reveal(b,FieldValue::Empty).is_err());
         assert_eq!(state.value(b),None);
     }
-    let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)]),&mut rng).unwrap();
+    let mut state=TrajectoryState::new(BTreeMap::from([(at(0,0),FieldValue::Empty)])).unwrap();
     let mut bad=Law::new(vec![[1;5]]);
-    assert!(transition(&mut state,&mut bad,&plan(1,0,1.0,0.0),CallReport::default()).is_err());
+    assert!(transition(&mut state,&mut bad,&plan(1,0,true),CallReport::default()).is_err());
 }
 
-/// H113 tests[0], check 1: the stored levels give the forward law. Midpoint grids over the draw's
-/// uniforms through the production map (`slot_reveal_levels`) against independent analytic
-/// probabilities: an existing field's first due call on a mixed grid (an Open step, then
-/// halvings) is today's coin law; a newborn's one-field law at birth is 1 - t' ln(t/t')/(t - t');
-/// two fields of one newborn are both hidden with probability t'/t (one lifetime per slot), not
-/// the per-field product; an initial supplied slot gives its unsupplied fields levels in (0, 1].
+/// Every eligible hidden field is a mark of an ordinary call, whatever its slot or age: one per
+/// hidden field, none for a supplied or revealed field, none for an endpoint of a slot closed
+/// EMPTY, none for the endpoints of a slot whose drawn relation is EMPTY, and none for a newborn's
+/// drawn-EMPTY relation. The report counts what was hidden and what was offered.
 #[test]
-fn stored_levels_give_the_forward_law_on_mixed_grids() {
-    let levels=[1.0,0.7,0.35,0.175,0.0875];
-    // Existing field of an initial slot (tau = 1): first due at call k iff levels[k] <= r < levels[k-1].
-    let n=200_000;
-    let mut first=vec![0usize;levels.len()];
-    for i in 0..n {
-        let u=(i as f64+0.5)/n as f64;
-        let r=slot_reveal_levels(1.0,1.0,[0.0,u,0.0,0.0,0.0,0.0])[0];
-        let k=(1..levels.len()).find(|&k|r>=levels[k]).unwrap_or(0);
-        first[k]+=1;
-    }
-    for k in 1..levels.len() {
-        let coins=(1..k).map(|j|levels[j]/levels[j-1]).product::<f64>()*(levels[k-1]-levels[k])/levels[k-1];
-        assert!((first[k] as f64/n as f64-coins).abs()<1e-4,"existing field, call {k}: {} against {coins}",first[k] as f64/n as f64);
-    }
-    // Newborn of the call from t to t'.
-    let (t,next)=(0.35,0.175);
-    let n=2000;
-    let mut due=0usize;
-    for i in 0..n {for j in 0..n {
-        let u=[(i as f64+0.5)/n as f64,(j as f64+0.5)/n as f64,0.0,0.0,0.0,0.0];
-        due+=usize::from(slot_reveal_levels(next,t,u)[0]>=next);
-    }}
-    let one=1.0-next*(t/next).ln()/(t-next);
-    assert!((due as f64/(n*n) as f64-one).abs()<2e-3,"newborn one-field law {} against {one}",due as f64/(n*n) as f64);
-    let n=200;
-    let mut both=0usize;
-    for i in 0..n {for j in 0..n {for k in 0..n {
-        let u=[(i as f64+0.5)/n as f64,(j as f64+0.5)/n as f64,(k as f64+0.5)/n as f64,0.0,0.0,0.0];
-        let r=slot_reveal_levels(next,t,u);
-        both+=usize::from(r[0]<next&&r[1]<next);
-    }}}
-    let joint=next/t;
-    let product=(next*(t/next).ln()/(t-next)).powi(2);
-    let measured=both as f64/(n*n*n) as f64;
-    assert!((measured-joint).abs()<1e-2&&(measured-product).abs()>1.5e-2,"two newborn fields hidden {measured}: joint {joint}, product {product}");
-    // Positive levels; inclusive due rule at equality.
-    let r=slot_reveal_levels(1.0,1.0,[0.0,0.5,0.0,0.0,0.0,0.0]);
-    assert!(r.iter().all(|&level|level>0.0&&level<=1.0));
-    let mut rng=StdRng::seed_from_u64(5);
-    let mut state=TrajectoryState::new(BTreeMap::from([(at(0,1),FieldValue::Value(1))]),&mut rng).unwrap();
-    assert!(state.reveal_level(at(0,1)).is_nan());
-    assert!((0..CHAIN_FIELDS).filter(|&f|f!=1).all(|f|{let r=state.reveal_level(at(0,f));r>0.0&&r<=1.0}),"partially supplied slot at level one");
-    state.reveal_levels[0]=[0.5,f64::NAN,0.9,0.9,0.9];
-    assert_eq!(state.hidden_reveal_levels(),Some((0.5,0.9)));
-    let mut law=Law::new(vec![[1;5]]);
-    transition(&mut state,&mut law,&plan(1,0,1.0,0.5),CallReport::default()).unwrap();
-    assert!(state.value(at(0,0)).is_some(),"a level equal to the next level is due");
+fn every_hidden_eligible_field_is_offered_on_an_ordinary_call() {
+    let mut state=TrajectoryState::new(BTreeMap::from([(at(0,1),FieldValue::Value(1))])).unwrap();
+    state.append_births(&plan(1,3,false)).unwrap();
+    state.reveal(at(0,3),FieldValue::Value(1)).unwrap();
+    state.reveal(at(1,RELATION),FieldValue::Empty).unwrap();
+    // Slot 0: positive draw, two fields held. Slot 1: closed. Slot 2: a positive newborn.
+    // Slot 3: a newborn drawn EMPTY.
+    let mut law=Law::new(vec![[1;5],[0;5],[2;5],[0;5]]);
+    law.keep.extend((0..4).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|(at(slot,field),-1.0))));
+    let step=plan(1,3,false);
+    let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
+    let expected=[at(0,0),at(0,2),at(0,4)].into_iter().chain((0..CHAIN_FIELDS).map(|field|at(2,field))).collect::<Vec<_>>();
+    assert_eq!(law.marked,expected);
+    // Hidden: slot 0 three, slot 1 none (closed), slot 2 five, slot 3 five (relation and endpoints).
+    assert_eq!((report.hidden,report.offered,report.deferred,report.committed.len()),(13,8,8,0));
+    // A drawn-EMPTY relation of an older slot is offered: the keep network decides to close it.
+    let mut old=TrajectoryState::new(BTreeMap::new()).unwrap();
+    old.append_births(&plan(0,1,false)).unwrap();
+    let mut law=Law::new(vec![[0;5]]);
+    let report=transition(&mut old,&mut law,&plan(1,0,false),CallReport::default()).unwrap();
+    assert_eq!((law.marked,report.offered,report.empty_commits),(vec![at(0,RELATION)],1,1));
 }
 
-/// H113 tests[0], check 2 under the keep rule (H165): a field the keep network defers stays due.
-/// It is marked again at the next call with its stored level, without a new draw of that level.
+/// A field the keep network defers is hidden and offered again at the next call, with no wait.
 #[test]
-fn a_deferred_field_stays_due_with_its_stored_level() {
-    let mut rng=StdRng::seed_from_u64(4);
-    let mut state=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    state.append_births(&plan(0,2,1.0,0.5),&mut rng).unwrap();
+fn a_deferred_field_is_offered_again_at_the_next_call() {
+    let mut state=TrajectoryState::new(BTreeMap::new()).unwrap();
+    state.append_births(&plan(0,2,false)).unwrap();
     for slot in 0..2 {
-        state.reveal_levels[slot]=[0.9;CHAIN_FIELDS];
         for field in 1..CHAIN_FIELDS {state.reveal(at(slot,field),FieldValue::Value(1)).unwrap();}
     }
-    let step=plan(2,0,0.5,0.25);
     let mut law=Law::new(vec![[1;5];2]);
     law.keep.insert(at(0,0),-1.0);
-    let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
-    assert_eq!((report.width,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"the other field commits");
+    let report=transition(&mut state,&mut law,&plan(2,0,false),CallReport::default()).unwrap();
+    assert_eq!((report.offered,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"the other field commits");
     assert_eq!(state.value(at(0,0)),None);
-    let next=plan(2,0,0.25,0.125);
-    let report=transition(&mut state,&mut law,&next,CallReport::default()).unwrap();
-    assert_eq!(report.due,1);
-    assert!(law.marked.contains(&at(0,0)),"the deferred field is marked again");
-    assert_eq!(state.reveal_level(at(0,0)),0.9);
+    let report=transition(&mut state,&mut law,&plan(2,0,false),CallReport::default()).unwrap();
+    assert_eq!((report.hidden,report.offered),(1,1));
+    assert_eq!(law.marked,[at(0,0)]);
 }
 
+/// A call added nothing only if it opened no slot, kept no field and accepted no revision: each of
+/// the three is enough to count as adding something.
 #[test]
-fn h158_due_zero_range_uses_only_eligible_hidden_fields() {
-    let mut rng = StdRng::seed_from_u64(5);
-    let mut state = TrajectoryState::new(BTreeMap::from([(at(0, 1), FieldValue::Value(1))]), &mut rng).unwrap();
-    state.append_births(&plan(1, 1, 1.0, 0.5), &mut rng).unwrap();
-    state.reveal_levels[0] = [0.1, f64::NAN, 0.2, 0.8, 0.15];
-    state.reveal_levels[1] = [0.9; CHAIN_FIELDS];
-    state.reveal(at(0, 3), FieldValue::Value(1)).unwrap();
-    state.reveal(at(1, RELATION), FieldValue::Empty).unwrap();
-    assert_eq!(state.hidden_reveal_levels(), Some((0.1, 0.2)));
-
-    state.revealed.remove(&at(0, 3));
-    assert_eq!(state.hidden_reveal_levels(), Some((0.1, 0.8)));
+fn a_call_that_keeps_a_field_opens_a_slot_or_accepts_a_revision_added_something() {
+    let new_state=||{
+        let mut state=TrajectoryState::new(BTreeMap::new()).unwrap();
+        state.append_births(&plan(0,1,false)).unwrap();
+        state
+    };
+    let quiet=|keep:f32|{
+        let mut law=Law::new(vec![[1;5]]);
+        law.keep.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),keep)));
+        (new_state(),law)
+    };
+    // Nothing kept, no slot opened, no revision: nothing added.
+    let (mut state,mut law)=quiet(-1.0);
+    let step=plan(1,0,false);
+    let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
+    assert!(report.committed.is_empty()&&report.added_nothing(&step));
+    // A kept field.
+    let (mut state,mut law)=quiet(1.0);
+    let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
+    assert!(!report.committed.is_empty()&&!report.added_nothing(&step));
+    // An opened slot, though nothing is kept.
+    let (mut state,_)=quiet(-1.0);
+    let opened=plan(1,1,false);
+    state.append_births(&opened).unwrap();
+    let mut law=Law::new(vec![[1;5],[1;5]]);
+    law.keep.extend((0..2).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|(at(slot,field),-1.0))));
+    let report=transition(&mut state,&mut law,&opened,CallReport::default()).unwrap();
+    assert!(report.committed.is_empty()&&!report.added_nothing(&opened));
+    // An accepted revision, though nothing else is kept.
+    let mut state=new_state();
+    for field in 0..CHAIN_FIELDS {state.reveal(at(0,field),FieldValue::Value(1)).unwrap();}
+    let releases=[state.coupled_release(0,CoupledAction::SubjectPair).unwrap()];
+    let revisions=state.release_coupled(&releases);
+    let mut law=Law::new(vec![[1;5]]);
+    law.keep.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),-1.0)));
+    let report=transition(&mut state,&mut law,&step,revisions).unwrap();
+    assert!(report.committed.is_empty()&&report.revised_units==[1,0,0]&&!report.added_nothing(&step));
 }
 
-/// T15: with stored reveal levels and no re-masking/deferral, the reverse law is the product of the
-/// per-call conditionals. The toy has two equally legal documents: every field of both slots equals
-/// the same bit. One observation fixes every later draw. Two slots born from 1 to 0.5 and a first
-/// call to 0.475 leave all ten fields unobserved with probability (7.5 c^5)^2, c = 0.475 (one
-/// lifetime per slot: E[(c/tau)^5] over tau ~ U(0.5, 1]).
+/// A call that adds nothing, then the last call: the last call keeps every remaining eligible
+/// field from a fresh joint draw of the same state.
 #[test]
-fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals() {
+fn the_last_call_after_a_call_that_added_nothing_keeps_every_remaining_eligible_field() {
+    let mut state=TrajectoryState::new(BTreeMap::new()).unwrap();
+    state.append_births(&plan(0,2,false)).unwrap();
+    state.reveal(at(0,1),FieldValue::Value(1)).unwrap();
+    let mut law=Law::new(vec![[1;5];2]);
+    law.keep.extend((0..2).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|(at(slot,field),-1.0))));
+    let ordinary=plan(2,0,false);
+    let report=transition(&mut state,&mut law,&ordinary,CallReport::default()).unwrap();
+    assert!(report.added_nothing(&ordinary));
+    assert_eq!(law.draws,1);
+    let last=plan(2,0,true);
+    let report=transition(&mut state,&mut law,&last,CallReport::default()).unwrap();
+    assert_eq!((law.draws,report.hidden,report.offered,report.committed.len()),(2,9,9,9));
+    assert!(!state.has_hidden());
+}
+
+/// With the keep rule the reverse law is the product of the per-call conditionals. The toy has two
+/// equally legal documents: every field of both slots equals the same bit, so one kept field fixes
+/// every later draw. A call that keeps everything gives the law of its own draw whatever the last
+/// call would draw; a call that keeps nothing leaves the law of the last call.
+#[test]
+fn kept_fields_recover_the_fixed_joint_and_a_deferring_call_leaves_the_last_draw() {
     struct Binary { rng:StdRng,p:f64 }
     impl Binary {
-        fn advance(&mut self, state: &mut TrajectoryState, births: &SlotBirthPlan) {
+        fn advance(&mut self, state: &mut TrajectoryState, births: &SlotBirthPlan, keep: f32) {
             let bit = state.condition().values.values().next().copied()
                 .unwrap_or_else(|| 1 + usize::from(self.rng.random::<f64>() < self.p));
             let draw = DocumentSample { count: 2, facts: vec![[bit; 5]; 2],
@@ -273,27 +268,25 @@ fn stored_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals
             let value = |_| FieldValue::Value(bit);
             let marks = CoupledMarks::new(state, &draw, births, CallReport::default(), value).unwrap();
             let scores = vec![0.0; marks.score_marks().len()];
-            let keep = vec![1.0; scores.len()];
-            let report = marks.plan_commit(&scores, &keep, value).unwrap();
+            let keeps = vec![keep; scores.len()];
+            let report = marks.plan_commit(&scores, &keeps, value).unwrap();
             apply_commit(state, &report).unwrap();
         }
     }
-    let mut law=Binary{rng:StdRng::seed_from_u64(43),p:0.25};let mut rng=StdRng::seed_from_u64(91);
-    let initial=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    let birth=plan(0,2,1.0,0.5);let first=plan(2,0,0.5,0.475);let last=plan(2,0,0.475,0.0);
-    let no_observation=(7.5*0.475f64.powi(5)).powi(2);
-    for terminal_probability in [0.25,0.8] {
+    let mut law=Binary{rng:StdRng::seed_from_u64(43),p:0.25};
+    let initial={let mut state=TrajectoryState::new(BTreeMap::new()).unwrap();state.append_births(&plan(0,2,false)).unwrap();state};
+    let (first,last)=(plan(2,0,false),plan(2,0,true));
+    for (keep,last_probability,expected) in [(1.0,0.8,0.25),(-1.0,0.8,0.8)] {
         let mut high=0;let draws=8192;
         for _ in 0..draws {
-            let mut state=initial.clone();state.append_births(&birth,&mut rng).unwrap();law.p=0.25;
-            law.advance(&mut state, &first);
-            law.p=terminal_probability;
-            law.advance(&mut state, &last);
+            let mut state=initial.clone();law.p=0.25;
+            law.advance(&mut state,&first,keep);
+            law.p=last_probability;
+            law.advance(&mut state,&last,1.0);
             let bit=state.value(at(0,0)).unwrap();
             assert!((0..2).all(|s|(0..5).all(|f|state.value(at(s,f))==Some(bit))));
             high+=usize::from(bit==FieldValue::Value(2));
         }
-        let expected=0.25*(1.-no_observation)+terminal_probability*no_observation;
         assert!((high as f64/draws as f64-expected).abs()<0.025,"{} against {expected}",high as f64/draws as f64);
     }
 }

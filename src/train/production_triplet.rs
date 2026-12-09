@@ -274,13 +274,11 @@ fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed:
 }
 
 /// The forward latent identity is retained even when all five fields of a surviving fact
-/// are hidden. It is supervision metadata, not an input to the count law. `levels` are the
-/// fields' forward reveal levels tau u_f (H113), read by the attached decision's stop.
+/// are hidden. It is supervision metadata, not an input to the count law.
 struct Survivor {
     fact:usize,
     alias:usize,
     reveal:[bool;CHAIN_FIELDS],
-    levels:[f64;CHAIN_FIELDS],
 }
 
 /// Order-statistic lifetimes paired with source-ordered facts (H123): draw `facts` i.i.d. keyed
@@ -305,18 +303,10 @@ fn forward_slots(gold:&[GoldTriplet],order:&[(usize,f64)],level:f64,seed:u64,key
     order.iter().map_while(|&(fact,tau)|(tau>=level).then(||{
         // Simplification T02 (task adaptation): corruption draws one concrete legal mention alias.
         let alias=drawn_alias(seed,key,fact,gold[fact].alias_count());
-        let uniforms:[f64;CHAIN_FIELDS]=std::array::from_fn(|field|f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE)));
-        let reveal=uniforms.map(|uniform|uniform>=level/tau);
-        // The keyed uniform's midpoint, as for the sampled level, keeps every reveal level positive.
-        let levels=uniforms.map(|uniform|tau*(uniform+0.5/16_777_216.0));
-        Survivor{fact,alias,reveal,levels}
+        let reveal:[bool;CHAIN_FIELDS]=std::array::from_fn(|field|
+            f64::from(indexed_uniform(seed,key,0,fact,field,REVEAL_PURPOSE))>=level/tau);
+        Survivor{fact,alias,reveal}
     })).collect()
-}
-
-/// Reveal range of the forward survivors' hidden fields for the shared opening decision.
-fn forward_hidden_reveal_levels(survivors:&[Survivor])->Option<(f64,f64)>{
-    crate::reverse::reveal_level_range(survivors.iter().flat_map(|survivor|
-        (0..CHAIN_FIELDS).filter(move |&field|!survivor.reveal[field]).map(move |field|survivor.levels[field])))
 }
 
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
@@ -610,7 +600,7 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     placed
 }
 
-/// Field counts over the exposure calls an objective read: due fields with a proposal, those the
+/// Field counts over the exposure calls an objective read: offered fields, those the
 /// keep network kept, and of the kept ones with a known label how many were right.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub(crate) struct KeepCounts {pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize}
@@ -636,7 +626,7 @@ impl KeepExamples {
     ///
     /// Labels are joint within a slot: the fields the network keeps on the call are right only if
     /// they and the slot's held values agree together with one labelled fact, and a deferred field
-    /// is right only if it agrees together with them. A due relation drawn EMPTY takes the
+    /// is right only if it agrees together with them. An offered relation drawn EMPTY takes the
     /// objective's own target at this state: right when the placement gives the slot no fact.
     fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>)],
         drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
@@ -1071,12 +1061,12 @@ pub(super) fn own_trajectory(own_probability:f64,rng_seed:u64,key:u64)->bool {
 }
 
 /// The branch of one opening decision: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1),
-/// `open_tail` opens the cut.
+/// `open_tail` opens the cut, `continue` opens nothing.
 fn opening_branch(decision:&dre_relations::slot_born::OpeningDecision,n_hat:usize)->&'static str {
-    use dre_relations::slot_born::OpeningKind;
-    match decision.kind {
-        OpeningKind::Open if decision.expected_missing>n_hat as f64+1.0=>"open_scale",
-        OpeningKind::Open=>"open_tail",OpeningKind::Continue=>"continue",OpeningKind::NaturalStop=>"natural_stop",
+    match decision.openings {
+        0=>"continue",
+        _ if decision.expected_missing>n_hat as f64+1.0=>"open_scale",
+        _=>"open_tail",
     }
 }
 
@@ -1091,10 +1081,10 @@ pub(super) fn opening_trace_record(step:usize,row:usize,key:u64,call:usize,slots
     serde_json::json!({"kind":"opening_trace","step":step,"row":row,"key":key,"call":call,"slots":slots,"n_hat":law.n_hat,
         "empty_mass":law.empty_mass,"mu":decision.expected_missing,"tail_cut":decision.tail_cut,"expected_f1":decision.expected_f1,
         "content_change":content_change,"branch":opening_branch(decision,law.n_hat),"newborns":plan.newborn_count,"level":level,
-        "next_level":plan.next_level,"terminal":plan.terminal||plan.cap_terminal,"fact_target_slots":fact_target_slots,"gold_facts":gold_facts,
+        "next_level":plan.next_level,"last":plan.last,"fact_target_slots":fact_target_slots,"gold_facts":gold_facts,
         "cf_n_hat":fact_target_slots,"cf_mu":counterfactual.expected_missing,"cf_tail_cut":counterfactual.tail_cut,
         "cf_branch":opening_branch(counterfactual,fact_target_slots),"cf_newborns":counterfactual_plan.newborn_count,
-        "cf_next_level":counterfactual_plan.next_level,"cf_terminal":counterfactual_plan.terminal||counterfactual_plan.cap_terminal})
+        "cf_next_level":counterfactual_plan.next_level,"cf_last":counterfactual_plan.last})
 }
 
 fn soft_parameter_metrics(model:&RelationExtractor)->Tensor<1> {
@@ -1117,7 +1107,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize,part:ObjectivePart)->Result<JointObjective,String>{
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
-    use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
+    use dre_relations::slot_born::SlotBirthPlan;
     use crate::extract::{ExtractionExit,OpeningRow,PrepassRow,RowCall,pre_openings,
         pre_openings_with_laws,trajectory_exit};
     let device=&encoded.h_final.device();
@@ -1210,12 +1200,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let compact = true;
         let mut levels=docs.iter().map(|doc|if doc.own{1.0}else{doc.sampled_level}).collect::<Vec<_>>();
         let mut calls=vec![0usize;rows];
+        // Own rows whose previous detached call added nothing: their next call is the last.
+        let mut last_next=vec![false;rows];
         drop(setup_profile);
         let exposure_profile=dre_core::profile::component("exposure_total",||device.clone());
-        // Own rows' trajectory states (empty for rows that do not run exposure); the attached
-        // decision reads their stored reveal levels (H113).
+        // Own rows' trajectory states (empty for rows that do not run exposure).
         // Simplification T08 (design choice): own-trajectory exposure uses one sampled trajectory per occurrence, not an expectation over multiple paths.
-        let mut trajectories=(0..rows).map(|_|crate::reverse::TrajectoryState::new(BTreeMap::new(),&mut StdRng::seed_from_u64(0)))
+        let mut trajectories=(0..rows).map(|_|crate::reverse::TrajectoryState::new(BTreeMap::new()))
             .collect::<Result<Vec<_>,_>>()?;
         let mut rngs=docs.iter().map(|doc|StdRng::seed_from_u64(doc.key)).collect::<Vec<_>>();
         if !own_rows.is_empty() && max_calls > 1 {
@@ -1282,9 +1273,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     shapes.push((true, scope.originals.clone(), current.plan.slots_per_row()));
                 } });
                 metric[M::DetachedPasses as usize]+=active.len() as f32;
-                let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
-                    pre_openings(&pre,&active.iter().map(|&row|OpeningRow{row:local(row),level:levels[row],key:docs[row].key,call:calls[row],
-                        hidden_reveal_levels:trajectories[row].hidden_reveal_levels()}).collect::<Vec<_>>(),rng_seed)?};
+                let opening_rows=active.iter().map(|&row|OpeningRow{row:local(row),level:levels[row],key:docs[row].key,call:calls[row],
+                    after_nothing_added:last_next[row],has_hidden:trajectories[row].has_hidden(),at_call_cap:false}).collect::<Vec<_>>();
+                let openings={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
+                    pre_openings(&pre,&opening_rows,rng_seed)?};
                 if call_start.is_some() {
                     // Opening trace (component profile only): n̂, the EMPTY mass over the row's slots, the law's
                     // mean, cut and content change, the branch and births, the slots with a fact target, and the
@@ -1301,22 +1293,19 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     }
                     let counter_laws=detached.counterfactual_count_laws(&current.plan,&current.context,&pre,&state,&selected_priors,
                         &fact_targets)?;
-                    let counter=pre_openings_with_laws(&pre,&active.iter().map(|&row|OpeningRow{row:local(row),level:levels[row],key:docs[row].key,call:calls[row],
-                        hidden_reveal_levels:trajectories[row].hidden_reveal_levels()}).collect::<Vec<_>>(),rng_seed,&counter_laws)?;
-                    for ((&row,decision),counterfactual) in active.iter().zip(&decisions).zip(&counter){
+                    let counter=pre_openings_with_laws(&pre,&opening_rows,rng_seed,&counter_laws)?;
+                    for ((&row,opening),counterfactual) in active.iter().zip(&openings).zip(&counter){
                         let law=laws.get(local(row)).ok_or("trace addresses no count law")?;
-                        let plan=slot_birth_plan(counts[row],levels[row],decision)?;
-                        let counterfactual_plan=slot_birth_plan(counts[row],levels[row],counterfactual)?;
                         let change=*changes.get(local(row)).ok_or("trace addresses no content change")?;
-                        eprintln!("{}",opening_trace_record(step,row,docs[row].key,calls[row],counts[row],law,decision,change,&plan,
-                            levels[row],fact_targets[local(row)],docs[row].gold.len(),counterfactual,&counterfactual_plan));
+                        eprintln!("{}",opening_trace_record(step,row,docs[row].key,calls[row],counts[row],law,&opening.decision,change,&opening.plan,
+                            levels[row],fact_targets[local(row)],docs[row].gold.len(),&counterfactual.decision,&counterfactual.plan));
                     }
                 }
                 let mut births:Vec<Option<SlotBirthPlan>>=vec![None;rows];
-                for (&row,decision) in active.iter().zip(&decisions){
-                    let plan=slot_birth_plan(counts[row],levels[row],decision)?;
+                for (&row,opening) in active.iter().zip(&openings){
+                    let plan=opening.plan;
                     #[cfg(test)]
-                    if plan.terminal && counts[row]>0 {
+                    if plan.last && counts[row]>0 {
                         TERMINAL_REPLAY.with(|trace| if let Some(trace)=trace.borrow_mut().as_mut() {
                             use rand::Rng;
                             let first=local(row)*current.plan.slots_per_row();
@@ -1327,7 +1316,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                             }));
                         });
                     }
-                    if plan.terminal||plan.cap_terminal||counts[row]+plan.newborn_count==0{exposed[row]=false;continue;}
+                    if plan.last {exposed[row]=false;continue;}
                     births[row]=Some(plan);
                 }
                 let advancing=active.iter().copied().filter(|&row|births[row].is_some()).collect::<Vec<_>>();
@@ -1361,7 +1350,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let grew = advancing.iter().any(|&row| births[row].as_ref().is_some_and(|birth| birth.newborn_count != 0));
                 for &row in &advancing {
                     let birth = births[row].as_ref().expect("advancing row has births");
-                    trajectories[row].append_births(birth, &mut rngs[row])?;
+                    trajectories[row].append_births(birth)?;
                     counts[row] += birth.newborn_count;
                 }
                 if grew {
@@ -1411,8 +1400,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         "alias_entries":aliases,"operations":dre_core::profile::fusion_counts().since(operations).operations,
                         "seconds":started.elapsed().as_secs_f64()}));
                 }
-                for &row in &advancing{
-                    levels[row]=births[row].as_ref().expect("an advancing row has births").next_level;
+                for (&row,outcome) in advancing.iter().zip(&draws.outcomes){
+                    let birth=births[row].as_ref().expect("an advancing row has births");
+                    levels[row]=birth.next_level;
+                    last_next[row]=outcome.0.added_nothing(birth);
                     calls[row]+=1;
                     metric[M::DetachedPasses as usize]+=1.0;
                 }
@@ -1464,11 +1455,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         if EXPOSURE_SHAPES.with(|shapes| shapes.borrow().is_some()) {
             EXPOSURE_RESULT.with(|capture| *capture.borrow_mut() = Some(state.clone()));
         }
-        // Own rows read the stored levels their exposure reached (a terminal decision before the
-        // crossing kept the preterminal state); forward rows reconstruct theirs (H113).
-        let decisions=pre_openings(&pre,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
-            hidden_reveal_levels:if docs[row].own {trajectories[row].hidden_reveal_levels()} else {forward_hidden_reveal_levels(&docs[row].survivors)}})
-            .collect::<Vec<_>>(),rng_seed)?;
+        // Own rows follow the stop their exposure reached (a stopped row kept the preterminal
+        // state); a forward row has no previous call and stops only with no field left hidden.
+        let birth_plans=pre_openings(&pre,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row],
+            after_nothing_added:last_next[row],
+            has_hidden:if docs[row].own {trajectories[row].has_hidden()} else {docs[row].survivors.iter().any(|survivor|survivor.reveal.contains(&false))},
+            at_call_cap:calls[row]+1==max_calls}).collect::<Vec<_>>(),rng_seed)?
+            .into_iter().map(|opening|opening.plan).collect::<Vec<_>>();
         let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
         let mut duplicate_slots=Vec::with_capacity(rows);
         let mut covered=Vec::with_capacity(rows);
@@ -1502,14 +1495,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         }
         drop(pre_profile);
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
-        let birth_plans=(0..rows).map(|row|{
-            let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
-            Ok::<_,String>(if calls[row]+1==max_calls {births.at_call_cap(&decisions[row])}else{births})
-        }).collect::<Result<Vec<_>,_>>()?;
         #[cfg(test)]
         let attached_terminal=TERMINAL_REPLAY.with(|trace| if trace.borrow().is_none() {Vec::new()} else {
             use rand::Rng;
-            (0..rows).filter(|&row|docs[row].own&&birth_plans[row].terminal&&before[row]>0)
+            (0..rows).filter(|&row|docs[row].own&&birth_plans[row].last&&!birth_plans[row].cap_terminal&&before[row]>0)
                 .map(|row| {
                     let first=row*pre_queries;
                     TerminalSnapshot {
@@ -1554,7 +1543,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             openings[row]=births.newborn_count;
             after[row]=before[row]+births.newborn_count;
-            if docs[row].own {trajectories[row].append_births(births,&mut rngs[row])?;}
+            if docs[row].own {trajectories[row].append_births(births)?;}
         }
         drop(pre);
         drop(plain_denoiser);
@@ -1672,7 +1661,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             // Complete each attached terminal draw exactly once. An attached nonterminal
             // frame is the final training input for this update, so no next state is needed.
             let mut attached_calls=trajectories.iter_mut().zip(&mut rngs).enumerate()
-                .filter(|(row,_)|docs[*row].own&&after[*row]>0&&birth_plans[*row].next_level==0.0)
+                .filter(|(row,_)|docs[*row].own&&after[*row]>0&&birth_plans[*row].last)
                 .map(|(row,(host,rng))|RowCall{document:row,trajectory:0,host,births:&birth_plans[row],rng,
                     revisions:opening.reports[row].clone()})
                 .collect::<Vec<_>>();

@@ -452,10 +452,10 @@ fn batched_documents_equal_each_document_alone_cpu(){
     config.guidance.readout_trajectories=2;
     let device=Device::cpu();
     device.seed(7);
-    // The untrained keep network keeps every due field: its logit is one for every input, so no
+    // The untrained keep network keeps every offered field: its logit is one for every input, so no
     // decision rests on f32 rounding, which differs between batch shapes.
     let mut model=config.init(&device).unwrap();
-    model.keep_every_due_field();
+    model.keep_every_offered_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -501,10 +501,10 @@ fn compacted_trajectories_keep_the_same_draws_and_readouts_cpu(){
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
-    // The keep network keeps every due field: no decision rests on a near tie (as the batched test).
+    // The keep network keeps every offered field: no decision rests on a near tie (as the batched test).
     device.seed(7);
     let mut model=config.init(&device).unwrap();
-    model.keep_every_due_field();
+    model.keep_every_offered_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -553,7 +553,7 @@ fn gold_likelihood_off_changes_only_the_gold_block_cpu(){
     let device=Device::cpu();
     device.seed(7);
     let mut model=config.init(&device).unwrap();
-    model.keep_every_due_field();
+    model.keep_every_offered_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -633,7 +633,7 @@ fn gold_measurement_equals_one_query_at_a_time_cpu(){
     let device=Device::cpu();
     device.seed(7);
     let mut model=config.init(&device).unwrap();
-    model.keep_every_due_field();
+    model.keep_every_offered_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -720,7 +720,7 @@ fn extraction_count_context_follows_the_trainer_rule_cpu(){
     let device=Device::cpu();
     device.seed(7);
     let mut model=config.init(&device).unwrap();
-    model.keep_every_due_field();
+    model.keep_every_offered_field();
     let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
@@ -753,6 +753,110 @@ fn extraction_count_context_follows_the_trainer_rule_cpu(){
         later+=passes.len().saturating_sub(1);
     }
     assert!(later>0,"some row decides more than once");
+}
+
+/// One document, one trajectory, on a tiny CPU model with stand-in banks. `keep_all` makes the
+/// keep network keep every offered field; otherwise the fresh one keeps nothing on an ordinary call.
+fn one_trajectory(keep_all:bool,max_slots:usize,max_calls:usize)->Extraction{
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
+        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=1;
+    let device=Device::cpu();
+    device.seed(7);
+    let mut model=config.init(&device).unwrap();
+    if keep_all {model.keep_every_offered_field();}
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    let documents=[DocumentRequest{id:"stop",raw:"Ada Lovelace worked with Charles Babbage in London.".as_bytes(),provided:None,
+        mode:ExtractionMode::ProposedEntities,facts:None,
+        request:ExtractionRequest{source:"redfm",language:"en",limits:ExtractionLimits{max_slots,max_calls,deadline:None}},gold:None}];
+    let ontologies=[PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()];
+    STAND_IN_ENCODER.with(|cell|cell.set(true));
+    let result=extractor.extract_documents(&documents,&ontologies,&relations).pop().unwrap();
+    STAND_IN_ENCODER.with(|cell|cell.set(false));
+    result.unwrap().0
+}
+
+/// What the stop reads, call by call: a call added nothing exactly when it was not the last and
+/// opened no slot, kept no field and accepted no revision; the last call is the only call that
+/// ends the trajectory, opens no slot, and keeps every field it offers.
+fn assert_stop_rule(extraction:&Extraction,max_calls:usize) {
+    let steps=&extraction.refinement.steps;
+    let last=steps.len()-1;
+    for (index,step) in steps.iter().enumerate() {
+        assert_eq!(step.trajectories,1);
+        let trace=&step.pressure[0];
+        let revised=step.revised_units.iter().sum::<u64>();
+        let ended=step.natural_stops+step.call_caps+step.capacity_exits;
+        assert_eq!(trace.last,index==last,"call {index}: only the final call is the last");
+        assert_eq!(ended,u64::from(index==last),"call {index}: only the last call ends the trajectory");
+        if index==last {
+            assert_eq!(step.nothing_added,0,"the last call is not an ordinary call");
+            if !trace.at_call_cap {assert_eq!(step.openings,0,"the stop's last call opens nothing");}
+            assert_eq!(step.committed,step.offered,"the last call keeps every field it offers");
+        } else {
+            let added_nothing=step.openings==0&&step.committed==0&&revised==0;
+            assert_eq!(step.nothing_added,u64::from(added_nothing),"call {index}: opened {}, kept {}, revised {revised}",step.openings,step.committed);
+        }
+    }
+    assert!(steps.len()<=max_calls);
+}
+
+/// A call that opens no slot, keeps no field and accepts no revision is followed by exactly one
+/// last call, which keeps every remaining eligible field; with a keep network that keeps
+/// nothing the last call is reached by this stop (or by nothing left to open and nothing hidden
+/// at the very first call), never by waiting.
+#[test]
+fn a_call_that_adds_nothing_is_followed_by_exactly_one_last_call_cpu(){
+    let max_calls=40;
+    let extraction=one_trajectory(false,8,max_calls);
+    assert_stop_rule(&extraction,max_calls);
+    let steps=&extraction.refinement.steps;
+    assert!(steps.len()<max_calls,"the stop, not the call ceiling, ended it: {} calls",steps.len());
+    let last=steps.last().unwrap();
+    if steps.len()>1 {
+        assert_eq!(steps[steps.len()-2].nothing_added,1,"the call before the last added nothing");
+        assert!(last.hidden>0&&last.offered>0,"the last call had hidden fields left to keep");
+    }
+}
+
+/// A call that keeps a field, opens a slot or accepts a revision is never a call that added
+/// nothing: with a keep network that keeps every offered field the document goes on while slots
+/// open, and ends when none is left hidden.
+#[test]
+fn a_call_that_keeps_a_field_or_opens_a_slot_is_not_a_call_that_added_nothing_cpu(){
+    let max_calls=40;
+    let extraction=one_trajectory(true,8,max_calls);
+    assert_stop_rule(&extraction,max_calls);
+    let steps=&extraction.refinement.steps;
+    assert!(steps.iter().take(steps.len()-1).any(|step|step.committed>0||step.openings>0),"some ordinary call added something");
+    let last=steps.last().unwrap();
+    assert!(last.nothing_hidden_stops<=last.natural_stops);
+}
+
+/// The call ceiling still ends a trajectory with a last call that opens the law's whole cut and
+/// keeps what it offers.
+#[test]
+fn the_call_ceiling_still_ends_a_trajectory_with_a_last_call_cpu(){
+    let extraction=one_trajectory(false,8,1);
+    assert_stop_rule(&extraction,1);
+    let steps=&extraction.refinement.steps;
+    assert_eq!(steps.len(),1);
+    let trace=&steps[0].pressure[0];
+    assert!(trace.at_call_cap&&trace.last);
+    assert_eq!(steps[0].committed,steps[0].offered);
+    let extraction=one_trajectory(false,8,2);
+    assert_stop_rule(&extraction,2);
+    let steps=&extraction.refinement.steps;
+    if steps.len()==2 {
+        let trace=&steps[1].pressure[0];
+        assert!(trace.at_call_cap&&trace.last,"the ceiling made the second call the last");
+        assert_eq!(steps[1].call_caps+steps[1].capacity_exits+steps[1].natural_stops,1);
+    }
 }
 
 thread_local! {

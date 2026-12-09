@@ -321,9 +321,9 @@ fn pool_definition_tokens(
 
 #[cfg(test)]
 impl RelationExtractor {
-    /// Test fixture: a keep network that keeps every due field. Its output weight stays zero and
+    /// Test fixture: a keep network that keeps every offered field. Its output weight stays zero and
     /// its bias becomes one, so every keep logit is exactly one whatever the batch shape.
-    pub(crate) fn keep_every_due_field(&mut self) {
+    pub(crate) fn keep_every_offered_field(&mut self) {
         let output = &mut self.denoiser.keep_network.output;
         output.bias = output.bias.take().map(|bias| bias.map(|old| {
             let tracked = old.is_require_grad();

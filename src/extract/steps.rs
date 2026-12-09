@@ -44,35 +44,39 @@ pub struct OpeningTrace {
     pub count_uniforms:[f64;4],pub represented_facts:Vec<([usize;2],String,[usize;2])>,
     pub executed_openings:usize,pub executed_next_level:f64,
     pub tail_cut:usize,pub at_call_cap:bool,
+    /// The executed plan made this call the last.
+    #[serde(default)]
+    pub last:bool,
     /// No slot was left before this call's decision, so the count law held only zero missing.
     #[serde(default)]
     pub capacity_reached:bool,
     /// H070 prior mass of totals the remaining slots cannot hold, given the occupied estimate.
     #[serde(default)]
     pub prior_mass_beyond_capacity:f64,
-    /// The answer's expected correct count at this decision, and the smallest stored reveal level
-    /// over the row's hidden fields the stop read (H113; none when no field was hidden).
+    /// The answer's expected correct count at this decision.
     #[serde(default)]
     pub answer_expected:f64,
-    #[serde(default)]
-    pub lowest_hidden:Option<f64>,
-    pub prior_openings:usize,pub prior_next_level:f64,pub prior_kind:String,
+    pub prior_openings:usize,pub prior_next_level:f64,
     pub prior_expected_f1:f64,pub prior_tail_cut:usize,pub prior_count_draws:[usize;4],
     pub prior_executed_openings:usize,pub prior_executed_next_level:f64,
-    pub openings:usize,pub kind:String,pub elapsed_ms:f64,
+    pub openings:usize,pub elapsed_ms:f64,
 }
 
 /// What one reverse call did, summed over trajectories (`reverse::CallReport` per document).
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct StepStatistics {
     pub step:usize,
-    /// Counts over the document's trajectories, never a fixed canvas or block; `due` counts the
-    /// hidden fields whose stored reveal level reached the call's next level (H113).
-    pub trajectories:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
+    /// Counts over the document's trajectories, never a fixed canvas or block: `offered` counts
+    /// the fields offered to the keep network, `committed` those kept, `nothing_added` the
+    /// ordinary calls that opened no slot, kept no field and accepted no revision, and
+    /// `nothing_hidden_stops` the stops of calls on which no eligible field was hidden.
+    pub trajectories:u64,pub hidden:u64,pub offered:u64,pub revealed:u64,
     #[serde(default)]
-    pub due:u64,
+    pub nothing_added:u64,
     pub preopening_slots:u64,pub openings:u64,pub slot_calls:u64,
     pub natural_stops:u64,pub call_caps:u64,pub capacity_exits:u64,pub deadline_exits:u64,
+    #[serde(default)]
+    pub nothing_hidden_stops:u64,
     /// Trajectories whose pre-opening state had no slot left while the prior held mass beyond it.
     #[serde(default)]
     pub capacity_reached:u64,
@@ -112,9 +116,9 @@ pub struct StepStatistics {
     pub readout_ms:f64,
 }
 impl StepStatistics {
-    pub(crate) fn add_call(&mut self,report:&crate::reverse::CallReport,drawn:usize) {
-        self.trajectories+=1;self.hidden+=report.hidden as u64;self.width+=report.width as u64;self.revealed+=report.revealed as u64;
-        self.due+=report.due as u64;
+    pub(crate) fn add_call(&mut self,report:&crate::reverse::CallReport,drawn:usize,nothing_added:bool) {
+        self.trajectories+=1;self.hidden+=report.hidden as u64;self.offered+=report.offered as u64;self.revealed+=report.revealed as u64;
+        self.nothing_added+=u64::from(nothing_added);
         self.remasked+=report.remasked.len() as u64;self.remasked_positive+=report.remasked_positive as u64;
         self.committed+=report.committed.len() as u64;self.deferred+=report.deferred as u64;
         self.empty_commits+=report.empty_commits as u64;
@@ -133,9 +137,9 @@ impl StepStatistics {
         }
     }
     fn add(&mut self,other:&Self) {
-        self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
+        self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.offered+=other.offered;self.revealed+=other.revealed;
         self.preopening_slots+=other.preopening_slots;self.openings+=other.openings;self.slot_calls+=other.slot_calls;
-        self.due+=other.due;
+        self.nothing_added+=other.nothing_added;self.nothing_hidden_stops+=other.nothing_hidden_stops;
         self.natural_stops+=other.natural_stops;self.call_caps+=other.call_caps;self.capacity_exits+=other.capacity_exits;
         self.deadline_exits+=other.deadline_exits;self.capacity_reached+=other.capacity_reached;self.pressure.extend_from_slice(&other.pressure);
         self.remasked+=other.remasked;self.remasked_positive+=other.remasked_positive;

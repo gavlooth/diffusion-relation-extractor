@@ -1,14 +1,12 @@
 //! One adaptive reverse step on a document's materialized slots. Slot IDs are creation ranks:
 //! EMPTY is a local, revisable relation value, never a suffix or a list-length observation.
 use std::collections::{BTreeMap,BTreeSet};
-use rand::Rng;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
 use dre_relations::coupled_revision::{CoupledAction,UnitKind};
 use dre_relations::slot_born::SlotBirthPlan;
 
-pub(crate) fn reveal_level_range(levels:impl Iterator<Item=f64>)->Option<(f64,f64)> {
-    levels.map(|level|(level,level)).reduce(|(min,max),(level,_)|(min.min(level),max.max(level)))
-}
+/// The unit each field is offered as, by field index.
+const UNITS:[UnitKind;CHAIN_FIELDS]=[UnitKind::Relation,UnitKind::SubjectStart,UnitKind::SubjectEnd,UnitKind::ObjectStart,UnitKind::ObjectEnd];
 
 /// The value of a field: a positive value (a relation, or a canonical endpoint boundary or NONE),
 /// or ∅ (EMPTY / ⊥).
@@ -27,32 +25,13 @@ pub(crate) struct Condition {
 /// One document's state on one trajectory.
 #[derive(Debug,Clone,PartialEq)]
 pub(crate) struct TrajectoryState {
-    /// One birth level per creation rank (supplied initial slots exist at level one).
-    birth_levels:Vec<f64>,
-    /// Simplification X24 (design choice; extra adaptation, not necessary): each field's sampled forward
-    /// reveal coordinate persists across re-masking rather than being redrawn.
-    /// H113: each field's forward reveal level r (design §1: hidden at level t iff r < t), drawn
-    /// once when its slot is materialised and kept through deferral, reveal and re-masking. One
-    /// lifetime tau per slot, r = tau (1 - u) per field (`slot_reveal_levels`). Supplied fields
-    /// never compete and carry NaN.
-    reveal_levels:Vec<[f64;CHAIN_FIELDS]>,
     pub slots:usize,
     supplied:BTreeMap<FieldRef,FieldValue>,
     revealed:BTreeMap<FieldRef,FieldValue>,
 }
 
-/// The forward law of one slot's five reveal levels given its lifetime's range (design §1): one
-/// lifetime tau = high - (high - low) u0 in (low, high], then r_f = tau (1 - u_f) in (0, tau] for
-/// each field, independent given tau. A newborn of the call from t to t' has (low, high) = (t', t];
-/// an initial slot materialised at level one has tau = 1 (high = low = 1).
-pub(crate) fn slot_reveal_levels(low:f64,high:f64,uniforms:[f64;CHAIN_FIELDS+1])->[f64;CHAIN_FIELDS] {
-    let tau=high-(high-low)*uniforms[0];
-    std::array::from_fn(|field|tau*(1.0-uniforms[field+1]))
-}
-
 impl TrajectoryState {
-    /// Supplied slots exist at level one; their unsupplied fields draw r ~ U(0, 1] with `rng`.
-    pub(crate) fn new(supplied:BTreeMap<FieldRef,FieldValue>,rng:&mut impl Rng)->Result<Self,String> {
+    pub(crate) fn new(supplied:BTreeMap<FieldRef,FieldValue>)->Result<Self,String> {
         let mut slots=0;
         let mut empty=BTreeSet::new();
         let mut positive=BTreeSet::new();
@@ -62,27 +41,15 @@ impl TrajectoryState {
             match value {FieldValue::Empty=>empty.insert(field.slot),FieldValue::Value(_)=>positive.insert(field.slot)};
         }
         if !empty.is_disjoint(&positive) {return Err("supplied EMPTY contradicts a positive field of its slot".into());}
-        let reveal_levels=(0..slots).map(|slot|{
-            let levels=slot_reveal_levels(1.0,1.0,std::array::from_fn(|_|rng.random::<f64>()));
-            std::array::from_fn(|field|if supplied.contains_key(&FieldRef{slot,field}) {f64::NAN} else {levels[field]})
-        }).collect();
-        Ok(Self{slots,birth_levels:vec![1.0;slots],reveal_levels,supplied,revealed:BTreeMap::new()})
+        Ok(Self{slots,supplied,revealed:BTreeMap::new()})
     }
 
-    /// Appends the plan's newborns, each with its reveal levels drawn by the forward law between
-    /// the plan's next level and its birth level (`slot_reveal_levels`).
-    pub(crate) fn append_births(&mut self,plan:&SlotBirthPlan,rng:&mut impl Rng)->Result<(),String> {
+    /// Appends the plan's newborns.
+    pub(crate) fn append_births(&mut self,plan:&SlotBirthPlan)->Result<(),String> {
         if plan.first_newborn_id!=self.slots {return Err("birth plan belongs to a different pre-opening state".into());}
         self.slots=self.slots.checked_add(plan.newborn_count).ok_or("birth ID overflow")?;
-        self.birth_levels.resize(self.slots,plan.birth_level);
-        for _ in 0..plan.newborn_count {
-            self.reveal_levels.push(slot_reveal_levels(plan.next_level,plan.birth_level,std::array::from_fn(|_|rng.random::<f64>())));
-        }
         Ok(())
     }
-
-    /// The stored reveal level of `field` (NaN for a supplied field).
-    pub(crate) fn reveal_level(&self,field:FieldRef)->f64 {self.reveal_levels[field.slot][field.field]}
 
     /// The hidden fields: unsupplied, unrevealed, and not an endpoint of a slot closed EMPTY.
     fn hidden_fields(&self)->impl Iterator<Item=FieldRef>+'_ {
@@ -91,10 +58,8 @@ impl TrajectoryState {
             .filter(move |&at|self.value(at).is_none()&&!(at.field!=RELATION&&closed.contains(&at.slot)))
     }
 
-    /// The minimum and maximum reveal levels of eligible hidden fields.
-    pub(crate) fn hidden_reveal_levels(&self)->Option<(f64,f64)> {
-        reveal_level_range(self.hidden_fields().map(|at|self.reveal_level(at)))
-    }
+    /// Whether any eligible field is still hidden.
+    pub(crate) fn has_hidden(&self)->bool {self.hidden_fields().next().is_some()}
 
     fn value(&self,field:FieldRef)->Option<FieldValue> {
         self.supplied.get(&field).or_else(||self.revealed.get(&field)).copied()
@@ -197,9 +162,9 @@ impl CoupledRelease {
 /// What one call did to one document, for the per-call report.
 #[derive(Debug,Clone,Default,PartialEq)]
 pub(crate) struct CallReport {
-    /// Number of hidden fields, due fields (stored reveal level at or above the next level),
-    /// proposal marks (due fields with a drawn value to keep) and revisable predicted fields.
-    pub hidden:usize,pub due:usize,pub width:usize,pub revealed:usize,
+    /// Number of eligible hidden fields, fields offered to the keep network (the marks) and
+    /// revisable predicted fields.
+    pub hidden:usize,pub offered:usize,pub revealed:usize,
     /// Fields re-masked, of them positive values; committed; marks the keep network deferred.
     pub remasked:Vec<FieldRef>,pub remasked_positive:usize,
     pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
@@ -218,15 +183,20 @@ pub(crate) struct CallReport {
     pub selected:Vec<(FieldRef,f64)>,
 }
 
+impl CallReport {
+    /// An ordinary call added nothing: it opened no slot, kept no field and accepted no revision.
+    pub(crate) fn added_nothing(&self,births:&SlotBirthPlan)->bool {
+        births.newborn_count==0&&self.committed.is_empty()&&self.revised_units==[0;3]
+    }
+}
+
 fn validate_reverse_draw(
     state: &TrajectoryState,
     draw: &DocumentSample,
     births: &SlotBirthPlan,
     value: &impl Fn(FieldRef) -> FieldValue,
 ) -> Result<(), String> {
-    if births.first_newborn_id.checked_add(births.newborn_count) != Some(state.slots)
-        || state.birth_levels[births.first_newborn_id..].iter().any(|&t| t != births.birth_level)
-    {
+    if births.first_newborn_id.checked_add(births.newborn_count) != Some(state.slots) {
         return Err("reverse call does not match appended births".into());
     }
     if draw.facts.len() != state.slots {
@@ -269,7 +239,7 @@ impl CoupledMarks {
         value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<Self, String> {
         validate_reverse_draw(state, draw, births, &value)?;
-        let last = births.next_level == 0.0;
+        let last = births.last;
         report.revealed = state.revealed.len();
         let mut marks = Vec::new();
         for slot in 0..state.slots {
@@ -277,8 +247,7 @@ impl CoupledMarks {
             let relation = FieldRef { slot, field: RELATION };
             let closed = state.value(relation) == Some(FieldValue::Empty);
             let drawn_empty = value(relation) == FieldValue::Empty;
-            let mut due = [false; CHAIN_FIELDS];
-            for (field, due) in due.iter_mut().enumerate() {
+            for field in 0..CHAIN_FIELDS {
                 let at = FieldRef { slot, field };
                 if (value(at) == FieldValue::Empty) != drawn_empty {
                     return Err(format!("joint draw mixes EMPTY and positive fields in slot {slot}"));
@@ -287,30 +256,19 @@ impl CoupledMarks {
                     continue;
                 }
                 report.hidden += 1;
-                *due = last || state.reveal_level(at) >= births.next_level;
-                report.due += usize::from(*due);
-            }
-            for (field, unit) in [
-                (RELATION, UnitKind::Relation),
-                (1, UnitKind::SubjectStart),
-                (2, UnitKind::SubjectEnd),
-                (3, UnitKind::ObjectStart),
-                (4, UnitKind::ObjectEnd),
-            ] {
-                if due[field]
-                    && !(drawn_empty && (field != RELATION || newborn && !last))
-                {
-                    let members = std::array::from_fn(|member| member == field);
-                    marks.push(CoupledMark { slot, unit, members });
+                // Every eligible hidden field is offered, except an endpoint of a drawn-EMPTY slot
+                // and a newborn's drawn-EMPTY relation on an ordinary call.
+                if !(drawn_empty && (field != RELATION || newborn && !last)) {
+                    marks.push(CoupledMark { slot, unit: UNITS[field], members: std::array::from_fn(|member| member == field) });
                 }
             }
         }
-        report.width = marks.len();
+        report.offered = marks.len();
         Ok(Self { marks, last, report })
     }
 
     /// The marks an ordinary call scores: each needs the circuit's log probability of its drawn
-    /// value alone and a keep logit. The last call keeps every due field and scores none.
+    /// value alone and a keep logit. The last call keeps every mark and scores none.
     pub(crate) fn score_marks(&self) -> &[CoupledMark] {
         if self.last { &[] } else { &self.marks }
     }
@@ -319,7 +277,7 @@ impl CoupledMarks {
     // proposals whose dependence is below a fixed threshold. Here the keep network decides (H165).
     /// The call's commits. On an ordinary call a marked field is kept when its keep logit is
     /// positive, that is when its drawn value is more likely right than wrong; the other marked
-    /// fields stay due, and a call may keep none. The last call keeps every marked field.
+    /// fields stay hidden and are offered again, and a call may keep none. The last call keeps every marked field.
     /// `confidence` and `keep` hold one value per `score_marks` entry.
     pub(crate) fn plan_commit(
         self, confidence: &[f64], keep: &[f32], value: impl Fn(FieldRef) -> FieldValue,

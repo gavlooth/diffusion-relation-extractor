@@ -44,11 +44,11 @@ pub(super) fn score(example:&ProductionExample,refinement:&RefinementDiagnostics
         }else{None};
         let prior_rps=missing.map(|m|rps(&trace.prior_probabilities,remaining,m)).transpose()?.flatten();
         let trained_rps=missing.map(|m|rps(&trace.probabilities,remaining,m)).transpose()?.flatten();
-        let natural_stop=trace.kind=="NaturalStop"&&remaining>0;
+        let natural_stop=trace.last&&!trace.at_call_cap&&remaining>0;
         rows.push(PressureScore{call:step.step,trajectory:trace.trajectory,missing,prior_rps,trained_rps,
             missing_beyond_capacity:missing.filter(|&m|m>remaining).map(|m|m-remaining),
             changed_batch:trace.prior_executed_openings!=trace.executed_openings,multi_slot_birth:trace.executed_openings>1,
-            natural_stop,changed_natural_stop:natural_stop&&!trace.at_call_cap&&trace.prior_kind!="NaturalStop"});
+            natural_stop,changed_natural_stop:natural_stop&&trace.prior_openings>0});
     }}
     Ok(rows)
 }
@@ -104,13 +104,13 @@ pub(super) mod tests{
     pub(in crate::eval) fn trace(existing_slots:usize,max_slots:usize)->crate::extract::OpeningTrace{
         let support=max_slots-existing_slots+1;
         crate::extract::OpeningTrace{trajectory:0,existing_slots,n_hat:0,max_slots,level:0.5,next_level:0.25,
-            content_change:1.0,answer_expected:0.0,lowest_hidden:None,expected_missing:1.0,expected_f1:1.0,probabilities:vec![1.0/support as f64;support],
+            content_change:1.0,answer_expected:0.0,expected_missing:1.0,expected_f1:1.0,probabilities:vec![1.0/support as f64;support],
             prior_probabilities:vec![1.0/support as f64;support],count_draws:[0;4],count_uniforms:[0.0;4],
-            represented_facts:Vec::new(),executed_openings:0,executed_next_level:0.25,tail_cut:0,at_call_cap:false,
+            represented_facts:Vec::new(),executed_openings:0,executed_next_level:0.25,tail_cut:0,at_call_cap:false,last:false,
             capacity_reached:existing_slots==max_slots,prior_mass_beyond_capacity:0.5,
-            prior_openings:0,prior_next_level:0.25,prior_kind:"Continue".into(),prior_expected_f1:1.0,prior_tail_cut:0,
+            prior_openings:0,prior_next_level:0.25,prior_expected_f1:1.0,prior_tail_cut:0,
             prior_count_draws:[0;4],prior_executed_openings:0,prior_executed_next_level:0.25,openings:0,
-            kind:"Continue".into(),elapsed_ms:0.0}
+            elapsed_ms:0.0}
     }
     fn refinement(traces:Vec<crate::extract::OpeningTrace>)->RefinementDiagnostics{
         RefinementDiagnostics{documents:1,steps:vec![crate::extract::StepStatistics{step:1,pressure:traces,..Default::default()}]}

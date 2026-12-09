@@ -1,4 +1,4 @@
-//! Circuit-scored revision followed by ordinary fresh-field draws, whose due fields the keep
+//! Circuit-scored revision followed by ordinary fresh-field draws, whose offered fields the keep
 //! network keeps or defers.
 use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
@@ -348,7 +348,7 @@ pub(crate) struct KeepSlot {
     pub row: usize,
     pub slot: usize,
     pub owner: usize,
-    /// Per field: the keep logit of a due field with a proposal.
+    /// Per field: the keep logit of an offered field.
     pub logits: [Option<f32>; CHAIN_FIELDS],
 }
 
@@ -412,7 +412,7 @@ pub(crate) fn content_law(
 }
 
 /// One reverse call of the listed rows: the joint draw, the keep network's decision on every
-/// due field with a proposal, and the commits. `keep` gives the deciding network's logits for
+/// offered field, and the commits. `keep` gives the deciding network's logits for
 /// its input rows; training reads the inputs and logits from the returned `KeepCall`.
 pub(crate) fn refine(
     step: &TripletStep,
@@ -439,7 +439,7 @@ pub(crate) fn refine(
             .map(|_| row.rng.random()).collect());
     }
     let ContentDraw { sample, drawn } = content.draw(&uniforms, reference, step.no_relation)?;
-    if dre_core::profile::component_profile_enabled() && rows.iter().any(|row| row.births.next_level == 0.0 && readout_rows.contains(&row.document)) {
+    if dre_core::profile::component_profile_enabled() && rows.iter().any(|row| row.births.last && readout_rows.contains(&row.document)) {
         terminal_slot_dump(step, &content, &drawn, rows, reference, readout_rows)?;
     }
     let scores = draw_scores(law, &listed, &drawn, owners, reference, step.no_relation, readout_rows)?;
@@ -461,15 +461,15 @@ pub(crate) fn refine(
     let mut keep_inputs = Vec::new();
     let mut keep_slots = Vec::new();
     for (index, ((row, marks), alone)) in rows.iter().zip(&marks).zip(&alone).enumerate() {
-        let mut due = BTreeMap::<usize, [Option<f64>; CHAIN_FIELDS]>::new();
+        let mut offered = BTreeMap::<usize, [Option<f64>; CHAIN_FIELDS]>::new();
         for (mark, &log) in marks.score_marks().iter().zip(alone) {
             for (field, member) in mark.members.iter().enumerate() {
-                if *member { due.entry(mark.slot).or_insert([None; CHAIN_FIELDS])[field] = Some(log); }
+                if *member { offered.entry(mark.slot).or_insert([None; CHAIN_FIELDS])[field] = Some(log); }
             }
         }
-        for (slot, due) in due {
+        for (slot, offered) in offered {
             let owner = owners[index][slot];
-            keep_inputs.push(KeepSlotInput { owner, next_level: row.births.next_level, held: row.host.held(slot), due,
+            keep_inputs.push(KeepSlotInput { owner, next_level: row.births.next_level, held: row.host.held(slot), offered,
                 drawn_empty: drawn[index][slot][RELATION] == step.no_relation });
             keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS] });
         }
@@ -480,7 +480,7 @@ pub(crate) fn refine(
         let logits = keep(inputs.clone()).into_data().try_to_vec_as::<f32>()
             .map_err(|error| format!("cannot read keep logits: {error}"))?;
         for ((slot, input), logits) in keep_slots.iter_mut().zip(&keep_inputs).zip(logits.chunks_exact(CHAIN_FIELDS)) {
-            slot.logits = std::array::from_fn(|field| input.due[field].map(|_| logits[field]));
+            slot.logits = std::array::from_fn(|field| input.offered[field].map(|_| logits[field]));
         }
         Some(KeepCall { inputs, slots: keep_slots })
     };
@@ -500,7 +500,7 @@ pub(crate) fn refine(
         }
     }
     let recorded = rows.iter().zip(documents)
-        .filter(|(row, _)| row.host.slots > 0 && row.births.next_level != 0.0)
+        .filter(|(row, _)| row.host.slots > 0 && !row.births.last)
         .map(|(_, document)| document.row).collect::<Vec<_>>();
     let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
 
@@ -544,7 +544,7 @@ fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;
     let mut endpoints=Vec::with_capacity(4);
     for tensor in marginals.log_endpoints {endpoints.push(read(tensor)?);}
     let argmax=|values:&[f32]|values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).map(|(index,&p)|(index,p));
-    for (d,(row,values)) in rows.iter().zip(values).enumerate().filter(|(_, (row,_))|row.births.next_level==0.0 && readout_rows.contains(&row.document)) {
+    for (d,(row,values)) in rows.iter().zip(values).enumerate().filter(|(_, (row,_))|row.births.last && readout_rows.contains(&row.document)) {
         let document=&content.call.documents()[d];
         for (slot,&owner) in content.owners[d].iter().enumerate() {
             let boundaries=reference.boundaries(owner);

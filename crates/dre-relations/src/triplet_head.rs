@@ -3,7 +3,7 @@
 //! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
 //! evidence of hidden fields. The chain circuit
 //! (`chain_circuit`) reads these outputs. The keep network reads a slot's final hidden state and
-//! its drawn proposals and decides which due fields a reverse call keeps.
+//! its drawn proposals and decides which offered fields a reverse call keeps.
 use std::sync::Arc;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -103,8 +103,9 @@ const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
 /// Units of each hidden layer of the keep network (generous per AGENTS.md "Faithful first").
 pub const KEEP_WIDTH:usize=512;
 /// The keep network's inputs beside a slot's hidden state: the call's next noise level; per field
-/// its held flag, its due flag and the circuit's log probability of its drawn value alone (0 where
-/// the field is not due); the slot's count of due fields; whether the slot's drawn relation is EMPTY.
+/// its held flag, its offered flag and the circuit's log probability of its drawn value alone (0
+/// where the field is not offered); the slot's count of offered fields; whether the slot's drawn
+/// relation is EMPTY.
 pub const KEEP_SCALARS:usize=3*CHAIN_FIELDS+3;
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
@@ -287,8 +288,8 @@ pub struct KeepSlotInput {
     pub owner:usize,
     pub next_level:f64,
     pub held:[bool;CHAIN_FIELDS],
-    /// Log probability of the drawn value alone for each due field with a proposal.
-    pub due:[Option<f64>;CHAIN_FIELDS],
+    /// Log probability of the drawn value alone for each offered field.
+    pub offered:[Option<f64>;CHAIN_FIELDS],
     pub drawn_empty:bool,
 }
 
@@ -304,12 +305,12 @@ pub fn keep_inputs(step:&TripletStep,slots:&[KeepSlotInput])->Tensor<2> {
     // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
     let floor=f64::from(f32::MIN_POSITIVE).ln();
     let scalars=slots.iter().flat_map(|slot| {
-        let due=slot.due.iter().filter(|value|value.is_some()).count();
+        let offered=slot.offered.iter().filter(|value|value.is_some()).count();
         std::iter::once(slot.next_level as f32)
             .chain(slot.held.map(flag))
-            .chain(slot.due.map(|value|flag(value.is_some())))
-            .chain(slot.due.map(|value|value.map_or(0.0,|log|log.max(floor) as f32)))
-            .chain([due as f32,flag(slot.drawn_empty)])
+            .chain(slot.offered.map(|value|flag(value.is_some())))
+            .chain(slot.offered.map(|value|value.map_or(0.0,|log|log.max(floor) as f32)))
+            .chain([offered as f32,flag(slot.drawn_empty)])
     }).collect::<Vec<_>>();
     Tensor::cat(vec![states,crate::plan::float(scalars,[rows,KEEP_SCALARS],&device)],1)
 }
