@@ -106,11 +106,12 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertNotIn("subject_field", text)
         self.assertNotIn("object_field", text)
 
-    def test_relays_final_mixer_and_bounded_soft_evidence(self):
+    def test_relays_final_mixer_and_softplus_soft_evidence(self):
         text = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
         self.assertIn("pub relay_readout:Linear", text)
         self.assertIn("pub graph_final:GraphMixer", text)
-        self.assertIn("pub const SOFT_EVIDENCE_CAP:f32=9.0;", text)
+        self.assertIn("softplus(raw,1.0)", text)
+        self.assertNotIn("SOFT_EVIDENCE_CAP", text)
 
     def test_pointer_head_has_start_conditioned_end_mlps(self):
         text = (ROOT / "crates/dre-relations/src/pointer.rs").read_text()

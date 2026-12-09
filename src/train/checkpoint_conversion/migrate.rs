@@ -594,6 +594,17 @@ fn copy_tensor(source: &Tensor) -> Result<Tensor, BundleError> {
         source.to_bytes().map_err(weights_error)?))
 }
 
+/// `old` with every raw soft-evidence value rewritten by `revision::softplus_evidence_raw`; same
+/// name, ID, dtype and shape.
+fn softplus_evidence(old: &Tensor) -> Result<Tensor, BundleError> {
+    let raw = bridge::to_data(old).map_err(weights_error)?.iter::<f64>().map(revision::softplus_evidence_raw).collect::<Vec<_>>();
+    if raw.iter().any(|value| !value.is_finite()) {
+        return Err(invalid("a saved soft-evidence strength has no finite softplus raw value"));
+    }
+    let bytes = TensorData::new(raw, old.shape.to_vec()).convert_dtype(old.dtype).into_bytes();
+    Ok(Tensor::new(old.name.clone(), old.dtype, old.shape.to_vec(), old.param_id, bytes))
+}
+
 fn next_parameter_id(next: &mut u64) -> Result<u64, BundleError> {
     let id = *next;
     *next = id.checked_add(1).ok_or_else(|| invalid("parameter IDs exhausted during migration"))?;
@@ -1096,7 +1107,7 @@ pub fn convert_migrate(
                 return Err(invalid(format!("revision retirement shared tensor layout differs for {name}")));
             }
             kept_param_ids.extend(old.param_id);
-            merged_tensors.push(copy_tensor(old)?);
+            merged_tensors.push(if name == revision::SOFT_EVIDENCE { softplus_evidence(old)? } else { copy_tensor(old)? });
             copied_names.push(name);
             continue;
         }
@@ -1409,6 +1420,10 @@ mod tests {
         let references = old_parameters.iter().collect::<Vec<_>>();
         let old_revision_adam = saved_adam(&references);
         weights.extend(old_parameters);
+        // Saved raw strengths under the earlier form: 0 gives ln 2, 1.5 a larger strength.
+        let saved_evidence = [0.0f32, 1.5];
+        let evidence = weights.iter_mut().find(|tensor| tensor.name == revision::SOFT_EVIDENCE).unwrap();
+        *evidence = tensor(revision::SOFT_EVIDENCE, evidence.param_id.unwrap(), &[2], &saved_evidence);
         write_pack(&weights_path, weights, weight_meta, weight_scalars).unwrap();
         let optimizer_path = source.join(OPTIMIZER_FILE);
         let (mut moments, mut paths, mut scalars) = load_owned(&optimizer_path);
@@ -1465,6 +1480,16 @@ mod tests {
             let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
             assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
         }
+        // Every soft-evidence strength is the one the source gave: softplus(raw') = 9σ(raw − c).
+        let evidence = weights.iter().find(|tensor| tensor.name == revision::SOFT_EVIDENCE).unwrap();
+        let offset = (9.0 / std::f64::consts::LN_2 - 1.0).ln();
+        for (&raw, &rewritten) in saved_evidence.iter().zip(&values(evidence)) {
+            let before = 9.0 / (1.0 + (offset - f64::from(raw)).exp());
+            let after = f64::from(rewritten).exp().ln_1p();
+            assert!((after - before).abs() < 1e-6, "strength {before} became {after}");
+        }
+        assert!((f64::from(values(evidence)[0]).exp().ln_1p() - std::f64::consts::LN_2).abs() < 1e-6);
+        assert_eq!(report["soft_evidence_strengths_preserved_verified"], true);
         // Every new keep tensor has a fresh ID and no Adam entry; every retired one has none left.
         let new_ids = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();

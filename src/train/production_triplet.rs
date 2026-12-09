@@ -45,7 +45,7 @@ const LIFETIME_PURPOSE: usize = 42;
 const ALIAS_PURPOSE: usize = 43;
 const REVEAL_PURPOSE: usize = 44;
 const EXPOSURE_PURPOSE: usize = 45;
-/// S2 Table 5 inverse-mask weighting, restricted to forward-hidden survivor fields.
+/// S2 Table 5's inverse-mask floor. Here the weight applies to hidden fields of surviving facts.
 const INVERSE_MASK_FLOOR: f64 = 1e-2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

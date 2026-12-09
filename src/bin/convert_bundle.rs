@@ -4,7 +4,8 @@
 //!   moments/clock, initializing new/reshaped/`--reset` parameters fresh, dropping obsolete parameters,
 //!   optionally clearing unfinished `pending.*` circuit flows, updating policy metadata, and verifying
 //!   with `load_bundle`. A warm start from v21 to v26 preserves the shared tensors, Adam state and
-//!   pending flows, removes any retired revision head or earlier keep network and its Adam entries,
+//!   pending flows, rewrites the raw soft-evidence strengths for v27's softplus so every strength is
+//!   unchanged, removes any retired revision head or earlier keep network and its Adam entries,
 //!   initializes the current keep network without Adam state and strips `guidance.dependence_threshold`.
 //! - `convert_bundle schedule SOURCE NEW_DIR MANIFEST_SHA256 SHIFT`: restart the learning-rate
 //!   schedule from the rate it had SHIFT steps earlier, with the same shape (schedule start and end

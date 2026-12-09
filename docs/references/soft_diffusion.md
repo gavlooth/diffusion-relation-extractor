@@ -131,6 +131,14 @@ The best scope of each slot enters the ranking. Extraction and own-trajectory tr
 
 The accepted or retained observations condition the ordinary content pass and its final readout. The birth and reveal schedules, detached soft feedback and forward clean-event likelihood still apply. The shared transition runs in extraction and in the detached and attached own-trajectory paths. Revision needs no action MLP, detached outcome teacher or repeat penalty. The paired first-call, growth-free and last-call diagnostics retain the supplied-only reference and record the actual decoding condition. See the [H163 registration](../../experiments/ledger/H163-circuit-native-revision.json).
 
+## Starting values replaced (2026-12-09)
+
+Three starting values from `docs/hand_set_values_audit.md` change; a saved bundle keeps what it holds.
+
+- **Relation feedback scale.** A fresh relation soft-mask scale ω_s starts at σ(0) = 0.5, where its derivative is largest. S1 App. B.2 starts it near zero for fine-tuning; the H163 relation scale stayed near 10⁻⁶ (measured 2.4×10⁻⁶), so a guessed relation was not fed back. The endpoint scale keeps S1's start.
+- **Soft-evidence strength.** κ = softplus(raw), starting at 1 (S2's unit evidence temperature, App. A.1), with no upper limit; the archived maximum under the capped form was 4.25 of 9. Finite log factors keep every legal value revisable (D2), though a large κ can make a wrong value hard to revise. `convert_bundle migrate` rewrites a saved raw value to softplus⁻¹(9σ(raw − ln(9/ln 2 − 1))), so its κ is unchanged; the Adam moments of the raw value are kept as saved.
+- **Gradient clip.** The default global clip is 108.2197, the median pre-clip gradient norm over H163 updates 12081-12424; at 1.0 every archived update was clipped. A bundle's configured clip is read as saved.
+
 ## Extra adaptation — learned keep network (H165, owner 2026-12-08)
 
 **Architectural deviation from S2 Algorithm 3; an extra adaptation.** S2 Algorithm 3 keeps the proposals whose dependence δ is below a fixed threshold. Here a learned network decides which of the offered fields a reverse call keeps; since H167 every eligible hidden field is offered. The owner's words, 2026-12-08: "why ... do we have a placeholder and not something trainalbe and per case tunable" and "you have to mark the mlp as an architectural derivation desicion". The deviation is marked at the network's definition (`crates/dre-relations/src/triplet_head.rs`, `KeepNetwork`) and at the keep rule (`src/reverse.rs`, `CoupledMarks::plan_commit`). Registration: [H165](../../experiments/ledger/H165-learned-keep-network.json).
@@ -440,6 +448,10 @@ Why it was replaced (H170): one per-row RMS normalisation over 37 scalars of dif
 ## History — keep fit selection before the starting-network comparison
 
 The fit used the count fit's patience and rate reductions for epochs on the recorded stopping trajectories. It restored the best epoch's weights at a rate reduction and continued with the optimizer's later moments. The starting network was excluded from pass selection, so the first fitted pass always wrote a copy. The first subsequent pass that failed to improve the redrawn stopping loss ended the fit. Earlier fitted passes' trajectories stayed in the fit because the first fitted network had seen no slot holding a kept field when starting from fresh weights.
+
+## History — capped soft-evidence strength (superseded 2026-12-09)
+
+The SPEC text before 2026-12-09: "The positive strengths are `κ=9·sigmoid(raw−c)` with `c=ln(9/ln 2−1)`, so the raw value 0 gives κ = ln 2 ≈ 0.69, the value softplus(0) takes (the cap keeps κ from growing until soft evidence excludes)." The code comment: "owner requirement (2026-11-02): effective strength κ = 9·σ(raw − offset) ∈ (0, 9) (D2/D3), giving the factor m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ)." Nine was the earlier evidence cap, not derived; no saved κ came near it. A fresh relation feedback scale then started at 10⁻⁶ and the default gradient clip was 1.0.
 
 ## History — the memory-less keep network (H165, superseded by H168, 2026-12-09)
 

@@ -165,17 +165,16 @@ pub struct TripletDenoiserConfig {
     #[config(default = 32)] pub gate_groups: usize,
     #[config(default = 64)] pub slot_chunk: usize,
 }
-/// Initial S1 Eq.(3) scalars (ω_s, ω_a, ω_b) per family (relation, endpoint), design §B1.
-/// ω_s = 10⁻⁶: S1 App. B.2 "the scale value, s, is initialized close to 0 at the start (slightly
-/// larger due to the sigmoid reparameterization ...). This ensures that the model only adds
-/// SM-feedback if it learns that this is optimal"; the number is S1's code
-/// (`transparency_head.py:23–33`, init_scale 0 through the logit with eps 10⁻⁶). The converter
-/// writes it into a converted bundle (plan §B4).
+/// Initial S1 Eq.(3) scalars (ω_s, ω_a, ω_b) per family (relation, endpoint).
+/// Extra adaptation for relation feedback (design §B1): start the scale at σ(0), where its
+/// derivative ω_s(1 − ω_s) is largest. S1 App. B.2 starts near zero for fine-tuning, but the
+/// H163 relation scale stayed too small to pass useful feedback. The endpoint scale keeps S1's
+/// `language/transparency_head.py` start (logit of zero with eps 10⁻⁶).
 /// ω_a = −10/LB, ω_b = LB/2 by S1 App. B.2's rule, LB the 5% quantile of −H of the first-pass
 /// soft masks, measured per family at the converted start-7992 (one-update probe at step 7993,
 /// `soft_mask_entropy_bound`, 2026-11-20): relation LB = −3.3 (50 fields), endpoint LB = −1.8
 /// (204 fields); S1's GPT-2 value was LB = −1.5.
-pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[1e-6,10.0/3.3,-1.65],[1e-6,10.0/1.8,-0.9]];
+pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[0.5,10.0/3.3,-1.65],[1e-6,10.0/1.8,-0.9]];
 
 fn fresh_count_output(device:&Device)->Linear {
     let mut layer=LinearConfig::new(512,COUNT_LATENT).with_bias(false)
@@ -219,7 +218,9 @@ impl TripletDenoiserConfig {
                 .with_bias(false).with_initializer(Initializer::Zeros).init(device),
             slot_contrast:LinearConfig::new(2*h,h).init(device),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
-            soft_evidence:Initializer::Zeros.init([2],device),
+            // Start at unit temperature (S2 App. A.1): at full visibility the log evidence
+            // enters at its own scale. Invert softplus so κ starts at one.
+            soft_evidence:Initializer::Constant {value:1.0_f64.exp_m1().ln()}.init([2],device),
             span_pair_strength:Initializer::Constant {value:span_pair_raw}.init([2],device),
             span_pair_oob_before:Initializer::Zeros.init([2],device),
             span_pair_oob_wide:Initializer::Zeros.init([2],device),
@@ -710,9 +711,8 @@ pub struct TripletDenoiser {
     /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
-    /// Soft-evidence raw strength parameter per family (relation, endpoint), owner requirement
-    /// (2026-11-02): effective strength κ = 9·σ(raw − offset) ∈ (0, 9) (D2/D3), giving the factor
-    /// m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ).
+    /// Raw soft-evidence strength per family (relation, endpoint). Each field's visibility λ
+    /// multiplies the learned κ before the circuit applies and normalizes its evidence (D3).
     pub soft_evidence:Param<Tensor<1>>,
     /// Raw start-conditioned end-bias strength per role. Softplus gives the positive
     /// multiplier of SpanPrior's banded `[B, T, max_width]` interval scores.
@@ -1595,13 +1595,10 @@ pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,domains:&R
     })
 }
 
-/// Bounded non-negative soft-evidence strength κ = 9·σ(raw − offset) ∈ (0, 9) per family (D2/D3):
-/// starts at κ(0) = ln 2 like softplus(0), while preventing runaway κ from turning soft
-/// evidence into hard exclusion (`docs/references/soft_diffusion.md` Review).
-pub const SOFT_EVIDENCE_CAP:f32=9.0;
+/// Learned positive multiplier of the soft log evidence. Visibility controls how much of it
+/// the current call receives. For finite log factors, every legal alternative remains revisable.
 pub fn soft_evidence_strength(raw:Tensor<1>)->Tensor<1> {
-    let offset=(f64::from(SOFT_EVIDENCE_CAP)/std::f64::consts::LN_2-1.0).ln();
-    sigmoid(raw-offset)*SOFT_EVIDENCE_CAP
+    softplus(raw,1.0)
 }
 
 /// (ω_s, ω_a, ω_b) of S1 Eq.(3) from the raw parameters: ω_s = σ(scale) ∈ [0,1],

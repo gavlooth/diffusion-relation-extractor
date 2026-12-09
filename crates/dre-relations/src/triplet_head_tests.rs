@@ -417,7 +417,7 @@ fn full_support_soft_mask(device:&Device) {
     let soft=fixture.hidden.clone().with_soft_mask(mask.clone());
     let read=fixture.run(&soft);
     let entropy=values(&mask.entropy);
-    // λ/ω_s, since ω_s starts at 10⁻⁶ (S1 App. B.2) and an absolute tolerance would be vacuous.
+    // Compare λ/ω_s so the tolerance also checks the small initial endpoint weights.
     let (expected,scales):(Vec<f32>,Vec<f64>)=entropy.iter().enumerate().map(|(index,&h)|{
         let [scale,steepness,centre]=SOFT_MASK_INITIAL[usize::from(index%5>0)];
         ((1.0/(1.0+(-steepness*(-(h as f64)-centre)).exp())) as f32,scale)}).unzip();
@@ -429,14 +429,40 @@ fn row_mass(row:&[f32])->f32 {row.iter().sum()}
 #[test]
 fn full_support_soft_mask_cube_cpu() {full_support_soft_mask(&Device::cpu());}
 
-/// T13 (network half): without a soft mask the query is pure E_MASK; with one it reads μ; a
-/// revealed field reads its value; the sign-test path closes the input but keeps λ and the soft
-/// evidence; κ = 0 gives zero soft evidence and the factor is κλ log m of the FULL marginal.
+#[test]
+fn relation_soft_mask_starts_with_a_trainable_scale_cpu() {
+    let device=Device::ndarray().autodiff();
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).init(&device);
+    let relation=&head.soft_mask_relation;
+    let [scale,_,centre]=soft_mask_scalars(relation);
+    assert_eq!(values(&scale),[0.5]);
+    let entropy=centre.neg().detach().reshape([1,1,1]);
+    let strength=soft_mask_strength(relation,entropy);
+    assert_eq!(values(&strength),[0.25]);
+    let gradients=strength.sum().backward();
+    let gradient=relation[0].grad(&gradients).expect("relation scale gradient");
+    assert_eq!(values(&gradient),[0.125]);
+}
+
+#[test]
+fn soft_evidence_strength_keeps_growing_cpu() {
+    let device=Device::ndarray().autodiff();
+    let raw=float(vec![12.0,13.0],[2],&device).require_grad();
+    let strength=soft_evidence_strength(raw.clone());
+    let strengths=values(&strength);
+    assert!(strengths[1]>strengths[0]&&strengths[0]>=12.0);
+    let gradients=strength.sum().backward();
+    let gradient=values(&raw.grad(&gradients).expect("soft evidence gradient"));
+    assert!(gradient.iter().all(|&slope|slope.is_finite()&&slope>0.0));
+}
+
+/// A hidden field receives a mask or a soft mixture. A revealed field reads its value. Closing
+/// the mixture for the sign test still lets the circuit read soft evidence from the full law.
 fn two_pass_input_and_soft_evidence(device:&Device) {
     let mut fixture=fixture(device);
-    // ω_s = 1/2 so that the soft input moves the query by more than the tolerance (the initial
-    // ω_s is S1's 10⁻⁶).
-    for scalars in [&mut fixture.head.soft_mask_relation,&mut fixture.head.soft_mask_endpoint] {set(&mut scalars[0],float(vec![0.0],[1],device));}
+    // Give the endpoint mixture enough weight to check its evidence factors.
+    set(&mut fixture.head.soft_mask_endpoint[0],float(vec![0.0],[1],device));
     let mut marginals=fixture.marginals();
     // Slot 0 has no NONE mass; slot 1 has positive NONE mass. The source tokens
     // share the boundary between "aé" and "x".
@@ -451,7 +477,6 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     assert!(closed.soft_mask_strength.is_some()&&closed.heads.virtual_evidence.is_some(),"λ stays the evidence strength");
     let factors=read.heads.virtual_evidence.clone().unwrap();
     let lambda0=values(read.soft_mask_strength.as_ref().unwrap());
-    let ln2=2.0f32.ln();
     let relation_reference=|alpha0:f32,alpha1:f32| {
         [[0.6f64,0.3,0.1],[0.5,0.1,0.4]].into_iter().zip([alpha0,alpha1]).flat_map(|(m,alpha)| {
             let alpha=f64::from(alpha);
@@ -460,11 +485,10 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
             [((alpha*m[0].ln())-centre) as f32,((alpha*m[1].ln())-centre) as f32,(alpha*m[2].ln()) as f32]
         }).collect::<Vec<_>>()
     };
-    close_named("κ starts at softplus(0) = ln 2",&values(&factors.relation),&relation_reference(ln2*lambda0[0],ln2*lambda0[5]),1e-5);
+    close_named("κ starts at unit strength",&values(&factors.relation),&relation_reference(lambda0[0],lambda0[5]),1e-5);
     set(&mut fixture.head.soft_evidence,float(vec![0.5,-0.25],[2],device));
-    let kappa=|x:f32| SOFT_EVIDENCE_CAP/(1.0+(SOFT_EVIDENCE_CAP/ln2-1.0)*(-x).exp());
+    let kappa=|x:f32| x.exp().ln_1p();
     let (kr,ke)=(kappa(0.5),kappa(-0.25));
-    assert!(kr>ke && ke>0.0 && kr<SOFT_EVIDENCE_CAP);
     let read=fixture.run(&soft);let lambda=values(read.soft_mask_strength.as_ref().unwrap());
     let factors=read.heads.virtual_evidence.unwrap();
     let relation=values(&factors.relation);

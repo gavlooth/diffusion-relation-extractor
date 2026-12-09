@@ -118,7 +118,9 @@ pub struct OptimizerConfig {
     #[config(default = 0.9)]pub beta_1:f64,
     #[config(default = 0.999)]pub beta_2:f64,
     #[config(default = 1e-8)]pub epsilon:f64,
-    #[config(default = 1.0)]pub gradient_clip_norm:f64,
+    /// Median pre-clip `gradient_norm` over H163 updates 12081–12424, from the logs behind
+    /// `docs/hand_set_values_measured.md`. This clips the upper half of that reference window.
+    #[config(default = 108.21970863660191)]pub gradient_clip_norm:f64,
     #[config(default = true)]pub lngram_tables_reference_rule:bool,
     /// Rate of the six soft-mask scalars and the soft-evidence strengths (S1 App. B.1): warm-up,
     /// then constant; no weight decay, outside the global clip.

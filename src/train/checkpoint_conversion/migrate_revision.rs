@@ -138,6 +138,18 @@ pub(super) const KEEP_OUTPUT: &[&str] = &[
     "denoiser.keep_network.set_check_output.bias",
 ];
 
+/// The raw soft-evidence strengths per family (relation, endpoint). Up to v26 the strength was
+/// κ = 9σ(raw − ln(9/ln 2 − 1)); since v27 it is κ = softplus(raw). A warm start rewrites each
+/// saved raw value so that its strength is unchanged.
+pub(super) const SOFT_EVIDENCE: &str = "denoiser.soft_evidence";
+
+/// The v27 raw value, ln(exp(κ) − 1), of the strength κ that the raw value `raw` gave up to v26.
+pub(super) fn softplus_evidence_raw(raw: f64) -> f64 {
+    let offset = (9.0 / std::f64::consts::LN_2 - 1.0).ln();
+    let strength = 9.0 / (1.0 + (offset - raw).exp());
+    strength.exp_m1().ln()
+}
+
 /// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
@@ -340,7 +352,11 @@ pub(super) fn verify_transfer(
             let same = after
                 .get(name.as_str())
                 .ok_or_else(|| invalid(format!("missing shared tensor {name}")))?;
-            require_same_tensor(tensor, same)?;
+            if name == SOFT_EVIDENCE {
+                require_same_tensor(&super::softplus_evidence(tensor)?, same)?;
+            } else {
+                require_same_tensor(tensor, same)?;
+            }
         }
     }
     let mut before_config = read_json(&source.join(CONFIG_FILE))?;
@@ -358,6 +374,7 @@ pub(super) fn verify_transfer(
     }
     let mut report = json!({
         "preserved_shared_weights_verified": true,
+        "soft_evidence_strengths_preserved_verified": true,
         "retired_revision_param_ids": retired,
         "added_keep_network_param_ids": added,
     });
