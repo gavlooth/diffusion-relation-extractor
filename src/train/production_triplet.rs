@@ -1899,7 +1899,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut openings=vec![0;rows];
         for row in 0..rows{
             let births=&birth_plans[row];
-            let at_capacity=before[row]==max_slots&&priors[row].prior.missing_mass_beyond(laws[row].filled,levels[row],0)?>0.0;
+            let at_capacity=before[row]==max_slots&&{
+                let prior=laws[row].prior_parameters.clone().into_data().try_to_vec_as::<f64>().map_err(|error|error.to_string())?;
+                dre_relations::slot_born::CountPrior{mean:prior[0],dispersion:prior[1]}.missing_mass_beyond(laws[row].filled,levels[row],0)?>0.0
+            };
             match trajectory_exit(births,at_capacity) {
                 Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
                 Some(ExtractionExit::NaturalStop)=>metric[M::NaturalStops as usize]+=1.0,
