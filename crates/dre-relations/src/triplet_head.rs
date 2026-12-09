@@ -523,11 +523,12 @@ fn keep_log_floor()->f64 {f64::from(f32::MIN_POSITIVE).ln()}
 pub fn offered_log_probability(log:f64)->f32 {log.max(keep_log_floor()) as f32}
 
 /// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
-/// the fields whose label is `known` (1 where known). Fields with an unknown label add no loss.
+/// the fields whose label is `known` (1 where known); fields with an unknown label add no loss.
+/// Written as `-log_sigmoid((2 label - 1) logit)`, whose derivative at a logit of zero, where every
+/// fresh network starts, is `0.5 - label` (H170).
 pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,known:Tensor<2>)->Tensor<1> {
-    let positive=logits.clone().clamp_min(0.0);
-    let tail=(logits.clone().abs().neg().exp()+1.0).log();
-    ((positive-logits*labels+tail)*known).sum()
+    let signs=labels*2.0-1.0;
+    (burn::tensor::activation::log_sigmoid(logits*signs).neg()*known).sum()
 }
 
 #[derive(Module, Debug)]

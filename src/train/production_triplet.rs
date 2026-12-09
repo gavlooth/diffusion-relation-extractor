@@ -708,10 +708,17 @@ pub(crate) struct KeepRecord {
 #[derive(Default)]
 pub(crate) struct KeepExamples {
     trajectories:Vec<Vec<KeepRecord>>,
+    /// Per trajectory where it came from: the exposure row of the objective call that recorded it,
+    /// until a caller names it otherwise (`name_origins`).
+    origins:Vec<usize>,
     /// The trajectory of each exposure row of the objective call being recorded.
     by_row:BTreeMap<usize,usize>,
     rows:usize,
     pub counts:KeepCounts,
+    /// A hash of what was recorded, call by call: per labelled slot read its exposure row, slot,
+    /// drawn values, offered and kept fields and labels. Two builds that drew the same trajectories
+    /// with the same decisions and labels give the same hash, whatever their keep inputs.
+    hash:sha2::Sha256,
 }
 
 impl KeepExamples {
@@ -754,6 +761,14 @@ impl KeepExamples {
                 (std::array::from_fn(|field|slot.logits[field].map(|_|target>>field&1==1)),kept!=0&&right>>kept&1==1)
             };
             taken.push(index as i32);
+            {
+                use sha2::Digest;
+                let offered=offered_mask(&slot.logits);
+                for value in [rows[slot.row].2,slot.slot].into_iter().chain(values).chain([offered,kept]) {
+                    self.hash.update((value as u64).to_le_bytes());
+                }
+                self.hash.update(labels.map(|label|match label {None=>0u8,Some(false)=>1,Some(true)=>2}));
+            }
             if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new()));}
             let (_,slots,record_labels,known)=records.last_mut().expect("a record was just opened");
             slots.push(slot.slot);
@@ -767,6 +782,11 @@ impl KeepExamples {
             }
             self.counts.kept_labelled+=kept.count_ones() as usize;
             if kept_right {self.counts.kept_right+=kept.count_ones() as usize;}
+        }
+        {
+            use sha2::Digest;
+            // One mark per call, so calls of different lengths do not run together.
+            self.hash.update([0xffu8]);
         }
         if taken.is_empty() {return;}
         let kept=taken.len();
@@ -782,6 +802,7 @@ impl KeepExamples {
                 Some(&trajectory)=>trajectory,
                 None=>{
                     self.trajectories.push(Vec::new());
+                    self.origins.push(rows[row].2);
                     self.by_row.insert(rows[row].2,self.trajectories.len()-1);
                     self.trajectories.len()-1
                 }
@@ -808,9 +829,26 @@ impl KeepExamples {
         self.trajectories[trajectory].iter().map(|call|call.slots.len()).sum()
     }
 
+    /// Where trajectory `trajectory` came from (`origins`).
+    pub(crate) fn origin(&self,trajectory:usize)->usize {self.origins[trajectory]}
+
+    /// Renames every trajectory's origin through `name` (an exposure row to a document, say).
+    pub(crate) fn name_origins(&mut self,name:impl Fn(usize)->usize) {
+        for origin in &mut self.origins {*origin=name(*origin);}
+    }
+
+    /// The hash of what was recorded (see the field), in hexadecimal.
+    pub(crate) fn hash(&self)->String {
+        use sha2::Digest;
+        self.hash.clone().finalize().iter().map(|byte|format!("{byte:02x}")).collect()
+    }
+
     /// Appends `other`'s trajectories and counts; each stays a trajectory of its own.
     pub(crate) fn extend(&mut self,other:KeepExamples) {
+        use sha2::Digest;
+        self.hash.update(other.hash.finalize());
         self.trajectories.extend(other.trajectories);
+        self.origins.extend(other.origins);
         self.rows+=other.rows;
         self.counts.add(&other.counts);
     }
@@ -880,6 +918,7 @@ impl KeepExamples {
                 }
                 KeepRecord{slots,inputs,labels,known}
             }).collect();
+            examples.origins.push(examples.trajectories.len());
             examples.trajectories.push(records);
         }
         examples

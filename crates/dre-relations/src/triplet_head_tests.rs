@@ -1276,3 +1276,25 @@ fn others_mean_stays_inside_its_group_cpu() {
     let others=others_mean(states,&[0,0,1,0]);
     assert_eq!(values(&others),[5.0,6.0, 4.0,5.0, 0.0,0.0, 2.0,3.0]);
 }
+
+/// H170: the keep loss as `-log_sigmoid((2 label - 1) logit)` is the clamp-and-abs form's value on
+/// random logits and labels, and its derivative at a logit of zero is `0.5 - label`; a field whose
+/// label is unknown adds neither loss nor gradient.
+#[test]
+fn keep_loss_is_the_binary_cross_entropy_with_derivative_half_minus_label_at_zero_cpu() {
+    use burn::tensor::Distribution;
+    let device=Device::cpu();
+    let logits=Tensor::<2>::random([64,CHAIN_FIELDS],Distribution::Normal(0.0,4.0),&device);
+    let labels=Tensor::<2>::random([64,CHAIN_FIELDS],Distribution::Bernoulli(0.5),&device);
+    let known=Tensor::<2>::random([64,CHAIN_FIELDS],Distribution::Bernoulli(0.7),&device);
+    let clamped=((logits.clone().clamp_min(0.0)-logits.clone()*labels.clone()+(logits.clone().abs().neg().exp()+1.0).log())*known.clone()).sum();
+    let (old,new)=(values(&clamped)[0],values(&keep_loss(logits,labels,known))[0]);
+    assert!((old-new).abs()<=1e-5*old.abs().max(1.0),"{old} against {new}");
+    let attached=device.clone().autodiff();
+    let zero=Tensor::<2>::zeros([1,4],&attached).require_grad();
+    let labels=float(vec![1.0,0.0,1.0,0.0],[1,4],&attached);
+    let known=float(vec![1.0,1.0,0.0,0.0],[1,4],&attached);
+    let grads=keep_loss(zero.clone(),labels,known).backward();
+    let gradient=values(&zero.grad(&grads).unwrap());
+    assert!(gradient.iter().zip([-0.5,0.5,0.0,0.0]).all(|(a,b)|(a-b).abs()<1e-6),"{gradient:?}");
+}

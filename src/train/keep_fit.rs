@@ -55,8 +55,11 @@ pub(super) fn microbatch_examples(model: &RelationExtractor, config: &crate::Rel
     let physical = PlannedMicrobatch { placement: documents.iter().map(|&index| vec![index]).collect(),
         tokens: documents.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
         slots_per_row: draw.max_slots, oversized_document: false };
-    Ok(triplet_objective(model, config, examples, &physical, draw.max_slots, draw.max_calls, 1.0, step, draw.rng_seed, 0, pad,
-        relations, device, ObjectivePart::KeepExamples)?.keep_examples)
+    let mut read = triplet_objective(model, config, examples, &physical, draw.max_slots, draw.max_calls, 1.0, step, draw.rng_seed, 0, pad,
+        relations, device, ObjectivePart::KeepExamples)?.keep_examples;
+    // One document per row: a trajectory's exposure row names its document.
+    read.name_origins(|row| documents[row]);
+    Ok(read)
 }
 
 pub(super) fn scalar(loss: Tensor<1>) -> f64 {
@@ -77,6 +80,18 @@ pub(super) fn drawn(model: &RelationExtractor, part: &[Vec<usize>], step: usize,
 /// The mean loss of `model`'s network over the labelled fields of `states`, off the graph.
 fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
     states.loss(&model.denoiser.keep_network.valid()).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
+}
+
+/// Per document of the first `count` trajectories of `states` (their origins, `microbatch_examples`):
+/// the loss sum of `model`'s network over the labelled fields and their number, off the graph.
+fn by_document(model: &RelationExtractor, states: &KeepExamples, count: usize) -> Value {
+    let network = model.denoiser.keep_network.valid();
+    let mut documents = BTreeMap::<usize, Vec<usize>>::new();
+    for trajectory in 0..count { documents.entry(states.origin(trajectory)).or_default().push(trajectory); }
+    json!(documents.into_iter().map(|(document, which)| {
+        let (loss, labelled) = states.loss_of(&network, &which).map_or((0.0, 0), |(loss, labelled)| (scalar(loss), labelled));
+        json!({"document": document, "loss_sum": loss, "labelled_fields": labelled})
+    }).collect::<Vec<_>>())
 }
 
 /// One part's states: the loss, the counts of `KeepCounts`, and the base rates of the labels: per
@@ -166,24 +181,30 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
     let started = Instant::now();
     // The states kept so far: the stopping part's under every network up to now, and the fit part's.
     let mut held = drawn(&model, stopping, step, &mut examples)?;
+    // The stopping part's trajectories recorded under the starting network: the same calls for every
+    // build with the same shared weights and keys, read again after each pass's fit.
+    let recorded = held.trajectories();
     let mut fitted_on = KeepExamples::default();
     let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "stopping": part_report(Some(mean_loss(&model, &held)), &held),
+        "stopping_hash": held.hash(), "recorded_by_document": by_document(&model, &held, recorded),
         "best": false, "seconds": started.elapsed().as_secs_f64()})];
     report(passes[0].clone())?;
     let mut best: Option<(f64, usize, KeepNetwork)> = None;
     while passes.len() <= MAX_PASSES {
         let pass = passes.len();
         let states = drawn(&model, fit, step + KEY_SET_STRIDE * pass, &mut examples)?;
-        let fit_report = part_report(None, &states);
+        let (fit_report, fit_hash) = (part_report(None, &states), states.hash());
         fitted_on.extend(states);
         let (fitted, kept) = fit_kept(model, &fitted_on, &held, slots_per_step, &mut rng)?;
         model = fitted;
+        let recorded_by_document = by_document(&model, &held, recorded);
         let redrawn = drawn(&model, stopping, step, &mut examples)?;
         let loss = mean_loss(&model, &redrawn);
         if !loss.is_finite() { return Err(format!("non-finite keep fit loss after pass {pass}")); }
         let improved = best.as_ref().map_or(true, |best| loss < best.0);
-        let mut line = json!({"kind": "fit_pass", "pass": pass, "fit": fit_report, "kept_states": kept,
-            "stopping": part_report(Some(loss), &redrawn), "best": improved});
+        let mut line = json!({"kind": "fit_pass", "pass": pass, "fit": fit_report, "fit_hash": fit_hash, "kept_states": kept,
+            "recorded_by_document": recorded_by_document, "stopping": part_report(Some(loss), &redrawn),
+            "stopping_hash": redrawn.hash(), "best": improved});
         if improved {
             let network = model.denoiser.keep_network.clone();
             line["saved"] = save(&network)?;
@@ -310,6 +331,10 @@ fn fit_command(args: &[String]) -> Result<Value, String> {
         "documents_per_draw": batch, "slots_per_step": slots_per_step, "max_slots": draw.max_slots, "max_calls": draw.max_calls,
         "learning_rate": crate::config::GATE_LEARNING_RATE, "rate_factor": RATE_FACTOR, "rate_reductions": RATE_REDUCTIONS,
         "weight_decay": 0.0, "patience": PATIENCE,
+        // The documents named by `recorded_by_document` in the pass lines.
+        "stopping_document_identities": stopping_documents.iter().map(|&index| { let record = &examples[index].record;
+            json!({"document": index, "source": record.source, "language": record.language, "id": record.id, "record_sha256": record.sha256()}) })
+            .collect::<Vec<_>>(),
         "states": "own trajectories redrawn each pass under the network's current weights, each kept whole and replayed from the initial state; every pass's trajectories stay in the fit"}))?;
     let next = std::path::PathBuf::from(format!("{}.next", target.display()));
     let io = |error: std::io::Error| error.to_string();
