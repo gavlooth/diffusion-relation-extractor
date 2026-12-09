@@ -1,0 +1,375 @@
+[
+  {
+    "id": "H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "e2a6c870d6a6acf3925be073e97125455b04c2c5",
+    "entry_sha256": "4ab02a303af06092ecefb4008597602709ebfcef9f40d83212f7d845dc48087d",
+    "report_inventory": {
+      "control": {
+        "sha256": "a9cefbb636571d8aa2e588248915695defce4ad0c447f2661fd8d05126e1062e",
+        "evaluator_sha256": "3aebbcc2fabb8d4a9bd4a61677c914ef71d3d2e84d965cb6128e8a23b1d8ddc7",
+        "model_sha256": "738e555eb479c39a4676a069fdaca1e319adba07e024a48162c1e1b28780a12b",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      },
+      "treatment": {
+        "sha256": "5d305dd634cc2747bbc9538b68edb2695fbc4963458dd87b7b548b925c4beabb",
+        "evaluator_sha256": "8bdacf5299d63c8c7d636a346fcbecd7bfd2f5da3d4fed50a4b97b539fa6b533",
+        "model_sha256": "f64b20c7350610666ceb2c31b4ac39eb9686ba3a3ee56992a8b075535e047245",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T16:07:30.302Z"
+  },
+  {
+    "id": "H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] stage:keep_bce: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "26eb5b6548f50fdab4f931a4f1de6abbbc9155672139ee0a38ca33e5d3314715",
+    "n_documents": 16,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "stage:keep_bce",
+        "sources": [],
+        "direction": "down",
+        "control": 0.48287421410236886,
+        "treatment": 0.4795275773001611,
+        "point_estimate": -0.0033466368022077586,
+        "ci95": [
+          -0.009090713370687514,
+          0.0022745922660563347
+        ],
+        "n_documents": 16,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "e2a6c870d6a6acf3925be073e97125455b04c2c5",
+    "entry_sha256": "4ab02a303af06092ecefb4008597602709ebfcef9f40d83212f7d845dc48087d",
+    "report_inventory": {
+      "control": {
+        "sha256": "3e20ae3a6ffa81045bf6827912757c2d06494e1a673c7025758e2dec6710e457",
+        "evaluator_sha256": "4c7e60a76cde936df92a6cb81c900c4a5b0c7b0bff6433acb7943811dec552f9",
+        "model_sha256": "control-pass-1:4c7e60a76cde936d",
+        "cohort_sha256": "26eb5b6548f50fdab4f931a4f1de6abbbc9155672139ee0a38ca33e5d3314715"
+      },
+      "treatment": {
+        "sha256": "64d35cc348f38131418bcec93a8ebef1aeda8c3f554a44afea9a01644db39bf5",
+        "evaluator_sha256": "1c30ad1168cb8bf7e0a31a64b7c857688d0a59a7b446d25fa07529a26ec01bfa",
+        "model_sha256": "10b983262a8d34b37b8e5cba38a3731baa00d5dbef2bf9581a27b0cb58b74422",
+        "cohort_sha256": "26eb5b6548f50fdab4f931a4f1de6abbbc9155672139ee0a38ca33e5d3314715"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-1/loss-rewrite-alone.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-1/inputs.json"
+    },
+    "decided_at": "2026-12-09T16:29:39.633Z"
+  },
+  {
+    "id": "H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw",
+    "kind": "summary",
+    "recorded": "2026-12-09",
+    "outcome": "KILLED at test 1 (the inputs' own signal on identical calls is not shown); tests 2 and 3 were not run.",
+    "source_commits": {
+      "entry": "e2a6c870",
+      "control_build": "ae09e151 (keep loss as -log_sigmoid((2 label - 1) logit); per-document recorded loss and call hashes in the fit log); binaries keep_fit 4c7e60a7..., eval_modes d1f0cbf4..., convert_bundle 72ce6458...",
+      "mechanism": "9063204a; binaries (clean tree) keep_fit 1c30ad1168cb8bf7e0a31a64b7c857688d0a59a7b446d25fa07529a26ec01bfa, eval_modes 0c4c920dd651b0e7fe207d8047eb75f1eb44240ba401a569559e0104ac82f09b, convert_bundle 78b85c466e55a6c10b35a806e8d1931fdde54e63ccf2b3e0c5e9790da66b8898"
+    },
+    "files": "dgx: /home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw (inputs/test-0, test-1, bin, bin-control)",
+    "code_facts": "All confirmed. The keep_fit fact cites 156-169; after H169's part_report change the same code is at keep_fit.rs:168-181 at e2a6c87 (content as stated). One extra event per slot through alone_log_probabilities on the draw's condition pass gives log P(offered drawn values together | condition): alternatives() scores the condition with only that slot's evidence intersected with the event, against the condition's partition (coupled_revision.rs:195-207, 228-269), and the fp64 oracle test of multi-field events (alone_and_role_union_queries_match_fp64_cpu) and the new offered_values_together_match_the_exact_joint_and_need_two_fields_cpu confirm it.",
+    "test_0_cost": {
+      "verdict": "SURVIVES",
+      "measurements": {
+        "11x256": {
+          "score_pass_5_marks_seconds": 0.355,
+          "joint_events_seconds": 0.141,
+          "keep_call_seconds": 0.031,
+          "keep_side_seconds": 0.527,
+          "admitted_grouped_dependence_seconds": 0.537,
+          "peak_bytes": 1686110208
+        },
+        "11x256_spans_28": {
+          "keep_call_seconds": 0.033,
+          "keep_side_seconds": 0.529
+        },
+        "188x256": {
+          "score_pass_5_marks_seconds": 4.576,
+          "joint_events_seconds": 1.146,
+          "keep_call_seconds": 0.466,
+          "keep_call_limit_seconds": 0.5,
+          "peak_bytes": 25285361664
+        },
+        "keep_loss_gradient_21_calls": {
+          "seconds": 1.892,
+          "peak_bytes": 6383635456
+        },
+        "keep_loss_gradient_43_calls": {
+          "seconds": 3.887,
+          "peak_bytes": 12823853568,
+          "hardest_update_spread_seconds": 14.05
+        },
+        "scalar_widening_11x256": {
+          "per_kind_seconds": 0.0044,
+          "one_widening_seconds": 0.0010
+        },
+        "scalar_widening_188x256": {
+          "per_kind_seconds": 0.048,
+          "one_widening_seconds": 0.010
+        }
+      },
+      "beside_h168": {
+        "keep_call_11x256": 0.025,
+        "keep_call_188x256": 0.388,
+        "loss_21_calls": 1.44,
+        "loss_43_calls": 2.96,
+        "score_pass_5_marks_h167": 0.333
+      },
+      "note": "The keep side at 11 x 256 passes the H165 bar with 1.9% to spare (0.527 against 0.537); the joint layer costs about two mark layers (0.141 s)."
+    },
+    "test_1": {
+      "verdict": "KILLED",
+      "hashes_equal": {
+        "pass_0_recorded_stopping": "fec88590c7a1cec9f42776159bfac7f27c9cd621476a9710ab20676bb2f7656c",
+        "pass_1_fit": "31791fe06e435e1b2fb2ca71a254bcb5c9e8deb6df456a896bfdea633ef6e093"
+      },
+      "keep_bce_recorded_pass_0_stopping_after_pass_1_fit": {
+        "control_loss_rewrite_alone": 0.48287,
+        "treatment": 0.47953,
+        "paired_difference": -0.00335,
+        "ci95": [
+          -0.00909,
+          0.00227
+        ],
+        "documents": 16
+      },
+      "by_document": [
+        [
+          "First Empire of Haiti",
+          0.5038,
+          0.5189
+        ],
+        [
+          "Smooth Radio presenter history",
+          0.4875,
+          0.4911
+        ],
+        [
+          "Procidis",
+          0.5244,
+          0.5003
+        ],
+        [
+          "Émile Pessard",
+          0.4648,
+          0.4396
+        ],
+        [
+          "Palais Lanckoroński",
+          0.3007,
+          0.2988
+        ],
+        [
+          "Holy Cross Church, Hanga Roa",
+          0.4654,
+          0.4560
+        ],
+        [
+          "Luisa Etxenike",
+          0.3942,
+          0.3920
+        ],
+        [
+          "Miina Turunen",
+          0.4574,
+          0.4522
+        ],
+        [
+          "Emmanuel Chabrier",
+          0.4150,
+          0.4219
+        ],
+        [
+          "Pacino Horne",
+          0.5281,
+          0.5184
+        ],
+        [
+          "Anzac biscuit",
+          0.6154,
+          0.6234
+        ],
+        [
+          "Ampato",
+          0.4379,
+          0.4423
+        ],
+        [
+          "The Norwegian Writers' Center",
+          0.5876,
+          0.5815
+        ],
+        [
+          "Mayland Community College",
+          0.5614,
+          0.5700
+        ],
+        [
+          "Music of Northeast China",
+          0.5066,
+          0.4962
+        ],
+        [
+          "Oxana Yablonskaya",
+          0.4339,
+          0.4270
+        ]
+      ],
+      "passes": {
+        "columns": [
+          "pass",
+          "recorded_stopping_loss",
+          "redrawn_stopping_loss",
+          "label_entropy_by_field",
+          "label_entropy_pooled",
+          "kept_share",
+          "kept_right_share",
+          "tied_share",
+          "seconds"
+        ],
+        "control": [
+          [
+            0,
+            0.6931,
+            0.6931,
+            0.6295,
+            0.6512,
+            0.0,
+            null,
+            0.199,
+            33
+          ],
+          [
+            1,
+            0.4829,
+            0.6482,
+            0.6698,
+            0.6799,
+            0.479,
+            0.388,
+            0.095,
+            181
+          ]
+        ],
+        "treatment": [
+          [
+            0,
+            0.6931,
+            0.6931,
+            0.6295,
+            0.6512,
+            0.0,
+            null,
+            0.199,
+            51
+          ],
+          [
+            1,
+            0.4795,
+            0.6002,
+            0.6627,
+            0.6765,
+            0.452,
+            0.442,
+            0.089,
+            227
+          ],
+          [
+            2,
+            0.4666,
+            0.5451,
+            0.6683,
+            0.6732,
+            0.285,
+            0.594,
+            0.069,
+            757
+          ]
+        ],
+        "h169_old_loss_form": [
+          [
+            1,
+            0.477,
+            0.594,
+            0.673
+          ],
+          [
+            2,
+            0.475,
+            0.604,
+            0.672
+          ]
+        ],
+        "note": "The control ran pass 1 only, as registered. The treatment's fit was stopped by the 20-minute limit during pass 3; its saved copy is pass 2 (test-1/fitted, model.bpk sha256 10b983262a8d34b37b8e5cba38a3731baa00d5dbef2bf9581a27b0cb58b74422). Redrawn losses are under each network's own decisions and are not paired."
+      },
+      "noise_levels_read": "Deciles of the next noise level the network reads on the stopping trajectories: pass 0 (nothing kept) 0.041, 0.087, 0.102, 0.123, 0.173, 0.205, 0.246, 0.350, 0.457, 0.730, 0.972; treatment pass 2: 3.4e-6, 3.0e-4, 1.3e-3, 3.8e-3, 8.8e-3, 0.019, 0.037, 0.075, 0.143, 0.309, 0.972. Once the network keeps fields the levels bunch near zero (half below 0.009); the entry adds nothing for this unless measured to bunch, which it now is."
+    },
+    "not_run": [
+      "Test 2 (three documents) and the attribution table, and test 3 (47 documents): not run because test 1 was KILLED (Main: stop when test 1 is killed).",
+      "keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu (over 20 minutes) and keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu (fails at its precondition on the entry commit as well) were skipped."
+    ]
+  }
+]
