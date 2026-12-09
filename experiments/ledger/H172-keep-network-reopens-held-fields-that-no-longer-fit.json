@@ -1,7 +1,7 @@
 {
   "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
   "created": "2026-12-09T23:35:00Z",
-  "status": "approved",
+  "status": "running",
   "claim": "A kept field stays kept unless the circuit's revision happens to sample a replacement it scores higher. On the H169 47-document trace 1,976 of 6,170 reads of slots that already hold something (1,783 distinct slots) hold values that fit no labelled fact, although the revision remasks 8,167 fields over the same calls; reopening one held field would make 1,041 of them fit again (the relation in 607), two fields 880. A reopen output of the keep network, trained to name the held field whose removal makes the held values fit a labelled fact, hides those fields again so the next calls can redraw them: fewer slots end on values that fit no fact, and kept sets are right together more often.",
   "mechanism": "ADDITION TO THE KEEP NETWORK (extra adaptation of H165/H168; the keep decision of H171, the labels of H169, the circuit's own revision of H163, the last call and the circuit are unchanged). S2 Algorithm 3 commits or defers hidden positions and does not remask; D2 and D5 require predicted fields to stay revisable, and the owner listed learned remasking as owed. No property D1-D10 is weakened: reopening only returns an unsupplied kept field to the hidden state, the circuit draws its next value, the last call completes every slot as today, and the same rule runs in training rollouts and extraction. (1) Five reopen logits from the keep network's decision features, output layer zero at the start, so a fresh network reopens nothing. On every ordinary call each slot that holds an unsupplied field is read (also when it has no offered field); the reopen logits come from the same read as the keep decision, which follows the call's draw (the network reads features of that draw); a held unsupplied field with a positive reopen logit is hidden again at the end of the call, after the call's keeps are committed, so the next call draws it afresh. A field kept on this very call is not reopened on it. The slot's recurrent state is kept, and its previous-decision input records the reopening. The last call reopens nothing. (2) Label, a fixed function of the state and the labelled facts: if the slot's held values agree together with a labelled fact, every held field is labelled keep (0). Otherwise the label names the smallest set of held unsupplied fields whose removal leaves held values that agree with a labelled fact (ties: the set whose values the circuit scores lowest, by the log probabilities of the held values alone that the call already computes; then the smaller mask); those fields are labelled reopen (1), the others 0. Slots of partly labelled documents give no example. (3) Loss: binary cross-entropy in the form of keep_loss over held unsupplied fields, added to the keep losses with the same per-labelled-field normalisation. (4) Model identity v28; migration from v27 adds the output layer at zero.",
   "retired_mechanisms": [],
@@ -20,7 +20,14 @@
     }
   ],
   "guardrails": [],
-  "decision": null,
+  "decision": {
+    "verdict": "Test 0 SURVIVES on costs measured with nothing else running (the first measurement overlapped CPU tests). Test 1 KILLED by decide.mjs on a run in which the reopen output had not been trained and reopened nothing; not a test of the mechanism. Kept in the branch (owner, 2026-12-09: \"do not kill on a technicality\").",
+    "effect": "Numbers after the verdict: continued from H171's fitted copy on 16 fit and 8 stopping documents, one pass (175 s): reopen loss 0.693 -> 0.540 against a label entropy of 0.470; 13 to 18% of held fields labelled reopen; 0.15% of reopen logits positive. Three documents: 61 fields reopened, 57 of them on held values that fit no labelled fact; 16 came back, 12 with another value, 7 different and right. Kept sets 726, 421 right together (58.0%) against 794, 475 (59.8%) for H171 with the count changes; TP 29 / FP 32 against 23 / 26; slot reads on values fitting no fact 42.4% against 42.8%; 16.92 calls per trajectory against 17.08.",
+    "reading": "The reopen output picks fields that are wrong (57 of 61) but after one short pass it reopens very few, so the share of slots on wrong values does not move yet. Its loss is still above the label entropy: it is unfinished, and it needs training with the rest of the model to be judged.",
+    "cost": "Keep side at 11 x 256 slots 0.408 s (0.537 s admitted); keep call at 188 x 256 0.910 s against 0.833 s for H171; loss with gradient 2.92 s over 21 calls. Reading every slot that holds a field multiplies the examples per fit pass about sevenfold.",
+    "not_done": "Two keep tests fail on the CPU test backend only (kernel reduce_kernel_fused_in_f32_size_in_4_out_f32_size_out_1_acc_f32 in vendor/cubecl-llvm); the keep-loss test's new label counts are unverified for that reason. The 188 x 256 keep call is to be made faster.",
+    "results": "experiments/results/H172-keep-network-reopens-held-fields-that-no-longer-fit.json"
+  },
   "confounders": [
     "A reopened field is redrawn by the same circuit and may come back the same; the share of reopened fields that return with a different value, and with a right one, is reported.",
     "Reopening can lengthen trajectories; calls per trajectory and seconds are reported beside H171.",
@@ -89,5 +96,6 @@
   "review": {
     "status": "approved",
     "notes": "One independent reading (codex exec, a different vendor, asked to implement it; .agents/codex-wave3-e.md): it declined because the entry had the reopening act before the draw whose features the network reads. Adopted: the reopening is decided from the call's own read and takes effect at the end of the call, before the next draw; the last call reopens nothing. No further review round (owner, 2026-12-09: \"minimize testing from now on\")."
-  }
+  },
+  "amended": "2026-12-09T20:30:48Z"
 }
