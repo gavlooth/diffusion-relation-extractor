@@ -1229,3 +1229,50 @@ fn h155_init_fresh_flow_contribution_gradients_and_document_isolation_cpu() {
     println!("GRASSMANN_LAYER_CHECK ortho={:.2e} chord={:.4} cos2={:.4} contrib={:.4} doc0_leak={:.2e} skew_g={:.4}",
         inv.max_orthonormality_error,inv.mean_chordal_overlap,inv.mean_principal_cos2,contrib,doc0_leak,skew_g);
 }
+
+/// The keep network reads the encoder's states over the tokens of a drawn span: both endpoints index
+/// the document's sorted raw byte boundaries, the half-open byte span maps to tokens by the
+/// zero-width rule of `raw_covers_to_tokens`, and a document later in a packed row is offset by its
+/// first token. An endpoint that is NONE and a span with no bytes read nothing.
+#[test]
+fn keep_spans_follow_raw_boundaries_to_tokens_with_the_zero_width_rule_and_the_packed_offset_cpu() {
+    use crate::pointer::SourcePointerDocument;
+    let device=Device::cpu();
+    let layout=DocumentLayout::packed(vec![vec![2,4]],6);
+    let plan=SlotPlan::queries(&layout,&[vec![1,1]]).unwrap();
+    let documents=[SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        // The second token is a zero-width byte-fallback piece at byte 2.
+        SourcePointerDocument{row:0,document:1,first_token:2,text:"uvwxyz",token_offsets:&[(0,2),(2,2),(2,5),(5,6)]}];
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,6,3],&device),&documents,Tensor::zeros([3],&device)).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    assert_eq!(reference.boundaries(1),[0,1,2,3,4,5,6],"boundary indices are byte offsets here");
+    let mut found=std::collections::BTreeMap::new();
+    let mut span=|owner:usize,pair:[usize;2]|drawn_span(&context,&reference,owner,pair,&mut found);
+    // Bytes [2,5) of the second document cover the zero-width piece and the piece holding bytes 2..5.
+    assert_eq!(span(1,[2,5]),Some((0,TokenSpan::new(3,5))));
+    assert_eq!(span(1,[0,1]),Some((0,TokenSpan::new(2,3))));
+    assert_eq!(span(0,[0,2]),Some((0,TokenSpan::new(0,2))));
+    // No bytes, a reversed pair and a NONE endpoint (the index after the last boundary) read nothing.
+    assert_eq!(span(1,[3,3]),None);
+    assert_eq!(span(1,[5,2]),None);
+    assert_eq!(span(1,[reference.none_index(1),5]),None);
+}
+
+#[test]
+fn pool_spans_gives_the_mean_of_each_token_range_and_zeros_for_none_cpu() {
+    let device=Device::cpu();
+    // Two rows of three tokens, width two.
+    let states=float(vec![1.0,2.0, 3.0,4.0, 5.0,6.0,  10.0,20.0, 30.0,40.0, 50.0,60.0],[2,3,2],&device);
+    let pooled=pool_spans(states,&[Some((0,0,2)),None,Some((1,1,3)),Some((0,2,2)),Some((0,0,3))]);
+    assert_eq!(values(&pooled),[2.0,3.0, 0.0,0.0, 40.0,50.0, 0.0,0.0, 3.0,4.0]);
+}
+
+/// The mean over the other slots of a slot's own group: a slot never sees itself or another group,
+/// and a slot alone in its group sees zeros.
+#[test]
+fn others_mean_stays_inside_its_group_cpu() {
+    let device=Device::cpu();
+    let states=float(vec![1.0,2.0, 3.0,4.0, 5.0,6.0, 7.0,8.0],[4,2],&device);
+    let others=others_mean(states,&[0,0,1,0]);
+    assert_eq!(values(&others),[5.0,6.0, 4.0,5.0, 0.0,0.0, 2.0,3.0]);
+}

@@ -6,19 +6,20 @@
 //! its drawn proposals and decides which offered fields a reverse call keeps.
 use std::sync::Arc;
 use burn::module::Param;
-use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
+use burn::nn::{Gru, GruConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
+use burn::tensor::IndexingUpdateOp;
 use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use dre_grassmann_flow::{GrassmannFlow,GrassmannFlowConfig,GrassmannInvariants};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
-use crate::chain_circuit::{CHAIN_FIELDS,ConditionPass,ProjectedChainSource};
+use crate::chain_circuit::{CHAIN_FIELDS,CanonicalFieldMarginals,ConditionPass,ProjectedChainSource};
 #[cfg(test)]
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
 use crate::count_features::{COUNT_CONDITIONING_WIDTH,COUNT_GROUPS,COUNT_SCALARS,COUNT_SCALAR_GROUPS,CountContext,StateMeasures,count_conditioning,count_relation_features,count_scalars,state_measures};
-use crate::plan::{SlotPlan, SlotTensors, int};
+use crate::plan::{SlotPlan, SlotTensors, TokenSpan, float, int, raw_covers_to_tokens};
 use crate::pointer::{ByteProjection, PointerHead, PreparedPointerSource, SourcePointerContext};
 use crate::relation_domains::RelationDomains;
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
@@ -100,13 +101,34 @@ pub struct CountLawInput {
 
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
-/// Units of each hidden layer of the keep network (generous per AGENTS.md "Faithful first").
+/// Units of the keep network's first digest layer (generous per AGENTS.md "Faithful first"; sized by judgement).
+pub const KEEP_DIGEST:usize=1024;
+/// Units of the keep network's digest output, of each slot's recurrent state and of each hidden
+/// layer of its decision (sized by judgement under the same rule).
 pub const KEEP_WIDTH:usize=512;
-/// The keep network's inputs beside a slot's hidden state: the call's next noise level; per field
-/// its held flag, its offered flag and the circuit's log probability of its drawn value alone (0
-/// where the field is not offered); the slot's count of offered fields; whether the slot's drawn
-/// relation is EMPTY.
-pub const KEEP_SCALARS:usize=3*CHAIN_FIELDS+3;
+/// Units the keep network widens its scalar group to before the digest (so the scalars are not
+/// drowned among the vector blocks; sized by judgement).
+pub const KEEP_SCALAR_WIDTH:usize=256;
+/// The keep network's scalar inputs per slot: for each field its held flag, offered flag, the
+/// circuit's log probability of its drawn value alone (0 where not offered), the entropy and the
+/// log of the largest probability of its marginal, and the previous call's keep decision; then
+/// the call's next noise level, the log probability that the slot is EMPTY, the count of offered
+/// fields, the subject span length, the object span length and the distance between the spans
+/// (lengths and distance in tokens, as ln(1+x)) and the count of other slots of the trajectory
+/// that already hold the same fact (ln(1+x)).
+pub const KEEP_SCALARS:usize=6*CHAIN_FIELDS+7;
+/// Inputs of the keep network's digest for hidden width `hidden`: the slot's final hidden state,
+/// the drawn relation's vector, the mean of the encoder's final states over the drawn subject
+/// tokens, over the drawn object tokens, their product and their absolute difference, then the
+/// `KEEP_SCALARS`, the count of duplicate slots last.
+pub const fn keep_input_width(hidden:usize)->usize {6*hidden+KEEP_SCALARS}
+/// The column ranges of the keep network's input groups: slot state, relation vector, span
+/// states, scalars and the duplicate count.
+pub fn keep_input_groups(hidden:usize)->[(&'static str,std::ops::Range<usize>);5] {
+    let scalars=6*hidden;
+    [("slot_state",0..hidden),("relation",hidden..2*hidden),("span_states",2*hidden..6*hidden),
+        ("scalars",scalars..scalars+KEEP_SCALARS-1),("duplicate_count",scalars+KEEP_SCALARS-1..scalars+KEEP_SCALARS)]
+}
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
     #[config(default = "Precision::Fp32")] pub precision:Precision,
@@ -228,7 +250,7 @@ impl TripletDenoiserConfig {
             count_value_in:LinearConfig::new(COUNT_VALUE_DIM,256).init(device),
             count_value_out:LinearConfig::new(256,COUNT_LATENT).init(device),
             count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
-            keep_network:KeepNetwork::new(h,device),
+            keep_network:KeepNetwork::new(h,self.precision==Precision::Bf16Mixed,device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         };
         // H155: seed the fresh readout so task gradients reach the learned flow on its first update.
@@ -250,69 +272,246 @@ pub struct GateHead {
 
 // ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08: "you have to mark the mlp as an
 // architectural derivation desicion"): S2 Algorithm 3 keeps the proposals whose dependence is
-// below a fixed threshold. This network replaces that threshold (H165).
-/// The keep network: from one slot's detached final hidden state and `KEEP_SCALARS` call inputs,
-/// two hidden layers of `KEEP_WIDTH` units give one logit per field. A positive logit says the
-/// field's drawn value is more likely right than wrong. Its inputs carry no gradient, so its loss
-/// reaches no other parameter. Its own parameter group at the gate head's rate, outside the clip.
+// below a fixed threshold. This network replaces that threshold (H165). Since H168 it carries one
+// recurrent state per slot across the calls of a trajectory and reads the text of the guess it
+// judges (owner, 2026-12-09: "add it along generus mlp. i thik gru is better here"; AGENTS.md:
+// "gru is an mlp + memory, so mlp is implied").
+/// The keep network. Per slot and call, from the inputs of `keep_inputs`:
+/// - each of the six `hidden`-wide vector blocks (slot state, relation vector, subject span, object
+///   span, their product, their absolute difference) goes through its own `RmsNorm`, the head's
+///   normalisation, so the groups share a scale; the `KEEP_SCALARS` go through their own `RmsNorm`
+///   and are widened by themselves to `KEEP_SCALAR_WIDTH` with GELU, so about forty numbers are not
+///   drowned among thousands of vector inputs;
+/// - the concatenation goes through the digest, `KEEP_DIGEST` then `KEEP_WIDTH` units;
+/// - one GRU cell (its own gates) takes the digest into the slot's state, started from the learned
+///   `initial` vector when the slot opens;
+/// - the decision reads the slot's state, the mean of the other slots' states of the same trajectory
+///   before this call's update, and the digest, through two hidden layers of `KEEP_WIDTH` units, and
+///   gives one logit per field, with no activation.
+/// Every ordinary layer is GELU, as in the rest of the head, and no layer with a nonlinearity is narrower
+/// than its input except the digest and the decision, whose widths are registered (H168). A positive
+/// logit says the field's drawn value is more likely right than wrong. The inputs carry no gradient,
+/// so its loss reaches no other parameter, and its state is never an input of the denoiser or the
+/// circuit. Its own parameter group at the gate head's rate, outside the clip.
 #[derive(Module, Debug)]
 pub struct KeepNetwork {
-    pub first:Linear,
-    pub second:Linear,
-    pub output:Linear,
+    pub slot_norm:RmsNorm,
+    pub relation_norm:RmsNorm,
+    pub subject_norm:RmsNorm,
+    pub object_norm:RmsNorm,
+    pub product_norm:RmsNorm,
+    pub difference_norm:RmsNorm,
+    pub scalar_norm:RmsNorm,
+    pub scalar_widen:Linear,
+    pub digest_first:Linear,
+    pub digest_second:Linear,
+    pub memory:Gru,
+    /// The state of a slot that has not yet been read.
+    pub initial:Param<Tensor<1>>,
+    pub decision_first:Linear,
+    pub decision_second:Linear,
+    pub decision_output:Linear,
+    hidden:usize,
+    mixed:bool,
+}
+
+/// What the keep network gives for a call's slot rows: the logits `[N,5]` and the updated states `[N,KEEP_WIDTH]`.
+pub struct KeepStep {
+    pub logits:Tensor<2>,
+    pub state:Tensor<2>,
 }
 
 impl KeepNetwork {
-    pub fn new(hidden:usize,device:&Device)->Self {
+    pub fn new(hidden:usize,mixed:bool,device:&Device)->Self {
+        let norm=|width:usize|RmsNormConfig::new(width).init(device);
         Self {
-            first:LinearConfig::new(hidden+KEEP_SCALARS,KEEP_WIDTH).init(device),
-            second:LinearConfig::new(KEEP_WIDTH,KEEP_WIDTH).init(device),
+            slot_norm:norm(hidden),relation_norm:norm(hidden),subject_norm:norm(hidden),object_norm:norm(hidden),
+            product_norm:norm(hidden),difference_norm:norm(hidden),scalar_norm:norm(KEEP_SCALARS),
+            scalar_widen:LinearConfig::new(KEEP_SCALARS,KEEP_SCALAR_WIDTH).init(device),
+            digest_first:LinearConfig::new(6*hidden+KEEP_SCALAR_WIDTH,KEEP_DIGEST).init(device),
+            digest_second:LinearConfig::new(KEEP_DIGEST,KEEP_WIDTH).init(device),
+            memory:GruConfig::new(KEEP_WIDTH,KEEP_WIDTH,true).init(device),
+            initial:Initializer::Zeros.init([KEEP_WIDTH],device),
+            decision_first:LinearConfig::new(3*KEEP_WIDTH,KEEP_WIDTH).init(device),
+            decision_second:LinearConfig::new(KEEP_WIDTH,KEEP_WIDTH).init(device),
             // Zero logits keep nothing on an ordinary call until the network is fitted (`keep_fit`).
-            output:LinearConfig::new(KEEP_WIDTH,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
+            decision_output:LinearConfig::new(KEEP_WIDTH,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
+            hidden,mixed,
         }
     }
 
-    /// Logits `[N,5]` of `[N, hidden + KEEP_SCALARS]` inputs, detached on this network's device.
-    pub fn logits(&self,inputs:Tensor<2>,mixed:bool)->Tensor<2> {
-        let inputs=if self.first.weight.val().device().is_autodiff() {inputs.autodiff().detach()} else {inputs};
-        let hidden=gelu(project(&self.first,inputs,mixed));
-        let hidden=gelu(project(&self.second,hidden,mixed));
-        project(&self.output,hidden,mixed)
+    /// One call of `inputs` `[N, keep_input_width]` (detached on this network's device) with the
+    /// slots' states before the call `previous` `[N,KEEP_WIDTH]`. `groups[i]` names the trajectory
+    /// of row `i` (the others' mean is taken within a group).
+    pub fn step(&self,inputs:Tensor<2>,previous:Tensor<2>,groups:&[usize])->KeepStep {
+        let others=others_mean(previous.clone(),groups);
+        self.step_with(inputs,previous,others)
+    }
+
+    /// `step` with the mean of the other slots' states given (`[N,KEEP_WIDTH]`).
+    pub fn step_with(&self,inputs:Tensor<2>,previous:Tensor<2>,others:Tensor<2>)->KeepStep {
+        let inputs=if self.digest_first.weight.val().device().is_autodiff() {inputs.autodiff().detach()} else {inputs};
+        let mixed=self.mixed;
+        let hidden=self.hidden;
+        // Each vector block on its own scale, the scalars normalised and widened by themselves.
+        let norms=[&self.slot_norm,&self.relation_norm,&self.subject_norm,&self.object_norm,&self.product_norm,&self.difference_norm];
+        let mut blocks=norms.iter().enumerate().map(|(block,norm)|norm.forward(inputs.clone().narrow(1,block*hidden,hidden))).collect::<Vec<_>>();
+        let scalars=self.scalar_norm.forward(inputs.narrow(1,6*hidden,KEEP_SCALARS));
+        blocks.push(gelu(project(&self.scalar_widen,scalars,mixed)));
+        let digest=gelu(project(&self.digest_second,gelu(project(&self.digest_first,Tensor::cat(blocks,1),mixed)),mixed));
+        let rows=digest.dims()[0];
+        let state=self.memory.forward(digest.clone().unsqueeze_dim::<3>(1),Some(previous)).reshape([rows,KEEP_WIDTH]);
+        let decision=Tensor::cat(vec![state.clone(),others,digest],1);
+        let decided=gelu(project(&self.decision_first,decision,mixed));
+        let decided=gelu(project(&self.decision_second,decided,mixed));
+        // No activation on the logits.
+        KeepStep {logits:project(&self.decision_output,decided,mixed),state}
+    }
+
+    /// The states before a call as `[N,KEEP_WIDTH]` for a plain-device network: a stored state, or
+    /// the learned initial vector for a slot not yet read.
+    pub fn previous_states(&self,states:&[Option<&[f32]>])->Tensor<2> {
+        let initial=self.initial.val();
+        let device=initial.device();
+        let rows=states.len();
+        let mut values=Vec::with_capacity(rows*KEEP_WIDTH);
+        let mut fresh=Vec::with_capacity(rows);
+        for state in states {
+            match state {
+                Some(state)=>{values.extend_from_slice(state);fresh.push(0.0f32);}
+                None=>{values.resize(values.len()+KEEP_WIDTH,0.0);fresh.push(1.0);}
+            }
+        }
+        float(values,[rows,KEEP_WIDTH],&device)+float(fresh,[rows,1],&device)*initial.reshape([1,KEEP_WIDTH])
     }
 }
 
-/// One slot's call inputs of the keep network, in the order of `KEEP_SCALARS`.
+/// The mean of the other rows' states within each row's group: `states[i]` is excluded from the
+/// mean of row `i`; a row alone in its group sees zeros.
+pub fn others_mean(states:Tensor<2>,groups:&[usize])->Tensor<2> {
+    let [rows,width]=states.dims();
+    assert_eq!(groups.len(),rows,"one group per state row");
+    let device=states.device();
+    let count=groups.iter().copied().max().map_or(0,|group|group+1);
+    let mut sizes=vec![0usize;count];
+    for &group in groups {sizes[group]+=1;}
+    let at=int(groups.iter().map(|&group|group as i32).collect(),[rows],&device);
+    let totals=Tensor::<2>::zeros([count,width],&device).select_assign(0,at.clone(),states.clone(),IndexingUpdateOp::Add).select(0,at);
+    let scale=float(groups.iter().map(|&group|if sizes[group]>1 {1.0/(sizes[group]-1) as f32} else {0.0}).collect(),[rows,1],&device);
+    (totals-states)*scale
+}
+
+/// One slot's call inputs of the keep network.
 #[derive(Debug,Clone,Copy,PartialEq)]
 pub struct KeepSlotInput {
     /// The slot's row in the step's hidden states (`row * queries + query`).
     pub owner:usize,
+    /// The call's drawn values for the slot: the relation, then the four canonical endpoint indices.
+    pub drawn:[usize;CHAIN_FIELDS],
     pub next_level:f64,
     pub held:[bool;CHAIN_FIELDS],
     /// Log probability of the drawn value alone for each offered field.
     pub offered:[Option<f64>;CHAIN_FIELDS],
-    pub drawn_empty:bool,
+    /// The slot's decision on each field at its latest earlier ordinary call: 1 kept, -1 deferred, 0 not offered.
+    pub previous:[f32;CHAIN_FIELDS],
+    /// Other slots of the same trajectory that already hold the drawn fact.
+    pub duplicates:usize,
 }
 
-/// The keep network's inputs `[N, hidden + KEEP_SCALARS]` for the listed slots of `step`, off the
-/// graph on the step's plain device.
-pub fn keep_inputs(step:&TripletStep,slots:&[KeepSlotInput])->Tensor<2> {
+/// The mean of `h_final` `[B,T,H]` over each token range `(row, first, end)` (`end` exclusive),
+/// `[spans.len(), H]`; a missing or empty range gives zeros.
+pub fn pool_spans(h_final:Tensor<3>,spans:&[Option<(usize,usize,usize)>])->Tensor<2> {
+    let [batch,tokens,hidden]=h_final.dims();
+    let device=h_final.device();
+    let rows=spans.len();
+    let (mut gathered,mut segment,mut inverse)=(Vec::new(),Vec::new(),vec![0.0f32;rows]);
+    for (index,span) in spans.iter().enumerate() {
+        let Some(&(row,first,end))=span.as_ref().filter(|(_,first,end)|first<end) else {continue;};
+        gathered.extend((first..end).map(|token|(row*tokens+token) as i32));
+        segment.extend(std::iter::repeat_n(index as i32,end-first));
+        inverse[index]=1.0/(end-first) as f32;
+    }
+    if gathered.is_empty() {return Tensor::zeros([rows,hidden],&device);}
+    let count=gathered.len();
+    let values=h_final.reshape([batch*tokens,hidden]).select(0,int(gathered,[count],&device));
+    Tensor::<2>::zeros([rows,hidden],&device).select_assign(0,int(segment,[count],&device),values,IndexingUpdateOp::Add)
+        *float(inverse,[rows,1],&device)
+}
+
+/// A drawn endpoint pair as a token range of its packed row: both endpoints index the document's
+/// sorted raw byte boundaries (`FieldReference::boundaries`), the half-open byte span maps to
+/// tokens by `raw_covers_to_tokens` (its zero-width rule included) and the document's offset in
+/// the packed row is added. `None` where an endpoint is NONE or inactive or no token covers the span.
+fn drawn_span(context:&SourcePointerContext,reference:&FieldReference,owner:usize,pair:[usize;2],
+    found:&mut std::collections::BTreeMap<(usize,usize,usize,usize),Option<TokenSpan>>)->Option<(usize,TokenSpan)> {
+    let (row,document)=reference.owner_document(owner)?;
+    let boundaries=reference.boundaries(owner);
+    let (start,end)=(*boundaries.get(pair[0])?,*boundaries.get(pair[1])?);
+    let (first,last)=context.document_ranges[row][document];
+    let span=(*found.entry((row,first,start,end)).or_insert_with(||{
+        let covers=context.token_offsets[row][first..=last].iter().map(|token|{
+            let token=token.as_ref().expect("a document token has its raw cover");
+            (token.start,token.end)
+        });
+        raw_covers_to_tokens(covers,start,end)
+    }))?;
+    Some((row,TokenSpan::new(first+span.start,first+span.end)))
+}
+
+/// The keep network's inputs `[N, keep_input_width(hidden)]` for the listed slots of `step`, off
+/// the graph on the step's plain device: `relations` is the runtime relation-vector tensor
+/// `[labels, hidden]`, `marginals` the call's canonical field marginals.
+pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor<2>,marginals:&CanonicalFieldMarginals,
+    slots:&[KeepSlotInput])->Result<Tensor<2>,String> {
     let [batch,queries,hidden]=step.hidden.dims();
+    if relations.dims()[1]!=hidden || step.context.h_final.dims()[2]!=hidden {
+        return Err("keep inputs need relation and source vectors of the hidden width".into());
+    }
     let device=step.hidden.device().without_autodiff();
     let rows=slots.len();
-    let at=int(slots.iter().map(|slot|slot.owner as i32).collect(),[rows],&device);
-    let states=step.hidden.clone().inner().reshape([batch*queries,hidden]).select(0,at);
-    let flag=|value:bool|if value {1.0f32} else {0.0};
+    let owners=int(slots.iter().map(|slot|slot.owner as i32).collect(),[rows],&device);
+    let states=step.hidden.clone().inner().reshape([batch*queries,hidden]).select(0,owners.clone());
+    let relation=relations.clone().inner().select(0,int(slots.iter().map(|slot|slot.drawn[0] as i32).collect(),[rows],&device));
+    // The drawn spans in tokens; a slot drawn EMPTY has none.
+    let mut found=std::collections::BTreeMap::new();
+    let spans=slots.iter().map(|slot|{
+        if slot.drawn[0]==step.no_relation {return [None,None];}
+        [[1,2],[3,4]].map(|pair|drawn_span(&step.context,reference,slot.owner,[slot.drawn[pair[0]],slot.drawn[pair[1]]],&mut found))
+    }).collect::<Vec<_>>();
+    let pooled=|side:usize|pool_spans(step.context.h_final.clone().inner(),
+        &spans.iter().map(|spans|spans[side].map(|(row,span)|(row,span.start,span.end))).collect::<Vec<_>>());
+    let (subject,object)=(pooled(0),pooled(1));
+    let both=float(spans.iter().map(|spans|if spans[0].is_some()&&spans[1].is_some() {1.0f32} else {0.0}).collect(),[rows,1],&device);
+    let product=subject.clone()*object.clone()*both.clone();
+    let difference=(subject.clone()-object.clone()).abs()*both;
     // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
     let floor=f64::from(f32::MIN_POSITIVE).ln();
-    let scalars=slots.iter().flat_map(|slot| {
+    let law=|log:&Tensor<3>|{
+        let [batch,queries,support]=log.dims();
+        log.clone().inner().reshape([batch*queries,support]).select(0,owners.clone())
+    };
+    let laws=std::iter::once(&marginals.log_relation).chain(&marginals.log_endpoints).map(law).collect::<Vec<_>>();
+    let entropies=Tensor::cat(laws.iter().map(|log|entropy(log.clone().unsqueeze_dim::<3>(0)).reshape([rows,1])).collect(),1);
+    let largest=Tensor::cat(laws.iter().map(|log|log.clone().max_dim(1).clamp_min(floor as f32)).collect(),1);
+    let empty=laws[0].clone().narrow(1,step.no_relation,1).clamp_min(floor as f32);
+    let flag=|value:bool|if value {1.0f32} else {0.0};
+    let tokens=|span:Option<(usize,TokenSpan)>|span.map_or(0,|(_,span)|span.len());
+    let scalars=slots.iter().zip(&spans).flat_map(|(slot,spans)|{
         let offered=slot.offered.iter().filter(|value|value.is_some()).count();
+        let distance=match (spans[0],spans[1]) {
+            (Some((_,subject)),Some((_,object)))=>object.start.saturating_sub(subject.end).max(subject.start.saturating_sub(object.end)),
+            _=>0,
+        };
         std::iter::once(slot.next_level as f32)
             .chain(slot.held.map(flag))
             .chain(slot.offered.map(|value|flag(value.is_some())))
             .chain(slot.offered.map(|value|value.map_or(0.0,|log|log.max(floor) as f32)))
-            .chain([offered as f32,flag(slot.drawn_empty)])
+            .chain(slot.previous)
+            .chain([offered as f32,(tokens(spans[0]) as f32).ln_1p(),(tokens(spans[1]) as f32).ln_1p(),(distance as f32).ln_1p()])
     }).collect::<Vec<_>>();
-    Tensor::cat(vec![states,crate::plan::float(scalars,[rows,KEEP_SCALARS],&device)],1)
+    let duplicates=float(slots.iter().map(|slot|(slot.duplicates as f32).ln_1p()).collect(),[rows,1],&device);
+    Ok(Tensor::cat(vec![states,relation,subject,object,product,difference,
+        float(scalars,[rows,KEEP_SCALARS-12],&device),Tensor::cat(vec![entropies,largest,empty],1),duplicates],1))
 }
 
 /// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
@@ -736,11 +935,6 @@ impl TripletDenoiser {
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
             Some(self.missing_count_laws(plan,context,&step,state,priors,None,cache.prepared_extraction.as_ref())?)};
         Ok((step,pass))
-    }
-
-    /// Keep logits `[N,5]` of `keep_inputs` rows.
-    pub fn keep_logits(&self,inputs:Tensor<2>)->Tensor<2> {
-        self.keep_network.logits(inputs,self.mixed)
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
