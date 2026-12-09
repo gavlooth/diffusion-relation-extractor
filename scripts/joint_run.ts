@@ -43,7 +43,7 @@
 // requested document was measured. Once a step's summary exists its snapshot is deleted, except
 // the snapshots of every `full_every`-th piece and the latest two.
 //
-// The reverse process on fixed native-54 documents (R = 1, under `max_slots` and `max_calls`) through
+// The reverse process on fixed native-54 documents (R = the bundle's `guidance.readout_trajectories`, under `max_slots` and `max_calls`) through
 // the native54 GPU test of the pinned library test binary. Per document, at the first and the last
 // call: the untempered log P of each labelled fact at its own slot (the slot training's placement
 // gave it on the first frame, held fixed), at its re-matched slot (training's placement on that
@@ -83,7 +83,7 @@ type Settings = {
     slot_seconds: number;       // time of a document never measured
     setup_seconds: number;      // bundle load and cohort tokenisation per document
     hold_seconds: number;       // the most the documents' time limits in one lock hold add up to (one document may exceed it alone)
-    max_slots: number; max_calls: number; trajectories: number;
+    max_slots: number; max_calls: number;
     bootstrap_samples: number; bootstrap_seed: number;
   };
 };
@@ -483,7 +483,7 @@ async function validate(step: number, indices: number[]) {
   const dir = validationDir(step);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'requested.json'), JSON.stringify(indices));
-  const { max_slots, max_calls, trajectories } = settings.validation;
+  const { max_slots, max_calls } = settings.validation;
   for (;;) {
     const measured = new Set(slotMeasurements(step).map(m => m.index));
     const pending = indices.filter(index => !measured.has(index) && attemptsOf(step).filter(a => a.index === index).length < 2);
@@ -520,7 +520,7 @@ async function validate(step: number, indices: number[]) {
     const { code: holdCode, stopped, timedOut: holdTimedOut, seconds, lockWaitSeconds } = await underLock(['sh', '-c', script], {
       ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
       DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
-      DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_MAX_SLOTS: String(max_slots), DRE_MAX_CALLS: String(max_calls) },
+      DRE_MAX_SLOTS: String(max_slots), DRE_MAX_CALLS: String(max_calls) },
       join(dir, 'holds.log'), holdLimit);
     log({ kind: 'validation_hold_done', step, documents: hold, stopped, timed_out: holdTimedOut, seconds, lock_wait_seconds: lockWaitSeconds });
     for (const { index, slot, limit, logPath, from, started, codePath } of slots) {

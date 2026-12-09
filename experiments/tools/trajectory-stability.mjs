@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 // Measured decision stability of the readout over the trajectory count R (config `readout_trajectories`).
 //
-// For each sampling seed s the bundle is copied with hard links, its `train.sampling_seed` set to s
-// (config.json, the manifest's copy and the config's checksum), and the one-document extraction test
-// (`native54_real_bundle_step_diagnostics_and_document_cost_gpu`) runs every listed document at every
-// listed R. Two seeds give independent trajectory sets of the same R. Per document and R the agreement
+// For each sampling seed s and each listed R the bundle is copied with hard links, its
+// `train.sampling_seed` set to s and its `guidance.readout_trajectories` set to R (config.json, the
+// manifest's copy and the config's checksum), and the one-document extraction test
+// (`native54_real_bundle_step_diagnostics_and_document_cost_gpu`, which reads R from the bundle) runs
+// every listed document. Two seeds give independent trajectory sets of the same R. Per document and R the agreement
 // is the F1 between the two emitted fact sets (both empty: 1), averaged over seed pairs; then the mean
 // over documents and its standard error over documents.
 //
@@ -34,9 +35,9 @@ trajectories.sort((a, b) => a - b);
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-/** The bundle with `train.sampling_seed` = seed: every file hard-linked but the config and the manifest. */
-function seededBundle(seed) {
-  const target = join(scratch, `bundle-seed-${seed}`);
+/** The bundle with `train.sampling_seed` = seed and `guidance.readout_trajectories` = count: every file hard-linked but the config and the manifest. */
+function seededBundle(seed, count) {
+  const target = join(scratch, `bundle-seed-${seed}-r-${count}`);
   rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
   for (const file of readdirSync(bundle)) {
@@ -44,6 +45,7 @@ function seededBundle(seed) {
   }
   const config = JSON.parse(readFileSync(join(bundle, "config.json"), "utf8"));
   config.train.sampling_seed = seed;
+  config.guidance.readout_trajectories = count;
   const configBytes = Buffer.from(JSON.stringify(config));
   writeFileSync(join(target, "config.json"), configBytes);
   const manifest = JSON.parse(readFileSync(join(bundle, "manifest.json"), "utf8"));
@@ -55,20 +57,29 @@ function seededBundle(seed) {
 
 /** Emitted fact keys per (R, document index) of one seed. */
 function emitted(seed) {
+  const sets = new Map();
+  for (const count of trajectories) {
+    for (const [index, facts] of emittedAt(seed, count)) sets.set(`${count}/${index}`, facts);
+  }
+  return sets;
+}
+
+/** Emitted fact keys per document index of one seed at one R. */
+function emittedAt(seed, count) {
   const run = spawnSync(executable, ["--ignored", "--exact", "--nocapture",
     "eval::modes::tests::native54_real_bundle_step_diagnostics_and_document_cost_gpu"], {
-    env: { ...process.env, DRE_INTEGRATION_BUNDLE: seededBundle(seed), DRE_INTEGRATION_OPTIONS: options,
-      DRE_NATIVE54_DOCUMENTS: documents.join(","), DRE_NATIVE54_TRAJECTORIES: trajectories.join(",") },
+    env: { ...process.env, DRE_INTEGRATION_BUNDLE: seededBundle(seed, count), DRE_INTEGRATION_OPTIONS: options,
+      DRE_NATIVE54_DOCUMENTS: documents.join(",") },
     encoding: "utf8", maxBuffer: 1 << 30,
   });
   const line = run.stdout.split("\n").find((text) => text.startsWith("NATIVE54_DOCUMENT_COST "));
-  if (run.status !== 0 || !line) throw new Error(`seed ${seed}: the extraction test failed (status ${run.status})\n${run.stderr.slice(-4000)}`);
+  if (run.status !== 0 || !line) throw new Error(`seed ${seed}, R ${count}: the extraction test failed (status ${run.status})\n${run.stderr.slice(-4000)}`);
   const report = JSON.parse(line.slice("NATIVE54_DOCUMENT_COST ".length));
   const sets = new Map();
   for (const measurement of report.measurements) {
     const facts = (measurement.last?.facts ?? []).filter((fact) => fact.emitted).map((fact) =>
       `${fact.predicate_id}|${fact.subject_span?.start_byte}:${fact.subject_span?.end_byte}|${fact.object_span?.start_byte}:${fact.object_span?.end_byte}`);
-    sets.set(`${measurement.readout_trajectories}/${measurement.index}`, new Set(facts));
+    sets.set(measurement.index, new Set(facts));
   }
   return sets;
 }

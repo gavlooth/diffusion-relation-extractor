@@ -47,7 +47,6 @@ export RUST_BACKTRACE=1
 export DRE_TEST_GPU=1
 export DRE_COMPONENT_PROFILE=1
 export DRE_INTEGRATION_OPTIONS="$OPTIONS"
-export DRE_NATIVE54_TRAJECTORIES=$(jq .validation.trajectories "$RUN_DIR/run.json")
 export DRE_MAX_SLOTS=$(jq .validation.max_slots "$RUN_DIR/run.json")
 export DRE_MAX_CALLS=$(jq .validation.max_calls "$RUN_DIR/run.json")
 
