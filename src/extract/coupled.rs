@@ -4,7 +4,7 @@ use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
 use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
 use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
-use dre_relations::triplet_head::{KEEP_WIDTH, KeepNetwork, KeepSlotInput, KeepStep, SoftMask, keep_inputs};
+use dre_relations::triplet_head::{KEEP_WIDTH, KeepNetwork, KeepSlotInput, KeepStep, SoftMask, keep_inputs, offered_log_probability};
 pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -350,6 +350,9 @@ pub(crate) struct KeepSlot {
     pub owner: usize,
     /// Per field: the keep logit of an offered field.
     pub logits: [Option<f32>; CHAIN_FIELDS],
+    /// Per offered field: the log probability of its drawn value alone as the network reads it
+    /// (`offered_log_probability`); the keep label's tie rule compares them (H169).
+    pub alone: [Option<f32>; CHAIN_FIELDS],
 }
 
 /// The keep network's reading of one call: one input row per slot with a scored proposal.
@@ -480,7 +483,7 @@ pub(crate) fn refine(
             let drawn = drawn[index][slot];
             slot_inputs.push(KeepSlotInput { owner, drawn, next_level: row.births.next_level, held: row.host.held(slot), offered,
                 previous: row.host.keep.decisions(slot), duplicates: facts.get(&drawn).copied().unwrap_or(0) });
-            keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS] });
+            keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS], alone: offered.map(|log| log.map(offered_log_probability)) });
         }
     }
     let keep_call = if slot_inputs.is_empty() { None } else {

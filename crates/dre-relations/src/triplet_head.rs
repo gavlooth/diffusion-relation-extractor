@@ -485,7 +485,7 @@ pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor
     let product=subject.clone()*object.clone()*both.clone();
     let difference=(subject.clone()-object.clone()).abs()*both;
     // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
-    let floor=f64::from(f32::MIN_POSITIVE).ln();
+    let floor=keep_log_floor();
     let law=|log:&Tensor<3>|{
         let [batch,queries,support]=log.dims();
         log.clone().inner().reshape([batch*queries,support]).select(0,owners.clone())
@@ -505,7 +505,7 @@ pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor
         std::iter::once(slot.next_level as f32)
             .chain(slot.held.map(flag))
             .chain(slot.offered.map(|value|flag(value.is_some())))
-            .chain(slot.offered.map(|value|value.map_or(0.0,|log|log.max(floor) as f32)))
+            .chain(slot.offered.map(|value|value.map_or(0.0,offered_log_probability)))
             .chain(slot.previous)
             .chain([offered as f32,(tokens(spans[0]) as f32).ln_1p(),(tokens(spans[1]) as f32).ln_1p(),(distance as f32).ln_1p()])
     }).collect::<Vec<_>>();
@@ -513,6 +513,14 @@ pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor
     Ok(Tensor::cat(vec![states,relation,subject,object,product,difference,
         float(scalars,[rows,KEEP_SCALARS-12],&device),Tensor::cat(vec![entropies,largest,empty],1),duplicates],1))
 }
+
+/// The log of the smallest positive `f32`: no positive `f32` probability lies below it.
+fn keep_log_floor()->f64 {f64::from(f32::MIN_POSITIVE).ln()}
+
+/// The log probability of an offered field's drawn value alone as the keep network reads it
+/// (`KeepSlotInput::offered`): floored at `keep_log_floor` and rounded to `f32`. The keep label's
+/// tie rule (H169, `KeepExamples::record`) compares the same values.
+pub fn offered_log_probability(log:f64)->f32 {log.max(keep_log_floor()) as f32}
 
 /// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
 /// the fields whose label is `known` (1 where known). Fields with an unknown label add no loss.

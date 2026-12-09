@@ -79,12 +79,24 @@ fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
     states.loss(&model.denoiser.keep_network.valid()).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
 }
 
+/// One part's states: the loss, the counts of `KeepCounts`, and the base rates of the labels: per
+/// field the share of labels that say right, the entropy of the pooled labels and the mean of the
+/// per-field entropies weighted by each field's labelled count (nats; a loss below it is below what
+/// the labels' base rates alone give).
 fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
     let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
+    let entropy = |right: usize, whole: usize| share(right, whole).map(|p| -[p, 1.0 - p].iter().filter(|&&q| q > 0.0).map(|q| q * q.ln()).sum::<f64>());
     let counts = states.counts;
+    let (labelled, right) = (counts.labelled.iter().sum::<usize>(), counts.right.iter().sum::<usize>());
+    let by_field = (labelled > 0).then(|| (0..counts.labelled.len())
+        .map(|field| counts.labelled[field] as f64 / labelled as f64 * entropy(counts.right[field], counts.labelled[field]).unwrap_or(0.0)).sum::<f64>());
     json!({"loss": loss, "slots": states.rows(), "trajectories": states.trajectories(), "labelled_fields": states.labelled(),
         "marked_fields": counts.marked, "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
-        "kept_right_share": share(counts.kept_right, counts.kept_labelled)})
+        "kept_right_share": share(counts.kept_right, counts.kept_labelled),
+        "labelled_by_field": counts.labelled, "right_by_field": counts.right,
+        "right_share_by_field": (0..counts.labelled.len()).map(|field| share(counts.right[field], counts.labelled[field])).collect::<Vec<_>>(),
+        "label_entropy_pooled": entropy(right, labelled), "label_entropy_by_field": by_field,
+        "target_slots": counts.target_slots, "tied_slots": counts.tied_slots, "tied_share": share(counts.tied_slots, counts.target_slots)})
 }
 
 /// The listed trajectories of `examples` in groups: a group takes trajectories until its slot

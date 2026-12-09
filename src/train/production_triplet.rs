@@ -600,10 +600,91 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     placed
 }
 
-/// Field counts over the exposure calls an objective read: offered fields, those the
-/// keep network kept, and of the kept ones with a known label how many were right.
+/// Field counts over the exposure calls an objective read: offered fields, those the keep network
+/// kept, and of the kept ones with a known label how many agree, with the slot's held values and the
+/// other fields kept in the slot on the call, together with one labelled fact (the truth about the
+/// decisions taken, comparable with every fit since H165). Beside them, per field, the fields with
+/// a known label and how many of those labels say right, and the slots labelled by their target
+/// set with how many of them tie in size (H169).
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub(crate) struct KeepCounts {pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize}
+pub(crate) struct KeepCounts {
+    pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize,
+    pub labelled:[usize;CHAIN_FIELDS],pub right:[usize;CHAIN_FIELDS],
+    pub target_slots:usize,pub tied_slots:usize,
+}
+
+impl KeepCounts {
+    fn add(&mut self,other:&KeepCounts) {
+        self.marked+=other.marked;
+        self.kept+=other.kept;
+        self.kept_labelled+=other.kept_labelled;
+        self.kept_right+=other.kept_right;
+        for field in 0..CHAIN_FIELDS {
+            self.labelled[field]+=other.labelled[field];
+            self.right[field]+=other.right[field];
+        }
+        self.target_slots+=other.target_slots;
+        self.tied_slots+=other.tied_slots;
+    }
+}
+
+/// The sets of a slot's fields that are right together: bit `mask` of the result is set when the
+/// drawn `values` of the fields in `mask` (bit `f` for field `f`), shown beside the slot's held
+/// values, agree with one fact of `gold` by the rule of `agrees_with_fact` (relation domain and
+/// equality, and per role one alias agreeing with the shown fields of that role). One pass over
+/// each fact's aliases finds, per role, whether some alias agrees with the held values alone, and
+/// of those whether one also agrees with the drawn start, the drawn end, or both. Masks are
+/// meaningful over the hidden fields; once the whole set `offered` is right every subset of it is,
+/// and the pass stops.
+fn right_together(state:&MaskedState,owner:usize,gold:&[GoldTriplet],values:&[usize;CHAIN_FIELDS],offered:usize)->u32 {
+    let held=state.owner_conditioning(owner);
+    let mut right=0u32;
+    for fact in gold {
+        if !state.allows_relation(owner,fact.label)||held[0].is_some_and(|label|label!=fact.label) {continue;}
+        // Per role, indexed by (start shown) | (end shown) << 1: some alias agrees.
+        let mut roles=[[false;4];2];
+        for (agree,(pairs,fields)) in roles.iter_mut().zip(fact.roles().into_iter().zip(ROLE_FIELDS)) {
+            for (_,canonical) in canonical_role_aliases(state,owner,pairs) {
+                if !canonical.iter().zip(fields).all(|(value,field)|held[field].is_none_or(|held|held==*value)) {continue;}
+                let [start,end]=[0,1].map(|at|canonical[at]==values[fields[at]]);
+                agree[0]=true;
+                agree[1]|=start;
+                agree[2]|=end;
+                agree[3]|=start&&end;
+            }
+        }
+        let relation=values[0]==fact.label;
+        for mask in 0..1usize<<CHAIN_FIELDS {
+            let role=|role:usize|roles[role][mask>>ROLE_FIELDS[role][0]&1|(mask>>ROLE_FIELDS[role][1]&1)<<1];
+            if (mask&1==0||relation)&&role(0)&&role(1) {right|=1<<mask;}
+        }
+        if right>>offered&1==1 {break;}
+    }
+    right
+}
+
+/// The target set of the keep label (H169) over the offered fields, given their read log
+/// probabilities `alone` and the right-together sets `right` (`right_together`): the right-together
+/// subset of the offered fields with the most fields; among subsets of that size the one whose
+/// drawn values have the larger sum of `alone`, then the smaller field mask. Returns the set's
+/// mask and whether another right-together subset has its size. Held values that agree with no
+/// fact make no set right and give the empty set.
+fn keep_target(right:u32,alone:&[Option<f32>;CHAIN_FIELDS])->(usize,bool) {
+    let offered=offered_mask(alone);
+    let sets=||(0..1usize<<CHAIN_FIELDS).filter(move |&mask|mask&!offered==0&&right>>mask&1==1);
+    let Some(most)=sets().map(usize::count_ones).max() else {return (0,false)};
+    let sum=|mask:usize|(0..CHAIN_FIELDS).filter(|field|mask>>field&1==1).filter_map(|field|alone[field]).map(f64::from).sum::<f64>();
+    // In increasing mask order, so an equal sum keeps the smaller mask.
+    let mut largest=sets().filter(|mask|mask.count_ones()==most);
+    let first=largest.next().expect("a set of the largest size");
+    let (target,count)=largest.fold((first,1),|(target,count),mask|(if sum(mask)>sum(target) {mask} else {target},count+1));
+    (target,count>1)
+}
+
+/// Bit `f` set for each field `f` with a value.
+fn offered_mask<T>(fields:&[Option<T>;CHAIN_FIELDS])->usize {
+    (0..CHAIN_FIELDS).filter(|&field|fields[field].is_some()).fold(0,|mask,field|mask|1<<field)
+}
 
 /// One call of one trajectory as the keep network read it: the slots it read (creation indices,
 /// increasing), their inputs off the graph, and per field the label and whether it is known.
@@ -611,7 +692,7 @@ pub(crate) struct KeepRecord {
     pub(crate) slots:Vec<usize>,
     /// `[N, keep_input_width]`, one row per slot.
     pub(crate) inputs:Tensor<2>,
-    /// Row-major `[N,5]`: 1 where the field's drawn value is right; 1 where the label is known.
+    /// Row-major `[N,5]`: 1 where the field's label says right (`KeepExamples::record`); 1 where the label is known.
     pub(crate) labels:Vec<f32>,
     pub(crate) known:Vec<f32>,
 }
@@ -630,7 +711,6 @@ pub(crate) struct KeepExamples {
     /// The trajectory of each exposure row of the objective call being recorded.
     by_row:BTreeMap<usize,usize>,
     rows:usize,
-    labelled:usize,
     pub counts:KeepCounts,
 }
 
@@ -639,9 +719,13 @@ impl KeepExamples {
     /// of the call's row `i` with its real slots' owners there and the exposure row whose
     /// trajectory it extends, and `drawn[i]` its drawn values.
     ///
-    /// Labels are joint within a slot: the fields the network keeps on the call are right only if
-    /// they and the slot's held values agree together with one labelled fact, and a deferred field
-    /// is right only if it agrees together with them. An offered relation drawn EMPTY takes the
+    /// The label is part of the keep network's extra adaptation (H165, H168; this rule H169). It
+    /// is a function of the slot's held values, the drawn values, their read log probabilities and
+    /// the labelled facts alone, never of the keep decisions taken on the call: for a slot whose
+    /// drawn relation is not EMPTY, a field is right when it belongs to the slot's target set
+    /// (`keep_target`), the right-together subset of the offered fields with the most fields.
+    /// Every set of fields labelled right is right together, and held values that agree with no
+    /// labelled fact make every offered field wrong. An offered relation drawn EMPTY takes the
     /// objective's own target at this state: right when the placement gives the slot no fact.
     fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>,usize)],
         drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
@@ -651,40 +735,38 @@ impl KeepExamples {
         let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>)>=Vec::new();
         for (index,slot) in call.slots.iter().enumerate() {
             let (doc,owners,_)=&rows[slot.row];
+            let kept=(0..CHAIN_FIELDS).filter(|&field|slot.logits[field].is_some_and(|logit|logit>0.0)).fold(0usize,|mask,field|mask|1<<field);
             self.counts.marked+=slot.logits.iter().flatten().count();
-            self.counts.kept+=slot.logits.iter().flatten().filter(|&&logit|logit>0.0).count();
+            self.counts.kept+=kept.count_ones() as usize;
             if !doc.complete {continue;}
-            let values=&drawn[slot.row][slot.slot];
-            let labels:[Option<bool>;CHAIN_FIELDS]=if values[0]==state.no_relation {
+            let values=drawn[slot.row][slot.slot];
+            // Per offered field its label, and whether the kept fields are right together.
+            let (labels,kept_right):([Option<bool>;CHAIN_FIELDS],bool)=if values[0]==state.no_relation {
                 let placed=placements[slot.row].get_or_insert_with(||
                     placed_facts(state,owners.clone(),&doc.gold,&doc.order,None,seed,doc.key));
                 let empty=placed[slot.owner-owners.start].is_none();
-                slot.logits.map(|logit|logit.map(|_|empty))
+                (slot.logits.map(|logit|logit.map(|_|empty)),empty)
             } else {
-                let mut together=state.owner_conditioning(slot.owner);
-                for field in 0..CHAIN_FIELDS {
-                    if slot.logits[field].is_some_and(|logit|logit>0.0) {together[field]=Some(values[field]);}
-                }
-                let agreeing=doc.gold.iter().filter(|fact|agrees_with_fact(state,slot.owner,fact,&together)).collect::<Vec<_>>();
-                std::array::from_fn(|field|slot.logits[field].map(|logit|{
-                    if logit>0.0 {return !agreeing.is_empty();}
-                    let mut shown=together;
-                    shown[field]=Some(values[field]);
-                    agreeing.iter().any(|fact|agrees_with_fact(state,slot.owner,fact,&shown))
-                }))
+                let right=right_together(state,slot.owner,&doc.gold,&values,offered_mask(&slot.alone));
+                let (target,tied)=keep_target(right,&slot.alone);
+                self.counts.target_slots+=1;
+                self.counts.tied_slots+=usize::from(tied);
+                (std::array::from_fn(|field|slot.logits[field].map(|_|target>>field&1==1)),kept!=0&&right>>kept&1==1)
             };
             taken.push(index as i32);
             if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new()));}
             let (_,slots,record_labels,known)=records.last_mut().expect("a record was just opened");
             slots.push(slot.slot);
-            for (label,logit) in labels.into_iter().zip(slot.logits) {
+            for (field,label) in labels.into_iter().enumerate() {
                 record_labels.push(if label==Some(true) {1.0} else {0.0});
                 known.push(if label.is_some() {1.0} else {0.0});
-                if let (Some(right),Some(logit))=(label,logit) && logit>0.0 {
-                    self.counts.kept_labelled+=1;
-                    self.counts.kept_right+=usize::from(right);
+                if let Some(label)=label {
+                    self.counts.labelled[field]+=1;
+                    self.counts.right[field]+=usize::from(label);
                 }
             }
+            self.counts.kept_labelled+=kept.count_ones() as usize;
+            if kept_right {self.counts.kept_right+=kept.count_ones() as usize;}
         }
         if taken.is_empty() {return;}
         let kept=taken.len();
@@ -696,7 +778,6 @@ impl KeepExamples {
         for (row,slots,labels,known) in records {
             let count=slots.len();
             self.rows+=count;
-            self.labelled+=known.iter().filter(|&&known|known>0.0).count();
             let trajectory=match self.by_row.get(&rows[row].2) {
                 Some(&trajectory)=>trajectory,
                 None=>{
@@ -711,7 +792,7 @@ impl KeepExamples {
     }
 
     /// The number of fields with a known label.
-    pub(crate) fn labelled(&self)->usize {self.labelled}
+    pub(crate) fn labelled(&self)->usize {self.counts.labelled.iter().sum()}
 
     /// The number of slot reads.
     pub(crate) fn rows(&self)->usize {self.rows}
@@ -731,11 +812,7 @@ impl KeepExamples {
     pub(crate) fn extend(&mut self,other:KeepExamples) {
         self.trajectories.extend(other.trajectories);
         self.rows+=other.rows;
-        self.labelled+=other.labelled;
-        self.counts.marked+=other.counts.marked;
-        self.counts.kept+=other.counts.kept;
-        self.counts.kept_labelled+=other.counts.kept_labelled;
-        self.counts.kept_right+=other.counts.kept_right;
+        self.counts.add(&other.counts);
     }
 
     /// The binary cross-entropy of `network` summed over the labelled fields of every trajectory
@@ -797,7 +874,10 @@ impl KeepExamples {
         for calls in trajectories {
             let records=calls.into_iter().map(|(slots,inputs,labels,known)|{
                 examples.rows+=slots.len();
-                examples.labelled+=known.iter().filter(|&&known|known>0.0).count();
+                for (at,&label) in labels.iter().enumerate().filter(|&(at,_)|known[at]>0.0) {
+                    examples.counts.labelled[at%CHAIN_FIELDS]+=1;
+                    examples.counts.right[at%CHAIN_FIELDS]+=usize::from(label>0.5);
+                }
                 KeepRecord{slots,inputs,labels,known}
             }).collect();
             examples.trajectories.push(records);
