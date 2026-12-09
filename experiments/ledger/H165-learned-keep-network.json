@@ -1,7 +1,7 @@
 {
   "id": "H165-learned-keep-network",
   "created": "2026-12-08T21:00:00Z",
-  "status": "approved",
+  "status": "survived",
   "claim": "A network that scores each due field's drawn value as right or wrong, trained on the model's own trajectories, replaces the hand-set 0.05 dependence threshold and the one-field-per-slot cut. It keeps more right fields and fewer wrong ones on ordinary calls, so last-call F1 rises against the current rule.",
   "mechanism": "ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08: 'why ... do we have a placeholder and not something trainalbe and per case tunable', 'you have to mark the mlp as an architectural derivation desicion'). S2 Algorithm 3 keeps proposals whose dependence is below a configured threshold; here a learned keep network makes that decision. Per slot and call it reads the detached slot hidden state, the next noise level, per field: held flag, due flag, the circuit's log probability of the drawn value alone, and the slot's count of due fields; it outputs one logit per field. On an ordinary call a due field is kept when its logit is positive (more likely right than wrong); deferred fields stay due; the last call keeps every due field as now. Training: binary cross-entropy on own-trajectory calls, label 1 when the slot's held values plus this drawn value agree with a labelled fact (agrees_with_fact), 0 when they do not on a fully labelled document, no loss where the label is unknown. Inputs are detached, so the main objective's gradients do not change. Forward corruption, the due schedule, the joint circuit draw, the last call, H163 revision and circuit-only output are unchanged. A keep_fit step (as count_fit) fits the new network on a converted bundle with every other weight untouched, so a resumed run starts with a trained keep rule. Amendments from the critic pass: (1) labels are joint: within a slot the fields kept together on a call are right only if, with the held values, they agree with one labelled fact together; a field right alone but wrong with the others kept is labelled wrong. (2) A due relation drawn EMPTY gets one extra input flag and its label from the objective's own target at that state: on a fully labelled document right when the placement gives the slot no fact and wrong when it gives one; on a partly labelled document wrong when a fact is placed, otherwise unknown. (3) Only judgements where both labels are possible enter the loss, so a positive logit keeps meaning more likely right than wrong. (4) keep_fit states are made by the network's own rule at its current weights and redrawn on each fit pass; no other keep rule exists in the build. (5) A call may keep nothing; the level still falls every call and the last call keeps every due field.",
   "retired_mechanisms": [
@@ -138,6 +138,12 @@
     "status": "approved",
     "notes": "One independent critic pass; verdict revise, all changes adopted: decide also against threshold-off, joint labels, EMPTY label, both-labels-possible rule, keep_fit states named, kept-field counts reported. Critic confirmed all code facts, no gold reaches extraction, no stall, D1-D10 intact."
   },
-  "decision": null,
-  "amended": "2026-12-08T20:33:16Z"
+  "decision": {
+    "verdict": "SURVIVES (tests 0, 1 and, with the fit continued, 2). Kept.",
+    "effect": "Step 12080, 47 documents, fit continued for three more passes (redrawn stopping loss 0.637 -> 0.567): TP 356, FP 545, precision 39.5%, recall 20.4%, last-call F1 26.9% (first call 3.2%). Against the current 0.05 rule: F1 +0.065 [0.039, 0.093], TP +123 [83, 168]. Against threshold off: precision +0.075 [0.046, 0.103], F1 +0.013 [-0.007, 0.035]. Fields kept on ordinary calls 22,171, 62.1% right by the joint label (53.2% before the continuation). The first fit, cut by a time limit in pass 4, was killed on test 2 (precision +0.023 [-0.005, 0.050]).",
+    "cost": "Keep decision 3 ms and loss 7 ms at the largest shape against 534 ms for the removed dependence pass; benchmark 353 s against 372 s for the current rule. Seconds per update on the hardest batches not measured yet; required before training.",
+    "open": "Precision is still 3.8 points under the current rule (39.5% against 43.3%) and 29% of kept fields are still fixed on the last call; the fit had not reached its own stopping rule.",
+    "results": "experiments/results/H165-learned-keep-network.json; host ~/dre-scratch/experiments/H165-learned-keep-network/test-1 (decide-1-continued.json, decide-2-continued.json, kept-fields-continued.json)"
+  },
+  "amended": "2026-12-09T00:54:10Z"
 }
