@@ -14,7 +14,7 @@
 ## Equations implemented
 
 Notation per position `t` of one document, input `u_t ∈ R^d` (the oHC read), `R` routes, `m` bits per route,
-`K = 2^m`, table row width `d_m`, orders `N`. Spec values: `d=512, R=64, m=4, K=16, d_m=8, N={2,3}`.
+`K = 2^m`, table row width `d_m`, orders `N`. Code values: `d=640` (the encoder width; the spec's 512 is the head interface), `R=64, m=4, K=16, d_m=8, N={2,3}`.
 
 There are exactly **three injections**, each using both `{2,3}` orders: A4 blocks **3,8,13** and
 A5 blocks **3,8,15**. A5 adds no fourth table order or fourth injection. Compact dimensions and
@@ -124,17 +124,17 @@ D5 window boundaries therefore behave like document starts/ends.
 
 | Item | Paper / official code | Here | Why |
 |---|---|---|---|
-| Discretizer | `W_q: d×d` (`R = d/m`) | `W_q: 512×256`, `R=64` | spec compact code |
+| Discretizer | `W_q: d×d` (`R = d/m`) | `W_q: 640×256`, `R=64` | spec compact code |
 | Row width | `memory_dim = 16` (code default) | `d_m = 8` | spec |
 | Discretizer norm | `U = RMSNorm(H)`, code reuses the base layer's `input_layernorm` | own `RMSNorm_q` on the oHC read `u` | no base layer around the stage |
 | Gate query | `query_norm(H)` of the residual stream | `RMSNorm_query(u)` | the stage only receives `u` |
-| Short convolution | causal depthwise, kernel 4, dilation `max N`, RMSNorm → conv → SiLU, zero-init, no bias | bidirectional 3 taps `t−δ, t, t+δ`, `δ = max N = 3` by default, same RMSNorm/SiLU/zero-init/no bias | spec: "optional depthwise 3-tap bidirectional smoothing" for an encoder; dilation follows the paper |
+| Short convolution | causal depthwise, kernel 4, dilation `max N`, RMSNorm → conv → SiLU, zero-init, no bias | bidirectional 3 taps `t−δ, t, t+δ`, `δ = 1` by default (`smoothing_dilation`, unset means the immediately adjacent tokens; a stored config that says the old stock 3 is rewritten to 1 on conversion), same RMSNorm/SiLU/zero-init/no bias | spec: "optional depthwise 3-tap bidirectional smoothing" for an encoder; the encoder uses adjacent tokens |
 | Residual | `H ← H + Y` inside the layer | module returns `Y`; oHC writes it back | spec §2.1 |
 | Lookup dropout | `dropout` option, default 0 | not present | default 0 |
 | Prefix | sequence start | each packed document start | packing (spec §8.3, D5) |
 
 Kept from the code: tables start at zero (`table_init_mode="zeros"`), `W_q`, `W_K`, `W_V` from `N(0, 0.02)`
-(`initializer_range`), biases zero, RMSNorm `eps = 1e-6`, one sigmoid gate per order (the softmax fusion is the
+(`initializer_range`), biases zero, RMSNorm `eps = 8e-7` (the official 1e-6 times 0.8, the full-width norms' setting in `docs/SPEC.md`), one sigmoid gate per order (the softmax fusion is the
 multi-table version, not used).
 
 ## Production optimizer profile and restart contract

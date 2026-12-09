@@ -17,7 +17,7 @@ Per position `t`, streams `X_t ∈ R[4, d]` (row `s` = stream `s`), `x_t = vec(X
 **Gates** (mHC Eq. 4 with the oHC replacement of `H_res`, oHC §5; Megatron `compute_mappings`/`_compute_h`):
 
 ```text
-x'_t  = x_t / (sqrt(mean(x_t²)) + 1e-6)                  (linked-mHC controller, no gain)
+x'_t  = x_t / (sqrt(mean(x_t²)) + ε_g)                   (linked-mHC controller, no gain; ε_g = sqrt(512/640)·1e-6 ≈ 8.94e-7)
 p_t   = x'_t W,   W ∈ R[4d, 16]                          (no bias in the projection)
 a_t   = σ(α_read  · p_t[0..4]  + β_read) + 1e-6          (h_pre)
 b_t   = 2 σ(α_write · p_t[4..8]  + β_write)              (h_post)
@@ -48,7 +48,7 @@ once from the two tables above and applies it with one matmul. `ℓ = 0` gives `
 **Read / write** (spec §2.1):
 
 ```text
-u_t   = Σ_s a_ts RMSNorm(X_ts)                (RMSNorm over d, trainable gain shared by the 4 streams, ε = 1e-5)
+u_t   = Σ_s a_ts RMSNorm(X_ts)                (RMSNorm over d, trainable gain shared by the 4 streams, ε = 8e-6)
 f_t   = F_l(u)_t
 X'_t  = Q_t X_t + γ_l b_t f_tᵀ
 ```
@@ -63,8 +63,8 @@ and dirty padding through the actual initializer, including empty physical rows 
 **Readout** for `H_early` / `H_final` (spec §4; Megatron hybrid stack `learned_output_contract` followed by the final norm):
 
 ```text
-c_t = σ(s · (x_t W_c) / sqrt(mean(x_t²) + ε) + β_c) + ε,   W_c ∈ R[4d, 4],  ε = 1e-5
-H_t = RMSNorm(Σ_s c_ts X_ts)
+c_t = σ(s · (x_t W_c) / sqrt(mean(x_t²) + ε_n) + β_c) + ε,   W_c ∈ R[4d, 4],  ε_n = 8e-6, ε = 1e-5
+H_t = RMSNorm(Σ_s c_ts X_ts)                                (RMSNorm ε = ε_n)
 ```
 
 Both banks contain **source positions only**, not relays. A4 reads them after blocks **5 and 15**;
@@ -88,7 +88,8 @@ move any readout or per-stream-read epsilon.
 | Parameter | Value | Source |
 |---|---|---|
 | `W` | `U(−k, k)`, `k = sqrt(6 / (4d + 24))` (Xavier limit of the reference `[4d → n²+2n = 24]` projection) | Megatron `nn.init.xavier_uniform_(mapping_proj.weight)` |
-| `β_read, β_write, β_mix` | 0 | Megatron `bias = zeros` |
+| `β_write, β_mix` | 0 | Megatron `bias = zeros` |
+| `β_read` | `−ln 3` | the code's own choice, stated without a reason; the four read weights start at σ(−ln 3) = 1/4 |
 | `α_read, α_write` | 0.01, trainable | Megatron `mhc_init_gating_factor = 0.01` |
 | `α_mix` | 0.01, **fixed** | oHC §5 "Implementation": `α_res` frozen at its initial value for orthogonal mixers |
 | stream RMSNorm gain | 1 | Burn `RmsNorm` |
@@ -97,14 +98,14 @@ move any readout or per-stream-read epsilon.
 | `β_c`, `s` | 0, 1 | Megatron `hc_head_base`, `hc_head_scale` |
 | stream scales / offsets | `N(1, 0.02²)` / `N(0, 0.02²)` | spec §1.2 (reference replicates the input with no offsets) |
 
-At init `a ≈ 0.5`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 · p ≠ 0`); measured `max |Q − I|` ≈ 0.05–0.07.
+At init `a ≈ 0.25`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 · p ≠ 0`); measured `max |Q − I|` ≈ 0.05–0.07.
 
 ## User-selected wrapper differences and other implementation choices
 
 1. **Read normalizes each stream before the weighted sum** (spec §2.1 `Σ_s a_s RMSNorm(X_s)`). The reference
    computes `Σ_s a_s X_s` and leaves normalization to the layer's own input norm (`norm(Σ a_s X_s)`). For
-   identical streams the two differ only by the factor `Σ_s a_s ≈ 2` at init; with distinct streams the spec form
-   weighs each stream by its direction, not its length. The operators therefore see `rms(u) ≈ 2·gain` at init.
+   identical streams the two differ only by the factor `Σ_s a_s ≈ 1` at init; with distinct streams the spec form
+   weighs each stream by its direction, not its length. The operators therefore see `rms(u) ≈ gain` at init.
 2. **Write scale `γ_l`** (spec §2.1). The paper has none (its effective scale is 1, carried by `h_post ≈ 1`). The
    user asks for a conservative initialization; 0.1 is the local configurable initialization, originally
    motivated by the LayerScale value for depth ≤18 (Touvron et al., CaiT, arXiv:2103.17239 §2).
@@ -112,7 +113,7 @@ At init `a ≈ 0.5`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 �
 3. **16 gate channels instead of 24.** oHC reads its 8 logits from the 16 `H_res` channels of mHC Eq. (4); the
    other 8 are unused. The module keeps only the 16 used outputs (4 read, 4 write, 8 rotation). Same function,
    no dead parameters; the init limit still uses the reference fan-out of 24.
-4. **Controller zero-input derivative.** The linked mHC `x / (‖x‖/sqrt(K) + 1e-6)` convention is restored.
+4. **Controller zero-input derivative.** The linked mHC `x / (‖x‖/sqrt(K) + ε_g)` convention is restored, with `ε_g` = 8.94e-7 in place of Megatron's 1e-6.
    Only its exact-zero autodiff decomposition is repaired, as described above. Moving epsilon under
    the root would change active small-input gates and is not required for a finite composite derivative.
 5. **`Q X` orientation.** The paper writes `X_{l+1} = H_res X_l`; Megatron applies `H_resᵀ X_l`. Both are in

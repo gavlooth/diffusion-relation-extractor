@@ -361,7 +361,7 @@ Useful refinement, real-data graph benefit, calibration, pool gold coverage and 
 | Component | Learned quantities / initialization |
 |---|---|
 | Visibility | Relation/endpoint family scales, slopes and centers; effective initial `(0.9,8,0.5)` and known schedule progress |
-| Evidence | Positive family strengths initially3 and raw-boundary-centered legal factors |
+| Evidence | Positive family strengths starting at ln 2 (raw value 0 under `κ=9·sigmoid(raw−c)`) and raw-boundary-centered legal factors |
 | Step input | Constant query bias and actual `(j/K,a,σ)` for five fields through a shared time MLP |
 | Slot graph | `graph_interaction` interpolates self/full document messages; nonzero useful interaction must be measured |
 | Semantic model | Shared definition projection (fresh identity), biased H→H relation head, H→K circuit projection |
@@ -516,7 +516,7 @@ Every slot reads other slots' current state through `GraphMixer` on complete wit
 `predicted_state` exposes circuit marginals. Between extraction steps use `FieldState::advance(...,η=0.5)` and recompute visibility. Training uses `from_shown`, exact constraints, first hidden-field `advance_hidden` and then sampled full revisable advances on that same representation. State and every prefix prediction detach; exactly one denoising pass carries gradients.
 ### Prior evidence
 
-For relation values, `log L_R(r)=κ_Rρ_R[Z_R(r)−1]`. For token/byte components, `log L_f(v)=κ_fρ_f[Z_f(v)−(1−e)U_f(v)]`, where both references are marginals of the same uniform legal token/byte-pair joint. Positive strength `κ=9·sigmoid(raw)` starts at3. This H015 reference centering supersedes the historical offsets1 and `1−e`; neither signed strengths nor the old contextual strength networks remain.
+For relation values, `log L_R(r)=κ_Rρ_R[Z_R(r)−1]`. For token/byte components, `log L_f(v)=κ_fρ_f[Z_f(v)−(1−e)U_f(v)]`, where both references are marginals of the same uniform legal token/byte-pair joint. Positive strength `κ=9·sigmoid(raw−c)`, `c=ln(9/ln 2−1)`, starts at ln 2 ≈ 0.69 (raw value 0), the value softplus(0) takes; the cap of 9 keeps soft evidence from growing until it excludes. This H015 reference centering supersedes the historical offsets1 and `1−e`; neither signed strengths nor the old contextual strength networks remain.
 
 For a slot q, `W_q(x)=L_R(R)[1(R=EMPTY)+1(R≠EMPTY)Π_endpoint/byte L_f(x_f)]`. Thus `P_L(X|source)∝P_neural(X|source)Π_q W_q(X_q)`, with the exact corresponding weighted partition. Endpoint evidence vanishes at ignorance, at exact EMPTY and at zero visibility. Endpoint factors apply only on the positive branch; relation evidence still decides EMPTY against facts.
 
