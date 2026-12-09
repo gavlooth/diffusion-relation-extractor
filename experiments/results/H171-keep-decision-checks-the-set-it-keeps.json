@@ -1,0 +1,396 @@
+[
+  {
+    "id": "H171-keep-decision-checks-the-set-it-keeps",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] stage:cost_admission_failures: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 3,
+        "point_estimate": 3,
+        "ci95": [
+          3,
+          3
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "c4d07ec5d5eab1254e83e7d0b135da23f02bffc6",
+    "entry_sha256": "f26abaada31dc856a1c164348c9d018ec15367c22dc81df75a1dd3dd0c90314e",
+    "report_inventory": {
+      "control": {
+        "sha256": "005587c24c470dd5c9259d0f5ae98aa041f6a537fd84247ecf22d7cd27ded666",
+        "evaluator_sha256": "8bdacf5299d63c8c7d636a346fcbecd7bfd2f5da3d4fed50a4b97b539fa6b533",
+        "model_sha256": "f64b20c7350610666ceb2c31b4ac39eb9686ba3a3ee56992a8b075535e047245",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      },
+      "treatment": {
+        "sha256": "a88e20bc4038021ceb9700d206aa5e7d95153018dd622ba1ca10b6d89da3020c",
+        "evaluator_sha256": "8cc96d032048bab2b7c75882ffee1c771366602570bbef12ef92ea4456a2f00a",
+        "model_sha256": "aa63b839e73aa84a9124c610af3999265456f155881daa440c6af214576c60ca",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T17:42:46.679Z"
+  },
+  {
+    "id": "H171-keep-decision-checks-the-set-it-keeps",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] stage:cost_admission_failures: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 1,
+        "point_estimate": 1,
+        "ci95": [
+          1,
+          1
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "c4d07ec5d5eab1254e83e7d0b135da23f02bffc6",
+    "entry_sha256": "f26abaada31dc856a1c164348c9d018ec15367c22dc81df75a1dd3dd0c90314e",
+    "report_inventory": {
+      "control": {
+        "sha256": "d4772774859cdeeef4b6d08339803e7d374ffe3eb1807b6f74c33c0274d47644",
+        "evaluator_sha256": "8bdacf5299d63c8c7d636a346fcbecd7bfd2f5da3d4fed50a4b97b539fa6b533",
+        "model_sha256": "f64b20c7350610666ceb2c31b4ac39eb9686ba3a3ee56992a8b075535e047245",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      },
+      "treatment": {
+        "sha256": "068e773b20fd337460fe64b0207ce41673ed4ea8bdc31b9c41050368c49528df",
+        "evaluator_sha256": "59482bf79e1efa42915031958a3c4229df8f79550c155aaf346af1fae9c590f1",
+        "model_sha256": "841d385fce23baec2c476fab816b09b05db94a0aefcea4c78cfd301062cfa826",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T17:50:36.132Z"
+  },
+  {
+    "id": "H171-keep-decision-checks-the-set-it-keeps",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "66adcbb355bb4a0459b3d45db94a67ffa6f553d7156226127de3d1ecf5c089b3",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:kept_sets_not_more_often_right_together",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "c4d07ec5d5eab1254e83e7d0b135da23f02bffc6",
+    "entry_sha256": "f26abaada31dc856a1c164348c9d018ec15367c22dc81df75a1dd3dd0c90314e",
+    "report_inventory": {
+      "control": {
+        "sha256": "668afb55bfca613b0f85880a91ba2e52abfb239c58cd0a293dac3669d3b5f034",
+        "evaluator_sha256": "c69372f38307624dda4508e9882a52866f0f94f19e7107a97bfef35fb2c675ce",
+        "model_sha256": "fixed",
+        "cohort_sha256": "66adcbb355bb4a0459b3d45db94a67ffa6f553d7156226127de3d1ecf5c089b3"
+      },
+      "treatment": {
+        "sha256": "f5d42d124c49c1a2cb7c59f0b6e9e76ec0845df16f04e133a82c55ff5dfb0d89",
+        "evaluator_sha256": "c69372f38307624dda4508e9882a52866f0f94f19e7107a97bfef35fb2c675ce",
+        "model_sha256": "356a69e9fc5b1683c97f6659af6c29a01e197e20f86543571436befd66a7331a",
+        "cohort_sha256": "66adcbb355bb4a0459b3d45db94a67ffa6f553d7156226127de3d1ecf5c089b3"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/inputs/test-1/fixed.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/test-1/three-documents-verdict.json"
+    },
+    "decided_at": "2026-12-09T18:08:59.532Z"
+  },
+  {
+    "id": "H171-keep-decision-checks-the-set-it-keeps",
+    "kind": "results",
+    "recorded": "2026-12-09",
+    "source_commits": {
+      "all_31_subsets": "f3d2bb1a",
+      "ranked_prefixes": "61bad965",
+      "scorer": "eca2984d"
+    },
+    "files": "dgx-christos:~/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps (bin/, bin-all-subsets/, inputs/test-0/, inputs/test-0/all-subsets/, test-1/)",
+    "test_0_cost": {
+      "note": "Two builds measured. The registered loss over all 31 subsets per slot failed admission (15.45 s and a 55.3 GB peak at 43 calls of 11 x 256 slots, over the 14.05 s spread of the hardest batches and the 80 GB limit with the hardest update's peak); by the entry's rule it was replaced by the ranked prefixes (the prefixes of the offered fields ranked by field logit, at most five per slot). The 188 x 256 keep call, which now includes the set check on every ranked prefix of positive fields, failed the 0.5 s admission rule of H168 in both builds; decide.mjs gives KILLED for both. Test 1 was run regardless on the owner's instruction (do not kill on a technicality).",
+      "all_31_subsets": {
+        "keep_side_11x256_seconds": 0.408,
+        "keep_call_11x256_seconds": 0.0477,
+        "keep_call_188x256_seconds": 0.840,
+        "loss_21_calls_seconds": 7.52,
+        "loss_21_calls_peak_bytes": 27541968384,
+        "loss_43_calls_seconds": 15.45,
+        "loss_43_calls_peak_bytes": 55272575488,
+        "admission_failures": 3,
+        "verdict": "KILLED"
+      },
+      "ranked_prefixes": {
+        "keep_side_11x256_seconds": 0.407,
+        "keep_call_11x256_seconds": 0.0474,
+        "keep_call_188x256_seconds": 0.833,
+        "loss_21_calls_seconds": 2.89,
+        "loss_21_calls_peak_bytes": 9755620352,
+        "loss_43_calls_seconds": 5.92,
+        "loss_43_calls_peak_bytes": 19467210752,
+        "admission_failures": 1,
+        "verdict": "KILLED"
+      },
+      "keep_call_188x256_breakdown": "pool 0.023 s and decision 0.810 s, the latter the step, the readback of logits and states, and the set check on about 240,000 candidate prefixes with the readback of their logits. The same step and readback took 0.438 s in H170, so about 0.37 s is the set-check forward and its readback (inferred from the difference, not timed apart). The joint events are not in the keep call (1.16 s at 188 rows, timed apart)."
+    },
+    "test_1": {
+      "verdict": "SURVIVES",
+      "stage": 0,
+      "unresolved": true,
+      "note": "The share is above H170's but its 95% interval includes zero, which the entry reports as unresolved; the number of right-together kept sets is above H170's with its interval above zero.",
+      "fit": {
+        "wall_limit_seconds": 720,
+        "passes": [
+          {
+            "pass": 0,
+            "field_loss": 0.6931,
+            "set_loss": 0.6931,
+            "field_label_entropy": 0.6294,
+            "set_label_entropy": 0.6699,
+            "kept_share": 0.0
+          },
+          {
+            "pass": 1,
+            "best": false,
+            "field_loss": 0.6052,
+            "set_loss": 0.8224,
+            "field_label_entropy": 0.6829,
+            "set_label_entropy": 0.6841,
+            "ranked_prefix_loss": 1.0990,
+            "kept_share": 0.326,
+            "kept_right_share": 0.598,
+            "kept_sets_by_size": [
+              414,
+              315,
+              171,
+              94,
+              55
+            ],
+            "right_kept_sets_by_size": [
+              294,
+              165,
+              91,
+              51,
+              44
+            ]
+          },
+          {
+            "pass": 2,
+            "best": true,
+            "field_loss": 0.5592,
+            "set_loss": 0.5079,
+            "field_label_entropy": 0.6758,
+            "set_label_entropy": 0.6489,
+            "ranked_prefix_loss": 0.4922,
+            "kept_share": 0.219,
+            "kept_right_share": 0.708,
+            "kept_sets_by_size": [
+              362,
+              342,
+              185,
+              50,
+              63
+            ],
+            "right_kept_sets_by_size": [
+              246,
+              262,
+              133,
+              26,
+              45
+            ],
+            "saved_model_sha256": "356a69e9fc5b1683c97f6659af6c29a01e197e20f86543571436befd66a7331a"
+          }
+        ]
+      },
+      "three_documents": {
+        "H171": {
+          "kept_sets": 751,
+          "right_together": 475,
+          "share": 0.6325,
+          "wrong_with_a_right_part": 86,
+          "sizes": [
+            265,
+            279,
+            153,
+            28,
+            37
+          ],
+          "sizes_right": [
+            155,
+            177,
+            106,
+            12,
+            25
+          ],
+          "revealed_on_last_call_share": 0.2045,
+          "calls_per_trajectory": 15.33,
+          "kept_share_of_offered": 0.218,
+          "tp": 22,
+          "fp": 23,
+          "fn": 64
+        },
+        "H170": {
+          "kept_sets": 663,
+          "right_together": 349,
+          "share": 0.5264,
+          "wrong_with_a_right_part": 133,
+          "sizes": [
+            118,
+            287,
+            126,
+            44,
+            88
+          ],
+          "sizes_right": [
+            59,
+            178,
+            57,
+            24,
+            31
+          ],
+          "revealed_on_last_call_share": 0.1735,
+          "calls_per_trajectory": 14.75
+        },
+        "H169": {
+          "kept_sets": 778,
+          "right_together": 384,
+          "share": 0.4936,
+          "wrong_with_a_right_part": 160,
+          "sizes": [
+            70,
+            399,
+            184,
+            31,
+            94
+          ],
+          "sizes_right": [
+            28,
+            230,
+            86,
+            17,
+            23
+          ],
+          "revealed_on_last_call_share": 0.0558,
+          "calls_per_trajectory": 18.75
+        },
+        "H167": {
+          "kept_sets": 737,
+          "right_together": 446,
+          "share": 0.6052,
+          "wrong_with_a_right_part": 85,
+          "sizes": [
+            305,
+            278,
+            133,
+            10,
+            20
+          ],
+          "sizes_right": [
+            187,
+            146,
+            92,
+            7,
+            14
+          ],
+          "revealed_on_last_call_share": 0.2608,
+          "calls_per_trajectory": 17.75
+        },
+        "against_H170": {
+          "share_difference": 0.1061,
+          "share_interval": [
+            -0.0067,
+            0.2096
+          ],
+          "right_together_difference": 126,
+          "right_together_interval": [
+            1,
+            247
+          ]
+        }
+      }
+    }
+  }
+]
