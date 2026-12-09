@@ -79,12 +79,8 @@ pub struct SlotAnswers {pub log_condition:Vec<f64>,pub log_evidence:Vec<f64>,pub
 
 struct ScoredProposal {
     sample: ChainSample,
-    fields: Vec<Vec<[Option<ProposalEvent>; CHAIN_FIELDS]>>,
-}
-
-struct ProposalEvent {
-    evidence: FieldEvidence,
-    log_probability: f64,
+    /// Each requested field's log probability under the proposal.
+    fields: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>,
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
@@ -341,8 +337,8 @@ impl ConditionPass {
             let events=missing.iter().map(|&(d,at)|self.proposal_event(d,at.slot,at.field,&sample.documents[d]))
                 .collect::<Vec<_>>();
             let scores=self.score_proposal_events(&missing,&events);
-            for (((d,at),evidence),log_probability) in missing.into_iter().zip(events).zip(scores) {
-                scored.fields[d][at.slot][at.field]=Some(ProposalEvent{evidence,log_probability});
+            for ((d,at),log_probability) in missing.into_iter().zip(scores) {
+                scored.fields[d][at.slot][at.field]=Some(log_probability);
             }
         }
         Ref::map(self.scored.borrow(),|scored|scored.as_ref().expect("a scored proposal"))
@@ -741,54 +737,10 @@ impl ChainCall {
         let mut scores:FieldLogProbabilities=pass.call.counts.iter().map(|&slots|vec![[None;CHAIN_FIELDS];slots]).collect();
         for (document,fields) in requested.iter().enumerate() {
             for &FieldRef{slot,field} in fields {
-                let event=scored.fields[document][slot][field].as_ref().expect("requested proposal score");
-                scores[document][slot][field]=Some(event.log_probability);
+                scores[document][slot][field]=Some(scored.fields[document][slot][field].expect("requested proposal score"));
             }
         }
         scores
-    }
-
-    pub fn dependence(&self,base:&ConditionPass,proposal:&ChainSample,candidates:&[Vec<FieldRef>])->Vec<Vec<f64>> {
-        let call=&base.call;
-        let mut result:Vec<_>=candidates.iter().map(|list|vec![0.0;list.len()]).collect();
-        if candidates.iter().all(Vec::is_empty){return result;}
-        let scored=base.scored_proposal(proposal,candidates);
-        let mut all=base.condition.clone();
-        for (d,list) in candidates.iter().enumerate(){for at in list{
-            let event=scored.fields[d][at.slot][at.field].as_ref().expect("scored dependence candidate");
-            all[d].fields[at.slot][at.field]=event.evidence.clone();
-        }}
-        // Per candidate field, every candidate of it back at its condition: every variant's
-        // partitions from one replacement pass.
-        let fields=(0..CHAIN_FIELDS).filter(|&field|candidates.iter().flatten().any(|at|at.field==field)).collect::<Vec<_>>();
-        let slots=fields.iter().map(|&field|{
-            let mut slots=candidates.iter().flatten().filter(|at|at.field==field).map(|at|at.slot).collect::<Vec<_>>();
-            slots.sort_unstable();
-            slots.dedup();
-            slots
-        }).collect::<Vec<_>>();
-        let banks=base.banks.as_ref().expect("candidate slots have field banks");
-        let reused=std::array::from_fn(|field|(!fields.contains(&field)).then_some(&base.inputs));
-        let joint=call.inputs_with(&all,&base.condition,banks,Some(reused));
-        let intrinsic=call.intrinsic();
-        let forward=likelihood_forward(&joint,&intrinsic,&base.transfer,Some(base.forward.log_normalisers.clone()));
-        let right=backward(&joint,&intrinsic,&base.transfer,&forward,None).empty_beta;
-        let variants=fields.iter().map(|&field|{
-            let mut rest=all.clone();
-            for (d,list) in candidates.iter().enumerate(){for at in list.iter().filter(|at|at.field==field){
-                rest[d].fields[at.slot][field]=base.condition[d].fields[at.slot][field].clone();
-            }}
-            let reused=std::array::from_fn(|f|Some(if f==field {&base.inputs} else {&joint}));
-            call.inputs_with(&rest,&base.condition,banks,Some(reused))
-        }).collect::<Vec<_>>();
-        let (log_z,denominators)=base.replacement_partitions(&forward,&right,&variants,&slots,Some(forward.log_evidence.clone()));
-        for (&field,denom) in fields.iter().zip(&denominators) {
-            for (d,list) in candidates.iter().enumerate(){for (i,at) in list.iter().enumerate().filter(|(_,at)|at.field==field){
-                let alone=scored.fields[d][at.slot][field].as_ref().expect("scored dependence candidate").log_probability;
-                result[d][i]=(log_z[d]-denom[d*call.dims().1+at.slot]-alone).abs();
-            }}
-        }
-        result
     }
 }
 

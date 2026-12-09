@@ -122,7 +122,6 @@ settings=$RUN_DIR/run.json
 options_path=$(jq -er .options "$settings")
 source_dir=$(jq -er .source "$settings")
 max_slots=$(jq -er .validation.max_slots "$settings")
-trajectories=$(jq -er .validation.trajectories "$settings")
 [[ -f $options_path && -f $source_dir/burn.toml && -f $source_dir/cubecl.toml ]] || { status 'run options or backend files missing'; exit 3; }
 status "commit=$COMMIT conversion step=$CONVERSION_STEP; source run is read-only"
 
@@ -242,7 +241,7 @@ if [[ ${#PENDING[@]} -gt 0 ]]; then
     started=$(date +%s.%N)
     setsid timeout --verbose --signal=TERM --kill-after=1 "$remaining" taskset -c "$FAST_CORES" env -C "$KERNELS" \
       RUST_MIN_STACK=16777216 RUST_BACKTRACE=1 DRE_TEST_GPU=1 DRE_COMPONENT_PROFILE=1 \
-      DRE_INTEGRATION_BUNDLE="${CONVERTED[$step]}" DRE_INTEGRATION_OPTIONS="$options_path" DRE_NATIVE54_TRAJECTORIES="$trajectories" \
+      DRE_INTEGRATION_BUNDLE="${CONVERTED[$step]}" DRE_INTEGRATION_OPTIONS="$options_path" \
       DRE_MAX_SLOTS="$max_slots" DRE_MAX_CALLS="$CALL_CEILING" DRE_NATIVE54_DOCUMENTS="$index" \
       "$WORK/bin/library-tests" --ignored --exact --nocapture "$NATIVE54_TEST" > "$RUNNING" 2>&1 &
     CHILD_PID=$!

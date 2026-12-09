@@ -208,7 +208,7 @@ Growth cost (`growth` in the report): each trusted document's calls beside its t
 | gate groups 32 (triplet_head.rs:38) | KEEP FIXED: S2 Table 5. |
 | heads 8, head dim 64, local attention radius 24 | KEEP FIXED: 8064 architecture. |
 | inverse-mask floor 10⁻² (production_triplet.rs:44); Eq. (9) steps, accumulation, momentum 0.9, gate lr 10⁻³ (config.rs:24–36) | KEEP FIXED: S2 Table 5 and Anemone. |
-| network lr 2·10⁻⁴, warm-up 100, final fraction 0.1, weight decay 0.05, β, ε, clip 1.0; soft-mask lr 10⁻² (config.rs:93–104) | KEEP FIXED: lr from S2 Table 5; the rest inherited and recorded as such (plan §A3). |
+| network lr 2·10⁻⁴, warm-up 100 in `OptimizerConfig`'s default and 500 in `ProductionOptions` (the value a fresh production run writes into its config, unless the options file sets it), final fraction 0.1, weight decay 0.05, β, ε, clip 1.0; soft-mask lr 10⁻² (config.rs:93–104) | KEEP FIXED: lr from S2 Table 5; the rest inherited and recorded as such (plan §A3). |
 | initial soft-mask scalars (triplet_head.rs:55) | KEEP FIXED as starting values: S1 App. B.2's rule; learned after. |
 | decoding temperature 0.1, readout trajectories 4, dependence threshold 0.05 (config.rs:155–168) | The temperature was retired with H162 and the dependence threshold on 2026-12-08 with H165: a learned keep network decides which due fields a call keeps. Readout trajectories 4: KEEP FIXED until set from a checkpoint by its stated rule. |
 | span prior width 28 (config.rs:187) | KEEP FIXED pending the owner's rule (plan §A3). |

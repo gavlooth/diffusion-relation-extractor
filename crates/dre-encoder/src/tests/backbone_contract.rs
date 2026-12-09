@@ -7,7 +7,7 @@ use dre_ohc::STREAMS;
 
 use super::{Rng, assert_close, host, layout, random_ids};
 use crate::{
-    EARLY_BANK_STAGE, EncoderConfig, FINAL_BANK_STAGE, OperatorKind, StageOperator, module_count, parameter_shapes,
+    EARLY_BANK_STAGE, EncoderConfig, OperatorKind, STAGE_COUNT, StageOperator, module_count, parameter_shapes,
 };
 
 #[test]
@@ -80,7 +80,7 @@ fn backbone_contract_default_encoder() {
     let mut kept = Vec::new();
     let output = encoder.forward_observed(&ids, &layout, |index, streams| {
         observed.push((index, streams.dims()));
-        if [EARLY_BANK_STAGE - 1, EARLY_BANK_STAGE, EARLY_BANK_STAGE + 1, FINAL_BANK_STAGE].contains(&index) {
+        if [EARLY_BANK_STAGE - 1, EARLY_BANK_STAGE, EARLY_BANK_STAGE + 1, STAGE_COUNT].contains(&index) {
             kept.push(streams.clone());
         }
     });

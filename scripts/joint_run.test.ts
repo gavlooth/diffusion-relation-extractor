@@ -112,7 +112,7 @@ function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown
     first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, environment_pause_seconds: [1, 2, 3], lock_wait_report_seconds: 1,
     frozen_step_report_seconds: 2,
     validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1, hold_seconds: 1000,
-      max_slots: 320, max_calls: 320, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
+      max_slots: 320, max_calls: 320, bootstrap_samples: 10, bootstrap_seed: 1 } }));
   return dir;
 }
 const driver = (dir: string, ...args: string[]) => Bun.spawnSync(['bun', DRIVER, args[0], dir, ...args.slice(1)],

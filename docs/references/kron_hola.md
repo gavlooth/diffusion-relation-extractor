@@ -32,7 +32,7 @@ not a claim that either paper published or validated this integrated system.
 
 ## Native shape and exact layer ordering
 
-Native width is 512, with **four heads in each direction**, key width 32,
+Native width is 640 (`d_model`), with **four heads in each direction**, key width 32,
 value width 64 and convolution width four. Forward and reverse own independent
 projections, convolution taps, recurrent states, cache norms, sinks and blends.
 For each directional document, `raw_q/raw_k/raw_v` are projected, causally
@@ -72,8 +72,8 @@ output = [finished_forward ; realign(finished_reverse)] W_output
 ```
 
 The sigmoid affine output gate precedes value-head RMSNorm. Concatenating
-256+256 then applying one 512→512 projection equals summing two directional
-projections without two redundant width-512 intermediate outputs. Invalid
+256+256 then applying one 512→640 projection equals summing two directional
+projections without two redundant width-640 intermediate outputs. Invalid
 positions are selected to zero before projections/convolutions and after output;
 `NaN * 0` is not a masking contract. Recurrent/cache arithmetic stays FP32.
 
@@ -107,10 +107,9 @@ incorporate the whole document: the network as a whole is not causal.
 Input projection weights and convolution taps use `Normal(0,.02)`. Learned
 erase/write biases start at zero. Output-gate weights start at zero and learned
 biases at 3. HOLA RMS gains start at one, blend logits at -4 and sinks at zero.
-`decay_scale=log(U(0,16))`; dt is log-uniform on [.001,.1] and mapped through
-inverse softplus into `decay_bias`. Shared residual output initialization is
-`Normal(0,.02/sqrt(2*encoder_depth))`. The encoder passes its **actual schedule
-length**, 15 for A4 and 20 for A5, not a fixed donor LM depth.
+`decay_scale=log(U(1,16))` (the code's lower bound is 1, not 0); dt is log-uniform on [.001,.1] and mapped through
+inverse softplus into `decay_bias`. The shared output projection starts at `Normal(0,.02)` with no depth scaling: the code
+takes no encoder depth, so the earlier `Normal(0,.02/sqrt(2*encoder_depth))` rule is not implemented.
 
 Native schedules are `LWNKFHWNKFHWNKF` and `LWNKFHWNKFKHHWNKFKHF`; shared
 configuration is `kron_hola`. Non-mixer names and initialization order remain
@@ -146,9 +145,9 @@ Shape-compatible old projections alone do not justify transfer.
 
 | Relative parameter, under each of `forward` and `reverse` | Native shape |
 | --- | --- |
-| `q.weight`, `k.weight`, `decay.weight` | [512,128] each |
-| `v.weight`, `output_gate.weight` | [512,256] each |
-| `erase.weight`, `write.weight` | [512,4] each |
+| `q.weight`, `k.weight`, `decay.weight` | [640,128] each |
+| `v.weight`, `output_gate.weight` | [640,256] each |
+| `erase.weight`, `write.weight` | [640,4] each |
 | `erase.bias`, `write.bias` | [4] each |
 | `output_gate.bias` | [256] |
 | `q_conv`, `k_conv` | [4,128] each |
@@ -159,7 +158,7 @@ Shape-compatible old projections alone do not justify transfer.
 | `cache.q_norm.gamma`, `cache.k_norm.gamma` | [32] each |
 | `cache.gate`, `cache.sink` | [4] each |
 
-One shared `output.weight:[512,512]` has no bias. The importer drops the old
+One shared `output.weight:[512,640]` has no bias. The importer drops the old
 `Gdn2` subtrees rather than converting any projection, gate, memory or moment.
 The same extended import retains every otherwise unchanged non-mixer
 value/ID/moment/clock, except declared circuit/terminal drops, Fact/energy row

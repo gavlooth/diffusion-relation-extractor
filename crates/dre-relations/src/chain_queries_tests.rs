@@ -674,7 +674,7 @@ fn wave4a_sampled_event_scores_skip_padding_only_calls_cpu() {
 }
 
 #[test]
-fn selected_proposal_scores_reuse_cached_events_for_dependence_cpu() {
+fn selected_proposal_scores_reuse_cached_events_cpu() {
     let (call,condition)=program_case(1);
     let pass=call.condition_pass(&condition);
     let draw=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
@@ -694,10 +694,6 @@ fn selected_proposal_scores_reuse_cached_events_for_dependence_cpu() {
     requested[document].push(FieldRef{slot,field});
     let selected=call.proposal_log_probabilities_for_fields(&pass,&draw,&requested);
     assert_eq!(readbacks()-before,1);
-    let before=readbacks();
-    let delta=call.dependence(&pass,&draw,&requested);
-    assert_eq!(readbacks()-before,1,"dependence reads both partitions together");
-    assert_eq!(delta[document].len(),1);
 
     let full=call.proposal_log_probabilities(&pass,&draw);
     assert_eq!(selected[document][slot][field],full[document][slot][field]);
@@ -708,7 +704,7 @@ fn selected_proposal_scores_reuse_cached_events_for_dependence_cpu() {
 }
 
 #[test]
-fn wave4a_sampled_event_scores_and_dependence_match_dense_alias_laws_cpu() {
+fn wave4a_sampled_event_scores_match_dense_alias_laws_cpu() {
     let device=Device::cpu();
     device.seed(41);
     let (context,reference,mut heads)=packed_alias_case(&device);
@@ -775,28 +771,6 @@ fn wave4a_sampled_event_scores_and_dependence_match_dense_alias_laws_cpu() {
             }
         }
         assert_eq!(actual[0][1],[actual[0][1][RELATION];CHAIN_FIELDS],"EMPTY endpoint scores are relation mass");
-
-        let candidates=vec![vec![FieldRef{slot:0,field:1},FieldRef{slot:1,field:RELATION},FieldRef{slot:1,field:2}],
-            vec![FieldRef{slot:0,field:1},FieldRef{slot:1,field:4}]];
-        let before=readbacks();
-        let delta=call.dependence(&pass,&draw,&candidates);
-        assert_eq!(readbacks()-before,1,"dependence reads joint and replacement partitions together");
-        let mut joint=pass.condition.clone();
-        for (d,fields) in candidates.iter().enumerate() {
-            for at in fields {joint[d].fields[at.slot][at.field]=raw_event(d,at.slot,at.field);}
-        }
-        let joint_mass=host(ConditionPass::new(pass.call.clone(),&joint,&pass.condition).forward.log_evidence);
-        for (d,fields) in candidates.iter().enumerate() {
-            for (i,at) in fields.iter().enumerate() {
-                let mut rest=joint.clone();
-                rest[d].fields[at.slot][at.field]=pass.condition[d].fields[at.slot][at.field].clone();
-                let rest_mass=host(ConditionPass::new(pass.call.clone(),&rest,&pass.condition).forward.log_evidence);
-                let alone=dense_proposal_probability(&pass,d,at.slot,at.field,&raw_event(d,at.slot,at.field));
-                let expected=(joint_mass[d]-rest_mass[d]-alone).abs();
-                near(&[delta[d][i] as f32],&[expected as f32],"drawn dependence");
-                assert_eq!(delta[d][i]<0.05,expected<0.05,"strict reveal threshold at the incumbent setting");
-            }
-        }
         uniforms.documents[0][1+11]=0.55;
         uniforms.documents[0][1+12]=0.1;
         let other_draw=call.sample(&pass,&uniforms);
@@ -806,30 +780,6 @@ fn wave4a_sampled_event_scores_and_dependence_match_dense_alias_laws_cpu() {
         assert_eq!(readbacks()-before,1,"a new draw replaces the cached scores");
         assert_eq!(other_scores[0][0][1],actual[0][0][1],"both aliases score the same raw event");
     }
-}
-
-/// Dependence agrees with contracting each replacement through the whole chain.
-#[test]
-fn dependence_equals_whole_chain_references_cpu(){
-    let (call,condition)=program_case(1);
-    let pass=call.condition_pass(&condition);
-    let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
-    let candidates=vec![vec![FieldRef{slot:0,field:2},FieldRef{slot:2,field:RELATION},FieldRef{slot:1,field:1}],
-        vec![FieldRef{slot:0,field:RELATION},FieldRef{slot:0,field:4}],vec![FieldRef{slot:1,field:2},FieldRef{slot:2,field:3}]];
-    let dependence=call.dependence(&pass,&sample,&candidates);
-    let mut all=condition.clone();
-    for (d,list) in candidates.iter().enumerate() {for at in list {all[d].fields[at.slot][at.field]=pass.proposal_event(d,at.slot,at.field,&sample.documents[d]);}}
-    let joint=ConditionPass::new(pass.call.clone(),&all,&condition);
-    let log_z=values(joint.forward.log_evidence.clone());
-    for (d,list) in candidates.iter().enumerate() {for (i,at) in list.iter().enumerate() {
-        let mut rest=all.clone();
-        for (e,others) in candidates.iter().enumerate() {for other in others.iter().filter(|other|other.field==at.field) {
-            rest[e].fields[other.slot][at.field]=condition[e].fields[other.slot][at.field].clone();
-        }}
-        let denominator=whole_chain(&joint,&pass.call.inputs(&rest,&condition),at.slot)[d];
-        let alone=dense_proposal_probability(&pass,d,at.slot,at.field,&all[d].fields[at.slot][at.field]) as f32;
-        near(&[dependence[d][i] as f32],&[(log_z[d]-denominator-alone).abs()],&format!("dependence of ({d},{},{})",at.slot,at.field));
-    }}
 }
 
 /// The toy's mass in f64 summed over its sequences inside `evidence` and accepted by `keep`.
@@ -1176,7 +1126,7 @@ fn alias_cases()->Vec<(&'static str,Vec<ChainEvidence>,Vec<ChainEvidence>)> {
 /// Every quantity alias-set leaves reach, labelled, under the path `ALIAS_PROGRAMS` selects, at
 /// decoding temperature `temperature` (below 1 the relation leaf is split: EMPTY against a fact at
 /// temperature 1): the event NLL and log Z with every input's gradient, the own posterior (log Z,
-/// relation and alias laws), the held relation laws, scores and dependence; and `seeds` draws.
+/// relation and alias laws), the held relation laws and scores; and `seeds` draws.
 fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvidence],temperature:f32,seeds:u64)->(Vec<(String,Vec<f32>)>,Vec<ChainSample>) {
     fn grad<const D:usize>(tensor:&Tensor<D>,grads:&burn::tensor::Gradients)->Vec<f32> {
         tensor.grad(grads).map(values).unwrap_or_else(||vec![0.0;tensor.dims().iter().product()])
@@ -1228,15 +1178,12 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
     let proposals=plain.proposal_log_probabilities(&pass,&draws[0]);
     let flat=|rows:&Vec<Vec<[Option<f64>;CHAIN_FIELDS]>>|rows.iter().flatten().flatten().map(|v|v.map_or(-1e9,|v|v as f32)).collect::<Vec<_>>();
     out.push(("confidence".into(),flat(&proposals)));
-    let candidates=vec![vec![FieldRef{slot:2,field:2},FieldRef{slot:1,field:RELATION}],
-        vec![FieldRef{slot:1,field:RELATION},FieldRef{slot:0,field:4}],vec![FieldRef{slot:0,field:3},FieldRef{slot:2,field:RELATION}]];
-    out.push(("dependence".into(),plain.dependence(&pass,&draws[0],&candidates).into_iter().flatten().map(|v|v as f32).collect()));
     (out,draws)
 }
 
 /// Alias sets in plain slots, read through their exact leaves, equal the slot programs they took
 /// before (`ALIAS_PROGRAMS`) at temperature 1 and at the decoding temperature 0.1, to 1e-5 (byte-law
-/// gradients to 1e-5/γ): values, gradients, posteriors, scores and dependence; the same
+/// gradients to 1e-5/γ): values, gradients, posteriors and scores; the same
 /// seeds give the same draws, and every draw stays inside its alias sets.
 fn alias_leaves_equal_alias_programs(device:&Device) {
     fn under<T>(old:bool,run:impl FnOnce()->T)->T {
@@ -1332,7 +1279,7 @@ fn single_operation_timings_gpu(){
         bench("backward_sweep_differentiating",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{posterior:false,flows:false}));});
         // c. one posterior as own_posterior keeps it, read as field marginals.
         bench("posterior",d,q,d*s2,&mut ||{let posterior=call.evidence_posterior(&condition);let _=call.field_marginals(&posterior);});
-        // d. replacement partitions (all Q slots), scores and dependence.
+        // d. replacement partitions (all Q slots) and scores.
         let pass=call.condition_pass(&condition);
         let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
         let per_pass=(GATED_ELEMENTS/(d*s2)).max(1).min(q);
@@ -1341,8 +1288,6 @@ fn single_operation_timings_gpu(){
             let _=pass.replacement_partitions(&pass.forward,pass.right(),&[call.inputs(&condition,&condition)],&slots,None);
         });
         bench("scores",d,q,per_pass*d*s2,&mut ||{let _=call.proposal_log_probabilities(&pass,&sample);});
-        let candidates=vec![(0..q).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field})).collect::<Vec<_>>();d];
-        bench("dependence",d,q,per_pass*d*s2,&mut ||{let _=call.dependence(&pass,&sample,&candidates);});
         // e. the joint draw with its host read.
         bench("joint_draw",d,q,d*s2,&mut ||{let _=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));});
     }}
@@ -1350,7 +1295,7 @@ fn single_operation_timings_gpu(){
 
 /// The single-operation cells of one size (DRE_OPBENCH_CELL="D,Q", default "4,32"; the production
 /// circuit size as in `single_operation_timings_gpu`): forward sweep, backward sweep with and
-/// without derivatives, posterior, scores and dependence. Per cell one warm-up, then five timed
+/// without derivatives, posterior and scores. Per cell one warm-up, then five timed
 /// repetitions between device synchronizations, with tensor operations and fusion blocks per
 /// repetition and a digest of the output (its count, sum and sum of squares), so fusion settings
 /// can be compared on identical outputs. One JSON line per cell.
@@ -1395,6 +1340,4 @@ fn fusion_setting_cells_gpu(){
     let pass=call.condition_pass(&condition);
     let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
     run("scores",&mut ||call.proposal_log_probabilities(&pass,&sample).into_iter().flatten().flatten().flatten().collect());
-    let candidates=vec![(0..q).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field})).collect::<Vec<_>>();d];
-    run("dependence",&mut ||call.dependence(&pass,&sample,&candidates).into_iter().flatten().collect());
 }

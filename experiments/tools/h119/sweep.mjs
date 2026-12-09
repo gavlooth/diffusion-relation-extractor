@@ -111,9 +111,9 @@ if (command === 'run') {
 if (command === 'hold') {
   const { GPU_ENV } = await import(join(settings.source, 'experiments/tools/runner.mjs'));
   const granted = Date.now(); const deadline = granted + HOLD_SECONDS * 1000;
-  const { max_slots, max_calls, trajectories } = settings.validation;
+  const { max_slots, max_calls } = settings.validation;
   const base = { ...process.env, ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
-    DRE_INTEGRATION_OPTIONS: settings.options, DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_MAX_SLOTS: String(max_slots), DRE_MAX_CALLS: String(max_calls) };
+    DRE_INTEGRATION_OPTIONS: settings.options, DRE_MAX_SLOTS: String(max_slots), DRE_MAX_CALLS: String(max_calls) };
   const journal = [];
   // One document of one bundle, its own process and timer as in the driver; false when the hold's time is over.
   const one = (bundle, index, dir) => {

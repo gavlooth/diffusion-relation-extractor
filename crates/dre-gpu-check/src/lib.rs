@@ -1,6 +1,9 @@
 //! Simplification E21 (coverage boundary): these ignored device diagnostics cover generic math,
 //! dispatch, BF16 support and SwiGLU autodiff, not encoder/attention-kernel admission.
 //! Component-specific attention and encoder regressions live in their own crates.
+//! Nothing depends on this crate. It stays because `vendor/burn-cubecl/PATCHES.md` and
+//! `vendor/burn-cubecl-fusion/PATCHES.md` name its `arange` and `fused_select` test targets as
+//! the hand-run CUDA regressions of the vendored backend fixes the model runs on.
 
 #[cfg(test)]
 mod tests {

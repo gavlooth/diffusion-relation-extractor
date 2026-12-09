@@ -156,7 +156,7 @@ Each step weights a fresh encoder-conditioned circuit:
 
 `log L_f(v)=κ_fρ_f[Z_f(v)−(1−e)U_f(v)]` for endpoint/byte components.
 
-The positive strengths are `κ=9·sigmoid(raw)`, initially3. `U_tok` and `U_byte` are marginals of the same uniform joint over legal token/byte pairs, including legal positive NONE. Ignorance and exact EMPTY send no endpoint evidence. Endpoint factors apply only to positive relations; weighted event probabilities use the corresponding weighted partition. Never multiply previous posteriors into the new circuit. These kernels and visibility are task adaptations, not paper equations.
+The positive strengths are `κ=9·sigmoid(raw−c)` with `c=ln(9/ln 2−1)`, so the raw value 0 gives κ = ln 2 ≈ 0.69, the value softplus(0) takes (the cap keeps κ from growing until soft evidence excludes). `U_tok` and `U_byte` are marginals of the same uniform joint over legal token/byte pairs, including legal positive NONE. Ignorance and exact EMPTY send no endpoint evidence. Endpoint factors apply only to positive relations; weighted event probabilities use the corresponding weighted partition. Never multiply previous posteriors into the new circuit. These kernels and visibility are task adaptations, not paper equations.
 ### Reverse and proposals
 
 Start unsupplied fields hidden. Run K=4 steps and update `Z←(1−η)Z+ηẐ`, `η=0.5`, only between steps. Recompute visibility from state; do not turn predictions into absorbing supplied values. The final circuit is conditioned on the preceding state, so a final unused advance is unnecessary.

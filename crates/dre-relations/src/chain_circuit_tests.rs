@@ -750,25 +750,16 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
 }
 
 #[test]
-fn conditional_scores_and_dependence_match_enumeration(){
+fn conditional_scores_match_enumeration(){
     let toy=Toy::random(974,3,2,2,3,1,true);let call=toy.call(&device());let mut condition=ChainEvidence::hidden(3);
     condition.fields[1][0]=values(&[0]);let pass=call.condition_pass(&[condition.clone()]);
     let draw=call.sample(&pass,&ChainUniforms::from_seed(5,call.documents()));
     let proposal=call.proposal_log_probabilities(&pass,&draw);let denominator=toy.tree_log_mass(&condition,&condition);
-    let mut candidates=Vec::new();
     for slot in 0..3 {for field in 0..5 {
         if condition.fields[slot][field]!=FieldEvidence::Hidden {continue;}
-        let at=FieldRef {slot,field};candidates.push(at);let mut event=condition.clone();event.fields[slot][field]=values(&[draw.documents[0].facts[slot][field]]);
+        let mut event=condition.clone();event.fields[slot][field]=values(&[draw.documents[0].facts[slot][field]]);
         close(proposal[0][slot][field].unwrap(),toy.tree_log_mass(&event,&condition)-denominator);
     }}
-    let delta=call.dependence(&pass,&draw,&[candidates.clone()]);let mut all=condition.clone();
-    for at in &candidates {all.fields[at.slot][at.field]=values(&[draw.documents[0].facts[at.slot][at.field]]);}
-    for (i,at) in candidates.iter().enumerate(){
-        let mut rest=all.clone();rest.fields[at.slot][at.field]=FieldEvidence::Hidden;
-        let mut alone=condition.clone();alone.fields[at.slot][at.field]=all.fields[at.slot][at.field].clone();
-        let expected=((toy.tree_log_mass(&all,&condition)-toy.tree_log_mass(&rest,&condition))-(toy.tree_log_mass(&alone,&condition)-denominator)).abs();
-        close(delta[0][i],expected);
-    }
 }
 
 #[test]
@@ -966,22 +957,12 @@ fn raw_byte_conditional_sampling_matches_independent_enumeration() {
                 let denominator=toy.tree_mass(&condition,&condition).ln();
                 let candidates=(0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden)
                     .map(|field|FieldRef {slot:0,field}).collect::<Vec<_>>();
-                let mut all=condition.clone();
                 for at in &candidates {
                     let exact=if at.field==0 {FieldEvidence::Values(vec![tuple[0]])}
                         else if tuple[0]==0 {FieldEvidence::Values(vec![2])}
                         else {FieldEvidence::EndpointValues(vec![RawToy::point(tuple[at.field])])};
-                    let mut event=condition.clone();event.fields[0][at.field]=exact.clone();
+                    let mut event=condition.clone();event.fields[0][at.field]=exact;
                     close(scores[0][0][at.field].unwrap(),toy.tree_mass(&event,&condition).ln()-denominator);
-                    all.fields[0][at.field]=exact;
-                }
-                let dependence=call.dependence(&pass,&draw,&[candidates.clone()]);
-                for (index,at) in candidates.iter().enumerate() {
-                    let mut rest=all.clone();rest.fields[0][at.field]=FieldEvidence::Hidden;
-                    let mut alone=condition.clone();alone.fields[0][at.field]=all.fields[0][at.field].clone();
-                    let expected=((toy.tree_mass(&all,&condition).ln()-toy.tree_mass(&rest,&condition).ln())
-                        -(toy.tree_mass(&alone,&condition).ln()-denominator)).abs();
-                    close(dependence[0][index],expected);
                 }
             }
             for field in 0..5 {histograms[field][tuple[field]]+=1;}

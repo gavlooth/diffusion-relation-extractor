@@ -2,14 +2,14 @@
 //!
 //! ```text
 //! input_ids [B,T] (read only)
-//!   -> FactorizedEmbedding  [V,256] lookup, 256->512 projection
-//!   -> StreamInit           [B,T,4,512]
+//!   -> FactorizedEmbedding  [V,256] lookup, 256->640 projection
+//!   -> StreamInit           [B,T,4,640]
 //!   -> Backbone15           A4: 15 blocks; explicit A5 import: 20 spread blocks
-//!        -> RelayStreamInit [documents,16,4,512] (one relay bank per document)
+//!        -> RelayStreamInit [documents,16,4,640] (one relay bank per document)
 //!        H blocks read/write both stream banks through oHC;
 //!        other blocks leave relay state unchanged
-//!        after block 5: H_early [B,T,512]
-//!        after the last block: H_final [B,T,512], relays_final [documents,16,4,512]
+//!        after block 5: H_early [B,T,640]
+//!        after the last block: H_final [B,T,640], relays_final [documents,16,4,640]
 //! ```
 //!
 //! Operators: `L` local attention, `H` local + global relay sparse attention, `W` dynamic wavelet,
@@ -24,7 +24,7 @@ mod schedule;
 mod swiglu;
 
 pub use backbone::{
-    Backbone15, Backbone15Config, BackboneOutput, BackboneStage, EARLY_BANK_STAGE, FINAL_BANK_STAGE,
+    Backbone15, Backbone15Config, BackboneOutput, BackboneStage, EARLY_BANK_STAGE,
     BlockOperatorConfig, StageOperator,
 };
 pub use embedding::{FactorizedEmbedding, FactorizedEmbeddingConfig};

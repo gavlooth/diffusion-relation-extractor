@@ -15,12 +15,9 @@
 //! 4. **Orthogonalized Grassmann Delta Rule** for paired value frames `V^{(m)} in R^{r x k}`,
 //!    solving the tiny `k x k` Gram ridge system `(K_m + lambda I_k)^{-1}` so up to `k` orthogonal
 //!    keys per subspace bind cleanly without `1/C` dilution and cleanly overwrite updated entity states.
-//! 5. **Local `Gr(2, r)` Plucker binding + intra-chunk `Gr(1, r)` chordal kernel (`cos^4 theta`)**
-//!    for exact short-range binding (`< chunk_size`) with zero `exp` softmax and `O(L * C)` cost.
 //!
-//! Exposes both `forward_causal` (chunked `O(L)` sequence flow for autoregressive / associative-recall
-//! tasks and `diffusion-llm`) and `forward_bidirectional` (2-step geodesic set flow for masked
-//! diffusion slots in `TripletDenoiser`).
+//! Exposes `forward_bidirectional`: the 2-step geodesic set flow over the masked diffusion slots
+//! of `TripletDenoiser`.
 
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -61,9 +58,6 @@ pub struct GrassmannFlowConfig {
     /// Dimension `k` of each subspace on `Gr(k, r)`.
     #[config(default = 8)]
     pub rank: usize,
-    /// Chunk length `C` for causal chunked subspace transport.
-    #[config(default = 32)]
-    pub chunk_size: usize,
     /// When `true`, initializes the residual output projection to zero so a newly added layer
     /// starts as an exact identity (ideal for measuring single-layer contribution in a trained model).
     #[config(default = false)]
@@ -71,10 +65,6 @@ pub struct GrassmannFlowConfig {
     /// Arithmetic precision for dense projections (manifold math always stays FP32).
     #[config(default = "Precision::Fp32")]
     pub precision: Precision,
-    /// Include causal-only local Plucker / decay / chordal parameters (524,868 params at width 512).
-    /// Bidirectional `GrassmannFlow` leaves this `false` so zero dead parameters are allocated (H147).
-    #[config(default = false)]
-    pub causal: bool,
 }
 
 impl GrassmannFlowConfig {
@@ -90,8 +80,6 @@ impl GrassmannFlowConfig {
             self.rank,
             head_dim
         );
-        assert_eq!(head_dim % 2, 0, "head_dim must be even for local Plucker coordinate pairs");
-        assert!(self.chunk_size > 0, "chunk_size must be positive");
 
         let output = if self.zero_init_output {
             LinearConfig::new(3 * self.hidden, self.hidden)
@@ -100,19 +88,6 @@ impl GrassmannFlowConfig {
         } else {
             LinearConfig::new(3 * self.hidden, self.hidden).init(device)
         };
-
-        let causal = self.causal.then(|| CausalPluckerParams {
-            // Local Plucker 2-plane projection ([dot, wedge, prev_shift]: 2D -> D).
-            local_plucker_proj: LinearConfig::new(2 * self.hidden, self.hidden)
-                .with_initializer(Initializer::Normal { mean: 0.0, std: 0.02 })
-                .init(device),
-            // Learned retention decay gamma_m = sigmoid(raw) in (0, 1) for value subspace V^{(m)}.
-            value_decay: Initializer::Constant { value: 3.0 }
-                .init([self.heads, self.subspaces], device),
-            // Per-head mixing gate between cross-chunk Grassmann flow and intra-chunk Gr(1, r) chordal kernel.
-            local_chordal_gate: Initializer::Constant { value: 0.0 }
-                .init([self.heads], device),
-        });
 
         GrassmannFlow {
             norm: RmsNormConfig::new(self.hidden).init(device),
@@ -137,28 +112,18 @@ impl GrassmannFlowConfig {
             // Learned geodesic step size eta_m = sigmoid(raw) in (0, 1) for Cayley Plucker retraction.
             retract_step: Initializer::Constant { value: -0.5 }
                 .init([self.heads, self.subspaces], device),
-            // Learned part of lambda_m for the k x k Gram solve. Each flow adds its ridge floor.
+            // Learned part of lambda_m for the k x k Gram solve. The flow adds its ridge floor.
             delta_ridge: Initializer::Constant { value: -2.0 }
                 .init([self.heads, self.subspaces], device),
-            causal,
             // Output readout combining [z_parallel, z_orthogonal, y_subspace] (3D -> D).
             output,
             heads: self.heads,
             head_dim,
             subspaces: self.subspaces,
             rank: self.rank,
-            chunk_size: self.chunk_size,
             mixed: self.precision == Precision::Bf16Mixed,
         }
     }
-}
-
-/// Causal-only parameters omitted from bidirectional `GrassmannFlow` (H147).
-#[derive(Module, Debug)]
-pub struct CausalPluckerParams {
-    pub local_plucker_proj: Linear,
-    pub value_decay: Param<Tensor<2>>,
-    pub local_chordal_gate: Param<Tensor<1>>,
 }
 
 #[derive(Module, Debug)]
@@ -173,13 +138,11 @@ pub struct GrassmannFlow {
     pub subspace_bias: Param<Tensor<2>>,
     pub retract_step: Param<Tensor<2>>,
     pub delta_ridge: Param<Tensor<2>>,
-    pub causal: Option<CausalPluckerParams>,
     pub output: Linear,
     heads: usize,
     head_dim: usize,
     subspaces: usize,
     rank: usize,
-    chunk_size: usize,
     mixed: bool,
 }
 
@@ -253,7 +216,7 @@ fn invert_spd_batched(a: Tensor<4>, eye: Tensor<4>) -> Tensor<4> {
 pub fn cayley_retract(u: Tensor<4>, delta: Tensor<4>, eta: Tensor<4>) -> Tensor<4> {
     let [n, m, _r, k] = u.dims();
     let device = u.device();
-    // Enforce exact horizontality U^T Delta = 0 (eliminates FP32 drift across chunks).
+    // Enforce exact horizontality U^T Delta = 0 (removes FP32 drift).
     let ut_delta = u.clone().swap_dims(2, 3).matmul(delta.clone()); // [N, M, k, k]
     let delta_h = delta - u.clone().matmul(ut_delta);
     // Geodesic trust-region scaling so ||Delta_eff||_F < 1 and 1/4 eta^2 ||G||_2 <= 0.25.
@@ -334,254 +297,6 @@ impl GrassmannFlow {
         // Partition r columns into M mutually orthogonal k-subspaces: [H, r, M, k] -> [H, M, r, k].
         q.reshape([self.heads, self.head_dim, self.subspaces, self.rank])
             .swap_dims(1, 2)
-    }
-
-    /// Local causal `Gr(2, r)` Plucker geometric binding between `(x_{t-1}, x_t)` on learned
-    /// coordinate pairs `(a_i, b_i)` and `(c_i, d_i)`: emits `(dot, signed_area)` per pair.
-    fn local_plucker_bind_causal(&self, z: Tensor<3>) -> Tensor<3> {
-        let [b, l, d] = z.dims();
-        if l <= 1 {
-            return z;
-        }
-        let device = z.device();
-        let zero = Tensor::<3>::zeros([b, 1, d], &device);
-        let prev = Tensor::cat(vec![zero, z.clone().slice([0..b, 0..(l - 1), 0..d])], 1);
-        let half = d / 2;
-        let a = z.clone().slice([0..b, 0..l, 0..half]);
-        let b_coord = z.clone().slice([0..b, 0..l, half..d]);
-        let c = prev.clone().slice([0..b, 0..l, 0..half]);
-        let d_coord = prev.clone().slice([0..b, 0..l, half..d]);
-        let dot = a.clone() * c.clone() + b_coord.clone() * d_coord.clone();
-        let wedge = a * d_coord - b_coord * c;
-        let geom = Tensor::cat(vec![dot, wedge, prev], 2);
-        let causal = self.causal.as_ref().expect("forward_causal requires GrassmannFlowConfig::with_causal(true)");
-        z + project(&causal.local_plucker_proj, geom, self.mixed)
-    }
-
-    /// Causal chunked Multi-Subspace Grassmann Flow (`O(L)` time & memory, zero host syncs).
-    pub fn forward_causal(&self, x: Tensor<3>) -> Tensor<3> {
-        self.forward_causal_inner(x, false).0
-    }
-
-    /// Causal chunked Multi-Subspace Grassmann Flow returning measured geometric invariants.
-    pub fn forward_causal_with_invariants(&self, x: Tensor<3>) -> (Tensor<3>, GrassmannInvariants) {
-        let (out, inv) = self.forward_causal_inner(x, true);
-        (out, inv.expect("invariants requested"))
-    }
-
-    fn forward_causal_inner(&self, x: Tensor<3>, record_invariants: bool) -> (Tensor<3>, Option<GrassmannInvariants>) {
-        let [b, l, d] = x.dims();
-        let device = x.device();
-        let h = self.heads;
-        let r = self.head_dim;
-        let m = self.subspaces;
-        let k = self.rank;
-        let n = b * h;
-
-        let normed = self.norm.forward(x.clone());
-        // Separate read (q) and write (k) maps into the same Grassmann ambient space R^r,
-        // with local causal Gr(2, r) Plucker binding on the write key so adjacent (key, val)
-        // pairs bind into a single 2-plane before entering the evolving k-subspaces.
-        let q_raw = project(&self.query_proj, normed.clone(), self.mixed);
-        let k_raw = self.local_plucker_bind_causal(project(&self.key_proj, normed.clone(), self.mixed));
-        let v_raw = project(&self.value_proj, normed.clone(), self.mixed);
-        let alpha_all = sigmoid(project(&self.write_gate, normed, self.mixed))
-            .swap_dims(1, 2)
-            .reshape([n, l, 1]); // [B*H, L, 1]
-
-        // Reshape to [B*H, L, r] and unit-normalize queries & keys onto Gr(1, r).
-        let q_all = q_raw
-            .reshape([b, l, h, r])
-            .swap_dims(1, 2)
-            .reshape([n, l, r]);
-        let q_hat = q_all.clone() / (q_all.powf_scalar(2.0).sum_dim(2) + EPS).sqrt();
-        let k_all = k_raw
-            .reshape([b, l, h, r])
-            .swap_dims(1, 2)
-            .reshape([n, l, r]);
-        let k_hat = k_all.clone() / (k_all.powf_scalar(2.0).sum_dim(2) + EPS).sqrt();
-        let v_all = v_raw
-            .reshape([b, l, h, r])
-            .swap_dims(1, 2)
-            .reshape([n, l, r]);
-
-        // Initial mutually orthogonal subspaces U_0: [B*H, M, r, k], value frames V_0 = 0.
-        let u0 = self
-            .initial_frames()
-            .reshape([1, h, m, r, k])
-            .expand([b, h, m, r, k])
-            .reshape([n, m, r, k]);
-        let mut u = u0;
-        let mut v_state = Tensor::<4>::zeros([n, m, r, k], &device);
-
-        // Broadcast learned per-(head, subspace) scalars to [B*H, ...].
-        let temp = softplus(self.subspace_temp.val(), 1.0)
-            .reshape([1, h, 1, m])
-            .expand([b, h, 1, m])
-            .reshape([n, 1, m]);
-        let bias = self
-            .subspace_bias
-            .val()
-            .reshape([1, h, 1, m])
-            .expand([b, h, 1, m])
-            .reshape([n, 1, m]);
-        let eta = sigmoid(self.retract_step.val())
-            .reshape([1, h, m, 1, 1])
-            .expand([b, h, m, 1, 1])
-            .reshape([n, m, 1, 1]);
-        let causal = self.causal.as_ref().expect("forward_causal requires GrassmannFlowConfig::with_causal(true)");
-        let gamma = sigmoid(causal.value_decay.val())
-            .reshape([1, h, m, 1, 1])
-            .expand([b, h, m, 1, 1])
-            .reshape([n, m, 1, 1]);
-        let ridge = (softplus(self.delta_ridge.val(), 1.0) + 0.1)
-            .reshape([1, h, m, 1, 1])
-            .expand([b, h, m, 1, 1])
-            .reshape([n, m, 1, 1]);
-        let local_gate = sigmoid(causal.local_chordal_gate.val())
-            .reshape([1, h, 1, 1])
-            .expand([b, h, 1, 1])
-            .reshape([n, 1, 1]);
-
-        let eye_k = Tensor::<2>::eye(k, &device)
-            .reshape([1, 1, k, k])
-            .expand([n, m, k, k]);
-
-        let mut par_chunks = Vec::new();
-        let mut orth_chunks = Vec::new();
-        let mut val_chunks = Vec::new();
-        let mut cos2_chunks = Vec::new();
-
-        let mut start = 0;
-        while start < l {
-            let end = (start + self.chunk_size).min(l);
-            let c_len = end - start;
-            let q_c = q_hat.clone().slice([0..n, start..end, 0..r]); // [N, C, r]
-            let k_c = k_hat.clone().slice([0..n, start..end, 0..r]); // [N, C, r]
-            let v_c = v_all.clone().slice([0..n, start..end, 0..r]); // [N, C, r]
-            let alpha_c = alpha_all.clone().slice([0..n, start..end, 0..1]); // [N, C, 1]
-
-            // --- 1. Read from strictly causal prefix subspaces (U_b, V_b) using query q_c ---
-            // Project q_c onto all M subspaces in one GEMM: [N, C, r] @ [N, r, M*k] -> [N, C, M, k]
-            let u_flat = u.clone().swap_dims(1, 2).reshape([n, r, m * k]);
-            let q_coords = q_c.clone().matmul(u_flat.clone()).reshape([n, c_len, m, k]);
-            // Intrinsic principal-angle squared cosine: ||U^{(m)T} q_t||^2 in [0, 1].
-            let q_cos2 = q_coords.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3); // [N, C, M]
-            let pi_q = softmax(q_cos2.clone() * temp.clone() + bias.clone(), 2); // [N, C, M]
-
-            if record_invariants {
-                cos2_chunks.push((pi_q.clone() * q_cos2).sum_dim(2)); // [N, C, 1]
-            }
-
-            // Weighted coordinates per subspace: pi_{t,m} * c_{t,m} -> [N, C, M*k]
-            let w_coords = (q_coords * pi_q.unsqueeze_dim::<4>(3)).reshape([n, c_len, m * k]);
-            // z_parallel = sum_m pi_{t,m} U^{(m)} c_{t,m} = w_coords @ U_flat^T
-            let u_flat_t = u_flat.clone().swap_dims(1, 2); // [N, M*k, r]
-            let z_par = w_coords.clone().matmul(u_flat_t); // [N, C, r]
-            let z_orth = q_c.clone() - z_par.clone(); // [N, C, r]
-
-            // Bound value readout from prefix subspaces: y_prefix = sum_m pi_{t,m} V^{(m)} c_{t,m}
-            let v_flat_t = v_state
-                .clone()
-                .swap_dims(1, 2)
-                .reshape([n, r, m * k])
-                .swap_dims(1, 2); // [N, M*k, r]
-            let y_prefix = w_coords.matmul(v_flat_t); // [N, C, r]
-
-            // --- 2. Intra-chunk Gr(1, r) chordal kernel (strictly causal s < t, zero softmax/exp) ---
-            // Intrinsic Gr(1, r) similarity: cos^4 theta(q_t, k_s) * alpha_s, with null partner +1.
-            let y_local = if c_len > 1 {
-                let dots = q_c.matmul(k_c.clone().swap_dims(1, 2)); // [N, C, C]
-                let chordal = dots.powf_scalar(2.0).powf_scalar(2.0); // cos^4 theta
-                // Gate source positions by their write velocity alpha_s.
-                let alpha_src = alpha_c.clone().swap_dims(1, 2); // [N, 1, C]
-                let tril = Tensor::<2>::ones([c_len, c_len], &device)
-                    .tril(-1)
-                    .reshape([1, c_len, c_len])
-                    .expand([n, c_len, c_len]);
-                let masked = chordal * tril * alpha_src;
-                let denom = masked.clone().sum_dim(2) + 1.0; // null partner = 1.0
-                (masked / denom).matmul(v_c.clone())
-            } else {
-                Tensor::<3>::zeros([n, c_len, r], &device)
-            };
-
-            let y_total = y_prefix + y_local * local_gate.clone();
-
-            par_chunks.push(z_par);
-            orth_chunks.push(z_orth);
-            val_chunks.push(y_total);
-
-            // --- 3. Update (U_b, V_b) -> (U_{b+1}, V_{b+1}) using write keys k_c gated by alpha_c ---
-            if end < l {
-                let k_coords = k_c.clone().matmul(u_flat).reshape([n, c_len, m, k]);
-                let k_cos2 = k_coords.clone().powf_scalar(2.0).sum_dim(3).squeeze_dim::<3>(3);
-                let pi_k = softmax(k_cos2 * temp.clone() + bias.clone(), 2) * alpha_c; // gated by write velocity!
-
-                let c_m = k_coords.swap_dims(1, 2); // [N, M, C, k]
-                let pi_m = pi_k.swap_dims(1, 2).unsqueeze_dim::<4>(3); // [N, M, C, 1]
-                let z_m = pi_m.clone().sum_dim(2) + 1.0; // damped by +1 so distractor chunks produce near-zero tangent
-                // Orthogonal innovation e_{t,m} = k_t - U^{(m)} c_{t,m}
-                let k_exp = k_c
-                    .clone()
-                    .unsqueeze_dim::<4>(1)
-                    .expand([n, m, c_len, r]);
-                let proj_m = c_m.clone().matmul(u.clone().swap_dims(2, 3)); // [N, M, C, r]
-                let e_m = k_exp - proj_m; // [N, M, C, r]
-                let weighted_e_t = (e_m * pi_m.clone()).swap_dims(2, 3); // [N, M, r, C]
-                let delta_u = weighted_e_t.matmul(c_m) / z_m; // [N, M, r, k]
-                // Exact Cayley Plucker retraction on Gr(k, r).
-                u = cayley_retract(u, delta_u, eta.clone());
-
-                // Orthogonalized Grassmann Delta Rule for V^{(m)} on the updated frame U_{b+1}.
-                // Chunk-adaptive retention: when total chunk write weight is near zero, preserve V^{(m)} intact!
-                let u_new_flat = u.clone().swap_dims(1, 2).reshape([n, r, m * k]);
-                let c_new = k_c
-                    .matmul(u_new_flat)
-                    .reshape([n, c_len, m, k])
-                    .swap_dims(1, 2); // [N, M, C, k]
-                let write_mass = pi_m.clone().sum_dim(2); // [N, M, 1, 1]
-                let eff_gamma = gamma.clone() + (gamma.clone().neg() + 1.0) / (write_mass + 1.0);
-                let v_decayed = v_state * eff_gamma; // [N, M, r, k]
-                let v_pred = c_new.clone().matmul(v_decayed.clone().swap_dims(2, 3));
-                let v_exp = v_c.unsqueeze_dim::<4>(1).expand([n, m, c_len, r]);
-                let err = (v_exp - v_pred) * pi_m.clone(); // [N, M, C, r]
-                let rhs = err.swap_dims(2, 3).matmul(c_new.clone()); // [N, M, r, k]
-                let wc_t = (c_new.clone() * pi_m).swap_dims(2, 3); // [N, M, k, C]
-                let gram_k = wc_t.matmul(c_new) + eye_k.clone() * ridge.clone();
-                let gram_inv = invert_spd_batched(gram_k, eye_k.clone());
-                v_state = v_decayed + rhs.matmul(gram_inv);
-            }
-
-            start = end;
-        }
-
-        let z_par_all = Tensor::cat(par_chunks, 1)
-            .reshape([b, h, l, r])
-            .swap_dims(1, 2)
-            .reshape([b, l, d]);
-        let z_orth_all = Tensor::cat(orth_chunks, 1)
-            .reshape([b, h, l, r])
-            .swap_dims(1, 2)
-            .reshape([b, l, d]);
-        let y_all = Tensor::cat(val_chunks, 1)
-            .reshape([b, h, l, r])
-            .swap_dims(1, 2)
-            .reshape([b, l, d]);
-
-        let feats = Tensor::cat(vec![z_par_all, z_orth_all, y_all], 2); // [B, L, 3D]
-        let out = x + project(&self.output, silu(feats), self.mixed);
-        let invariants = if record_invariants {
-            let mean_cos2 = if cos2_chunks.is_empty() {
-                0.0
-            } else {
-                Tensor::cat(cos2_chunks, 1).mean().into_scalar::<f32>()
-            };
-            Some(compute_invariants(&u, mean_cos2))
-        } else {
-            None
-        };
-        (out, invariants)
     }
 
     /// Bidirectional 2-step geodesic Grassmann flow for masked diffusion sets (zero host syncs).
@@ -838,48 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn forward_causal_is_strictly_causal_and_differentiable() {
-        let device = cpu_autodiff();
-        let layer = GrassmannFlowConfig::new()
-            .with_hidden(64)
-            .with_heads(2)
-            .with_subspaces(4)
-            .with_rank(8)
-            .with_chunk_size(8)
-            .with_causal(true)
-            .init(&device);
-        let x1 = Tensor::<3>::random([2, 20, 64], burn::tensor::Distribution::Normal(0.0, 1.0), &device);
-        // Perturb only tokens at positions >= 11 (crossing a chunk boundary at 8 and 16).
-        let perturb = Tensor::cat(
-            vec![
-                Tensor::<3>::zeros([2, 11, 64], &device),
-                Tensor::<3>::full([2, 9, 64], 5.0, &device),
-            ],
-            1,
-        );
-        let x2 = x1.clone() + perturb;
-
-        let (y1, inv1) = layer.forward_causal_with_invariants(x1.clone());
-        let y2 = layer.forward_causal(x2);
-        assert!(inv1.max_orthonormality_error < 1e-5);
-
-        let prefix_diff = (y1.clone().slice([0..2, 0..11, 0..64]) - y2.slice([0..2, 0..11, 0..64]))
-            .abs()
-            .max()
-            .into_scalar::<f32>();
-        assert!(
-            prefix_diff < 1e-5,
-            "future tokens leaked into causal prefix: max diff = {prefix_diff}"
-        );
-
-        // Verify backward produces finite gradients on the skew generator and output projection.
-        let grads = y1.powf_scalar(2.0).mean().backward();
-        let skew_grad = layer.init_skew.grad(&grads).expect("init_skew gradient");
-        let grad_norm = skew_grad.powf_scalar(2.0).sum().sqrt().into_scalar::<f32>();
-        assert!(grad_norm.is_finite() && grad_norm > 0.0, "expected finite nonzero init_skew grad, got {grad_norm}");
-    }
-
-    #[test]
     fn forward_bidirectional_isolates_padding_and_zero_init_is_exact_identity() {
         let device = cpu_autodiff();
         let layer = GrassmannFlowConfig::new()
@@ -1111,15 +784,5 @@ mod tests {
         let y1 = lc1.matmul(vm1.swap_dims(1, 2).reshape([1, r, m * k]).swap_dims(1, 2)) - v1_in * sc1;
         let self_echo = y1.abs().max().into_scalar::<f32>();
         assert!(self_echo < 1e-5, "single-slot LOO must have zero self-echo, got {self_echo}");
-    }
-
-    #[test]
-    fn h147_bidirectional_omits_dead_causal_parameters() {
-        let device = Device::ndarray();
-        let bidir = GrassmannFlowConfig::new().init(&device);
-        let causal = GrassmannFlowConfig::new().with_causal(true).init(&device);
-        assert!(bidir.causal.is_none());
-        assert!(causal.causal.is_some());
-        assert_eq!(causal.num_params() - bidir.num_params(), 524_868);
     }
 }

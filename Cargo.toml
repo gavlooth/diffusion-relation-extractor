@@ -42,7 +42,6 @@ dre-lngram = { path = "crates/dre-lngram" }
 dre-kron-hola = { path = "crates/dre-kron-hola" }
 dre-relations = { path = "crates/dre-relations" }
 dre-encoder = { path = "crates/dre-encoder" }
-dre-gpu-check = { path = "crates/dre-gpu-check" }
 
 [patch.crates-io]
 cubecl-wgpu = { path = "vendor/cubecl-wgpu" }

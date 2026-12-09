@@ -94,7 +94,7 @@ impl EncoderConfig {
 }
 
 /// Source banks plus the persistent global relay stream sidecar.
-/// `Encoder::forward` emits raw640-wide banks; the extractor maps both banks to its512-wide head interface.
+/// `Encoder::forward` emits raw 640-wide banks; the extractor maps both banks to its 512-wide head interface.
 #[derive(Debug, Clone)]
 pub struct EncoderOutput {
     /// oHC readout after stage5 (raw encoder width, or mapped head width at the extractor boundary).
