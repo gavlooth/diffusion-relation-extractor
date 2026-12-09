@@ -1,7 +1,7 @@
 {
   "id": "H167-fields-need-not-wait-for-a-stored-level",
   "created": "2026-12-09T10:30:00Z",
-  "status": "approved",
+  "status": "running",
   "claim": "A hidden field that is eligible for a reveal does not have to wait until the falling level reaches its stored reveal level, and a document can stop when a call adds nothing. Building the reverse process that way deletes the stored reveal levels of fields, the due test and the stop by stored levels; the model is then judged by training with it.",
   "mechanism": "Owner, 2026-12-09: \"no dont do it, jesus, just build it and see if it mproves, you are going to circle and churn otherwise\" (in reply to a proposed side-by-side training comparison). So the mechanism is built directly, not probed with a switch. (1) Fields: on every ordinary call every hidden field that the mark rules allow is offered to the keep network (H165), which keeps a drawn value when its logit is positive. Stored reveal levels of fields, the due test and the due inputs as a separate idea are deleted (the keep network's per-field flag becomes: hidden and offered). (2) Stop: when an ordinary call opens no slot, keeps no field, accepts no revision and the count law asks for no further slot, the next call is the last; the last call is a fresh joint draw that keeps every remaining eligible field, as now. The stop by stored levels (halved level under every stored level) and the jump to the next stored level are deleted. The call ceiling stays as the safety limit. Unchanged: the level clock that feeds the count law and births (including its halving, recorded as a cost setting in docs/hand_set_values_measured.md), the opening rule, the keep network's acceptance of drawn values, H163 revision, the circuit, the forward corruption and its 1/t weight. Training uses the same shared path, so own-trajectory exposure follows the same rule and the same stop.",
   "retired_mechanisms": [
@@ -99,6 +99,12 @@
     "status": "approved",
     "notes": "One independent critic pass (different vendor, codex exec); verdict revise; adopted: same start bundle for both arms, three rows at 40/80/120 updates read as a trend, corrected code facts on eligibility and the terminal attached call, signature on paired quality over the window instead of fewer wrong facts, confounders. Kept against the critic: the runs exceed 20 minutes because they are training, which AGENTS.md exempts; they need a launch note and the owner's word. 2026-12-09: the side-by-side training comparison was withdrawn on the owner's instruction and replaced by a direct build; the critic's code-fact corrections stay adopted; its point that a dry call must also consider soft-state updates is adopted in the stop (a call that records new soft feedback but keeps nothing still counts as adding nothing only if no field, slot or revision changed)."
   },
-  "decision": null,
-  "amended": "2026-12-09T09:26:38Z"
+  "decision": {
+    "verdict": "Test 0 SURVIVES (cost). Test 1 (saved weights, breakage check) KILLED by decide.mjs on the correct-facts guardrail. Build kept in the branch on the owner's instruction of 2026-12-09 (build it and see whether it improves; the keep network is to get a memory and the text of the guess next); verdict on the design open until that is built and until training under the rule.",
+    "effect": "Step 12080, 47 documents, keep network refitted one pass (10-minute limit; H165's continuation had three): TP 266 against 356 [-117, -64], FP 340 against 545, precision 43.9% against 39.5%, recall 15.2% against 20.4%, F1 22.6% against 26.9%, 13.1 facts per document against 19.6, 16.3 calls per trajectory against 13.3, 563 s against 352 s, 33.3% of kept fields on the last call against 29.2%, revealed sets jointly right 39.7% against 42.7%. 185 of 188 trajectories ended by a call that added nothing.",
+    "reading": "With waiting removed and no memory, the refitted keep network became cautious (keeps 13% of what it is offered): fewer wrong facts, many fewer correct ones, more calls. The pacing the waiting rule supplied has to be learned by the keep network; it has no memory to learn it with yet.",
+    "cost": "Whole keep-side call with every hidden field offered 0.344 s at 11 x 256 slots against 0.149 to 0.215 s today; code +248 / -344 non-test lines.",
+    "results": "experiments/results/H167-fields-need-not-wait-for-a-stored-level.json"
+  },
+  "amended": "2026-12-09T10:47:53Z"
 }
