@@ -1185,9 +1185,11 @@ pub fn convert_migrate(
         }
         merged_tensors.extend(relay_tensors);
     }
+    // A keep network of the old input width is dropped although the target holds a new one under the same names.
     let dropped_names: Vec<String> = source_by_name
         .keys()
-        .filter(|name| !target_names.contains(name.as_str()))
+        .filter(|name| !target_names.contains(name.as_str())
+            || retired_revision.is_some_and(|retired| retired.contains(&name.as_str()) && revision::KEEP_PARAMETERS.contains(&name.as_str())))
         .cloned()
         .collect();
     let retired_span = retired_span_projection(&source_by_name, &target_names);
@@ -1389,26 +1391,39 @@ mod tests {
         };
         let weights_path = source.join(WEIGHTS_FILE);
         let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
-        // No earlier model holds the keep network or Adam state for it.
+        // A v24 source holds a keep network of the old input width (five inputs fewer), with its
+        // Adam state; every earlier model holds none.
+        let replaces_keep = source_model == revision::KEEP_INPUT_MODEL;
         let keep_ids = weights.iter().filter(|tensor| revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
         assert_eq!(keep_ids.len(), revision::KEEP_PARAMETERS.len());
-        weights.retain(|tensor| !revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()));
+        let mut old_rows = 0;
+        if replaces_keep {
+            let first = weights.iter_mut().find(|tensor| tensor.name == "denoiser.keep_network.first.weight").unwrap();
+            old_rows = first.shape[0] - 5;
+            let (name, id, narrower) = (first.name.clone(), first.param_id.unwrap(), [old_rows, first.shape[1]]);
+            *first = tensor(&name, id, &narrower, &vec![0.25; narrower[0] * narrower[1]]);
+        } else {
+            weights.retain(|tensor| !revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()));
+        }
         let of_keep = |key: &str| key.split('.').next().and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| keep_ids.contains(&id));
         let max_id = weights.iter().filter_map(|tensor| tensor.param_id).max().unwrap();
         let retired_names = revision::retired_parameters(Some(source_model)).unwrap();
-        let old_parameters = retired_names.iter().enumerate().map(|(index, name)| {
+        let old_parameters = if replaces_keep { Vec::new() } else { retired_names.iter().enumerate().map(|(index, name)| {
             tensor(name, max_id + index as u64 + 1, &[2], &[0.5, 1.0])
-        }).collect::<Vec<_>>();
+        }).collect::<Vec<_>>() };
         let references = old_parameters.iter().collect::<Vec<_>>();
         let old_revision_adam = saved_adam(&references);
         weights.extend(old_parameters);
         write_pack(&weights_path, weights, weight_meta, weight_scalars).unwrap();
         let optimizer_path = source.join(OPTIMIZER_FILE);
         let (mut moments, mut paths, mut scalars) = load_owned(&optimizer_path);
-        moments.retain(|tensor| !tensor.param_id.is_some_and(|id| keep_ids.contains(&id)));
-        paths.retain(|key, _| !of_keep(key.as_str()));
-        scalars.retain(|key, _| !of_keep(key.as_str()));
+        let keep_adam = paths.keys().filter(|key| of_keep(key.as_str())).count();
+        if !replaces_keep {
+            moments.retain(|tensor| !tensor.param_id.is_some_and(|id| keep_ids.contains(&id)));
+            paths.retain(|key, _| !of_keep(key.as_str()));
+            scalars.retain(|key, _| !of_keep(key.as_str()));
+        }
         moments.extend(old_revision_adam.moments);
         paths.extend(old_revision_adam.paths);
         scalars.extend(old_revision_adam.scalars);
@@ -1444,8 +1459,9 @@ mod tests {
         let mut keep = revision::KEEP_PARAMETERS.to_vec();
         keep.sort_unstable();
         assert_eq!(added, keep);
-        assert_eq!(report["optimizer_dropped_param_ids"], retired_names.len());
-        assert_eq!(report["retired_revision_adam_param_ids"].as_array().unwrap().len(), retired_names.len());
+        let dropped_adam = if replaces_keep { keep_adam } else { retired_names.len() };
+        assert_eq!(report["optimizer_dropped_param_ids"], dropped_adam);
+        assert_eq!(report["retired_revision_adam_param_ids"].as_array().unwrap().len(), dropped_adam);
         assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(), source_hash);
         assert_eq!(checksum(&target.join(MOMENTUM)).unwrap(), checksum(&source.join(MOMENTUM)).unwrap());
         assert_eq!(checksum(&target.join(RESUME_FILE)).unwrap(), checksum(&source.join(RESUME_FILE)).unwrap());
@@ -1458,11 +1474,20 @@ mod tests {
             let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
             assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
         }
+        if replaces_keep {
+            let first = weights.iter().find(|tensor| tensor.name == "denoiser.keep_network.first.weight").unwrap();
+            assert_eq!(first.shape[0], old_rows + 5, "the keep network is fresh at the current input width");
+        }
     }
 
     #[test]
     fn migrate_circuit_revision_adds_the_keep_network_and_strips_the_threshold_cpu() {
         check_warm_start(revision::CIRCUIT_REVISION_MODEL);
+    }
+
+    #[test]
+    fn migrate_previous_keep_network_shape_gets_a_fresh_keep_network_without_adam_state_cpu() {
+        check_warm_start(revision::KEEP_INPUT_MODEL);
     }
 
     #[test]
