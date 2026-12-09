@@ -162,7 +162,7 @@ fn convert_migrate_copies_matching_resets_drops_and_clears_pending_cpu() {
     assert!(!after_weights.contains_key("denoiser.retired_obsolete_param"));
     for (name,t) in &after_weights {
         if name=="denoiser.soft_evidence" {
-            assert_eq!(floats(t),vec![0.0f64,0.0f64],"reset tensor re-initialized fresh");
+            assert_eq!(floats(t),vec![f64::from(1.0f64.exp_m1().ln() as f32);2],"reset tensor re-initialized fresh (unit soft-evidence strength)");
             assert_ne!(t.param_id,Some(soft_id),"reset tensor receives a fresh ParamId");
         } else {
             same_tensor(&before_weights[name],t);
