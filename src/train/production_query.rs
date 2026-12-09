@@ -7,7 +7,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::{CountState,KeepCounts,KeepExamples,ObjectivePart,gold_likelihood};
+pub(crate) use triplet::{KeepCounts,KeepExamples,ObjectivePart,gold_likelihood};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -175,8 +175,6 @@ pub(crate) struct JointObjective {
     pub circuit_flows:Option<crate::train::production_circuit_optimizer::UpdateFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
-    /// The pre-opening states read when the objective was asked to (`ObjectivePart::CountStates`); empty otherwise.
-    pub count_states:Vec<CountState>,
     /// The keep network's examples when the objective was asked for them (`ObjectivePart::KeepExamples`); empty otherwise.
     pub keep_examples:KeepExamples,
     /// The objective's gradient in the relation definitions it read, when they are a gradient leaf
@@ -188,7 +186,7 @@ impl JointObjective {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:[0.0; JOINT_METRIC_WIDTH],
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new(),keep_examples:KeepExamples::default(),relation_gradient:None}
+            timing:Default::default(),denoising_wall_seconds:0.0,keep_examples:KeepExamples::default(),relation_gradient:None}
     }
 }
 

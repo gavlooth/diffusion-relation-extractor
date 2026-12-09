@@ -676,7 +676,7 @@ fn read_native(dir: &Path, device: &Device, manifest: BundleManifest, config: se
 }
 
 /// A copy at `target` (which must not exist) of the bundle at `source` with `model`'s weights
-/// (H091 count fit): every other member is copied byte for byte and checked, and the weights keep
+/// (the keep fit): every other member is copied byte for byte and checked, and the weights keep
 /// the source's parameter names, IDs, shapes and dtypes, so the optimizer inventory still holds and
 /// training resumes from the copy as from the source.
 pub fn write_weights_copy(source: &Path, target: &Path, model: &RelationExtractor) -> Result<(), BundleError> {

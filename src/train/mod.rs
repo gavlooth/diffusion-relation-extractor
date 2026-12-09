@@ -8,7 +8,7 @@ pub mod production_circuit_optimizer;
 pub mod production_gradient;
 pub mod dataset_label_conversion;
 pub mod checkpoint_conversion;
-pub mod count_fit;
+pub mod fit_documents;
 pub mod keep_fit;
 pub mod production_loop;
 pub mod production_memory;

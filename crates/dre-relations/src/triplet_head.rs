@@ -71,7 +71,7 @@ pub struct MissingCountDistribution {
 }
 
 /// What one document's missing-count law reads at a pre-opening pass. Given these, the law depends
-/// only on the three count layers, so they can be kept and the law recomputed (`count_fit`).
+/// only on the count network, so the law can be recomputed from them.
 #[derive(Debug,Clone)]
 pub struct CountLawInput {
     pub row:usize,
@@ -685,28 +685,6 @@ pub(crate) struct NetworkOutputs {
     pub heads:HeadOutputs,pub hidden:Tensor<3>,pub revealed:Tensor<3>,pub soft_mask_strength:Option<Tensor<3>>,
 }
 impl TripletDenoiser {
-    /// Reinitialize the count network under `device`'s current seed, keeping its parameter IDs.
-    /// The output starts near the prior, with nonzero gradients into both count projections.
-    pub fn reset_count_network(&mut self,device:&Device){
-        fn keep<const D:usize>(old:Param<Tensor<D>>,fresh:Tensor<D>)->Param<Tensor<D>>{
-            old.map(|old|fresh.detach().set_require_grad(old.is_require_grad()))
-        }
-        fn renew(old:Linear,fresh:Linear)->Linear{
-            Linear{weight:keep(old.weight,fresh.weight.val()),
-                bias:old.bias.zip(fresh.bias).map(|(old,fresh)|keep(old,fresh.val()))}
-        }
-        let h=self.hidden;
-        self.count_doc_pool=renew(self.count_doc_pool.clone(),LinearConfig::new(h,COUNT_POOL_HEADS).init(device));
-        self.count_slot_pool=renew(self.count_slot_pool.clone(),LinearConfig::new(h,COUNT_POOL_HEADS).init(device));
-        self.count_document=renew(self.count_document.clone(),LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device));
-        self.count_slot=renew(self.count_slot.clone(),LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device));
-        self.count_first=renew(self.count_first.clone(),LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device));
-        self.count_second=renew(self.count_second.clone(),LinearConfig::new(512,512).init(device));
-        self.count_output=renew(self.count_output.clone(),fresh_count_output(device));
-        self.count_value_in=renew(self.count_value_in.clone(),LinearConfig::new(COUNT_VALUE_DIM,256).init(device));
-        self.count_value_out=renew(self.count_value_out.clone(),LinearConfig::new(256,COUNT_LATENT).init(device));
-        self.count_gates=keep(self.count_gates.clone(),Tensor::zeros([COUNT_GROUPS],device));
-    }
     /// One denoiser and circuit pass at a masked state, the same in training and extraction.
     /// Query (S1 §3.1 Eq.(3)): a revealed or supplied field reads its value embedding E_f(v); a
     /// hidden field reads (1 − λ_f) E_MASK,f + λ_f Σ_v μ_f(v) E_f(v), μ_f the state's full-support soft
@@ -947,15 +925,9 @@ impl TripletDenoiser {
     }
 
     /// The missing-count laws of a batch of inputs, one row each: `log q(m)` for `m` on the row's
-    /// legal support (`prior_log_masses.len()` entries), then padding that carries no mass. Training,
-    /// extraction and the count fit (`count_fit`) all compute the law here.
+    /// legal support (`prior_log_masses.len()` entries), then padding that carries no mass. Training
+    /// and extraction compute the law here.
     pub fn count_log_probabilities(&self,inputs:&[CountLawInput],device:&Device)->Tensor<2>{
-        self.count_log_probabilities_masked(inputs,device,None)
-    }
-
-    /// `count_log_probabilities` with the count fit's dropout on the two pooled projections
-    /// (`pooled_mask` `[B, 2 COUNT_POOLED_WIDTH]`); `None` everywhere else.
-    pub fn count_log_probabilities_masked(&self,inputs:&[CountLawInput],device:&Device,pooled_mask:Option<Tensor<2>>)->Tensor<2>{
         if inputs.is_empty() { return Tensor::zeros([0,0],device); }
         let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),self.hidden);
         let pool_in=COUNT_POOL_HEADS*h;
@@ -978,7 +950,6 @@ impl TripletDenoiser {
         let extra=Tensor::cat(extra,0);
         let projected=Tensor::cat(vec![project(&self.count_document,pooled.clone().slice([0..batch,0..pool_in]),self.mixed),
             project(&self.count_slot,pooled.slice([0..batch,pool_in..2*pool_in]),self.mixed)],1);
-        let projected=match pooled_mask {Some(mask)=>projected*mask,None=>projected};
         // n̂ enters on a log scale of its own; the operational ceiling bounds the support only and
         // never rescales what the residual reads.
         let n_hat=crate::plan::float(inputs.iter().map(|input|(input.n_hat as f32).ln_1p()).collect::<Vec<_>>(),[batch,1],device);

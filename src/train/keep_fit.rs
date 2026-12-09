@@ -8,7 +8,7 @@
 //! states its own keep rule makes; the build has no other keep rule. On the states kept so far it
 //! takes AdamW steps on the mean binary cross-entropy of shuffled groups of slots, at the keep
 //! group's rate without weight decay, epoch after epoch until the loss on the stopping documents'
-//! kept states stops improving (`count_fit`'s patience and rate reductions, best epoch kept). Then
+//! kept states stops improving (the patience and rate reductions below, best epoch kept). Then
 //! the stopping documents' trajectories are redrawn under the fitted network with their fixed keys.
 //! While that redrawn loss improves the copy is written again and another pass follows; the first
 //! pass that does not improve ends the fit, and the copy holds the best pass.
@@ -16,8 +16,9 @@
 //! The states of every pass stay in the fit: a network fitted only on the states of the network
 //! before it meets, under its own rule, states it never saw (the first fitted network has seen no
 //! slot that holds a kept field). The starting network keeps nothing on an ordinary call and is no
-//! candidate; the first fitted pass is. The documents come from a `count_fit select` split, which
+//! candidate; the first fitted pass is. The documents come from a `keep_fit select` split, which
 //! refuses the validation cohort.
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
@@ -25,10 +26,20 @@ use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use dre_relations::triplet_head::KeepNetwork;
 use crate::RelationExtractor;
-use super::count_fit::{KEY_SET_STRIDE, MAX_PASSES, PATIENCE, RATE_FACTOR, RATE_REDUCTIONS, append, load_examples, part_hashes, training_rows};
+use super::fit_documents::{append, fresh, load_examples, part_hashes, read_json, select, training_rows};
 use super::production_data::ProductionExample;
 use super::production_loop::{KeepExamples, ObjectivePart, triplet_objective};
 use super::production_packing::PlannedMicrobatch;
+
+/// Epochs or passes without a new minimum of the stopping loss before a fit stops (H065: Prechelt 1998, s = 3).
+const PATIENCE: usize = 3;
+/// A pass cap that only guards a non-stopping fit.
+const MAX_PASSES: usize = 200;
+/// Reduce on plateau (H096, review F4): the rate falls ×0.1 at most twice before the fit stops.
+const RATE_FACTOR: f64 = 0.1;
+const RATE_REDUCTIONS: usize = 2;
+/// Fit pass `p` draws at the trainer's step `step + KEY_SET_STRIDE p`; the stride keeps the passes' keys apart.
+const KEY_SET_STRIDE: usize = 1_000_000;
 
 /// How the fit draws trajectories: the trainer's seed and limits, and the step its keys start from.
 #[derive(Debug, Clone, Copy)]
@@ -169,13 +180,41 @@ fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
 }
 
 /// The `keep_fit` binary:
-/// `fit --bundle DIR --inventory P --prepared ROOT --split SPLIT [--first fit=N,stopping=M] --batch N --slots N --out COPY --log LOG`
-/// fits the keep network on the split's `fit` part, stopped on its `stopping` part, and writes it
-/// into the bundle copy `COPY` after every pass that improves, so an interrupted fit leaves the
-/// best pass so far. `--batch` is the documents drawn together, `--slots` the slots in one step.
-/// `SPLIT` is a `count_fit select` output.
+/// - `select --inventory P --seed S --sizes F,S,R --refuse COHORT --out SPLIT`: the pinned split of the
+///   inventory's trusted training documents into fit, stopping and reporting parts, refusing the
+///   validation cohort `COHORT`.
+/// - `fit --bundle DIR --inventory P --prepared ROOT --split SPLIT [--first fit=N,stopping=M] --batch N --slots N --out COPY --log LOG`
+///   fits the keep network on the split's `fit` part, stopped on its `stopping` part, and writes it
+///   into the bundle copy `COPY` after every pass that improves, so an interrupted fit leaves the
+///   best pass so far. `--batch` is the documents drawn together, `--slots` the slots in one step.
+///   `SPLIT` is a `select` output.
 pub fn command(args: &[String]) -> Result<Value, String> {
-    if args.first().map(String::as_str) != Some("fit") { return Err("usage: keep_fit fit ...".into()); }
+    match args.first().map(String::as_str) {
+        Some("select") => select_split(args),
+        Some("fit") => fit_command(args),
+        _ => Err("usage: keep_fit select|fit ...".into()),
+    }
+}
+
+fn select_split(args: &[String]) -> Result<Value, String> {
+    let path = |name: &str| flag(args, name).map(std::path::PathBuf::from);
+    let rows = training_rows(&read_json(&path("--inventory")?)?)?;
+    let sizes = flag(args, "--sizes")?.split(',').map(|size| size.parse::<usize>().map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    let sizes: [usize; 3] = sizes.try_into().map_err(|_| "--sizes needs three parts")?;
+    let cohort = read_json(&path("--refuse")?)?;
+    let refused = cohort["records"].as_array().ok_or("cohort lacks records")?.iter()
+        .filter_map(|record| record["line_sha256"].as_str().map(str::to_string)).collect::<BTreeSet<_>>();
+    let selection = select(&rows, flag(args, "--seed")?, sizes, &refused)?;
+    let by_hash = rows.iter().map(|row| (row.hash.as_str(), row)).collect::<BTreeMap<_, _>>();
+    let part = |hashes: &[String]| hashes.iter().map(|hash| { let row = by_hash[hash.as_str()];
+        json!({"hash": hash, "source": row.source, "language": row.language, "id": row.id}) }).collect::<Vec<_>>();
+    let value = json!({"seed": flag(args, "--seed")?, "refused": refused.len(), "training_documents": rows.len(),
+        "fit": part(&selection.fit), "stopping": part(&selection.stopping), "reporting": part(&selection.reporting)});
+    append(&mut fresh(&path("--out")?)?, &value)?;
+    Ok(json!({"kind": "selected", "fit": selection.fit.len(), "stopping": selection.stopping.len(), "reporting": selection.reporting.len()}))
+}
+
+fn fit_command(args: &[String]) -> Result<Value, String> {
     let path = |name: &str| flag(args, name).map(std::path::PathBuf::from);
     let count = |name: &str| flag(args, name)?.parse::<usize>().map_err(|e| format!("{name}: {e}"));
     let device = dre_core::gpu_device().autodiff();

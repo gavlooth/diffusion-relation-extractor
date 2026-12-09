@@ -9,7 +9,6 @@ use crate::extract::coupled::{self,KeepCall};
 use dre_relations::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,HeadOutputs,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
-use dre_relations::count_features::StateMeasures;
 use crate::train::production_circuit_optimizer::{UpdateFlows,sum_microbatch_flows};
 
 #[cfg(test)]
@@ -426,9 +425,6 @@ fn exposure_cache(cache: &TripletSourceCache, scope:&ExposureRows) -> TripletSou
 pub(crate) enum ObjectivePart {
     /// The whole training objective.
     All,
-    /// Every pre-opening state's count-law inputs and target (`CountState`, H091); the call stops
-    /// at the decision pass with no objective.
-    CountStates,
     /// The keep network's examples on own-trajectory exposure calls (`KeepExamples`, `keep_fit`):
     /// each trajectory runs to its last ordinary call and the call stops there with no objective.
     KeepExamples,
@@ -740,49 +736,6 @@ impl KeepExamples {
     pub(crate) fn from_rows(inputs:Tensor<2>,labels:Vec<f32>,known:Vec<f32>)->Self {
         Self{inputs:vec![inputs],labels,known,counts:KeepCounts::default()}
     }
-}
-
-/// One pre-opening state read for the count fit (H091, `rollout` with `ObjectivePart::CountStates`): what the
-/// count law reads, on the host, and the trainer's count target at that state.
-#[derive(Debug,Clone)]
-pub(crate) struct CountState {
-    /// Index of the document in the objective's examples.
-    pub example:usize,
-    pub key:u64,
-    pub own:bool,
-    /// The row's exposure call at the pass (the final pass of a row that advanced counts as its next call).
-    pub call:usize,
-    pub level:f64,
-    pub slots:usize,
-    pub n_hat:usize,
-    pub empty_mass:f64,
-    pub max_slots:usize,
-    pub pooled:Vec<f32>,
-    pub prior_log_masses:Vec<f64>,
-    /// Trusted facts; covered identities (own: `consistent_slots`; forward: survivors); covered by fully revealed slots.
-    pub gold:usize,
-    pub covered:usize,
-    pub revealed_covered:usize,
-    /// The count target: `None` without trusted completeness or beyond the legal support.
-    pub target:Option<usize>,
-    pub beyond_capacity:bool,
-    /// The count network's state inputs at the pass (`count_features`, the shared function), their
-    /// change since the previous pass, and the scalars the network read.
-    pub measures:StateMeasures,
-    pub change:StateMeasures,
-    pub scalars:Vec<f32>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn count_state(input:&dre_relations::triplet_head::CountLawInput,example:usize,doc:&Occurrence,call:usize,level:f64,
-    covered:usize,revealed_covered:usize)->Result<CountState,String>{
-    let width=input.pooled.dims()[1];
-    let missing=doc.gold.len().checked_sub(covered).ok_or("more distinct covered identities than references")?;
-    let beyond_capacity=(doc.complete&&missing>=input.prior_log_masses.len())||doc.overflow;
-    Ok(CountState{example,key:doc.key,own:doc.own,call,level,slots:input.slots,n_hat:input.n_hat,empty_mass:input.empty_mass,
-        max_slots:input.max_slots,pooled:host(input.pooled.clone().reshape([width]).inner()),prior_log_masses:input.prior_log_masses.clone(),
-        gold:doc.gold.len(),covered,revealed_covered,target:(doc.complete&&!beyond_capacity).then_some(missing),beyond_capacity,
-        measures:input.measures,change:input.change,scalars:input.scalars.clone()})
 }
 
 /// The trusted pre-birth count term. A target beyond the remaining slots has no legal value in
@@ -1174,9 +1127,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut role_diagnostics=[0.0f32;3];
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
-    let mut count_states:Vec<CountState>=Vec::new();
     let mut keep_examples=KeepExamples::default();
-    let read_counts=part==ObjectivePart::CountStates;
     // Simplification T07 (paper rule): each row contributes one document-level joint event; no division by target-field count, so rows with more scored variables can carry larger NLLs.
     let normalizer=examples.len().max(1) as f64;
     let labels=relations.dims()[0];
@@ -1334,15 +1285,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
                     pre_openings(&pre,&active.iter().map(|&row|OpeningRow{row:local(row),level:levels[row],key:docs[row].key,call:calls[row],
                         hidden_reveal_levels:trajectories[row].hidden_reveal_levels()}).collect::<Vec<_>>(),rng_seed)?};
-                if read_counts {
-                    let inputs=detached.count_law_inputs(&current.plan,&current.context,&pre,&state,&selected_priors)?;
-                    let queries=current.plan.slots_per_row();
-                    for &row in &active {
-                        let owner=local(row)*queries;
-                        let [covered,revealed,_]=own_coverage(&state,owner..owner+counts[row],&docs[row].gold);
-                        count_states.push(count_state(&inputs[local(row)],batch[row].index,&docs[row],calls[row],levels[row],covered,revealed)?);
-                    }
-                }
                 if call_start.is_some() {
                     // Opening trace (component profile only): n̂, the EMPTY mass over the row's slots, the law's
                     // mean, cut and content change, the branch and births, the slots with a fact target, and the
@@ -1507,7 +1449,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
         let pre_queries=slots.plan.slots_per_row();
         // Trusted count NLL also trains the source and slot features through both poolers.
-        let plain_pre=device.is_autodiff() && (read_counts||docs.iter().all(|doc|!doc.complete));
+        let plain_pre=device.is_autodiff() && docs.iter().all(|doc|!doc.complete);
         let plain_denoiser=plain_pre.then(||model.denoiser.valid());
         let mut state=if plain_pre {state.detached_for(false)} else {state};
         let (pre,_)=if let Some(denoiser)=&plain_denoiser {
@@ -1533,15 +1475,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
-        let mut absent=if read_counts {Vec::new()} else {
+        let mut absent={
             let _profile=dre_core::profile::component("attached_absent_sets",||device.clone());
             docs.iter().enumerate().map(|(row,doc)|absent_sets(&examples[batch[row].index],config,&source,&documents[row],&doc.gold))
                 .collect::<Result<Vec<_>,_>>()?
         };
-        let final_inputs=if read_counts {
-            let denoiser=plain_denoiser.as_ref().unwrap_or(&model.denoiser);
-            Some(denoiser.count_law_inputs(&slots.plan,&pre.context,&pre,&state,&priors)?)
-        } else {None};
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*pre_queries..row*pre_queries+before[row];
             let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners.clone(),&doc.gold)}else{[doc.survivors.len(),0,0]};
@@ -1555,11 +1493,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             // Fully revealed slots: the represented duplicates metric, and under the profile the
             // target the earlier fully-revealed definition would have given (H089 R1).
             duplicate_slots.push(duplicates);
-            if let Some(inputs)=&final_inputs
-                &&!(doc.own&&count_states.iter().any(|state:&CountState|state.example==batch[row].index&&state.call==calls[row])) {
-                let revealed=if doc.own{revealed_covered}else{doc.survivors.iter().filter(|survivor|survivor.reveal.iter().all(|&shown|shown)).count()};
-                count_states.push(count_state(&inputs[row],batch[row].index,doc,calls[row],levels[row],count,revealed)?);
-            }
             if dre_core::profile::component_profile_enabled()&&target.is_some() {
                 eprintln!("{}",serde_json::json!({"kind":"count_target","step":step,"row":row,"own":doc.own,"gold":doc.gold.len(),
                     "slots":before[row],"n_hat":law.n_hat,"target":target,"target_fully_revealed":doc.own.then(||doc.gold.len()-revealed_covered),
@@ -1568,13 +1501,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             covered.push(count);count_terms.push(term);missing.push(target);beyond_capacity.push(beyond);
         }
         drop(pre_profile);
-        if read_counts {
-            // A read ends at the decision pass: nothing after it (births, the content call, the
-            // linker) changes a recorded state, and it costs most of a read (H091 run 1: ~5 s per
-            // document for one forward state). No objective or metric is returned.
-            result.count_states=count_states;
-            return Ok(result);
-        }
         let mask_profile=dre_core::profile::component("attached_soft_mask_frame",||device.clone());
         let birth_plans=(0..rows).map(|row|{
             let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
@@ -1885,7 +1811,6 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     profile::phase_values("denoising_metrics",&metric);
     profile::phase_values("role_argument_metrics",&role_diagnostics);
     result.denoising_metrics=metric;
-    result.count_states=count_states;
     Ok(result)
 }
 

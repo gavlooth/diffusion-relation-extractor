@@ -1152,21 +1152,6 @@ fn wave4b_call_zero_uses_the_document_relation_domain_size_cpu() {
 }
 
 #[test]
-fn wave4b_count_reset_reinitializes_output_with_existing_parameter_ids_cpu() {
-    let device=Device::cpu();
-    device.seed(41);
-    let Fixture{mut head,..}=fixture(&device);
-    let weight_id=head.count_output.weight.id;
-    let bias_id=head.count_output.bias.as_ref().unwrap().id;
-    head.count_output.weight=head.count_output.weight.clone().map(|weight|weight.zeros_like());
-    head.reset_count_network(&device);
-    assert_eq!(head.count_output.weight.id,weight_id);
-    assert_eq!(head.count_output.bias.as_ref().unwrap().id,bias_id);
-    assert!(values(&head.count_output.weight.val()).iter().any(|&value|value!=0.0));
-    assert!(values(&head.count_output.bias.as_ref().unwrap().val()).iter().all(|&value|value==0.0));
-}
-
-#[test]
 fn wave4b_preopening_predictions_are_plain_and_count_features_remain_attached_cpu() {
     let device=Device::cpu().autodiff();
     let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=fixture(&device);
