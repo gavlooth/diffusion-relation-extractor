@@ -32,6 +32,6 @@ pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::ou
     reports.iter().map(|document|dre_text::output::ConstraintOutput {namespace:document.report.namespace.clone(),fallback:document.report.fallback,
         components:document.report.components.iter().map(|component|dre_text::output::ConstraintComponentOutput {
             slots:component.slots.clone(),assignments:component.assignments,status:match component.status {
-                ComponentStatus::Exact=>"exact",ComponentStatus::FallbackSizeLimit=>"fallback_size_limit",ComponentStatus::NoFeasibleAssignment=>"no_feasible_assignment"}.into(),
+                ComponentStatus::Exact=>"exact",ComponentStatus::FallbackSizeLimit=>"fallback_size_limit"}.into(),
         }).collect()}).collect()
 }

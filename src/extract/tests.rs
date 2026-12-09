@@ -82,10 +82,10 @@ fn h153_induced_graph_legality_is_not_inherited_by_subsets() {
     assert!(!feasible(&[0, 1, 2, 3]).unwrap());
     let law = decision::SizeJoint::from_samples(&[vec![0, 1, 2, 3]], 4);
     let keys = vec![vec![0]; 4];
-    let selected = selection::select(&law, &[true; 4], &keys, SolverLimits::default(), &feasible).unwrap();
+    let selected = selection::select(&law, &[true; 4], &keys, SolverLimits { max_component_slots: 10, max_assignments: 65_536, max_total_assignments: 65_536 }, &feasible).unwrap();
     assert_eq!(selected.chosen, [true, true, true, false]);
     assert_eq!(selected.components[0].assignments, 16);
-    let fallback = SolverLimits { max_component_slots: 0, ..SolverLimits::default() };
+    let fallback = SolverLimits { max_component_slots: 0, max_assignments: 65_536, max_total_assignments: 65_536 };
     let selected = selection::select(&law, &[true; 4], &keys, fallback, &feasible).unwrap();
     assert_eq!(selected.chosen, [true, false, true, false]);
     assert!(feasible(&[0, 2]).unwrap());

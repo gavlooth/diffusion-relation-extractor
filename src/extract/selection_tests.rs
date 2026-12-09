@@ -1,12 +1,16 @@
 use super::*;
 use dre_relations::factor_constraints::SolverLimits;
 
+fn default_limits() -> SolverLimits {
+    SolverLimits { max_component_slots: 10, max_assignments: 65_536, max_total_assignments: 65_536 }
+}
+
 #[test]
 fn h158_gfm_repair_breaks_exact_ties_by_mean_then_canonical_key() {
     let keys = vec![vec![0]; 4];
     let allowed = [true, true, false, false];
     let only_one = |set: &[usize]| Ok(set.len() <= 1);
-    let limits = SolverLimits::default();
+    let limits = default_limits();
     let law = SizeJoint::from_samples(&[vec![0], vec![1, 2, 3], vec![1, 2, 3], vec![2]], 4);
     assert_eq!(law.column(0, 1), law.column(1, 1));
     assert!(law.probability(1) > law.probability(0));
@@ -60,7 +64,7 @@ fn wave4b_constraint_repair_substitutes_a_candidate_outside_the_initial_choice()
         vec![(0, 0.6), (2, 0.8)],
         vec![(0, 0.6), (2, 0.8)],
     ], 3);
-    let selected = select(&law, &[true; 3], &[vec![0], vec![0], vec![0]], SolverLimits::default(), |facts| {
+    let selected = select(&law, &[true; 3], &[vec![0], vec![0], vec![0]], default_limits(), |facts| {
         Ok(!(facts.contains(&0) && facts.contains(&1)))
     }).unwrap();
     assert_eq!(selected.decision.chosen, [0, 1]);
