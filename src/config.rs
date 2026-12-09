@@ -179,9 +179,14 @@ pub struct GuidanceConfig {
     /// R independent trajectories run to their final documents; a fact's probability is its
     /// trajectory frequency. R is set by measured decision stability
     /// (`experiments/tools/trajectory-stability.mjs`: the smallest R whose agreement F1 between
-    /// independent trajectory sets is within one standard error of the largest R measured); 4 is
-    /// kept until that runs on a trained checkpoint (pending).
-    #[config(default = 4)]pub readout_trajectories:usize,
+    /// independent trajectory sets is within one standard error of the largest R measured).
+    /// Measured 2026-12-09 on the H165 fitted keep-network bundle (model step 12080,
+    /// `experiments/H165-learned-keep-network/test-1/fitted-continued`): the first 10 native-54
+    /// validation documents (880 tokens, 16 gold facts), 3 seeds, R in 1, 2, 4, 8. Mean agreement
+    /// F1 0.270, 0.423, 0.487, 0.642 (standard errors 0.073, 0.052, 0.051, 0.031). R = 4 is 0.155
+    /// below R = 8, about five of its standard errors, so the rule picks 8, the largest tried.
+    /// Agreement was still rising at 8: this is the largest measured R, not a plateau.
+    #[config(default = 8)]pub readout_trajectories:usize,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {

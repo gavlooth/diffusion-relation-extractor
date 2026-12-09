@@ -35,6 +35,13 @@ trajectories.sort((a, b) => a - b);
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+/** The text with the one integer field `name` set to `value`. */
+function setNumber(text, name, value) {
+  const pattern = new RegExp(`("${name}"\\s*:\\s*)\\d+`, "g");
+  if ((text.match(pattern) ?? []).length !== 1) throw new Error(`the config must hold exactly one integer "${name}"`);
+  return text.replace(pattern, (_, prefix) => `${prefix}${value}`);
+}
+
 /** The bundle with `train.sampling_seed` = seed and `guidance.readout_trajectories` = count: every file hard-linked but the config and the manifest. */
 function seededBundle(seed, count) {
   const target = join(scratch, `bundle-seed-${seed}-r-${count}`);
@@ -43,13 +50,11 @@ function seededBundle(seed, count) {
   for (const file of readdirSync(bundle)) {
     if (file !== "config.json" && file !== "manifest.json") linkSync(join(bundle, file), join(target, file));
   }
-  const config = JSON.parse(readFileSync(join(bundle, "config.json"), "utf8"));
-  config.train.sampling_seed = seed;
-  config.guidance.readout_trajectories = count;
-  const configBytes = Buffer.from(JSON.stringify(config));
+  // The two values are replaced in the file's own text: a JSON round trip would write 1.0 as 1, which the loader rejects as a changed config.
+  const configBytes = Buffer.from(setNumber(setNumber(readFileSync(join(bundle, "config.json"), "utf8"), "sampling_seed", seed), "readout_trajectories", count));
   writeFileSync(join(target, "config.json"), configBytes);
   const manifest = JSON.parse(readFileSync(join(bundle, "manifest.json"), "utf8"));
-  if (manifest.ablation_switches && "sampling_seed" in manifest.ablation_switches) manifest.ablation_switches.sampling_seed = seed;
+  if (manifest.ablation_switches && "sampling_seed" in manifest.ablation_switches) manifest.ablation_switches.sampling_seed = String(seed);
   for (const entry of manifest.files) if (entry.file === "config.json") entry.sha256 = sha256(configBytes);
   writeFileSync(join(target, "manifest.json"), JSON.stringify(manifest));
   return target;
