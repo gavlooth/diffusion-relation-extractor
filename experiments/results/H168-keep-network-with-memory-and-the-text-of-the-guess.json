@@ -1,0 +1,1263 @@
+{
+ "id": "H168-keep-network-with-memory-and-the-text-of-the-guess",
+ "date": "2026-12-09",
+ "test_0_cost": {
+  "verdict": "SURVIVES",
+  "reasons": [
+   "all predicted signatures pass and no guardrail fails"
+  ],
+  "measurements": [
+   {
+    "load": "keep call at 11 x 256 slots, spans up to 6 tokens, 4096 tokens",
+    "keep_call_seconds": 0.025298272,
+    "score_pass_seconds": 0.333097962,
+    "keep_side_call_seconds": 0.35839623400000004,
+    "peak_committed_bytes": 328298496,
+    "pool_seconds": 0.002572106,
+    "failures": []
+   },
+   {
+    "load": "keep call at 11 x 256 slots, spans of 28 tokens",
+    "keep_call_seconds": 0.027876712,
+    "score_pass_seconds": 0.333097962,
+    "keep_side_call_seconds": 0.36097467400000005,
+    "peak_committed_bytes": 12427523072,
+    "failures": []
+   },
+   {
+    "load": "keep call at 188 rows x 256 slots (47 documents x 4 trajectories, every slot offered)",
+    "keep_call_seconds": 0.388441515,
+    "score_pass_seconds": 0.333097962,
+    "keep_side_call_seconds": 0.7215394770000001,
+    "peak_committed_bytes": 17161843712,
+    "rows": 188,
+    "failures": []
+   },
+   {
+    "load": "keep loss with gradient through 21 calls, 11 trajectories x 256 slots",
+    "keep_loss_gradient_seconds": 1.440128945,
+    "peak_committed_bytes": 6267374592,
+    "hardest_update_peak_plus_bytes": 47865306624,
+    "added_share_of_fastest_update": 0.045709938288702755,
+    "added_share_of_slowest_update": 0.0316091147382824,
+    "calls": 21,
+    "failures": []
+   },
+   {
+    "load": "keep loss with gradient through 43 calls, 11 trajectories x 256 slots",
+    "keep_loss_gradient_seconds": 2.961277595,
+    "peak_committed_bytes": 12427523072,
+    "hardest_update_peak_plus_bytes": 54025455104,
+    "added_share_of_fastest_update": 0.09399145582978898,
+    "added_share_of_slowest_update": 0.0649965154837298,
+    "calls": 43,
+    "failures": []
+   }
+  ],
+  "baseline_h167_keep_side": [
+   {
+    "load": "H167 build: keep call, 11 x 256 slots",
+    "keep_call_seconds": 0.003400348,
+    "score_pass_seconds": 0.333097962,
+    "keep_side_call_seconds": 0.33649831,
+    "peak_committed_bytes": 35709440,
+    "failures": []
+   },
+   {
+    "load": "H167 build: keep loss with gradient, 11 x 256 slots (one call per slot)",
+    "keep_loss_gradient_seconds": 0.007096775,
+    "peak_committed_bytes": 73576448,
+    "hardest_update_peak_plus_bytes": 41671508480,
+    "added_share_of_fastest_update": 0.0002252528486598875,
+    "added_share_of_slowest_update": 0.00015576575696614033,
+    "failures": []
+   }
+  ],
+  "note": "Random tensors of production size on the DGX Spark. Peaks of cases in one process include backing earlier cases left in the pool. First version of the 188-row admission rule held it to the 11-row bound and flagged it; the rule was corrected (the score pass was timed at 11 rows only) and both scripts are kept beside the reports."
+ },
+ "test_1": {
+  "fit": {
+   "wall_limit_seconds": 1200,
+   "completed_passes": 2,
+   "interrupted_in_pass_3": true,
+   "passes": [
+    {
+     "pass": 0,
+     "seconds": 99.578452854,
+     "stopping": {
+      "kept_fields": 0,
+      "kept_right_share": null,
+      "kept_share": 0.0,
+      "labelled_fields": 5014,
+      "loss": 0.6931472248797118,
+      "marked_fields": 5014,
+      "slots": 1062,
+      "trajectories": 16
+     }
+    },
+    {
+     "pass": 1,
+     "seconds": 370.737475611,
+     "stopping": {
+      "kept_fields": 2860,
+      "kept_right_share": 0.13356643356643358,
+      "kept_share": 0.8884746815781298,
+      "labelled_fields": 3219,
+      "loss": 1.3688411943732526,
+      "marked_fields": 3219,
+      "slots": 692,
+      "trajectories": 16
+     },
+     "kept_states": {
+      "best_epoch": 44,
+      "epochs": 50,
+      "learning_rate": 1e-05,
+      "loss": 0.4039956675994715,
+      "slots": 5698,
+      "start_loss": 0.6931472248797118,
+      "steps": 313,
+      "stopping_slots": 1062,
+      "stopping_trajectories": 16,
+      "trajectories": 64
+     },
+     "fit": {
+      "kept_fields": 0,
+      "kept_right_share": null,
+      "kept_share": 0.0,
+      "labelled_fields": 27182,
+      "loss": null,
+      "marked_fields": 27182,
+      "slots": 5698,
+      "trajectories": 64
+     }
+    },
+    {
+     "pass": 2,
+     "seconds": 796.204428323,
+     "stopping": {
+      "kept_fields": 2488,
+      "kept_right_share": 0.3834405144694534,
+      "kept_share": 0.30727429912313203,
+      "labelled_fields": 8097,
+      "loss": 1.1692784316336298,
+      "marked_fields": 8097,
+      "slots": 2321,
+      "trajectories": 16
+     },
+     "kept_states": {
+      "best_epoch": 23,
+      "epochs": 26,
+      "learning_rate": 1e-05,
+      "loss": 0.37123958791980444,
+      "slots": 9940,
+      "start_loss": 0.7812381384367788,
+      "steps": 286,
+      "stopping_slots": 1754,
+      "stopping_trajectories": 32,
+      "trajectories": 128
+     },
+     "fit": {
+      "kept_fields": 14403,
+      "kept_right_share": 0.14038741928764842,
+      "kept_share": 0.7461921044451352,
+      "labelled_fields": 19302,
+      "loss": null,
+      "marked_fields": 19302,
+      "slots": 4242,
+      "trajectories": 64
+     }
+    }
+   ],
+   "note": "The 64 fit documents were memorised: redrawn stopping loss was above the starting 0.693 in both passes (1.369, then 1.169; the second is the saved copy)."
+  },
+  "decision": {
+   "verdict": "KILLED",
+   "reasons": [
+    "signature[0] f1: 95% CI does not exclude zero in the predicted direction"
+   ],
+   "signature": [
+    {
+     "metric": "f1",
+     "sources": [],
+     "direction": "up",
+     "control": 0.22609434764130898,
+     "treatment": 0.22899728997289973,
+     "point_estimate": 0.0029029423315907465,
+     "ci95": [
+      -0.014397858564599717,
+      0.01874218472488591
+     ],
+     "n_documents": 47,
+     "min_effect": 0,
+     "passed": false,
+     "reasons": [
+      "95% CI does not exclude zero in the predicted direction"
+     ]
+    }
+   ],
+   "guardrails": [
+    {
+     "metric": "tp",
+     "sources": [],
+     "direction": "not_down",
+     "control": 266,
+     "treatment": 338,
+     "point_estimate": 72,
+     "ci95": [
+      44,
+      101
+     ],
+     "n_documents": 47,
+     "tolerance": 0,
+     "failed": false,
+     "reasons": []
+    }
+   ]
+  },
+  "memory": {
+   "tp": 338,
+   "fp": 867,
+   "fn": 1409,
+   "precision": 0.2804979253112033,
+   "recall": 0.1934745277618775,
+   "f1": 0.22899728997289973,
+   "wall_seconds": 832.993488353,
+   "mean_document_calls": 28.95744680851064,
+   "first": {
+    "f1": 0.02807411566535654,
+    "recall": 0.014310246136233544,
+    "exhaustive_precision": 0.7352941176470589,
+    "emitted_facts_per_document": 0.723404255319149,
+    "fixed_target_gold_log_p": -2.5185449009246015,
+    "rematched_gold_log_p": -2.5185449009246015
+   },
+   "settled": {
+    "f1": 0.20119521912350596,
+    "recall": 0.17344018317115054,
+    "exhaustive_precision": 0.23952569169960475,
+    "emitted_facts_per_document": 27.361702127659573,
+    "fixed_target_gold_log_p": -13.474943596692308,
+    "rematched_gold_log_p": -13.474943596692308
+   },
+   "last": {
+    "f1": 0.22899728997289973,
+    "recall": 0.1934745277618775,
+    "exhaustive_precision": 0.2804979253112033,
+    "emitted_facts_per_document": 26.29787234042553,
+    "fixed_target_gold_log_p": -4.414667542508625,
+    "rematched_gold_log_p": -13.189383935888625
+   },
+   "step_totals": {
+    "trajectories": 4105,
+    "hidden": 141512,
+    "offered": 132140,
+    "committed": 34975,
+    "deferred": 97165,
+    "natural_stops": 188,
+    "call_caps": 0,
+    "capacity_exits": 0,
+    "nothing_added": 184,
+    "nothing_hidden_stops": 4,
+    "openings": 6863,
+    "remasked": 8319,
+    "kept_fields": 542870
+   },
+   "step_rows": 74
+  },
+  "h167_control": {
+   "tp": 266,
+   "fp": 340,
+   "fn": 1481,
+   "precision": 0.4389438943894389,
+   "recall": 0.1522610188895249,
+   "f1": 0.22609434764130898,
+   "wall_seconds": 562.925525257,
+   "mean_document_calls": 20.23404255319149,
+   "first": {
+    "f1": 0.02807411566535654,
+    "recall": 0.014310246136233544,
+    "exhaustive_precision": 0.7352941176470589,
+    "emitted_facts_per_document": 0.723404255319149,
+    "fixed_target_gold_log_p": -2.5185449009246015,
+    "rematched_gold_log_p": -2.5185449009246015
+   },
+   "settled": {
+    "f1": 0.20899357601713062,
+    "recall": 0.13966800228963938,
+    "exhaustive_precision": 0.41496598639455784,
+    "emitted_facts_per_document": 12.787234042553191,
+    "fixed_target_gold_log_p": -10.303377518218486,
+    "rematched_gold_log_p": -10.303377518218486
+   },
+   "last": {
+    "f1": 0.22609434764130898,
+    "recall": 0.1522610188895249,
+    "exhaustive_precision": 0.4389438943894389,
+    "emitted_facts_per_document": 13.127659574468085,
+    "fixed_target_gold_log_p": -4.362211603692444,
+    "rematched_gold_log_p": -10.67624932664065
+   },
+   "step_totals": {
+    "trajectories": 3066,
+    "hidden": 187651,
+    "offered": 177528,
+    "committed": 32600,
+    "deferred": 144928,
+    "natural_stops": 188,
+    "call_caps": 0,
+    "capacity_exits": 0,
+    "nothing_added": 185,
+    "nothing_hidden_stops": 3,
+    "openings": 6588,
+    "remasked": 3770,
+    "kept_fields": 259998
+   },
+   "step_rows": 38
+  },
+  "h165_with_waiting": {
+   "tp": 356,
+   "fp": 545,
+   "precision": 0.395,
+   "recall": 0.204,
+   "f1": 0.269,
+   "calls_per_trajectory": 13.3,
+   "wall_seconds": 352,
+   "kept_on_last_call": 0.292,
+   "sets_jointly_right": 0.427
+  },
+  "kept_share_of_offered": {
+   "memory": 0.2646813985167247,
+   "h167": 0.18363300437114147
+  },
+  "calls_per_trajectory": {
+   "memory": 21.835106382978722,
+   "h167": 16.30851063829787
+  },
+  "not_computed": "share kept on the last call and revealed sets jointly right (the kept-fields tool was not run on this run's trace)"
+ },
+ "attribution": {
+  "background_draws": 5,
+  "baseline": {
+   "kept_fields": 2319,
+   "labelled_fields": 8226,
+   "loss": 1.110754235324472,
+   "share_right_of_kept": 0.3717119448037947
+  },
+  "bundle": "/home/christos/dre-scratch/experiments/H168-keep-network-with-memory-and-the-text-of-the-guess/test-1/fitted",
+  "coalitions": [
+   {
+    "decisions_changed": 0.3460977388767323,
+    "loss": 1.0700374659403358,
+    "loss_sd": 0.010133835445114979,
+    "present": [],
+    "share_right_of_kept": 0.4654801734004824,
+    "share_sd": 0.004095872361502082
+   },
+   {
+    "decisions_changed": 0.3289569657184537,
+    "loss": 1.1105558886193163,
+    "loss_sd": 0.023098908291994267,
+    "present": [
+     "slot_state"
+    ],
+    "share_right_of_kept": 0.4568372458316693,
+    "share_sd": 0.016867656997047054
+   },
+   {
+    "decisions_changed": 0.3219547775346462,
+    "loss": 1.0729047776677594,
+    "loss_sd": 0.010657550981781895,
+    "present": [
+     "relation"
+    ],
+    "share_right_of_kept": 0.469575577679694,
+    "share_sd": 0.004721075372307851
+   },
+   {
+    "decisions_changed": 0.3068076829564794,
+    "loss": 1.1143116609299237,
+    "loss_sd": 0.019342118509395472,
+    "present": [
+     "slot_state",
+     "relation"
+    ],
+    "share_right_of_kept": 0.4637788536913967,
+    "share_sd": 0.006038546726034732
+   },
+   {
+    "decisions_changed": 0.21930464381230244,
+    "loss": 1.0574058600831684,
+    "loss_sd": 0.019450142390239775,
+    "present": [
+     "span_states"
+    ],
+    "share_right_of_kept": 0.48442070561649064,
+    "share_sd": 0.013512687472120493
+   },
+   {
+    "decisions_changed": 0.2038657913931437,
+    "loss": 1.124708232245383,
+    "loss_sd": 0.020380011811369794,
+    "present": [
+     "slot_state",
+     "span_states"
+    ],
+    "share_right_of_kept": 0.47972310520579997,
+    "share_sd": 0.013553511790403767
+   },
+   {
+    "decisions_changed": 0.18614150255288112,
+    "loss": 1.0425780079204066,
+    "loss_sd": 0.01267806530899017,
+    "present": [
+     "relation",
+     "span_states"
+    ],
+    "share_right_of_kept": 0.48196168853352894,
+    "share_sd": 0.015820910813414392
+   },
+   {
+    "decisions_changed": 0.16362752248966692,
+    "loss": 1.106365540271556,
+    "loss_sd": 0.012108545442728224,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states"
+    ],
+    "share_right_of_kept": 0.47921124145020133,
+    "share_sd": 0.016274920890210057
+   },
+   {
+    "decisions_changed": 0.33129102844638947,
+    "loss": 1.0199481802637664,
+    "loss_sd": 0.013279324071210201,
+    "present": [
+     "scalars"
+    ],
+    "share_right_of_kept": 0.4778786819410616,
+    "share_sd": 0.006519894721826629
+   },
+   {
+    "decisions_changed": 0.3073182591782154,
+    "loss": 1.03730389790713,
+    "loss_sd": 0.017529383789694635,
+    "present": [
+     "slot_state",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.47071514245861357,
+    "share_sd": 0.009113794647129221
+   },
+   {
+    "decisions_changed": 0.30155604181862394,
+    "loss": 1.0243342824389758,
+    "loss_sd": 0.022378031592255095,
+    "present": [
+     "relation",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.48264853774737676,
+    "share_sd": 0.007019086361001411
+   },
+   {
+    "decisions_changed": 0.2799173352783856,
+    "loss": 1.0415615133285996,
+    "loss_sd": 0.020463015528964647,
+    "present": [
+     "slot_state",
+     "relation",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.4727103204183045,
+    "share_sd": 0.007105686362273395
+   },
+   {
+    "decisions_changed": 0.18847556528081694,
+    "loss": 1.00440734442004,
+    "loss_sd": 0.01921193777076408,
+    "present": [
+     "span_states",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.4960464470588971,
+    "share_sd": 0.012678217177056746
+   },
+   {
+    "decisions_changed": 0.15314855336737174,
+    "loss": 1.0485716808993892,
+    "loss_sd": 0.016812750561406038,
+    "present": [
+     "slot_state",
+     "span_states",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.48072587635059466,
+    "share_sd": 0.014887109252950066
+   },
+   {
+    "decisions_changed": 0.1574276683685874,
+    "loss": 0.9906315413604931,
+    "loss_sd": 0.017058162721128353,
+    "present": [
+     "relation",
+     "span_states",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.47816884804257853,
+    "share_sd": 0.010853564022643376
+   },
+   {
+    "decisions_changed": 0.11573061026015075,
+    "loss": 1.039343942682257,
+    "loss_sd": 0.009977623682655281,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "scalars"
+    ],
+    "share_right_of_kept": 0.4618975123695357,
+    "share_sd": 0.009786823316993553
+   },
+   {
+    "decisions_changed": 0.34592754680282034,
+    "loss": 1.0694695097890843,
+    "loss_sd": 0.010169821886373538,
+    "present": [
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4657218325272233,
+    "share_sd": 0.004116688570988198
+   },
+   {
+    "decisions_changed": 0.3288597131047897,
+    "loss": 1.109993149320685,
+    "loss_sd": 0.02314837073248512,
+    "present": [
+     "slot_state",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.45684905662826586,
+    "share_sd": 0.016854908303381145
+   },
+   {
+    "decisions_changed": 0.32188183807439824,
+    "loss": 1.0723102940001068,
+    "loss_sd": 0.010710122914736926,
+    "present": [
+     "relation",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.46972267446968885,
+    "share_sd": 0.004633637468292278
+   },
+   {
+    "decisions_changed": 0.3064672988086555,
+    "loss": 1.1137872075939046,
+    "loss_sd": 0.01945055685904364,
+    "present": [
+     "slot_state",
+     "relation",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.46365411251043476,
+    "share_sd": 0.005901217092245214
+   },
+   {
+    "decisions_changed": 0.21918307804522247,
+    "loss": 1.057246349201406,
+    "loss_sd": 0.01943103180921184,
+    "present": [
+     "span_states",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4842652090736673,
+    "share_sd": 0.013464477215090895
+   },
+   {
+    "decisions_changed": 0.20342815463165573,
+    "loss": 1.1245344077311494,
+    "loss_sd": 0.020342030989945865,
+    "present": [
+     "slot_state",
+     "span_states",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4797431072075368,
+    "share_sd": 0.013889205192857775
+   },
+   {
+    "decisions_changed": 0.18623875516654512,
+    "loss": 1.0425570856578745,
+    "loss_sd": 0.012648225512643317,
+    "present": [
+     "relation",
+     "span_states",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.48205354344660467,
+    "share_sd": 0.015632571689357177
+   },
+   {
+    "decisions_changed": 0.16345733041575491,
+    "loss": 1.1063369933216272,
+    "loss_sd": 0.012114220914404073,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.47894956224516055,
+    "share_sd": 0.01606132320616752
+   },
+   {
+    "decisions_changed": 0.3311208363724775,
+    "loss": 1.0196213097388065,
+    "loss_sd": 0.013342448809128589,
+    "present": [
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4777600245928406,
+    "share_sd": 0.006572075859153718
+   },
+   {
+    "decisions_changed": 0.3071237539508874,
+    "loss": 1.0369780552838948,
+    "loss_sd": 0.01754388962379429,
+    "present": [
+     "slot_state",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4708685148361811,
+    "share_sd": 0.00895604912223884
+   },
+   {
+    "decisions_changed": 0.3011184050571359,
+    "loss": 1.0241023043270023,
+    "loss_sd": 0.022362398712881273,
+    "present": [
+     "relation",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4823978420921778,
+    "share_sd": 0.007152184951701448
+   },
+   {
+    "decisions_changed": 0.2792365669827377,
+    "loss": 1.0414032766860464,
+    "loss_sd": 0.0204731954006002,
+    "present": [
+     "slot_state",
+     "relation",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.47288116708280425,
+    "share_sd": 0.007227840881992001
+   },
+   {
+    "decisions_changed": 0.187843423292001,
+    "loss": 1.0046829638818757,
+    "loss_sd": 0.019233701145813194,
+    "present": [
+     "span_states",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.4955708318511084,
+    "share_sd": 0.011913193622004093
+   },
+   {
+    "decisions_changed": 0.1525407245319718,
+    "loss": 1.0488475822971437,
+    "loss_sd": 0.016810940906908614,
+    "present": [
+     "slot_state",
+     "span_states",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.48027443370461054,
+    "share_sd": 0.014754870478888633
+   },
+   {
+    "decisions_changed": 0.1573304157549234,
+    "loss": 0.9910325361822551,
+    "loss_sd": 0.01707746980086085,
+    "present": [
+     "relation",
+     "span_states",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.47776083301059086,
+    "share_sd": 0.010805758628453175
+   },
+   {
+    "decisions_changed": 0.11575492341356675,
+    "loss": 1.0397503056682973,
+    "loss_sd": 0.009980184872238602,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "scalars",
+     "duplicate_count"
+    ],
+    "share_right_of_kept": 0.461831365334639,
+    "share_sd": 0.009661903080811564
+   },
+   {
+    "decisions_changed": 0.3675662533430586,
+    "loss": 1.037900693722857,
+    "loss_sd": 0.014762102478856043,
+    "present": [
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.45992034592748265,
+    "share_sd": 0.009652674320562396
+   },
+   {
+    "decisions_changed": 0.33744225626063695,
+    "loss": 1.0984030446751754,
+    "loss_sd": 0.029907473729222558,
+    "present": [
+     "slot_state",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.45137452412737067,
+    "share_sd": 0.01330747198023367
+   },
+   {
+    "decisions_changed": 0.3390226112326769,
+    "loss": 1.033697900783033,
+    "loss_sd": 0.008517495777241424,
+    "present": [
+     "relation",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.46203554448561857,
+    "share_sd": 0.011643814979271383
+   },
+   {
+    "decisions_changed": 0.3029905178701678,
+    "loss": 1.0958054449516537,
+    "loss_sd": 0.021364465493855084,
+    "present": [
+     "slot_state",
+     "relation",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4562415501118678,
+    "share_sd": 0.01267808936528275
+   },
+   {
+    "decisions_changed": 0.20160466812545588,
+    "loss": 1.0663393527811562,
+    "loss_sd": 0.013210831407981991,
+    "present": [
+     "span_states",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.440436958168885,
+    "share_sd": 0.018941003089828323
+   },
+   {
+    "decisions_changed": 0.17583272550449794,
+    "loss": 1.1445594628174351,
+    "loss_sd": 0.011310572514893327,
+    "present": [
+     "slot_state",
+     "span_states",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.43082417296555064,
+    "share_sd": 0.010446178921471098
+   },
+   {
+    "decisions_changed": 0.1586190128859713,
+    "loss": 1.081256702271887,
+    "loss_sd": 0.010788434334542641,
+    "present": [
+     "relation",
+     "span_states",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4277447055832065,
+    "share_sd": 0.00946109055531155
+   },
+   {
+    "decisions_changed": 0.12073911986384633,
+    "loss": 1.1533859575921823,
+    "loss_sd": 0.00782679565597274,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4205060064131773,
+    "share_sd": 0.009015204941009896
+   },
+   {
+    "decisions_changed": 0.3487721857524921,
+    "loss": 1.0045500801715666,
+    "loss_sd": 0.00982667433599221,
+    "present": [
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.46679429291959734,
+    "share_sd": 0.009300720929613463
+   },
+   {
+    "decisions_changed": 0.31196207148067107,
+    "loss": 1.0312369506028705,
+    "loss_sd": 0.02368752634427358,
+    "present": [
+     "slot_state",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.46408337570717795,
+    "share_sd": 0.00915840294587413
+   },
+   {
+    "decisions_changed": 0.31439338682227086,
+    "loss": 1.0000712901831585,
+    "loss_sd": 0.002602043382009704,
+    "present": [
+     "relation",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.46843396491290956,
+    "share_sd": 0.0033142882078899647
+   },
+   {
+    "decisions_changed": 0.2737904206175541,
+    "loss": 1.0338512416414765,
+    "loss_sd": 0.01524575679620799,
+    "present": [
+     "slot_state",
+     "relation",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4673269292490792,
+    "share_sd": 0.004218465044189109
+   },
+   {
+    "decisions_changed": 0.16039387308533917,
+    "loss": 1.0347385619653195,
+    "loss_sd": 0.014080981722556334,
+    "present": [
+     "span_states",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.44769788377956665,
+    "share_sd": 0.015014280815232945
+   },
+   {
+    "decisions_changed": 0.10177486019936788,
+    "loss": 1.0828309950498394,
+    "loss_sd": 0.006567973795724644,
+    "present": [
+     "slot_state",
+     "span_states",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.42001320317352314,
+    "share_sd": 0.005169435289036951
+   },
+   {
+    "decisions_changed": 0.11308047653780695,
+    "loss": 1.0493018993348564,
+    "loss_sd": 0.01689063153942631,
+    "present": [
+     "relation",
+     "span_states",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4243984883548175,
+    "share_sd": 0.012382470156246068
+   },
+   {
+    "decisions_changed": 0.0004133236080719669,
+    "loss": 1.1101400072869516,
+    "loss_sd": 0.00017451597686880536,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "scalars",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.3721129134574428,
+    "share_sd": 0.00034605619761308634
+   },
+   {
+    "decisions_changed": 0.3672015560418186,
+    "loss": 1.0373845363987413,
+    "loss_sd": 0.014771686905764395,
+    "present": [
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4602500302178566,
+    "share_sd": 0.00948462137945931
+   },
+   {
+    "decisions_changed": 0.33722343787989306,
+    "loss": 1.0979456899575915,
+    "loss_sd": 0.029962430771181294,
+    "present": [
+     "slot_state",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.45161468705989594,
+    "share_sd": 0.013472964641891618
+   },
+   {
+    "decisions_changed": 0.3388767323121809,
+    "loss": 1.0332211597642609,
+    "loss_sd": 0.00848605681899125,
+    "present": [
+     "relation",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.46212961494863614,
+    "share_sd": 0.011251498218539772
+   },
+   {
+    "decisions_changed": 0.30272307318259173,
+    "loss": 1.0954390841365935,
+    "loss_sd": 0.021439555790948497,
+    "present": [
+     "slot_state",
+     "relation",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4561625773151633,
+    "share_sd": 0.012548824084469766
+   },
+   {
+    "decisions_changed": 0.2011427182105519,
+    "loss": 1.0662527388318708,
+    "loss_sd": 0.013274276655246331,
+    "present": [
+     "span_states",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.44048035231148164,
+    "share_sd": 0.01943046111741029
+   },
+   {
+    "decisions_changed": 0.17537077558959396,
+    "loss": 1.1445194331817259,
+    "loss_sd": 0.01131474428890074,
+    "present": [
+     "slot_state",
+     "span_states",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4312337153763853,
+    "share_sd": 0.010329353876805204
+   },
+   {
+    "decisions_changed": 0.15830294189156333,
+    "loss": 1.0814371978414632,
+    "loss_sd": 0.010705514818250496,
+    "present": [
+     "relation",
+     "span_states",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4274673645502432,
+    "share_sd": 0.009759521496627304
+   },
+   {
+    "decisions_changed": 0.1201069778750304,
+    "loss": 1.1535174433723916,
+    "loss_sd": 0.007827462901167556,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4201201896388592,
+    "share_sd": 0.008812564993119571
+   },
+   {
+    "decisions_changed": 0.34838317529783613,
+    "loss": 1.0042842620007437,
+    "loss_sd": 0.009874396070940674,
+    "present": [
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4668218657175568,
+    "share_sd": 0.009144206568238052
+   },
+   {
+    "decisions_changed": 0.3112083637247751,
+    "loss": 1.0310917517648799,
+    "loss_sd": 0.02357813763603157,
+    "present": [
+     "slot_state",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4639146634224115,
+    "share_sd": 0.009282991973637309
+   },
+   {
+    "decisions_changed": 0.3140043763676149,
+    "loss": 0.9999686284633889,
+    "loss_sd": 0.0026045968769770294,
+    "present": [
+     "relation",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4685740957228154,
+    "share_sd": 0.0031584161168305455
+   },
+   {
+    "decisions_changed": 0.2730367128616581,
+    "loss": 1.0339503918931858,
+    "loss_sd": 0.015214684265183881,
+    "present": [
+     "slot_state",
+     "relation",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4670328592136769,
+    "share_sd": 0.0037373464521467626
+   },
+   {
+    "decisions_changed": 0.1600778020909312,
+    "loss": 1.0351656055003329,
+    "loss_sd": 0.014013166563284213,
+    "present": [
+     "span_states",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.44755023805332206,
+    "share_sd": 0.015046217119966183
+   },
+   {
+    "decisions_changed": 0.1013615365912959,
+    "loss": 1.083381402351409,
+    "loss_sd": 0.006519077274201738,
+    "present": [
+     "slot_state",
+     "span_states",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4197772912153833,
+    "share_sd": 0.004602778744990502
+   },
+   {
+    "decisions_changed": 0.11300753707755895,
+    "loss": 1.0499583257142902,
+    "loss_sd": 0.016924849215002306,
+    "present": [
+     "relation",
+     "span_states",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.4243097715897816,
+    "share_sd": 0.012308332116586624
+   },
+   {
+    "decisions_changed": 0.0,
+    "loss": 1.110754235324472,
+    "loss_sd": 0.0,
+    "present": [
+     "slot_state",
+     "relation",
+     "span_states",
+     "scalars",
+     "duplicate_count",
+     "recurrent_state"
+    ],
+    "share_right_of_kept": 0.3717119448037947,
+    "share_sd": 0.0
+   }
+  ],
+  "documents": 16,
+  "groups": [
+   "slot_state",
+   "relation",
+   "span_states",
+   "scalars",
+   "duplicate_count",
+   "recurrent_state"
+  ],
+  "labelled_fields": 8226,
+  "one_group_shuffled": {
+   "duplicate_count": {
+    "decisions_changed": 0.0004133236080719669,
+    "loss": 1.1101400072869516,
+    "loss_change": -0.0006142280375203146,
+    "share_change": 0.00040096865364808165,
+    "share_right_of_kept": 0.3721129134574428
+   },
+   "recurrent_state": {
+    "decisions_changed": 0.11575492341356675,
+    "loss": 1.0397503056682973,
+    "loss_change": -0.07100392965617464,
+    "share_change": 0.09011942053084426,
+    "share_right_of_kept": 0.461831365334639
+   },
+   "relation": {
+    "decisions_changed": 0.1013615365912959,
+    "loss": 1.083381402351409,
+    "loss_change": -0.02737283297306292,
+    "share_change": 0.048065346411588605,
+    "share_right_of_kept": 0.4197772912153833
+   },
+   "scalars": {
+    "decisions_changed": 0.1201069778750304,
+    "loss": 1.1535174433723916,
+    "loss_change": 0.042763208047919665,
+    "share_change": 0.04840824483506451,
+    "share_right_of_kept": 0.4201201896388592
+   },
+   "slot_state": {
+    "decisions_changed": 0.11300753707755895,
+    "loss": 1.0499583257142902,
+    "loss_change": -0.060795909610181775,
+    "share_change": 0.0525978267859869,
+    "share_right_of_kept": 0.4243097715897816
+   },
+   "span_states": {
+    "decisions_changed": 0.2730367128616581,
+    "loss": 1.0339503918931858,
+    "loss_change": -0.0768038434312861,
+    "share_change": 0.09532091440988216,
+    "share_right_of_kept": 0.4670328592136769
+   }
+  },
+  "over_length": [],
+  "reset_recurrent_state": {
+   "call_1": {
+    "decisions_changed": 0.006629020378099681,
+    "kept_fields": 2271,
+    "kept_fields_after_reset": 2217,
+    "labelled_fields": 8146,
+    "loss": 1.114072925737329,
+    "loss_after_reset": 1.1117802645274488,
+    "loss_change": -0.0022926612098801424,
+    "mean_logit_change": 0.04136285689489524,
+    "share_change": 0.0029953481831577755,
+    "share_right_after_reset": 0.36671177266576455,
+    "share_right_of_kept": 0.36371642448260677,
+    "trajectories": 16
+   },
+   "call_10": {
+    "decisions_changed": 0.021968736797634135,
+    "kept_fields": 100,
+    "kept_fields_after_reset": 78,
+    "labelled_fields": 2367,
+    "loss": 0.8456236116884867,
+    "loss_after_reset": 0.9863591864218717,
+    "loss_change": 0.14073557473338505,
+    "mean_logit_change": 0.4827599394405485,
+    "share_change": 0.00589743589743591,
+    "share_right_after_reset": 0.4358974358974359,
+    "share_right_of_kept": 0.43,
+    "trajectories": 14
+   },
+   "call_5": {
+    "decisions_changed": 0.08431337072552922,
+    "kept_fields": 1269,
+    "kept_fields_after_reset": 825,
+    "labelled_fields": 5527,
+    "loss": 1.0026343180780055,
+    "loss_after_reset": 1.1466423681665834,
+    "loss_change": 0.14400805008857787,
+    "mean_logit_change": 0.7246668813175549,
+    "share_change": 0.020308044988896046,
+    "share_right_after_reset": 0.32606060606060605,
+    "share_right_of_kept": 0.30575256107171,
+    "trajectories": 16
+   }
+  },
+  "shapley": {
+   "duplicate_count": {
+    "loss_credit": 3.356112755265592e-05,
+    "loss_share": -0.0008242581142926291,
+    "share_right_credit": -7.599092811228688e-05,
+    "share_right_share": 0.0008104123246172872
+   },
+   "recurrent_state": {
+    "loss_credit": -0.012876611324213976,
+    "loss_share": 0.31624835464551593,
+    "share_right_credit": -0.037434239282069806,
+    "share_right_share": 0.39922092847760315
+   },
+   "relation": {
+    "loss_credit": -0.005719102720601138,
+    "loss_share": 0.1404606211913606,
+    "share_right_credit": -0.01146826557593746,
+    "share_right_share": 0.1223043854786286
+   },
+   "scalars": {
+    "loss_credit": 0.051100040310741925,
+    "loss_share": -1.2550121506116159,
+    "share_right_credit": -0.004927563051326054,
+    "share_right_share": 0.05255045472299896
+   },
+   "slot_state": {
+    "loss_credit": -0.04948534600313192,
+    "loss_share": 1.2153554113360507,
+    "share_right_credit": -0.01771495665594624,
+    "share_right_share": 0.18892280382240265
+   },
+   "span_states": {
+    "loss_credit": -0.02376931077448371,
+    "loss_share": 0.5837720215529815,
+    "share_right_credit": -0.02214721310329586,
+    "share_right_share": 0.2361910151737493
+   }
+  },
+  "shapley_check": {
+   "loss_credits_sum": -0.04071676938413616,
+   "loss_total": -0.04071676938413615,
+   "share_credits_sum": -0.09376822859668771,
+   "share_total": -0.09376822859668771
+  },
+  "slot_reads": 2392,
+  "trajectories": 16,
+  "data": "the 16 stopping documents' own trajectories under the fitted network; trajectories recorded during the 47-document run were not used (extraction does not record keep inputs)"
+ }
+}
