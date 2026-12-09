@@ -100,7 +100,7 @@
         1
       ],
       "cost_minutes": 15,
-      "cost_basis": "One 47-document run on the copy fitted in test 1 and its scoring. Run only when the three-document share of kept sets right together is at or above H167's 60.5%, or when test 1 is unresolved and the owner asks for it.",
+      "cost_basis": "One 47-document run on the copy fitted in test 1 and its scoring. Not queued: run only when the owner asks for it (owner, 2026-12-09: \"do not run any long test, cut all but the nessesary\").",
       "purpose": "Quality on saved weights against H169's saved run, beside H167 and H165 with waiting: TP, FP, precision, recall, F1 first / growth-free / last, gold log probability, facts per document, calls per trajectory, seconds, kept sets right together.",
       "control": {
         "kind": "report",
