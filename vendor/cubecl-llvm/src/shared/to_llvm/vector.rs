@@ -43,8 +43,15 @@ impl ToLLVMDialect for VectorBroadcastOp {
         let num_lanes = res_ty.vector_size(ctx);
         let vec_ty = cube_type_to_llvm(ctx, res_ty);
 
-        let scalar = self.input(ctx);
-        let splat = insert_splat(ctx, rewriter, vec_ty, scalar, num_lanes);
+        let input = self.input(ctx);
+        // Fusion can broadcast a value that is already a line of the result's width (a masked
+        // read inside a fused reduce); that broadcast is the value itself.
+        let splat = if is_vector(ctx, input) {
+            assert!(input.get_type(ctx) == vec_ty, "a broadcast vector must have the result's type");
+            input
+        } else {
+            insert_splat(ctx, rewriter, vec_ty, input, num_lanes)
+        };
         rewriter.replace_operation_with_values(ctx, self.get_operation(), vec![splat]);
 
         Ok(())
