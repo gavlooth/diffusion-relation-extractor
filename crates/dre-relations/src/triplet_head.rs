@@ -106,28 +106,52 @@ pub const KEEP_DIGEST:usize=1024;
 /// Units of the keep network's digest output, of each slot's recurrent state and of each hidden
 /// layer of its decision (sized by judgement under the same rule).
 pub const KEEP_WIDTH:usize=512;
-/// Units the keep network widens its scalar group to before the digest (so the scalars are not
-/// drowned among the vector blocks; sized by judgement).
+/// Units each kind of the keep network's scalar inputs is widened to before the digest, by two
+/// GELU layers of its own (H170: so no kind sets the size of another; sized by judgement,
+/// generously: the widest kind has 17 inputs).
 pub const KEEP_SCALAR_WIDTH:usize=256;
-/// The keep network's scalar inputs per slot: for each field its held flag, offered flag, the
-/// circuit's log probability of its drawn value alone (0 where not offered), the entropy and the
-/// log of the largest probability of its marginal, and the previous call's keep decision; then
-/// the call's next noise level, the log probability that the slot is EMPTY, the count of offered
-/// fields, the subject span length, the object span length and the distance between the spans
-/// (lengths and distance in tokens, as ln(1+x)) and the count of other slots of the trajectory
-/// that already hold the same fact (ln(1+x)).
-pub const KEEP_SCALARS:usize=6*CHAIN_FIELDS+7;
-/// Inputs of the keep network's digest for hidden width `hidden`: the slot's final hidden state,
-/// the drawn relation's vector, the mean of the encoder's final states over the drawn subject
-/// tokens, over the drawn object tokens, their product and their absolute difference, then the
-/// `KEEP_SCALARS`, the count of duplicate slots last.
-pub const fn keep_input_width(hidden:usize)->usize {6*hidden+KEEP_SCALARS}
-/// The column ranges of the keep network's input groups: slot state, relation vector, span
-/// states, scalars and the duplicate count.
-pub fn keep_input_groups(hidden:usize)->[(&'static str,std::ops::Range<usize>);5] {
-    let scalars=6*hidden;
-    [("slot_state",0..hidden),("relation",hidden..2*hidden),("span_states",2*hidden..6*hidden),
-        ("scalars",scalars..scalars+KEEP_SCALARS-1),("duplicate_count",scalars+KEEP_SCALARS-1..scalars+KEEP_SCALARS)]
+/// The keep network's scalar inputs per slot, by kind, each read through a fixed transform with no
+/// constant chosen by hand and no stored statistic (H170): a log probability `lp` as the pair
+/// `exp(lp), ln(1 + |lp|)` (the floor of about -87 reads as 4.48), entropies and counts as
+/// `ln(1 + x)`, flags, previous decisions and the noise level as they are, and zeros where a field
+/// is not offered.
+/// Flags: per field whether it is held, whether it is offered, and the slot's decision on it at its
+/// latest earlier ordinary call (1 kept, -1 deferred, 0 not offered); whether the drawn relation is
+/// EMPTY; whether both spans are drawn.
+pub const KEEP_FLAGS:usize=3*CHAIN_FIELDS+2;
+/// Per offered field, the circuit's log probability of its drawn value alone (floored, as the label's
+/// tie rule reads it) as a pair: first the five `exp`, then the five `ln(1 + |lp|)`.
+pub const KEEP_DRAWN:usize=2*CHAIN_FIELDS;
+/// Per field `ln(1 + entropy)` of its marginal, then the five `exp` and five `ln(1 + |lp|)` of the
+/// log of its largest probability, then the pair of the log probability that the slot is EMPTY.
+pub const KEEP_MARGINALS:usize=3*CHAIN_FIELDS+2;
+/// The call's next noise level, then `ln(1 + x)` of the count of offered fields, the subject and
+/// object span lengths in tokens, the distance between the spans and the count of other slots of
+/// the trajectory that already hold the drawn fact.
+pub const KEEP_COUNTS:usize=6;
+/// Whether two or more fields are offered; the pair of the circuit's log probability of the offered
+/// drawn values together given the held ones; its difference from the sum of the unfloored log
+/// probabilities of each drawn value alone, as its sign and `ln(1 + |x|)` (zeros without a joint).
+pub const KEEP_JOINT:usize=5;
+/// The kinds in column order, each with its width.
+pub const KEEP_KINDS:[(&str,usize);5]=[("flags",KEEP_FLAGS),("drawn_log_probabilities",KEEP_DRAWN),
+    ("marginal_summaries",KEEP_MARGINALS),("lengths_counts_level",KEEP_COUNTS),("joint_evidence",KEEP_JOINT)];
+pub const KEEP_SCALARS:usize=KEEP_FLAGS+KEEP_DRAWN+KEEP_MARGINALS+KEEP_COUNTS+KEEP_JOINT;
+/// The column of the both-spans flag among the scalars.
+pub const KEEP_BOTH_SPANS:usize=3*CHAIN_FIELDS+1;
+/// The `hidden`-wide vector blocks of the keep inputs: the slot's final hidden state, the drawn
+/// relation's vector, the mean of the encoder's final states over the drawn subject tokens and over
+/// the drawn object tokens. The network forms the spans' product and difference itself.
+pub const KEEP_VECTORS:[&str;4]=["slot_state","relation","subject_span","object_span"];
+/// Inputs of the keep network for hidden width `hidden`: the vector blocks, then the scalars by kind.
+pub const fn keep_input_width(hidden:usize)->usize {KEEP_VECTORS.len()*hidden+KEEP_SCALARS}
+/// The column ranges of the keep network's input groups: each vector block, then each kind of scalar.
+pub fn keep_input_groups(hidden:usize)->Vec<(&'static str,std::ops::Range<usize>)> {
+    let mut start=0;
+    KEEP_VECTORS.iter().map(|&name|(name,hidden)).chain(KEEP_KINDS).map(|(name,width)|{
+        start+=width;
+        (name,start-width..start)
+    }).collect()
 }
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
@@ -275,13 +299,16 @@ pub struct GateHead {
 // below a fixed threshold. This network replaces that threshold (H165). Since H168 it carries one
 // recurrent state per slot across the calls of a trajectory and reads the text of the guess it
 // judges (owner, 2026-12-09: "add it along generus mlp. i thik gru is better here"; AGENTS.md:
-// "gru is an mlp + memory, so mlp is implied").
+// "gru is an mlp + memory, so mlp is implied"). Since H170 each kind of scalar input is read at its
+// own scale and the network reads the circuit's joint probability of the drawn values (owner,
+// 2026-12-09: "why don't we project them up ?").
 /// The keep network. Per slot and call, from the inputs of `keep_inputs`:
-/// - each of the six `hidden`-wide vector blocks (slot state, relation vector, subject span, object
-///   span, their product, their absolute difference) goes through its own `RmsNorm`, the head's
-///   normalisation, so the groups share a scale; the `KEEP_SCALARS` go through their own `RmsNorm`
-///   and are widened by themselves to `KEEP_SCALAR_WIDTH` with GELU, so about forty numbers are not
-///   drowned among thousands of vector inputs;
+/// - each of the four `hidden`-wide vector blocks (slot state, relation vector, subject span, object
+///   span) goes through its own `RmsNorm`, the head's normalisation; the spans' product and absolute
+///   difference are formed from the normalised subject and object and are not normalised again, so
+///   their size carries meaning (zeros unless both spans are drawn);
+/// - each kind of scalar (`KEEP_KINDS`, already read through its fixed transform) is widened by two
+///   GELU layers of its own to `KEEP_SCALAR_WIDTH`, so no kind sets the size of another;
 /// - the concatenation goes through the digest, `KEEP_DIGEST` then `KEEP_WIDTH` units;
 /// - one GRU cell (its own gates) takes the digest into the slot's state, started from the learned
 ///   `initial` vector when the slot opens;
@@ -299,10 +326,9 @@ pub struct KeepNetwork {
     pub relation_norm:RmsNorm,
     pub subject_norm:RmsNorm,
     pub object_norm:RmsNorm,
-    pub product_norm:RmsNorm,
-    pub difference_norm:RmsNorm,
-    pub scalar_norm:RmsNorm,
-    pub scalar_widen:Linear,
+    /// Per kind of scalar (`KEEP_KINDS`), its first and second widening layer.
+    pub widen_first:[Linear;KEEP_KINDS.len()],
+    pub widen_second:[Linear;KEEP_KINDS.len()],
     pub digest_first:Linear,
     pub digest_second:Linear,
     pub memory:Gru,
@@ -326,9 +352,9 @@ impl KeepNetwork {
         let norm=|width:usize|RmsNormConfig::new(width).init(device);
         Self {
             slot_norm:norm(hidden),relation_norm:norm(hidden),subject_norm:norm(hidden),object_norm:norm(hidden),
-            product_norm:norm(hidden),difference_norm:norm(hidden),scalar_norm:norm(KEEP_SCALARS),
-            scalar_widen:LinearConfig::new(KEEP_SCALARS,KEEP_SCALAR_WIDTH).init(device),
-            digest_first:LinearConfig::new(6*hidden+KEEP_SCALAR_WIDTH,KEEP_DIGEST).init(device),
+            widen_first:std::array::from_fn(|kind|LinearConfig::new(KEEP_KINDS[kind].1,KEEP_SCALAR_WIDTH).init(device)),
+            widen_second:std::array::from_fn(|_|LinearConfig::new(KEEP_SCALAR_WIDTH,KEEP_SCALAR_WIDTH).init(device)),
+            digest_first:LinearConfig::new(6*hidden+KEEP_KINDS.len()*KEEP_SCALAR_WIDTH,KEEP_DIGEST).init(device),
             digest_second:LinearConfig::new(KEEP_DIGEST,KEEP_WIDTH).init(device),
             memory:GruConfig::new(KEEP_WIDTH,KEEP_WIDTH,true).init(device),
             initial:Initializer::Zeros.init([KEEP_WIDTH],device),
@@ -353,11 +379,19 @@ impl KeepNetwork {
         let inputs=if self.digest_first.weight.val().device().is_autodiff() {inputs.autodiff().detach()} else {inputs};
         let mixed=self.mixed;
         let hidden=self.hidden;
-        // Each vector block on its own scale, the scalars normalised and widened by themselves.
-        let norms=[&self.slot_norm,&self.relation_norm,&self.subject_norm,&self.object_norm,&self.product_norm,&self.difference_norm];
+        // Each vector block on its own scale; the spans' product and difference from the normalised spans.
+        let norms=[&self.slot_norm,&self.relation_norm,&self.subject_norm,&self.object_norm];
         let mut blocks=norms.iter().enumerate().map(|(block,norm)|norm.forward(inputs.clone().narrow(1,block*hidden,hidden))).collect::<Vec<_>>();
-        let scalars=self.scalar_norm.forward(inputs.narrow(1,6*hidden,KEEP_SCALARS));
-        blocks.push(gelu(project(&self.scalar_widen,scalars,mixed)));
+        let scalars=inputs.narrow(1,KEEP_VECTORS.len()*hidden,KEEP_SCALARS);
+        let (product,difference)=span_pair(blocks[2].clone(),blocks[3].clone(),scalars.clone().narrow(1,KEEP_BOTH_SPANS,1));
+        blocks.extend([product,difference]);
+        // Each kind of scalar widened by its own layers.
+        let mut at=0;
+        for (kind,&(_,width)) in KEEP_KINDS.iter().enumerate() {
+            let read=scalars.clone().narrow(1,at,width);
+            blocks.push(gelu(project(&self.widen_second[kind],gelu(project(&self.widen_first[kind],read,mixed)),mixed)));
+            at+=width;
+        }
         let digest=gelu(project(&self.digest_second,gelu(project(&self.digest_first,Tensor::cat(blocks,1),mixed)),mixed));
         let rows=digest.dims()[0];
         let state=self.memory.forward(digest.clone().unsqueeze_dim::<3>(1),Some(previous)).reshape([rows,KEEP_WIDTH]);
@@ -401,6 +435,12 @@ pub fn others_mean(states:Tensor<2>,groups:&[usize])->Tensor<2> {
     (totals-states)*scale
 }
 
+/// The spans' product and absolute difference from the normalised subject and object `[N,H]`, not
+/// normalised again; zeros on the rows whose `both` `[N,1]` is 0 (not both spans drawn).
+pub fn span_pair(subject:Tensor<2>,object:Tensor<2>,both:Tensor<2>)->(Tensor<2>,Tensor<2>) {
+    (subject.clone()*object.clone()*both.clone(),(subject-object).abs()*both)
+}
+
 /// One slot's call inputs of the keep network.
 #[derive(Debug,Clone,Copy,PartialEq)]
 pub struct KeepSlotInput {
@@ -416,6 +456,49 @@ pub struct KeepSlotInput {
     pub previous:[f32;CHAIN_FIELDS],
     /// Other slots of the same trajectory that already hold the drawn fact.
     pub duplicates:usize,
+    /// With two or more offered fields: the circuit's log probability of their drawn values together
+    /// given the held values, the other slots free (one event per slot on the draw's condition pass).
+    pub joint:Option<f64>,
+}
+
+/// `exp(lp)` and `ln(1 + |lp|)` of a log probability floored at `keep_log_floor`: the floor reads as
+/// about 4.48 and probabilities near 1 stay resolved.
+pub fn log_probability_pair(log:f64)->[f32;2] {
+    let log=log.max(keep_log_floor());
+    [log.exp() as f32,log.abs().ln_1p() as f32]
+}
+
+/// One slot's scalar inputs read on the host, through their fixed transforms: the flags and the
+/// drawn log probabilities (`KEEP_FLAGS + KEEP_DRAWN`), then the counts and the joint evidence
+/// (`KEEP_COUNTS + KEEP_JOINT`); the marginal summaries, between them in column order, are read on
+/// the device. `spans` are the drawn subject and object span lengths in tokens where drawn, and
+/// `distance` the tokens between them.
+pub fn keep_slot_scalars(slot:&KeepSlotInput,empty:bool,spans:[Option<usize>;2],distance:usize)
+    ->([f32;KEEP_FLAGS+KEEP_DRAWN],[f32;KEEP_COUNTS+KEEP_JOINT]) {
+    let flag=|value:bool|if value {1.0f32} else {0.0};
+    let ln_1p=|count:usize|(count as f32).ln_1p();
+    let mut first=[0.0f32;KEEP_FLAGS+KEEP_DRAWN];
+    for field in 0..CHAIN_FIELDS {
+        first[field]=flag(slot.held[field]);
+        first[CHAIN_FIELDS+field]=flag(slot.offered[field].is_some());
+        first[2*CHAIN_FIELDS+field]=slot.previous[field];
+        if let Some(log)=slot.offered[field] {
+            let [probability,size]=log_probability_pair(f64::from(offered_log_probability(log)));
+            first[KEEP_FLAGS+field]=probability;
+            first[KEEP_FLAGS+CHAIN_FIELDS+field]=size;
+        }
+    }
+    first[3*CHAIN_FIELDS]=flag(empty);
+    first[KEEP_BOTH_SPANS]=flag(spans.iter().all(Option::is_some));
+    let [present,probability,size,sign,together]=slot.joint.map_or([0.0;KEEP_JOINT],|joint|{
+        let [probability,size]=log_probability_pair(joint);
+        let together=joint-slot.offered.iter().flatten().sum::<f64>();
+        let sign=if together>0.0 {1.0} else if together<0.0 {-1.0} else {0.0};
+        [1.0,probability,size,sign,together.abs().ln_1p() as f32]
+    });
+    let second=[slot.next_level as f32,ln_1p(slot.offered.iter().flatten().count()),ln_1p(spans[0].unwrap_or(0)),
+        ln_1p(spans[1].unwrap_or(0)),ln_1p(distance),ln_1p(slot.duplicates),present,probability,size,sign,together];
+    (first,second)
 }
 
 /// The mean of `h_final` `[B,T,H]` over each token range `(row, first, end)` (`end` exclusive),
@@ -481,37 +564,31 @@ pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor
     let pooled=|side:usize|pool_spans(step.context.h_final.clone().inner(),
         &spans.iter().map(|spans|spans[side].map(|(row,span)|(row,span.start,span.end))).collect::<Vec<_>>());
     let (subject,object)=(pooled(0),pooled(1));
-    let both=float(spans.iter().map(|spans|if spans[0].is_some()&&spans[1].is_some() {1.0f32} else {0.0}).collect(),[rows,1],&device);
-    let product=subject.clone()*object.clone()*both.clone();
-    let difference=(subject.clone()-object.clone()).abs()*both;
-    // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
-    let floor=keep_log_floor();
+    let floor=keep_log_floor() as f32;
     let law=|log:&Tensor<3>|{
         let [batch,queries,support]=log.dims();
         log.clone().inner().reshape([batch*queries,support]).select(0,owners.clone())
     };
+    // The marginal summaries: ln(1 + entropy), and each log probability as its pair.
     let laws=std::iter::once(&marginals.log_relation).chain(&marginals.log_endpoints).map(law).collect::<Vec<_>>();
     let entropies=Tensor::cat(laws.iter().map(|log|entropy(log.clone().unsqueeze_dim::<3>(0)).reshape([rows,1])).collect(),1);
-    let largest=Tensor::cat(laws.iter().map(|log|log.clone().max_dim(1).clamp_min(floor as f32)).collect(),1);
-    let empty=laws[0].clone().narrow(1,step.no_relation,1).clamp_min(floor as f32);
-    let flag=|value:bool|if value {1.0f32} else {0.0};
-    let tokens=|span:Option<(usize,TokenSpan)>|span.map_or(0,|(_,span)|span.len());
-    let scalars=slots.iter().zip(&spans).flat_map(|(slot,spans)|{
-        let offered=slot.offered.iter().filter(|value|value.is_some()).count();
+    let largest=Tensor::cat(laws.iter().map(|log|log.clone().max_dim(1).clamp_min(floor)).collect(),1);
+    let empty=laws[0].clone().narrow(1,step.no_relation,1).clamp_min(floor);
+    let size=|log:Tensor<2>|(log.abs()+1.0).log();
+    let marginal=Tensor::cat(vec![(entropies+1.0).log(),largest.clone().exp(),size(largest),empty.clone().exp(),size(empty)],1);
+    let tokens=|span:Option<(usize,TokenSpan)>|span.map(|(_,span)|span.len());
+    let (mut first,mut second)=(Vec::with_capacity(rows*(KEEP_FLAGS+KEEP_DRAWN)),Vec::with_capacity(rows*(KEEP_COUNTS+KEEP_JOINT)));
+    for (slot,spans) in slots.iter().zip(&spans) {
         let distance=match (spans[0],spans[1]) {
             (Some((_,subject)),Some((_,object)))=>object.start.saturating_sub(subject.end).max(subject.start.saturating_sub(object.end)),
             _=>0,
         };
-        std::iter::once(slot.next_level as f32)
-            .chain(slot.held.map(flag))
-            .chain(slot.offered.map(|value|flag(value.is_some())))
-            .chain(slot.offered.map(|value|value.map_or(0.0,offered_log_probability)))
-            .chain(slot.previous)
-            .chain([offered as f32,(tokens(spans[0]) as f32).ln_1p(),(tokens(spans[1]) as f32).ln_1p(),(distance as f32).ln_1p()])
-    }).collect::<Vec<_>>();
-    let duplicates=float(slots.iter().map(|slot|(slot.duplicates as f32).ln_1p()).collect(),[rows,1],&device);
-    Ok(Tensor::cat(vec![states,relation,subject,object,product,difference,
-        float(scalars,[rows,KEEP_SCALARS-12],&device),Tensor::cat(vec![entropies,largest,empty],1),duplicates],1))
+        let (flags,counts)=keep_slot_scalars(slot,slot.drawn[0]==step.no_relation,[tokens(spans[0]),tokens(spans[1])],distance);
+        first.extend(flags);
+        second.extend(counts);
+    }
+    Ok(Tensor::cat(vec![states,relation,subject,object,float(first,[rows,KEEP_FLAGS+KEEP_DRAWN],&device),marginal,
+        float(second,[rows,KEEP_COUNTS+KEEP_JOINT],&device)],1))
 }
 
 /// The log of the smallest positive `f32`: no positive `f32` probability lies below it.

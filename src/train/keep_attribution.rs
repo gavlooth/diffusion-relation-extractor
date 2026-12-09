@@ -6,7 +6,7 @@
 //!   at the same call and the same slot position; a derangement of the trajectories, drawn
 //!   `BACKGROUND_DRAWS` times) and the loss and the share of right fields among the kept ones read
 //!   again against the recorded labels;
-//! - exact Shapley shares over the six groups of the loss and of that share, a coalition being the
+//! - exact Shapley shares over the groups of the loss and of that share, a coalition being the
 //!   groups left as they are while the others are shuffled (the shuffled background);
 //! - the recurrent state set to the initial vector at a call and the rest of the trajectory replayed
 //!   from there.
@@ -15,12 +15,15 @@
 use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
-use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_WIDTH, KeepNetwork, keep_input_groups, others_mean};
+use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KEEP_WIDTH, KeepNetwork, keep_input_groups, others_mean};
 use super::keep_fit::{Inputs, drawn, flag, inputs, microbatch_examples};
 use super::production_loop::KeepExamples;
 
-/// The input groups: the five column groups of `keep_input_groups` and the recurrent state.
-const GROUPS: [&str; 6] = ["slot_state", "relation", "span_states", "scalars", "duplicate_count", "recurrent_state"];
+/// The input groups: the column groups of `keep_input_groups` (each vector block and each kind of
+/// scalar), then the recurrent state.
+fn groups(hidden: usize) -> Vec<&'static str> {
+    keep_input_groups(hidden).into_iter().map(|(name, _)| name).chain(["recurrent_state"]).collect()
+}
 /// Independent shuffles of the trajectories averaged for each coalition (a cost setting).
 const BACKGROUND_DRAWS: usize = 5;
 /// Calls, counted from zero, at which the recurrent state is reset (call zero has no state to reset).
@@ -33,7 +36,8 @@ struct Captured {
 }
 
 struct Variant<'a> {
-    shuffled: [bool; 6],
+    /// Per group of `groups`, whether it is shuffled; the last is the recurrent state.
+    shuffled: Vec<bool>,
     /// The trajectory each trajectory takes its shuffled groups from.
     donors: &'a [usize],
     /// The call at which the states of every trajectory with a later call return to the initial vector.
@@ -50,7 +54,8 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
     let device = initial.device();
     let count = examples.trajectories();
     let width = examples.calls(0)[0].inputs.dims()[1];
-    let columns = keep_input_groups((width - KEEP_SCALARS) / 6);
+    let columns = keep_input_groups((width - KEEP_SCALARS) / KEEP_VECTORS.len());
+    let state = columns.len();
     let (mut first, mut total) = (Vec::with_capacity(count), 0);
     for trajectory in 0..count {
         first.push(total);
@@ -86,14 +91,14 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
             let matched = Tensor::<1, Int>::from_data(TensorData::new(
                 (0..rows).map(|row| (row % donor_record.slots.len()) as i32).collect::<Vec<_>>(), [rows]), &device);
             let own = record.inputs.clone();
-            inputs.push(if variant.shuffled[..5].iter().any(|&shuffled| shuffled) {
+            inputs.push(if variant.shuffled[..state].iter().any(|&shuffled| shuffled) {
                 let other = donor_record.inputs.clone().select(0, matched.clone());
                 Tensor::cat(columns.iter().enumerate().map(|(group, (_, range))| {
                     let source = if variant.shuffled[group] { &other } else { &own };
                     source.clone().narrow(1, range.start, range.len())
                 }).collect(), 1)
             } else { own });
-            if variant.shuffled[5] {
+            if variant.shuffled[state] {
                 let baseline = variant.captured.expect("a shuffled state reads the baseline's");
                 previous.push(baseline.previous[donor][donated].clone().select(0, matched.clone()));
                 others.push(baseline.others[donor][donated].clone().select(0, matched));
@@ -102,7 +107,7 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
         let rows = at.len();
         let at = Tensor::<1, Int>::from_data(TensorData::new(at, [rows]), &device);
         let own_previous = states.clone().select(0, at.clone());
-        let (previous, others) = if variant.shuffled[5] {
+        let (previous, others) = if variant.shuffled[state] {
             (Tensor::cat(previous, 0), Tensor::cat(others, 0))
         } else {
             (own_previous.clone(), others_mean(own_previous.clone(), &groups))
@@ -122,7 +127,7 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
             reads.0[trajectory][call] = values[start * 5..(start + rows) * 5].to_vec();
             start += rows;
         }
-        if !variant.shuffled[5] {
+        if !variant.shuffled[state] {
             let delta = read.state - own_previous;
             states = states + Tensor::<2>::zeros([total, KEEP_WIDTH], &device).select_assign(0, at, delta, burn::tensor::IndexingUpdateOp::Add);
         }
@@ -189,33 +194,36 @@ fn spread(values: &[f64]) -> (f64, f64) {
     (mean, (values.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt())
 }
 
-/// Exact Shapley values of the six groups for a value of each coalition (bit `g` set: group `g` as it is).
-fn shapley(value: &[f64; 64]) -> [f64; 6] {
+/// Exact Shapley values of the groups for a value of each coalition (bit `g` set: group `g` as it is).
+fn shapley(value: &[f64], groups: usize) -> Vec<f64> {
     let factorial = |n: usize| (1..=n).product::<usize>() as f64;
-    std::array::from_fn(|group| (0..64usize).filter(|mask| mask >> group & 1 == 0).map(|mask| {
+    (0..groups).map(|group| (0..1usize << groups).filter(|mask| mask >> group & 1 == 0).map(|mask| {
         let size = mask.count_ones() as usize;
-        factorial(size) * factorial(5 - size) / factorial(6) * (value[mask | 1 << group] - value[mask])
-    }).sum())
+        factorial(size) * factorial(groups - 1 - size) / factorial(groups) * (value[mask | 1 << group] - value[mask])
+    }).sum()).collect()
 }
 
 fn attribution(examples: &KeepExamples, network: &KeepNetwork) -> Result<Value, String> {
     let count = examples.trajectories();
     if count < 2 { return Err("attribution needs at least two trajectories".into()); }
+    let width = examples.calls(0)[0].inputs.dims()[1];
+    let names = groups((width - KEEP_SCALARS) / KEEP_VECTORS.len());
+    let (size, all) = (names.len(), (1usize << names.len()) - 1);
     let everything = |_: usize, _: usize| true;
     let none = (0..count).collect::<Vec<_>>();
-    let (baseline, captured) = replay(examples, network, &Variant { shuffled: [false; 6], donors: &none, reset: None, captured: None }, true);
+    let (baseline, captured) = replay(examples, network, &Variant { shuffled: vec![false; size], donors: &none, reset: None, captured: None }, true);
     let captured = captured.expect("the baseline replay was captured");
     let base = tally(examples, &baseline, &everything);
     // Every coalition: loss and share right of the kept fields, mean and spread over the background draws.
-    let (mut loss, mut share) = ([0.0f64; 64], [0.0f64; 64]);
+    let (mut loss, mut share) = (vec![0.0f64; all + 1], vec![0.0f64; all + 1]);
     let mut table = Vec::new();
-    for mask in 0..64usize {
-        let shuffled: [bool; 6] = std::array::from_fn(|group| mask >> group & 1 == 0);
-        let draws = if mask == 63 { 1 } else { BACKGROUND_DRAWS };
+    for mask in 0..=all {
+        let shuffled = (0..size).map(|group| mask >> group & 1 == 0).collect::<Vec<_>>();
+        let draws = if mask == all { 1 } else { BACKGROUND_DRAWS };
         let (mut losses, mut shares, mut flips) = (Vec::new(), Vec::new(), Vec::new());
         for draw in 0..draws {
             let donors = derangement(count, &mut StdRng::seed_from_u64(1_000 + draw as u64));
-            let (reads, _) = replay(examples, network, &Variant { shuffled, donors: &donors, reset: None, captured: Some(&captured) }, false);
+            let (reads, _) = replay(examples, network, &Variant { shuffled: shuffled.clone(), donors: &donors, reset: None, captured: Some(&captured) }, false);
             let tally = tally(examples, &reads, &everything);
             losses.push(tally.mean_loss());
             shares.push(tally.share_right());
@@ -224,20 +232,20 @@ fn attribution(examples: &KeepExamples, network: &KeepNetwork) -> Result<Value, 
         }
         let ((loss_mean, loss_sd), (share_mean, share_sd), (flip_mean, _)) = (spread(&losses), spread(&shares), spread(&flips));
         (loss[mask], share[mask]) = (loss_mean, share_mean);
-        table.push(json!({"present": GROUPS.iter().enumerate().filter(|(group, _)| mask >> group & 1 == 1).map(|(_, name)| *name).collect::<Vec<_>>(),
+        table.push(json!({"present": names.iter().enumerate().filter(|(group, _)| mask >> group & 1 == 1).map(|(_, name)| *name).collect::<Vec<_>>(),
             "loss": loss_mean, "loss_sd": loss_sd, "share_right_of_kept": share_mean, "share_sd": share_sd, "decisions_changed": flip_mean}));
     }
-    let single = (0..6).map(|group| {
-        let mask = 63 & !(1usize << group);
-        (GROUPS[group].to_string(), json!({"loss": loss[mask], "loss_change": loss[mask] - base.mean_loss(),
+    let single = (0..size).map(|group| {
+        let mask = all & !(1usize << group);
+        (names[group].to_string(), json!({"loss": loss[mask], "loss_change": loss[mask] - base.mean_loss(),
             "share_right_of_kept": share[mask], "share_change": share[mask] - base.share_right(),
             "decisions_changed": table[mask]["decisions_changed"]}))
     }).collect::<serde_json::Map<_, _>>();
-    let loss_value: [f64; 64] = std::array::from_fn(|mask| loss[0] - loss[mask]);
-    let share_value: [f64; 64] = std::array::from_fn(|mask| share[mask] - share[0]);
-    let (loss_shapley, share_shapley) = (shapley(&loss_value), shapley(&share_value));
-    let shares_of = |values: &[f64; 6]| { let total = values.iter().sum::<f64>(); values.iter().map(|value| value / total).collect::<Vec<_>>() };
-    let shapley_table = GROUPS.iter().enumerate().map(|(group, name)| (name.to_string(), json!({
+    let loss_value = (0..=all).map(|mask| loss[0] - loss[mask]).collect::<Vec<_>>();
+    let share_value = (0..=all).map(|mask| share[mask] - share[0]).collect::<Vec<_>>();
+    let (loss_shapley, share_shapley) = (shapley(&loss_value, size), shapley(&share_value, size));
+    let shares_of = |values: &[f64]| { let total = values.iter().sum::<f64>(); values.iter().map(|value| value / total).collect::<Vec<_>>() };
+    let shapley_table = names.iter().enumerate().map(|(group, name)| (name.to_string(), json!({
         "loss_credit": loss_shapley[group], "loss_share": shares_of(&loss_shapley)[group],
         "share_right_credit": share_shapley[group], "share_right_share": shares_of(&share_shapley)[group]}))).collect::<serde_json::Map<_, _>>();
     let mut resets = serde_json::Map::new();
@@ -245,7 +253,7 @@ fn attribution(examples: &KeepExamples, network: &KeepNetwork) -> Result<Value, 
         let after = |trajectory: usize, call: usize| examples.calls(trajectory).len() > at && call >= at;
         let trajectories = (0..count).filter(|&trajectory| examples.calls(trajectory).len() > at).count();
         if trajectories == 0 { resets.insert(format!("call_{at}"), json!({"trajectories": 0})); continue; }
-        let (reset, _) = replay(examples, network, &Variant { shuffled: [false; 6], donors: &none, reset: Some(at), captured: None }, false);
+        let (reset, _) = replay(examples, network, &Variant { shuffled: vec![false; size], donors: &none, reset: Some(at), captured: None }, false);
         let (before, now) = (tally(examples, &baseline, &after), tally(examples, &reset, &after));
         let (fields, flips, distance) = changed(examples, &baseline, &reset, &after);
         resets.insert(format!("call_{at}"), json!({"trajectories": trajectories, "labelled_fields": fields,
@@ -260,12 +268,12 @@ fn attribution(examples: &KeepExamples, network: &KeepNetwork) -> Result<Value, 
         "slot_reads": examples.rows(),
         "labelled_fields": examples.labelled(),
         "background_draws": BACKGROUND_DRAWS,
-        "groups": GROUPS,
+        "groups": names,
         "baseline": {"loss": base.mean_loss(), "kept_fields": base.kept, "labelled_fields": base.known, "share_right_of_kept": base.share_right()},
         "one_group_shuffled": single,
         "shapley": shapley_table,
-        "shapley_check": {"loss_total": loss[0] - loss[63], "loss_credits_sum": loss_shapley.iter().sum::<f64>(),
-            "share_total": share[63] - share[0], "share_credits_sum": share_shapley.iter().sum::<f64>()},
+        "shapley_check": {"loss_total": loss[0] - loss[all], "loss_credits_sum": loss_shapley.iter().sum::<f64>(),
+            "share_total": share[all] - share[0], "share_credits_sum": share_shapley.iter().sum::<f64>()},
         "coalitions": table,
         "reset_recurrent_state": resets,
     }))

@@ -843,6 +843,12 @@ impl KeepExamples {
         self.hash.clone().finalize().iter().map(|byte|format!("{byte:02x}")).collect()
     }
 
+    /// Input column `at` of every slot read, in trajectory and call order.
+    pub(crate) fn column(&self,at:usize)->Vec<f32> {
+        self.trajectories.iter().flatten().flat_map(|call|call.inputs.clone().narrow(1,at,1).into_data()
+            .try_to_vec_as::<f32>().expect("keep input readback")).collect()
+    }
+
     /// Appends `other`'s trajectories and counts; each stays a trajectory of its own.
     pub(crate) fn extend(&mut self,other:KeepExamples) {
         use sha2::Digest;

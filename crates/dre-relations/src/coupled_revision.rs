@@ -135,6 +135,38 @@ impl ConditionPass {
         self.alternatives(&events)
     }
 
+    /// Per document and listed slot, the log probability that the slot's fields take the given
+    /// values together under this condition, the other slots free: one event per slot holding every
+    /// field that is not `Hidden`, scored as `alone_log_probabilities` scores any event. A slot with
+    /// fewer than two such fields gets `None` (its one value's probability is its alone score).
+    pub fn together_log_probabilities(&self, slots: &[Vec<(usize, [FieldEvidence; CHAIN_FIELDS])>]) -> Vec<Vec<Option<f64>>> {
+        let shown = |fields: &[FieldEvidence; CHAIN_FIELDS]| {
+            fields.iter().filter(|field| !matches!(field, FieldEvidence::Hidden)).count()
+        };
+        let events = slots
+            .iter()
+            .map(|slots| {
+                slots
+                    .iter()
+                    .filter(|(_, fields)| shown(fields) >= 2)
+                    .map(|(slot, fields)| UnitEvent { slot: *slot, unit: UnitKind::WholeFact, fields: fields.clone() })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let scores = self.alone_log_probabilities(&events);
+        slots
+            .iter()
+            .zip(scores)
+            .map(|(slots, scores)| {
+                let mut scores = scores.into_iter();
+                slots
+                    .iter()
+                    .map(|(_, fields)| (shown(fields) >= 2).then(|| scores.next().expect("one score per joint event")))
+                    .collect()
+            })
+            .collect()
+    }
+
     fn compact_events(&self, proposals: &[Vec<UnitEvent>]) -> Vec<Vec<UnitEvent>> {
         let pass = self;
         assert_eq!(proposals.len(), pass.condition.len());

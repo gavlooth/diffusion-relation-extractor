@@ -611,3 +611,77 @@ fn joint_revision_rejects_two_individually_improving_replacements_cpu() {
     let [old, first, second, joint] = [0, 1, 2, 3].map(|index| scores[index][0]);
     assert!(first > old && second > old && joint < old);
 }
+
+/// H170: the log probability of a slot's offered values together, one event per slot on the
+/// condition pass with the other slots free, is the exact joint conditional; a slot with one shown
+/// field has none.
+#[test]
+fn offered_values_together_match_the_exact_joint_and_need_two_fields_cpu() {
+    let (fixture, evidence) = canonical_query_fixture();
+    let (call, _) = fixture.call(&device(), 1);
+    let oracle = Oracle::new(&fixture.toy, &evidence);
+    let pass = call.condition_pass(std::slice::from_ref(&evidence));
+    let pair = event(1, Unit::WholeFact, Some(1), [Some(0), None, Some(0), None]);
+    let single = event(0, Unit::Relation, Some(1), [None, None, None, None]);
+    let answer = pass.together_log_probabilities(&[vec![(0, single.fields.clone()), (1, pair.fields.clone())]]);
+    assert_eq!(answer[0].len(), 2);
+    assert!(answer[0][0].is_none(), "one shown field has no joint");
+    close(answer[0][1].expect("two shown fields"), oracle.log_probability(|s| matches(&pair, s)), "offered values together");
+}
+
+/// The CUDA backing peak since the last call, restarted (`None` without CUDA).
+fn restart_cuda_peak() -> Option<u64> {
+    #[cfg(feature = "cuda")]
+    {
+        let peak = burn::cubecl::cuda::cuda_memory_usage().peak_committed_bytes as u64;
+        burn::cubecl::cuda::reset_cuda_memory_peaks();
+        Some(peak)
+    }
+    #[cfg(not(feature = "cuda"))]
+    None
+}
+
+/// H170 test 0 (AGENTS.md "Cost before build"), on a random circuit of the production size (1,024
+/// states, 32 gate groups, 638 relations, token width 300) at 11 and 188 documents of 256 slots, every
+/// slot with all five fields offered: the per-mark score pass of an extraction call (five marks per
+/// slot, `alone_log_probabilities`), the joint event of each slot's offered draw
+/// (`together_log_probabilities`, one event per slot) and both in one call's order. One warm-up, then
+/// the median of five runs between device synchronizations and the CUDA backing peak of those runs.
+#[test]
+#[ignore = "CUDA timing; run with DRE_TEST_GPU=1"]
+fn keep_joint_cost_gpu() {
+    use crate::chain_circuit::ChainUniforms;
+    const UNITS: [Unit; CHAIN_FIELDS] = [Unit::Relation, Unit::SubjectStart, Unit::SubjectEnd, Unit::ObjectStart, Unit::ObjectEnd];
+    let plain = dre_core::gpu_device();
+    let measure = |run: &mut dyn FnMut()| {
+        plain.sync().unwrap(); run(); plain.sync().unwrap();
+        restart_cuda_peak();
+        let mut seconds = (0..5).map(|_| {
+            let timer = std::time::Instant::now(); run(); plain.sync().unwrap(); timer.elapsed().as_secs_f64()
+        }).collect::<Vec<_>>();
+        seconds.sort_by(f64::total_cmp);
+        (seconds[2], restart_cuda_peak())
+    };
+    let slots = 256;
+    for documents in [11, 188] {
+        let call = Toy::random(7, slots, 1024, 32, 638, 300, true).call_repeated(&plain, documents);
+        let pass = call.condition_pass(&vec![ChainEvidence::hidden(slots); documents]);
+        let sample = call.sample(&pass, &ChainUniforms::from_seed(3, call.documents()));
+        let value = |facts: &[usize; CHAIN_FIELDS], field: usize| FieldEvidence::Values(vec![facts[field]]);
+        let marks = sample.documents.iter().map(|draw| (0..slots).flat_map(|slot| (0..CHAIN_FIELDS).map(move |field| (slot, field)))
+            .map(|(slot, field)| Event { slot, unit: UNITS[field], fields: std::array::from_fn(|at|
+                if at == field { value(&draw.facts[slot], at) } else { FieldEvidence::Hidden }) }).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let together = sample.documents.iter().map(|draw| (0..slots)
+            .map(|slot| (slot, std::array::from_fn(|field| value(&draw.facts[slot], field)))).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let (alone, alone_peak) = measure(&mut || { let _ = pass.alone_log_probabilities(&marks); });
+        let (joint, joint_peak) = measure(&mut || { let _ = pass.together_log_probabilities(&together); });
+        let (both, both_peak) = measure(&mut || {
+            let _ = pass.alone_log_probabilities(&marks);
+            let _ = pass.together_log_probabilities(&together);
+        });
+        println!("KEEP_JOINT_COST {}", serde_json::json!({"documents": documents, "slots_per_document": slots, "marks_per_slot": CHAIN_FIELDS,
+            "alone_score_seconds": alone, "alone_score_peak_committed_bytes": alone_peak,
+            "joint_seconds": joint, "joint_peak_committed_bytes": joint_peak,
+            "alone_and_joint_seconds": both, "alone_and_joint_peak_committed_bytes": both_peak, "timed_runs": 5}));
+    }
+}

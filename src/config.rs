@@ -15,7 +15,8 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// v23: held revision is proposed and scored under the same circuit conditional.
 /// v24: a learned keep network decides which offered fields a reverse call keeps (H165).
 /// v25: the keep network carries a recurrent state per slot and reads the drawn relation, the drawn spans' source states and the duplicate count (H168).
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v25";
+/// v26: the keep network reads each kind of scalar input at its own scale, the drawn relation's EMPTY flag and the circuit's joint probability of the offered draw (H170).
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v26";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.

@@ -1298,3 +1298,57 @@ fn keep_loss_is_the_binary_cross_entropy_with_derivative_half_minus_label_at_zer
     let gradient=values(&zero.grad(&grads).unwrap());
     assert!(gradient.iter().zip([-0.5,0.5,0.0,0.0]).all(|(a,b)|(a-b).abs()<1e-6),"{gradient:?}");
 }
+
+/// H170: each kind of scalar is read through its fixed transform. A log probability at the floor
+/// reads as `exp` 0 and `ln(1 + |lp|)` 4.48; flags and previous decisions stay as they are whatever
+/// the other columns hold; a field that is not offered has zeros in both drawn columns; the EMPTY
+/// flag says whether the drawn relation is EMPTY; the joint evidence is absent with one offered field.
+#[test]
+fn keep_scalars_read_each_kind_at_its_own_scale_cpu() {
+    let [probability,size]=log_probability_pair(-87.3);
+    assert!(probability<1e-37,"{probability}");
+    assert!((size-4.48).abs()<0.01,"{size}");
+    assert_eq!(log_probability_pair(-f64::INFINITY),log_probability_pair(-1e9),"a zero probability reads as the floor");
+    let [near_one,small]=log_probability_pair(-1e-3);
+    assert!((near_one-0.999).abs()<1e-4&&small<1.1e-3,"probabilities near 1 stay resolved: {near_one} {small}");
+    let slot=KeepSlotInput{owner:0,drawn:[3,0,1,2,4],next_level:0.25,held:[true,false,false,false,false],
+        offered:[None,Some(-200.0),Some(-0.5),None,None],previous:[0.0,-1.0,1.0,0.0,0.0],duplicates:3,joint:Some(-0.75)};
+    let (first,second)=keep_slot_scalars(&slot,false,[Some(2),Some(4)],7);
+    // Flags: held, offered, previous decisions, EMPTY, both spans.
+    assert_eq!(&first[..KEEP_FLAGS],&[1.0,0.0,0.0,0.0,0.0, 0.0,1.0,1.0,0.0,0.0, 0.0,-1.0,1.0,0.0,0.0, 0.0,1.0]);
+    let drawn=&first[KEEP_FLAGS..];
+    assert_eq!((drawn[0],drawn[3],drawn[4],drawn[5],drawn[8],drawn[9]),(0.0,0.0,0.0,0.0,0.0,0.0),"fields not offered read zeros");
+    assert!(drawn[1]<1e-37,"{}",drawn[1]);
+    assert!((drawn[6]-4.48).abs()<0.01,"a log below the floor reads as the floor: {}",drawn[6]);
+    assert!((drawn[2]-(-0.5f32).exp()).abs()<1e-6&&(drawn[7]-1.5f32.ln()).abs()<1e-6);
+    // Noise level as it is, counts and lengths as ln(1 + x), then the joint and its difference from the alone sum.
+    let expected=[0.25,2.0f32.ln_1p(),2.0f32.ln_1p(),4.0f32.ln_1p(),7.0f32.ln_1p(),3.0f32.ln_1p()];
+    assert!(second[..KEEP_COUNTS].iter().zip(expected).all(|(a,b)|(a-b).abs()<1e-6),"{second:?}");
+    let together=-0.75-(-200.5);
+    assert!(second[KEEP_COUNTS]==1.0&&(second[KEEP_COUNTS+1]-(-0.75f32).exp()).abs()<1e-6&&(second[KEEP_COUNTS+2]-1.75f32.ln()).abs()<1e-6);
+    assert!(second[KEEP_COUNTS+3]==1.0&&(second[KEEP_COUNTS+4]-(together as f32).ln_1p()).abs()<1e-5,"{second:?}");
+    // The flags are the same whatever the other columns hold.
+    let other=KeepSlotInput{offered:[None,Some(-1e-6),Some(-87.0),None,None],next_level:1.0,duplicates:200,joint:None,..slot};
+    let (flags,counts)=keep_slot_scalars(&other,false,[Some(2),Some(4)],7);
+    assert_eq!(&flags[..KEEP_FLAGS],&first[..KEEP_FLAGS]);
+    assert_eq!(&counts[KEEP_COUNTS..],&[0.0;KEEP_JOINT],"no joint, no joint evidence");
+    // A slot drawn EMPTY: the flag is set, and no span is drawn.
+    let empty=KeepSlotInput{offered:[Some(-0.1),None,None,None,None],held:[false;CHAIN_FIELDS],joint:None,..slot};
+    let (flags,_)=keep_slot_scalars(&empty,true,[None,None],0);
+    assert_eq!((flags[3*CHAIN_FIELDS],flags[KEEP_BOTH_SPANS]),(1.0,0.0));
+    let groups=keep_input_groups(8);
+    assert_eq!(groups.last().unwrap().1.end,keep_input_width(8));
+    assert!(groups.windows(2).all(|pair|pair[0].1.end==pair[1].1.start));
+}
+
+/// H170: the spans' product and absolute difference come from the normalised spans and are not
+/// normalised again; a row without both spans gives zeros.
+#[test]
+fn span_product_and_difference_keep_their_size_and_vanish_without_both_spans_cpu() {
+    let device=Device::cpu();
+    let subject=float(vec![2.0,-1.0, 3.0,0.5],[2,2],&device);
+    let object=float(vec![0.5,4.0, 0.0,0.0],[2,2],&device);
+    let (product,difference)=span_pair(subject,object,float(vec![1.0,0.0],[2,1],&device));
+    assert_eq!(values(&product),[1.0,-4.0, 0.0,0.0]);
+    assert_eq!(values(&difference),[1.5,5.0, 0.0,0.0]);
+}

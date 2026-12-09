@@ -26,7 +26,7 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
-use dre_relations::triplet_head::KeepNetwork;
+use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KeepNetwork, keep_input_groups};
 use crate::RelationExtractor;
 use super::fit_documents::{append, fresh, load_examples, part_hashes, read_json, select, training_rows};
 use super::production_data::ProductionExample;
@@ -94,10 +94,10 @@ fn by_document(model: &RelationExtractor, states: &KeepExamples, count: usize) -
     }).collect::<Vec<_>>())
 }
 
-/// One part's states: the loss, the counts of `KeepCounts`, and the base rates of the labels: per
-/// field the share of labels that say right, the entropy of the pooled labels and the mean of the
-/// per-field entropies weighted by each field's labelled count (nats; a loss below it is below what
-/// the labels' base rates alone give).
+/// One part's states: the loss, the counts of `KeepCounts`, the base rates of the labels (per field
+/// the share of labels that say right, the entropy of the pooled labels and the mean of the per-field
+/// entropies weighted by each field's labelled count, in nats: a loss below it is below what the
+/// labels' base rates alone give), and the deciles of the noise levels the network read (H170).
 fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
     let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
     let entropy = |right: usize, whole: usize| share(right, whole).map(|p| -[p, 1.0 - p].iter().filter(|&&q| q > 0.0).map(|q| q * q.ln()).sum::<f64>());
@@ -105,13 +105,22 @@ fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
     let (labelled, right) = (counts.labelled.iter().sum::<usize>(), counts.right.iter().sum::<usize>());
     let by_field = (labelled > 0).then(|| (0..counts.labelled.len())
         .map(|field| counts.labelled[field] as f64 / labelled as f64 * entropy(counts.right[field], counts.labelled[field]).unwrap_or(0.0)).sum::<f64>());
+    let levels = (states.trajectories() > 0).then(|| {
+        let width = states.calls(0)[0].inputs.dims()[1];
+        let level = keep_input_groups((width - KEEP_SCALARS) / KEEP_VECTORS.len()).into_iter()
+            .find(|(name, _)| *name == "lengths_counts_level").expect("the counts group").1.start;
+        let mut levels = states.column(level);
+        levels.sort_by(f32::total_cmp);
+        (0..=10).map(|decile| levels[(decile * (levels.len() - 1)) / 10]).collect::<Vec<_>>()
+    });
     json!({"loss": loss, "slots": states.rows(), "trajectories": states.trajectories(), "labelled_fields": states.labelled(),
         "marked_fields": counts.marked, "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
         "kept_right_share": share(counts.kept_right, counts.kept_labelled),
         "labelled_by_field": counts.labelled, "right_by_field": counts.right,
         "right_share_by_field": (0..counts.labelled.len()).map(|field| share(counts.right[field], counts.labelled[field])).collect::<Vec<_>>(),
         "label_entropy_pooled": entropy(right, labelled), "label_entropy_by_field": by_field,
-        "target_slots": counts.target_slots, "tied_slots": counts.tied_slots, "tied_share": share(counts.tied_slots, counts.target_slots)})
+        "target_slots": counts.target_slots, "tied_slots": counts.tied_slots, "tied_share": share(counts.tied_slots, counts.target_slots),
+        "noise_level_deciles": levels})
 }
 
 /// The listed trajectories of `examples` in groups: a group takes trajectories until its slot

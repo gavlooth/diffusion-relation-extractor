@@ -11,7 +11,8 @@
 //
 // Beside the shares: kept sets by number of fields and how many of each size are right together,
 // the sets of an empty slot that keep all five fields on one call and how many of them are right
-// together, and calls per trajectory.
+// together, calls per trajectory, and the kept sets right and wrong together per document and per
+// trajectory (for a bootstrap over trajectories).
 //
 // The reference must hold labelled relations as the canonical relation names the trace's labels
 // map to: build it with kept-fields-reference.mjs. A reference that names relations by their raw
@@ -46,6 +47,10 @@ const setSizesRight = {};
 const fiveFields = { sets: 0, right: 0 };
 const last = { calls: 0, offered: 0, kept: 0 };
 const trajectories = new Set();
+// Ordinary-call kept sets right and wrong together (EMPTY excluded), per trajectory and per document.
+const byTrajectory = new Map();
+const byDocument = new Map();
+const tally = (map, key) => { if (!map.has(key)) map.set(key, { right: 0, wrong: 0 }); return map.get(key); };
 for await (const line of createInterface({ input: createReadStream(trace), crlfDelay: Infinity })) {
   if (!line.includes('"kind":"reveal_call"')) continue;
   const call = JSON.parse(line);
@@ -73,6 +78,7 @@ for await (const line of createInterface({ input: createReadStream(trace), crlfD
     const right = agrees(document, canonical[name] ?? name, slot.bytes, slot.held);
     if (right) { ordinary.sets_right++; ordinary.fields_right += kept; setSizesRight[kept] = (setSizesRight[kept] ?? 0) + 1; }
     else { ordinary.sets_wrong++; ordinary.fields_wrong += kept; }
+    for (const counts of [tally(byTrajectory, `${call.document}\u0000${call.trajectory}`), tally(byDocument, call.document)]) counts[right ? 'right' : 'wrong']++;
     // Five fields kept on one call: the slot held nothing before it.
     if (kept === 5) { fiveFields.sets++; fiveFields.right += Number(right); }
   }
@@ -91,4 +97,7 @@ console.log(JSON.stringify({
   last,
   revealed_on_last_call_share: share(last.kept, ordinary.kept + last.kept),
   calls_per_trajectory: share(ordinary.calls + last.calls, trajectories.size),
+  by_document: Object.fromEntries(byDocument),
+  by_trajectory: [...trajectories].map(key => { const [document, trajectory] = key.split('\u0000');
+    return { document, trajectory: Number(trajectory), ...(byTrajectory.get(key) ?? { right: 0, wrong: 0 }) }; }),
 }, null, 1));

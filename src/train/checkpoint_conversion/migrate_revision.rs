@@ -21,9 +21,11 @@ const MEMORYLESS_KEEP_PARAMETERS: [&str; 6] = [
     "denoiser.keep_network.output.weight",
     "denoiser.keep_network.output.bias",
 ];
-/// The keep network with a recurrent state per slot (H168): no earlier model holds it, so every
-/// warm start adds it fresh, with new parameter IDs and no Adam state.
-pub(super) const KEEP_PARAMETERS: [&str; 32] = [
+/// The keep network with a recurrent state per slot and its scalars under one normalisation (H168,
+/// v25): the identity whose bundles hold `RECURRENT_KEEP_PARAMETERS`.
+pub(super) const RECURRENT_KEEP_MODEL: &str =
+    "multilingual_semantic_relation_soft_masked_slots_born_s1024_v25";
+const RECURRENT_KEEP_PARAMETERS: [&str; 32] = [
     "denoiser.keep_network.slot_norm.gamma",
     "denoiser.keep_network.relation_norm.gamma",
     "denoiser.keep_network.subject_norm.gamma",
@@ -57,10 +59,65 @@ pub(super) const KEEP_PARAMETERS: [&str; 32] = [
     "denoiser.keep_network.decision_output.weight",
     "denoiser.keep_network.decision_output.bias",
 ];
+/// The keep network with each kind of scalar input widened by its own layers (H170): every warm
+/// start adds it fresh, with new parameter IDs and no Adam state, including the tensors whose name
+/// and shape an earlier keep network shares (those are retired with the rest of that network).
+pub(super) const KEEP_PARAMETERS: [&str; 47] = [
+    "denoiser.keep_network.slot_norm.gamma",
+    "denoiser.keep_network.relation_norm.gamma",
+    "denoiser.keep_network.subject_norm.gamma",
+    "denoiser.keep_network.object_norm.gamma",
+    "denoiser.keep_network.widen_first.0.weight",
+    "denoiser.keep_network.widen_first.0.bias",
+    "denoiser.keep_network.widen_first.1.weight",
+    "denoiser.keep_network.widen_first.1.bias",
+    "denoiser.keep_network.widen_first.2.weight",
+    "denoiser.keep_network.widen_first.2.bias",
+    "denoiser.keep_network.widen_first.3.weight",
+    "denoiser.keep_network.widen_first.3.bias",
+    "denoiser.keep_network.widen_first.4.weight",
+    "denoiser.keep_network.widen_first.4.bias",
+    "denoiser.keep_network.widen_second.0.weight",
+    "denoiser.keep_network.widen_second.0.bias",
+    "denoiser.keep_network.widen_second.1.weight",
+    "denoiser.keep_network.widen_second.1.bias",
+    "denoiser.keep_network.widen_second.2.weight",
+    "denoiser.keep_network.widen_second.2.bias",
+    "denoiser.keep_network.widen_second.3.weight",
+    "denoiser.keep_network.widen_second.3.bias",
+    "denoiser.keep_network.widen_second.4.weight",
+    "denoiser.keep_network.widen_second.4.bias",
+    "denoiser.keep_network.digest_first.weight",
+    "denoiser.keep_network.digest_first.bias",
+    "denoiser.keep_network.digest_second.weight",
+    "denoiser.keep_network.digest_second.bias",
+    "denoiser.keep_network.memory.update_gate.input_transform.weight",
+    "denoiser.keep_network.memory.update_gate.input_transform.bias",
+    "denoiser.keep_network.memory.update_gate.hidden_transform.weight",
+    "denoiser.keep_network.memory.update_gate.hidden_transform.bias",
+    "denoiser.keep_network.memory.reset_gate.input_transform.weight",
+    "denoiser.keep_network.memory.reset_gate.input_transform.bias",
+    "denoiser.keep_network.memory.reset_gate.hidden_transform.weight",
+    "denoiser.keep_network.memory.reset_gate.hidden_transform.bias",
+    "denoiser.keep_network.memory.new_gate.input_transform.weight",
+    "denoiser.keep_network.memory.new_gate.input_transform.bias",
+    "denoiser.keep_network.memory.new_gate.hidden_transform.weight",
+    "denoiser.keep_network.memory.new_gate.hidden_transform.bias",
+    "denoiser.keep_network.initial",
+    "denoiser.keep_network.decision_first.weight",
+    "denoiser.keep_network.decision_first.bias",
+    "denoiser.keep_network.decision_second.weight",
+    "denoiser.keep_network.decision_second.bias",
+    "denoiser.keep_network.decision_output.weight",
+    "denoiser.keep_network.decision_output.bias",
+];
+/// The keep network's output layer, zero in every fresh network so that it keeps nothing until fitted.
+const KEEP_OUTPUT: [&str; 2] = ["denoiser.keep_network.decision_output.weight", "denoiser.keep_network.decision_output.bias"];
 
 /// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
+        Some(RECURRENT_KEEP_MODEL) => Some(&RECURRENT_KEEP_PARAMETERS),
         Some(MEMORYLESS_KEEP_MODEL) => Some(&MEMORYLESS_KEEP_PARAMETERS),
         Some(CIRCUIT_REVISION_MODEL) => Some(&[]),
         Some(BANDIT_MODEL) => Some(&[
@@ -99,6 +156,10 @@ fn require_same_tensor(before: &Tensor, after: &Tensor) -> Result<(), BundleErro
     Ok(())
 }
 
+/// The source's tensors that the target no longer holds must be exactly the retired ones it does not
+/// reuse by name; every keep network tensor the source holds must be retired (a keep network is
+/// replaced whole, its same-name tensors included); every target tensor the source lacks must be a
+/// keep network tensor.
 pub(super) fn verify_schema(
     before: &BTreeMap<String, Tensor>,
     target_names: &BTreeSet<String>,
@@ -109,10 +170,14 @@ pub(super) fn verify_schema(
         .filter(|name| !target_names.contains(*name))
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
-    if removed != retired_names.iter().copied().collect::<BTreeSet<_>>() {
+    let retired_gone = retired_names.iter().copied().filter(|name| !target_names.contains(*name)).collect::<BTreeSet<_>>();
+    if removed != retired_gone {
         return Err(invalid(format!(
             "revision retirement found unexpected removed tensors: {removed:?}"
         )));
+    }
+    if let Some(name) = before.keys().find(|name| name.starts_with("denoiser.keep_network.") && !retired_names.contains(&name.as_str())) {
+        return Err(invalid(format!("warm start keeps the earlier keep network tensor {name}")));
     }
     if let Some(name) = target_names
         .iter()
@@ -124,7 +189,7 @@ pub(super) fn verify_schema(
     }
     if let Some(name) = KEEP_PARAMETERS
         .iter()
-        .find(|name| before.contains_key(**name) || !target_names.contains(**name))
+        .find(|name| (before.contains_key(**name) && !retired_names.contains(*name)) || !target_names.contains(**name))
     {
         return Err(invalid(format!(
             "warm start does not add a fresh keep network tensor {name}"
@@ -208,6 +273,7 @@ pub(super) fn verify_transfer(
         .iter()
         .map(|tensor| (tensor.name.as_str(), tensor))
         .collect::<BTreeMap<_, _>>();
+    // The shared tensors and the target's keep network: a retired name the target reuses is one of the latter.
     if before.len() + KEEP_PARAMETERS.len() != after.len() + retired_names.len() {
         return Err(invalid(
             "revision retirement changed the shared tensor inventory",
@@ -226,10 +292,18 @@ pub(super) fn verify_transfer(
             .ok_or_else(|| invalid(format!("keep network tensor {name} lacks a fresh ID")))?;
         added.insert(name, id);
     }
+    // A fresh keep network keeps nothing until fitted.
+    for name in KEEP_OUTPUT {
+        let tensor = after.get(name).ok_or_else(|| invalid(format!("missing keep network tensor {name}")))?;
+        if tensor.to_bytes().map_err(weights_error)?.iter().any(|&byte| byte != 0) {
+            return Err(invalid(format!("fresh keep network tensor {name} is not zero")));
+        }
+    }
     let mut retired = BTreeMap::new();
     for (name, tensor) in before {
         if retired_names.contains(&name.as_str()) {
-            if after.contains_key(name.as_str()) {
+            // A retired name the target reuses holds the fresh tensor checked above.
+            if after.contains_key(name.as_str()) && !KEEP_PARAMETERS.contains(&name.as_str()) {
                 return Err(invalid(format!("retired tensor {name} is still present")));
             }
             retired.insert(

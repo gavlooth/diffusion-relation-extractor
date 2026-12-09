@@ -3,16 +3,16 @@
 //! every pass that improves and returns the pass with the lowest redrawn stopping loss.
 use super::*;
 use dre_relations::chain_circuit::CHAIN_FIELDS;
-use dre_relations::triplet_head::keep_input_width;
+use dre_relations::triplet_head::{keep_input_groups, keep_input_width};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use crate::train::checkpoint_conversion::tests::fixture_config;
 
 /// Trajectories of two calls over four slots each (eight slot reads, `reads` in all) whose relation
-/// field is right exactly when the first scalar input (the next noise level's place) is positive;
-/// no other field has a label.
+/// field is right exactly when the noise level's input column is positive; no other field has a label.
 fn planted(reads: usize, hidden: usize, seed: u64, device: &Device) -> KeepExamples {
     let mut rng = StdRng::seed_from_u64(seed);
-    let (width, level) = (keep_input_width(hidden), 6 * hidden);
+    let level = keep_input_groups(hidden).into_iter().find(|(name, _)| *name == "lengths_counts_level").expect("the counts group").1.start;
+    let width = keep_input_width(hidden);
     let trajectories = (0..reads / 8).map(|_| (0..2).map(|_| {
         let (mut inputs, mut labels, mut known) = (Vec::with_capacity(4 * width), Vec::new(), Vec::new());
         for _ in 0..4 {
@@ -86,18 +86,21 @@ fn restart_cuda_peak() -> Option<u64> {
     None
 }
 
-/// H168 test 0 (AGENTS.md "Cost before build"), on random tensors of production size. Per case of
+/// H168 and H170 test 0 (AGENTS.md "Cost before build"), on random tensors of production size. Per case of
 /// `documents` rows of `slots` slots over `tokens` source tokens, every slot offered and its spans
 /// `span_tokens` long at most: the keep call of an extraction step (gathering and mean-pooling the two
 /// spans' token states, the digest layers, the GRU cell, the decision layers, and the read of logits and
 /// states to the host), and the loss with gradient through trajectories of `calls` calls (one trajectory
 /// per row, every slot read at every call). One warm-up, then the median of five runs between device
-/// synchronizations and the CUDA backing peak of those runs. One line per measurement.
+/// synchronizations and the CUDA backing peak of those runs. One line per measurement. H170 adds the
+/// scalars' widening by kind (two layers per kind) beside one widening of all scalars (two layers),
+/// on the same rows.
 #[test]
 #[ignore = "CUDA timing; run with DRE_TEST_GPU=1"]
 fn keep_memory_cost_gpu() {
     use burn::tensor::Distribution;
-    use dre_relations::triplet_head::{KEEP_WIDTH, KeepNetwork, TripletDenoiserConfig, pool_spans};
+    use burn::nn::LinearConfig;
+    use dre_relations::triplet_head::{KEEP_KINDS, KEEP_SCALARS, KEEP_SCALAR_WIDTH, KEEP_WIDTH, KeepNetwork, TripletDenoiserConfig, pool_spans};
     let plain = dre_core::gpu_device();
     let attached = plain.clone().autodiff();
     let hidden = TripletDenoiserConfig::new().hidden;
@@ -132,8 +135,23 @@ fn keep_memory_cost_gpu() {
         let network = KeepNetwork::new(hidden, false, &plain);
         let (pool_seconds, pool_peak) = measure(&plain, &mut || {
             let (s, o) = (pool_spans(h_final.clone(), &subject), pool_spans(h_final.clone(), &object));
-            let _ = Tensor::cat(vec![s.clone(), o.clone(), s.clone() * o.clone(), (s - o).abs()], 1).into_data();
+            let _ = Tensor::cat(vec![s, o], 1).into_data();
         });
+        let scalars = Tensor::<2>::random([total, KEEP_SCALARS], Distribution::Normal(0.0, 1.0), &plain);
+        let layers = |inputs: usize| (LinearConfig::new(inputs, KEEP_SCALAR_WIDTH).init(&plain), LinearConfig::new(KEEP_SCALAR_WIDTH, KEEP_SCALAR_WIDTH).init(&plain));
+        let by_kind = KEEP_KINDS.iter().map(|&(_, width)| layers(width)).collect::<Vec<_>>();
+        let all = layers(KEEP_SCALARS);
+        let widen = |(first, second): &(burn::nn::Linear, burn::nn::Linear), read: Tensor<2>|
+            burn::tensor::activation::gelu(second.forward(burn::tensor::activation::gelu(first.forward(read))));
+        let (kinds_seconds, kinds_peak) = measure(&plain, &mut || {
+            let mut at = 0;
+            let blocks = KEEP_KINDS.iter().zip(&by_kind).map(|(&(_, width), kind)| { at += width; widen(kind, scalars.clone().narrow(1, at - width, width)) }).collect::<Vec<_>>();
+            let _ = Tensor::cat(blocks, 1).into_data();
+        });
+        let (one_seconds, one_peak) = measure(&plain, &mut || { let _ = widen(&all, scalars.clone()).into_data(); });
+        println!("KEEP_MEMORY_COST {}", json!({"case": case, "part": "scalar_widening", "rows": documents, "slots": total,
+            "per_kind_seconds": kinds_seconds, "per_kind_peak_committed_bytes": kinds_peak,
+            "one_widening_seconds": one_seconds, "one_widening_peak_committed_bytes": one_peak, "timed_runs": 5}));
         let (step_seconds, step_peak) = measure(&plain, &mut || {
             let read = network.step(inputs.clone(), previous.clone(), &groups);
             let _ = Tensor::cat(vec![read.logits, read.state], 1).into_data();

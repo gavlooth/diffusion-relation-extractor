@@ -357,7 +357,7 @@ pub(crate) struct KeepSlot {
 
 /// The keep network's reading of one call: one input row per slot with a scored proposal.
 pub(crate) struct KeepCall {
-    /// `[N, hidden + KEEP_SCALARS]` off the graph, in the order of `slots`.
+    /// `[N, keep_input_width(hidden)]` off the graph, in the order of `slots`.
     pub inputs: Tensor<2>,
     pub slots: Vec<KeepSlot>,
 }
@@ -466,23 +466,41 @@ pub(crate) fn refine(
         .filter(|(row, _)| row.host.slots > 0 && !row.births.last)
         .map(|(_, document)| document.row).collect::<Vec<_>>();
     let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
-    // One keep input row per slot with a scored mark, in row then slot order. The other slots a
-    // row's slot is compared with, and its duplicates, are those of its own trajectory.
-    let mut slot_inputs = Vec::new();
-    let mut keep_slots = Vec::new();
-    for (index, ((row, marks), alone)) in rows.iter().zip(&marks).zip(&alone).enumerate() {
+    // The offered fields of each slot with a scored mark and the log probability of each drawn value alone.
+    let offered = marks.iter().zip(&alone).map(|(marks, alone)| {
         let mut offered = BTreeMap::<usize, [Option<f64>; CHAIN_FIELDS]>::new();
         for (mark, &log) in marks.score_marks().iter().zip(alone) {
             for (field, member) in mark.members.iter().enumerate() {
                 if *member { offered.entry(mark.slot).or_insert([None; CHAIN_FIELDS])[field] = Some(log); }
             }
         }
+        offered
+    }).collect::<Vec<_>>();
+    // H170: the circuit's log probability of each slot's offered drawn values together given the
+    // held ones, one event per slot with two or more offered fields on the draw's condition pass.
+    let together = offered.iter().enumerate().map(|(index, offered)| offered.iter().map(|(&slot, logs)| {
+        (slot, std::array::from_fn(|field| if logs[field].is_some() {
+            value_evidence(field, drawn_value(&drawn[index], step.no_relation, FieldRef { slot, field }), owners[index][slot], reference, step)
+        } else { FieldEvidence::Hidden }))
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let joint = {
+        let _phase = dre_core::profile::component("extract_call_joint", || step.hidden.device());
+        law.together_log_probabilities(&together)
+    };
+    if joint.iter().flatten().flatten().any(|log| log.is_nan()) {
+        return Err("invalid joint log probabilities".into());
+    }
+    // One keep input row per slot with a scored mark, in row then slot order. The other slots a
+    // row's slot is compared with, and its duplicates, are those of its own trajectory.
+    let mut slot_inputs = Vec::new();
+    let mut keep_slots = Vec::new();
+    for (index, ((row, offered), joint)) in rows.iter().zip(offered).zip(joint).enumerate() {
         let facts = row.host.held_facts();
-        for (slot, offered) in offered {
+        for ((slot, offered), joint) in offered.into_iter().zip(joint) {
             let owner = owners[index][slot];
             let drawn = drawn[index][slot];
             slot_inputs.push(KeepSlotInput { owner, drawn, next_level: row.births.next_level, held: row.host.held(slot), offered,
-                previous: row.host.keep.decisions(slot), duplicates: facts.get(&drawn).copied().unwrap_or(0) });
+                previous: row.host.keep.decisions(slot), duplicates: facts.get(&drawn).copied().unwrap_or(0), joint });
             keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS], alone: offered.map(|log| log.map(offered_log_probability)) });
         }
     }
