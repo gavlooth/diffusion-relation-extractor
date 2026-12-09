@@ -1534,8 +1534,12 @@ impl MixedFixture {
         device.sync().unwrap();
         Self{config,examples,seed,model,banks,device}
     }
-    /// The objective of one microbatch (`placement`: documents per encoder row) at device seed `draws`.
+    /// The whole objective of one microbatch (`placement`: documents per encoder row) at device seed `draws`.
     fn run(&self,placement:Vec<Vec<usize>>,max_slots:usize,max_calls:usize,relations:Tensor<2>,draws:u64)->JointObjective {
+        self.run_part(placement,max_slots,max_calls,relations,draws,ObjectivePart::All)
+    }
+    /// `part` of that objective.
+    fn run_part(&self,placement:Vec<Vec<usize>>,max_slots:usize,max_calls:usize,relations:Tensor<2>,draws:u64,part:ObjectivePart)->JointObjective {
         let (examples,device,hidden)=(&self.examples,&self.device,self.config.denoiser.hidden);
         let tokens=placement.iter().map(|row|row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>()).max().unwrap();
         let packed=|pick:fn(&(Tensor<3>,Tensor<3>))->Tensor<3>|Tensor::cat(placement.iter().map(|row|{
@@ -1554,7 +1558,7 @@ impl MixedFixture {
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
         device.seed(draws);
         rollout(&self.model,&self.config,examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,self.seed,0,
-            encoded,relations,tokens,ObjectivePart::All).unwrap()
+            encoded,relations,tokens,part).unwrap()
     }
 }
 
@@ -1809,22 +1813,30 @@ fn keep_labels_are_joint_within_a_slot_and_unknown_on_partial_documents_cpu(){
         slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)]),
         // Three hidden slots and two facts: the placement gives the third slot none.
         slot(2,[Some(-1.0),None,None,None,None]),
-    ]),&[(&trusted,0..3)],&[drawn.as_slice()],seed);
-    assert_eq!(examples.labels,[0.0,0.0,0.0,0.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
-    assert_eq!(examples.known,[1.0,1.0,0.0,1.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
+    ]),&[(&trusted,0..3,0)],&[drawn.as_slice()],seed);
+    let read=&examples.trajectories[0][0];
+    assert_eq!(read.slots,[0,1,2]);
+    assert_eq!(read.labels,[0.0,0.0,0.0,0.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
+    assert_eq!(read.known,[1.0,1.0,0.0,1.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
     assert_eq!(examples.counts,KeepCounts{marked:9,kept:4,kept_labelled:4,kept_right:2});
-    assert_eq!((examples.labelled(),examples.inputs.len()),(9,1));
-    // EMPTY at a slot the placement gives a fact is wrong.
+    assert_eq!((examples.labelled(),examples.trajectories.len()),(9,1));
+    // EMPTY at a slot the placement gives a fact is wrong. The next call of the same exposure row
+    // extends its trajectory.
     let closed=vec![empty,first,first];
-    examples.record(&state,call(vec![slot(0,[Some(1.0),None,None,None,None])]),&[(&trusted,0..3)],&[closed.as_slice()],seed);
-    assert_eq!((examples.labels[15],examples.known[15]),(0.0,1.0));
+    examples.record(&state,call(vec![slot(0,[Some(1.0),None,None,None,None])]),&[(&trusted,0..3,0)],&[closed.as_slice()],seed);
+    assert_eq!(examples.trajectories.len(),1,"one exposure row is one trajectory");
+    let later=&examples.trajectories[0][1];
+    assert_eq!((later.labels[0],later.known[0]),(0.0,1.0));
     assert_eq!(examples.counts,KeepCounts{marked:10,kept:5,kept_labelled:5,kept_right:2});
+    // Another exposure row, even of the same document, is a trajectory of its own.
+    examples.record(&state,call(vec![slot(0,[Some(1.0),None,None,None,None])]),&[(&trusted,0..3,1)],&[closed.as_slice()],seed);
+    assert_eq!((examples.trajectories.len(),examples.trajectories[1].len()),(2,1));
     // The same call on a partly labelled document: counted, never labelled.
     let mut unknown=KeepExamples::default();
     let partial=occurrence(false);
-    unknown.record(&state,call(vec![slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)])]),&[(&partial,0..3)],&[drawn.as_slice()],seed);
+    unknown.record(&state,call(vec![slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)])]),&[(&partial,0..3,0)],&[drawn.as_slice()],seed);
     assert_eq!(unknown.counts,KeepCounts{marked:5,kept:2,kept_labelled:0,kept_right:0});
-    assert_eq!((unknown.labelled(),unknown.inputs.len()),(0,0));
+    assert_eq!((unknown.labelled(),unknown.trajectories.len()),(0,0));
 }
 
 /// H165: the keep network's examples come from own-trajectory exposure calls. A partly labelled
@@ -1840,7 +1852,7 @@ fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
     device.seed(7);
     let mut model=config.init(&device).unwrap();
     // An output layer that reads its inputs, so the logits take both signs and every layer has a gradient.
-    model.denoiser.keep_network.output.weight=model.denoiser.keep_network.output.weight.clone().map(|weight|{
+    model.denoiser.keep_network.decision_output.weight=model.denoiser.keep_network.decision_output.weight.clone().map(|weight|{
         let tracked=weight.is_require_grad();
         weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
     });
@@ -1858,17 +1870,129 @@ fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
     let unknown=read(copy("partial",None));
     assert!(unknown.keep_examples.counts.marked>0,"the keep network read the partly labelled document's calls");
     assert_eq!(unknown.keep_examples.labelled(),0);
-    assert!(unknown.keep_examples.loss(&model.denoiser).is_none(),"unknown labels give no loss");
+    assert!(unknown.keep_examples.loss(&model.denoiser.keep_network).is_none(),"unknown labels give no loss");
     let known=read(copy("trusted",Some(trusted)));
     assert!(known.gradients.is_none(),"a keep read ends with the exposure calls");
     let examples=&known.keep_examples;
     assert!(examples.labelled()>0);
     assert_eq!(examples.labelled(),examples.counts.marked,"every marked field of a fully labelled document has a label");
-    let loss=examples.loss(&model.denoiser).expect("labelled fields give a loss");
+    let loss=examples.loss(&model.denoiser.keep_network).expect("labelled fields give a loss");
     let gradients=GradientsParams::from_grads(loss.backward(),&model);
     let reached=parameter_gradients(&model,&[&gradients]).into_iter()
         .filter(|(_,gradient)|gradient.as_ref().is_some_and(|values|values.iter().any(|&value|value!=0.0)))
         .map(|(name,_)|name).collect::<Vec<_>>();
-    assert_eq!(reached.len(),6,"three keep layers with their biases: {reached:?}");
+    // The loss replays whole trajectories through the states, so the gradient reaches the digest,
+    // the state cell's gates, the learned initial state and the decision, and nothing else.
+    for name in ["digest_first.weight","memory.update_gate.hidden_transform.weight","initial","decision_first.weight","decision_output.weight"] {
+        let name=format!("denoiser.keep_network.{name}");
+        assert!(reached.iter().any(|reached|reached.starts_with(&format!("{name} "))),"the keep loss did not reach {name}: {reached:?}");
+    }
     assert!(reached.iter().all(|name|name.starts_with("denoiser.keep_network.")),"the keep loss reached {reached:?}");
+}
+
+/// One keep call as the fixtures below give it: slots, inputs, labels and known flags.
+type KeepCallParts=(Vec<usize>,Tensor<2>,Vec<f32>,Vec<f32>);
+
+/// H168: the loss of a trajectory is its calls' losses replayed step by step, each slot starting from the
+/// learned initial vector and reading the state its own earlier calls left; trajectories, even of one
+/// document, share no state and no same-call summary; a field without a known label adds nothing.
+#[test]
+fn keep_loss_is_its_calls_replayed_step_by_step_and_trajectories_share_nothing_cpu(){
+    use burn::tensor::Distribution;
+    let device=Device::cpu();
+    device.seed(3);
+    let hidden=2;
+    let width=dre_relations::triplet_head::keep_input_width(hidden);
+    let mut network=KeepNetwork::new(hidden,false,&device);
+    // A network that reads its inputs and its states, from a nonzero initial state.
+    network.decision_output.weight=network.decision_output.weight.map(|weight|weight.random_like(Distribution::Normal(0.0,0.5)));
+    network.initial=network.initial.map(|initial|initial.random_like(Distribution::Normal(0.0,0.5)));
+    let trajectory=|calls:&[&[usize]]|calls.iter().enumerate().map(|(call,slots)|{
+        let inputs=Tensor::<2>::random([slots.len(),width],Distribution::Normal(0.0,1.0),&device);
+        let labels=(0..slots.len()).flat_map(|row|(0..CHAIN_FIELDS).map(move |at|((slots[row]+at+call)%2) as f32)).collect::<Vec<_>>();
+        let known=(0..slots.len()).flat_map(|row|(0..CHAIN_FIELDS).map(move |at|if (slots[row]+at)%3==0 {0.0f32} else {1.0})).collect::<Vec<_>>();
+        (slots.to_vec(),inputs,labels,known)
+    }).collect::<Vec<KeepCallParts>>();
+    let first=trajectory(&[&[0,1],&[0,2],&[1,2]]);
+    let alone=trajectory(&[&[0]]);
+    let third=trajectory(&[&[0,1,3],&[3]]);
+    // The same document drawn twice is two trajectories with the same inputs.
+    let examples=KeepExamples::from_trajectories(vec![first.clone(),alone.clone(),third.clone(),first.clone()]);
+    let scalar=|loss:Tensor<1>|f64::from(loss.into_data().try_to_vec_as::<f32>().unwrap()[0]);
+    // The reference: each call on its own, states carried in a map by slot, the others' mean over the call's slots.
+    let manual=|calls:&[KeepCallParts],reset:bool|{
+        let mut states=BTreeMap::<usize,Tensor<2>>::new();
+        let mut total=0.0;
+        for (slots,inputs,labels,known) in calls {
+            if reset {states.clear();}
+            let previous=Tensor::cat(slots.iter().map(|slot|states.get(slot).cloned()
+                .unwrap_or_else(||network.initial.val().reshape([1,KEEP_WIDTH]))).collect(),0);
+            let read=network.step(inputs.clone(),previous,&vec![0;slots.len()]);
+            let fields=|values:&Vec<f32>|Tensor::<2>::from_data(TensorData::new(values.clone(),[slots.len(),CHAIN_FIELDS]),&device);
+            total+=scalar(keep_loss(read.logits,fields(labels),fields(known)));
+            for (row,slot) in slots.iter().enumerate() {states.insert(*slot,read.state.clone().narrow(0,row,1));}
+        }
+        total
+    };
+    let close=|a:f64,b:f64,what:&str|assert!((a-b).abs()<=1e-4*a.abs().max(b.abs()).max(1.0),"{what}: {a} against {b}");
+    let each=[&first,&alone,&third,&first].map(|calls|manual(calls,false));
+    for (at,expected) in each.iter().enumerate() {
+        close(scalar(examples.loss_of(&network,&[at]).unwrap().0),*expected,&format!("trajectory {at}"));
+    }
+    close(scalar(examples.loss(&network).unwrap()),each.iter().sum::<f64>(),"every trajectory together");
+    // The states matter: forgetting them at every call is a different loss.
+    assert!((manual(&first,true)-each[0]).abs()>1e-4,"the replay reads the states its earlier calls left");
+    // A trajectory is the same alone and beside its twin.
+    close(scalar(examples.loss_of(&network,&[0,3]).unwrap().0),2.0*each[0],"two trajectories of one document");
+    close(scalar(examples.loss_of(&network,&[2,1,0]).unwrap().0),each[0]+each[1]+each[2],"trajectories of different lengths together");
+    // A field whose label is unknown adds nothing, whatever its label says.
+    let flipped=|calls:&[KeepCallParts]|calls.iter().map(|(slots,inputs,labels,known)|(slots.clone(),inputs.clone(),
+        labels.iter().zip(known).map(|(&label,&known)|if known>0.0 {label} else {1.0-label}).collect(),known.clone())).collect::<Vec<_>>();
+    let other=KeepExamples::from_trajectories(vec![flipped(&first),flipped(&alone),flipped(&third),flipped(&first)]);
+    close(scalar(other.loss(&network).unwrap()),scalar(examples.loss(&network).unwrap()),"unknown labels");
+    let unlabelled=KeepExamples::from_trajectories(vec![vec![(vec![0],Tensor::<2>::zeros([1,width],&device),vec![1.0;CHAIN_FIELDS],vec![0.0;CHAIN_FIELDS])]]);
+    assert!(unlabelled.loss(&network).is_none(),"no known label, no loss");
+}
+
+/// H168: a row compacted out of the exposure batch, or reordered by it, keeps its own trajectory's
+/// slot states: the trajectories recorded with every row kept and with rows retired and compacted are the same.
+#[test]
+fn keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu(){
+    use burn::tensor::Distribution;
+    let device=Device::cpu().autodiff();
+    let mut fixture=MixedFixture::with_small_heads(device.clone(),true);
+    // Decisions that read the states and the learned initial state, so a misplaced state changes a decision.
+    let keep=&mut fixture.model.denoiser.keep_network;
+    keep.decision_output.weight=keep.decision_output.weight.clone().map(|weight|{
+        let tracked=weight.is_require_grad();
+        weight.random_like(Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
+    });
+    keep.initial=keep.initial.clone().map(|initial|{
+        let tracked=initial.is_require_grad();
+        initial.random_like(Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
+    });
+    let definitions=Tensor::<2>::random([fixture.config.ontology.labels.len(),fixture.config.denoiser.hidden],
+        Distribution::Normal(0.0,0.02),&device);
+    let run=|full|{
+        FULL_EXPOSURE_REFERENCE.with(|reference|reference.set(full));
+        EXPOSURE_SHAPES.with(|shapes|*shapes.borrow_mut()=Some(Vec::new()));
+        let objective=fixture.run_part(vec![vec![0,1],vec![2,3],vec![4]],4,6,definitions.clone(),29,ObjectivePart::KeepExamples);
+        let shapes=EXPOSURE_SHAPES.with(|shapes|shapes.borrow_mut().take().unwrap());
+        FULL_EXPOSURE_REFERENCE.with(|reference|reference.set(false));
+        (objective.keep_examples,shapes)
+    };
+    let flat=|examples:&KeepExamples|examples.trajectories.iter().enumerate().flat_map(|(trajectory,calls)|calls.iter().enumerate()
+        .map(move |(call,record)|(trajectory,call,record.slots.clone(),record.labels.clone(),record.known.clone(),
+            record.inputs.clone().into_data().try_to_vec_as::<f32>().unwrap()))).collect::<Vec<_>>();
+    let (full,_)=run(true);
+    let (compact,shapes)=run(false);
+    assert!(shapes.iter().any(|(_,active,_)|active.len()<3),"an own row retires, so the exposure rows are compacted: {shapes:?}");
+    let (expected,actual)=(flat(&full),flat(&compact));
+    assert!(expected.len()>2&&full.labelled()>0,"the trusted documents' trajectories were read");
+    assert_eq!(expected.len(),actual.len());
+    for (a,b) in expected.iter().zip(&actual) {
+        assert_eq!((a.0,a.1,&a.2,&a.3,&a.4),(b.0,b.1,&b.2,&b.3,&b.4),"trajectory {} call {}",a.0,a.1);
+        let worst=a.5.iter().zip(&b.5).map(|(x,y)|(x-y).abs()).fold(0.0f32,f32::max);
+        assert!(worst<1e-4,"trajectory {} call {}: inputs differ by {worst}",a.0,a.1);
+    }
 }

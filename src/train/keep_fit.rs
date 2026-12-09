@@ -4,12 +4,14 @@
 //!
 //! A pass draws every fit document's own trajectory under the network's current weights (the
 //! trainer's objective for `ObjectivePart::KeepExamples`: own branch, each trajectory to its last
-//! ordinary call) and keeps the calls' keep inputs and labels, so the network is fitted on the
-//! states its own keep rule makes; the build has no other keep rule. On the states kept so far it
-//! takes AdamW steps on the mean binary cross-entropy of shuffled groups of slots, at the keep
-//! group's rate without weight decay, epoch after epoch until the loss on the stopping documents'
-//! kept states stops improving (the patience and rate reductions below, best epoch kept). Then
-//! the stopping documents' trajectories are redrawn under the fitted network with their fixed keys.
+//! ordinary call) and keeps each trajectory's calls with their keep inputs and labels, so the
+//! network is fitted on the states its own keep rule makes; the build has no other keep rule. On
+//! the trajectories kept so far it takes AdamW steps on the mean binary cross-entropy of shuffled
+//! groups of whole trajectories, each replayed from the network's learned initial state with
+//! gradient through the states, at the keep group's rate without weight decay, epoch after epoch
+//! until the loss on the stopping documents' kept trajectories stops improving (the patience and
+//! rate reductions below, best epoch kept). Then the stopping documents' trajectories are redrawn
+//! under the fitted network with their fixed keys.
 //! While that redrawn loss improves the copy is written again and another pass follows; the first
 //! pass that does not improve ends the fit, and the copy holds the best pass.
 //!
@@ -48,7 +50,7 @@ pub struct KeepDraw { pub step: usize, pub rng_seed: u64, pub max_slots: usize, 
 /// One microbatch's keep examples under `model` (off the graph): one document per row, every
 /// trajectory an own trajectory.
 #[allow(clippy::too_many_arguments)]
-fn microbatch_examples(model: &RelationExtractor, config: &crate::RelationExtractorConfig, examples: &[ProductionExample], pad: u32,
+pub(super) fn microbatch_examples(model: &RelationExtractor, config: &crate::RelationExtractorConfig, examples: &[ProductionExample], pad: u32,
     relations: &Tensor<2>, device: &Device, draw: KeepDraw, documents: &[usize], step: usize) -> Result<KeepExamples, String> {
     let physical = PlannedMicrobatch { placement: documents.iter().map(|&index| vec![index]).collect(),
         tokens: documents.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
@@ -57,45 +59,58 @@ fn microbatch_examples(model: &RelationExtractor, config: &crate::RelationExtrac
         relations, device, ObjectivePart::KeepExamples)?.keep_examples)
 }
 
-fn scalar(loss: Tensor<1>) -> f64 {
+pub(super) fn scalar(loss: Tensor<1>) -> f64 {
     f64::from(loss.into_data().try_to_vec_as::<f32>().expect("keep loss readback")[0])
 }
 
-/// The states `model`'s network makes on a part's microbatches with the keys of `step`, as one
-/// block off the graph. A part without a labelled field is an error.
-fn drawn(model: &RelationExtractor, part: &[Vec<usize>], step: usize,
+/// The trajectories `model`'s network makes on a part's microbatches with the keys of `step`, off
+/// the graph, each its own. A part without a labelled field is an error.
+pub(super) fn drawn(model: &RelationExtractor, part: &[Vec<usize>], step: usize,
     examples: &mut impl FnMut(&RelationExtractor, &[usize], usize) -> Result<KeepExamples, String>) -> Result<KeepExamples, String> {
     let plain = model.valid();
     let mut states = KeepExamples::default();
     for documents in part { states.extend(examples(&plain, documents, step)?); }
     if states.labelled() == 0 { return Err("the documents gave no labelled keep field".into()); }
-    states.compact();
     Ok(states)
 }
 
-/// The mean loss of `model`'s network over the labelled fields of `states`.
+/// The mean loss of `model`'s network over the labelled fields of `states`, off the graph.
 fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
-    states.loss(&model.denoiser).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
+    states.loss(&model.denoiser.keep_network.valid()).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
 }
 
 fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
     let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
     let counts = states.counts;
-    json!({"loss": loss, "slots": states.rows(), "labelled_fields": states.labelled(), "marked_fields": counts.marked,
-        "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
+    json!({"loss": loss, "slots": states.rows(), "trajectories": states.trajectories(), "labelled_fields": states.labelled(),
+        "marked_fields": counts.marked, "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
         "kept_right_share": share(counts.kept_right, counts.kept_labelled)})
 }
 
-/// Fits `model`'s network on kept states: steps on shuffled groups of `slots_per_step` slots of
-/// `fit`, epoch after epoch, until the loss on `stopping` stops improving. Returns the model with
-/// the best epoch's network and what the epochs did.
+/// The listed trajectories of `examples` in groups: a group takes trajectories until its slot
+/// reads reach `slots`, and never splits one (a trajectory's states run through its calls).
+fn groups(order: &[usize], examples: &KeepExamples, slots: usize) -> Vec<Vec<usize>> {
+    let mut groups = Vec::<Vec<usize>>::new();
+    let mut size = 0;
+    for &trajectory in order {
+        let rows = examples.trajectory_rows(trajectory);
+        if groups.is_empty() || size + rows > slots { groups.push(Vec::new()); size = 0; }
+        groups.last_mut().expect("a group was just opened").push(trajectory);
+        size += rows;
+    }
+    groups
+}
+
+/// Fits `model`'s network on kept states: steps on shuffled groups of whole trajectories holding
+/// about `slots_per_step` slot reads of `fit`, epoch after epoch, until the loss on `stopping` stops
+/// improving. Returns the model with the best epoch's network and what the epochs did.
 fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExamples, slots_per_step: usize,
     rng: &mut StdRng) -> Result<(RelationExtractor, Value), String> {
     let mut optimizer = AdamWConfig::new().with_weight_decay(0.0).init();
     let start = mean_loss(&model, stopping);
     let mut best = (start, 0usize, model.denoiser.keep_network.clone());
     let (mut epochs, mut steps, mut since, mut rate, mut reductions) = (0usize, 0usize, 0usize, crate::config::GATE_LEARNING_RATE, 0usize);
-    let mut order = (0..fit.rows()).collect::<Vec<_>>();
+    let mut order = (0..fit.trajectories()).collect::<Vec<_>>();
     while epochs < MAX_PASSES {
         if since >= PATIENCE {
             if reductions == RATE_REDUCTIONS { break; }
@@ -105,8 +120,8 @@ fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExa
         }
         epochs += 1;
         order.shuffle(rng);
-        for slots in order.chunks(slots_per_step) {
-            let Some((loss, labelled)) = fit.loss_of_rows(&model.denoiser, slots) else { continue; };
+        for group in groups(&order, fit, slots_per_step) {
+            let Some((loss, labelled)) = fit.loss_of(&model.denoiser.keep_network, &group) else { continue; };
             let gradients = GradientsParams::from_grads((loss / labelled as f64).backward(), &model);
             model = optimizer.step(rate, model, gradients);
             steps += 1;
@@ -117,7 +132,8 @@ fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExa
     }
     let (loss, epoch, network) = best;
     model.denoiser.keep_network = network;
-    Ok((model, json!({"slots": fit.rows(), "stopping_slots": stopping.rows(), "epochs": epochs, "steps": steps, "best_epoch": epoch,
+    Ok((model, json!({"slots": fit.rows(), "trajectories": fit.trajectories(), "stopping_slots": stopping.rows(),
+        "stopping_trajectories": stopping.trajectories(), "epochs": epochs, "steps": steps, "best_epoch": epoch,
         "start_loss": start, "loss": loss, "learning_rate": rate})))
 }
 
@@ -148,7 +164,6 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
         let states = drawn(&model, fit, step + KEY_SET_STRIDE * pass, &mut examples)?;
         let fit_report = part_report(None, &states);
         fitted_on.extend(states);
-        fitted_on.compact();
         let (fitted, kept) = fit_kept(model, &fitted_on, &held, slots_per_step, &mut rng)?;
         model = fitted;
         let redrawn = drawn(&model, stopping, step, &mut examples)?;
@@ -167,14 +182,13 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
         passes.push(line);
         if !improved { break; }
         held.extend(redrawn);
-        held.compact();
     }
     let (loss, chosen, network) = best.ok_or("the keep fit made no pass")?;
     report(json!({"kind": "fit_chosen", "pass": chosen, "passes": passes.len() - 1, "stopping_loss": loss}))?;
     Ok((network, passes))
 }
 
-fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
+pub(super) fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
     args.iter().position(|arg| arg == name).and_then(|index| args.get(index + 1)).map(String::as_str)
         .ok_or_else(|| format!("missing {name}"))
 }
@@ -186,13 +200,14 @@ fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
 /// - `fit --bundle DIR --inventory P --prepared ROOT --split SPLIT [--first fit=N,stopping=M] --batch N --slots N --out COPY --log LOG`
 ///   fits the keep network on the split's `fit` part, stopped on its `stopping` part, and writes it
 ///   into the bundle copy `COPY` after every pass that improves, so an interrupted fit leaves the
-///   best pass so far. `--batch` is the documents drawn together, `--slots` the slots in one step.
+///   best pass so far. `--batch` is the documents drawn together, `--slots` the slot reads of the whole trajectories in one step.
 ///   `SPLIT` is a `select` output.
 pub fn command(args: &[String]) -> Result<Value, String> {
     match args.first().map(String::as_str) {
         Some("select") => select_split(args),
         Some("fit") => fit_command(args),
-        _ => Err("usage: keep_fit select|fit ...".into()),
+        Some("attribute") => super::keep_attribution::command(args),
+        _ => Err("usage: keep_fit select|fit|attribute ...".into()),
     }
 }
 
@@ -214,25 +229,42 @@ fn select_split(args: &[String]) -> Result<Value, String> {
     Ok(json!({"kind": "selected", "fit": selection.fit.len(), "stopping": selection.stopping.len(), "reporting": selection.reporting.len()}))
 }
 
-fn fit_command(args: &[String]) -> Result<Value, String> {
+/// What a keep command reads: the bundle, the pinned draw, the split's documents, the encoded
+/// relation definitions (off the graph) and the devices.
+pub(super) struct Inputs {
+    pub source: std::path::PathBuf,
+    pub bundle: super::checkpoint_bundle::Bundle,
+    pub draw: KeepDraw,
+    pub examples: Vec<ProductionExample>,
+    /// Positions in `examples` of the split's `fit` and `stopping` parts (empty where not asked for).
+    pub fit_documents: Vec<usize>,
+    pub stopping_documents: Vec<usize>,
+    pub over_length: Value,
+    pub pad: u32,
+    pub relations: Tensor<2>,
+    pub plain_device: Device,
+    pub batch: usize,
+}
+
+/// The inputs named by `--bundle`, `--inventory`, `--prepared`, `--split`, `--first` and `--batch` for the
+/// listed split `parts` (`fit,stopping` or `stopping`), on the GPU device.
+pub(super) fn inputs(args: &[String], parts: &str) -> Result<Inputs, String> {
     let path = |name: &str| flag(args, name).map(std::path::PathBuf::from);
     let count = |name: &str| flag(args, name)?.parse::<usize>().map_err(|e| format!("{name}: {e}"));
     let device = dre_core::gpu_device().autodiff();
     let plain_device = dre_core::gpu_device();
     let source = path("--bundle")?;
-    let target = path("--out")?;
-    if target.exists() { return Err(format!("{} exists; the copy needs a fresh directory", target.display())); }
     let bundle = super::checkpoint_bundle::load_bundle(&source, &device).map_err(|e| e.to_string())?;
     let resume = bundle.validated_resume.as_ref().ok_or("the bundle has no training state")?;
     let limit = |key: &str| resume.recorded_options[key].as_u64().map(|v| v as usize).ok_or_else(|| format!("the bundle records no {key}"));
     let draw = KeepDraw { step: resume.next_step, rng_seed: resume.rng_seed, max_slots: limit("max_slots")?, max_calls: limit("max_calls")? };
-    let (batch, slots_per_step) = (count("--batch")?.max(1), count("--slots")?);
+    let batch = count("--batch")?.max(1);
     let split: Value = serde_json::from_slice(&std::fs::read(path("--split")?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let inventory_path = path("--inventory")?;
     let inventory: Value = serde_json::from_slice(&std::fs::read(&inventory_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let rows = training_rows(&inventory)?;
     let first = args.iter().position(|arg| arg == "--first").map(|_| flag(args, "--first")).transpose()?;
-    let parts = part_hashes(&split, "fit,stopping", first)?;
+    let parts = part_hashes(&split, parts, first)?;
     let hashes = parts.iter().map(|(_, hash)| hash.clone()).collect::<Vec<_>>();
     let (examples, over_length) = load_examples(&inventory_path, &rows, &hashes, &path("--prepared")?, &bundle.tokenizer, &bundle.config)?;
     // Documents over the encoder's limit are left out; the parts keep the split's order.
@@ -241,13 +273,24 @@ fn fit_command(args: &[String]) -> Result<Value, String> {
         parts.iter().any(|(name, listed)| name == part && *listed == hash)
     }).map(|(index, _)| index).collect::<Vec<_>>();
     let (fit_documents, stopping_documents) = (part_of("fit"), part_of("stopping"));
-    let batches = |documents: &[usize]| documents.chunks(batch).map(<[usize]>::to_vec).collect::<Vec<_>>();
     let pad = bundle.tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
     // The definitions do not change during the fit: encoded once, off the graph.
     let plain = bundle.model.valid();
     let relations = plain.encode_prepared_relations(
         &plain.prepare_relation_inventory(&bundle.tokenizer, &bundle.config.ontology.relations, &plain_device)?);
     drop(plain);
+    Ok(Inputs { source, bundle, draw, examples, fit_documents, stopping_documents, over_length: json!(over_length), pad, relations, plain_device, batch })
+}
+
+fn fit_command(args: &[String]) -> Result<Value, String> {
+    let path = |name: &str| flag(args, name).map(std::path::PathBuf::from);
+    let count = |name: &str| flag(args, name)?.parse::<usize>().map_err(|e| format!("{name}: {e}"));
+    let target = path("--out")?;
+    if target.exists() { return Err(format!("{} exists; the copy needs a fresh directory", target.display())); }
+    let slots_per_step = count("--slots")?;
+    let Inputs { source, bundle, draw, examples, fit_documents, stopping_documents, over_length, pad, relations, plain_device, batch } =
+        inputs(args, "fit,stopping")?;
+    let batches = |documents: &[usize]| documents.chunks(batch).map(<[usize]>::to_vec).collect::<Vec<_>>();
     let mut log = std::fs::OpenOptions::new().create_new(true).append(true).open(path("--log")?)
         .map_err(|e| format!("{e} (the log must be fresh)"))?;
     append(&mut log, &json!({"kind": "fit_start", "bundle": source, "step": draw.step, "rng_seed": draw.rng_seed,
@@ -255,7 +298,7 @@ fn fit_command(args: &[String]) -> Result<Value, String> {
         "documents_per_draw": batch, "slots_per_step": slots_per_step, "max_slots": draw.max_slots, "max_calls": draw.max_calls,
         "learning_rate": crate::config::GATE_LEARNING_RATE, "rate_factor": RATE_FACTOR, "rate_reductions": RATE_REDUCTIONS,
         "weight_decay": 0.0, "patience": PATIENCE,
-        "states": "own trajectories redrawn each pass under the network's current weights; every pass's states stay in the fit"}))?;
+        "states": "own trajectories redrawn each pass under the network's current weights, each kept whole and replayed from the initial state; every pass's trajectories stay in the fit"}))?;
     let next = std::path::PathBuf::from(format!("{}.next", target.display()));
     let io = |error: std::io::Error| error.to_string();
     let save = |network: &KeepNetwork| -> Result<Value, String> {

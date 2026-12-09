@@ -10,6 +10,7 @@ pub mod dataset_label_conversion;
 pub mod checkpoint_conversion;
 pub mod fit_documents;
 pub mod keep_fit;
+mod keep_attribution;
 pub mod production_loop;
 pub mod production_memory;
 pub mod production_packing;

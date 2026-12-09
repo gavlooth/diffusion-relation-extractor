@@ -35,7 +35,7 @@ struct TerminalSnapshot {
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::triplet::indexed_uniform;
-use dre_relations::triplet_head::{CountPriorInput,TripletDenoiser,TripletSourceCache,keep_loss};
+use dre_relations::triplet_head::{CountPriorInput,KEEP_WIDTH,KeepNetwork,TripletSourceCache,keep_loss};
 use dre_relations::{SlotPlan,SlotTensors};
 
 /// Indexed streams (`indexed_uniform` channels).
@@ -605,35 +605,52 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub(crate) struct KeepCounts {pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize}
 
-/// The keep network's examples of one objective call (H165): its inputs on the own-trajectory
-/// exposure calls of fully labelled documents and, per field, the label and whether it is known.
-/// A partly labelled document gives no example. There a right draw could be labelled and a wrong
-/// one could not, and only judgements where both labels are possible keep a positive logit
-/// meaning more likely right than wrong.
+/// One call of one trajectory as the keep network read it: the slots it read (creation indices,
+/// increasing), their inputs off the graph, and per field the label and whether it is known.
+pub(crate) struct KeepRecord {
+    pub(crate) slots:Vec<usize>,
+    /// `[N, keep_input_width]`, one row per slot.
+    pub(crate) inputs:Tensor<2>,
+    /// Row-major `[N,5]`: 1 where the field's drawn value is right; 1 where the label is known.
+    pub(crate) labels:Vec<f32>,
+    pub(crate) known:Vec<f32>,
+}
+
+/// The keep network's examples of one objective call (H165): the ordered calls of each
+/// own-trajectory exposure trajectory of a fully labelled document, with their inputs, and per
+/// field the label and whether it is known. A trajectory is one document occurrence's own rollout
+/// (H168): its slots' states run through its calls from the learned initial vector, so the loss
+/// replays it whole, and the trajectories of one document, of one occurrence under another pass or
+/// of other documents never share a state. A partly labelled document gives no example. There a
+/// right draw could be labelled and a wrong one could not, and only judgements where both labels
+/// are possible keep a positive logit meaning more likely right than wrong.
 #[derive(Default)]
 pub(crate) struct KeepExamples {
-    /// `[N, hidden + KEEP_SCALARS]` blocks off the graph, one row per slot the network read.
-    inputs:Vec<Tensor<2>>,
-    /// Row-major `[N,5]`: 1 where the field's drawn value is right; 1 where the label is known.
-    labels:Vec<f32>,
-    known:Vec<f32>,
+    trajectories:Vec<Vec<KeepRecord>>,
+    /// The trajectory of each exposure row of the objective call being recorded.
+    by_row:BTreeMap<usize,usize>,
+    rows:usize,
+    labelled:usize,
     pub counts:KeepCounts,
 }
 
 impl KeepExamples {
     /// Labels one exposure call. `state` is the state the call drew from, `rows[i]` the document
-    /// of the call's row `i` with its real slots' owners there, and `drawn[i]` its drawn values.
+    /// of the call's row `i` with its real slots' owners there and the exposure row whose
+    /// trajectory it extends, and `drawn[i]` its drawn values.
     ///
     /// Labels are joint within a slot: the fields the network keeps on the call are right only if
     /// they and the slot's held values agree together with one labelled fact, and a deferred field
     /// is right only if it agrees together with them. An offered relation drawn EMPTY takes the
     /// objective's own target at this state: right when the placement gives the slot no fact.
-    fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>)],
+    fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>,usize)],
         drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
         let mut placements:Vec<Option<Vec<Option<(usize,usize)>>>>=vec![None;rows.len()];
         let mut taken=Vec::new();
+        // Per call row with a labelled slot: the row, its slots, labels and known flags.
+        let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>)>=Vec::new();
         for (index,slot) in call.slots.iter().enumerate() {
-            let (doc,owners)=&rows[slot.row];
+            let (doc,owners,_)=&rows[slot.row];
             self.counts.marked+=slot.logits.iter().flatten().count();
             self.counts.kept+=slot.logits.iter().flatten().filter(|&&logit|logit>0.0).count();
             if !doc.complete {continue;}
@@ -657,9 +674,12 @@ impl KeepExamples {
                 }))
             };
             taken.push(index as i32);
+            if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new()));}
+            let (_,slots,record_labels,known)=records.last_mut().expect("a record was just opened");
+            slots.push(slot.slot);
             for (label,logit) in labels.into_iter().zip(slot.logits) {
-                self.labels.push(if label==Some(true) {1.0} else {0.0});
-                self.known.push(if label.is_some() {1.0} else {0.0});
+                record_labels.push(if label==Some(true) {1.0} else {0.0});
+                known.push(if label.is_some() {1.0} else {0.0});
                 if let (Some(right),Some(logit))=(label,logit) && logit>0.0 {
                     self.counts.kept_labelled+=1;
                     self.counts.kept_right+=usize::from(right);
@@ -668,63 +688,121 @@ impl KeepExamples {
         }
         if taken.is_empty() {return;}
         let kept=taken.len();
-        self.inputs.push(if kept==call.slots.len() {call.inputs} else {
+        let inputs=if kept==call.slots.len() {call.inputs} else {
             let device=call.inputs.device();
             call.inputs.select(0,Tensor::<1,Int>::from_data(TensorData::new(taken,[kept]),&device))
-        });
+        };
+        let mut start=0;
+        for (row,slots,labels,known) in records {
+            let count=slots.len();
+            self.rows+=count;
+            self.labelled+=known.iter().filter(|&&known|known>0.0).count();
+            let trajectory=match self.by_row.get(&rows[row].2) {
+                Some(&trajectory)=>trajectory,
+                None=>{
+                    self.trajectories.push(Vec::new());
+                    self.by_row.insert(rows[row].2,self.trajectories.len()-1);
+                    self.trajectories.len()-1
+                }
+            };
+            self.trajectories[trajectory].push(KeepRecord{slots,inputs:inputs.clone().narrow(0,start,count),labels,known});
+            start+=count;
+        }
     }
 
     /// The number of fields with a known label.
-    pub(crate) fn labelled(&self)->usize {self.known.iter().filter(|&&known|known>0.0).count()}
+    pub(crate) fn labelled(&self)->usize {self.labelled}
 
-    /// The binary cross-entropy of `denoiser`'s keep network summed over the labelled fields;
-    /// `None` without one. The inputs carry no gradient.
-    pub(crate) fn loss(&self,denoiser:&TripletDenoiser)->Option<Tensor<1>> {
-        if self.labelled()==0 {return None;}
-        let rows=self.labels.len()/CHAIN_FIELDS;
-        let logits=denoiser.keep_logits(Tensor::cat(self.inputs.clone(),0));
-        let device=logits.device();
-        let fields=|values:&[f32]|Tensor::<2>::from_data(TensorData::new(values.to_vec(),[rows,CHAIN_FIELDS]),&device);
-        Some(keep_loss(logits,fields(&self.labels),fields(&self.known)))
+    /// The number of slot reads.
+    pub(crate) fn rows(&self)->usize {self.rows}
+
+    /// The number of trajectories with a labelled read.
+    pub(crate) fn trajectories(&self)->usize {self.trajectories.len()}
+
+    /// The ordered calls of one trajectory.
+    pub(crate) fn calls(&self,trajectory:usize)->&[KeepRecord] {&self.trajectories[trajectory]}
+
+    /// The slot reads of one trajectory.
+    pub(crate) fn trajectory_rows(&self,trajectory:usize)->usize {
+        self.trajectories[trajectory].iter().map(|call|call.slots.len()).sum()
     }
 
-    /// The number of slots read.
-    pub(crate) fn rows(&self)->usize {self.labels.len()/CHAIN_FIELDS}
-
-    /// Appends `other`'s examples and counts.
+    /// Appends `other`'s trajectories and counts; each stays a trajectory of its own.
     pub(crate) fn extend(&mut self,other:KeepExamples) {
-        self.inputs.extend(other.inputs);
-        self.labels.extend(other.labels);
-        self.known.extend(other.known);
+        self.trajectories.extend(other.trajectories);
+        self.rows+=other.rows;
+        self.labelled+=other.labelled;
         self.counts.marked+=other.counts.marked;
         self.counts.kept+=other.counts.kept;
         self.counts.kept_labelled+=other.counts.kept_labelled;
         self.counts.kept_right+=other.counts.kept_right;
     }
 
-    /// Holds the inputs as one block, so a selection of rows does not concatenate them again.
-    pub(crate) fn compact(&mut self) {
-        if self.inputs.len()>1 {self.inputs=vec![Tensor::cat(std::mem::take(&mut self.inputs),0)];}
+    /// The binary cross-entropy of `network` summed over the labelled fields of every trajectory
+    /// (`loss_of`); `None` without one.
+    pub(crate) fn loss(&self,network:&KeepNetwork)->Option<Tensor<1>> {
+        self.loss_of(network,&(0..self.trajectories.len()).collect::<Vec<_>>()).map(|(loss,_)|loss)
     }
 
-    /// As `loss` over the listed slots alone, with their number of labelled fields.
-    pub(crate) fn loss_of_rows(&self,denoiser:&TripletDenoiser,rows:&[usize])->Option<(Tensor<1>,usize)> {
-        let take=|values:&[f32]|rows.iter().flat_map(|&row|values[row*CHAIN_FIELDS..(row+1)*CHAIN_FIELDS].iter().copied()).collect::<Vec<_>>();
-        let (labels,known)=(take(&self.labels),take(&self.known));
-        let labelled=known.iter().filter(|&&known|known>0.0).count();
+    /// The binary cross-entropy of `network` summed over the labelled fields of the listed
+    /// trajectories, with their number of labelled fields; `None` without one. Each trajectory is
+    /// replayed call by call, all of them together by call: a slot's state starts at the network's
+    /// learned initial vector, a call's slots read the states from before it and update them, and
+    /// the others' mean is taken within their trajectory, so the gradient runs through the states
+    /// and the same-call summaries. The recorded inputs carry no gradient; the decisions and labels
+    /// are the recorded ones.
+    pub(crate) fn loss_of(&self,network:&KeepNetwork,which:&[usize])->Option<(Tensor<1>,usize)> {
+        let labelled=which.iter().flat_map(|&at|&self.trajectories[at])
+            .map(|call|call.known.iter().filter(|&&known|known>0.0).count()).sum::<usize>();
         if labelled==0 {return None;}
-        let inputs=match &self.inputs[..] {[one]=>one.clone(),many=>Tensor::cat(many.to_vec(),0)};
-        let at=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|&row|row as i32).collect::<Vec<_>>(),[rows.len()]),&inputs.device());
-        let logits=denoiser.keep_logits(inputs.select(0,at));
-        let device=logits.device();
-        let fields=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,[rows.len(),CHAIN_FIELDS]),&device);
-        Some((keep_loss(logits,fields(labels),fields(known)),labelled))
+        let initial=network.initial.val();
+        let device=initial.device();
+        // One state row per slot of each trajectory.
+        let mut first=Vec::with_capacity(which.len());
+        let mut total=0;
+        for &at in which {
+            first.push(total);
+            total+=self.trajectories[at].iter().flat_map(|call|&call.slots).max().map_or(0,|slot|slot+1);
+        }
+        let mut states=Tensor::<2>::zeros([total,KEEP_WIDTH],&device)+initial.reshape([1,KEEP_WIDTH]);
+        let mut loss:Option<Tensor<1>>=None;
+        for call in 0..which.iter().map(|&at|self.trajectories[at].len()).max().unwrap_or(0) {
+            let (mut at,mut groups,mut inputs,mut labels,mut known)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
+            for (position,&trajectory) in which.iter().enumerate() {
+                let Some(record)=self.trajectories[trajectory].get(call) else {continue;};
+                let group=inputs.len();
+                at.extend(record.slots.iter().map(|&slot|(first[position]+slot) as i32));
+                groups.extend(std::iter::repeat_n(group,record.slots.len()));
+                inputs.push(record.inputs.clone());
+                labels.extend_from_slice(&record.labels);
+                known.extend_from_slice(&record.known);
+            }
+            let rows=at.len();
+            let at=Tensor::<1,Int>::from_data(TensorData::new(at,[rows]),&device);
+            let previous=states.clone().select(0,at.clone());
+            let read=network.step(Tensor::cat(inputs,0),previous.clone(),&groups);
+            let fields=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,[rows,CHAIN_FIELDS]),&device);
+            let term=keep_loss(read.logits,fields(labels),fields(known));
+            loss=Some(match loss {Some(loss)=>loss+term,None=>term});
+            states=states+Tensor::<2>::zeros([total,KEEP_WIDTH],&device)
+                .select_assign(0,at,read.state-previous,IndexingUpdateOp::Add);
+        }
+        loss.map(|loss|(loss,labelled))
     }
 
-    /// Test fixture: examples with given inputs `[N, hidden + KEEP_SCALARS]` and row-major labels.
+    /// Test fixture: trajectories given as calls of (slots, inputs, labels, known flags).
     #[cfg(test)]
-    pub(crate) fn from_rows(inputs:Tensor<2>,labels:Vec<f32>,known:Vec<f32>)->Self {
-        Self{inputs:vec![inputs],labels,known,counts:KeepCounts::default()}
+    pub(crate) fn from_trajectories(trajectories:Vec<Vec<(Vec<usize>,Tensor<2>,Vec<f32>,Vec<f32>)>>)->Self {
+        let mut examples=Self::default();
+        for calls in trajectories {
+            let records=calls.into_iter().map(|(slots,inputs,labels,known)|{
+                examples.rows+=slots.len();
+                examples.labelled+=known.iter().filter(|&&known|known>0.0).count();
+                KeepRecord{slots,inputs,labels,known}
+            }).collect();
+            examples.trajectories.push(records);
+        }
+        examples
     }
 }
 
@@ -1383,12 +1461,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 // The state the call draws from, for the keep network's labels.
                 let drawn_from=advancing.iter().any(|&row|docs[row].complete).then(||state.clone());
                 let draws=coupled::refine(&post,&mut state,&current.reference,&mut row_calls,
-                    |inputs|detached.keep_logits(inputs),&BTreeSet::new())?;
+                    &detached.keep_network,&plain_relations,&BTreeSet::new())?;
                 if let Some(call)=draws.keep {
                     let queries=current.plan.slots_per_row();
                     let call_rows=advancing.iter().map(|&row|{
                         let first=scope.originals.binary_search(&row).expect("advancing row in exposure scope")*queries;
-                        (&docs[row],first..first+counts[row])
+                        (&docs[row],first..first+counts[row],row)
                     }).collect::<Vec<_>>();
                     let drawn=draws.outcomes.iter().map(|outcome|outcome.1.as_slice()).collect::<Vec<_>>();
                     keep_examples.record(drawn_from.as_ref().unwrap_or(&state),call,&call_rows,&drawn,rng_seed);
@@ -1668,7 +1746,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             if !attached_calls.is_empty() {
                 let mut next=state.clone();
                 coupled::refine(&attached,&mut next,&slots.reference,&mut attached_calls,
-                    |inputs|model.denoiser.keep_logits(inputs),&BTreeSet::new())?;
+                    &model.denoiser.keep_network,&relations,&BTreeSet::new())?;
                 #[cfg(test)]
                 TERMINAL_REPLAY.with(|trace| if let Some(trace)=trace.borrow_mut().as_mut() {
                     trace.extend(attached_terminal.into_iter().map(|snapshot|(true,snapshot)));
@@ -1778,7 +1856,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         (M::KeepKeptRightFields,keep.kept_right),(M::KeepLabelledFields,keep_examples.labelled())] {
         metric[field as usize]=count as f32;
     }
-    if let Some(keep)=keep_examples.loss(&model.denoiser) {
+    if let Some(keep)=keep_examples.loss(&model.denoiser.keep_network) {
         metric[M::KeepLoss as usize]=host(keep.clone().inner())[0];
         loss=loss+keep/normalizer;
     }

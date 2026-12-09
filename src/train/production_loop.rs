@@ -257,13 +257,16 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let gates=&model.denoiser.gate_head;
     let gate_delta=&model.denoiser.chain_circuit.transition_gate_delta;
     let mut ids=model.denoiser.soft_mask_ids();
-    let keep=&model.denoiser.keep_network;
-    for layer in [&gates.transition,&gates.initial,gate_delta,&keep.first,&keep.second,&keep.output,
+    for layer in [&gates.transition,&gates.initial,gate_delta,
         &model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
         &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
     }
     ids.push(model.denoiser.count_gates.id);
+    // Every parameter of the keep network: its digest, state cell, initial state and decision.
+    let mut keep=CollectIds(Vec::new());
+    model.denoiser.keep_network.visit(&mut keep);
+    ids.extend(keep.0);
     let mut linker=CollectIds(Vec::new());
     model.same_entity_linker.visit(&mut linker);
     ids.extend(linker.0);
@@ -1469,7 +1472,7 @@ mod parameter_group_tests {
             "encoder.backbone.stages.1.operator.Lngram.tables.0.weight",
             "denoiser.gate_head.initial.bias",
             "denoiser.chain_circuit.transition_gate_delta.bias",
-            "denoiser.keep_network.output.bias",
+            "denoiser.keep_network.decision_output.bias",
             "denoiser.count_output.bias",
             "same_entity_linker.score.bias",
         ] {assert!(!NO_DECAY.matches(&id,Some(path)),"{path}");}
@@ -1663,7 +1666,7 @@ mod parameter_group_tests {
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let keep=paths.found.iter().filter(|(path,id)|KEEP.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len(),keep.len()),(7,6,6),"six S1 scalars and κ; three gate layers and three keep layers with biases");
+        assert_eq!((soft.len(),gates.len(),keep.len()),(7,6,32),"six S1 scalars and κ; three gate layers; the keep network's seven input norms, scalar widening, digest, decision and output layers, three GRU gates (each an input and a state layer) and the initial state");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
         assert!(aux.iter().chain(&keep).all(|id|!soft.contains(id)&&!gates.contains(id)),"no parameter is in two groups");
