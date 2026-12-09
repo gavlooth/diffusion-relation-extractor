@@ -1,0 +1,124 @@
+{
+  "id": "H169-keep-labels-that-do-not-depend-on-the-keep-decision",
+  "created": "2026-12-09T14:15:00Z",
+  "status": "registered",
+  "claim": "The keep network's label for a field depends on what the network decides for the other fields of the slot on the same call, so one slot state carries different labels under different decisions and no input says which applies. That is why a network whose kept fields are 76% right alone keeps five fields at once and is right as a whole fact 6% of the time, and why its loss on its own trajectories exceeds ln 2. A label that is a function of the slot's state, the drawn values and the labelled facts alone removes this: the loss on its own trajectories falls below the entropy of the label's base rate, and the network stops keeping whole wrong facts in one call.",
+  "mechanism": "CHANGE OF THE KEEP NETWORK'S TRAINING LABEL ONLY (the keep network is the extra adaptation of H165/H168; its inputs, its form, the keep rule 'logit > 0', the last call, extraction and every other weight are unchanged; no property D1-D10 is touched: the label trains only the keep network from detached inputs). Owner, 2026-12-09: 'a network cannot be worse than nothing unless it isn't the correct network or it doesnt get teh correct features'. Today (src/train/production_triplet.rs KeepExamples::record): a kept field is right when the slot's held values plus every field kept on the call agree together with one labelled fact, and a deferred field is right when it also agrees beside them; the label of a field therefore changes with the decisions on its sibling fields. New rule, for a slot whose drawn relation is not EMPTY: let H be the slot's held values and O its offered fields with their drawn values. A subset S of O is right together when H plus the drawn values of S agree with one labelled fact (the existing agrees_with_fact, so entity aliases and supplied relation domains count as today). The target set S* is the right-together subset with the most fields; among subsets of the same size, the one whose drawn values have the larger sum of the circuit's log probabilities of the drawn value alone (the per-field scalar the keep network already reads, KeepSlotInput::offered), then the smaller field mask. Label of field f = 1 when f is in S*, else 0. If H agrees with no labelled fact, S* is empty and every offered field is wrong, as today. Every set of fields labelled right is right together by construction, and the label does not read the network's logits. Unchanged: an offered relation drawn EMPTY takes the placement's target; a partly labelled document gives no example; the loss, the trajectory replay and the fit loop. The fit's counts keep 'kept_right' with its present meaning (the kept fields of a slot agree together with one labelled fact, the truth about the decisions taken) so that it stays comparable with every earlier fit, and gain the number of labelled fields whose label is right, so the base rate and its entropy are reported for every part of every pass.",
+  "retired_mechanisms": [
+    "The labels that depend on the same call's keep decisions (KeepExamples::record: kept fields graded with the kept set, a deferred field graded beside it)"
+  ],
+  "code_facts": [
+    "src/train/production_triplet.rs:646-711 KeepExamples::record: labels are computed per slot from state.owner_conditioning(slot.owner), the drawn values and slot.logits (lines 664-674: `together` holds the held values plus the fields with logit > 0; a kept field's label is `!agreeing.is_empty()`, a deferred field's label is whether it agrees beside `together`). Counts kept_labelled and kept_right are taken from the same labels (lines 683-686).",
+    "src/train/production_triplet.rs:467-472 agrees_with_fact(state, owner, fact, shown): relation domain, relation equality and, per role, one alias agreeing with the shown fields of that role.",
+    "src/extract/coupled.rs:346-353 KeepSlot holds row, slot, owner and logits only; the log probability of each offered field's drawn value alone exists at coupled.rs:478-483 as `offered` (given to KeepSlotInput::offered) and is not kept on KeepSlot.",
+    "src/train/production_triplet.rs:658-662: the EMPTY branch takes placed_facts and does not read the logits beyond which fields are offered.",
+    "src/train/keep_fit.rs:82-88 part_report writes loss, slots, trajectories, labelled_fields, marked_fields, kept_fields, kept_share and kept_right_share per part; it has no count of labels that are right.",
+    "src/train/production_triplet_tests.rs:1784 keep_labels_are_joint_within_a_slot_and_unknown_on_partial_documents_cpu pins today's labels.",
+    "docs/references/soft_diffusion.md:144-147 states today's labels."
+  ],
+  "prior_evidence": "Saved traces only (step 12080, 47 exhaustive Re-DocRED validation documents, ordinary calls; experiments/tools/kept-fields.mjs and two throwaway splits of it, recorded in the session report). H168 (network of this branch, fitted two rounds from fresh weights): 4,267 of 8,628 kept sets are an empty slot keeping all five fields; in those sets the kept fields are right alone 75.8% and the set is right together 6.4%. The memory-less network: 273 of 11,657 (H167) and 29 of 14,608 (H165) such sets; H165 keeps one field in 62% of its sets, where alone and together are the same. Fit logs (16 stopping training documents, trajectories redrawn under the fitted network, ln 2 = 0.693): H168 rounds 1, 2 and a continued round 3: loss 1.369, 1.169, 0.961; kept share 88.8%, 30.7%, 27.5%; kept right 13.4%, 38.3%, 24.1%. H165 from fresh weights, rounds 1 to 6: loss 1.042, 0.921, 0.637, 0.651, 0.567, 0.590. On states recorded before the fit of a round the same networks reach 0.37 to 0.40 on the same held-out documents. The first round of every fit from fresh weights records trajectories in which nothing is kept, so today's rule labels every field alone there.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "confounders": [
+    "Shift of states remains under any label: the first fitted round has seen no slot that holds a kept field. A loss above the base-rate entropy in round 1 alone is therefore not read as failure; the last completed round decides.",
+    "The base-rate entropy is the loss of a constant prediction at the redrawn labels' own share right, computed over all labelled fields together; a network could pass it through the per-field base rates alone. The entropy per field (relation, subject start, subject end, object start, object end) is reported beside it, and the 3-document counts are the check that the decisions changed.",
+    "The new label's share right is not the old label's: losses under the two labels are not compared with each other, only each with its own base-rate entropy (ln 2 for the old label, which is its most lenient bar).",
+    "Three documents cannot give an F1 verdict. They are read only for counts whose size makes them visible there: in the saved H168 trace the first three cohort documents hold 186 of 465 kept sets that keep all five fields (32 of 102, 77 of 182, 77 of 181).",
+    "Fit budget: the same documents, arguments and 20-minute wall limit as H168 test 1; rounds completed may differ. The control of test 2 (H168's saved run) had two rounds; H168's continued fit (two more rounds under the old label) is reported beside it on the 3 documents.",
+    "The label's tie rule uses the circuit's log probabilities; where two subsets tie in size the network must reproduce a comparison of its own inputs. Share of slots with such a tie is reported.",
+    "The main weights were trained under waiting and under the old keep rule; the verdict on the design as a whole comes from training."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "cost_basis": "Cost before build: the label is host-side work in KeepExamples::record. Time the old and the new label function on synthetic slots at the largest shapes: 256 slots per document, all five fields offered and nothing held (every labelled fact agrees with H, the worst case), with the largest number of labelled facts and of aliases per entity found by a scan of all fully labelled training documents (the scan is part of the test, its maxima are recorded), for 11 documents per call and the 43 calls of the longest trajectory timed in H168. Seconds per call and per update beside the old label function on the same inputs, beside the seconds per update of the hardest batches (31.5 to 45.6 s) and the seconds of a keep_fit round. No GPU. Admission: the new label's seconds added to an update do not exceed the spread of the hardest batches' update seconds (14.05 s, the rule of H168 test 0).",
+      "purpose": "Cost admission.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "keep_fit from fresh keep-network weights on the migrated step-12080 bundle of H168 test 1 (test-1/migrated), the same 64 fit and 16 stopping documents and arguments, 20-minute wall limit. Then the first 3 documents of the 47-document cohort on the saved copy (about one minute) and the kept sets by size.",
+      "purpose": "The label's own signal. Per fitted round: the redrawn stopping loss beside the entropy of the redrawn labels' share right (all fields together and per field), kept share, kept right together. The stage metric counts 1 when the last completed fitted round (the second or later; with fewer than two completed rounds the fit continues once from its saved copy) has a redrawn stopping loss at or above the entropy of its redrawn labels' share right, else 0; the control report holds 0, the count a label that is a fixed target admits. Decided before the run: a count of 1 means the label was not the cause, and the idea is dropped. Reported beside it, not part of the verdict: on the 3 documents, kept sets by size, sets of an empty slot keeping all five fields, sets right together, share revealed on the last call, calls per trajectory, against the same 3 documents of H168's saved trace and of H168's continued fit.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/inputs/test-1/fixed-target.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/test-1/fit-rounds.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:last_round_loss_at_or_above_label_entropy",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0,
+        1
+      ],
+      "cost_minutes": 15,
+      "cost_basis": "One 47-document run on the copy fitted in test 1 (834 s for H168's saved run) and its scoring.",
+      "purpose": "Quality on saved weights against H168's saved run (the same network under the old label). Report TP, FP, precision, recall, F1 first / growth-free / last, gold log probability, facts per document, calls per trajectory, seconds, kept sets by size, sets right together and share revealed on the last call, beside H167 and H165 with waiting.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H168-keep-network-with-memory-and-the-text-of-the-guess/test-1/memory.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/test-2/fixed-labels.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": ""
+  }
+}
