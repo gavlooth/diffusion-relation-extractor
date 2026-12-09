@@ -30,7 +30,7 @@
   "confounders": [
     "The noise-level transform and the state assignment go in the same build; their share of an effect is not separated (the first is one input column, the second a rounding-level change).",
     "The set check is trained on every subset but used on ranked prefixes; a set check that is good on all subsets and poor on the ranked ones would not show in its loss. Its loss is reported on the ranked prefixes as well.",
-    "Three documents give intervals of about ten points from the bootstrap over 12 trajectories. A point estimate above H170's whose interval includes zero is unresolved, not a failure, and is settled on the 47 documents.",
+    "Three documents give intervals of about ten points from the bootstrap over 12 trajectories. A point estimate above H170's whose interval includes zero is reported as unresolved, not as a failure. No run on more than three documents is part of this entry (owner, 2026-12-09: \"stop queing document test more than 3 documents\").",
     "The fit is 12 minutes, about two passes; the network may be unfinished.",
     "The main weights were trained under waiting and under the old keep rule; the verdict on the design as a whole comes from training."
   ],
@@ -90,30 +90,6 @@
           "direction": "not_up",
           "tolerance": 0
         }
-      ]
-    },
-    {
-      "tier": 2,
-      "kind": "fixed_checkpoint",
-      "requires_survival": [
-        0,
-        1
-      ],
-      "cost_minutes": 15,
-      "cost_basis": "One 47-document run on the copy fitted in test 1 and its scoring. Not queued: run only when the owner asks for it (owner, 2026-12-09: \"do not run any long test, cut all but the nessesary\").",
-      "purpose": "Quality on saved weights against H169's saved run, beside H167 and H165 with waiting: TP, FP, precision, recall, F1 first / growth-free / last, gold log probability, facts per document, calls per trajectory, seconds, kept sets right together.",
-      "control": {
-        "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision/test-2/fixed-labels.json"
-      },
-      "treatment": {
-        "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H171-keep-decision-checks-the-set-it-keeps/test-2/set-check.json"
-      },
-      "differs": [
-        "model",
-        "evaluator",
-        "settings"
       ]
     }
   ],
