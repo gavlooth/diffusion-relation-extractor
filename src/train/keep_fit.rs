@@ -11,15 +11,13 @@
 //! gradient through the states, at the keep group's rate without weight decay, epoch after epoch
 //! until the loss on the stopping documents' kept trajectories stops improving (the patience and
 //! rate reductions below, best epoch kept). Then the stopping documents' trajectories are redrawn
-//! under the fitted network with their fixed keys.
-//! While that redrawn loss improves the copy is written again and another pass follows; the first
-//! pass that does not improve ends the fit, and the copy holds the best pass.
+//! under the fitted network with their fixed keys. The starting network sets the first redrawn
+//! stopping loss. Each new minimum writes a copy. The fit runs until the wall limit or until
+//! `PATIENCE` passes in a row have failed to improve that loss.
 //!
 //! The states of every pass stay in the fit: a network fitted only on the states of the network
-//! before it meets, under its own rule, states it never saw (the first fitted network has seen no
-//! slot that holds a kept field). The starting network keeps nothing on an ordinary call and is no
-//! candidate; the first fitted pass is. The documents come from a `keep_fit select` split, which
-//! refuses the validation cohort.
+//! before it meets, under its own rule, states it never saw. The documents come from a
+//! `keep_fit select` split, which refuses the validation cohort.
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use burn::optim::{AdamWConfig, GradientsParams};
@@ -35,8 +33,6 @@ use super::production_packing::PlannedMicrobatch;
 
 /// Epochs or passes without a new minimum of the stopping loss before a fit stops (H065: Prechelt 1998, s = 3).
 const PATIENCE: usize = 3;
-/// A pass cap that only guards a non-stopping fit.
-const MAX_PASSES: usize = 200;
 /// Reduce on plateau (H096, review F4): the rate falls ×0.1 at most twice before the fit stops.
 const RATE_FACTOR: f64 = 0.1;
 const RATE_REDUCTIONS: usize = 2;
@@ -161,16 +157,18 @@ fn groups(order: &[usize], examples: &KeepExamples, slots: usize) -> Vec<Vec<usi
 /// improving. Returns the model with the best epoch's network and what the epochs did.
 fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExamples, slots_per_step: usize,
     rng: &mut StdRng) -> Result<(RelationExtractor, Value), String> {
-    let mut optimizer = AdamWConfig::new().with_weight_decay(0.0).init();
+    let optimizer_config = AdamWConfig::new().with_weight_decay(0.0);
+    let mut optimizer = optimizer_config.init();
     let start = mean_loss(&model, stopping);
     let mut best = (start, 0usize, model.denoiser.keep_network.clone());
     let (mut epochs, mut steps, mut since, mut rate, mut reductions) = (0usize, 0usize, 0usize, crate::config::GATE_LEARNING_RATE, 0usize);
     let mut order = (0..fit.trajectories()).collect::<Vec<_>>();
-    while epochs < MAX_PASSES {
+    loop {
         if since >= PATIENCE {
             if reductions == RATE_REDUCTIONS { break; }
-            // Plateau: continue from the best epoch at a lower rate.
+            // Restart AdamW so the restored weights never use moments from later epochs.
             model.denoiser.keep_network = best.2.clone();
+            optimizer = optimizer_config.init();
             rate *= RATE_FACTOR; reductions += 1; since = 0;
         }
         epochs += 1;
@@ -192,16 +190,33 @@ fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExa
         "start_loss": start, "loss": loss, "learning_rate": rate})))
 }
 
+struct BestStoppingPass {
+    loss: f64,
+    pass: usize,
+}
+
+impl BestStoppingPass {
+    fn record(&mut self, pass: usize, loss: f64) -> bool {
+        if loss >= self.loss { return false; }
+        *self = Self { loss, pass };
+        true
+    }
+
+    fn has_patience_left(&self, completed_passes: usize) -> bool {
+        completed_passes - self.pass < PATIENCE
+    }
+}
+
 /// Fits `model`'s keep network. `examples(model, documents, step)` gives one microbatch's examples
 /// under the plain `model` with the keys of `step`; fit pass `p` draws at `step + KEY_SET_STRIDE p`
 /// and the stopping part always at `step`. `save` receives the network of every pass that improves
-/// the redrawn stopping loss and returns what it wrote. Returns the best pass's network and one
-/// line per pass; pass 0 is the starting network, which is no candidate.
+/// the redrawn stopping loss and returns what it wrote. The report includes one line per pass,
+/// including pass 0, the starting network.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[Vec<usize>], step: usize, slots_per_step: usize, seed: u64,
+fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[Vec<usize>], step: usize, slots_per_step: usize, seed: u64,
     mut examples: impl FnMut(&RelationExtractor, &[usize], usize) -> Result<KeepExamples, String>,
     mut save: impl FnMut(&KeepNetwork) -> Result<Value, String>,
-    mut report: impl FnMut(Value) -> Result<(), String>) -> Result<(KeepNetwork, Vec<Value>), String> {
+    mut report: impl FnMut(Value) -> Result<(), String>) -> Result<Vec<Value>, String> {
     if fit.is_empty() || stopping.is_empty() || slots_per_step == 0 {
         return Err("the keep fit needs fit and stopping documents and slots in a step".into());
     }
@@ -212,13 +227,16 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
     // The stopping part's trajectories recorded under the starting network: the same calls for every
     // build with the same shared weights and keys, read again after each pass's fit.
     let recorded = held.trajectories();
+    let start_parts = loss_parts(&model, &held);
+    let start_loss = start_parts.into_iter().sum::<f64>() / held.labelled() as f64;
+    if !start_loss.is_finite() { return Err("non-finite keep fit loss at pass 0".into()); }
     let mut fitted_on = KeepExamples::default();
-    let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "stopping": part_report(Some(loss_parts(&model, &held)), &held),
+    let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "stopping": part_report(Some(start_parts), &held),
         "stopping_hash": held.hash(), "recorded_by_document": by_document(&model, &held, recorded),
-        "best": false, "seconds": started.elapsed().as_secs_f64()})];
+        "best": true, "seconds": started.elapsed().as_secs_f64()})];
     report(passes[0].clone())?;
-    let mut best: Option<(f64, usize, KeepNetwork)> = None;
-    while passes.len() <= MAX_PASSES {
+    let mut best = BestStoppingPass { loss: start_loss, pass: 0 };
+    while best.has_patience_left(passes.len() - 1) {
         let pass = passes.len();
         let states = drawn(&model, fit, step + KEY_SET_STRIDE * pass, &mut examples)?;
         let (fit_report, fit_hash) = (part_report(None, &states), states.hash());
@@ -230,24 +248,20 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
         let parts = loss_parts(&model, &redrawn);
         let loss = parts.into_iter().sum::<f64>() / redrawn.labelled() as f64;
         if !loss.is_finite() { return Err(format!("non-finite keep fit loss after pass {pass}")); }
-        let improved = best.as_ref().map_or(true, |best| loss < best.0);
+        let improved = best.record(pass, loss);
         let mut line = json!({"kind": "fit_pass", "pass": pass, "fit": fit_report, "fit_hash": fit_hash, "kept_states": kept,
             "recorded_by_document": recorded_by_document, "stopping": part_report(Some(parts), &redrawn),
             "stopping_hash": redrawn.hash(), "best": improved});
         if improved {
-            let network = model.denoiser.keep_network.clone();
-            line["saved"] = save(&network)?;
-            best = Some((loss, pass, network));
+            line["saved"] = save(&model.denoiser.keep_network)?;
         }
         line["seconds"] = json!(started.elapsed().as_secs_f64());
         report(line.clone())?;
         passes.push(line);
-        if !improved { break; }
         held.extend(redrawn);
     }
-    let (loss, chosen, network) = best.ok_or("the keep fit made no pass")?;
-    report(json!({"kind": "fit_chosen", "pass": chosen, "passes": passes.len() - 1, "stopping_loss": loss}))?;
-    Ok((network, passes))
+    report(json!({"kind": "fit_chosen", "pass": best.pass, "passes": passes.len() - 1, "stopping_loss": best.loss}))?;
+    Ok(passes)
 }
 
 pub(super) fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
@@ -261,8 +275,8 @@ pub(super) fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String
 ///   validation cohort `COHORT`.
 /// - `fit --bundle DIR --inventory P --prepared ROOT --split SPLIT [--first fit=N,stopping=M] --batch N --slots N --out COPY --log LOG`
 ///   fits the keep network on the split's `fit` part, stopped on its `stopping` part, and writes it
-///   into the bundle copy `COPY` after every pass that improves, so an interrupted fit leaves the
-///   best pass so far. `--batch` is the documents drawn together, `--slots` the slot reads of the whole trajectories in one step.
+///   into `COPY` after each pass that sets a new minimum, including against the starting network.
+///   `--batch` is the documents drawn together, `--slots` the slot reads of the whole trajectories in one step.
 ///   `SPLIT` is a `select` output.
 pub fn command(args: &[String]) -> Result<Value, String> {
     match args.first().map(String::as_str) {
@@ -378,11 +392,14 @@ fn fit_command(args: &[String]) -> Result<Value, String> {
         let model_sha256 = super::checkpoint_bundle::checksum(&target.join(super::checkpoint_bundle::WEIGHTS_FILE)).map_err(|e| e.to_string())?;
         Ok(json!({"copy": target, "model_sha256": model_sha256}))
     };
-    let (_, passes) = fit(bundle.model.clone(), &batches(&fit_documents), &batches(&stopping_documents), draw.step, slots_per_step, draw.rng_seed,
+    let passes = fit(bundle.model.clone(), &batches(&fit_documents), &batches(&stopping_documents), draw.step, slots_per_step, draw.rng_seed,
         |model, documents, step| microbatch_examples(model, &bundle.config, &examples, pad, &relations, &plain_device, draw, documents, step),
         save, |line| { eprintln!("{line}"); append(&mut log, &line) })?;
-    let saved = passes.iter().rev().find_map(|pass| pass.get("saved")).ok_or("the keep fit wrote no copy")?;
-    let done = json!({"kind": "fit_complete", "saved": saved, "passes": passes.len() - 1});
+    let saved = passes.iter().rev().find_map(|pass| pass.get("saved"));
+    let mut done = json!({"kind": "fit_complete", "saved": saved, "passes": passes.len() - 1});
+    if saved.is_none() {
+        done["message"] = json!("No fitted pass beat the starting network. No copy was written.");
+    }
     append(&mut log, &done)?;
     Ok(done)
 }

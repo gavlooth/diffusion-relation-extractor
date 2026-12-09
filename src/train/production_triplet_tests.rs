@@ -2019,26 +2019,50 @@ fn keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu(
     use burn::tensor::Distribution;
     let device=Device::cpu().autodiff();
     let mut fixture=MixedFixture::with_small_heads(device.clone(),true);
-    // Decisions that read the states and the learned initial state, so a misplaced state changes a decision.
-    let keep=&mut fixture.model.denoiser.keep_network;
+    // At level one both priors open one slot. At the next level the REDFM row opens none,
+    // and the Re-DocRED rows open their second slot. Use the priors without a learned residual.
+    fixture.examples[2].record.source="redfm".into();
+    fixture.examples[2].record.language="hi".into();
+    let branches=[true,false,true,false,true];
+    fixture.seed=(0..100_000).find(|&seed|branches.iter().enumerate().all(|(index,&own)|{
+        let key=source_key(&fixture.examples[index],0,index,seed);
+        own_trajectory(crate::train::production_loop::REGISTERED_OWN_PROBABILITY,seed,key)==own
+    })).expect("three own rows with the fixture's sources");
+    let denoiser=&mut fixture.model.denoiser;
+    denoiser.count_output.weight=denoiser.count_output.weight.clone().map(|weight|weight.zeros_like());
+    // Newborn EMPTY draws offer nothing. Make fact draws certain to f32 precision. The set check
+    // rejects every ranked prefix, so every slot with two or more offered fields defers them all:
+    // the REDFM row adds nothing on its second call and retires before the third, and the other
+    // rows still offer fields from their first slots after compaction. The field logits read the
+    // states and the learned initial state, so a misplaced state changes the ranked prefixes.
+    denoiser.relation_head.weight=denoiser.relation_head.weight.clone().map(|weight|weight.zeros_like());
+    let relation_bias=-f32::MIN_POSITIVE.ln();
+    denoiser.relation_head.bias=denoiser.relation_head.bias.take().map(|bias|
+        bias.map(|value|value.ones_like()*relation_bias));
+    let keep=&mut denoiser.keep_network;
     keep.decision_output.weight=keep.decision_output.weight.clone().map(|weight|{
         let tracked=weight.is_require_grad();
         weight.random_like(Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
     });
     keep.set_check_output.bias=keep.set_check_output.bias.take().map(|bias|bias.map(|old|{
         let tracked=old.is_require_grad();
-        old.ones_like().set_require_grad(tracked)
+        old.ones_like().neg().set_require_grad(tracked)
     }));
     keep.initial=keep.initial.clone().map(|initial|{
         let tracked=initial.is_require_grad();
         initial.random_like(Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
     });
-    let definitions=Tensor::<2>::random([fixture.config.ontology.labels.len(),fixture.config.denoiser.hidden],
-        Distribution::Normal(0.0,0.02),&device);
+    let (labels,hidden)=(fixture.config.ontology.labels.len(),fixture.config.denoiser.hidden);
+    let no_relation=fixture.config.no_relation_label();
+    let definitions=Tensor::<2>::from_data(TensorData::new((0..labels).flat_map(|label|
+        std::iter::repeat_n(if label==no_relation {-1.0f32} else {1.0},hidden)).collect::<Vec<_>>(),[labels,hidden]),&device);
+    let max_slots=fixture.examples[4].trusted_facts.as_ref().unwrap().len();
+    let max_calls=max_slots+1+1; // One call per birth, one without growth, and room for the last call.
     let run=|full|{
         FULL_EXPOSURE_REFERENCE.with(|reference|reference.set(full));
         EXPOSURE_SHAPES.with(|shapes|*shapes.borrow_mut()=Some(Vec::new()));
-        let objective=fixture.run_part(vec![vec![0,1],vec![2,3],vec![4]],4,6,definitions.clone(),29,ObjectivePart::KeepExamples);
+        let objective=fixture.run_part(vec![vec![0,1],vec![2,3],vec![4]],max_slots,max_calls,
+            definitions.clone(),29,ObjectivePart::KeepExamples);
         let shapes=EXPOSURE_SHAPES.with(|shapes|shapes.borrow_mut().take().unwrap());
         FULL_EXPOSURE_REFERENCE.with(|reference|reference.set(false));
         (objective.keep_examples,shapes)
@@ -2049,12 +2073,23 @@ fn keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu(
     let (full,_)=run(true);
     let (compact,shapes)=run(false);
     assert!(shapes.iter().any(|(_,active,_)|active.len()<3),"an own row retires, so the exposure rows are compacted: {shapes:?}");
+    let ordinary_rows=shapes.iter().filter(|(before,_,_)|!*before).map(|(_,rows,_)|rows.as_slice()).collect::<Vec<_>>();
+    assert_eq!(ordinary_rows,vec![&[0,2,4][..],&[0,2,4][..],&[0,4][..]],"row 2 retires after adding nothing");
+    for calls in &compact.trajectories {
+        assert!(calls.last().unwrap().slots.contains(&calls[0].slots[0]),"a slot from before compaction is still offered");
+    }
     let (expected,actual)=(flat(&full),flat(&compact));
     assert!(expected.len()>2&&full.labelled()>0,"the trusted documents' trajectories were read");
     assert_eq!(expected.len(),actual.len());
     for (a,b) in expected.iter().zip(&actual) {
         assert_eq!((a.0,a.1,&a.2,&a.3,&a.4),(b.0,b.1,&b.2,&b.3,&b.4),"trajectory {} call {}",a.0,a.1);
+        assert_eq!(a.5.len(),b.5.len(),"trajectory {} call {} input length",a.0,a.1);
         let worst=a.5.iter().zip(&b.5).map(|(x,y)|(x-y).abs()).fold(0.0f32,f32::max);
         assert!(worst<1e-4,"trajectory {} call {}: inputs differ by {worst}",a.0,a.1);
     }
+    // The ranked prefixes follow the field logits, which read the states.
+    assert!(full.sets.prefixes>0,"prefixes were checked");
+    assert_eq!((full.sets.prefixes,full.sets.right_prefixes),(compact.sets.prefixes,compact.sets.right_prefixes));
+    assert!((full.sets.prefix_loss_sum-compact.sets.prefix_loss_sum).abs()<1e-3,"{} against {}",
+        full.sets.prefix_loss_sum,compact.sets.prefix_loss_sum);
 }

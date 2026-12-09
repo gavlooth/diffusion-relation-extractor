@@ -2095,13 +2095,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     result.total=loss.clone().detach();
     // Both keep losses use detached inputs and reach only the keep network.
     let keep=keep_examples.counts;
+    let labelled=keep_examples.labelled();
     for (field,count) in [(M::KeepMarkedFields,keep.marked),(M::KeepKeptFields,keep.kept),(M::KeepKeptLabelledFields,keep.kept_labelled),
-        (M::KeepKeptRightFields,keep.kept_right),(M::KeepLabelledFields,keep_examples.labelled())] {
+        (M::KeepKeptRightFields,keep.kept_right),(M::KeepLabelledFields,labelled)] {
         metric[field as usize]=count as f32;
     }
     if let Some(keep)=keep_examples.loss(&model.denoiser.keep_network) {
         metric[M::KeepLoss as usize]=host(keep.clone().inner())[0];
-        loss=loss+keep/normalizer;
+        loss=loss+keep/labelled as f64;
     }
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());

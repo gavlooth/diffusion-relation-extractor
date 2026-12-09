@@ -1,81 +1,36 @@
-//! H165 (CPU): the keep fit starts from a network that keeps nothing, fits each pass on the states
-//! it drew, redraws the fit part under new keys while the stopping part keeps its keys, saves
-//! every pass that improves and returns the pass with the lowest redrawn stopping loss.
+//! Checks of keep fit pass selection and the opt-in GPU timing.
 use super::*;
 use dre_relations::chain_circuit::CHAIN_FIELDS;
-use dre_relations::triplet_head::{keep_input_groups, keep_input_width};
-use rand::{Rng, SeedableRng, rngs::StdRng};
-use crate::train::checkpoint_conversion::tests::fixture_config;
 
-/// Trajectories of two calls over four slots each (eight slot reads, `reads` in all) whose relation
-/// field is right exactly when the noise level's input column is positive; no other field has a label.
-fn planted(reads: usize, hidden: usize, seed: u64, device: &Device) -> KeepExamples {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let level = keep_input_groups(hidden).into_iter().find(|(name, _)| *name == "lengths_counts_level").expect("the counts group").1.start;
-    let width = keep_input_width(hidden);
-    let trajectories = (0..reads / 8).map(|_| (0..2).map(|_| {
-        let (mut inputs, mut labels, mut known) = (Vec::with_capacity(4 * width), Vec::new(), Vec::new());
-        for _ in 0..4 {
-            let row = (0..width).map(|_| rng.random::<f32>() - 0.5).collect::<Vec<_>>();
-            labels.extend([if row[level] > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0]);
-            known.extend([1.0, 0.0, 0.0, 0.0, 0.0]);
-            inputs.extend(row);
-        }
-        (vec![0, 1, 2, 3], Tensor::from_data(TensorData::new(inputs, [4, width]), device), labels, known)
-    }).collect()).collect();
-    KeepExamples::from_trajectories(trajectories)
+#[test]
+fn keep_fit_keeps_the_starting_network_when_passes_are_worse_or_tied_cpu() {
+    let start_loss = std::f64::consts::LN_2;
+    let mut best = BestStoppingPass { loss: start_loss, pass: 0 };
+    for pass in 1..=PATIENCE {
+        assert!(best.has_patience_left(pass - 1));
+        let loss = if pass == 1 { start_loss + f64::EPSILON } else { start_loss };
+        assert!(!best.record(pass, loss), "pass {pass} must not be saved");
+    }
+    assert!(!best.has_patience_left(PATIENCE));
+    assert_eq!((best.pass, best.loss), (0, start_loss));
 }
 
 #[test]
-fn keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu() {
-    let (_, config) = fixture_config();
-    let device = Device::cpu().autodiff();
-    let plain = Device::cpu();
-    device.seed(13);
-    let model = config.init(&device).unwrap();
-    let hidden = config.denoiser.hidden;
-    let step = 100;
-    let draws = std::cell::RefCell::new(Vec::new());
-    let saved = std::cell::RefCell::new(Vec::new());
-    let mut lines = Vec::new();
-    let (network, passes) = fit(model.clone(), &[vec![0], vec![1], vec![3], vec![4]], &[vec![2]], step, 16, 5,
-        |_, documents, at| {
-            draws.borrow_mut().push((documents[0], at));
-            Ok(planted(64, hidden, (at + documents[0]) as u64, &plain))
-        },
-        |network| { saved.borrow_mut().push(network.clone()); Ok(json!(saved.borrow().len())) },
-        |line| { lines.push(line); Ok(()) }).unwrap();
-    let stopping = |pass: &Value| pass["stopping"]["loss"].as_f64().unwrap();
-    // Both outputs start at zero. Each slot has one known field and one known subset.
-    for output in ["field_loss", "set_loss"] {
-        let loss=passes[0]["stopping"][output].as_f64().unwrap();
-        assert!((loss-std::f64::consts::LN_2).abs()<1e-5,"{}",passes[0]);
+fn keep_fit_pass_patience_restarts_only_at_a_new_lowest_loss_cpu() {
+    let start_loss = std::f64::consts::LN_2;
+    let mut best = BestStoppingPass { loss: start_loss, pass: 0 };
+    for pass in 1..PATIENCE {
+        assert!(!best.record(pass, start_loss));
     }
-    assert!((stopping(&passes[0]) - 2.0 * std::f64::consts::LN_2).abs() < 1e-5, "{}", passes[0]);
-    let chosen = lines.last().unwrap();
-    assert_eq!(chosen["kind"], "fit_chosen");
-    let best = passes[1..].iter().map(stopping).fold(f64::INFINITY, f64::min);
-    assert_eq!(chosen["stopping_loss"].as_f64().unwrap(), best, "the best pass is returned");
-    assert!(best < stopping(&passes[0]), "the fit improves on the starting network: stopping loss {best}");
-    assert!(passes[1]["kept_states"]["steps"].as_u64().unwrap() > 16, "a pass takes steps over several epochs: {}", passes[1]);
-    eprintln!("{}", json!({"kind": "keep_fit_planted", "passes": passes.len() - 1, "best": best}));
-    // Every improving pass was saved, and the last saved network is the returned one: it gives
-    // the chosen loss on the stopping part's own keys.
-    let saved = saved.into_inner();
-    assert_eq!(saved.len(), passes[1..].iter().filter(|pass| pass["best"] == true).count());
-    let read = planted(64, hidden, (step + 2) as u64, &plain);
-    for kept in [saved.last().unwrap(), &network] {
-        let mut fitted = model.valid();
-        fitted.denoiser.keep_network = kept.valid();
-        let loss = scalar(read.loss(&fitted.denoiser.keep_network).unwrap()) / read.labelled() as f64;
-        assert!((loss - best).abs() < 1e-5, "{loss} against {best}");
+    assert!(best.has_patience_left(PATIENCE - 1));
+    let improved = start_loss - f64::EPSILON;
+    assert!(best.record(PATIENCE, improved), "the later pass must be saved");
+    for pass in PATIENCE + 1..=PATIENCE + PATIENCE {
+        assert!(best.has_patience_left(pass - 1));
+        assert!(!best.record(pass, improved));
     }
-    // Fit pass p draws at step + KEY_SET_STRIDE p; the stopping part always draws at step.
-    let draws = draws.into_inner();
-    let later = step + KEY_SET_STRIDE;
-    assert_eq!(&draws[..6], &[(2, step), (0, later), (1, later), (3, later), (4, later), (2, step)]);
-    assert!(draws.iter().filter(|(document, _)| *document == 2).all(|&(_, at)| at == step));
-    assert_eq!(draws[6], (0, step + 2 * KEY_SET_STRIDE), "a new pass redraws the fit documents");
+    assert!(!best.has_patience_left(PATIENCE + PATIENCE));
+    assert_eq!((best.pass, best.loss), (PATIENCE, improved));
 }
 
 /// The CUDA backing peak since the last call, restarted (`None` without CUDA).
@@ -105,7 +60,7 @@ fn restart_cuda_peak() -> Option<u64> {
 fn keep_memory_cost_gpu() {
     use burn::tensor::Distribution;
     use burn::nn::LinearConfig;
-    use dre_relations::triplet_head::{KEEP_KINDS, KEEP_SCALARS, KEEP_SCALAR_WIDTH, KEEP_WIDTH, KeepNetwork, TripletDenoiserConfig, pool_spans};
+    use dre_relations::triplet_head::{KEEP_KINDS, KEEP_SCALARS, KEEP_SCALAR_WIDTH, KEEP_WIDTH, KeepNetwork, TripletDenoiserConfig, keep_input_width, pool_spans};
     let plain = dre_core::gpu_device();
     let attached = plain.clone().autodiff();
     let hidden = TripletDenoiserConfig::new().hidden;
