@@ -1,17 +1,26 @@
 // H165/H167 component signal: the fields a decoding trace revealed on ordinary calls, how many of
 // them were right, and how many were revealed on the last call.
 //
-// A revealed field set is one slot's fields revealed on one call. It is right under the joint
-// label when the slot's held values after the call (the values it held before plus every field
+// A revealed field set is one slot's fields revealed on one call. It is right together when the
+// slot's held values after the call (the values it held before plus every field
 // revealed on the call) agree together with one labelled fact. The field share counts each revealed
 // field by its set's verdict. A revealed EMPTY relation closes its slot and is counted apart, as
 // an exclusion from both shares. The script reads the `reveal_call` lines of the current trace:
 // `offered`, `kept`, `deferred`, `selected`, `kept_slots`, `last`, `added_nothing`. A trace from
 // before H167 writes `due` where this one writes `offered`.
 //
+// Beside the shares: kept sets by number of fields and how many of each size are right together,
+// the sets of an empty slot that keep all five fields on one call and how many of them are right
+// together, and calls per trajectory.
+//
+// The reference must hold labelled relations as the canonical relation names the trace's labels
+// map to: build it with kept-fields-reference.mjs. A reference that names relations by their raw
+// dataset ids (the one used from H166 to H168, redocred:P131 where the trace holds wikidata:P131)
+// matches almost no kept relation and gives shares far too low (corrected 2026-12-09, H169).
+//
 // Usage: bun experiments/tools/kept-fields.mjs TRACE_LOG REFERENCE_JSON RELATIONS_JSON LABELS_JSON
 //   TRACE_LOG       stderr of eval_modes under DRE_COMPONENT_PROFILE=1 (`reveal_call` lines)
-//   REFERENCE_JSON  [{id, gold: [[subject, object, relation]], names: {entity: [[start, end]]}}]
+//   REFERENCE_JSON  [{id, gold: [[subject, object, relation name]], names: {entity: [[start, end]]}}]
 //   RELATIONS_JSON  label name -> canonical relation name
 //   LABELS_JSON     label index -> label name
 import { createReadStream, readFileSync } from 'node:fs';
@@ -33,6 +42,8 @@ const agrees = (document, relation, bytes, held) => document.gold.some(([subject
 const ordinary = { calls: 0, offered: 0, deferred: 0, kept: 0, calls_keeping_nothing: 0, calls_adding_nothing: 0,
   sets: 0, sets_right: 0, sets_wrong: 0, sets_empty: 0, fields_right: 0, fields_wrong: 0, fields_empty: 0 };
 const setSizes = {};
+const setSizesRight = {};
+const fiveFields = { sets: 0, right: 0 };
 const last = { calls: 0, offered: 0, kept: 0 };
 const trajectories = new Set();
 for await (const line of createInterface({ input: createReadStream(trace), crlfDelay: Infinity })) {
@@ -59,8 +70,11 @@ for await (const line of createInterface({ input: createReadStream(trace), crlfD
     ordinary.sets++;
     const name = labels[slot.relation];
     if (name === 'NO_RELATION') { ordinary.sets_empty++; ordinary.fields_empty += kept; continue; }
-    if (agrees(document, canonical[name] ?? name, slot.bytes, slot.held)) { ordinary.sets_right++; ordinary.fields_right += kept; }
+    const right = agrees(document, canonical[name] ?? name, slot.bytes, slot.held);
+    if (right) { ordinary.sets_right++; ordinary.fields_right += kept; setSizesRight[kept] = (setSizesRight[kept] ?? 0) + 1; }
     else { ordinary.sets_wrong++; ordinary.fields_wrong += kept; }
+    // Five fields kept on one call: the slot held nothing before it.
+    if (kept === 5) { fiveFields.sets++; fiveFields.right += Number(right); }
   }
   if (counted !== call.selected.length) throw Error(`call ${call.call} of ${call.document}: ${counted} revealed fields in slots against ${call.selected.length}`);
 }
@@ -70,8 +84,11 @@ console.log(JSON.stringify({
   ordinary: { ...ordinary,
     kept_share_of_offered: share(ordinary.kept, ordinary.offered),
     set_sizes: setSizes,
+    set_sizes_right_together: setSizesRight,
+    five_field_sets: { ...fiveFields, right_share: share(fiveFields.right, fiveFields.sets) },
     sets_jointly_right_share: share(ordinary.sets_right, ordinary.sets_right + ordinary.sets_wrong),
     fields_right_share: share(ordinary.fields_right, ordinary.fields_right + ordinary.fields_wrong) },
   last,
   revealed_on_last_call_share: share(last.kept, ordinary.kept + last.kept),
+  calls_per_trajectory: share(ordinary.calls + last.calls, trajectories.size),
 }, null, 1));

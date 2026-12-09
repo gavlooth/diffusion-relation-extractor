@@ -210,6 +210,7 @@
       "first_gpu_command": "2026-12-09T11:25:25+01:00",
       "readable_result": "2026-12-09T11:44:49+01:00",
       "total_seconds": 1164,
+      "scorer_correction_2026_12_09": "H169: the reference behind the kept-set shares below (h165_saved, no_waiting_build, kept_fields_tool) named labelled relations by raw dataset ids (redocred:P131) while the trace holds the canonical label (wikidata:P131), so most kept relations could not match and those shares are too low. With the reference built by experiments/tools/kept-fields-reference.mjs (labelled relations through the schema's label_mapping), 47 exhaustive validation documents, ordinary calls: kept sets right together H165 66.7%, H167 71.4%, H168 38.4%.",
       "h165_saved": {
         "tp": 356,
         "fp": 545,

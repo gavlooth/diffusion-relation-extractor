@@ -463,6 +463,7 @@
    },
    "component_signal_same_script": {
     "script": "experiments/tools/kept-fields.mjs on the two traces, one labelled reference of the 47 documents (every document exhaustive), eligible fields are the due fields, revealed fields those an ordinary call revealed; a revealed set is one slot's fields revealed on one call and is right when its values and the slot's held values agree together with one labelled fact; a revealed EMPTY is excluded from both shares.",
+    "scorer_correction_2026_12_09": "H169: the reference behind these shares named labelled relations by raw dataset ids (redocred:P131) while the trace holds the canonical label (wikidata:P131), so most kept relations could not match and every share here is too low. With the reference built by experiments/tools/kept-fields-reference.mjs (labelled relations through the schema's label_mapping), 47 exhaustive validation documents, ordinary calls: kept sets right together H165 66.7%, H167 71.4%, H168 38.4%.",
     "h165_recomputed": {
      "trajectories": 188,
      "ordinary": {
