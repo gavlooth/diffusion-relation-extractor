@@ -391,6 +391,73 @@
           ]
         }
       }
+    },
+    "step_4_count_prior_sanity_run": {
+      "note": "The step-3 fitted copy migrated again by the build at ba1cc2a5 (learned H070 prior terms starting at the frozen values; count network reading slot probabilities), then the same three-document run. Not a test of the entry.",
+      "slots_opened_per_trajectory": {
+        "Çağlar Söyüncü": [
+          39,
+          37,
+          39,
+          34
+        ],
+        "Robert K. Huntington": [
+          26,
+          27,
+          26,
+          25
+        ],
+        "Ali Akbar Moradi": [
+          34,
+          49,
+          43,
+          32
+        ]
+      },
+      "step_3_slots_opened_per_trajectory": {
+        "Çağlar Söyüncü": [
+          37,
+          35,
+          38,
+          31
+        ],
+        "Robert K. Huntington": [
+          25,
+          23,
+          25,
+          25
+        ],
+        "Ali Akbar Moradi": [
+          34,
+          49,
+          43,
+          32
+        ]
+      },
+      "calls_per_trajectory": 17.08,
+      "step_3_calls_per_trajectory": 15.33,
+      "kept_sets": 794,
+      "right_together": 475,
+      "share": 0.5982,
+      "wrong_with_a_right_part": 92,
+      "sizes": [
+        299,
+        296,
+        156,
+        26,
+        39
+      ],
+      "sizes_right": [
+        153,
+        179,
+        104,
+        12,
+        27
+      ],
+      "revealed_on_last_call_share": 0.1824,
+      "tp": 23,
+      "fp": 26,
+      "fn": 63
     }
   }
 ]
