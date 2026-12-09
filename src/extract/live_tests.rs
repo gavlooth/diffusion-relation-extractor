@@ -37,7 +37,7 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
         transition_log_gates:Tensor::zeros([1,slots,1,1],device),virtual_evidence:None,
     };
     let circuit=ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(device);
-    let call=circuit.call(&frame.context,&heads,1.0);
+    let call=circuit.call(&frame.context,&heads);
     let mut log_probabilities=vec![f32::NEG_INFINITY;max_slots-slots+1];
     log_probabilities[missing]=0.0;
     TripletStep{heads,call,hidden:Tensor::zeros([1,slots,2],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),

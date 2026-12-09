@@ -17,7 +17,7 @@ pub(crate) struct Toy {
     pub slots: usize,
     pub states: usize,
     pub groups: usize,
-    /// log ψ/γ `[field][slot][value]`, −∞ outside the support.
+    /// log ψ `[field][slot][value]`, −∞ outside the support.
     pub potential: [Vec<Vec<f64>>; CHAIN_FIELDS],
     /// log π `[field][value][state]`.
     pub table: [Vec<Vec<f64>>; CHAIN_FIELDS],
@@ -30,8 +30,6 @@ pub(crate) struct Toy {
     pub initial_gates: Vec<f64>,
     /// κλ log m `[field][slot][value]`. EMPTY receives `virtual_values[0][slot][0]` once (H146).
     pub virtual_values: Option<[Vec<Vec<f64>>; CHAIN_FIELDS]>,
-    /// γ of the call: `potential` holds log ψ/γ; EMPTY against a fact reads γ·potential.
-    pub temperature: f64,
 }
 
 fn normalised(values: Vec<f64>) -> Vec<f64> { let total: f64 = values.iter().sum(); values.into_iter().map(|v| v / total).collect() }
@@ -62,29 +60,16 @@ impl Toy {
         } else { None };
         Self { slots, states, groups, potential, table,
             initial_base: initial.clone(), transition_base: transition.clone(),
-            initial, transition, gates, initial_gates, virtual_values, temperature: 1.0 }
+            initial, transition, gates, initial_gates, virtual_values }
     }
-
-    /// The same toy decoded at temperature γ (its potentials are read as log ψ/γ).
-    pub fn at_temperature(mut self, temperature: f64) -> Self { self.temperature = temperature; self }
 
     pub fn group(&self, state: usize) -> usize { state / (self.states / self.groups) }
     pub fn relations(&self) -> usize { self.potential[0][0].len() }
     pub fn width(&self) -> usize { self.potential[1][0].len() }
 
-    /// Eq. (10) leaf g_z(v). The relation leaf is split (H107 candidate 1, an extra adaptation):
-    /// EMPTY against a fact at temperature 1 from b = γ·potential, the fact's relation at γ
-    /// among the positive relations alone.
+    /// Eq. (10) leaf g_z(v).
     pub fn leaf(&self, slot: usize, field: usize, state: usize, value: usize) -> f64 {
         let classes = self.potential[field][slot].len();
-        if field == 0 {
-            let tempered = |v: usize| (self.potential[0][slot][v] + self.table[0][v][state]).exp();
-            let unit = |v: usize| (self.potential[0][slot][v] * self.temperature + self.table[0][v][state]).exp();
-            let empty = unit(0) / (0..classes).map(unit).sum::<f64>();
-            if value == 0 { return empty; }
-            let positive: f64 = (1..classes).map(tempered).sum();
-            return if positive > 0.0 { (1.0 - empty) * tempered(value) / positive } else { 0.0 };
-        }
         let score = |v: usize| self.potential[field][slot][v] + self.table[field][v][state];
         let total: f64 = (0..classes).map(|v| score(v).exp()).sum();
         score(value).exp() / total
@@ -244,7 +229,7 @@ impl Toy {
             log_initial: float(self.initial.iter().map(|p| p.ln() as f32).collect(), [states], device),
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
             role_log_transitions:None,
-            groups, rows: 1, queries: slots, temperature: self.temperature as f32, byte_sums: None,
+            groups, rows: 1, queries: slots,
             byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([1,slots,self.width(),1],device)),
             query_source:None,endpoint_layout:None,endpoint_order:None,
         }
@@ -296,14 +281,13 @@ impl Toy {
 #[derive(Clone)]
 pub(crate) struct RawToy {
     pub toy:Toy,
-    pub temperature:f64,
     pub byte_logits:[[f64;3];4],
     pub byte_soft:[[f64;4];4],
 }
 
 impl RawToy {
-    pub fn new(temperature:f64,soft:bool)->Self {
-        Self {toy:Toy::random(7091,1,2,2,2,2,soft),temperature,
+    pub fn new(soft:bool)->Self {
+        Self {toy:Toy::random(7091,1,2,2,2,2,soft),
             byte_logits:[[-0.9,0.7,0.2],[0.8,-0.5,0.3],[-0.3,0.1,1.0],[0.4,0.9,-0.8]],
             byte_soft:[[0.1,-0.4,0.3,-0.2],[-0.2,0.5,-0.1,0.4],[0.6,-0.2,-0.3,0.1],[-0.4,0.2,0.5,-0.1]]}
     }
@@ -321,19 +305,16 @@ impl RawToy {
         let logits=self.byte_logits[field-1];
         logits[index]-logits.iter().map(|x|x.exp()).sum::<f64>().ln()
     }
-    /// Its relation leaf is split as `Toy::leaf`: EMPTY against a fact at temperature 1, the
-    /// fact's relation at γ among the positive ones (here one positive relation).
+    /// Eq. (10) leaf of one field; the relation axis has EMPTY and one positive relation.
     fn leaf(&self,field:usize,state:usize,value:usize)->f64 {
         if field==0 {
-            let unit=|v:usize|(self.toy.potential[0][0][v]+self.toy.table[0][v][state]).exp();
-            let tempered=|v:usize|(self.toy.potential[0][0][v]/self.temperature+self.toy.table[0][v][state]).exp();
-            let empty=unit(0)/(unit(0)+unit(1));
-            return if value==0 {empty} else {(1.0-empty)*tempered(value)/tempered(1)};
+            let score=|v:usize|(self.toy.potential[0][0][v]+self.toy.table[0][v][state]).exp();
+            return score(value)/(score(0)+score(1));
         }
         let score=|value:usize| {
             let token=usize::from(value==3);
             let byte=self.byte_log_probability(field,value);
-            (self.toy.potential[field][0][token]+byte)/self.temperature+self.toy.table[field][token][state]
+            self.toy.potential[field][0][token]+byte+self.toy.table[field][token][state]
         };
         score(value).exp()/(0..4).map(|v|score(v).exp()).sum::<f64>()
     }
@@ -389,10 +370,9 @@ impl RawToy {
         let (call,logits,_)=self.call_with_potentials(device);
         (call,logits)
     }
-    /// Neural ψ leaves precede temperature scaling and the byte-sum graph.
+    /// Neural ψ leaves of the call.
     pub fn call_with_potentials(&self,device:&Device)->(ChainCall,[Tensor<2>;4],[Tensor<3>;5]) {
         let mut call=self.toy.call(device);
-        call.temperature=self.temperature as f32;
         let potentials=call.potentials.clone().map(|tensor|
             if device.is_autodiff() {tensor.require_grad()}else{tensor});
         let logits=std::array::from_fn(|field| {
@@ -404,15 +384,7 @@ impl RawToy {
             let outside=crate::plan::boolean(vec![false,false,false,false,true,true],[2,3],device);
             burn::tensor::activation::log_softmax(logits[field].clone().mask_fill(outside,f32::NEG_INFINITY),1).reshape([1,1,2,3])
         });
-        call.byte_sums=(self.temperature!=1.0).then(||std::array::from_fn(|field| {
-            let tempered=call.byte_log_probabilities[field].clone()/self.temperature;
-            let maximum=tempered.clone().max_dim(3);
-            ((tempered-maximum.clone()).exp().sum_dim(3).log()+maximum).reshape([1,1,2])
-        }));
-        call.potentials=std::array::from_fn(|field| {
-            let potential=potentials[field].clone()/self.temperature;
-            if field==0 {potential}else{match &call.byte_sums {Some(sums)=>potential+sums[field-1].clone(),None=>potential}}
-        });
+        call.potentials=potentials.clone();
         if let Some(evidence)=&mut call.virtual_evidence {
             evidence.byte_factors=Some(crate::chain_circuit::ByteFactors::Dense(std::array::from_fn(|field|float(
                 self.byte_soft[field].iter().map(|&x|x as f32).chain([0.0;2]).collect(),[1,1,2,3],device))));

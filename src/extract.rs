@@ -326,11 +326,6 @@ impl Extractor {
         if t>self.config.encoder.max_tokens{return Err(ExtractError::TooLong{tokens:t,max_tokens:self.config.encoder.max_tokens});}
         Ok(tokenized)
     }
-    #[cfg(test)]
-    fn document_frame(&self,source:&SourceText)->Result<DocumentFrame,ExtractError> {
-        let tokenized=self.tokenize_source(source)?;
-        Ok(self.encode_tokenized_frames(vec![tokenized]).into_iter().next().expect("single tokenized frame"))
-    }
     /// Encode one or more already-validated tokenized sources in a single batched encoder forward
     /// (document isolation is enforced by `DocumentLayout::one_document_per_row`).
     fn encode_tokenized_frames(&self,tokenized_list:Vec<TokenizedSource>)->Vec<DocumentFrame> {
@@ -820,7 +815,7 @@ impl Extractor {
             }}}
             let (prepass,_)={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,
-                    relations,&frame.domains,&state,&frame.reference,1.0,&priors)?};
+                    relations,&frame.domains,&state,&frame.reference,&priors)?};
             let preopening_marginals=prepass.call.documents().iter().any(|document|!document.slots.is_empty())
                 .then(||prepass.own_canonical_marginals(&state,&frame.reference)).transpose()?;
             let change_rows=preopening_marginals.as_ref().map(|marginals|
@@ -918,7 +913,7 @@ impl Extractor {
             let step = {
                 let _phase = phase("extract_content_pass");
                 self.model.denoiser.step(&frame.plan, &frame.slots, &source.cache, &frame.context, relations,
-                    &frame.domains, &state, &frame.reference, 1.0)?
+                    &frame.domains, &state, &frame.reference)?
             };
             let queries=frame.plan.slots_per_row();
             let owners=(0..rows).map(|row|row*queries..row*queries+slots[row]).collect::<Vec<_>>();

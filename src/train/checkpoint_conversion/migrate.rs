@@ -1867,8 +1867,8 @@ mod tests {
         };
         let original_heads = heads(&|name| bridge::to_data(&source[name]).unwrap());
         let new_heads = heads(&|name| bridge::to_data(converted.iter().find(|t| t.name == name).unwrap()).unwrap());
-        let legacy_call = old.call(&context, &original_heads, 0.65);
-        let lifted_call = migrated.call_with_slot_hidden(&context, &new_heads, 0.65, &hidden);
+        let legacy_call = old.call(&context, &original_heads);
+        let lifted_call = migrated.call_with_slot_hidden(&context, &new_heads, &hidden);
         let mut condition = [ChainEvidence::hidden(Q)];
         condition[0].fields[0][1] = FieldEvidence::EndpointValues(vec![PointerEndpoint { token: 0, byte_offset: 1 }]);
         let mut target = condition.clone();

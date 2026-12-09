@@ -1325,7 +1325,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     prior
                 }).collect::<Vec<_>>();
                 let (pre, _) = detached.step_with_count_inputs(&current.plan, &current.slots, &plain_cache,
-                    &current.context, &plain_relations, &current.domains, &state, &current.reference, 1.0, &selected_priors)?;
+                    &current.context, &plain_relations, &current.domains, &state, &current.reference, &selected_priors)?;
                 #[cfg(test)]
                 EXPOSURE_SHAPES.with(|shapes| { if let Some(shapes) = &mut *shapes.borrow_mut() {
                     shapes.push((true, scope.originals.clone(), current.plan.slots_per_row()));
@@ -1428,8 +1428,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     state = state.expanded(&current.plan, &current.domains, &current.reference)?;
                 }
                 let post=detached.step(&current.plan,&current.slots,&plain_cache,
-                    &current.context,&plain_relations,&current.domains,&state,&current.reference,
-                    1.0)?;
+                    &current.context,&plain_relations,&current.domains,&state,&current.reference)?;
                 #[cfg(test)]
                 EXPOSURE_SHAPES.with(|shapes| { if let Some(shapes) = &mut *shapes.borrow_mut() {
                     shapes.push((false, scope.originals.clone(), current.plan.slots_per_row()));
@@ -1514,10 +1513,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let (pre,_)=if let Some(denoiser)=&plain_denoiser {
             denoiser.step_with_count_inputs(&slots.plan,&slots.slots.without_autodiff(),&cache.without_autodiff(),
                 &slots.context.without_autodiff(),&relations.clone().inner(),&slots.domains.without_autodiff(),
-                &state,state.reference(),1.0,&priors)?
+                &state,state.reference(),&priors)?
         }else{
             model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
-                &slots.domains,&state,&slots.reference,1.0,&priors)?
+                &slots.domains,&state,&slots.reference,&priors)?
         };
         #[cfg(test)]
         if EXPOSURE_SHAPES.with(|shapes| shapes.borrow().is_some()) {
@@ -1706,7 +1705,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         if after.iter().any(|&count|count>0) {
             let attached={let _component=dre_core::profile::component("attached_content_pass",||device.clone());
                 model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
-                &state,&slots.reference,1.0)?};
+                &state,&slots.reference)?};
             if attached.call.documents()!=target_documents.as_slice() {
                 return Err("the content call does not match the prepared gold events".into());
             }

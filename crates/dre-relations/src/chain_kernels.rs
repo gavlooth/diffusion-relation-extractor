@@ -4,7 +4,7 @@
 //! a state has no mass) shifted to row maximum 0, with each row's log scale `[rows]`
 //! beside it: state z holds e^{x[z] + scale}. Leaves, EMPTY branches and posteriors meet
 //! messages by sums in log space, so a state keeps its mass however far it lies below the
-//! row's largest (linear f32 spans about 87 nats; a leaf at decoding temperature 0.1 can
+//! row's largest (linear f32 spans about 87 nats; a leaf can
 //! span more than that across states). Only the transfer's matrix product is linear.
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
@@ -394,7 +394,7 @@ pub(crate) fn per_document(rows: Tensor<2>, owners: &[usize], documents: usize, 
     (padded.reshape([documents, depth, width]), flat)
 }
 
-/// Entry rows of log ψ/γ plus soft evidence, with excluded values at −∞.
+/// Entry rows of log ψ plus soft evidence, with excluded values at −∞.
 pub(crate) fn complement_event_rows(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])]) -> Tensor<2> {
     let [documents, slots, classes] = bank.potential.dims();
     let device = bank.potential.device();
@@ -416,7 +416,7 @@ pub(crate) fn complement_events(bank: &crate::chain_circuit::FieldBank, entries:
     per_document(complement_event_rows(bank, entries), &owners, bank.potential.dims()[0], f32::NEG_INFINITY)
 }
 
-/// Complement leaves `[E,S]`: log Σ over the entry's values of ψ/γ π, minus the slot's normaliser.
+/// Complement leaves `[E,S]`: log Σ over the entry's values of ψ π, minus the slot's normaliser.
 pub(crate) fn complement_leaves(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])]) -> Tensor<2> {
     let [documents, slots, _] = bank.potential.dims();
     let states = bank.table.dims()[2];
@@ -457,8 +457,7 @@ pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &
     }
     let at = crate::plan::int(entries.iter().map(|&(d, slot, _, _)| (d * slots + slot) as i32).collect(), [count], &device);
     let list=entries.iter().map(|&(d,slot,_,_)|(d,slot)).collect::<Vec<_>>();
-    let log_bytes = bytes.rows(&list)
-        / f64::from(bank.byte_temperature);
+    let log_bytes = bytes.rows(&list);
     let log_bytes = log_bytes.mask_fill(crate::plan::boolean(selected, [count, classes, byte_classes], &device).bool_not(),
         f32::NEG_INFINITY);
     let shift = finite_shift(log_bytes.clone().max_dim(2));
@@ -471,7 +470,6 @@ pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &
     let log_sum = log_total.reshape([count, classes]);
     let rows = |t: &Tensor<3>| t.clone().reshape([documents * slots, classes]).select(0, at.clone());
     let mut event = rows(&bank.potential);
-    if let Some(sum) = &bank.byte_sum { event = event - finite_shift(rows(sum)); }
     if let Some(soft) = &bank.soft { event = event + rows(soft); }
     (event + log_sum, conditional, log_conditional)
 }
@@ -572,7 +570,7 @@ pub(crate) fn endpoint_log_masses<const ALIASES: bool>(
 }
 
 /// Batched singleton endpoint leaves `[E,S]`, without materializing each row's
-/// token/byte support. Byte normalization is already represented by `byte_sum`.
+/// token/byte support. Byte normalization is already represented by the byte law.
 pub(crate) fn endpoint_values(bank: &crate::chain_circuit::FieldBank,
     entries: &[(usize, usize, crate::pointer::PointerEndpoint)]) -> Tensor<2> {
     if entries.is_empty() { return Tensor::zeros([0, bank.table.dims()[2]], &bank.table.device()); }
@@ -594,13 +592,10 @@ fn endpoint_value_rows(bank: &crate::chain_circuit::FieldBank,
     let index = |values: Vec<i32>| crate::plan::int(values, [count], &device);
     let tokens = index(entries.iter().map(|&(d, q, p)| ((d * slots + q) * classes + p.token) as i32).collect());
     let mut score = bank.potential.clone().reshape([documents * slots * classes]).select(0, tokens.clone());
-    if let Some(sum) = &bank.byte_sum {
-        score = score - finite_shift(sum.clone().reshape([documents * slots * classes]).select(0, tokens.clone()));
-    }
     if let Some(soft) = &bank.soft {
         score = score + soft.clone().reshape([documents * slots * classes]).select(0, tokens);
     }
-    score = score + bytes.gather(entries) / f64::from(bank.byte_temperature);
+    score = score + bytes.gather(entries);
     let table=bank.table_rows(entries.iter().map(|&(d,_,point)|(d,point.token)));
     let normaliser = bank.normaliser.clone().reshape([documents * slots, states])
         .select(0, index(entries.iter().map(|&(d, q, _)| (d * slots + q) as i32).collect()));
@@ -1266,7 +1261,7 @@ impl OrderedEndpointDerivatives {
 
     /// Token, table and normaliser gradients, with the scaled byte contributions
     /// emitted only at legal aliases.
-    pub(crate) fn into_sparse_gradients(mut self, temperature: f32, device: &Device,
+    pub(crate) fn into_sparse_gradients(mut self, device: &Device,
         mut record: impl FnMut(&[crate::chain_circuit::ByteEntry],Tensor<1>))->(Tensor<3>,Tensor<3>,Tensor<3>) {
         let [documents,slots,tokens,_]=self.shape;
         let tokens_len=documents*slots*tokens;
@@ -1275,7 +1270,7 @@ impl OrderedEndpointDerivatives {
             let token_at=crate::plan::int(points.iter().map(|&(d,q,p)|((d*slots+q)*tokens+p.token) as i32).collect(),[points.len()],device);
             let old=token_gradient.take().expect("token gradient");
             token_gradient=Some(old.select_assign(0,token_at,values.clone(),IndexingUpdateOp::Add));
-            record(points,values/f64::from(temperature));
+            record(points,values);
         });
         let table = self.table.take().expect("ordered endpoint table gradient");
         let states = table.dims()[1];
@@ -2399,8 +2394,8 @@ mod tests {
             let support = || float(vec![f32::NEG_INFINITY,0.0], [1,1,2], &device);
             let bank = FieldBank {
                 empty: None, potential: Tensor::zeros([1,1,1],&device), soft: None,
-                table: support(), normaliser: support(), empty_normaliser: None,
-                byte_law: Some(crate::chain_circuit::ByteLaw::Dense(Tensor::zeros([1,1,1,1],&device))), byte_sum: None, byte_temperature: 1.0,
+                table: support(), normaliser: support(),
+                byte_law: Some(crate::chain_circuit::ByteLaw::Dense(Tensor::zeros([1,1,1,1],&device))),
             };
             let point = PointerEndpoint { token: 0, byte_offset: 0 };
             let points = [point];
@@ -2417,9 +2412,8 @@ mod tests {
         let device=Device::ndarray();
         let bank=FieldBank {
             empty:None, potential:Tensor::zeros([1,1,1],&device),soft:None,
-            table:Tensor::zeros([1,1,1],&device),normaliser:Tensor::zeros([1,1,1],&device),empty_normaliser:None,
-            byte_law:Some(crate::chain_circuit::ByteLaw::Dense(float(vec![0.0,-20.0,-5.0],[1,1,1,3],&device))),
-            byte_sum:None,byte_temperature:0.1,
+            table:Tensor::zeros([1,1,1],&device),normaliser:Tensor::zeros([1,1,1],&device),
+            byte_law:Some(crate::chain_circuit::ByteLaw::Dense(float(vec![0.0,-200.0,-50.0],[1,1,1,3],&device))),
         };
         let point=|byte_offset|PointerEndpoint{token:0,byte_offset};
         let (token,bytes)=endpoint_event(&bank,0,0,&[point(0),point(1)],false);

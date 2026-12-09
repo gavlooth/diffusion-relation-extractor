@@ -907,16 +907,13 @@ impl FieldDraw {
 struct FieldDrawReads {
     events: Option<usize>,
     table: Option<usize>,
-    byte_sum: Option<usize>,
 }
 
 #[derive(Default)]
 struct FieldDrawValuesOnHost {
     events: Vec<f64>,
     table: Vec<f64>,
-    byte_sum: Option<Vec<f64>>,
     event_at: usize,
-    sum_at: usize,
 }
 
 impl FieldDrawReads {
@@ -924,7 +921,6 @@ impl FieldDrawReads {
         FieldDrawValuesOnHost {
             events: self.events.map_or_else(Vec::new, |index| values.take(index)),
             table: self.table.map_or_else(Vec::new, |index| values.take(index)),
-            byte_sum: self.byte_sum.map(|index| values.take(index)),
             ..Default::default()
         }
     }
@@ -1038,7 +1034,6 @@ impl ChainCall {
             let mut rows = Vec::new();
             let mut state_bases = Vec::new();
             let mut table_rows = BTreeMap::new();
-            let mut except_rows = Vec::new();
             let mut alias_events = Vec::new();
             let mut alias_states = Vec::new();
             let mut included_bytes = Vec::new();
@@ -1062,9 +1057,6 @@ impl ChainCall {
                             state_bases.push((table_document * classes * states + draw.state) as i64);
                             index
                         });
-                        if matches!(draw.values, FieldDrawValues::Aliases { except: true, .. }) {
-                            except_rows.push(row);
-                        }
                     }
                 }
             }
@@ -1087,8 +1079,6 @@ impl ChainCall {
                 FieldDrawReads {
                     events: Some(reads.push(select_rows(event.clone(), rows))),
                     table: Some(reads.push(table)),
-                    byte_sum: bank.byte_sum.as_ref().filter(|_| !except_rows.is_empty()).map(|sum|
-                        reads.push(select_rows(sum.clone(), except_rows))),
                 }
             };
             let sparse = if alias_events.is_empty() {
@@ -1100,12 +1090,11 @@ impl ChainCall {
                 FieldDrawReads {
                     events: Some(reads.push(event.gather_nd::<2, 1>(at.clone()))),
                     table: Some(reads.push(bank.table.clone().gather_nd::<2, 1>(states))),
-                    byte_sum: bank.byte_sum.as_ref().map(|sum| reads.push(sum.clone().gather_nd::<2, 1>(at))),
                 }
             };
             let included_bytes = (!included_bytes.is_empty()).then(|| {
                 let law = bank.byte_law.as_ref().expect("endpoint byte law");
-                reads.push(law.gather(&included_bytes) / f64::from(self.temperature))
+                reads.push(law.gather(&included_bytes))
             });
             Some(([full, sparse], included_bytes, table_rows))
         });
@@ -1153,17 +1142,15 @@ impl ChainCall {
                         let full_row;
                         let byte_values = if *except {
                             let law = bank.byte_law.as_ref().expect("endpoint byte law");
-                            full_row = host(law.rows(&[(document, slot)]) / f64::from(self.temperature));
+                            full_row = host(law.rows(&[(document, slot)]));
                             &full_row
                         } else {
                             let slice = &alias_bytes[byte_at..byte_at + points.len()];
                             byte_at += points.len();
                             slice
                         };
-                        let sums = picked.byte_sum.as_ref().map(|all| &all[picked.sum_at..picked.sum_at + count]);
-                        picked.sum_at += count;
                         let score = |index, log_mass| {
-                            event[index] - sums.map_or(0.0, |sum| sum[index]) + log_mass + table[index]
+                            event[index] + log_mass + table[index]
                         };
                         sample_restricted(points, *except, byte_values, classes, bytes, score, draw.uniforms)
                     }
@@ -1319,7 +1306,7 @@ impl ChainCall {
         let byte_rows=std::array::from_fn::<_,4,_>(|field|{
             (!byte_draws[field].is_empty()).then(|| {
                 let entries=byte_draws[field].iter().map(|draw|draw.source).collect::<Vec<_>>();
-                reads.push(call.byte_law(field).token_rows(&entries)/f64::from(call.temperature))
+                reads.push(call.byte_law(field).token_rows(&entries))
             })
         });
         let mut rows=reads.read();

@@ -89,8 +89,8 @@ pub struct ChainCircuit {
 }
 
 /// Byte logits inside an endpoint token: per-field queries `[4,D·Q,C]` and
-/// shared source `[D,N+1,C]`. The whole token/byte potential is tempered;
-/// the resulting token partition and conditional enter every circuit query.
+/// shared source `[D,N+1,C]`. The resulting token partition and conditional enter every
+/// circuit query.
 #[derive(Debug, Clone)]
 pub struct ByteConditionals {
     pub queries: Tensor<3>,
@@ -323,15 +323,14 @@ impl ByteFactors {
     }
 }
 
-/// One circuit call: the leaf tables and gates of this network pass at temperature γ,
-/// gathered per document (Dd documents, Qm slots, past a document's count its last
-/// slot repeated and never reached).
+/// One circuit call: the leaf tables and gates of this network, gathered per document (Dd
+/// documents, Qm slots, past a document's count its last slot repeated and never reached).
 #[derive(Debug, Clone)]
 pub struct ChainCall {
     pub(crate) documents: Vec<ChainDocument>,
     /// Q_d per document.
     pub(crate) counts: Vec<usize>,
-    /// log ψ / γ `[Dd,Qm,V_f]` in field order R, s₀, s₁, o₀, o₁.
+    /// log ψ `[Dd,Qm,V_f]` in field order R, s₀, s₁, o₀, o₁.
     pub(crate) potentials: [Tensor<3>; CHAIN_FIELDS],
     /// log π (unnormalised, its normaliser cancels in Eq. (10)) `[Dd,V_f,S]`.
     pub(crate) tables: [Tensor<3>; CHAIN_FIELDS],
@@ -346,14 +345,10 @@ pub struct ChainCall {
     pub(crate) role_log_transitions: Option<Tensor<3>>,
     pub(crate) groups: usize,
     pub(crate) no_relation: usize,
-    /// Physical rows and slots per row of the head's tensors; γ of this call.
+    /// Physical rows and slots per row of the head's tensors.
     pub(crate) rows: usize,
     pub(crate) queries: usize,
-    pub(crate) temperature: f32,
-    /// log Σ_b P(b|t)^{1/γ} per endpoint field `[Dd,Qm,N+1]` (document layout), folded into
-    /// the endpoint potentials; None at γ = 1, where it is zero.
-    pub(crate) byte_sums: Option<[Tensor<3>; 4]>,
-    /// Untempered log P(byte offset | token), differentiable, `[Dd,Qm,N+1,C]`.
+    /// Log P(byte offset | token), differentiable, `[Dd,Qm,N+1,C]`.
     #[cfg(test)]
     pub(crate) byte_log_probabilities:[Tensor<4>;4],
     /// Only queries use source metadata (for canonical aliases and held byte rows).
@@ -401,9 +396,8 @@ pub(crate) struct QuerySource {
 pub(crate) struct ByteTilt {
     pub canonical: Tensor<3>,
     pub alias: Tensor<3, Int>,
-    /// The change to the tempered token partition after applying the byte factors.
+    /// The change to the token partition after applying the byte factors.
     pub log_partition: Tensor<3>,
-    pub temperature: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -477,23 +471,16 @@ impl FactoredByteLaw {
         Self { query, tilt: None, ..self.clone() }
     }
 
-    pub(crate) fn tempered_sum(&self, temperature: f32) -> Tensor<3> {
-        let [documents, slots, tokens, bytes] = self.dims();
-        let device = self.query.device();
-        self.partition(Tensor::zeros([documents, slots, 1], &device),
-            Tensor::zeros([documents, tokens, bytes], &device), temperature)
-    }
-
-    fn partition(&self, canonical: Tensor<3>, alias: Tensor<3, Int>, temperature: f32) -> Tensor<3> {
+    fn partition(&self, canonical: Tensor<3>, alias: Tensor<3, Int>) -> Tensor<3> {
         factored_partition::partition(self.query.clone(), self.source.clone(), canonical,
-            alias.mask_fill(self.outside.clone(), -1), temperature)
+            alias.mask_fill(self.outside.clone(), -1))
     }
 
     pub(crate) fn select(&self, query: impl Fn(&Tensor<3>) -> Tensor<3>, source: impl Fn(&Tensor<3>) -> Tensor<3>,
         outside: impl Fn(&Tensor<3, Bool>) -> Tensor<3, Bool>, alias: impl Fn(&Tensor<3, Int>) -> Tensor<3, Int>) -> Self {
         Self { query: query(&self.query), source: source(&self.source), outside: outside(&self.outside),
             tilt: self.tilt.as_ref().map(|tilt| ByteTilt { canonical: query(&tilt.canonical), alias: alias(&tilt.alias),
-                log_partition: query(&tilt.log_partition), temperature: tilt.temperature }) }
+                log_partition: query(&tilt.log_partition) }) }
     }
 
     fn indices(&self, entries: &[(usize, usize, usize)]) -> (Tensor<1, Int>, Tensor<1, Int>, Tensor<1, Int>) {
@@ -527,10 +514,10 @@ impl FactoredByteLaw {
         let factors = tilt.canonical.clone().reshape([documents * slots * classes])
             .select(0, alias.reshape([count * bytes])).reshape([count, bytes]);
         let partition = tilt.log_partition.clone().reshape([documents * slots * tokens]).select(0, at);
-        log + (factors - finite_shift(partition).reshape([count, 1])) * f64::from(tilt.temperature)
+        log + (factors - finite_shift(partition).reshape([count, 1]))
     }
 
-    /// Direct adjoint of the selected untempered byte law. The partition's own
+    /// Direct adjoint of the selected byte law. The partition's own
     /// backward separately propagates its contribution to the byte factors.
     pub(crate) fn adjoint(&self, entries: &[ByteEntry], gradient: Tensor<1>) -> ByteAdjoints {
         if entries.is_empty() { return self.zero_adjoints(); }
@@ -577,12 +564,11 @@ impl FactoredByteLaw {
             let classes = tilt.canonical.dims()[2];
             let alias=tilt.alias.clone().reshape([documents*tokens,bytes]).select(0,t)
                 +q.reshape([count,1])*classes as i32;
-            let gamma=f64::from(tilt.temperature);
             let canonical = Tensor::<1>::zeros([documents * slots * classes], &device)
-                .select_assign(0,alias.reshape([count*bytes]),row_gradient.reshape([count*bytes])*gamma,IndexingUpdateOp::Add)
+                .select_assign(0,alias.reshape([count*bytes]),row_gradient.reshape([count*bytes]),IndexingUpdateOp::Add)
                 .reshape([documents,slots,classes]);
             let partition = Tensor::<1>::zeros([documents * slots * tokens], &device)
-                .select_assign(0,at,total.reshape([count])*(-gamma),IndexingUpdateOp::Add).reshape([documents,slots,tokens]);
+                .select_assign(0,at,total.reshape([count]).neg(),IndexingUpdateOp::Add).reshape([documents,slots,tokens]);
             (Some(canonical), Some(partition))
         });
         ByteAdjoints { query, source, canonical, log_partition }
@@ -651,28 +637,27 @@ mod factored_partition {
     use burn::tensor::{DType, IndexingUpdateOp};
 
     fn partition_meta(query: &TensorSpec, source: &TensorSpec, _canonical: &TensorSpec,
-        _alias: &TensorSpec, _temperature: &f32) -> TensorSpec {
+        _alias: &TensorSpec) -> TensorSpec {
         TensorSpec::new(Shape::new([query.shape[0],query.shape[1],source.shape[1]]), query.dtype)
     }
 
     #[backend_extension(Cube, NdArray: cfg(any(test, feature="cpu-oracle")), Autodiff, Fusion)]
     trait PartitionOps: Backend {
         #[fusion(meta=partition_meta)]
-        fn partition(query:FloatTensor<Self>,source:FloatTensor<Self>,canonical:FloatTensor<Self>,alias:IntTensor<Self>,
-            temperature:f32)->FloatTensor<Self>;
+        fn partition(query:FloatTensor<Self>,source:FloatTensor<Self>,canonical:FloatTensor<Self>,alias:IntTensor<Self>)->FloatTensor<Self>;
     }
 
-    pub(super) fn partition(query:Tensor<3>, source:Tensor<3>, canonical:Tensor<3>, alias:Tensor<3,Int>, temperature:f32)->Tensor<3> {
+    pub(super) fn partition(query:Tensor<3>, source:Tensor<3>, canonical:Tensor<3>, alias:Tensor<3,Int>)->Tensor<3> {
         let [documents,slots,_]=query.dims();
         let tokens=source.dims()[1];
         if documents==0 || slots==0 || tokens==0 {return Tensor::zeros([documents,slots,tokens],&query.device());}
         Tensor::from_dispatch(<burn::backend::Dispatch as PartitionOps>::partition(query.into_dispatch(),source.into_dispatch(),
-            canonical.into_dispatch(),alias.cast(DType::I32).into_dispatch(),temperature))
+            canonical.into_dispatch(),alias.cast(DType::I32).into_dispatch()))
     }
 
     #[cube(launch,address_type="dynamic")]
     fn partition_kernel(query:&View<f32>,source:&View<f32>,canonical:&View<f32>,alias:&View<i32>,
-        output:&mut View<f32>,temperature:f32) {
+        output:&mut View<f32>) {
         let index=ABSOLUTE_POS as usize;
         let (slots,tokens,bytes)=(query.shape(1),source.shape(1),source.shape(2));
         if index>=query.shape(0)*slots*tokens {terminate!();}
@@ -699,21 +684,21 @@ mod factored_partition {
                 if factor>=0i32 {
                     let centered=(query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)])-top;
                     base+=centered.exp();
-                    let score=centered/temperature+canonical[ub+usize::cast_from(factor)*canonical.stride(2)];
+                    let score=centered+canonical[ub+usize::cast_from(factor)*canonical.stride(2)];
                     if score!=missing {
                         if score>peak {sum=sum*(peak-score).exp()+1.0f32;peak=score;}
                         else {sum+=(score-peak).exp();}
                     }
                 }
             }
-            if peak!=missing {result=peak+sum.ln()-base.ln()/temperature;}
+            if peak!=missing {result=peak+sum.ln()-base.ln();}
         }
         let dst=doc*output.stride(0)+slot*output.stride(1)+token*output.stride(2);
         output[dst]=result;
     }
 
     impl PartitionOps for CubeBackend {
-        fn partition(query:CubeTensor,source:CubeTensor,canonical:CubeTensor,alias:CubeTensor,temperature:f32)->CubeTensor {
+        fn partition(query:CubeTensor,source:CubeTensor,canonical:CubeTensor,alias:CubeTensor)->CubeTensor {
             let shape=Shape::new([query.shape()[0],query.shape()[1],source.shape()[1]]);
             let output=Self::float_empty(shape.clone(),&query.device,query.dtype.into());
             let count=shape.num_elements();
@@ -726,7 +711,7 @@ mod factored_partition {
                 let address=crate::cube_address::circuit_address_type([&query,&source,&canonical,&alias,&output]);
                 partition_kernel::launch(&query.client,CubeCount::Static(x as u32,y as u32,1),CubeDim::new_1d(256),address,
                     query.clone().into_tensor_arg(),source.into_tensor_arg(),canonical.into_tensor_arg(),alias.into_tensor_arg(),
-                    output.clone().into_tensor_arg(),temperature);
+                    output.clone().into_tensor_arg());
             }
             output
         }
@@ -734,8 +719,7 @@ mod factored_partition {
 
     #[cfg(any(test,feature="cpu-oracle"))]
     impl PartitionOps for burn::backend::NdArray {
-        fn partition(query:FloatTensor<Self>,source:FloatTensor<Self>,canonical:FloatTensor<Self>,alias:IntTensor<Self>,
-            temperature:f32)->FloatTensor<Self> {
+        fn partition(query:FloatTensor<Self>,source:FloatTensor<Self>,canonical:FloatTensor<Self>,alias:IntTensor<Self>)->FloatTensor<Self> {
             use burn::backend::ndarray::NdArrayTensor;
             let (NdArrayTensor::F32(query),NdArrayTensor::F32(source),NdArrayTensor::F32(canonical),NdArrayTensor::I32(alias))=
                 (&query,&source,&canonical,&alias) else {panic!("FP32 byte logits and I32 aliases");};
@@ -753,11 +737,11 @@ mod factored_partition {
                     if k>=0 {
                         let score=f64::from(query[[d,q,c]]+source[[d,t,c]]);
                         raw.push(score);
-                        weighted.push(score/f64::from(temperature)+f64::from(canonical[[d,q,k as usize]]));
+                        weighted.push(score+f64::from(canonical[[d,q,k as usize]]));
                     }
                 }
                 let base=lse(&raw);
-                result.push(if base==f64::NEG_INFINITY {f32::NEG_INFINITY} else {(lse(&weighted)-base/f64::from(temperature)) as f32});
+                result.push(if base==f64::NEG_INFINITY {f32::NEG_INFINITY} else {(lse(&weighted)-base) as f32});
             }}}
             Self::float_from_data(burn::tensor::TensorData::new(result,[docs,slots,tokens]),&burn::backend::ndarray::NdArrayDevice::Cpu)
         }
@@ -765,18 +749,17 @@ mod factored_partition {
 
     impl<B:Backend+PartitionOps,C:CheckpointStrategy> PartitionOps for Autodiff<B,C>
     where DispatchTensor: DispatchKindConversion<B> {
-        fn partition(query:FloatTensor<Self>,source:FloatTensor<Self>,canonical:FloatTensor<Self>,alias:IntTensor<Self>,
-            temperature:f32)->FloatTensor<Self> {
+        fn partition(query:FloatTensor<Self>,source:FloatTensor<Self>,canonical:FloatTensor<Self>,alias:IntTensor<Self>)->FloatTensor<Self> {
             #[derive(Debug)] struct ByteBackward;
             impl<B:Backend> Backward<B,3> for ByteBackward where DispatchTensor: DispatchKindConversion<B> {
-                type State=(FloatTensor<B>,FloatTensor<B>,FloatTensor<B>,IntTensor<B>,f32);
+                type State=(FloatTensor<B>,FloatTensor<B>,FloatTensor<B>,IntTensor<B>);
                 fn backward(self,ops:Ops<Self::State,3>,grads:&mut Gradients,_checkpointer:&mut Checkpointer) {
                     let derivative=Tensor::<3>::from_primitive::<B>(grads.consume::<B>(&ops.node));
-                    let (query,source,canonical,alias,temperature)=ops.state;
+                    let (query,source,canonical,alias)=ops.state;
                     let (query,source,canonical)=(Tensor::<3>::from_primitive::<B>(query),Tensor::<3>::from_primitive::<B>(source),
                         Tensor::<3>::from_primitive::<B>(canonical));
                     let alias=Tensor::<3,Int>::from_primitive::<B>(alias);
-                    let outputs=partition_adjoint(query,source,canonical,alias,derivative,temperature);
+                    let outputs=partition_adjoint(query,source,canonical,alias,derivative);
                     for (parent,gradient) in ops.parents.into_iter().zip(outputs) {
                         if let Some(parent)=parent {grads.register::<B>(parent.id,gradient.try_into_primitive::<B>().expect("byte partition backend"));}
                     }
@@ -784,16 +767,16 @@ mod factored_partition {
             }
             let nodes=[query.node(),source.node(),canonical.node()];
             let (query,source,canonical)=(query.into_primitive(),source.into_primitive(),canonical.into_primitive());
-            let result=B::partition(query.clone(),source.clone(),canonical.clone(),alias.clone(),temperature);
+            let result=B::partition(query.clone(),source.clone(),canonical.clone(),alias.clone());
             match ByteBackward.prepare::<C>(nodes).compute_bound().stateful() {
-                OpsKind::Tracked(prep)=>prep.finish((query,source,canonical,alias,temperature),result),
+                OpsKind::Tracked(prep)=>prep.finish((query,source,canonical,alias),result),
                 OpsKind::UnTracked(prep)=>prep.finish(result),
             }
         }
     }
 
     fn partition_adjoint(query:Tensor<3>,source:Tensor<3>,canonical:Tensor<3>,alias:Tensor<3,Int>,
-        derivative:Tensor<3>,temperature:f32)->[Tensor<3>;3] {
+        derivative:Tensor<3>)->[Tensor<3>;3] {
         let [docs,slots,bytes]=query.dims();
         let tokens=source.dims()[1];
         let classes=canonical.dims()[2];
@@ -805,7 +788,6 @@ mod factored_partition {
         let derivative=derivative.reshape([docs*slots*tokens]);
         let (mut dq,mut ds,mut du)=(Tensor::<2>::zeros([docs*slots,bytes],&device),
             Tensor::<2>::zeros([docs*tokens,bytes],&device),Tensor::<1>::zeros([docs*slots*classes],&device));
-        let gamma=f64::from(temperature);
         // Each token cell holds two log laws and their difference during this sweep.
         let rows=(crate::chain_gated::GATED_ELEMENTS/3/bytes).max(1);
         for start in (0..docs*slots*tokens).step_by(rows) {
@@ -826,10 +808,10 @@ mod factored_partition {
                 (scores-crate::chain_kernels::finite_shift(total)).exp()
             };
             let p=normalise(raw.clone());
-            let tilted=normalise(raw/gamma+weights);
+            let tilted=normalise(raw+weights);
             let weight=derivative.clone().slice([start..end]).reshape([count,1])
                 .mask_fill(tilted.clone().sum_dim(1).equal_elem(0.0),0.0);
-            let delta=(tilted.clone()-p)*weight.clone()/gamma;
+            let delta=(tilted.clone()-p)*weight.clone();
             dq=dq.select_assign(0,index,delta.clone(),IndexingUpdateOp::Add);
             ds=ds.select_assign(0,at_source,delta,IndexingUpdateOp::Add);
             du=du.select_assign(0,address,(tilted*weight).reshape([count*bytes]),IndexingUpdateOp::Add);
@@ -853,25 +835,19 @@ pub(crate) fn byte_log_law(query: Tensor<3>, source: Tensor<3>, outside: Tensor<
     log.mask_fill(outside.bool_or(unsupported),f32::NEG_INFINITY)
 }
 
-/// The log byte partition of each tempered token. No byte support gives −∞.
+/// The log byte partition of each token. No byte support gives −∞.
 /// NONE has one legal offset and a zero correction.
 #[cfg(test)]
-fn tempered_byte_sum(log: Tensor<4>, temperature: f32) -> Tensor<3> {
+fn byte_log_sum(log: Tensor<4>) -> Tensor<3> {
     let [rows, queries, width, _] = log.dims();
-    crate::chain_kernels::log_sum_dim(log / f64::from(temperature), 3).reshape([rows, queries, width])
+    crate::chain_kernels::log_sum_dim(log, 3).reshape([rows, queries, width])
 }
 
 #[cfg(test)]
-fn tilt_byte_law(log: Tensor<4>, u: Tensor<4>, base: Option<Tensor<3>>, temperature: f32)
-    -> (Tensor<3>, Tensor<4>) {
+fn tilt_byte_law(log: Tensor<4>, u: Tensor<4>) -> (Tensor<3>, Tensor<4>) {
     let [documents, slots, tokens, _] = log.dims();
-    let gamma = f64::from(temperature);
-    let partition = tempered_byte_sum(log.clone() / gamma + u.clone(), 1.0);
-    let token = match base {
-        Some(base) => partition - finite_shift(base),
-        None => partition,
-    };
-    let law = log + (u - finite_shift(token.clone()).reshape([documents, slots, tokens, 1])) * gamma;
+    let token = byte_log_sum(log.clone() + u.clone());
+    let law = log + (u - finite_shift(token.clone()).reshape([documents, slots, tokens, 1]));
     (token, law)
 }
 
@@ -881,7 +857,7 @@ mod byte_partition_tests {
 
     #[test]
     fn wave5a_factored_byte_partitions_gathers_and_gradients_match_dense_cpu() {
-        for plain in [Device::ndarray(),Device::cpu()] { for temperature in [1.0f32,0.1] { for tilted in [false,true] {
+        for plain in [Device::ndarray(),Device::cpu()] { for tilted in [false,true] {
             let device=plain.clone().autodiff();
             let query=crate::plan::float(vec![0.4,-0.5,0.6,0.1,0.9,-0.3],[1,2,3],&device).require_grad();
             let source=crate::plan::float(vec![0.7,-0.2,0.1,0.0,0.1,0.2,-0.8,0.4,0.2],[1,3,3],&device).require_grad();
@@ -891,21 +867,19 @@ mod byte_partition_tests {
             let alias=int(addresses.to_vec(),[1,3,3],&device);
             let mut law=FactoredByteLaw {query:query.clone(),source:source.clone(),outside:outside.clone(),tilt:None};
             let dense=byte_log_law(query.clone(),source.clone(),outside);
-            let base_dense=tempered_byte_sum(dense.clone(),temperature);
-            let base=law.tempered_sum(temperature);
+            let base_dense=byte_log_sum(dense.clone());
+            let base=law.partition(Tensor::zeros([1,2,1],&device),Tensor::<3,Int>::zeros([1,3,3],&device));
             let host=|x:Tensor<3>|x.inner().into_data().to_vec::<f32>().unwrap();
             let compare=|l:Vec<f32>,r:Vec<f32>|for(a,b)in l.into_iter().zip(r) {
-                assert!(a==b||(a-b).abs()<2e-5,"gamma {temperature}, soft {tilted}: {a} versus {b}");
+                assert!(a==b||(a-b).abs()<2e-5,"soft {tilted}: {a} versus {b}");
             };
             compare(host(base.clone()),host(base_dense.clone()));
             let (relative,dense_relative,dense_law)=if tilted {
                 let at=int((0..2).flat_map(|slot|addresses.map(|a|slot*4+a)).collect(),[18],&device);
                 let u=canonical.clone().reshape([8]).select(0,at).reshape([1,2,3,3]);
-                let denominator=(temperature!=1.0).then_some(base_dense);
-                let (expected,reference)=tilt_byte_law(dense,u,denominator,temperature);
-                let partition=law.partition(canonical.clone(),alias.clone(),temperature);
-                let relative=if temperature==1.0 {partition} else {partition-finite_shift(base)};
-                law.tilt=Some(ByteTilt {canonical:canonical.clone(),alias,log_partition:relative.clone(),temperature});
+                let (expected,reference)=tilt_byte_law(dense,u);
+                let relative=law.partition(canonical.clone(),alias.clone());
+                law.tilt=Some(ByteTilt {canonical:canonical.clone(),alias,log_partition:relative.clone()});
                 (relative,expected,reference)
             } else {(base,base_dense,dense)};
             compare(host(relative.clone()),host(dense_relative.clone()));
@@ -916,9 +890,9 @@ mod byte_partition_tests {
             compare(selected.clone().inner().into_data().to_vec::<f32>().unwrap(),reference.clone().inner().into_data().to_vec::<f32>().unwrap());
             let gradients=(finite_shift(relative).sum()-finite_shift(dense_relative).sum()+selected.sum()-reference.sum()).backward();
             for value in [query,source,canonical].iter().filter_map(|input|input.grad(&gradients)) {
-                assert!(host(value).iter().all(|x|x.abs()<4e-5),"gamma {temperature}, soft {tilted}");
+                assert!(host(value).iter().all(|x|x.abs()<4e-5),"soft {tilted}");
             }
-        }}}
+        }}
     }
 
     #[test]
@@ -930,7 +904,7 @@ mod byte_partition_tests {
         let log_partition=crate::plan::float(vec![0.1,-0.4,0.3,0.2],[1,2,2],&device).require_grad();
         let law=FactoredByteLaw {query:query.clone(),source:source.clone(),outside:boolean(vec![false;6],[1,2,3],&device),
             tilt:Some(ByteTilt {canonical:canonical.clone(),alias:int(vec![0,1,2,1,2,0],[1,2,3],&device),
-                log_partition:log_partition.clone(),temperature:0.1})};
+                log_partition:log_partition.clone()})};
         let entries=[(0,0,PointerEndpoint {token:0,byte_offset:2}),(0,0,PointerEndpoint {token:0,byte_offset:1}),
             (0,0,PointerEndpoint {token:0,byte_offset:2}),(0,1,PointerEndpoint {token:1,byte_offset:0})];
         let incoming=crate::plan::float(vec![0.4,0.8,-1.3,-0.2],[4],&device);
@@ -947,30 +921,22 @@ mod byte_partition_tests {
     }
 
     #[test]
-    fn wave4a_tempered_byte_tilt_keeps_impossible_tokens_at_zero_mass_cpu() {
+    fn wave4a_byte_tilt_keeps_impossible_tokens_at_zero_mass_cpu() {
         let device = Device::cpu();
         let missing = f32::NEG_INFINITY;
         let probabilities = [0.5_f32, 0.5, 0.0, 0.0, 0.75, 0.25];
         let law = crate::plan::float(probabilities.into_iter().map(f32::ln).collect(), [1, 1, 3, 2], &device);
-        let base = tempered_byte_sum(law.clone(), 0.5);
+        let base = byte_log_sum(law.clone());
         let factors = crate::plan::float(vec![missing, missing, 0.0, 0.0, 2.0_f32.ln(), 0.0], [1, 1, 3, 2], &device);
-        let (token, tilted) = tilt_byte_law(law, factors, Some(base.clone()), 0.5);
+        let (token, tilted) = tilt_byte_law(law, factors);
         let host = |value: Tensor<3>| value.into_data().to_vec::<f32>().unwrap();
         assert_eq!(host(base.clone())[1], missing);
         let token = host(token);
         assert_eq!(&token[..2], &[missing, missing]);
-        assert!((token[2] - 1.9_f32.ln()).abs() < 3e-6);
-        let partitions = host(tempered_byte_sum(tilted, 0.5));
+        assert!((token[2] - 1.75_f32.ln()).abs() < 3e-6);
+        let partitions = host(byte_log_sum(tilted));
         assert_eq!(&partitions[..2], &[missing, missing]);
         assert!((partitions[2] - host(base)[2]).abs() < 3e-6);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "untemper the base circuit before applying byte evidence")]
-    fn wave4a_untempered_requires_base_byte_law_cpu() {
-        let (call, _) = crate::chain_oracle::RawToy::new(0.5, true).call(&Device::cpu());
-        let _ = call.conditioned_bytes(&[ChainEvidence::hidden(1)]).untempered();
     }
 }
 
@@ -1004,8 +970,8 @@ fn call_endpoint_layout(encoder: &SourcePointerContext, documents: &[ChainDocume
 impl ChainCircuit {
     pub fn states(&self) -> usize { self.transition.dims()[1] }
 
-    pub fn call(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32) -> ChainCall {
-        self.call_with_source(encoder, heads, temperature, None)
+    pub fn call(&self, encoder: &SourcePointerContext, heads: &HeadOutputs) -> ChainCall {
+        self.call_with_source(encoder, heads, None)
     }
 
     /// H149 logits in edge order. Edge zero uses the shared affine unchanged.
@@ -1022,14 +988,14 @@ impl ChainCircuit {
 
     /// A typed call using the head's pre-projection slot features.
     pub fn call_with_slot_hidden(&self, encoder: &SourcePointerContext, heads: &HeadOutputs,
-        temperature: f32, hidden: &Tensor<3>) -> ChainCall {
-        self.call_with_source_and_hidden(encoder, heads, temperature, None, hidden)
+        hidden: &Tensor<3>) -> ChainCall {
+        self.call_with_source_and_hidden(encoder, heads, None, hidden)
     }
 
     pub(crate) fn call_with_source_and_hidden(&self, encoder: &SourcePointerContext, heads: &HeadOutputs,
-        temperature: f32, projected: Option<&ProjectedChainSource>, hidden: &Tensor<3>) -> ChainCall {
+        projected: Option<&ProjectedChainSource>, hidden: &Tensor<3>) -> ChainCall {
         let gates = self.edge_log_gates(hidden, &heads.transition_log_gates);
-        self.call_with_gates(encoder, heads, temperature, projected, gates)
+        self.call_with_gates(encoder, heads, projected, gates)
     }
 
     pub(crate) fn project_source(&self, encoder: &SourcePointerContext, relations: &Tensor<2>) -> ProjectedChainSource {
@@ -1066,15 +1032,14 @@ impl ChainCircuit {
         })
     }
 
-    pub(crate) fn call_with_source(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32,
+    pub(crate) fn call_with_source(&self, encoder: &SourcePointerContext, heads: &HeadOutputs,
         projected: Option<&ProjectedChainSource>) -> ChainCall {
-        self.call_with_gates(encoder, heads, temperature, projected,
+        self.call_with_gates(encoder, heads, projected,
             heads.transition_log_gates.clone().unsqueeze_dim::<5>(2))
     }
 
-    fn call_with_gates(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32,
+    fn call_with_gates(&self, encoder: &SourcePointerContext, heads: &HeadOutputs,
         projected: Option<&ProjectedChainSource>, gates: Tensor<5>) -> ChainCall {
-        assert!(temperature > 0.0 && temperature.is_finite());
         let device = heads.relation_log_potential.device();
         let [rows, queries, relations] = heads.relation_log_potential.dims();
         let [_, physical_width, _] = encoder.values.dims();
@@ -1107,7 +1072,7 @@ impl ChainCircuit {
             return ChainCall {documents,counts,potentials,tables,
                 gates:Tensor::zeros([count,0,edges,groups,groups],&device),initial_gates:Tensor::zeros([count,states],&device),
                 virtual_evidence:None,log_initial:self.initial.val().detach(),log_transition,role_log_transitions,
-                groups,no_relation:heads.no_relation,rows,queries,temperature,byte_sums:None,
+                groups,no_relation:heads.no_relation,rows,queries,
                 #[cfg(test)] byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([0,0,0,0],&device)),
                 query_source:Some(QuerySource {source:source.inner(),outside:outside.inner(),tokens:encoder.token_offsets.clone(),laws:Some(laws)}),
                 endpoint_layout:Some(endpoint_layout),endpoint_order};
@@ -1136,7 +1101,6 @@ impl ChainCircuit {
                 .reshape([live_count, slots, columns]);
             include_empty_documents(live, fill)
         };
-        let scale = 1.0 / temperature as f64;
         let byte_classes = heads.byte_conditionals.source.dims()[2];
         let (source_indices, source_padding) = endpoint_layout.source_indices(&documents, &device);
         let endpoint_gather = (!endpoint_layout.shares_physical_axis())
@@ -1155,12 +1119,7 @@ impl ChainCircuit {
                 .cast(burn::tensor::DType::F32).reshape([rows,queries,byte_classes]),0.0),
             source:source.clone(),outside:outside.clone(),tilt:None,
         });
-        let byte_sums=(temperature!=1.0).then(|| {
-            let query=Tensor::cat(laws.iter().map(|law|law.query.clone()).collect(),1);
-            let packed=laws[0].with_query(query).tempered_sum(temperature);
-            std::array::from_fn(|field|packed.clone().narrow(1,field*slots,slots))
-        });
-        let potentials = std::array::from_fn(|field| if field == RELATION { gather3(heads.relation_log_potential.clone(), f32::NEG_INFINITY) * scale } else {
+        let potentials = std::array::from_fn(|field| if field == RELATION { gather3(heads.relation_log_potential.clone(), f32::NEG_INFINITY) } else {
             let potential = heads.endpoint_log_potential[field - 1].clone();
             let potential=match &endpoint_gather {
                 Some((indices,padding))=> {
@@ -1174,8 +1133,8 @@ impl ChainCircuit {
                     include_empty_documents(live, f32::NEG_INFINITY).mask_fill(padding.clone(), f32::NEG_INFINITY)
                 }
                 None=>gather3(potential, f32::NEG_INFINITY),
-            }*scale;
-            match &byte_sums { Some(sums) => potential + sums[field - 1].clone(), None => potential }
+            };
+            potential
         });
         let tables = match projected {
             Some(projected) => projected.tables.clone(),
@@ -1225,7 +1184,7 @@ impl ChainCircuit {
         ChainCall { documents, counts, potentials, tables, gates, initial_gates, virtual_evidence,
             log_initial: self.initial.val().detach(), log_transition,role_log_transitions,
             groups,no_relation:heads.no_relation,
-            rows, queries, temperature, byte_sums,
+            rows, queries,
             #[cfg(test)] byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([0,0,0,0],&device)),
             query_source:Some(QuerySource {source:source.inner(), outside:outside.inner(),tokens:encoder.token_offsets.clone(),laws:Some(laws)}),
             endpoint_layout:Some(endpoint_layout),endpoint_order }
@@ -1273,10 +1232,8 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
         ordered_endpoints: target.ordered_endpoints || condition.ordered_endpoints }
 }
 
-/// One field's leaf ingredients under a condition: log ψ/γ (gradient-masked where
+/// One field's leaf ingredients under a condition: log ψ (gradient-masked where
 /// asked), the condition's soft evidence, log π and the Eq. (10) normaliser `[Dd,Qm,S]`.
-/// For the relation field `normaliser` is the positive leaves' n⁺ and `empty_normaliser`
-/// the EMPTY leaf's N₁ (`relation_normalisers`).
 #[derive(Debug, Clone)]
 pub(crate) struct FieldBank {
     pub empty:Option<usize>,
@@ -1284,12 +1241,7 @@ pub(crate) struct FieldBank {
     pub soft: Option<Tensor<3>>,
     pub table: Tensor<3>,
     pub normaliser: Tensor<3>,
-    /// Relation field: N₁, log Σ over every relation of ψ π at temperature 1. None for
-    /// endpoints, and for the relation under the test-only reference `TEMPERED_PRESENCE`.
-    pub empty_normaliser: Option<Tensor<3>>,
     pub byte_law:Option<ByteLaw>,
-    pub byte_sum:Option<Tensor<3>>,
-    pub byte_temperature:f32,
 }
 
 impl FieldBank {
@@ -1301,10 +1253,7 @@ impl FieldBank {
             soft: self.soft.as_ref().map(lane),
             table: if self.table.dims()[0] == 1 { self.table.clone() } else { lane(&self.table) },
             normaliser: lane(&self.normaliser),
-            empty_normaliser: self.empty_normaliser.as_ref().map(lane),
             byte_law: self.byte_law.as_ref().map(|law| law.document(document)),
-            byte_sum: self.byte_sum.as_ref().map(lane),
-            byte_temperature: self.byte_temperature,
         }
     }
 
@@ -1320,16 +1269,8 @@ impl FieldBank {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Tests: the relation leaf before the presence split, EMPTY tempered with the relation
-    /// values against one normaliser; the reference the split is compared with at γ = 1.
-    pub(crate) static TEMPERED_PRESENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
-    pub fn temperature(&self) -> f32 { self.temperature }
 
     pub(crate) fn byte_law(&self, endpoint:usize)->ByteLaw {
         if let Some(laws)=self.query_source.as_ref().and_then(|source|source.laws.as_ref()) {
@@ -1361,9 +1302,9 @@ impl ChainCall {
     }
 
     /// Apply raw-boundary virtual evidence after base leaf normalization. For each
-    /// hidden endpoint with base tempered conditional p and log factor u, the token
+    /// hidden endpoint with base conditional p and log factor u, the token
     /// factor gains log E_p exp(u); its conditional becomes p exp(u)/E_p exp(u).
-    /// The product is the original joint times exp(u), with no second tempering.
+    /// The product is the original joint times exp(u).
     pub(crate) fn conditioned_bytes(&self,condition:&[ChainEvidence])->Self {
         let mut result=self.clone();
         let (documents, slots, _) = self.dims();
@@ -1395,15 +1336,12 @@ impl ChainCall {
                 Tensor::cat(vec![canonical,Tensor::zeros([documents,slots,1],&device)],2)
             });
             let query=Tensor::cat(laws.iter().map(|law|law.query.clone()).collect(),1);
-            let partitions=laws[0].with_query(query).partition(Tensor::cat(canonical.to_vec(),1),alias.clone(),self.temperature);
+            let partitions=laws[0].with_query(query).partition(Tensor::cat(canonical.to_vec(),1),alias.clone());
             for (f,(law,canonical)) in laws.iter_mut().zip(canonical).enumerate() {
                 let partition=partitions.clone().narrow(1,f*slots,slots);
-                let token=match &self.byte_sums {
-                    Some(base)=>partition-finite_shift(base[f].clone()),
-                    None=>partition,
-                }.mask_fill(fixed[f].clone().expand([documents,slots,tokens]),0.0);
+                let token=partition.mask_fill(fixed[f].clone().expand([documents,slots,tokens]),0.0);
                 virtuals.values[f+1]=virtuals.values[f+1].clone()+token.clone();
-                law.tilt=Some(ByteTilt {canonical,alias:alias.clone(),log_partition:token,temperature:self.temperature});
+                law.tilt=Some(ByteTilt {canonical,alias:alias.clone(),log_partition:token});
             }
             return result;
         }
@@ -1429,7 +1367,6 @@ impl ChainCall {
         for f in 0..4 {
             let log=self.byte_law(f).dense();
             let (fixed,_)=self.field_masks(condition,f+1);
-            let base = self.byte_sums.as_ref().map(|sums| &sums[f]);
             let (token, law) = match &factors {
                 ByteFactors::Applied => unreachable!("byte evidence was already applied"),
                 ByteFactors::Canonical(factors) => {
@@ -1450,8 +1387,7 @@ impl ChainCall {
                         } else {
                             Tensor::<4>::zeros([1, 1, 1, 1], &device)
                         };
-                        let (token, law) = tilt_byte_law(log.clone().narrow(0, doc, 1),
-                            u, base.map(|sum| sum.clone().narrow(0, doc, 1)), self.temperature);
+                        let (token, law) = tilt_byte_law(log.clone().narrow(0, doc, 1), u);
                         partitions.push(token);
                         laws.push(law);
                     }
@@ -1461,7 +1397,7 @@ impl ChainCall {
                 ByteFactors::Dense(factors) => {
                     let u = factors[f].clone().mask_fill(fixed.clone().reshape([documents, slots, 1, 1])
                         .expand([documents, slots, tokens, bytes]), 0.0);
-                    let (token, law) = tilt_byte_law(log, u, base.cloned(), self.temperature);
+                    let (token, law) = tilt_byte_law(log, u);
                     (token.mask_fill(fixed.reshape([documents, slots, 1]).expand([documents, slots, tokens]), 0.0), law)
                 }
             };
@@ -1471,20 +1407,6 @@ impl ChainCall {
         if let Some(source)=result.query_source.as_mut() {source.laws=None;}
         result
         }
-    }
-
-    /// The same call at temperature 1: log ψ with no byte sums; nothing else changes (γ acts on
-    /// the leaf ψ(t)·P(b|t) only, S2 §5).
-    pub fn untempered(&self) -> ChainCall {
-        debug_assert!(self.virtual_evidence.as_ref().is_none_or(|evidence|
-            !matches!(evidence.byte_factors, Some(ByteFactors::Applied))),
-            "untemper the base circuit before applying byte evidence");
-        let temperature = f64::from(self.temperature);
-        let potentials = std::array::from_fn(|field| match &self.byte_sums {
-            Some(sums) if field != RELATION => (self.potentials[field].clone() - finite_shift(sums[field - 1].clone())) * temperature,
-            _ => self.potentials[field].clone() * temperature,
-        });
-        ChainCall { potentials, temperature: 1.0, byte_sums: None, ..self.clone() }
     }
 
     /// Head-layout rows `[rows, queries, V]` gathered to the chain's documents `[Dd,Qm,V]`
@@ -1570,53 +1492,9 @@ impl ChainCall {
         let potential = self.potentials[field].clone();
         let soft = self.virtual_evidence.as_ref().map(|v| v.values[field].clone().mask_fill(fixed_values, 0.0));
         let table = self.tables[field].clone();
-        #[cfg(test)]
-        let tempered_presence = TEMPERED_PRESENCE.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let tempered_presence = false;
-        let (normaliser, empty_normaliser) = if field == RELATION && !tempered_presence {
-            let (positive, all) = self.relation_normalisers(&potential, &table);
-            (positive, Some(all))
-        } else { (log_product(potential.clone(), table.clone()), None) };
-        FieldBank { empty:(field==RELATION).then_some(self.no_relation), normaliser, empty_normaliser,
-            potential, soft, table,byte_law:(field!=RELATION).then(||self.byte_law(field-1)),
-            byte_sum:if field==RELATION {None}else{self.byte_sums.as_ref().map(|sums|sums[field-1].clone())},
-            byte_temperature:self.temperature }
-    }
-
-    /// Simplification R17 (design choice): temperature sharpens relation identity within positive
-    /// mass but leaves EMPTY-versus-positive presence at temperature one, not fully tempered.
-    ///
-    /// The byte-offset conditional is token-conditioned only; offset is marginalized into the
-    /// endpoint token potential rather than represented as a latent chain-state variable (R18).
-    /// The relation leaf's normalisers. Extra adaptation (H107 candidate 1): exempt per-slot
-    /// presence, not fact identity, from S2 §5 tempering. With a = log ψ/γ (the call's potential)
-    /// and b = γa = log ψ, per chain state s the EMPTY leaf is b_E + t_E,s − N₁(s) = log P₁(E|s)
-    /// and a positive event A has leaf log Σ_{r∈A} e^{a_r + t_r,s} − n⁺(s),
-    ///   N₁ = log Σ_r e^{b_r + t_r,s},  N₁⁺ = log Σ_{r≠E} e^{b_r + t_r,s},  N_γ⁺ = log Σ_{r≠E} e^{a_r + t_r,s},
-    ///   n⁺ = N_γ⁺ − N₁⁺ + N₁,
-    /// so EMPTY against a fact is the temperature-1 split P₁(E|s) and γ sharpens only which
-    /// relation given a fact; the leaf sums to one per state, and at γ = 1 n⁺ = N₁ and the leaf
-    /// is Eq. (10) unchanged. A slot whose only legal relation is EMPTY (RelationDomains admits
-    /// {EMPTY}; padding uses it) has N_γ⁺ = N₁⁺ = −∞ and no finite positive leaf: both shifts
-    /// read 0, so n⁺ = N₁ there and −∞ − (−∞) is never formed. Returns (n⁺, N₁).
-    fn relation_normalisers(&self, potential: &Tensor<3>, table: &Tensor<3>) -> (Tensor<3>, Tensor<3>) {
-        if self.temperature == 1.0 {
-            let all = log_product(potential.clone(), table.clone());
-            return (all.clone(), all);
-        }
-        let unit = potential.clone() * f64::from(self.temperature);
-        let all = log_product(unit.clone(), table.clone());
-        let unit_positive = log_product(self.without_empty(unit), table.clone());
-        let tempered_positive = log_product(self.without_empty(potential.clone()), table.clone());
-        (finite_shift(tempered_positive) - finite_shift(unit_positive) + all.clone(), all)
-    }
-
-    /// A relation tensor `[Dd,Qm,|R|]` with its EMPTY column at −∞.
-    pub(crate) fn without_empty(&self, relation: Tensor<3>) -> Tensor<3> {
-        let [documents, slots, _] = relation.dims();
-        relation.slice_assign([0..documents, 0..slots, self.no_relation..self.no_relation + 1],
-            Tensor::full([documents, slots, 1], f32::NEG_INFINITY, &self.gates.device()))
+        let normaliser = log_product(potential.clone(), table.clone());
+        FieldBank { empty:(field==RELATION).then_some(self.no_relation), normaliser,
+            potential, soft, table,byte_law:(field!=RELATION).then(||self.byte_law(field-1)) }
     }
 
     /// Slots past each document's count `[Dd,Qm,1]`.
@@ -1626,7 +1504,7 @@ impl ChainCall {
             [documents, slots, 1], &self.gates.device())
     }
 
-    /// One field's leaf before its normaliser: the event's value weights (log ψ/γ, −∞
+    /// One field's leaf before its normaliser: the event's value weights (log ψ, −∞
     /// outside a revealed set, plus the condition's soft evidence) and the slots whose
     /// leaf is one `[Dd,Qm,1]` (hidden without soft evidence, or padding).
     pub(crate) fn leaf_event(&self, bank: &FieldBank, evidence: &[ChainEvidence], field: usize, padded: &Tensor<3, Bool>)
@@ -1644,17 +1522,13 @@ impl ChainCall {
         }
     }
 
-    /// Local EMPTY leaf: relation Eq.(10) with presence at temperature 1 (`relation_normalisers`),
-    /// deterministic null endpoints, and EMPTY's single soft factor when relation is hidden (H146).
+    /// Local EMPTY leaf: relation Eq.(10), deterministic null endpoints, and EMPTY's single soft factor
+    /// when relation is hidden (H146).
     fn empty_leaves(&self, evidence:&[ChainEvidence], _condition:&[ChainEvidence], banks:&[FieldBank;CHAIN_FIELDS])->Tensor<3> {
         let (documents,slots,states)=self.dims();let device=self.gates.device();let bank=&banks[RELATION];
-        let (potential,normaliser)=match &bank.empty_normaliser {
-            Some(all)=>(bank.potential.clone()*f64::from(self.temperature),all.clone()),
-            None=>(bank.potential.clone(),bank.normaliser.clone()),
-        };
-        let mut leaf=potential.slice([0..documents,0..slots,self.no_relation..self.no_relation+1])
+        let mut leaf=bank.potential.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1])
             +bank.table.clone().slice([0..bank.table.dims()[0],self.no_relation..self.no_relation+1,0..states])
-            -finite_shift(normaliser);
+            -finite_shift(bank.normaliser.clone());
         if let Some(soft)=&bank.soft {leaf=leaf+soft.clone().slice([0..documents,0..slots,self.no_relation..self.no_relation+1]);}
         let blocked=boolean((0..documents*slots).map(|flat| {
             let (d,s)=(flat/slots,flat%slots);
@@ -1743,8 +1617,7 @@ impl ChainCall {
             log_initial: plain(&self.log_initial), log_transition: plain(&self.log_transition),
             role_log_transitions: self.role_log_transitions.as_ref().map(plain),
             no_relation:self.no_relation,
-            groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
-            byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(plain)),
+            groups: self.groups, rows: self.rows, queries: self.queries,
             #[cfg(test)] byte_log_probabilities:self.byte_log_probabilities.each_ref().map(plain),
             query_source:self.query_source.as_ref().map(|source| QuerySource {
                 laws:source.laws.as_ref().map(|laws|laws.each_ref().map(|law|
@@ -1815,8 +1688,6 @@ impl ChainCall {
             no_relation: self.no_relation,
             rows,
             queries: width,
-            temperature: self.temperature,
-            byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(pick3)),
             #[cfg(test)]
             byte_log_probabilities: self.byte_log_probabilities.each_ref().map(|law|
                 if law.dims()[0] == 0 { law.clone() } else { pick4(law) }),
@@ -1875,8 +1746,7 @@ impl ChainCall {
                 byte_factors: v.byte_factors.as_ref().map(|f| f.select(listed.iter().copied(), pick3, endpoint4)) }),
             log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
             role_log_transitions: self.role_log_transitions.clone(),
-            no_relation: self.no_relation, groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
-            byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(endpoint3)),
+            no_relation: self.no_relation, groups: self.groups, rows: self.rows, queries: self.queries,
             #[cfg(test)] byte_log_probabilities: self.byte_log_probabilities.each_ref().map(|value|
                 if value.dims()[0]==0 {value.clone()} else {endpoint4(value)}),
             query_source: self.query_source.as_ref().map(|source| {

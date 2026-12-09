@@ -214,7 +214,7 @@ fn gfm_score_matches_unit_temperature_canonical_tuple_probability_cpu() {
         virtual_evidence: None,
     };
     let circuit = ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(&device);
-    let call = circuit.call(&context, &heads, 0.4);
+    let call = circuit.call(&context, &heads);
     let canonical = |raw| reference.boundary_index(0, raw).unwrap();
     let values = [[1, canonical(1), canonical(2), canonical(0), canonical(3)]];
     let mut condition = ChainEvidence::hidden(1);
@@ -227,9 +227,9 @@ fn gfm_score_matches_unit_temperature_canonical_tuple_probability_cpu() {
     for (field, &value) in values[0].iter().enumerate().skip(1) {
         target.fields[0][field] = FieldEvidence::EndpointValues(reference.aliases(0, value).to_vec());
     }
-    let expected = call.untempered().event_nll(&[target], std::slice::from_ref(&condition))
+    let expected = call.event_nll(&[target], std::slice::from_ref(&condition))
         .neg().exp().to_data().try_to_vec_as::<f32>().unwrap()[0];
-    let law = call.untempered().condition_pass(&[condition]);
+    let law = call.condition_pass(&[condition]);
     let actual = coupled::draw_scores(&law, &[0], &[values.to_vec()], &[vec![0]], &reference, 0, &BTreeSet::from([0])).unwrap();
     assert!(expected > 0.0 && expected < 1.0);
     assert!((actual[0].as_ref().unwrap()[0] - expected).abs() < 3e-6);
@@ -704,42 +704,6 @@ fn settled_terminal_pair_keeps_both_roles_when_the_calls_are_the_same_cpu(){
     assert_eq!((pair[0].call,pair[1].call),(4,4));
     assert_eq!((pair[0].fixed_assigned,pair[1].fixed_assigned),(1,1));
     assert_eq!((pair[0].fixed_log_p_sum,pair[1].fixed_log_p_sum),(-2.0,-2.0));
-}
-
-/// The general circuit temperature API preserves its unit-temperature reference law.
-#[test]
-fn unit_temperature_reference_produces_the_same_soft_mask_gpu(){
-    let extractor=tiny_extractor();
-    let source=SourceText::new("Ada Lovelace worked with Charles Babbage in London.");
-    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
-    let ontology=PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap();
-    let relations=extractor.model.encode_relations(&extractor.tokenizer,ontology.definitions,&extractor.device).unwrap();
-    let frame=extractor.document_frame(&source).unwrap();
-    let batch=extractor.batch_source(&[(&frame,source.as_str())]).unwrap();
-    let SlotFrame{plan,context,domains,slots,reference}=extractor.slot_frame(&batch,&[ontology.allowed.clone()],
-        ontology.labels.len(),ontology.no_relation,&[2]).unwrap();
-    let queries=2;
-    let state=MaskedState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).unwrap();
-    let step=|temperature:f32|extractor.model.denoiser.step(&plan,&slots,&batch.cache,&context,&relations,&domains,&state,&reference,temperature).unwrap();
-    let (decoding,first)=(step(0.1),step(1.0));
-    // Training: the first pass's marginals of the state's own evidence.
-    let condition=state.to_chain_evidence(first.call.documents());
-    let training=first.soft_mask(&first.call.canonical_field_marginals(&condition,&reference).unwrap(),&reference);
-    assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
-    let untempered=decoding.call.untempered().condition_pass(&condition);
-    let mut recorded=state.clone();
-    recorded.record_call(&decoding,&untempered.canonical_marginals(&reference).unwrap(),&[0]);
-    let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
-    let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
-    for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
-        (extraction.entropy.clone(),training.entropy.clone())]
-        .into_iter().chain((0..4).map(|field|(extraction.token[field].clone(),training.token[field].clone()))) {
-        assert!(gap(a,b)<1e-5,"the extraction soft mask differs from the first pass's");
-    }
-    assert!(f64::from((extraction.byte-training.byte.clone()).abs().max().into_scalar::<f32>())<1e-5);
-    // The comparison has power: the marginals at γ = 0.1 give another soft mask.
-    let tempered=decoding.soft_mask(&decoding.call.canonical_field_marginals(&[ChainEvidence::hidden(queries)],&reference).unwrap(),&reference);
-    assert!(gap(tempered.entropy,training.entropy)>1e-3);
 }
 
 /// H095: extraction gives the count law the trainer's context at every decision: the call index,

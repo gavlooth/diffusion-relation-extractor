@@ -715,14 +715,14 @@ impl TripletDenoiser {
     /// soft evidence m_f^{κλ_f} of the full marginal after normalisation (decision 3).
     #[allow(clippy::too_many_arguments)]
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32)
+        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference)
         ->Result<TripletStep,String>{
-        self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,false)
+        self.step_at(plan,slots,cache,context,relations,domains,state,reference,false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn step_at(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32,
+        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,
         detached_predictions:bool)
         ->Result<TripletStep,String>{
         let _component=dre_core::profile::component("triplet_network",||context.values.device());
@@ -731,9 +731,9 @@ impl TripletDenoiser {
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference,prediction)?;
         let projected=cache.prepared_extraction.as_ref().map(|source|&source.tables);
         let call=if let Some((plain,plain_context))=prediction {
-            plain.chain_circuit.call_with_source_and_hidden(plain_context,&outputs.heads,temperature,projected,&outputs.hidden.clone().inner())
+            plain.chain_circuit.call_with_source_and_hidden(plain_context,&outputs.heads,projected,&outputs.hidden.clone().inner())
         }else{
-            self.chain_circuit.call_with_source_and_hidden(context,&outputs.heads,temperature,projected,&outputs.hidden)
+            self.chain_circuit.call_with_source_and_hidden(context,&outputs.heads,projected,&outputs.hidden)
         };
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
             soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,
@@ -745,8 +745,8 @@ impl TripletDenoiser {
     #[allow(clippy::too_many_arguments)]
     pub fn step_with_count_inputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
-        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<(TripletStep,Option<ConditionPass>),String>{
-        let mut step=self.step_at(plan,slots,cache,context,relations,domains,state,reference,temperature,true)?;
+        reference:&FieldReference,priors:&[CountPriorInput])->Result<(TripletStep,Option<ConditionPass>),String>{
+        let mut step=self.step_at(plan,slots,cache,context,relations,domains,state,reference,true)?;
         let chain_docs=step.call.documents();
         let pass=if !chain_docs.is_empty() {
             let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());

@@ -61,7 +61,6 @@ pub(crate) struct GoldCall {
     pub call:usize,
     pub slots:usize,
     pub revealed_fields:usize,
-    pub decoding_temperature:f32,
     pub decoding_law:&'static str,
     pub decoding_condition:&'static str,
     pub targets:Vec<GoldTarget>,
@@ -74,7 +73,7 @@ pub(crate) struct GoldCall {
     pub rematched_moved_targets:usize,
     pub cost_matched_assigned:usize,
     pub cost_matched_log_p_sum:f64,
-    /// The first slot's whole untempered relation law on this call's frame under the supplied
+    /// The first slot's whole relation law on this call's frame under the supplied
     /// values only, `[label]` with the EMPTY entry at `no_relation_label`; `relation_reveal[0]`
     /// of the fact on that slot is one entry of it. Empty when the call was not measured
     /// (no slot or no labelled fact). H120 reads its distance to the document's label mix.
@@ -134,9 +133,9 @@ fn reveal_curve(first:&[f32],laws:&[Vec<f64>],label:usize)->Result<[Reveal;5],St
     Ok(curve)
 }
 
-/// The slot queries of one fact on one call: indices into the untempered log evidence queries
+/// The slot queries of one fact on one call: indices into the log evidence queries
 /// (`fixed`; `rematched` when its slot differs; `cost_matched` when its slot differs from both),
-/// into the decoding ones (`decoding`) and into the untempered law queries (`reveal`).
+/// into the decoding ones (`decoding`) and into the relation law queries (`reveal`).
 struct FactQueries {fixed:Option<usize>,rematched:Option<usize>,cost_matched:Option<usize>,decoding:Option<usize>,
     reveal:Option<std::ops::Range<usize>>}
 
@@ -261,23 +260,19 @@ impl GoldLikelihoodRun {
         if !slot_owners.iter().copied().eq(owners.clone()) {return Err("D9 placement expects the row's slots in creation order".into());}
         let positions=fact_positions(placed_facts(state,owners,&self.gold,&self.order,None,PLACEMENT_SEED,self.key),self.gold.len());
         let measured=slots>0 && !self.gold.is_empty();
-        let same_temperature = chain.temperature() == 1.0;
-        let unit = if same_temperature { chain.clone() } else { chain.untempered() };
         let actual = if actual_condition { [raw] } else { evidence.clone() };
-        let same_law = same_temperature && actual == evidence;
-        let unit_pass = measured.then(|| DiagnosticLaw::new(&unit, &evidence));
+        let same_law = actual == evidence;
+        let unit_pass = measured.then(|| DiagnosticLaw::new(&chain, &evidence));
         let decoding_pass = (measured && !same_law).then(|| DiagnosticLaw::new(&chain, &actual));
         let cost_positions=match unit_pass.as_ref() {
             Some(pass)=>{
                 // Cost matching remains a supplied-only comparison on the frame.
-                let (cost_call, cost_pass) = if same_temperature { (&unit, pass) }
-                    else { (&chain, decoding_pass.as_ref().expect("a separate temperature law")) };
-                fact_positions(matched_aliases(cost_call,queries,&evidence,0,&self.gold,
-                    cost_pass.tokens())?,self.gold.len())
+                fact_positions(matched_aliases(&chain,queries,&evidence,0,&self.gold,
+                    pass.tokens())?,self.gold.len())
             },
             None=>vec![None;self.gold.len()],
         };
-        let mut common=GoldCall{call,slots,decoding_temperature:chain.temperature(),
+        let mut common=GoldCall{call,slots,
             decoding_law:"plain",
             decoding_condition:if actual_condition {"surviving_observations"} else {"supplied_only"},
             revealed_fields:slot_owners.iter()
@@ -345,9 +340,9 @@ impl GoldLikelihoodRun {
             counts.score_evaluations+=unit_queries.len()+decoding_queries.len();
             counts.reveal_queries+=5*reveal_groups.len();
             counts.slot_queries+=unit_queries.len()+decoding_queries.len()+reveal_queries.len();
-            let untempered=pass.answers(&unit,&unit_queries,&reveal_queries);
-            denominators[0]=untempered.log_condition[0];
-            (unit_masses,reveal_laws)=(untempered.log_evidence,untempered.relation);
+            let supplied=pass.answers(&chain,&unit_queries,&reveal_queries);
+            denominators[0]=supplied.log_condition[0];
+            (unit_masses,reveal_laws)=(supplied.log_evidence,supplied.relation);
             if let Some(pass)=&decoding_pass {
                 let decoding=pass.answers(&chain,&decoding_queries,&[]);
                 denominators[1]=decoding.log_condition[0];

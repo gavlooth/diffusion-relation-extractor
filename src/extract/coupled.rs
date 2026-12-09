@@ -561,7 +561,6 @@ fn terminal_slot_dump(step:&TripletStep,content:&ContentLaw,values:&[Vec<[usize;
             let draw=values[slot];
             eprintln!("{}",serde_json::json!({"kind":"terminal_slot","row":document.row,"trajectory":row.trajectory,"slot":slot,
                 "p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
-                "temperature":step.call.temperature(),
                 "unit":{"p_no_relation":law.get(step.no_relation),"relation":best.map(|b|b.0),"p_relation":best.map(|b|b.1),
                     "relations_above_1pct":unit_above.len(),"above_1pct":unit_above,"mass_below_1pct":unit_below},
                 "endpoints":ends,"hidden":hidden,

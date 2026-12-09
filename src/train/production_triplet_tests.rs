@@ -177,7 +177,7 @@ fn h152_target_exact_event_and_token_diagnostic_oracle_cpu() {
         transition_log_gates: Tensor::zeros([1, 1, 1, 1], &device), initial_log_gates: Tensor::zeros([1, 1, 1], &device),
         virtual_evidence: None,
     };
-    let call = circuit.call(&context, &heads, 1.0);
+    let call = circuit.call(&context, &heads);
     let query = |subject: EndpointPair, end| SlotQuery { slot: 0,
         evidence: [FieldEvidence::Values(vec![gold[0].label]), exact(subject[0]), exact(subject[1]), exact(object[0]), exact(end)],
         condition: condition.fields[0].clone() };
@@ -769,7 +769,7 @@ fn placement_reads_no_model_output_and_repeats_under_the_same_key_cpu(){
         let plain=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
             &[Some(shown.clone()),None,None,None],&[[true,false,false,false,false],[false;5],[false;5],[false;5]]).unwrap();
         let cache=head.prepare(features.clone(),features.clone(),None,&layout);
-        let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&plain,&reference,1.0).unwrap();
+        let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&plain,&reference).unwrap();
         let marginals=pre.own_canonical_marginals(&plain,&reference).unwrap();
         let soft=plain.clone().with_soft_mask(pre.soft_mask(&marginals,&reference));
         assert!(soft.soft_mask().is_some());
@@ -855,11 +855,11 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
-    let (pre,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,std::slice::from_ref(&prior)).unwrap();
+    let (pre,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,std::slice::from_ref(&prior)).unwrap();
     let plain_state=state.detached_for(false);
     let (plain,_)=head.valid().step_with_count_inputs(&plan,&plan.tensors(&device).without_autodiff(),
         &cache.without_autodiff(),&context.without_autodiff(),&relations.clone().inner(),&domains,
-        &plain_state,plain_state.reference(),1.0,std::slice::from_ref(&prior)).unwrap();
+        &plain_state,plain_state.reference(),std::slice::from_ref(&prior)).unwrap();
     assert_eq!(host(pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().inner()),
         host(plain.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone()));
     let [decision]=crate::extract::pre_openings(&pre,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1,hidden_reveal_levels:None}],31).unwrap()
@@ -881,7 +881,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let post_ref=FieldReference::new(&post_plan,&post_context).unwrap();
     let post_state=state.expanded(&post_plan,&post_domains,&post_ref).unwrap();
     let post=head.step(&post_plan,&post_plan.tensors(&device),&cache,&post_context,&relations,
-        &post_domains,&post_state,&post_ref,1.0).unwrap();
+        &post_domains,&post_state,&post_ref).unwrap();
     let documents=post.call.documents();
     let evidence=post_state.to_chain_evidence(documents).remove(0);
     let condition=supplied_condition(evidence,&post_state,&documents[0],post.hidden.dims()[1]);
@@ -996,7 +996,7 @@ fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,2).unwrap();
-    let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference).unwrap();
     // The first slot has soft endpoint evidence, and the second stays completely hidden.
     let soft=pre.soft_mask(&pre.own_canonical_marginals(&hidden,&reference).unwrap(),&reference).kept(&[true,false]);
     let clean=RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]};
@@ -1010,7 +1010,7 @@ fn h160_own_content_conditions_only_on_supplied_fields_cpu() {
         .with_supplied(&supplied,&reference,&domains).unwrap().with_soft_mask(soft);
     let ends=clean_assignment.endpoints;
     state.with_supplied_mentions(0,Some(vec![[ends[0],ends[1]],[ends[2],ends[3]],[ends[0],ends[3]]])).unwrap();
-    let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
+    let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference).unwrap();
     let documents=post.call.documents();
     let observed=state.to_chain_evidence(documents).remove(0);
     let condition=supplied_condition(observed.clone(),&state,&documents[0],plan.slots_per_row());
@@ -1064,10 +1064,10 @@ fn forward_hidden_chain_rule_matches_neural_gradients_and_intrinsic_flows_cpu(){
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,2).unwrap();
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
-    let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    let pre=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference).unwrap();
     let marginals=pre.own_canonical_marginals(&hidden,&reference).unwrap();
     let state=hidden.with_soft_mask(pre.soft_mask(&marginals,&reference));
-    let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0).unwrap();
+    let post=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference).unwrap();
     let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
         test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
     let condition=ChainEvidence::hidden(3);

@@ -210,8 +210,8 @@ fn likelihood_gradients_match_central_differences() {
 fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
     use crate::chain_oracle::RawToy;
     let epsilon=1e-5;
-    for temperature in [1.0,0.65] {for soft in [false,true] {
-        let toy=RawToy::new(temperature,soft);
+    for soft in [false,true] {
+        let toy=RawToy::new(soft);
         // A hard endpoint field has a prescribed stop-gradient; use the fully
         // differentiable hidden, pair-constrained and checked-negative programs.
         for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
@@ -227,7 +227,7 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
             let grads=nll.sum().backward();
             let close=|actual:f64,expected:f64,what:&str,index:usize| {
                 assert!(actual.is_finite()&&(actual-expected).abs()<5e-5,
-                    "{what}[{index}] at temperature {temperature}, soft={soft}: {actual} vs {expected}");
+                    "{what}[{index}], soft={soft}: {actual} vs {expected}");
             };
             for field in 0..4 {
                 let got=host(byte_logits[field].grad(&grads).expect("byte logits participate in exact endpoint likelihood"));
@@ -302,12 +302,12 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                 for (index,(a,b)) in a.into_iter().zip(b).enumerate() {close(a,b,"event/flow byte gradient parity",index);}
             }
         }
-    }}
+    }
 }
 
 /// The event NLL of the plain call (`without_autodiff`, the value path alone) equals the tracked
 /// call's value, which also forms every derivative: the training byte-NLL diagnostic reads the
-/// plain path. Token and raw-byte events, soft evidence and γ ≠ 1.
+/// plain path. Token and raw-byte events and soft evidence.
 #[test]
 fn plain_event_nll_equals_the_tracked_value() {
     use crate::chain_oracle::RawToy;
@@ -317,8 +317,8 @@ fn plain_event_nll_equals_the_tracked_value() {
         leaves(&mut call);
         assert_eq!(host(call.without_autodiff().event_nll(&targets, &conditions)), host(call.event_nll(&targets, &conditions)), "seed {seed}");
     }
-    for temperature in [1.0, 0.65] {for soft in [false, true] {
-        let toy = RawToy::new(temperature, soft);
+    for soft in [false, true] {
+        let toy = RawToy::new(soft);
         for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
             let mut target = RawToy::exact([1, 1, 2, 0, 1]);
             target.absent = condition.absent.clone();
@@ -327,9 +327,9 @@ fn plain_event_nll_equals_the_tracked_value() {
             other_leaves(&mut call);
             let (target, condition) = ([target], [condition]);
             assert_eq!(host(call.without_autodiff().event_nll(&target, &condition)), host(call.event_nll(&target, &condition)),
-                "temperature {temperature}, soft={soft}");
+                "soft={soft}");
         }
-    }}
+    }
 }
 
 fn paired_close(got: Vec<f64>, expected: Vec<f64>, operand: &str) {
@@ -368,11 +368,6 @@ fn check_paired_events(
     for (a, b) in separate_call.byte_log_probabilities.iter().zip(&paired_call.byte_log_probabilities) {
         paired_close(b.grad(&paired).map(host).unwrap_or_default(), a.grad(&separate).map(host).unwrap_or_default(), "byte law");
     }
-    if let Some(sums) = &separate_call.byte_sums {
-        for (a, b) in sums.iter().zip(paired_call.byte_sums.as_ref().unwrap()) {
-            paired_close(b.grad(&paired).map(host).unwrap_or_default(), a.grad(&separate).map(host).unwrap_or_default(), "byte sum");
-        }
-    }
     let a = a_flows.extract(&separate);
     let b = b_flows.extract(&separate);
     let both = paired_flows.unwrap().extract(&paired);
@@ -395,44 +390,42 @@ fn check_paired_likelihood(device: &Device) {
     use crate::{chain_oracle::RawToy, pointer::SourceToken};
     use std::sync::Arc;
 
-    for temperature in [1.0, 0.65] {
-        for soft in [false, true] {
-            let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
-            for events in [cases(), short_cases()] {
-                let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
-                let make_call = || {
-                    let mut call = toy.call_repeated(&device.clone().autodiff(), targets.len());
-                    call.counts = targets.iter().map(|event| event.fields.len()).collect();
-                    call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
-                        row, source_document: 0, slots: (0..n).collect(),
-                    }).collect();
-                    leaves(&mut call);
-                    call
-                };
-                let mut other = conditions.clone();
-                other[0].fields[0][RELATION] = values(&[]);
-                for (other, target) in other[1..].iter_mut().zip(&targets[1..]) {
-                    other.fields[0][RELATION] = target.fields[0][RELATION].clone();
-                }
-                check_paired_events(make_call, &targets, &other, &conditions, &[1, 2]);
-                check_paired_events(make_call, &targets, &other, &conditions, &[0, 1, 2, 3]);
-            }
-            let raw = RawToy::new(temperature, soft);
-            let mut condition = ChainEvidence::hidden(1);
-            condition.ordered_endpoints = true;
+    for soft in [false, true] {
+        let toy = Toy::random(81, 3, 4, 2, 3, 2, soft);
+        for events in [cases(), short_cases()] {
+            let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
             let make_call = || {
-                let (mut call, _, _) = raw.call_with_potentials(&device.clone().autodiff());
-                other_leaves(&mut call);
-                call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(
-                    SourceToken { document: 0, start: 0, end: 2, valid_offsets: vec![0, 1, 2] },
-                )])]), vec![(0, 0, 0)]));
+                let mut call = toy.call_repeated(&device.clone().autodiff(), targets.len());
+                call.counts = targets.iter().map(|event| event.fields.len()).collect();
+                call.documents = call.counts.iter().enumerate().map(|(row, &n)| ChainDocument {
+                    row, source_document: 0, slots: (0..n).collect(),
+                }).collect();
+                leaves(&mut call);
                 call
             };
-            let target = RawToy::exact([1, 0, 2, 1, 3]);
-            let mut forward = ChainEvidence::hidden(1);
-            forward.fields[0][RELATION] = values(&[1]);
-            check_paired_events(make_call, &[target], &[forward], &[condition], &[0]);
+            let mut other = conditions.clone();
+            other[0].fields[0][RELATION] = values(&[]);
+            for (other, target) in other[1..].iter_mut().zip(&targets[1..]) {
+                other.fields[0][RELATION] = target.fields[0][RELATION].clone();
+            }
+            check_paired_events(make_call, &targets, &other, &conditions, &[1, 2]);
+            check_paired_events(make_call, &targets, &other, &conditions, &[0, 1, 2, 3]);
         }
+        let raw = RawToy::new(soft);
+        let mut condition = ChainEvidence::hidden(1);
+        condition.ordered_endpoints = true;
+        let make_call = || {
+            let (mut call, _, _) = raw.call_with_potentials(&device.clone().autodiff());
+            other_leaves(&mut call);
+            call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(
+                SourceToken { document: 0, start: 0, end: 2, valid_offsets: vec![0, 1, 2] },
+            )])]), vec![(0, 0, 0)]));
+            call
+        };
+        let target = RawToy::exact([1, 0, 2, 1, 3]);
+        let mut forward = ChainEvidence::hidden(1);
+        forward.fields[0][RELATION] = values(&[1]);
+        check_paired_events(make_call, &[target], &[forward], &[condition], &[0]);
     }
 }
 
@@ -477,11 +470,6 @@ fn check_lazy_likelihood(
     for (a, b) in lazy_call.byte_log_probabilities.iter().zip(&eager_call.byte_log_probabilities) {
         assert_eq!(a.grad(&lazy).map(host), b.grad(&eager).map(host));
     }
-    if let Some(sums) = &lazy_call.byte_sums {
-        for (a, b) in sums.iter().zip(eager_call.byte_sums.as_ref().unwrap()) {
-            assert_eq!(a.grad(&lazy).map(host), b.grad(&eager).map(host));
-        }
-    }
     for (lazy_flows, eager_flows) in [(a_flows, eager_a_flows), (b_flows, eager_b_flows)] {
         let lazy = lazy_flows.extract(&lazy);
         let eager = eager_flows.extract(&eager);
@@ -497,8 +485,8 @@ fn check_lazy_likelihood(
 #[test]
 fn lazy_likelihood_gradients_and_flows_match_eager_reference() {
     use crate::chain_oracle::RawToy;
-    for temperature in [1.0, 0.65] { for soft in [false, true] {
-        let toy = Toy::random(81, 3, 4, 2, 3, 2, soft).at_temperature(temperature);
+    for soft in [false, true] {
+        let toy = Toy::random(81, 3, 4, 2, 3, 2, soft);
         for events in [cases(), short_cases()] {
             let (targets, conditions): (Vec<_>, Vec<_>) = events.into_iter().unzip();
             let make_call = || {
@@ -512,7 +500,7 @@ fn lazy_likelihood_gradients_and_flows_match_eager_reference() {
             };
             check_lazy_likelihood(make_call, &targets, &conditions);
         }
-        let raw = RawToy::new(temperature, soft);
+        let raw = RawToy::new(soft);
         for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
             let mut target = RawToy::exact([1, 1, 2, 0, 1]);
             target.absent = condition.absent.clone();
@@ -524,7 +512,7 @@ fn lazy_likelihood_gradients_and_flows_match_eager_reference() {
             };
             check_lazy_likelihood(make_call, &[target], &[condition]);
         }
-    }}
+    }
 }
 
 #[test]
@@ -598,7 +586,7 @@ fn wave5a_weighted_edge_flows_match_document_sweep_cpu() {
 #[test]
 fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
     use crate::chain_oracle::RawToy;
-    let toy=RawToy::new(0.65,true);
+    let toy=RawToy::new(true);
     let mut condition=ChainEvidence::hidden(1);
     condition.fields[0][1]=FieldEvidence::EndpointValues(vec![RawToy::point(0),RawToy::point(1)]);
     let target=RawToy::exact([1,1,2,0,1]);
@@ -662,7 +650,7 @@ fn h149_endpoint_position_residual_starts_at_zero_and_can_distinguish_positions(
     let mut circuit = ChainCircuitConfig::new(2).with_states(2).with_gate_groups(2).init(&device);
     circuit.endpoint_position_hidden.weight = Param::from_tensor(float(vec![0., 0., 0., 0., 1., 0., 0., 1.], [4, 2], &device));
     circuit.endpoint_position_hidden.bias = Some(Param::from_tensor(Tensor::zeros([2], &device)));
-    let neutral = circuit.call_with_slot_hidden(&context, &heads, 1.0, &hidden);
+    let neutral = circuit.call_with_slot_hidden(&context, &heads, &hidden);
     for field in 0..4 {
         assert_eq!(host(neutral.tables[field + 1].clone()), host(circuit.endpoint_projection[field].forward(context.values.clone())));
     }
@@ -672,7 +660,7 @@ fn h149_endpoint_position_residual_starts_at_zero_and_can_distinguish_positions(
     let output_grad = circuit.endpoint_position_out[0].weight.grad(&grads).expect("zero-initialized position output participates");
     assert!(host(output_grad).iter().any(|value| value.abs() > 0.1));
     circuit.endpoint_position_out[0].weight = Param::from_tensor(float(vec![1., 0., 0., 1.], [2, 2], &device));
-    let positioned = host(circuit.call_with_slot_hidden(&context, &heads, 1.0, &hidden).tables[1].clone());
+    let positioned = host(circuit.call_with_slot_hidden(&context, &heads, &hidden).tables[1].clone());
     assert!((positioned[0] - positioned[2]).abs() > 0.1, "equal source values distinguish their position");
 }
 
@@ -767,7 +755,7 @@ impl ComplementFixture {
             .with_states(COMPLEMENT_STATES)
             .with_gate_groups(2)
             .init(device);
-        let mut call = circuit.call(&source, &heads, 1.0);
+        let mut call = circuit.call(&source, &heads);
         let classes = |field| {
             if field == RELATION {
                 COMPLEMENT_RELATIONS
@@ -978,7 +966,7 @@ impl DenseFlowProbe {
     }
 }
 
-/// Dense temperature-one law. Enumerate tuple support directly, then advance
+/// Dense law. Enumerate tuple support directly, then advance
 /// independent fact roots with ordinary sums and products. Autodiff of these
 /// operations supplies the reference VJP, including probes on normalized edges.
 fn dense_complement_partition(

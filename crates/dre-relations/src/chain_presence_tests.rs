@@ -1,7 +1,6 @@
-//! H107 candidate 1 (an extra adaptation: per-slot presence, not fact identity, is exempt from
-//! S2 §5 tempering) against independent f64 enumeration (`chain_oracle::Toy`), checks C1-a to
-//! C1-e of the entry's build admission. Each check runs on the CPU and, with DRE_TEST_GPU=1,
-//! on the GPU.
+//! The relation leaf (Eq. (10), EMPTY an ordinary relation value) against independent f64
+//! enumeration (`chain_oracle::Toy`): normalisation, marginals, derivatives, and a slot whose only
+//! legal relation is EMPTY. Each check runs on the CPU and, with DRE_TEST_GPU=1, on the GPU.
 use burn::prelude::*;
 use crate::chain_circuit::*;
 use crate::chain_oracle::{Toy, Tuple};
@@ -17,14 +16,8 @@ fn near(actual: f64, expected: f64, tolerance: f64, what: &str) {
 fn values(v: &[usize]) -> FieldEvidence { FieldEvidence::Values(v.to_vec()) }
 fn point(token: usize) -> PointerEndpoint { PointerEndpoint { token, byte_offset: 0 } }
 
-/// Four relations (EMPTY and three positive ones), so γ visibly reshapes which fact.
-fn toy(seed: u64, soft: bool, temperature: f64) -> Toy { Toy::random(seed, 2, 4, 2, 4, 2, soft).at_temperature(temperature) }
-
-/// P₁(E|s): the temperature-1 split from the untempered relation potential γ·(log ψ/γ).
-fn unit_empty(toy: &Toy, slot: usize, state: usize) -> f64 {
-    let unit = |v: usize| (toy.potential[0][slot][v] * toy.temperature + toy.table[0][v][state]).exp();
-    unit(0) / (0..toy.relations()).map(unit).sum::<f64>()
-}
+/// Four relations (EMPTY and three positive ones).
+fn toy(seed: u64, soft: bool) -> Toy { Toy::random(seed, 2, 4, 2, 4, 2, soft) }
 
 /// The toy's law of whole sequences given `e`, soft evidence under `c`.
 fn law(toy: &Toy, e: &ChainEvidence, c: &ChainEvidence) -> Vec<(Vec<Tuple>, f64)> {
@@ -56,12 +49,12 @@ fn revealed() -> ChainEvidence {
     e
 }
 
-/// C1-a: the base joint and every per-state relation leaf sum to one at γ ∈ {0.1, 0.5}; the device
-/// matches enumeration with hidden and revealed evidence.
-fn split_presence_is_normalised(device: &Device) {
-    for temperature in [0.1, 0.5] { for soft in [false, true] {
-        let toy = toy(1071, soft, temperature);
-        let what = format!("gamma {temperature} soft {soft}");
+/// The base joint and every per-state relation leaf sum to one; the device matches enumeration
+/// with hidden and revealed evidence.
+fn relation_leaf_is_normalised(device: &Device) {
+    for soft in [false, true] {
+        let toy = toy(1071, soft);
+        let what = format!("soft {soft}");
         near(toy.sequences().iter().map(|s| toy.tree_probability(s)).sum(), 1.0, 1e-12, &format!("{what}: enumerated joint"));
         for slot in 0..toy.slots { for state in 0..toy.states {
             near((0..toy.relations()).map(|v| toy.leaf(slot, 0, state, v)).sum(), 1.0, 1e-12, &format!("{what}: oracle leaf {slot} {state}"));
@@ -69,7 +62,7 @@ fn split_presence_is_normalised(device: &Device) {
         let call = toy.call(device);
         let hidden = ChainEvidence::hidden(2);
         if !soft {
-            // Device leaves: the positive branch's mass log(1 − P₁(E|s)) and the EMPTY leaf sum to one per state.
+            // Device leaves: the positive branch's mass log(1 − P(E|s)) and the EMPTY leaf sum to one per state.
             let inputs = call.inputs(&[hidden.clone()], &[hidden.clone()]);
             let (positive, empty) = (host(inputs.leaves[RELATION].clone()), host(inputs.empty.clone()));
             for slot in 0..toy.slots { for state in 0..toy.states {
@@ -81,15 +74,7 @@ fn split_presence_is_normalised(device: &Device) {
             near(host(call.log_evidence(&[e.clone()]))[0], toy.tree_log_mass(&e, &e), 3e-5, &format!("{what}: log evidence"));
             marginals_match(&call, &toy, &e, &what);
         }
-    }}
-}
-
-/// Run `f` with the relation leaf as it was before the split (`TEMPERED_PRESENCE`).
-fn tempered<T>(reference: bool, f: impl FnOnce() -> T) -> T {
-    TEMPERED_PRESENCE.with(|flag| flag.set(reference));
-    let result = f();
-    TEMPERED_PRESENCE.with(|flag| flag.set(false));
-    result
+    }
 }
 
 /// Evidence lists that reach the plain chain and every slot-program path: revealed fields, a
@@ -131,69 +116,6 @@ fn gradients(call: &ChainCall, targets: &[ChainEvidence], conditions: &[ChainEvi
         for field in 0..CHAIN_FIELDS { out.push((format!("soft {field}"), host(v.values[field].grad(&grads).unwrap()))); }
     }
     out
-}
-
-/// C1-b: at γ = 1 leaves, marginals, draws under fixed uniforms, likelihoods and derivatives
-/// equal those of the relation leaf before the split, at 1e-6.
-fn split_presence_equals_tempered_presence_at_temperature_one(device: &Device) {
-    let toy = toy(1072, true, 1.0);
-    let (targets, conditions) = cases();
-    let call = toy.call_repeated(device, targets.len());
-    let run = |reference: bool| tempered(reference, || {
-        let inputs = call.inputs(&targets, &conditions);
-        let mut tensors: Vec<(String, Vec<f64>)> = (0..CHAIN_FIELDS).map(|f| (format!("leaf {f}"), host(inputs.leaves[f].clone()))).collect();
-        tensors.push(("empty leaf".into(), host(inputs.empty.clone())));
-        let marginal = call.marginals(&conditions);
-        tensors.push(("relation marginal".into(), host(marginal.relation)));
-        for (f, t) in marginal.endpoints.into_iter().enumerate() { tensors.push((format!("endpoint marginal {f}"), host(t))); }
-        tensors.push(("log evidence".into(), host(call.log_evidence(&conditions))));
-        tensors.push(("event nll".into(), host(call.event_nll(&targets, &conditions))));
-        let autodiff = toy.call_repeated(&device.clone().autodiff(), targets.len());
-        tensors.extend(gradients(&autodiff, &targets, &conditions));
-        let pass = call.condition_pass(&conditions);
-        let draws = (0..16).map(|seed| call.sample(&pass, &ChainUniforms::from_seed(seed, call.documents())).documents
-            .into_iter().map(|d| d.facts).collect::<Vec<_>>()).collect::<Vec<_>>();
-        (tensors, draws)
-    });
-    let (split, split_draws) = run(false);
-    let (reference, reference_draws) = run(true);
-    for ((name, a), (_, b)) in split.iter().zip(&reference) {
-        assert_eq!(a.len(), b.len(), "{name}");
-        for (index, (a, b)) in a.iter().zip(b).enumerate() { near(*a, *b, 1e-6 * b.abs().max(1.0), &format!("{name}[{index}]")); }
-    }
-    assert_eq!(split_draws, reference_draws, "draws under the same uniforms");
-}
-
-/// C1-c: at γ = 0.1 the EMPTY leaf is P₁(E|s) per state; all hidden without soft evidence, each
-/// slot's P(EMPTY) is the temperature-1 marginal; with revealed fields both match enumeration.
-/// The leaf before the split gives a different EMPTY marginal there (the check can fail).
-fn split_presence_is_the_temperature_one_split(device: &Device) {
-    for soft in [false, true] {
-        let toy = toy(1073, soft, 0.1);
-        let call = toy.call(device);
-        let hidden = ChainEvidence::hidden(2);
-        let empty = host(call.inputs(&[hidden.clone()], &[hidden.clone()]).empty);
-        if !soft {
-            for slot in 0..toy.slots { for state in 0..toy.states {
-                near(empty[slot * toy.states + state].exp(), unit_empty(&toy, slot, state), 1e-6, &format!("P(E|s) slot {slot} state {state}"));
-            }}
-            let split = host(call.marginals(&[hidden.clone()]).empty);
-            let unit = host(call.untempered().marginals(&[hidden.clone()]).empty);
-            let reference = tempered(true, || host(call.marginals(&[hidden.clone()]).empty));
-            // The same toy at temperature 1 (every potential read as log ψ), enumerated.
-            let mut unit_toy = toy.clone().at_temperature(1.0);
-            unit_toy.potential = toy.potential.clone().map(|rows| rows.into_iter().map(|row| row.into_iter().map(|v| v * toy.temperature).collect()).collect());
-            let unit_law = law(&unit_toy, &hidden, &hidden);
-            for slot in 0..toy.slots {
-                let expected = unit_law.iter().filter(|(s, _)| s[slot][0] == 0).map(|(_, p)| p).sum::<f64>();
-                near(split[slot], expected, 3e-5, &format!("all hidden: EMPTY {slot} against the enumerated temperature-1 law"));
-                near(split[slot], unit[slot], 1e-6, &format!("all hidden: EMPTY {slot} against the call at temperature 1"));
-                assert!((reference[slot] - split[slot]).abs() > 1e-3, "slot {slot}: tempered presence {} is not distinguished from {}", reference[slot], split[slot]);
-            }
-        }
-        marginals_match(&call, &toy, &revealed(), &format!("revealed, soft {soft}"));
-        marginals_match(&call, &toy, &hidden, &format!("hidden, soft {soft}"));
-    }
 }
 
 /// The device gradients of `targets | conditions` (one document each) against central
@@ -238,12 +160,12 @@ fn gradients_match_enumeration(device: &Device, toy: &Toy, targets: &[ChainEvide
     }
 }
 
-/// C1-d: event-NLL derivatives at γ = 0.3 (plain chain and slot programs: checked negatives and
-/// supplied mentions) equal central differences of the independent enumeration.
-fn split_presence_gradients_match_enumeration(device: &Device) {
+/// Event-NLL derivatives (plain chain and slot programs: checked negatives and supplied
+/// mentions) equal central differences of the independent enumeration.
+fn relation_leaf_gradients_match_enumeration(device: &Device) {
     let (targets, conditions) = cases();
     for soft in [false, true] {
-        gradients_match_enumeration(device, &toy(1074, soft, 0.3), &targets, &conditions, &format!("gamma 0.3 soft {soft}"));
+        gradients_match_enumeration(device, &toy(1074, soft), &targets, &conditions, &format!("soft {soft}"));
     }
 }
 
@@ -257,27 +179,15 @@ fn first_slot(toy: &Toy) -> Toy {
     one
 }
 
-/// C1-e: a real slot whose only legal relation is EMPTY beside a mixed-support slot, and a
-/// padded slot. Its base EMPTY mass is one and its positive mass zero, with no NaN anywhere; at
-/// γ = 1 it equals the leaf before the split; at γ = 0.3 conditional probabilities, relation
-/// posteriors and the potential, table and soft-evidence derivatives each equal enumeration.
-fn split_presence_on_empty_only_support(device: &Device) {
+/// A real slot whose only legal relation is EMPTY beside a mixed-support slot, and a padded slot.
+/// Its EMPTY mass is one and its positive mass zero, with no NaN anywhere; conditional
+/// probabilities, relation posteriors and the potential, table and soft-evidence derivatives each
+/// equal enumeration.
+fn relation_leaf_on_empty_only_support(device: &Device) {
     for soft in [false, true] {
-        let base = toy(1075, soft, 1.0);
-        let mut only = base.clone();
+        let mut only = toy(1075, soft);
         for value in 1..only.relations() { only.potential[0][1][value] = f64::NEG_INFINITY; }
-        // γ = 1: the split equals the leaf before it.
         let hidden = ChainEvidence::hidden(2);
-        let call = only.call(device);
-        let at_one = |reference: bool| tempered(reference, || {
-            let inputs = call.inputs(&[hidden.clone()], &[hidden.clone()]);
-            let marginal = call.marginals(&[hidden.clone()]);
-            [host(inputs.leaves[RELATION].clone()), host(inputs.empty.clone()), host(marginal.relation), host(call.log_evidence(&[hidden.clone()]))]
-        });
-        for (a, b) in at_one(false).iter().zip(&at_one(true)) {
-            for (x, y) in a.iter().zip(b) { near(*x, *y, 1e-6 * y.abs().max(1.0), "EMPTY-only support at gamma 1"); }
-        }
-        let only = only.at_temperature(0.3);
         let call = only.call(device);
         let inputs = call.inputs(&[hidden.clone()], &[hidden.clone()]);
         let (positive, empty) = (host(inputs.leaves[RELATION].clone()), host(inputs.empty.clone()));
@@ -321,49 +231,19 @@ fn split_presence_on_empty_only_support(device: &Device) {
 }
 
 #[test]
-fn split_presence_is_normalised_cpu() { split_presence_is_normalised(&Device::ndarray()); }
+fn relation_leaf_is_normalised_cpu() { relation_leaf_is_normalised(&Device::ndarray()); }
 #[test]
-fn split_presence_equals_tempered_presence_at_temperature_one_cpu() { split_presence_equals_tempered_presence_at_temperature_one(&Device::ndarray()); }
+fn relation_leaf_gradients_match_enumeration_cpu() { relation_leaf_gradients_match_enumeration(&Device::ndarray()); }
 #[test]
-fn split_presence_is_the_temperature_one_split_cpu() { split_presence_is_the_temperature_one_split(&Device::ndarray()); }
-#[test]
-fn split_presence_gradients_match_enumeration_cpu() { split_presence_gradients_match_enumeration(&Device::ndarray()); }
-#[test]
-fn split_presence_on_empty_only_support_cpu() { split_presence_on_empty_only_support(&Device::ndarray()); }
+fn relation_leaf_on_empty_only_support_cpu() { relation_leaf_on_empty_only_support(&Device::ndarray()); }
 
 fn gpu() -> Device { assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1")); dre_core::gpu_device() }
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn split_presence_is_normalised_gpu() { split_presence_is_normalised(&gpu()); }
+fn relation_leaf_is_normalised_gpu() { relation_leaf_is_normalised(&gpu()); }
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn split_presence_equals_tempered_presence_at_temperature_one_gpu() { split_presence_equals_tempered_presence_at_temperature_one(&gpu()); }
+fn relation_leaf_gradients_match_enumeration_gpu() { relation_leaf_gradients_match_enumeration(&gpu()); }
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn split_presence_is_the_temperature_one_split_gpu() { split_presence_is_the_temperature_one_split(&gpu()); }
-#[test]
-#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn split_presence_gradients_match_enumeration_gpu() { split_presence_gradients_match_enumeration(&gpu()); }
-#[test]
-#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
-fn split_presence_on_empty_only_support_gpu() { split_presence_on_empty_only_support(&gpu()); }
-
-#[test]
-fn unit_temperature_single_total_matches_split_with_empty_only_support_cpu() {
-    let device=Device::ndarray();
-    let mut toy=toy(1072,true,1.0);
-    toy.potential[RELATION][1][1..].fill(f64::NEG_INFINITY);
-    let call=toy.call(&device);
-    let condition=vec![ChainEvidence::hidden(2)];
-    let bank=call.bank(&condition,RELATION);
-    let scores=&bank.potential;
-    let table=&bank.table;
-    let unit=crate::chain_log_product::log_product(scores.clone(),table.clone());
-    let positive=crate::chain_log_product::log_product(call.without_empty(scores.clone()),table.clone());
-    let shift=crate::chain_kernels::finite_shift(positive);
-    let split=shift.clone()-shift+unit.clone();
-    assert_eq!(host(bank.normaliser),host(split));
-    assert_eq!(host(bank.empty_normaliser.unwrap()),host(unit));
-    let marginal=call.marginals(&condition);
-    near(host(marginal.empty)[1],1.0,1e-6,"EMPTY-only slot");
-}
+fn relation_leaf_on_empty_only_support_gpu() { relation_leaf_on_empty_only_support(&gpu()); }

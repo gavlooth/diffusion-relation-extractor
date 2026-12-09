@@ -96,13 +96,13 @@ pub(crate) fn one_at_a_time(run:&mut GoldLikelihoodRun,call:usize,step:&TripletS
     let cost_positions=fact_positions(matched_aliases(&step.call,step.hidden.dims()[1],&evidence,document,&run.gold,
         step.call.marginals(&evidence))?,run.gold.len());
     let fixed=run.fixed.get_or_insert_with(||positions.clone());
-    let mut row_call=GoldCall{call,slots,decoding_temperature:step.call.temperature(),
+    let mut row_call=GoldCall{call,slots,
         decoding_law:"plain",
         decoding_condition:if actual_condition {"surviving_observations"} else {"supplied_only"},
         revealed_fields:slot_owners.iter()
         .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
         no_relation_label:state.no_relation,..Default::default()};
-    let unit=step.call.untempered();
+    let unit=&step.call;
     let mut empties=Vec::new();
     if slots>0 && !run.gold.is_empty() {
         let marginals=unit.marginals(&evidence);
@@ -188,15 +188,13 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
     let hidden=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
     let shown=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
         &[None,None,Some(gold[first].assignment(0))],&[[false;5],[false;5],[true;5]]).unwrap();
-    // A non-unit fixture temperature distinguishes the reference law from the tempered diagnostic.
-    let temperature=0.1f32;
     let mut steps=Vec::new();
     for (call,state) in [(1,&hidden),(2,&shown)] {
-        let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference,temperature).unwrap();
+        let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,state,&reference).unwrap();
         let before=run.queries.conditioning;
         let settled=if call==1 {None} else {Some(&mut partial)};
         run.measure_paired_with_actual_condition(settled,call,&step,state,0,None,false).unwrap();
-        assert_eq!(run.queries.conditioning-before,2,"one conditioned sweep per temperature");
+        assert_eq!(run.queries.conditioning-before,1,"one conditioned sweep when the decoding condition is the supplied one");
         steps.push((step,state));
     }
     let partial_call=&partial.result.calls[0];
@@ -236,10 +234,9 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
         let doc=&step.call.documents()[0];
         let raw=state.to_chain_evidence(std::slice::from_ref(doc)).pop().expect("single document");
         let evidence=vec![supplied_condition(raw,state,doc,step.hidden.dims()[1])];
-        let unit=step.call.untempered();
         for (target,fact) in call.targets.iter().zip(&gold) {
-            for (score,circuit) in [(target.fixed.as_ref().unwrap(),&unit),(target.decoding_fixed.as_ref().unwrap(),&step.call)] {
-                let expected=score_at(step,circuit,&evidence,0,fact,score.slot).unwrap();
+            for score in [target.fixed.as_ref().unwrap(),target.decoding_fixed.as_ref().unwrap()] {
+                let expected=score_at(step,&step.call,&evidence,0,fact,score.slot).unwrap();
                 assert!((score.log_p-expected.log_p).abs()<1e-4);
             }
         }
@@ -249,16 +246,14 @@ fn wave5a_gold_paired_two_sweeps_match_whole_chain_and_report_coverage_cpu(){
             .map(|position|position.map(|(slot,_)|slot)).collect::<Vec<_>>();
         assert_eq!(call.targets.iter().map(|target|target.cost_matched.as_ref().map(|score|score.slot)).collect::<Vec<_>>(),cost_matched);
         assert!(cost_matched[0].is_some()&&cost_matched[0]!=cost_matched[1],"one slot per fact");
-        // The saved law is the untempered one, at the same 1e-4, and differs from the tempered law by more.
-        assert_eq!(call.decoding_temperature,temperature);
+        // The saved law is the call's relation law, at the same 1e-4.
         let law=&call.first_slot_relation_law;
         let row=|relation:Tensor<3>|relation.into_data().convert::<f32>().to_vec::<f32>().expect("relation law")[..law.len()].to_vec();
-        let (untempered,tempered)=(row(step.call.untempered().marginals(&evidence).relation),row(step.call.marginals(&evidence).relation));
-        let largest=|other:&[f32]|law.iter().zip(other).map(|(a,b)|(a-b).abs()).fold(0f32,f32::max);
-        assert!(largest(&untempered)<1e-4,"saved law {law:?}, untempered {untempered:?}");
-        assert!(largest(&tempered)>1e-4,"saved law {law:?}, tempered {tempered:?}");
+        let expected=row(step.call.marginals(&evidence).relation);
+        let largest=law.iter().zip(&expected).map(|(a,b)|(a-b).abs()).fold(0f32,f32::max);
+        assert!(largest<1e-4,"saved law {law:?}, expected {expected:?}");
     }
-    let unit_step = head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference,1.0).unwrap();
+    let unit_step = head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&hidden,&reference).unwrap();
     let mut baseline = GoldLikelihoodRun { gold: gold.clone(), order: creation_order(gold.len(),PLACEMENT_SEED,key),
         key, fixed: None, result: DocumentGoldLikelihood::default(), queries: GoldQueries::default() };
     let mut actual = GoldLikelihoodRun { gold: gold.clone(), order: baseline.order.clone(), key, fixed: None,

@@ -71,7 +71,7 @@ fn wave4a_empty_document_rows_never_read_another_documents_slot_cpu() {
         transition_log_gates:float(vec![-0.5,0.5,1.0,0.0],[1,1,2,2],&device),
         initial_log_gates:float(vec![0.25,-0.75],[1,1,2],&device), virtual_evidence:None,
     };
-    let call=circuit.call(&context,&heads,0.5);
+    let call=circuit.call(&context,&heads);
     assert_eq!(call.counts,[0,1]);
     assert_eq!(host(call.initial_gates.clone()),[0.0,0.0,0.25,-0.75]);
     assert_eq!(&host(call.potentials[0].clone())[..2],&[f64::NEG_INFINITY;2]);
@@ -84,7 +84,7 @@ fn wave4a_empty_document_rows_never_read_another_documents_slot_cpu() {
 
     // Keep the physical head slot but remove its owner.
     context.slot_documents=Arc::new(vec![Arc::new(vec![None])]);
-    let empty=circuit.call(&context,&heads,0.5);
+    let empty=circuit.call(&context,&heads);
     assert_eq!(empty.dims(),(2,0,2));
     assert_eq!(empty.gates.dims(),[2,0,1,2,2]);
     assert_eq!(host(empty.log_evidence(&[ChainEvidence::hidden(0),ChainEvidence::hidden(0)])),[0.0,0.0]);
@@ -168,7 +168,7 @@ fn h152_circuit_alias_union_intersects_existing_evidence_and_matches_f64_gradien
 fn check_h152_alias_union(device: &Device) {
     use crate::chain_oracle::RawToy;
 
-    let toy = RawToy::new(0.65, false);
+    let toy = RawToy::new(false);
     let point = RawToy::point;
     let pair = |start, end| [point(start), point(end)];
     let mut evidence = ChainEvidence::hidden(1);
@@ -188,8 +188,8 @@ fn check_h152_alias_union(device: &Device) {
     let actual = host(logits[1].grad(&gradients).unwrap());
     let epsilon = 1e-5;
     for (offset, actual) in actual.into_iter().take(3).enumerate() {
-        let mut plus = RawToy::new(toy.temperature, false);
-        let mut minus = RawToy::new(toy.temperature, false);
+        let mut plus = RawToy::new(false);
+        let mut minus = RawToy::new(false);
         plus.byte_logits[1][offset] += epsilon;
         minus.byte_logits[1][offset] -= epsilon;
         close(actual, (mass(&plus).ln() - mass(&minus).ln()) / (2.0 * epsilon));
@@ -297,7 +297,7 @@ fn h158_ordered_pair_real_same_token_requires_positive_raw_width_cpu() {
     use crate::chain_oracle::RawToy;
     use crate::pointer::SourceToken;
 
-    let toy = RawToy::new(0.65, false);
+    let toy = RawToy::new(false);
     let (mut call, _) = toy.call(&device());
     let token = SourceToken { document: 0, start: 7, end: 9, valid_offsets: vec![0, 1, 2] };
     call.endpoint_order = Some(EndpointOrder::new(Arc::new(vec![Arc::new(vec![Some(token)])]), vec![(0, 0, 0)]));
@@ -319,7 +319,7 @@ fn wave5a_ordered_pair_partitions_and_adjoints_match_f64_cpu() {
     use std::sync::Arc;
     use crate::{chain_oracle::RawToy, pointer::SourceToken};
 
-    let toy = RawToy::new(0.65, true);
+    let toy = RawToy::new(true);
     let mut condition = ChainEvidence::hidden(1);
     condition.ordered_endpoints = true;
     condition.slot_absent = vec![vec![TupleSet {
@@ -474,7 +474,7 @@ fn h158_streaming_ordered_pair_packed_aliases_match_explicit_unions_cpu() {
             initial_log_gates: input([1, 3, 2], 0.8),
             virtual_evidence: None,
         };
-        let call = circuit.call_with_slot_hidden(&context, &heads, 0.65, &input([1, 3, 4], 1.1));
+        let call = circuit.call_with_slot_hidden(&context, &heads, &input([1, 3, 4], 1.1));
         let partition = call.log_evidence(condition);
         let nll = call.event_nll(&target, condition);
         let query = |slot: usize, field: usize| {
@@ -532,7 +532,7 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
     target[1].fields[0][4]=FieldEvidence::EndpointValues(vec![point(3,1),point(4,0)]);
     let mut forward = condition.clone();
     forward[0].fields[1][RELATION] = values(&[1]);
-    let run=|dense:bool, paired:bool, gamma:f32| {
+    let run=|dense:bool, paired:bool| {
         let context=SourcePointerContext::new(&plan,input([1,5,4],0.7),&source,Tensor::zeros([4],&device)).unwrap();
         let reference=FieldReference::new(&plan,&context).unwrap();
         let factors:[_;4]=std::array::from_fn(|f|input([1,3,reference.maximum_support()],f as f32+0.9));
@@ -549,7 +549,7 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
             initial_log_gates:input([1,3,2],0.8),
             virtual_evidence:Some(FieldLogFactors {relation:input([1,3,3],0.4),endpoints:reference.alias_factors(factors.clone())}),
         };
-        let mut call=circuit.call(&context,&heads,gamma);
+        let mut call=circuit.call(&context,&heads);
         if dense {
             let [documents,slots,tokens,bytes]=call.byte_dims(0);
             let support=reference.maximum_support();
@@ -603,32 +603,30 @@ fn sparse_alias_factors_match_dense_laws_and_gradients_cpu() {
         gd.push(host(byte_source.grad(&grads).unwrap()));
         (laws,gd)
     };
-    for gamma in [1.0,0.37] {
-        let (sparse, sparse_grad)=run(false,false,gamma);
-        let (dense, dense_grad)=run(true,false,gamma);
+    let (sparse, sparse_grad)=run(false,false);
+    let (dense, dense_grad)=run(true,false);
+    assert_eq!(sparse.len(), dense.len());
+    for (sparse, dense) in sparse.iter().zip(&dense) {
         assert_eq!(sparse.len(), dense.len());
-        for (sparse, dense) in sparse.iter().zip(&dense) {
-            assert_eq!(sparse.len(), dense.len());
-            for (&sparse, &dense) in sparse.iter().zip(dense) {
-                if sparse != dense { close(sparse, dense); }
-            }
+        for (&sparse, &dense) in sparse.iter().zip(dense) {
+            if sparse != dense { close(sparse, dense); }
         }
-        let (paired, paired_grad) = run(false,true,gamma);
+    }
+    let (paired, paired_grad) = run(false,true);
+    assert_eq!(paired.len(), sparse.len());
+    for (paired, sparse) in paired.iter().zip(&sparse) {
         assert_eq!(paired.len(), sparse.len());
-        for (paired, sparse) in paired.iter().zip(&sparse) {
-            assert_eq!(paired.len(), sparse.len());
-            for (&paired, &sparse) in paired.iter().zip(sparse) {
-                if paired != sparse { close(paired, sparse); }
-            }
+        for (&paired, &sparse) in paired.iter().zip(sparse) {
+            if paired != sparse { close(paired, sparse); }
         }
-        for (reference, tolerance) in [(&dense_grad, 1e-6), (&paired_grad, 2e-6)] {
-            assert_eq!(sparse_grad.len(),reference.len());
-            for (field,(sparse,reference)) in sparse_grad.iter().zip(reference).enumerate() {
-                assert_eq!(sparse.len(),reference.len());
-                for (index,(&sparse,&reference)) in sparse.iter().zip(reference).enumerate() {
-                    assert!((sparse-reference).abs() <= tolerance,
-                        "gradient {field}[{index}] at gamma={gamma}: {sparse} vs {reference}");
-                }
+    }
+    for (reference, tolerance) in [(&dense_grad, 1e-6), (&paired_grad, 2e-6)] {
+        assert_eq!(sparse_grad.len(),reference.len());
+        for (field,(sparse,reference)) in sparse_grad.iter().zip(reference).enumerate() {
+            assert_eq!(sparse.len(),reference.len());
+            for (index,(&sparse,&reference)) in sparse.iter().zip(reference).enumerate() {
+                assert!((sparse-reference).abs() <= tolerance,
+                    "gradient {field}[{index}]: {sparse} vs {reference}");
             }
         }
     }
@@ -678,75 +676,73 @@ fn compact_endpoints_match_full_width_on_a_packed_row_cpu() {
         assert_eq!(a.len(),b.len());
         for (x,y) in a.into_iter().zip(b) { if x!=y { close(x,y); } }
     };
-    for gamma in [1.0,0.37] {
-        let run=|dense:bool,expected_width| {
-            let encoded=fixture([1,tokens,4],0.7);
-            let mut context=SourcePointerContext::new(&plan,encoded.clone(),&source,Tensor::zeros([4],&device)).unwrap();
-            let reference=FieldReference::new(&plan,&context).unwrap();
-            // The full-width oracle admits every source token into each table. The head's ordinary
-            // document mask still gives other documents zero mass, as in the original circuit layout.
-            if dense {context.document_ranges=Arc::new(vec![Arc::new(vec![(0,tokens-1);lengths.len()])]);}
-            let byte_classes=context.byte_classes;
-            let relation=fixture([1,slots,3],0.6);
-            let endpoint:[_;4]=std::array::from_fn(|f|fixture([1,slots,width],f as f32 + 0.2));
-            let byte_query=fixture([4,slots,byte_classes],0.1);
-            let byte_source=fixture([1,width,byte_classes],0.3);
-            let byte_factors:[_;4]=std::array::from_fn(|f| fixture([1,slots,reference.maximum_support()],f as f32+0.9));
-            let heads=HeadOutputs {
-                relations:fixture([1,3,4],2.2).reshape([3,4]),
-                relation_log_potential:relation.clone(),no_relation:0,
-                endpoint_log_potential:endpoint.each_ref().map(|t|t.clone().mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
-                byte_conditionals:ByteConditionals {queries:byte_query.clone(),source:byte_source.clone()},
-                transition_log_gates:fixture([1,slots,4],0.5).reshape([1,slots,2,2]),
-                initial_log_gates:fixture([1,slots,2],0.8),
-                virtual_evidence:Some(FieldLogFactors {relation:fixture([1,slots,3],0.4),
-                    endpoints:reference.alias_factors(byte_factors.clone())}),
-            };
-            let call=circuit.call(&context,&heads,gamma);
-            assert_eq!(call.tables[1].dims(),[lengths.len(),expected_width,4]);
-            assert_eq!(call.potentials[1].dims(),[lengths.len(),2,expected_width]);
-            assert_eq!(call.byte_dims(0),[lengths.len(),2,expected_width,byte_classes]);
-            let pass=call.condition_pass(&evidence);
-            let posterior=pass.canonical_marginals(&reference).unwrap();
-            let uniforms=ChainUniforms::from_seed(22,call.documents());
-            let draws=call.sample(&pass,&uniforms);
-            let proposals=call.proposal_log_probabilities(&pass,&draws);
-            let subset=call.documents_subset(&[0]);
-            assert_eq!(subset.tables[1].dims()[1],if dense{width}else{lengths[0]+1});
-            let subset_pass=subset.condition_pass(&evidence[..1]);
-            let subset_uniforms=ChainUniforms{documents:vec![uniforms.documents[0].clone()]};
-            assert_eq!(subset.sample(&subset_pass,&subset_uniforms).documents,[draws.documents[0].clone()]);
-            let query=SlotQuery{slot:0,evidence:target[0].fields[0].clone(),condition:evidence[0].fields[0].clone()};
-            let queries=call.slot_queries(&evidence,0,&[query.clone()],&[query]);
-            let value=host(call.log_evidence(&evidence));
-            let loss=call.event_nll(&target,&evidence);
-            let objective=host(loss.clone());
-            let grads=loss.sum().backward();
-            let mut gradient=vec![host(encoded.grad(&grads).unwrap()),host(relation.grad(&grads).unwrap()),
-                host(byte_query.grad(&grads).unwrap()),host(byte_source.grad(&grads).unwrap())];
-            for f in 0..4 {
-                gradient.push(host(endpoint[f].grad(&grads).unwrap()));
-                gradient.push(host(byte_factors[f].grad(&grads).unwrap()));
-                gradient.push(host(circuit.endpoint_projection[f].weight.grad(&grads).unwrap()));
-            }
-            (value,objective,posterior,draws,proposals,queries,gradient)
+    let run=|dense:bool,expected_width| {
+        let encoded=fixture([1,tokens,4],0.7);
+        let mut context=SourcePointerContext::new(&plan,encoded.clone(),&source,Tensor::zeros([4],&device)).unwrap();
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        // The full-width oracle admits every source token into each table. The head's ordinary
+        // document mask still gives other documents zero mass, as in the original circuit layout.
+        if dense {context.document_ranges=Arc::new(vec![Arc::new(vec![(0,tokens-1);lengths.len()])]);}
+        let byte_classes=context.byte_classes;
+        let relation=fixture([1,slots,3],0.6);
+        let endpoint:[_;4]=std::array::from_fn(|f|fixture([1,slots,width],f as f32 + 0.2));
+        let byte_query=fixture([4,slots,byte_classes],0.1);
+        let byte_source=fixture([1,width,byte_classes],0.3);
+        let byte_factors:[_;4]=std::array::from_fn(|f| fixture([1,slots,reference.maximum_support()],f as f32+0.9));
+        let heads=HeadOutputs {
+            relations:fixture([1,3,4],2.2).reshape([3,4]),
+            relation_log_potential:relation.clone(),no_relation:0,
+            endpoint_log_potential:endpoint.each_ref().map(|t|t.clone().mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
+            byte_conditionals:ByteConditionals {queries:byte_query.clone(),source:byte_source.clone()},
+            transition_log_gates:fixture([1,slots,4],0.5).reshape([1,slots,2,2]),
+            initial_log_gates:fixture([1,slots,2],0.8),
+            virtual_evidence:Some(FieldLogFactors {relation:fixture([1,slots,3],0.4),
+                endpoints:reference.alias_factors(byte_factors.clone())}),
         };
-        let (z,nll,marginal,draws,scores,queries,grad)=run(false,4);
-        let (full_z,full_nll,full_marginal,full_draws,full_scores,full_queries,full_grad)=run(true,width);
-        same(z,full_z);
-        same(nll,full_nll);
-        same(host(marginal.log_relation),host(full_marginal.log_relation));
-        for (a,b) in marginal.log_endpoints.into_iter().zip(full_marginal.log_endpoints) { same(host(a),host(b)); }
-        for (a,b) in marginal.log_aliases.into_iter().zip(full_marginal.log_aliases) { same(host(a),host(b)); }
-        assert_eq!(draws,full_draws);
-        for (a,b) in scores.into_iter().flatten().flatten().zip(full_scores.into_iter().flatten().flatten()) {
-            match (a,b) { (Some(a),Some(b))=>close(a,b), (None,None)=>(), _=>panic!("score masks differ") }
+        let call=circuit.call(&context,&heads);
+        assert_eq!(call.tables[1].dims(),[lengths.len(),expected_width,4]);
+        assert_eq!(call.potentials[1].dims(),[lengths.len(),2,expected_width]);
+        assert_eq!(call.byte_dims(0),[lengths.len(),2,expected_width,byte_classes]);
+        let pass=call.condition_pass(&evidence);
+        let posterior=pass.canonical_marginals(&reference).unwrap();
+        let uniforms=ChainUniforms::from_seed(22,call.documents());
+        let draws=call.sample(&pass,&uniforms);
+        let proposals=call.proposal_log_probabilities(&pass,&draws);
+        let subset=call.documents_subset(&[0]);
+        assert_eq!(subset.tables[1].dims()[1],if dense{width}else{lengths[0]+1});
+        let subset_pass=subset.condition_pass(&evidence[..1]);
+        let subset_uniforms=ChainUniforms{documents:vec![uniforms.documents[0].clone()]};
+        assert_eq!(subset.sample(&subset_pass,&subset_uniforms).documents,[draws.documents[0].clone()]);
+        let query=SlotQuery{slot:0,evidence:target[0].fields[0].clone(),condition:evidence[0].fields[0].clone()};
+        let queries=call.slot_queries(&evidence,0,&[query.clone()],&[query]);
+        let value=host(call.log_evidence(&evidence));
+        let loss=call.event_nll(&target,&evidence);
+        let objective=host(loss.clone());
+        let grads=loss.sum().backward();
+        let mut gradient=vec![host(encoded.grad(&grads).unwrap()),host(relation.grad(&grads).unwrap()),
+            host(byte_query.grad(&grads).unwrap()),host(byte_source.grad(&grads).unwrap())];
+        for f in 0..4 {
+            gradient.push(host(endpoint[f].grad(&grads).unwrap()));
+            gradient.push(host(byte_factors[f].grad(&grads).unwrap()));
+            gradient.push(host(circuit.endpoint_projection[f].weight.grad(&grads).unwrap()));
         }
-        same(queries.log_condition,full_queries.log_condition);
-        same(queries.log_evidence,full_queries.log_evidence);
-        for (a,b) in queries.relation.into_iter().zip(full_queries.relation) {same(a,b);}
-        for (a,b) in grad.into_iter().zip(full_grad) { same(a,b); }
+        (value,objective,posterior,draws,proposals,queries,gradient)
+    };
+    let (z,nll,marginal,draws,scores,queries,grad)=run(false,4);
+    let (full_z,full_nll,full_marginal,full_draws,full_scores,full_queries,full_grad)=run(true,width);
+    same(z,full_z);
+    same(nll,full_nll);
+    same(host(marginal.log_relation),host(full_marginal.log_relation));
+    for (a,b) in marginal.log_endpoints.into_iter().zip(full_marginal.log_endpoints) { same(host(a),host(b)); }
+    for (a,b) in marginal.log_aliases.into_iter().zip(full_marginal.log_aliases) { same(host(a),host(b)); }
+    assert_eq!(draws,full_draws);
+    for (a,b) in scores.into_iter().flatten().flatten().zip(full_scores.into_iter().flatten().flatten()) {
+        match (a,b) { (Some(a),Some(b))=>close(a,b), (None,None)=>(), _=>panic!("score masks differ") }
     }
+    same(queries.log_condition,full_queries.log_condition);
+    same(queries.log_evidence,full_queries.log_evidence);
+    for (a,b) in queries.relation.into_iter().zip(full_queries.relation) {same(a,b);}
+    for (a,b) in grad.into_iter().zip(full_grad) { same(a,b); }
 }
 
 #[test]
@@ -869,8 +865,8 @@ fn empty_preserves_the_relation_latent_instead_of_resetting_context(){
 #[test]
 fn raw_byte_joint_scores_and_probability_sums_match_independent_enumeration() {
     use crate::chain_oracle::RawToy;
-    for temperature in [1.0,0.65] {for soft in [false,true] {
-        let toy=RawToy::new(temperature,soft);let (call,_)=toy.call(&device());
+    for soft in [false,true] {
+        let toy=RawToy::new(soft);let (call,_)=toy.call(&device());
         let hidden=ChainEvidence::hidden(1);let denominator=toy.tree_mass(&hidden,&hidden);
         close(toy.tuples().iter().map(|tuple|toy.tree_probability(tuple)).sum(),1.0);
         let mut total=0.0;
@@ -888,15 +884,15 @@ fn raw_byte_joint_scores_and_probability_sums_match_independent_enumeration() {
         let a=host(call.event_nll(&[a],&[hidden.clone()]))[0];
         let b=host(call.event_nll(&[b],&[hidden]))[0];
         assert!((a-b).abs()>0.1,"raw byte positions must not collapse to their coarse token");
-    }}
+    }
 }
 
 #[test]
 fn raw_byte_canonical_conditioned_marginals_match_independent_enumeration() {
     use crate::chain_oracle::RawToy;
     let reference=RawToy::reference(&device());
-    for temperature in [1.0,0.65,1.4] {for soft in [false,true] {
-        let toy=RawToy::new(temperature,soft);let (call,_)=toy.call(&device());
+    for soft in [false,true] {
+        let toy=RawToy::new(soft);let (call,_)=toy.call(&device());
         for condition in RawToy::conditions() {
             let law=toy.tree_law(&condition);
             let actual=call.canonical_field_marginals(&[condition.clone()],&reference).unwrap();
@@ -923,13 +919,13 @@ fn raw_byte_canonical_conditioned_marginals_match_independent_enumeration() {
                 assert!(marginal[3]>=0.0);
             }
         }
-    }}
+    }
 }
 
 #[test]
 fn raw_byte_conditional_sampling_matches_independent_enumeration() {
     use crate::chain_oracle::RawToy;
-    let toy=RawToy::new(0.65,true);let (call,_)=toy.call(&device());
+    let toy=RawToy::new(true);let (call,_)=toy.call(&device());
     for condition in RawToy::conditions() {
         let law=toy.tree_law(&condition);let pass=call.condition_pass(&[condition.clone()]);
         let mut histograms=[[0usize;5];5];
