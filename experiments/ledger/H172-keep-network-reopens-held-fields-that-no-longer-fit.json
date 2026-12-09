@@ -1,0 +1,93 @@
+{
+  "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
+  "created": "2026-12-09T23:35:00Z",
+  "status": "registered",
+  "claim": "A kept field stays kept unless the circuit's revision happens to sample a replacement it scores higher. On the H169 47-document trace 1,976 of 6,170 reads of slots that already hold something (1,783 distinct slots) hold values that fit no labelled fact, although the revision remasks 8,167 fields over the same calls; reopening one held field would make 1,041 of them fit again (the relation in 607), two fields 880. A reopen output of the keep network, trained to name the held field whose removal makes the held values fit a labelled fact, hides those fields again so the next calls can redraw them: fewer slots end on values that fit no fact, and kept sets are right together more often.",
+  "mechanism": "ADDITION TO THE KEEP NETWORK (extra adaptation of H165/H168; the keep decision of H171, the labels of H169, the circuit's own revision of H163, the last call and the circuit are unchanged). S2 Algorithm 3 commits or defers hidden positions and does not remask; D2 and D5 require predicted fields to stay revisable, and the owner listed learned remasking as owed. No property D1-D10 is weakened: reopening only returns an unsupplied kept field to the hidden state, the circuit draws its next value, the last call completes every slot as today, and the same rule runs in training rollouts and extraction. (1) Five reopen logits from the keep network's decision features, output layer zero at the start, so a fresh network reopens nothing. On every ordinary call each slot that holds an unsupplied field is read (also when it has no offered field); a held unsupplied field with a positive reopen logit is hidden again before the call's draw, its slot's recurrent state is kept, and its previous-decision input records the reopening. (2) Label, a fixed function of the state and the labelled facts: if the slot's held values agree together with a labelled fact, every held field is labelled keep (0). Otherwise the label names the smallest set of held unsupplied fields whose removal leaves held values that agree with a labelled fact (ties: the set whose values the circuit scores lowest, by the log probabilities of the held values alone that the call already computes; then the smaller mask); those fields are labelled reopen (1), the others 0. Slots of partly labelled documents give no example. (3) Loss: binary cross-entropy in the form of keep_loss over held unsupplied fields, added to the keep losses with the same per-labelled-field normalisation. (4) Model identity v28; migration from v27 adds the output layer at zero.",
+  "retired_mechanisms": [],
+  "code_facts": [
+    "src/extract/coupled.rs:65 on: the H163 revision scores held scopes, samples a replacement for the most surprising one per document and remasks only when the replacement's joint probability is higher; `remasked` in the reveal trace records those.",
+    "crates/dre-relations/src/triplet_head.rs KeepNetwork::step_with: `decided` feeds decision_output and the set check (H171); only slots with an offered field are read today (src/extract/coupled.rs, the loop that builds keep_slots).",
+    "src/train/production_triplet.rs: right_together and agrees_with_fact give agreement of a set of shown values with the labelled facts, aliases and relation domains included; KeepExamples::record labels offered fields only.",
+    "src/reverse.rs CoupledMarks: a committed field's reveal is stored per slot and can be returned to hidden by the revision path."
+  ],
+  "prior_evidence": "Offline on the H169 47-document trace (session report 2026-12-09 20:55 UTC): 1,976 reads on held values that fit no fact; one reopened field repairs 1,041, two 880, more 55. H171 on three documents: 276 of 751 kept sets wrong together, 86 of them with a right part, so most remaining wrong sets sit on wrong held values. Codex wave 2 (.agents/codex-wave2.md) ranks this first of the remaining design items.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision": null,
+  "confounders": [
+    "A reopened field is redrawn by the same circuit and may come back the same; the share of reopened fields that return with a different value, and with a right one, is reported.",
+    "Reopening can lengthen trajectories; calls per trajectory and seconds are reported beside H171.",
+    "Three documents; intervals from the bootstrap over 12 trajectories are about ten points. A better point estimate whose interval includes zero is unresolved, not a failure.",
+    "The trace bound counts only slots that kept a field on the call."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 5,
+      "cost_basis": "Cost before build, random tensors on the GPU host: the keep call when every slot holding a field is read as well (11 x 256 and 188 x 256 slots) beside H171's 0.407 s keep side and 0.833 s keep call; the loss with gradient through 21 and 43 calls beside 2.89 s and 5.92 s. Reported with peak memory; admitted when the keep side at 11 x 256 stays within the 0.537 s admitted for H165.",
+      "purpose": "Cost admission.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 15,
+      "cost_basis": "keep_fit from fresh keep-network weights on the step-12080 bundle migrated to v28, H169's documents and arguments, 12-minute wall limit; the three-document run on the saved copy; the scorer. Nothing on more than three documents.",
+      "purpose": "The stage metric is 1 only when, on the three documents, the share of slot reads whose held values fit no labelled fact is at or above H171's on the same documents (computed from H171's saved trace by the same script) with the 95% interval of the difference (bootstrap over trajectories) wholly at or above zero; else 0; the control holds 0. Reported: reopened fields, how many were on values that fit no fact, how many came back different and right, kept sets right together and by size, share on the last call, calls per trajectory, TP and FP, beside H171.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-1/fixed.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/test-1/three-documents-verdict.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:held_values_fit_no_fact_as_often",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": ""
+  }
+}
