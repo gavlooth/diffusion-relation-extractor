@@ -147,8 +147,9 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (one,_)=frame(1);
     state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
     let content=step(&one,&device,false,2,4);
-    let (_,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,&mut rng,revisions).unwrap();
+    let (report,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,&mut rng,revisions).unwrap();
     assert_eq!(draw.len(),1);
+    assert!(report.offered>0&&report.committed.is_empty(),"a fresh network sees offers and keeps nothing");
     assert_eq!(one.reference.logical_slot(0),Some(0));
     let opening=one_opening(&content,birth.next_level,3,7,1,&host).unwrap();
     assert_eq!(opening.decision.openings,2,"the second call opens a registered multi-slot batch");
@@ -399,7 +400,7 @@ fn reading_keep(hidden:usize,device:&Device)->dre_relations::triplet_head::KeepN
 /// different states of the same slot change its keep logits, and leave the circuit's joint draw
 /// and its scores unchanged.
 #[test]
-fn the_keep_state_changes_the_decision_and_nothing_the_circuit_draws_cpu() {
+fn the_keep_state_changes_field_logits_and_nothing_the_circuit_draws_cpu() {
     use dre_relations::triplet_head::KEEP_WIDTH;
     let (frame,device)=frame(2);
     let pre=step(&frame,&device,false,0,2);
@@ -464,12 +465,18 @@ fn a_slot_reads_the_state_its_previous_call_stored_and_a_newborn_the_initial_vec
     let call=second.keep.expect("the second call reads the keep network");
     let previous=call.slots.iter().map(|slot|(slot.slot==0).then_some(stored.as_slice())).collect::<Vec<_>>();
     assert!(call.slots.iter().any(|slot|slot.slot==0)&&call.slots.iter().any(|slot|slot.slot>0),"the old slot and the newborns are read");
-    let expected=keep.step(call.inputs.clone(),keep.previous_states(&previous),&vec![0;previous.len()]).logits;
-    let expected=expected.into_data().try_to_vec_as::<f32>().unwrap();
+    let state_before=keep.previous_states(&previous);
+    let replay=keep.step(call.inputs.clone(),state_before.clone(),&vec![0;previous.len()]);
+    let expected=replay.logits.clone().into_data().try_to_vec_as::<f32>().unwrap();
     for (slot,logits) in call.slots.iter().zip(expected.chunks_exact(CHAIN_FIELDS)) {
         for (field,logit) in slot.logits.iter().enumerate() {
             if let Some(logit)=logit {assert!((logit-logits[field]).abs()<1e-5,"slot {} field {field}: {logit} against {}",slot.slot,logits[field]);}
         }
+    }
+    let rows=Tensor::<1,Int>::from_data(TensorData::new((0..previous.len() as i32).collect::<Vec<_>>(),[previous.len()]),&device);
+    let replayed=replay.store_states(state_before,rows).into_data().try_to_vec_as::<f32>().unwrap();
+    for (slot,state) in call.slots.iter().zip(replayed.chunks_exact(dre_relations::triplet_head::KEEP_WIDTH)) {
+        assert_eq!(host.keep.state(slot.slot).unwrap(),state,"slot {} stores the replayed state",slot.slot);
     }
     assert_ne!(host.keep.state(0).unwrap(),stored.as_slice(),"the old slot's state is updated");
     assert!(host.keep.state(1).is_some()&&host.keep.state(2).is_some(),"the newborns store theirs");

@@ -35,7 +35,7 @@ struct TerminalSnapshot {
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::triplet::indexed_uniform;
-use dre_relations::triplet_head::{CountPriorInput,KEEP_WIDTH,KeepNetwork,TripletSourceCache,keep_loss};
+use dre_relations::triplet_head::{CountPriorInput,KEEP_WIDTH,KeepNetwork,KeepStep,TripletSourceCache,keep_loss,offered_field_mask};
 use dre_relations::{SlotPlan,SlotTensors};
 
 /// Indexed streams (`indexed_uniform` channels).
@@ -670,7 +670,7 @@ fn right_together(state:&MaskedState,owner:usize,gold:&[GoldTriplet],values:&[us
 /// mask and whether another right-together subset has its size. Held values that agree with no
 /// fact make no set right and give the empty set.
 fn keep_target(right:u32,alone:&[Option<f32>;CHAIN_FIELDS])->(usize,bool) {
-    let offered=offered_mask(alone);
+    let offered=offered_field_mask(alone);
     let sets=||(0..1usize<<CHAIN_FIELDS).filter(move |&mask|mask&!offered==0&&right>>mask&1==1);
     let Some(most)=sets().map(usize::count_ones).max() else {return (0,false)};
     let sum=|mask:usize|(0..CHAIN_FIELDS).filter(|field|mask>>field&1==1).filter_map(|field|alone[field]).map(f64::from).sum::<f64>();
@@ -681,9 +681,79 @@ fn keep_target(right:u32,alone:&[Option<f32>;CHAIN_FIELDS])->(usize,bool) {
     (target,count>1)
 }
 
-/// Bit `f` set for each field `f` with a value.
-fn offered_mask<T>(fields:&[Option<T>;CHAIN_FIELDS])->usize {
-    (0..CHAIN_FIELDS).filter(|&field|fields[field].is_some()).fold(0,|mask,field|mask|1<<field)
+/// Bit `mask` of `right` is the label for the nonempty subset `mask` of `offered`.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct KeepSetLabels {
+    pub offered:usize,
+    right:u32,
+}
+
+impl KeepSetLabels {
+    pub(crate) fn is_right(self,mask:usize)->bool { self.right>>mask&1!=0 }
+
+    fn subsets(self)->impl Iterator<Item=(usize,bool)> {
+        std::iter::successors((self.offered!=0).then_some(self.offered),move |&mask|{
+            let next=(mask-1)&self.offered;
+            (next!=0).then_some(next)
+        }).map(move |mask|(mask,self.is_right(mask)))
+    }
+
+    /// The number of set examples of the slot: every nonempty subset of its offered fields, none
+    /// with one offered field (there the field's own label is the set's, and the field logit decides).
+    fn count(self)->usize { if self.offered.count_ones()<2 {0} else {(1<<self.offered.count_ones())-1} }
+}
+
+/// Fit diagnostics. Each slot has equal weight in the subset label rate.
+#[derive(Default)]
+pub(crate) struct KeepSetCounts {
+    pub slots:usize,
+    /// The offered fields of the slots with set examples: the total weight of their set losses.
+    pub offered:usize,
+    pub subsets:usize,
+    pub right_share_sum:f64,
+    pub prefixes:usize,
+    pub right_prefixes:usize,
+    pub prefix_loss_sum:f64,
+    pub kept_by_size:[usize;CHAIN_FIELDS],
+    pub right_kept_by_size:[usize;CHAIN_FIELDS],
+}
+
+impl KeepSetCounts {
+    fn record(&mut self,labels:KeepSetLabels,kept:usize,prefixes:&[(usize,f32)]) {
+        let subsets=labels.count();
+        if subsets!=0 {
+            self.slots+=1;
+            self.offered+=labels.offered.count_ones() as usize;
+            self.subsets+=subsets;
+            self.right_share_sum+=labels.subsets().filter(|&(_,right)|right).count() as f64/subsets as f64;
+        }
+        for &(mask,logit) in prefixes {
+            let right=labels.is_right(mask);
+            let wrong_logit=if right {-f64::from(logit)} else {f64::from(logit)};
+            self.prefixes+=1;
+            self.right_prefixes+=usize::from(right);
+            self.prefix_loss_sum+=wrong_logit.max(0.0)+(-wrong_logit.abs()).exp().ln_1p();
+        }
+        if kept!=0 {
+            let size=kept.count_ones() as usize-1;
+            self.kept_by_size[size]+=1;
+            self.right_kept_by_size[size]+=usize::from(labels.is_right(kept));
+        }
+    }
+
+    fn add(&mut self,other:Self) {
+        self.slots+=other.slots;
+        self.offered+=other.offered;
+        self.subsets+=other.subsets;
+        self.right_share_sum+=other.right_share_sum;
+        self.prefixes+=other.prefixes;
+        self.right_prefixes+=other.right_prefixes;
+        self.prefix_loss_sum+=other.prefix_loss_sum;
+        for size in 0..CHAIN_FIELDS {
+            self.kept_by_size[size]+=other.kept_by_size[size];
+            self.right_kept_by_size[size]+=other.right_kept_by_size[size];
+        }
+    }
 }
 
 /// One call of one trajectory as the keep network read it: the slots it read (creation indices,
@@ -695,6 +765,38 @@ pub(crate) struct KeepRecord {
     /// Row-major `[N,5]`: 1 where the field's label says right (`KeepExamples::record`); 1 where the label is known.
     pub(crate) labels:Vec<f32>,
     pub(crate) known:Vec<f32>,
+    pub(crate) sets:Vec<KeepSetLabels>,
+}
+
+pub(crate) struct KeepLoss {
+    pub fields:Tensor<1>,
+    pub sets:Tensor<1>,
+}
+
+impl KeepLoss {
+    pub(crate) fn total(self)->Tensor<1> { self.fields+self.sets }
+}
+
+fn keep_set_loss(network:&KeepNetwork,read:&KeepStep,sets:&[KeepSetLabels])->Tensor<1> {
+    let device=read.logits.device();
+    let count=sets.iter().map(|sets|sets.count()).sum();
+    if count==0 {return Tensor::zeros([1],&device);}
+    let (mut candidates,mut labels,mut weights)=(Vec::with_capacity(count),Vec::with_capacity(count),Vec::with_capacity(count));
+    for (row,&sets) in sets.iter().enumerate() {
+        let subsets=sets.count();
+        if subsets==0 {continue;}
+        // Per slot the mean over its subsets times its number of offered fields, so the set output
+        // weighs as much per slot as the field output.
+        let weight=sets.offered.count_ones() as f32/subsets as f32;
+        for (mask,right) in sets.subsets() {
+            candidates.push((row,mask));
+            labels.push(if right {1.0} else {0.0});
+            weights.push(weight);
+        }
+    }
+    let shape=[count,1];
+    let tensor=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,shape),&device);
+    keep_loss(network.check_sets(read,&candidates),tensor(labels),tensor(weights))
 }
 
 /// The keep network's examples of one objective call (H165): the ordered calls of each
@@ -715,6 +817,7 @@ pub(crate) struct KeepExamples {
     by_row:BTreeMap<usize,usize>,
     rows:usize,
     pub counts:KeepCounts,
+    pub sets:KeepSetCounts,
     /// A hash of what was recorded, call by call: per labelled slot read its exposure row, slot,
     /// drawn values, offered and kept fields and labels. Two builds that drew the same trajectories
     /// with the same decisions and labels give the same hash, whatever their keep inputs.
@@ -738,40 +841,46 @@ impl KeepExamples {
         drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
         let mut placements:Vec<Option<Vec<Option<(usize,usize)>>>>=vec![None;rows.len()];
         let mut taken=Vec::new();
-        // Per call row with a labelled slot: the row, its slots, labels and known flags.
-        let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>)>=Vec::new();
+        // Per call row with a labelled slot: the row, its slots and their labels.
+        let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>,Vec<KeepSetLabels>)>=Vec::new();
         for (index,slot) in call.slots.iter().enumerate() {
             let (doc,owners,_)=&rows[slot.row];
-            let kept=(0..CHAIN_FIELDS).filter(|&field|slot.logits[field].is_some_and(|logit|logit>0.0)).fold(0usize,|mask,field|mask|1<<field);
-            self.counts.marked+=slot.logits.iter().flatten().count();
+            let offered=offered_field_mask(&slot.alone);
+            let kept=slot.decision.kept;
+            self.counts.marked+=offered.count_ones() as usize;
             self.counts.kept+=kept.count_ones() as usize;
             if !doc.complete {continue;}
             let values=drawn[slot.row][slot.slot];
-            // Per offered field its label, and whether the kept fields are right together.
-            let (labels,kept_right):([Option<bool>;CHAIN_FIELDS],bool)=if values[0]==state.no_relation {
+            let (labels,right)=if values[0]==state.no_relation {
                 let placed=placements[slot.row].get_or_insert_with(||
                     placed_facts(state,owners.clone(),&doc.gold,&doc.order,None,seed,doc.key));
                 let empty=placed[slot.owner-owners.start].is_none();
-                (slot.logits.map(|logit|logit.map(|_|empty)),empty)
+                // Every nonempty subset of the offered fields takes the slot's one EMPTY label.
+                let right=if empty {KeepSetLabels{offered,right:0}.subsets().fold(0u32,|bits,(mask,_)|bits|1<<mask)} else {0};
+                (slot.alone.map(|log|log.map(|_|empty)),right)
             } else {
-                let right=right_together(state,slot.owner,&doc.gold,&values,offered_mask(&slot.alone));
+                let right=right_together(state,slot.owner,&doc.gold,&values,offered);
                 let (target,tied)=keep_target(right,&slot.alone);
                 self.counts.target_slots+=1;
                 self.counts.tied_slots+=usize::from(tied);
-                (std::array::from_fn(|field|slot.logits[field].map(|_|target>>field&1==1)),kept!=0&&right>>kept&1==1)
+                (std::array::from_fn(|field|slot.alone[field].map(|_|target>>field&1==1)),right)
             };
+            let sets=KeepSetLabels{offered,right};
+            self.sets.record(sets,kept,&slot.decision.prefixes);
             taken.push(index as i32);
             {
                 use sha2::Digest;
-                let offered=offered_mask(&slot.logits);
                 for value in [rows[slot.row].2,slot.slot].into_iter().chain(values).chain([offered,kept]) {
                     self.hash.update((value as u64).to_le_bytes());
                 }
                 self.hash.update(labels.map(|label|match label {None=>0u8,Some(false)=>1,Some(true)=>2}));
+                let right_subsets=sets.subsets().filter(|&(_,right)|right).fold(0u32,|bits,(mask,_)|bits|1<<mask);
+                self.hash.update(right_subsets.to_le_bytes());
             }
-            if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new()));}
-            let (_,slots,record_labels,known)=records.last_mut().expect("a record was just opened");
+            if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new(),Vec::new()));}
+            let (_,slots,record_labels,known,record_sets)=records.last_mut().expect("a record was just opened");
             slots.push(slot.slot);
+            record_sets.push(sets);
             for (field,label) in labels.into_iter().enumerate() {
                 record_labels.push(if label==Some(true) {1.0} else {0.0});
                 known.push(if label.is_some() {1.0} else {0.0});
@@ -781,7 +890,7 @@ impl KeepExamples {
                 }
             }
             self.counts.kept_labelled+=kept.count_ones() as usize;
-            if kept_right {self.counts.kept_right+=kept.count_ones() as usize;}
+            if kept!=0&&sets.is_right(kept) {self.counts.kept_right+=kept.count_ones() as usize;}
         }
         {
             use sha2::Digest;
@@ -795,7 +904,7 @@ impl KeepExamples {
             call.inputs.select(0,Tensor::<1,Int>::from_data(TensorData::new(taken,[kept]),&device))
         };
         let mut start=0;
-        for (row,slots,labels,known) in records {
+        for (row,slots,labels,known,sets) in records {
             let count=slots.len();
             self.rows+=count;
             let trajectory=match self.by_row.get(&rows[row].2) {
@@ -807,7 +916,7 @@ impl KeepExamples {
                     self.trajectories.len()-1
                 }
             };
-            self.trajectories[trajectory].push(KeepRecord{slots,inputs:inputs.clone().narrow(0,start,count),labels,known});
+            self.trajectories[trajectory].push(KeepRecord{slots,inputs:inputs.clone().narrow(0,start,count),labels,known,sets});
             start+=count;
         }
     }
@@ -857,22 +966,22 @@ impl KeepExamples {
         self.origins.extend(other.origins);
         self.rows+=other.rows;
         self.counts.add(&other.counts);
+        self.sets.add(other.sets);
     }
 
-    /// The binary cross-entropy of `network` summed over the labelled fields of every trajectory
-    /// (`loss_of`); `None` without one.
+    /// The field loss plus the subset losses of every trajectory; `None` without labels.
     pub(crate) fn loss(&self,network:&KeepNetwork)->Option<Tensor<1>> {
-        self.loss_of(network,&(0..self.trajectories.len()).collect::<Vec<_>>()).map(|(loss,_)|loss)
+        self.loss_of(network,&(0..self.trajectories.len()).collect::<Vec<_>>()).map(|(loss,_)|loss.total())
     }
 
-    /// The binary cross-entropy of `network` summed over the labelled fields of the listed
-    /// trajectories, with their number of labelled fields; `None` without one. Each trajectory is
+    /// The field and subset losses of the listed trajectories with their labelled field count.
+    /// Fields are summed; a slot with two or more offered fields adds its mean over subsets times
+    /// its number of offered fields (`keep_set_loss`). Each trajectory is
     /// replayed call by call, all of them together by call: a slot's state starts at the network's
     /// learned initial vector, a call's slots read the states from before it and update them, and
     /// the others' mean is taken within their trajectory, so the gradient runs through the states
-    /// and the same-call summaries. The recorded inputs carry no gradient; the decisions and labels
-    /// are the recorded ones.
-    pub(crate) fn loss_of(&self,network:&KeepNetwork,which:&[usize])->Option<(Tensor<1>,usize)> {
+    /// and the same-call summaries. The inputs and labels come from the recorded draws.
+    pub(crate) fn loss_of(&self,network:&KeepNetwork,which:&[usize])->Option<(KeepLoss,usize)> {
         let labelled=which.iter().flat_map(|&at|&self.trajectories[at])
             .map(|call|call.known.iter().filter(|&&known|known>0.0).count()).sum::<usize>();
         if labelled==0 {return None;}
@@ -886,9 +995,10 @@ impl KeepExamples {
             total+=self.trajectories[at].iter().flat_map(|call|&call.slots).max().map_or(0,|slot|slot+1);
         }
         let mut states=Tensor::<2>::zeros([total,KEEP_WIDTH],&device)+initial.reshape([1,KEEP_WIDTH]);
-        let mut loss:Option<Tensor<1>>=None;
+        let mut loss=KeepLoss{fields:Tensor::zeros([1],&device),sets:Tensor::zeros([1],&device)};
         for call in 0..which.iter().map(|&at|self.trajectories[at].len()).max().unwrap_or(0) {
             let (mut at,mut groups,mut inputs,mut labels,mut known)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
+            let mut sets=Vec::new();
             for (position,&trajectory) in which.iter().enumerate() {
                 let Some(record)=self.trajectories[trajectory].get(call) else {continue;};
                 let group=inputs.len();
@@ -897,32 +1007,40 @@ impl KeepExamples {
                 inputs.push(record.inputs.clone());
                 labels.extend_from_slice(&record.labels);
                 known.extend_from_slice(&record.known);
+                sets.extend_from_slice(&record.sets);
             }
             let rows=at.len();
             let at=Tensor::<1,Int>::from_data(TensorData::new(at,[rows]),&device);
             let previous=states.clone().select(0,at.clone());
-            let read=network.step(Tensor::cat(inputs,0),previous.clone(),&groups);
+            let read=network.step(Tensor::cat(inputs,0),previous,&groups);
             let fields=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,[rows,CHAIN_FIELDS]),&device);
-            let term=keep_loss(read.logits,fields(labels),fields(known));
-            loss=Some(match loss {Some(loss)=>loss+term,None=>term});
-            states=states+Tensor::<2>::zeros([total,KEEP_WIDTH],&device)
-                .select_assign(0,at,read.state-previous,IndexingUpdateOp::Add);
+            loss.fields=loss.fields+keep_loss(read.logits.clone(),fields(labels),fields(known));
+            loss.sets=loss.sets+keep_set_loss(network,&read,&sets);
+            states=read.store_states(states,at);
         }
-        loss.map(|loss|(loss,labelled))
+        Some((loss,labelled))
     }
 
-    /// Test fixture: trajectories given as calls of (slots, inputs, labels, known flags).
+    /// Test fixture: each subset is right when all its fields have a known right label.
     #[cfg(test)]
     pub(crate) fn from_trajectories(trajectories:Vec<Vec<(Vec<usize>,Tensor<2>,Vec<f32>,Vec<f32>)>>)->Self {
         let mut examples=Self::default();
         for calls in trajectories {
             let records=calls.into_iter().map(|(slots,inputs,labels,known)|{
                 examples.rows+=slots.len();
+                let sets=known.chunks_exact(CHAIN_FIELDS).zip(labels.chunks_exact(CHAIN_FIELDS)).map(|(known,labels)|{
+                    let offered=(0..CHAIN_FIELDS).filter(|&field|known[field]>0.0).fold(0usize,|mask,field|mask|1<<field);
+                    let right_fields=(0..CHAIN_FIELDS).filter(|&field|labels[field]>0.0).fold(0usize,|mask,field|mask|1<<field);
+                    let sets=KeepSetLabels{offered,right:0};
+                    let right=sets.subsets().filter(|&(mask,_)|mask&!right_fields==0).fold(0,|bits,(mask,_)|bits|1<<mask);
+                    examples.sets.record(KeepSetLabels{offered,right},0,&[]);
+                    KeepSetLabels{offered,right}
+                }).collect();
                 for (at,&label) in labels.iter().enumerate().filter(|&(at,_)|known[at]>0.0) {
                     examples.counts.labelled[at%CHAIN_FIELDS]+=1;
                     examples.counts.right[at%CHAIN_FIELDS]+=usize::from(label>0.5);
                 }
-                KeepRecord{slots,inputs,labels,known}
+                KeepRecord{slots,inputs,labels,known,sets}
             }).collect();
             examples.origins.push(examples.trajectories.len());
             examples.trajectories.push(records);
@@ -1975,7 +2093,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     }
     metric[M::Microbatches as usize]=1.0;
     result.total=loss.clone().detach();
-    // The keep network's own loss. Its inputs are detached, so it reaches no other parameter.
+    // Both keep losses use detached inputs and reach only the keep network.
     let keep=keep_examples.counts;
     for (field,count) in [(M::KeepMarkedFields,keep.marked),(M::KeepKeptFields,keep.kept),(M::KeepKeptLabelledFields,keep.kept_labelled),
         (M::KeepKeptRightFields,keep.kept_right),(M::KeepLabelledFields,keep_examples.labelled())] {

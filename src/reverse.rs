@@ -309,26 +309,25 @@ impl CoupledMarks {
     }
 
     /// The marks an ordinary call scores: each needs the circuit's log probability of its drawn
-    /// value alone and a keep logit. The last call keeps every mark and scores none.
+    /// value alone. The last call keeps every mark and scores none.
     pub(crate) fn score_marks(&self) -> &[CoupledMark] {
         if self.last { &[] } else { &self.marks }
     }
 
     // ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08): S2 Algorithm 3 keeps the
     // proposals whose dependence is below a fixed threshold. Here the keep network decides (H165).
-    /// The call's commits. On an ordinary call a marked field is kept when its keep logit is
-    /// positive, that is when its drawn value is more likely right than wrong; the other marked
-    /// fields stay hidden and are offered again, and a call may keep none. The last call keeps every marked field.
-    /// `confidence` and `keep` hold one value per `score_marks` entry.
+    /// On an ordinary call, commit the marked fields in each slot's chosen mask. Other marked
+    /// fields stay hidden and are offered again. The last call commits every marked field.
+    /// `confidence` has one value per `score_marks` entry, and `kept` has one mask per slot.
     pub(crate) fn plan_commit(
-        self, confidence: &[f64], keep: &[f32], value: impl Fn(FieldRef) -> FieldValue,
+        self, confidence: &[f64], kept: &[usize], value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<CallReport, String> {
         let Self { marks, last, mut report } = self;
         if !last {
-            if confidence.len() != marks.len() || keep.len() != marks.len()
-                || confidence.iter().any(|score| score.is_nan()) || keep.iter().any(|logit| logit.is_nan())
+            if confidence.len() != marks.len() || confidence.iter().any(|score| score.is_nan())
+                || marks.last().is_some_and(|mark| mark.slot >= kept.len())
             {
-                return Err("invalid proposal log probabilities or keep logits".into());
+                return Err("invalid proposal log probabilities or missing keep mask".into());
             }
             for (mark, &score) in marks.iter().zip(confidence) {
                 let best = if value(FieldRef { slot: mark.slot, field: RELATION }) == FieldValue::Empty {
@@ -341,11 +340,11 @@ impl CoupledMarks {
             }
         }
         for (index, mark) in marks.iter().enumerate() {
-            if !last && keep[index] <= 0.0 {
-                report.deferred += 1;
-                continue;
-            }
             for field in mark.fields() {
+                if !last && kept[field.slot] >> field.field & 1 == 0 {
+                    report.deferred += 1;
+                    continue;
+                }
                 let drawn = value(field);
                 if !last { report.selected.push((field, confidence[index])); }
                 if drawn == FieldValue::Empty && field.field == RELATION { report.empty_commits += 1; }

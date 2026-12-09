@@ -4,17 +4,17 @@
 //! the fit labels them; the network is replayed on them, call by call, with one input group changed:
 //! - one group shuffled across whole trajectories (each trajectory takes another trajectory's group
 //!   at the same call and the same slot position; a derangement of the trajectories, drawn
-//!   `BACKGROUND_DRAWS` times) and the loss and the share of right fields among the kept ones read
+//!   `BACKGROUND_DRAWS` times) and the field loss and the share of kept fields in right-together sets read
 //!   again against the recorded labels;
 //! - exact Shapley shares over the groups of the loss and of that share, a coalition being the
 //!   groups left as they are while the others are shuffled (the shuffled background);
 //! - the recurrent state set to the initial vector at a call and the rest of the trajectory replayed
 //!   from there.
-//! Labels and decisions are the recorded ones: a replay under changed inputs does not redraw the
-//! trajectory.
+//! Each replay checks its own ranked prefixes against the recorded labels on the same draws.
 use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
+use dre_relations::chain_circuit::CHAIN_FIELDS;
 use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KEEP_WIDTH, KeepNetwork, keep_input_groups, others_mean};
 use super::keep_fit::{Inputs, drawn, flag, inputs, microbatch_examples};
 use super::production_loop::KeepExamples;
@@ -46,8 +46,11 @@ struct Variant<'a> {
     captured: Option<&'a Captured>,
 }
 
-/// The logits of a replay, by trajectory and call, row-major `[slots, 5]`.
-struct Reads(Vec<Vec<Vec<f32>>>);
+/// One call's field logits in row order and its chosen mask for each slot.
+#[derive(Clone, Default)]
+struct Read { logits: Vec<f32>, kept: Vec<usize> }
+
+struct Reads(Vec<Vec<Read>>);
 
 fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, capture: bool) -> (Reads, Option<Captured>) {
     let initial = network.initial.val();
@@ -64,7 +67,7 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
     let fresh = || Tensor::<2>::zeros([total, KEEP_WIDTH], &device) + initial.clone().reshape([1, KEEP_WIDTH]);
     let mut states = fresh();
     let rounds = (0..count).map(|trajectory| examples.calls(trajectory).len()).max().unwrap_or(0);
-    let mut reads = Reads((0..count).map(|trajectory| vec![Vec::new(); examples.calls(trajectory).len()]).collect());
+    let mut reads = Reads((0..count).map(|trajectory| vec![Read::default(); examples.calls(trajectory).len()]).collect());
     let mut captured = capture.then(|| Captured { previous: vec![Vec::new(); count], others: vec![Vec::new(); count] });
     for call in 0..rounds {
         let present = (0..count).filter(|&trajectory| call < examples.calls(trajectory).len()).collect::<Vec<_>>();
@@ -120,16 +123,22 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
                 start += rows;
             }
         }
-        let read = network.step_with(Tensor::cat(inputs, 0), previous.clone(), others);
-        let values = read.logits.into_data().to_vec::<f32>().expect("keep logits readback");
+        let read = network.step_with(Tensor::cat(inputs, 0), previous, others);
+        let values = read.logits.clone().into_data().to_vec::<f32>().expect("keep logits readback");
+        let offered = present.iter().flat_map(|&trajectory| examples.calls(trajectory)[call].sets.iter().map(|sets| sets.offered)).collect::<Vec<_>>();
+        let decisions = network.keep_decisions(&read, &offered, values.chunks_exact(CHAIN_FIELDS))
+            .expect("keep decisions on the recorded draws");
         let mut start = 0;
         for (&trajectory, &rows) in present.iter().zip(&sizes) {
-            reads.0[trajectory][call] = values[start * 5..(start + rows) * 5].to_vec();
+            let end = start + rows;
+            reads.0[trajectory][call] = Read {
+                logits: values[start * CHAIN_FIELDS..end * CHAIN_FIELDS].to_vec(),
+                kept: decisions[start..end].iter().map(|decision| decision.kept).collect(),
+            };
             start += rows;
         }
         if !variant.shuffled[state] {
-            let delta = read.state - own_previous;
-            states = states + Tensor::<2>::zeros([total, KEEP_WIDTH], &device).select_assign(0, at, delta, burn::tensor::IndexingUpdateOp::Add);
+            states = read.store_states(states, at);
         }
     }
     (reads, captured)
@@ -148,14 +157,16 @@ fn tally(examples: &KeepExamples, reads: &Reads, select: &dyn Fn(usize, usize) -
     let mut tally = Tally::default();
     for trajectory in 0..examples.trajectories() {
         for (call, record) in examples.calls(trajectory).iter().enumerate().filter(|(call, _)| select(trajectory, *call)) {
-            for (at, &logit) in reads.0[trajectory][call].iter().enumerate().filter(|(at, _)| record.known[*at] > 0.0) {
+            let read = &reads.0[trajectory][call];
+            for (at, &logit) in read.logits.iter().enumerate().filter(|(at, _)| record.known[*at] > 0.0) {
                 let (x, y) = (f64::from(logit), f64::from(record.labels[at]));
                 tally.loss += x.max(0.0) - x * y + (-x.abs()).exp().ln_1p();
                 tally.known += 1;
-                if x > 0.0 {
-                    tally.kept += 1;
-                    tally.kept_right += usize::from(y > 0.5);
-                }
+            }
+            for (&kept, &sets) in read.kept.iter().zip(&record.sets) {
+                let count = kept.count_ones() as usize;
+                tally.kept += count;
+                if kept != 0 && sets.is_right(kept) { tally.kept_right += count; }
             }
         }
     }
@@ -169,10 +180,11 @@ fn changed(examples: &KeepExamples, a: &Reads, b: &Reads, select: &dyn Fn(usize,
     for trajectory in 0..examples.trajectories() {
         for (call, record) in examples.calls(trajectory).iter().enumerate().filter(|(call, _)| select(trajectory, *call)) {
             for at in (0..record.known.len()).filter(|&at| record.known[at] > 0.0) {
-                let (x, y) = (a.0[trajectory][call][at], b.0[trajectory][call][at]);
+                let (a, b) = (&a.0[trajectory][call], &b.0[trajectory][call]);
+                let (row, field) = (at / CHAIN_FIELDS, at % CHAIN_FIELDS);
                 fields += 1;
-                flips += usize::from((x > 0.0) != (y > 0.0));
-                distance += f64::from((x - y).abs());
+                flips += usize::from((a.kept[row] ^ b.kept[row]) >> field & 1 != 0);
+                distance += f64::from((a.logits[at] - b.logits[at]).abs());
             }
         }
     }

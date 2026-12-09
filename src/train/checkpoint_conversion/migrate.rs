@@ -1082,7 +1082,7 @@ pub fn convert_migrate(
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
         if retired_revision.is_some() {
-            if revision::KEEP_PARAMETERS.contains(&name.as_str()) {
+            if revision::is_keep_parameter(&name) {
                 let bytes = initial_bytes(&fresh)?;
                 merged_tensors.push(initialize_parameter(fresh, bytes, &mut next_id)?);
                 added_names.push(name);
@@ -1390,12 +1390,12 @@ mod tests {
         let weights_path = source.join(WEIGHTS_FILE);
         let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
         // No earlier model holds the keep network or Adam state for it.
-        let keep_ids = weights.iter().filter(|tensor| revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()))
+        let keep_ids = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
-        assert_eq!(keep_ids.len(), revision::KEEP_PARAMETERS.len());
-        let keep_shapes = weights.iter().filter(|tensor| revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()))
+        assert_eq!(keep_ids.len(), revision::keep_parameters().count());
+        let keep_shapes = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
             .map(|tensor| (tensor.name.clone(), tensor.shape.to_vec())).collect::<BTreeMap<_, _>>();
-        weights.retain(|tensor| !revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()));
+        weights.retain(|tensor| !revision::is_keep_parameter(&tensor.name));
         let of_keep = |key: &str| key.split('.').next().and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| keep_ids.contains(&id));
         let max_id = weights.iter().filter_map(|tensor| tensor.param_id).max().unwrap();
         let retired_names = revision::retired_parameters(Some(source_model)).unwrap();
@@ -1442,12 +1442,12 @@ mod tests {
         ] {
             assert_eq!(report[check], true, "{check}");
         }
-        let mut names = retired_names.iter().copied().filter(|name| !revision::KEEP_PARAMETERS.contains(name)).collect::<Vec<_>>();
+        let mut names = retired_names.iter().copied().filter(|name| !revision::is_keep_parameter(name)).collect::<Vec<_>>();
         names.sort_unstable();
         assert_eq!(report["dropped_tensors"], json!(names));
         let mut added = report["added_tensors"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect::<Vec<_>>();
         added.sort_unstable();
-        let mut keep = revision::KEEP_PARAMETERS.to_vec();
+        let mut keep = revision::keep_parameters().collect::<Vec<_>>();
         keep.sort_unstable();
         assert_eq!(added, keep);
         assert_eq!(report["optimizer_dropped_param_ids"], retired_names.len());
@@ -1456,20 +1456,21 @@ mod tests {
         assert_eq!(checksum(&target.join(MOMENTUM)).unwrap(), checksum(&source.join(MOMENTUM)).unwrap());
         assert_eq!(checksum(&target.join(RESUME_FILE)).unwrap(), checksum(&source.join(RESUME_FILE)).unwrap());
         let config = read_json(&target.join(CONFIG_FILE)).unwrap();
+        assert_eq!(config["model"], crate::config::TRIPLET_MODEL);
         assert!(config["guidance"].get("decoding_temperature").is_none());
         assert!(config["guidance"].get("dependence_threshold").is_none());
-        // The fresh keep network keeps nothing on an ordinary call: its output layer starts at zero.
+        // The fresh keep network keeps nothing on an ordinary call. Both output layers start at zero.
         let (weights, _, _) = load_owned(&target.join(WEIGHTS_FILE));
-        for name in ["denoiser.keep_network.decision_output.weight", "denoiser.keep_network.decision_output.bias"] {
+        for &name in revision::KEEP_OUTPUT {
             let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
             assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
         }
         // Every new keep tensor has a fresh ID and no Adam entry; every retired one has none left.
-        let new_ids = weights.iter().filter(|tensor| revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()))
+        let new_ids = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
-        assert_eq!(new_ids.len(), revision::KEEP_PARAMETERS.len());
+        assert_eq!(new_ids.len(), revision::keep_parameters().count());
         assert!(new_ids.is_disjoint(&old_ids), "every keep tensor has a new ID, those named as before included");
-        for name in retired_names.iter().filter(|name| revision::KEEP_PARAMETERS.contains(name)) {
+        for name in retired_names.iter().filter(|name| revision::is_keep_parameter(name)) {
             let fresh = weights.iter().find(|tensor| tensor.name == *name).unwrap();
             assert!(values(fresh).iter().any(|&value| value != 0.5), "{name} is fresh, not the earlier network's");
         }
@@ -1477,7 +1478,7 @@ mod tests {
         let held = target_adam.paths.keys().filter_map(|key| key.parse::<u64>().ok()).collect::<BTreeSet<_>>();
         assert!(held.is_disjoint(&new_ids), "a fresh keep tensor has no Adam state");
         for name in retired_names {
-            assert!(weights.iter().all(|tensor| tensor.name != *name || revision::KEEP_PARAMETERS.contains(name)),
+            assert!(weights.iter().all(|tensor| tensor.name != *name || revision::is_keep_parameter(name)),
                 "retired tensor {name} is gone");
         }
     }
@@ -1490,6 +1491,11 @@ mod tests {
     #[test]
     fn migrate_recurrent_keep_network_is_replaced_whole_and_everything_else_is_untouched_cpu() {
         check_warm_start(revision::RECURRENT_KEEP_MODEL);
+    }
+
+    #[test]
+    fn migrate_v26_replaces_the_whole_keep_network_cpu() {
+        check_warm_start(revision::SCALED_KEEP_MODEL);
     }
 
     #[test]

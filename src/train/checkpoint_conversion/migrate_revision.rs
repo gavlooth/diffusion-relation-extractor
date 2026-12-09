@@ -59,10 +59,10 @@ const RECURRENT_KEEP_PARAMETERS: [&str; 32] = [
     "denoiser.keep_network.decision_output.weight",
     "denoiser.keep_network.decision_output.bias",
 ];
-/// The keep network with each kind of scalar input widened by its own layers (H170): every warm
-/// start adds it fresh, with new parameter IDs and no Adam state, including the tensors whose name
-/// and shape an earlier keep network shares (those are retired with the rest of that network).
-pub(super) const KEEP_PARAMETERS: [&str; 47] = [
+/// The v26 keep network (H170), whose scalar inputs are widened by kind.
+pub(super) const SCALED_KEEP_MODEL: &str =
+    "multilingual_semantic_relation_soft_masked_slots_born_s1024_v26";
+const SCALED_KEEP_PARAMETERS: &[&str] = &[
     "denoiser.keep_network.slot_norm.gamma",
     "denoiser.keep_network.relation_norm.gamma",
     "denoiser.keep_network.subject_norm.gamma",
@@ -111,12 +111,37 @@ pub(super) const KEEP_PARAMETERS: [&str; 47] = [
     "denoiser.keep_network.decision_output.weight",
     "denoiser.keep_network.decision_output.bias",
 ];
-/// The keep network's output layer, zero in every fresh network so that it keeps nothing until fitted.
-const KEEP_OUTPUT: [&str; 2] = ["denoiser.keep_network.decision_output.weight", "denoiser.keep_network.decision_output.bias"];
+
+const SET_CHECK_PARAMETERS: &[&str] = &[
+    "denoiser.keep_network.set_check_first.weight",
+    "denoiser.keep_network.set_check_first.bias",
+    "denoiser.keep_network.set_check_second.weight",
+    "denoiser.keep_network.set_check_second.bias",
+    "denoiser.keep_network.set_check_output.weight",
+    "denoiser.keep_network.set_check_output.bias",
+];
+
+/// Every keep tensor is fresh after a warm start, including those whose names the source shares.
+pub(super) fn keep_parameters() -> impl Iterator<Item = &'static str> {
+    SCALED_KEEP_PARAMETERS.iter().chain(SET_CHECK_PARAMETERS).copied()
+}
+
+pub(super) fn is_keep_parameter(name: &str) -> bool {
+    SCALED_KEEP_PARAMETERS.contains(&name) || SET_CHECK_PARAMETERS.contains(&name)
+}
+
+/// Both output layers are zero in a fresh keep network.
+pub(super) const KEEP_OUTPUT: &[&str] = &[
+    "denoiser.keep_network.decision_output.weight",
+    "denoiser.keep_network.decision_output.bias",
+    "denoiser.keep_network.set_check_output.weight",
+    "denoiser.keep_network.set_check_output.bias",
+];
 
 /// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
+        Some(SCALED_KEEP_MODEL) => Some(SCALED_KEEP_PARAMETERS),
         Some(RECURRENT_KEEP_MODEL) => Some(&RECURRENT_KEEP_PARAMETERS),
         Some(MEMORYLESS_KEEP_MODEL) => Some(&MEMORYLESS_KEEP_PARAMETERS),
         Some(CIRCUIT_REVISION_MODEL) => Some(&[]),
@@ -181,15 +206,14 @@ pub(super) fn verify_schema(
     }
     if let Some(name) = target_names
         .iter()
-        .find(|name| !before.contains_key(*name) && !KEEP_PARAMETERS.contains(&name.as_str()))
+        .find(|name| !before.contains_key(*name) && !is_keep_parameter(name))
     {
         return Err(invalid(format!(
             "revision retirement source lacks shared tensor {name}"
         )));
     }
-    if let Some(name) = KEEP_PARAMETERS
-        .iter()
-        .find(|name| (before.contains_key(**name) && !retired_names.contains(*name)) || !target_names.contains(**name))
+    if let Some(name) = keep_parameters()
+        .find(|name| (before.contains_key(*name) && !retired_names.contains(name)) || !target_names.contains(*name))
     {
         return Err(invalid(format!(
             "warm start does not add a fresh keep network tensor {name}"
@@ -274,7 +298,7 @@ pub(super) fn verify_transfer(
         .map(|tensor| (tensor.name.as_str(), tensor))
         .collect::<BTreeMap<_, _>>();
     // The shared tensors and the target's keep network: a retired name the target reuses is one of the latter.
-    if before.len() + KEEP_PARAMETERS.len() != after.len() + retired_names.len() {
+    if before.len() + keep_parameters().count() != after.len() + retired_names.len() {
         return Err(invalid(
             "revision retirement changed the shared tensor inventory",
         ));
@@ -284,7 +308,7 @@ pub(super) fn verify_transfer(
         .filter_map(|tensor| tensor.param_id)
         .collect::<BTreeSet<_>>();
     let mut added = BTreeMap::new();
-    for name in KEEP_PARAMETERS {
+    for name in keep_parameters() {
         let id = after
             .get(name)
             .and_then(|tensor| tensor.param_id)
@@ -293,7 +317,7 @@ pub(super) fn verify_transfer(
         added.insert(name, id);
     }
     // A fresh keep network keeps nothing until fitted.
-    for name in KEEP_OUTPUT {
+    for &name in KEEP_OUTPUT {
         let tensor = after.get(name).ok_or_else(|| invalid(format!("missing keep network tensor {name}")))?;
         if tensor.to_bytes().map_err(weights_error)?.iter().any(|&byte| byte != 0) {
             return Err(invalid(format!("fresh keep network tensor {name} is not zero")));
@@ -303,7 +327,7 @@ pub(super) fn verify_transfer(
     for (name, tensor) in before {
         if retired_names.contains(&name.as_str()) {
             // A retired name the target reuses holds the fresh tensor checked above.
-            if after.contains_key(name.as_str()) && !KEEP_PARAMETERS.contains(&name.as_str()) {
+            if after.contains_key(name.as_str()) && !is_keep_parameter(name) {
                 return Err(invalid(format!("retired tensor {name} is still present")));
             }
             retired.insert(

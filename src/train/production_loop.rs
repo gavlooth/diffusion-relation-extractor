@@ -1666,7 +1666,7 @@ mod parameter_group_tests {
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let keep=paths.found.iter().filter(|(path,id)|KEEP.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len(),keep.len()),(7,6,32),"six S1 scalars and κ; three gate layers; the keep network's seven input norms, scalar widening, digest, decision and output layers, three GRU gates (each an input and a state layer) and the initial state");
+        assert_eq!((soft.len(),gates.len(),keep.len()),(7,6,53),"six S1 scalars and κ, three gate layers, and all keep parameters including the set check");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
         assert!(aux.iter().chain(&keep).all(|id|!soft.contains(id)&&!gates.contains(id)),"no parameter is in two groups");

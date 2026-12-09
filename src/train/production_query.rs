@@ -143,8 +143,8 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "unit_remainder_nll":value(M::UnitRemainderNll as usize),
         "policy":"forward_hidden_survivor_joint_inverse_time; remaining_content_conditional_and_count_unit; own_unit"}));
     report.insert("assignment_coverage".into(),json!(ratio(value(M::AssignedFacts as usize),value(M::LabelledFacts as usize))));
-    // The keep network on own-trajectory exposure calls: its mean loss over labelled fields, the
-    // share of marked fields it kept, and the share of its kept labelled fields that were right.
+    // On own-trajectory exposure calls, report the combined keep loss per labelled field, the
+    // share of offered fields kept, and the share of kept labelled fields in right-together sets.
     report.insert("keep_network".into(),json!({
         "loss_mean":ratio(value(M::KeepLoss as usize),value(M::KeepLabelledFields as usize)),
         "kept_share":ratio(value(M::KeepKeptFields as usize),value(M::KeepMarkedFields as usize)),

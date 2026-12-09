@@ -1809,7 +1809,9 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
         order:creation_order(gold.len(),seed,key),survivors:Vec::new(),overflow:false};
     let offered=|fields:&[usize],log:[f32;CHAIN_FIELDS]|std::array::from_fn::<_,CHAIN_FIELDS,_>(|field|fields.contains(&field).then_some(log[field]));
     let slot=|slot:usize,fields:&[usize],kept:&[usize],log:[f32;CHAIN_FIELDS]|coupled::KeepSlot{row:0,slot,owner:slot,
-        logits:offered(fields,[0,1,2,3,4].map(|field|if kept.contains(&field) {1.0} else {-1.0})),alone:offered(fields,log)};
+        logits:offered(fields,[1.0;CHAIN_FIELDS]),alone:offered(fields,log),
+        decision:dre_relations::triplet_head::KeepDecision{kept:fields.iter().filter(|field|kept.contains(field))
+            .fold(0,|mask,&field|mask|1<<field),prefixes:Vec::new()}};
     let call=|slots:Vec<coupled::KeepSlot>|KeepCall{inputs:Tensor::<2>::zeros([slots.len(),4],&device),slots};
     let all=[0,1,2,3,4];
     let (relation_first,subject_start_first)=([-0.5,-9.0,-9.0,-2.0,-9.0],[-1.0,-0.1,-0.3,-1.0,-1.0]);
@@ -1827,6 +1829,20 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     assert_eq!(read.slots,[0,1,2]);
     assert_eq!(read.labels,[1.0,0.0,0.0,0.0,0.0, 1.0,1.0,0.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
     assert_eq!(read.known,[1.0,0.0,0.0,1.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
+    for (owner,sets) in read.sets[..2].iter().enumerate() {
+        let bits=right_together(&state,owner,&gold,&drawn[owner],sets.offered);
+        let expected=(1..1usize<<CHAIN_FIELDS).rev().filter(|mask|mask&!sets.offered==0)
+            .map(|mask|(mask,bits>>mask&1!=0)).collect::<Vec<_>>();
+        assert_eq!(sets.subsets().collect::<Vec<_>>(),expected);
+    }
+    assert_eq!(read.sets[0].subsets().collect::<Vec<_>>(),[(0b01001,false),(0b01000,true),(0b00001,true)]);
+    assert_eq!(read.sets[2].subsets().collect::<Vec<_>>(),[(1,true)]);
+    // Zero set logits give ln 2 per offered field of each slot with two or more offered fields,
+    // whatever its number of subsets; the one-field EMPTY slot gives no set example.
+    let zero=KeepNetwork::new(1,false,&device);
+    let step=zero.step(Tensor::zeros([3,dre_relations::triplet_head::keep_input_width(1)],&device),
+        zero.previous_states(&[None;3]),&[0;3]);
+    assert!((keep_set_loss(&zero,&step,&read.sets).into_scalar::<f32>()-7.0*f32::ln(2.0)).abs()<1e-5);
     // The kept relation and object start are not right together.
     assert_eq!(examples.counts,KeepCounts{marked:8,kept:2,kept_labelled:2,kept_right:0,labelled:[3,1,1,2,1],right:[3,1,0,1,1],
         target_slots:2,tied_slots:2});
@@ -1838,6 +1854,7 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     assert_eq!(examples.trajectories.len(),1,"one exposure row is one trajectory");
     let later=&examples.trajectories[0][1];
     assert_eq!((&later.labels[..],&later.known[..]),(&examples.trajectories[0][0].labels[..10],&examples.trajectories[0][0].known[..10]));
+    assert_eq!(later.sets.as_slice(),&examples.trajectories[0][0].sets[..2]);
     assert_eq!((examples.counts.kept,examples.counts.kept_labelled,examples.counts.kept_right),(8,8,1));
     // Larger log probabilities on the other side of each tie move the target there, whatever is kept.
     let mut swapped=KeepExamples::default();
@@ -1857,12 +1874,14 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     assert_eq!((&none.trajectories[0][0].labels[..],&none.trajectories[0][0].known[..]),
         (&[0.0;CHAIN_FIELDS][..],&[0.0,1.0,1.0,0.0,1.0][..]));
     assert_eq!((none.counts.kept_labelled,none.counts.kept_right,none.counts.tied_slots),(1,0,0));
+    assert!(none.trajectories[0][0].sets[0].subsets().all(|(_,right)|!right));
     // EMPTY at a slot the placement gives a fact is wrong. Another exposure row, even of the same
     // document, is a trajectory of its own.
     let closed=vec![empty,near,near];
     examples.record(&state,call(vec![slot(0,&[0],&[0],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,1)],&[closed.as_slice()],seed);
     assert_eq!((examples.trajectories.len(),examples.trajectories[1].len()),(2,1));
     assert_eq!((examples.trajectories[1][0].labels[0],examples.trajectories[1][0].known[0]),(0.0,1.0));
+    assert_eq!(examples.trajectories[1][0].sets[0].subsets().collect::<Vec<_>>(),[(1,false)]);
     assert_eq!((examples.counts.kept_labelled,examples.counts.kept_right),(9,1));
     // The same call on a partly labelled document: counted, never labelled.
     let mut unknown=KeepExamples::default();
@@ -1886,6 +1905,10 @@ fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
     let mut model=config.init(&device).unwrap();
     // An output layer that reads its inputs, so the logits take both signs and every layer has a gradient.
     model.denoiser.keep_network.decision_output.weight=model.denoiser.keep_network.decision_output.weight.clone().map(|weight|{
+        let tracked=weight.is_require_grad();
+        weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
+    });
+    model.denoiser.keep_network.set_check_output.weight=model.denoiser.keep_network.set_check_output.weight.clone().map(|weight|{
         let tracked=weight.is_require_grad();
         weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
     });
@@ -1916,7 +1939,8 @@ fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
         .map(|(name,_)|name).collect::<Vec<_>>();
     // The loss replays whole trajectories through the states, so the gradient reaches the digest,
     // the state cell's gates, the learned initial state and the decision, and nothing else.
-    for name in ["digest_first.weight","memory.update_gate.hidden_transform.weight","initial","decision_first.weight","decision_output.weight"] {
+    for name in ["digest_first.weight","memory.update_gate.hidden_transform.weight","initial","decision_first.weight",
+        "decision_output.weight","set_check_first.weight","set_check_output.weight"] {
         let name=format!("denoiser.keep_network.{name}");
         assert!(reached.iter().any(|reached|reached.starts_with(&format!("{name} "))),"the keep loss did not reach {name}: {reached:?}");
     }
@@ -1953,31 +1977,32 @@ fn keep_loss_is_its_calls_replayed_step_by_step_and_trajectories_share_nothing_c
     let examples=KeepExamples::from_trajectories(vec![first.clone(),alone.clone(),third.clone(),first.clone()]);
     let scalar=|loss:Tensor<1>|f64::from(loss.into_data().try_to_vec_as::<f32>().unwrap()[0]);
     // The reference: each call on its own, states carried in a map by slot, the others' mean over the call's slots.
-    let manual=|calls:&[KeepCallParts],reset:bool|{
+    let manual=|trajectory:usize,calls:&[KeepCallParts],reset:bool|{
         let mut states=BTreeMap::<usize,Tensor<2>>::new();
         let mut total=0.0;
-        for (slots,inputs,labels,known) in calls {
+        for (call,(slots,inputs,labels,known)) in calls.iter().enumerate() {
             if reset {states.clear();}
             let previous=Tensor::cat(slots.iter().map(|slot|states.get(slot).cloned()
                 .unwrap_or_else(||network.initial.val().reshape([1,KEEP_WIDTH]))).collect(),0);
             let read=network.step(inputs.clone(),previous,&vec![0;slots.len()]);
             let fields=|values:&Vec<f32>|Tensor::<2>::from_data(TensorData::new(values.clone(),[slots.len(),CHAIN_FIELDS]),&device);
-            total+=scalar(keep_loss(read.logits,fields(labels),fields(known)));
+            total+=scalar(keep_loss(read.logits.clone(),fields(labels),fields(known)));
+            total+=scalar(keep_set_loss(&network,&read,&examples.calls(trajectory)[call].sets));
             for (row,slot) in slots.iter().enumerate() {states.insert(*slot,read.state.clone().narrow(0,row,1));}
         }
         total
     };
     let close=|a:f64,b:f64,what:&str|assert!((a-b).abs()<=1e-4*a.abs().max(b.abs()).max(1.0),"{what}: {a} against {b}");
-    let each=[&first,&alone,&third,&first].map(|calls|manual(calls,false));
+    let each=[&first,&alone,&third,&first].into_iter().enumerate().map(|(trajectory,calls)|manual(trajectory,calls,false)).collect::<Vec<_>>();
     for (at,expected) in each.iter().enumerate() {
-        close(scalar(examples.loss_of(&network,&[at]).unwrap().0),*expected,&format!("trajectory {at}"));
+        close(scalar(examples.loss_of(&network,&[at]).unwrap().0.total()),*expected,&format!("trajectory {at}"));
     }
     close(scalar(examples.loss(&network).unwrap()),each.iter().sum::<f64>(),"every trajectory together");
     // The states matter: forgetting them at every call is a different loss.
-    assert!((manual(&first,true)-each[0]).abs()>1e-4,"the replay reads the states its earlier calls left");
+    assert!((manual(0,&first,true)-each[0]).abs()>1e-4,"the replay reads the states its earlier calls left");
     // A trajectory is the same alone and beside its twin.
-    close(scalar(examples.loss_of(&network,&[0,3]).unwrap().0),2.0*each[0],"two trajectories of one document");
-    close(scalar(examples.loss_of(&network,&[2,1,0]).unwrap().0),each[0]+each[1]+each[2],"trajectories of different lengths together");
+    close(scalar(examples.loss_of(&network,&[0,3]).unwrap().0.total()),2.0*each[0],"two trajectories of one document");
+    close(scalar(examples.loss_of(&network,&[2,1,0]).unwrap().0.total()),each[0]+each[1]+each[2],"trajectories of different lengths together");
     // A field whose label is unknown adds nothing, whatever its label says.
     let flipped=|calls:&[KeepCallParts]|calls.iter().map(|(slots,inputs,labels,known)|(slots.clone(),inputs.clone(),
         labels.iter().zip(known).map(|(&label,&known)|if known>0.0 {label} else {1.0-label}).collect(),known.clone())).collect::<Vec<_>>();
@@ -2000,6 +2025,10 @@ fn keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu(
         let tracked=weight.is_require_grad();
         weight.random_like(Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
     });
+    keep.set_check_output.bias=keep.set_check_output.bias.take().map(|bias|bias.map(|old|{
+        let tracked=old.is_require_grad();
+        old.ones_like().set_require_grad(tracked)
+    }));
     keep.initial=keep.initial.clone().map(|initial|{
         let tracked=initial.is_require_grad();
         initial.random_like(Distribution::Normal(0.0,0.5)).set_require_grad(tracked)

@@ -77,19 +77,28 @@ pub(super) fn drawn(model: &RelationExtractor, part: &[Vec<usize>], step: usize,
     Ok(states)
 }
 
-/// The mean loss of `model`'s network over the labelled fields of `states`, off the graph.
+/// The combined loss of `model`'s network per labelled field, off the graph.
 fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
     states.loss(&model.denoiser.keep_network.valid()).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
 }
 
+/// Field and subset loss sums from one replay.
+fn loss_parts(model: &RelationExtractor, states: &KeepExamples) -> [f64; 2] {
+    let which = (0..states.trajectories()).collect::<Vec<_>>();
+    let (loss, _) = states.loss_of(&model.denoiser.keep_network.valid(), &which).expect("labelled stopping calls");
+    let parts = Tensor::cat(vec![loss.fields, loss.sets], 0);
+    let parts = parts.into_data().try_to_vec_as::<f32>().expect("keep loss readback");
+    [f64::from(parts[0]), f64::from(parts[1])]
+}
+
 /// Per document of the first `count` trajectories of `states` (their origins, `microbatch_examples`):
-/// the loss sum of `model`'s network over the labelled fields and their number, off the graph.
+/// the combined loss sum of `model`'s network and the number of labelled fields, off the graph.
 fn by_document(model: &RelationExtractor, states: &KeepExamples, count: usize) -> Value {
     let network = model.denoiser.keep_network.valid();
     let mut documents = BTreeMap::<usize, Vec<usize>>::new();
     for trajectory in 0..count { documents.entry(states.origin(trajectory)).or_default().push(trajectory); }
     json!(documents.into_iter().map(|(document, which)| {
-        let (loss, labelled) = states.loss_of(&network, &which).map_or((0.0, 0), |(loss, labelled)| (scalar(loss), labelled));
+        let (loss, labelled) = states.loss_of(&network, &which).map_or((0.0, 0), |(loss, labelled)| (scalar(loss.total()), labelled));
         json!({"document": document, "loss_sum": loss, "labelled_fields": labelled})
     }).collect::<Vec<_>>())
 }
@@ -97,10 +106,11 @@ fn by_document(model: &RelationExtractor, states: &KeepExamples, count: usize) -
 /// One part's states: the loss, the counts of `KeepCounts`, the base rates of the labels (per field
 /// the share of labels that say right, the entropy of the pooled labels and the mean of the per-field
 /// entropies weighted by each field's labelled count, in nats: a loss below it is below what the
-/// labels' base rates alone give), and the deciles of the noise levels the network read (H170).
-fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
+/// labels' base rates alone give), subset and ranked-prefix results, and noise input deciles.
+fn part_report(loss: Option<[f64; 2]>, states: &KeepExamples) -> Value {
     let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
-    let entropy = |right: usize, whole: usize| share(right, whole).map(|p| -[p, 1.0 - p].iter().filter(|&&q| q > 0.0).map(|q| q * q.ln()).sum::<f64>());
+    let binary_entropy = |p: f64| -[p, 1.0 - p].iter().filter(|&&q| q > 0.0).map(|q| q * q.ln()).sum::<f64>();
+    let entropy = |right: usize, whole: usize| share(right, whole).map(binary_entropy);
     let counts = states.counts;
     let (labelled, right) = (counts.labelled.iter().sum::<usize>(), counts.right.iter().sum::<usize>());
     let by_field = (labelled > 0).then(|| (0..counts.labelled.len())
@@ -113,14 +123,23 @@ fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
         levels.sort_by(f32::total_cmp);
         (0..=10).map(|decile| levels[(decile * (levels.len() - 1)) / 10]).collect::<Vec<_>>()
     });
-    json!({"loss": loss, "slots": states.rows(), "trajectories": states.trajectories(), "labelled_fields": states.labelled(),
+    let sets = &states.sets;
+    let combined = loss.map(|[fields, subsets]| (fields + subsets) / labelled as f64);
+    let set_right = (sets.slots > 0).then(|| sets.right_share_sum / sets.slots as f64);
+    json!({"loss": combined, "slots": states.rows(), "trajectories": states.trajectories(), "labelled_fields": states.labelled(),
         "marked_fields": counts.marked, "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
         "kept_right_share": share(counts.kept_right, counts.kept_labelled),
         "labelled_by_field": counts.labelled, "right_by_field": counts.right,
         "right_share_by_field": (0..counts.labelled.len()).map(|field| share(counts.right[field], counts.labelled[field])).collect::<Vec<_>>(),
         "label_entropy_pooled": entropy(right, labelled), "label_entropy_by_field": by_field,
         "target_slots": counts.target_slots, "tied_slots": counts.tied_slots, "tied_share": share(counts.tied_slots, counts.target_slots),
-        "noise_level_deciles": levels})
+        "field_loss": loss.map(|[fields, _]| fields / labelled as f64),
+        "set_loss": loss.filter(|_| sets.offered > 0).map(|[_, subsets]| subsets / sets.offered as f64),
+        "labelled_sets": sets.subsets, "set_label_entropy": set_right.map(binary_entropy),
+        "ranked_prefixes": sets.prefixes, "ranked_prefix_label_entropy": entropy(sets.right_prefixes, sets.prefixes),
+        "ranked_prefix_loss": (sets.prefixes > 0).then(|| sets.prefix_loss_sum / sets.prefixes as f64),
+        "kept_sets_by_size": sets.kept_by_size, "right_kept_sets_by_size": sets.right_kept_by_size,
+        "noise_input_deciles": levels})
 }
 
 /// The listed trajectories of `examples` in groups: a group takes trajectories until its slot
@@ -158,7 +177,7 @@ fn fit_kept(mut model: RelationExtractor, fit: &KeepExamples, stopping: &KeepExa
         order.shuffle(rng);
         for group in groups(&order, fit, slots_per_step) {
             let Some((loss, labelled)) = fit.loss_of(&model.denoiser.keep_network, &group) else { continue; };
-            let gradients = GradientsParams::from_grads((loss / labelled as f64).backward(), &model);
+            let gradients = GradientsParams::from_grads((loss.total() / labelled as f64).backward(), &model);
             model = optimizer.step(rate, model, gradients);
             steps += 1;
         }
@@ -194,7 +213,7 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
     // build with the same shared weights and keys, read again after each pass's fit.
     let recorded = held.trajectories();
     let mut fitted_on = KeepExamples::default();
-    let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "stopping": part_report(Some(mean_loss(&model, &held)), &held),
+    let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "stopping": part_report(Some(loss_parts(&model, &held)), &held),
         "stopping_hash": held.hash(), "recorded_by_document": by_document(&model, &held, recorded),
         "best": false, "seconds": started.elapsed().as_secs_f64()})];
     report(passes[0].clone())?;
@@ -208,11 +227,12 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[Vec<usize>], stopping: &[
         model = fitted;
         let recorded_by_document = by_document(&model, &held, recorded);
         let redrawn = drawn(&model, stopping, step, &mut examples)?;
-        let loss = mean_loss(&model, &redrawn);
+        let parts = loss_parts(&model, &redrawn);
+        let loss = parts.into_iter().sum::<f64>() / redrawn.labelled() as f64;
         if !loss.is_finite() { return Err(format!("non-finite keep fit loss after pass {pass}")); }
         let improved = best.as_ref().map_or(true, |best| loss < best.0);
         let mut line = json!({"kind": "fit_pass", "pass": pass, "fit": fit_report, "fit_hash": fit_hash, "kept_states": kept,
-            "recorded_by_document": recorded_by_document, "stopping": part_report(Some(loss), &redrawn),
+            "recorded_by_document": recorded_by_document, "stopping": part_report(Some(parts), &redrawn),
             "stopping_hash": redrawn.hash(), "best": improved});
         if improved {
             let network = model.denoiser.keep_network.clone();

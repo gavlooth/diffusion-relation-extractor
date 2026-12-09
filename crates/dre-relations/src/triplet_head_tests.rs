@@ -1277,6 +1277,48 @@ fn others_mean_stays_inside_its_group_cpu() {
     assert_eq!(values(&others),[5.0,6.0, 4.0,5.0, 0.0,0.0, 2.0,3.0]);
 }
 
+#[test]
+fn keeping_stops_at_the_first_rejected_ranked_prefix_cpu() {
+    let masks=|logits:&[f32]|ranked_keep_prefixes(logits,0b01111).collect::<Vec<_>>();
+    let none=masks(&[0.0,-0.1,-1.0,0.0,9.0]);
+    assert!(none.is_empty(),"the unoffered field cannot enter a prefix");
+    assert_eq!(kept_prefix(&[]),0);
+
+    let ranked=masks(&[3.0,1.0,3.0,-1.0,9.0]);
+    assert_eq!(ranked,[0b00001,0b00101,0b00111],"equal field logits follow field order");
+    let score=|logits:[f32;3]|ranked.iter().copied().zip(logits).collect::<Vec<_>>();
+    assert_eq!(kept_prefix(&score([-1.0,1.0,1.0])),0);
+    assert_eq!(kept_prefix(&score([1.0,1.0,-1.0])),0b00101);
+    assert_eq!(kept_prefix(&score([1.0,0.0,1.0])),0b00001);
+}
+
+#[test]
+fn a_fresh_keep_network_keeps_nothing_cpu() {
+    let device=Device::cpu();
+    let hidden=2;
+    let keep=KeepNetwork::new(hidden,false,&device);
+    let input=Tensor::<2>::zeros([1,keep_input_width(hidden)],&device);
+    let read=keep.step(input,keep.previous_states(&[None]),&[0]);
+    let logits=values(&read.logits);
+    assert_eq!(logits,[0.0;CHAIN_FIELDS]);
+    let offered=(1<<CHAIN_FIELDS)-1;
+    assert_eq!(values(&keep.check_sets(&read,&[(0,offered)])),[0.0]);
+    let decisions=keep.keep_decisions(&read,&[offered],logits.chunks_exact(CHAIN_FIELDS)).unwrap();
+    assert_eq!(decisions[0].kept,0);
+    assert!(decisions[0].prefixes.is_empty());
+    let positive=[1.0;CHAIN_FIELDS];
+    let checked=keep.keep_decisions(&read,&[offered],std::iter::once(&positive[..])).unwrap();
+    assert_eq!(checked[0].prefixes.len(),CHAIN_FIELDS);
+    assert_eq!(checked[0].kept,0,"zero set logits reject even prefixes of positive fields");
+    let one=0b00100;
+    for (logit,kept) in [(1.0,one),(-1.0,0)] {
+        let mut logits=[-1.0;CHAIN_FIELDS];
+        logits[2]=logit;
+        let alone=keep.keep_decisions(&read,&[one],std::iter::once(&logits[..])).unwrap();
+        assert_eq!((alone[0].kept,alone[0].prefixes.len()),(kept,0),"one offered field is decided by its own logit");
+    }
+}
+
 /// H170: the keep loss as `-log_sigmoid((2 label - 1) logit)` is the clamp-and-abs form's value on
 /// random logits and labels, and its derivative at a logit of zero is `0.5 - label`; a field whose
 /// label is unknown adds neither loss nor gradient.
@@ -1321,8 +1363,8 @@ fn keep_scalars_read_each_kind_at_its_own_scale_cpu() {
     assert!(drawn[1]<1e-37,"{}",drawn[1]);
     assert!((drawn[6]-4.48).abs()<0.01,"a log below the floor reads as the floor: {}",drawn[6]);
     assert!((drawn[2]-(-0.5f32).exp()).abs()<1e-6&&(drawn[7]-1.5f32.ln()).abs()<1e-6);
-    // Noise level as it is, counts and lengths as ln(1 + x), then the joint and its difference from the alone sum.
-    let expected=[0.25,2.0f32.ln_1p(),2.0f32.ln_1p(),4.0f32.ln_1p(),7.0f32.ln_1p(),3.0f32.ln_1p()];
+    // The compressed halving count, counts and lengths as ln(1 + x), then joint evidence.
+    let expected=[3.0f32.ln(),2.0f32.ln_1p(),2.0f32.ln_1p(),4.0f32.ln_1p(),7.0f32.ln_1p(),3.0f32.ln_1p()];
     assert!(second[..KEEP_COUNTS].iter().zip(expected).all(|(a,b)|(a-b).abs()<1e-6),"{second:?}");
     let together=-0.75-(-200.5);
     assert!(second[KEEP_COUNTS]==1.0&&(second[KEEP_COUNTS+1]-(-0.75f32).exp()).abs()<1e-6&&(second[KEEP_COUNTS+2]-1.75f32.ln()).abs()<1e-6);
@@ -1331,6 +1373,11 @@ fn keep_scalars_read_each_kind_at_its_own_scale_cpu() {
     let other=KeepSlotInput{offered:[None,Some(-1e-6),Some(-87.0),None,None],next_level:1.0,duplicates:200,joint:None,..slot};
     let (flags,counts)=keep_slot_scalars(&other,false,[Some(2),Some(4)],7);
     assert_eq!(&flags[..KEEP_FLAGS],&first[..KEEP_FLAGS]);
+    assert_eq!(counts[0],0.0,"level one is zero halvings");
+    for (level,halvings) in [(0.5,1.0f64),(0.125,3.0),(2.0f64.powi(-200),200.0)] {
+        let (_,counts)=keep_slot_scalars(&KeepSlotInput{next_level:level,..slot},false,[None,None],0);
+        assert_eq!(counts[0],halvings.ln_1p() as f32,"level {level}");
+    }
     assert_eq!(&counts[KEEP_COUNTS..],&[0.0;KEEP_JOINT],"no joint, no joint evidence");
     // A slot drawn EMPTY: the flag is set, and no span is drawn.
     let empty=KeepSlotInput{offered:[Some(-0.1),None,None,None,None],held:[false;CHAIN_FIELDS],joint:None,..slot};

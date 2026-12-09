@@ -11,14 +11,13 @@ fn plan(existing:usize,newborn:usize,last:bool)->SlotBirthPlan {
 struct Law {
     draw:DocumentSample,draws:usize,marked:Vec<FieldRef>,
     proposal:f64,
-    /// Keep logits by field; a field without one is kept.
-    keep:BTreeMap<FieldRef,f32>,
+    deferred:BTreeSet<FieldRef>,
 }
 impl Law {
     fn new(facts:Vec<[usize;CHAIN_FIELDS]>)->Self {
         let endpoints=facts.iter().map(|f|std::array::from_fn(|i|dre_relations::pointer::PointerEndpoint {token:f[i+1],byte_offset:0})).collect();
         Self{draw:DocumentSample{count:facts.iter().filter(|f|f[0]!=0).count(),facts,endpoints},draws:0,
-            marked:Vec::new(),proposal:-1.0,keep:BTreeMap::new()}
+            marked:Vec::new(),proposal:-1.0,deferred:BTreeSet::new()}
     }
 
     fn draw(&mut self) -> DocumentSample {
@@ -47,8 +46,11 @@ fn transition(
     let marks = CoupledMarks::new(state, &draw, births, report, value)?;
     law.marked = marks.score_marks().iter().flat_map(CoupledMark::fields).collect();
     let confidence = vec![law.proposal; law.marked.len()];
-    let keep = law.marked.iter().map(|field| law.keep.get(field).copied().unwrap_or(1.0)).collect::<Vec<_>>();
-    let report = marks.plan_commit(&confidence, &keep, value)?;
+    let mut kept = vec![0; state.slots];
+    for field in law.marked.iter().filter(|field| !law.deferred.contains(*field)) {
+        kept[field.slot] |= 1 << field.field;
+    }
+    let report = marks.plan_commit(&confidence, &kept, value)?;
     apply_commit(state, &report)?;
     Ok(report)
 }
@@ -158,7 +160,7 @@ fn every_hidden_eligible_field_is_offered_on_an_ordinary_call() {
     // Slot 0: positive draw, two fields held. Slot 1: closed. Slot 2: a positive newborn.
     // Slot 3: a newborn drawn EMPTY.
     let mut law=Law::new(vec![[1;5],[0;5],[2;5],[0;5]]);
-    law.keep.extend((0..4).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|(at(slot,field),-1.0))));
+    law.deferred.extend((0..4).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|at(slot,field))));
     let step=plan(1,3,false);
     let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
     let expected=[at(0,0),at(0,2),at(0,4)].into_iter().chain((0..CHAIN_FIELDS).map(|field|at(2,field))).collect::<Vec<_>>();
@@ -182,7 +184,7 @@ fn a_deferred_field_is_offered_again_at_the_next_call() {
         for field in 1..CHAIN_FIELDS {state.reveal(at(slot,field),FieldValue::Value(1)).unwrap();}
     }
     let mut law=Law::new(vec![[1;5];2]);
-    law.keep.insert(at(0,0),-1.0);
+    law.deferred.insert(at(0,0));
     let report=transition(&mut state,&mut law,&plan(2,0,false),CallReport::default()).unwrap();
     assert_eq!((report.offered,report.deferred,report.committed.clone()),(2,1,vec![(at(1,0),FieldValue::Value(1))]),"the other field commits");
     assert_eq!(state.value(at(0,0)),None);
@@ -200,26 +202,26 @@ fn a_call_that_keeps_a_field_opens_a_slot_or_accepts_a_revision_added_something(
         state.append_births(&plan(0,1,false)).unwrap();
         state
     };
-    let quiet=|keep:f32|{
+    let quiet=|keep:bool|{
         let mut law=Law::new(vec![[1;5]]);
-        law.keep.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),keep)));
+        if !keep {law.deferred.extend((0..CHAIN_FIELDS).map(|field|at(0,field)));}
         (new_state(),law)
     };
     // Nothing kept, no slot opened, no revision: nothing added.
-    let (mut state,mut law)=quiet(-1.0);
+    let (mut state,mut law)=quiet(false);
     let step=plan(1,0,false);
     let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
     assert!(report.committed.is_empty()&&report.added_nothing(&step));
     // A kept field.
-    let (mut state,mut law)=quiet(1.0);
+    let (mut state,mut law)=quiet(true);
     let report=transition(&mut state,&mut law,&step,CallReport::default()).unwrap();
     assert!(!report.committed.is_empty()&&!report.added_nothing(&step));
     // An opened slot, though nothing is kept.
-    let (mut state,_)=quiet(-1.0);
+    let (mut state,_)=quiet(false);
     let opened=plan(1,1,false);
     state.append_births(&opened).unwrap();
     let mut law=Law::new(vec![[1;5],[1;5]]);
-    law.keep.extend((0..2).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|(at(slot,field),-1.0))));
+    law.deferred.extend((0..2).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|at(slot,field))));
     let report=transition(&mut state,&mut law,&opened,CallReport::default()).unwrap();
     assert!(report.committed.is_empty()&&!report.added_nothing(&opened));
     // An accepted revision, though nothing else is kept.
@@ -228,7 +230,7 @@ fn a_call_that_keeps_a_field_opens_a_slot_or_accepts_a_revision_added_something(
     let releases=[state.coupled_release(0,CoupledAction::SubjectPair).unwrap()];
     let revisions=state.release_coupled(&releases);
     let mut law=Law::new(vec![[1;5]]);
-    law.keep.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),-1.0)));
+    law.deferred.extend((0..CHAIN_FIELDS).map(|field|at(0,field)));
     let report=transition(&mut state,&mut law,&step,revisions).unwrap();
     assert!(report.committed.is_empty()&&report.revised_units==[1,0,0]&&!report.added_nothing(&step));
 }
@@ -241,7 +243,7 @@ fn the_last_call_after_a_call_that_added_nothing_keeps_every_remaining_eligible_
     state.append_births(&plan(0,2,false)).unwrap();
     state.reveal(at(0,1),FieldValue::Value(1)).unwrap();
     let mut law=Law::new(vec![[1;5];2]);
-    law.keep.extend((0..2).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|(at(slot,field),-1.0))));
+    law.deferred.extend((0..2).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|at(slot,field))));
     let ordinary=plan(2,0,false);
     let report=transition(&mut state,&mut law,&ordinary,CallReport::default()).unwrap();
     assert!(report.added_nothing(&ordinary));
@@ -260,7 +262,7 @@ fn the_last_call_after_a_call_that_added_nothing_keeps_every_remaining_eligible_
 fn kept_fields_recover_the_fixed_joint_and_a_deferring_call_leaves_the_last_draw() {
     struct Binary { rng:StdRng,p:f64 }
     impl Binary {
-        fn advance(&mut self, state: &mut TrajectoryState, births: &SlotBirthPlan, keep: f32) {
+        fn advance(&mut self, state: &mut TrajectoryState, births: &SlotBirthPlan, keep: bool) {
             let bit = state.condition().values.values().next().copied()
                 .unwrap_or_else(|| 1 + usize::from(self.rng.random::<f64>() < self.p));
             let draw = DocumentSample { count: 2, facts: vec![[bit; 5]; 2],
@@ -268,21 +270,26 @@ fn kept_fields_recover_the_fixed_joint_and_a_deferring_call_leaves_the_last_draw
             let value = |_| FieldValue::Value(bit);
             let marks = CoupledMarks::new(state, &draw, births, CallReport::default(), value).unwrap();
             let scores = vec![0.0; marks.score_marks().len()];
-            let keeps = vec![keep; scores.len()];
-            let report = marks.plan_commit(&scores, &keeps, value).unwrap();
+            let mut kept = vec![0; state.slots];
+            if keep {
+                for field in marks.score_marks().iter().flat_map(CoupledMark::fields) {
+                    kept[field.slot] |= 1 << field.field;
+                }
+            }
+            let report = marks.plan_commit(&scores, &kept, value).unwrap();
             apply_commit(state, &report).unwrap();
         }
     }
     let mut law=Binary{rng:StdRng::seed_from_u64(43),p:0.25};
     let initial={let mut state=TrajectoryState::new(BTreeMap::new()).unwrap();state.append_births(&plan(0,2,false)).unwrap();state};
     let (first,last)=(plan(2,0,false),plan(2,0,true));
-    for (keep,last_probability,expected) in [(1.0,0.8,0.25),(-1.0,0.8,0.8)] {
+    for (keep,last_probability,expected) in [(true,0.8,0.25),(false,0.8,0.8)] {
         let mut high=0;let draws=8192;
         for _ in 0..draws {
             let mut state=initial.clone();law.p=0.25;
             law.advance(&mut state,&first,keep);
             law.p=last_probability;
-            law.advance(&mut state,&last,1.0);
+            law.advance(&mut state,&last,true);
             let bit=state.value(at(0,0)).unwrap();
             assert!((0..2).all(|s|(0..5).all(|f|state.value(at(s,f))==Some(bit))));
             high+=usize::from(bit==FieldValue::Value(2));

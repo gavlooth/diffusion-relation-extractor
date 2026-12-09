@@ -113,8 +113,7 @@ pub const KEEP_SCALAR_WIDTH:usize=256;
 /// The keep network's scalar inputs per slot, by kind, each read through a fixed transform with no
 /// constant chosen by hand and no stored statistic (H170): a log probability `lp` as the pair
 /// `exp(lp), ln(1 + |lp|)` (the floor of about -87 reads as 4.48), entropies and counts as
-/// `ln(1 + x)`, flags, previous decisions and the noise level as they are, and zeros where a field
-/// is not offered.
+/// `ln(1 + x)`, flags and previous decisions as they are, and zeros where a field is not offered.
 /// Flags: per field whether it is held, whether it is offered, and the slot's decision on it at its
 /// latest earlier ordinary call (1 kept, -1 deferred, 0 not offered); whether the drawn relation is
 /// EMPTY; whether both spans are drawn.
@@ -125,9 +124,9 @@ pub const KEEP_DRAWN:usize=2*CHAIN_FIELDS;
 /// Per field `ln(1 + entropy)` of its marginal, then the five `exp` and five `ln(1 + |lp|)` of the
 /// log of its largest probability, then the pair of the log probability that the slot is EMPTY.
 pub const KEEP_MARGINALS:usize=3*CHAIN_FIELDS+2;
-/// The call's next noise level, then `ln(1 + x)` of the count of offered fields, the subject and
-/// object span lengths in tokens, the distance between the spans and the count of other slots of
-/// the trajectory that already hold the drawn fact.
+/// The call's next noise level as `ln(1 + (-log2 level))`, then `ln(1 + x)` of the count of offered
+/// fields, both span lengths in tokens, their distance and the number of slots of the same
+/// trajectory that already hold the drawn fact.
 pub const KEEP_COUNTS:usize=6;
 /// Whether two or more fields are offered; the pair of the circuit's log probability of the offered
 /// drawn values together given the held ones; its difference from the sum of the unfloored log
@@ -314,10 +313,11 @@ pub struct GateHead {
 ///   `initial` vector when the slot opens;
 /// - the decision reads the slot's state, the mean of the other slots' states of the same trajectory
 ///   before this call's update, and the digest, through two hidden layers of `KEEP_WIDTH` units, and
-///   gives one logit per field, with no activation.
-/// Every ordinary layer is GELU, as in the rest of the head, and no layer with a nonlinearity is narrower
-/// than its input except the digest and the decision, whose widths are registered (H168). A positive
-/// logit says the field's drawn value is more likely right than wrong. The inputs carry no gradient,
+///   gives one logit per field, with no activation;
+/// - the set check (H171) reads the same features as the field output plus a candidate field
+///   mask, through two GELU layers of `KEEP_WIDTH` units, and gives one logit for the set.
+/// The hidden layers use GELU. H171 uses the width of the field decision for the set check.
+/// A positive field logit says the drawn value is more likely right than wrong. The inputs carry no gradient,
 /// so its loss reaches no other parameter, and its state is never an input of the denoiser or the
 /// circuit. Its own parameter group at the gate head's rate, outside the clip.
 #[derive(Module, Debug)]
@@ -337,14 +337,48 @@ pub struct KeepNetwork {
     pub decision_first:Linear,
     pub decision_second:Linear,
     pub decision_output:Linear,
+    pub set_check_first:Linear,
+    pub set_check_second:Linear,
+    pub set_check_output:Linear,
     hidden:usize,
     mixed:bool,
 }
 
-/// What the keep network gives for a call's slot rows: the logits `[N,5]` and the updated states `[N,KEEP_WIDTH]`.
+/// The field logits, updated states and the decision features shared with the set check.
 pub struct KeepStep {
     pub logits:Tensor<2>,
     pub state:Tensor<2>,
+    decided:Tensor<2>,
+}
+
+impl KeepStep {
+    /// Store the states from this call in the same slot rows that were read.
+    pub fn store_states(self,states:Tensor<2>,rows:Tensor<1,Int>)->Tensor<2> {
+        states.select_assign(0,rows,self.state,IndexingUpdateOp::Assign)
+    }
+}
+
+/// The mask kept on an ordinary call and all ranked prefixes with their set logits.
+#[derive(Debug,Default)]
+pub struct KeepDecision {
+    pub kept:usize,
+    pub prefixes:Vec<(usize,f32)>,
+}
+
+/// Bit `f` is set when field `f` has an offered value.
+pub fn offered_field_mask<T>(fields:&[Option<T>;CHAIN_FIELDS])->usize {
+    fields.iter().enumerate().fold(0,|mask,(field,value)|mask|(usize::from(value.is_some())<<field))
+}
+
+fn ranked_keep_prefixes(logits:&[f32],offered:usize)->impl Iterator<Item=usize> {
+    let mut fields:[usize;CHAIN_FIELDS]=std::array::from_fn(|field|field);
+    fields.sort_unstable_by(|&a,&b|logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+    fields.into_iter().filter(move |&field|offered>>field&1!=0&&logits[field]>0.0)
+        .scan(0usize,|mask,field|{*mask|=1<<field;Some(*mask)})
+}
+
+fn kept_prefix(prefixes:&[(usize,f32)])->usize {
+    prefixes.iter().take_while(|(_,logit)|*logit>0.0).last().map_or(0,|&(mask,_)|mask)
 }
 
 impl KeepNetwork {
@@ -360,8 +394,11 @@ impl KeepNetwork {
             initial:Initializer::Zeros.init([KEEP_WIDTH],device),
             decision_first:LinearConfig::new(3*KEEP_WIDTH,KEEP_WIDTH).init(device),
             decision_second:LinearConfig::new(KEEP_WIDTH,KEEP_WIDTH).init(device),
-            // Zero logits keep nothing on an ordinary call until the network is fitted (`keep_fit`).
+            // Both outputs start at zero. A fresh network keeps nothing on an ordinary call.
             decision_output:LinearConfig::new(KEEP_WIDTH,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
+            set_check_first:LinearConfig::new(KEEP_WIDTH+CHAIN_FIELDS,KEEP_WIDTH).init(device),
+            set_check_second:LinearConfig::new(KEEP_WIDTH,KEEP_WIDTH).init(device),
+            set_check_output:LinearConfig::new(KEEP_WIDTH,1).with_initializer(Initializer::Zeros).init(device),
             hidden,mixed,
         }
     }
@@ -399,7 +436,58 @@ impl KeepNetwork {
         let decided=gelu(project(&self.decision_first,decision,mixed));
         let decided=gelu(project(&self.decision_second,decided,mixed));
         // No activation on the logits.
-        KeepStep {logits:project(&self.decision_output,decided,mixed),state}
+        KeepStep {logits:project(&self.decision_output,decided.clone(),mixed),state,decided}
+    }
+
+    /// One set logit per (row in `read`, candidate field mask).
+    pub fn check_sets(&self,read:&KeepStep,candidates:&[(usize,usize)])->Tensor<2> {
+        let count=candidates.len();
+        let device=read.decided.device();
+        let rows=int(candidates.iter().map(|&(row,_)|row as i32).collect(),[count],&device);
+        let masks=float(candidates.iter().flat_map(|&(_,mask)|
+            (0..CHAIN_FIELDS).map(move |field|(mask>>field&1) as f32)).collect(),[count,CHAIN_FIELDS],&device);
+        let features=Tensor::cat(vec![read.decided.clone().select(0,rows),masks],1);
+        let checked=gelu(project(&self.set_check_first,features,self.mixed));
+        let checked=gelu(project(&self.set_check_second,checked,self.mixed));
+        project(&self.set_check_output,checked,self.mixed)
+    }
+
+    /// Rank the positive offered fields, ties in field order. Keep the longest prefix for which
+    /// every prefix through it has a positive set logit. A slot with one offered field is decided
+    /// by that field's logit alone and has no ranked prefixes.
+    pub fn keep_decisions<'a>(&self,read:&KeepStep,offered:&[usize],field_logits:impl ExactSizeIterator<Item=&'a [f32]>)
+        ->Result<Vec<KeepDecision>,String> {
+        if offered.len()!=read.logits.dims()[0]||offered.len()!=field_logits.len() {
+            return Err("keep decisions require one mask and field logit row per slot".into());
+        }
+        let mut candidates=Vec::new();
+        // Per slot: the kept mask of a one-field slot, or the number of its ranked prefixes.
+        let mut decided=Vec::with_capacity(offered.len());
+        for (row,(&offered,logits)) in offered.iter().zip(field_logits).enumerate() {
+            if logits.len()!=CHAIN_FIELDS||logits.iter().enumerate().any(|(field,logit)|offered>>field&1!=0&&logit.is_nan()) {
+                return Err("invalid field keep logit".into());
+            }
+            if offered.count_ones()==1 {
+                decided.push(Err(if logits[offered.trailing_zeros() as usize]>0.0 {offered} else {0}));
+                continue;
+            }
+            let start=candidates.len();
+            candidates.extend(ranked_keep_prefixes(logits,offered).map(|mask|(row,mask)));
+            decided.push(Ok(candidates.len()-start));
+        }
+        let logits=if candidates.is_empty() {Vec::new()} else {
+            self.check_sets(read,&candidates).into_data().try_to_vec_as::<f32>()
+                .map_err(|error|format!("cannot read set keep logits: {error}"))?
+        };
+        if logits.iter().any(|logit|logit.is_nan()) {return Err("invalid set keep logit".into());}
+        let mut scored=candidates.into_iter().zip(logits).map(|((_,mask),logit)|(mask,logit));
+        Ok(decided.into_iter().map(|decided|match decided {
+            Ok(count)=>{
+                let prefixes=scored.by_ref().take(count).collect::<Vec<_>>();
+                KeepDecision{kept:kept_prefix(&prefixes),prefixes}
+            }
+            Err(kept)=>KeepDecision{kept,prefixes:Vec::new()},
+        }).collect())
     }
 
     /// The states before a call as `[N,KEEP_WIDTH]` for a plain-device network: a stored state, or
@@ -496,7 +584,7 @@ pub fn keep_slot_scalars(slot:&KeepSlotInput,empty:bool,spans:[Option<usize>;2],
         let sign=if together>0.0 {1.0} else if together<0.0 {-1.0} else {0.0};
         [1.0,probability,size,sign,together.abs().ln_1p() as f32]
     });
-    let second=[slot.next_level as f32,ln_1p(slot.offered.iter().flatten().count()),ln_1p(spans[0].unwrap_or(0)),
+    let second=[(-slot.next_level.log2()).ln_1p() as f32,ln_1p(slot.offered.iter().flatten().count()),ln_1p(spans[0].unwrap_or(0)),
         ln_1p(spans[1].unwrap_or(0)),ln_1p(distance),ln_1p(slot.duplicates),present,probability,size,sign,together];
     (first,second)
 }
@@ -599,13 +687,13 @@ fn keep_log_floor()->f64 {f64::from(f32::MIN_POSITIVE).ln()}
 /// tie rule (H169, `KeepExamples::record`) compares the same values.
 pub fn offered_log_probability(log:f64)->f32 {log.max(keep_log_floor()) as f32}
 
-/// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
-/// the fields whose label is `known` (1 where known); fields with an unknown label add no loss.
-/// Written as `-log_sigmoid((2 label - 1) logit)`, whose derivative at a logit of zero, where every
-/// fresh network starts, is `0.5 - label` (H170).
-pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,known:Tensor<2>)->Tensor<1> {
+/// Binary cross-entropy of keep logits against `labels` (1 right, 0 wrong), weighted by `weights`.
+/// Unknown fields have zero weight; the sets of a slot share a total weight of its number of
+/// offered fields. Written as `-log_sigmoid((2 label - 1) logit)`, whose derivative at a logit of
+/// zero, where every fresh network starts, is `0.5 - label` (H170).
+pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,weights:Tensor<2>)->Tensor<1> {
     let signs=labels*2.0-1.0;
-    (burn::tensor::activation::log_sigmoid(logits*signs).neg()*known).sum()
+    (burn::tensor::activation::log_sigmoid(logits*signs).neg()*weights).sum()
 }
 
 #[derive(Module, Debug)]

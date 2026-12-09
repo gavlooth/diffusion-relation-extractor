@@ -46,8 +46,12 @@ fn keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu() {
         |network| { saved.borrow_mut().push(network.clone()); Ok(json!(saved.borrow().len())) },
         |line| { lines.push(line); Ok(()) }).unwrap();
     let stopping = |pass: &Value| pass["stopping"]["loss"].as_f64().unwrap();
-    // The fresh output layer is zero: every logit is zero and the loss is ln 2 (summed in f32).
-    assert!((stopping(&passes[0]) - std::f64::consts::LN_2).abs() < 1e-5, "{}", passes[0]);
+    // Both outputs start at zero. Each slot has one known field and one known subset.
+    for output in ["field_loss", "set_loss"] {
+        let loss=passes[0]["stopping"][output].as_f64().unwrap();
+        assert!((loss-std::f64::consts::LN_2).abs()<1e-5,"{}",passes[0]);
+    }
+    assert!((stopping(&passes[0]) - 2.0 * std::f64::consts::LN_2).abs() < 1e-5, "{}", passes[0]);
     let chosen = lines.last().unwrap();
     assert_eq!(chosen["kind"], "fit_chosen");
     let best = passes[1..].iter().map(stopping).fold(f64::INFINITY, f64::min);
@@ -86,11 +90,12 @@ fn restart_cuda_peak() -> Option<u64> {
     None
 }
 
-/// H168 and H170 test 0 (AGENTS.md "Cost before build"), on random tensors of production size. Per case of
+/// Keep timing on random tensors of production size. Per case of
 /// `documents` rows of `slots` slots over `tokens` source tokens, every slot offered and its spans
 /// `span_tokens` long at most: the keep call of an extraction step (gathering and mean-pooling the two
 /// spans' token states, the digest layers, the GRU cell, the decision layers, and the read of logits and
-/// states to the host), and the loss with gradient through trajectories of `calls` calls (one trajectory
+/// states to the host, plus the set check on every ranked prefix), and the loss with gradient
+/// through trajectories of `calls` calls (one trajectory
 /// per row, every slot read at every call). One warm-up, then the median of five runs between device
 /// synchronizations and the CUDA backing peak of those runs. One line per measurement. H170 adds the
 /// scalars' widening by kind (two layers per kind) beside one widening of all scalars (two layers),
@@ -132,7 +137,10 @@ fn keep_memory_cost_gpu() {
         let inputs = Tensor::<2>::random([total, width], Distribution::Normal(0.0, 1.0), &plain);
         let previous = Tensor::<2>::random([total, KEEP_WIDTH], Distribution::Normal(0.0, 1.0), &plain);
         let groups = (0..total).map(|slot| slot / slots).collect::<Vec<_>>();
-        let network = KeepNetwork::new(hidden, false, &plain);
+        let mut network = KeepNetwork::new(hidden, false, &plain);
+        // All field logits are positive so every offered field adds a prefix to score.
+        network.decision_output.bias = network.decision_output.bias.take().map(|bias| bias.map(|value| value.ones_like()));
+        let offered = vec![(1 << CHAIN_FIELDS) - 1; total];
         let (pool_seconds, pool_peak) = measure(&plain, &mut || {
             let (s, o) = (pool_spans(h_final.clone(), &subject), pool_spans(h_final.clone(), &object));
             let _ = Tensor::cat(vec![s, o], 1).into_data();
@@ -154,7 +162,10 @@ fn keep_memory_cost_gpu() {
             "one_widening_seconds": one_seconds, "one_widening_peak_committed_bytes": one_peak, "timed_runs": 5}));
         let (step_seconds, step_peak) = measure(&plain, &mut || {
             let read = network.step(inputs.clone(), previous.clone(), &groups);
-            let _ = Tensor::cat(vec![read.logits, read.state], 1).into_data();
+            let values = Tensor::cat(vec![read.logits.clone(), read.state.clone()], 1).into_data()
+                .try_to_vec_as::<f32>().unwrap();
+            let logits = values.chunks_exact(CHAIN_FIELDS + KEEP_WIDTH).map(|row| &row[..CHAIN_FIELDS]);
+            let _ = network.keep_decisions(&read, &offered, logits).unwrap();
         });
         println!("KEEP_MEMORY_COST {}", json!({"case": case, "part": "keep_call", "rows": documents, "slots": total, "tokens": tokens,
             "span_tokens": span_tokens, "hidden": hidden, "keep_inputs": width,
