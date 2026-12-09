@@ -957,7 +957,7 @@ impl Extractor {
             let outcomes = {
                 let _phase = phase("extract_refinement");
                 let result = coupled::refine(&step, &mut state, &frame.reference, &mut calls,
-                    |inputs| self.model.denoiser.keep_logits(inputs), &readout_rows)?;
+                    &self.model.denoiser.keep_network, relations, &readout_rows)?;
                 result.outcomes
             };
             drop(calls);

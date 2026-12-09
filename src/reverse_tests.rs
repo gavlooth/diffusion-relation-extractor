@@ -290,3 +290,37 @@ fn kept_fields_recover_the_fixed_joint_and_a_deferring_call_leaves_the_last_draw
         assert!((high as f64/draws as f64-expected).abs()<0.025,"{} against {expected}",high as f64/draws as f64);
     }
 }
+
+/// The keep network's memory belongs to the slot of one trajectory (H168): births add no entry and
+/// move none, revision reopening a slot leaves its entry, and another trajectory of the same
+/// document starts without it.
+#[test]
+fn keep_memory_stays_with_its_slot_through_births_and_reopening() {
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    host.append_births(&plan(0,2,false)).unwrap();
+    host.keep.set(1,vec![0.5;4].into(),[1.0,-1.0,0.0,0.0,0.0]);
+    assert!(host.keep.state(0).is_none(),"a slot not read has no state");
+    assert_eq!(host.keep.decisions(0),[0.0;CHAIN_FIELDS]);
+    for field in 0..CHAIN_FIELDS {host.reveal(at(1,field),FieldValue::Value(field+1)).unwrap();}
+    let release=host.coupled_release(1,CoupledAction::WholeFact).expect("a revealed fact can be reopened");
+    host.release_coupled(&[release]);
+    assert!(host.condition().values.is_empty(),"the slot is reopened");
+    assert_eq!(host.keep.state(1),Some(&[0.5f32;4][..]),"reopening keeps the slot's state");
+    assert_eq!(host.keep.decisions(1),[1.0,-1.0,0.0,0.0,0.0]);
+    host.append_births(&plan(2,1,false)).unwrap();
+    assert!(host.keep.state(2).is_none(),"a newborn starts from the initial vector");
+    assert_eq!(host.keep.state(1),Some(&[0.5f32;4][..]),"a birth moves no entry");
+    let other=TrajectoryState::new(BTreeMap::new()).unwrap();
+    assert!(other.keep.state(1).is_none(),"another trajectory shares no state");
+    assert_eq!(host.held_facts().len(),0);
+}
+
+/// Duplicates are counted by the complete facts one trajectory holds.
+#[test]
+fn held_facts_count_complete_facts_of_one_trajectory() {
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    host.append_births(&plan(0,3,false)).unwrap();
+    for slot in 0..2 {for field in 0..CHAIN_FIELDS {host.reveal(at(slot,field),FieldValue::Value(field+1)).unwrap();}}
+    host.reveal(at(2,0),FieldValue::Value(1)).unwrap();
+    assert_eq!(host.held_facts(),BTreeMap::from([([1,2,3,4,5],2)]),"a slot holding only a relation is no complete fact");
+}

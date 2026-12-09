@@ -4,7 +4,7 @@ use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
 use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
 use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
-use dre_relations::triplet_head::{KeepSlotInput, SoftMask};
+use dre_relations::triplet_head::{KEEP_WIDTH, KeepNetwork, KeepSlotInput, KeepStep, SoftMask, keep_inputs};
 pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -412,14 +412,16 @@ pub(crate) fn content_law(
 }
 
 /// One reverse call of the listed rows: the joint draw, the keep network's decision on every
-/// offered field, and the commits. `keep` gives the deciding network's logits for
-/// its input rows; training reads the inputs and logits from the returned `KeepCall`.
+/// offered field, and the commits. `keep` reads each offered slot's inputs and its state in its
+/// row's trajectory (`TrajectoryState::keep`), which the call then updates; `relations` is the
+/// runtime relation-vector tensor. Training reads the inputs and logits from the returned `KeepCall`.
 pub(crate) fn refine(
     step: &TripletStep,
     state: &mut MaskedState,
     reference: &FieldReference,
     rows: &mut [RowCall<'_>],
-    keep: impl Fn(Tensor<2>) -> Tensor<2>,
+    keep: &KeepNetwork,
+    relations: &Tensor<2>,
     readout_rows: &BTreeSet<usize>,
 ) -> Result<Draws, String> {
     if rows.is_empty() {
@@ -457,8 +459,13 @@ pub(crate) fn refine(
     if alone.iter().flatten().any(|log| log.is_nan()) {
         return Err("invalid proposal log probabilities".into());
     }
-    // One keep input row per slot with a scored mark, in row then slot order.
-    let mut keep_inputs = Vec::new();
+    let recorded = rows.iter().zip(documents)
+        .filter(|(row, _)| row.host.slots > 0 && !row.births.last)
+        .map(|(_, document)| document.row).collect::<Vec<_>>();
+    let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
+    // One keep input row per slot with a scored mark, in row then slot order. The other slots a
+    // row's slot is compared with, and its duplicates, are those of its own trajectory.
+    let mut slot_inputs = Vec::new();
     let mut keep_slots = Vec::new();
     for (index, ((row, marks), alone)) in rows.iter().zip(&marks).zip(&alone).enumerate() {
         let mut offered = BTreeMap::<usize, [Option<f64>; CHAIN_FIELDS]>::new();
@@ -467,20 +474,29 @@ pub(crate) fn refine(
                 if *member { offered.entry(mark.slot).or_insert([None; CHAIN_FIELDS])[field] = Some(log); }
             }
         }
+        let facts = row.host.held_facts();
         for (slot, offered) in offered {
             let owner = owners[index][slot];
-            keep_inputs.push(KeepSlotInput { owner, next_level: row.births.next_level, held: row.host.held(slot), offered,
-                drawn_empty: drawn[index][slot][RELATION] == step.no_relation });
+            let drawn = drawn[index][slot];
+            slot_inputs.push(KeepSlotInput { owner, drawn, next_level: row.births.next_level, held: row.host.held(slot), offered,
+                previous: row.host.keep.decisions(slot), duplicates: facts.get(&drawn).copied().unwrap_or(0) });
             keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS] });
         }
     }
-    let keep_call = if keep_inputs.is_empty() { None } else {
+    let keep_call = if slot_inputs.is_empty() { None } else {
         let _phase = dre_core::profile::component("extract_call_keep", || step.hidden.device());
-        let inputs = dre_relations::triplet_head::keep_inputs(step, &keep_inputs);
-        let logits = keep(inputs.clone()).into_data().try_to_vec_as::<f32>()
+        let marginals = marginals.as_ref().ok_or("a keep call has no field marginals")?;
+        let inputs = keep_inputs(step, reference, relations, marginals, &slot_inputs)?;
+        // The slots' states before this call, read by every slot's decision whichever order the rows come in.
+        let previous = keep.previous_states(&keep_slots.iter().map(|slot| rows[slot.row].host.keep.state(slot.slot)).collect::<Vec<_>>());
+        let groups = keep_slots.iter().map(|slot| slot.row).collect::<Vec<_>>();
+        let KeepStep { logits, state: updated } = keep.step(inputs.clone(), previous, &groups);
+        let values = Tensor::cat(vec![logits, updated], 1).into_data().try_to_vec_as::<f32>()
             .map_err(|error| format!("cannot read keep logits: {error}"))?;
-        for ((slot, input), logits) in keep_slots.iter_mut().zip(&keep_inputs).zip(logits.chunks_exact(CHAIN_FIELDS)) {
-            slot.logits = std::array::from_fn(|field| input.offered[field].map(|_| logits[field]));
+        for ((slot, input), values) in keep_slots.iter_mut().zip(&slot_inputs).zip(values.chunks_exact(CHAIN_FIELDS + KEEP_WIDTH)) {
+            slot.logits = std::array::from_fn(|field| input.offered[field].map(|_| values[field]));
+            let decisions = slot.logits.map(|logit| logit.map_or(0.0, |logit| if logit > 0.0 { 1.0 } else { -1.0 }));
+            rows[slot.row].host.keep.set(slot.slot, values[CHAIN_FIELDS..].into(), decisions);
         }
         Some(KeepCall { inputs, slots: keep_slots })
     };
@@ -499,10 +515,6 @@ pub(crate) fn refine(
             }
         }
     }
-    let recorded = rows.iter().zip(documents)
-        .filter(|(row, _)| row.host.slots > 0 && !row.births.last)
-        .map(|(_, document)| document.row).collect::<Vec<_>>();
-    let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
 
     let mut outcomes = Vec::with_capacity(rows.len());
     let mut hosts = Vec::with_capacity(rows.len());
@@ -522,8 +534,8 @@ pub(crate) fn refine(
         hosts.push(host);
         outcomes.push((report, values, scores));
     }
-    if let Some(marginals) = marginals {
-        next.record_call(step, &marginals, &recorded);
+    if let Some(marginals) = &marginals {
+        next.record_call(step, marginals, &recorded);
     }
     for (row, host) in rows.iter_mut().zip(hosts) {
         *row.host = host;

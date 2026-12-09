@@ -324,7 +324,7 @@ impl RelationExtractor {
     /// Test fixture: a keep network that keeps every offered field. Its output weight stays zero and
     /// its bias becomes one, so every keep logit is exactly one whatever the batch shape.
     pub(crate) fn keep_every_offered_field(&mut self) {
-        let output = &mut self.denoiser.keep_network.output;
+        let output = &mut self.denoiser.keep_network.decision_output;
         output.bias = output.bias.take().map(|bias| bias.map(|old| {
             let tracked = old.is_require_grad();
             old.ones_like().set_require_grad(tracked)

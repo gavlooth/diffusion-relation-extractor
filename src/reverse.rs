@@ -22,12 +22,38 @@ pub(crate) struct Condition {
     pub inactive_endpoints:BTreeSet<FieldRef>,
 }
 
+/// The keep network's memory of one trajectory's slots (H168), by slot creation index: each
+/// slot's recurrent state after its latest ordinary call and its decision on each field there
+/// (1 kept, -1 deferred, 0 not offered). A slot not yet read has none and starts from the
+/// network's learned initial vector. A slot keeps its entry when revision reopens it. It is
+/// read and written only by the keep network, never by the denoiser or the circuit.
+#[derive(Debug,Clone,PartialEq,Default)]
+pub(crate) struct KeepMemory {
+    slots:Vec<Option<(Box<[f32]>,[f32;CHAIN_FIELDS])>>,
+}
+
+impl KeepMemory {
+    pub(crate) fn state(&self,slot:usize)->Option<&[f32]> {
+        self.slots.get(slot)?.as_ref().map(|(state,_)|&state[..])
+    }
+
+    pub(crate) fn decisions(&self,slot:usize)->[f32;CHAIN_FIELDS] {
+        self.slots.get(slot).and_then(Option::as_ref).map_or([0.0;CHAIN_FIELDS],|(_,decisions)|*decisions)
+    }
+
+    pub(crate) fn set(&mut self,slot:usize,state:Box<[f32]>,decisions:[f32;CHAIN_FIELDS]) {
+        if self.slots.len()<=slot {self.slots.resize(slot+1,None);}
+        self.slots[slot]=Some((state,decisions));
+    }
+}
+
 /// One document's state on one trajectory.
 #[derive(Debug,Clone,PartialEq)]
 pub(crate) struct TrajectoryState {
     pub slots:usize,
     supplied:BTreeMap<FieldRef,FieldValue>,
     revealed:BTreeMap<FieldRef,FieldValue>,
+    pub(crate) keep:KeepMemory,
 }
 
 impl TrajectoryState {
@@ -41,7 +67,7 @@ impl TrajectoryState {
             match value {FieldValue::Empty=>empty.insert(field.slot),FieldValue::Value(_)=>positive.insert(field.slot)};
         }
         if !empty.is_disjoint(&positive) {return Err("supplied EMPTY contradicts a positive field of its slot".into());}
-        Ok(Self{slots,supplied,revealed:BTreeMap::new()})
+        Ok(Self{slots,supplied,revealed:BTreeMap::new(),keep:KeepMemory::default()})
     }
 
     /// Appends the plan's newborns.
@@ -49,6 +75,21 @@ impl TrajectoryState {
         if plan.first_newborn_id!=self.slots {return Err("birth plan belongs to a different pre-opening state".into());}
         self.slots=self.slots.checked_add(plan.newborn_count).ok_or("birth ID overflow")?;
         Ok(())
+    }
+
+    /// How many slots hold each complete fact (all five fields held, a relation and four endpoints), by its values.
+    pub(crate) fn held_facts(&self)->BTreeMap<[usize;CHAIN_FIELDS],usize> {
+        let mut facts=BTreeMap::new();
+        for slot in 0..self.slots {
+            let values=(0..CHAIN_FIELDS).map(|field|match self.value(FieldRef{slot,field}) {
+                Some(FieldValue::Value(value))=>Some(value),
+                _=>None,
+            }).collect::<Option<Vec<_>>>();
+            if let Some(values)=values {
+                *facts.entry(values.try_into().expect("five held values")).or_insert(0)+=1;
+            }
+        }
+        facts
     }
 
     /// The hidden fields: unsupplied, unrevealed, and not an endpoint of a slot closed EMPTY.

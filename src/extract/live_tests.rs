@@ -40,7 +40,7 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     let call=circuit.call(&frame.context,&heads);
     let mut log_probabilities=vec![f32::NEG_INFINITY;max_slots-slots+1];
     log_probabilities[missing]=0.0;
-    TripletStep{heads,call,hidden:Tensor::zeros([1,slots,2],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
+    TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
             empty_mass:if empty {slots as f64}else{0.0},filled:if empty {0.0}else{slots as f64},
             max_slots,measures:Default::default(),log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
@@ -90,10 +90,11 @@ fn circuit_revision_rejects_a_lower_score_and_keeps_the_natural_stop_cpu() {
     let mut opening=one_prepass(&pre,&mut state,&frame.reference,&mut host,&births).unwrap();
     assert!(opening.reports[0].remasked.is_empty());
     assert_eq!(state.revealed_indices()[0][RELATION],Some(0));
-    let keep=dre_relations::triplet_head::KeepNetwork::new(2,&device);
+    let keep=dre_relations::triplet_head::KeepNetwork::new(1,false,&device);
+    let relations=Tensor::<2>::zeros([2,1],&device);
     let outcome=coupled::refine(&pre,&mut state,&frame.reference,
         &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,
-            revisions:opening.reports.remove(0)}],|inputs|keep.logits(inputs,false),&BTreeSet::from([0])).unwrap();
+            revisions:opening.reports.remove(0)}],&keep,&relations,&BTreeSet::from([0])).unwrap();
     assert_eq!(outcome.outcomes[0].1[0][RELATION],0);
     assert_eq!(trajectory_exit(&births,false),Some(ExtractionExit::NaturalStop));
 }
@@ -123,10 +124,11 @@ fn revision_of_empty_discards_inactive_endpoints_without_filling_unscored_fields
 fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
     rng:&mut StdRng,mut opening:coupled::Opening)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
     let [_,_,hidden]=step.hidden.dims();
-    let keep=dre_relations::triplet_head::KeepNetwork::new(hidden,&step.hidden.device());
+    let keep=dre_relations::triplet_head::KeepNetwork::new(hidden,false,&step.hidden.device());
+    let relations=Tensor::<2>::zeros([2,hidden],&step.hidden.device());
     let (report, draw, _) = coupled::refine(step,state,reference,
         &mut [RowCall{document:0,trajectory:0,host,births,rng,revisions:opening.reports.remove(0)}],
-        |inputs|keep.logits(inputs,false),&BTreeSet::new())?.outcomes.remove(0);
+        &keep,&relations,&BTreeSet::new())?.outcomes.remove(0);
     Ok((report, draw))
 }
 
@@ -382,4 +384,93 @@ fn the_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu(){
     assert_eq!(document_termination(exits.iter().copied()),ExtractionExit::CallCap);
     assert_eq!(document_termination([exits[0]].into_iter()),ExtractionExit::NaturalStop);
     assert_eq!(serde_json::to_value(ExtractionExit::NaturalStop).unwrap(),serde_json::json!("natural_stop"));
+}
+
+/// A keep network that reads its states and inputs: random output weights, so the logits take both signs.
+fn reading_keep(hidden:usize,device:&Device)->dre_relations::triplet_head::KeepNetwork {
+    use burn::tensor::Distribution;
+    device.seed(31);
+    let mut keep=dre_relations::triplet_head::KeepNetwork::new(hidden,false,device);
+    keep.decision_output.weight=keep.decision_output.weight.map(|weight|weight.random_like(Distribution::Normal(0.0,1.0)));
+    keep
+}
+
+/// The keep state belongs to a slot of one trajectory and reaches only the keep decision: two
+/// different states of the same slot change its keep logits, and leave the circuit's joint draw
+/// and its scores unchanged.
+#[test]
+fn the_keep_state_changes_the_decision_and_nothing_the_circuit_draws_cpu() {
+    use dre_relations::triplet_head::KEEP_WIDTH;
+    let (frame,device)=frame(2);
+    let pre=step(&frame,&device,false,0,2);
+    let keep=reading_keep(1,&device);
+    let relations=Tensor::<2>::zeros([2,1],&device);
+    let run=|state:f32|{
+        let mut masked=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+        let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+        host.append_births(&SlotBirthPlan{first_newborn_id:0,newborn_count:2,next_level:0.5,last:false,cap_terminal:false}).unwrap();
+        host.keep.set(0,vec![state;KEEP_WIDTH].into(),[0.0;CHAIN_FIELDS]);
+        let births=SlotBirthPlan{first_newborn_id:2,newborn_count:0,next_level:0.25,last:false,cap_terminal:false};
+        let opening=one_prepass(&pre,&mut masked,&frame.reference,&mut host,&births).unwrap();
+        let mut rng=StdRng::seed_from_u64(9);
+        let mut draws=coupled::refine(&pre,&mut masked,&frame.reference,
+            &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,revisions:opening.reports[0].clone()}],
+            &keep,&relations,&BTreeSet::new()).unwrap();
+        let logits=draws.keep.take().expect("an ordinary call reads the keep network").slots.iter().map(|slot|slot.logits).collect::<Vec<_>>();
+        let (_,draw,scores)=draws.outcomes.remove(0);
+        (draw,scores,logits,host.keep.state(0).map(<[f32]>::to_vec))
+    };
+    let (draw_a,scores_a,logits_a,stored_a)=run(0.7);
+    let (draw_b,scores_b,logits_b,stored_b)=run(-0.9);
+    assert_eq!(draw_a,draw_b,"the joint draw does not read the keep state");
+    assert_eq!(scores_a,scores_b,"the circuit's scores do not read the keep state");
+    assert_ne!(logits_a,logits_b,"the keep decision reads its state");
+    assert_ne!(stored_a,stored_b,"the call updates the slot's state from the state it read");
+}
+
+/// A slot reads the state its previous call stored; a slot born since starts from the learned
+/// initial vector; the states are stored by slot, whatever rows the call holds.
+#[test]
+fn a_slot_reads_the_state_its_previous_call_stored_and_a_newborn_the_initial_vector_cpu() {
+    let (zero,device)=frame(0);
+    let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
+    let mut rng=StdRng::seed_from_u64(702);
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    let keep=reading_keep(1,&device);
+    let relations=Tensor::<2>::zeros([2,1],&device);
+    let initial=step(&zero,&device,false,2,4);
+    let birth=one_opening(&initial,1.0,3,7,0,&host).unwrap().plan;
+    let revisions=one_prepass(&initial,&mut state,&zero.reference,&mut host,&birth).unwrap();
+    host.append_births(&birth).unwrap();
+    let (one,_)=frame(1);
+    state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
+    let content=step(&one,&device,false,2,4);
+    let first=coupled::refine(&content,&mut state,&one.reference,
+        &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&birth,rng:&mut rng,revisions:revisions.reports[0].clone()}],
+        &keep,&relations,&BTreeSet::new()).unwrap();
+    assert_eq!(first.keep.expect("the first call reads the keep network").slots.len(),1);
+    let stored=host.keep.state(0).expect("the slot's state is stored").to_vec();
+    let opening=one_opening(&content,birth.next_level,3,7,1,&host).unwrap();
+    assert_eq!(opening.decision.openings,2,"the second call opens two slots");
+    let birth=opening.plan;
+    let revisions=one_prepass(&content,&mut state,&one.reference,&mut host,&birth).unwrap();
+    host.append_births(&birth).unwrap();
+    let (three,_)=frame(3);
+    state=state.expanded(&three.plan,&three.domains,&three.reference).unwrap();
+    let content=step(&three,&device,false,0,4);
+    let second=coupled::refine(&content,&mut state,&three.reference,
+        &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&birth,rng:&mut rng,revisions:revisions.reports[0].clone()}],
+        &keep,&relations,&BTreeSet::new()).unwrap();
+    let call=second.keep.expect("the second call reads the keep network");
+    let previous=call.slots.iter().map(|slot|(slot.slot==0).then_some(stored.as_slice())).collect::<Vec<_>>();
+    assert!(call.slots.iter().any(|slot|slot.slot==0)&&call.slots.iter().any(|slot|slot.slot>0),"the old slot and the newborns are read");
+    let expected=keep.step(call.inputs.clone(),keep.previous_states(&previous),&vec![0;previous.len()]).logits;
+    let expected=expected.into_data().try_to_vec_as::<f32>().unwrap();
+    for (slot,logits) in call.slots.iter().zip(expected.chunks_exact(CHAIN_FIELDS)) {
+        for (field,logit) in slot.logits.iter().enumerate() {
+            if let Some(logit)=logit {assert!((logit-logits[field]).abs()<1e-5,"slot {} field {field}: {logit} against {}",slot.slot,logits[field]);}
+        }
+    }
+    assert_ne!(host.keep.state(0).unwrap(),stored.as_slice(),"the old slot's state is updated");
+    assert!(host.keep.state(1).is_some()&&host.keep.state(2).is_some(),"the newborns store theirs");
 }
