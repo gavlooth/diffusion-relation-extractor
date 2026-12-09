@@ -2,10 +2,12 @@
   "id": "H167-fields-need-not-wait-for-a-stored-level",
   "created": "2026-12-09T10:30:00Z",
   "status": "approved",
-  "claim": "A hidden field that is eligible for a reveal does not have to wait until the falling level reaches its stored reveal level: a model trained with eligible hidden fields offered to the keep network on every ordinary call extracts as well as one trained under the waiting rule, within the uncertainty the window allows. If so the stored reveal levels of fields and the due test can be deleted from the reverse process.",
-  "mechanism": "One switch in the shared reveal path (src/reverse.rs, the line that sets a field due when it is the last call or its stored level is at or above the next level): with the switch on, every hidden field that the mark rules already allow is due on every ordinary call (endpoints of slots closed or drawn EMPTY and a newborn slot's EMPTY relation stay excluded as now; the attached training call is the last call, where every eligible field is due already, so the switch changes detached exposure and extraction only). The keep network (H165), births, the level clock for the count law, the stop rule, the last call, H163 revision and the forward corruption are unchanged. The same path runs in extraction and in the detached own-trajectory exposure of training, so the treatment arm trains on its own states under the rule. The switch is an environment variable in a probe build used for both arms; it is not merged. If the claim holds, the stored levels, the due test and their callers are removed in a separate change (list of sites: .agents/level-everywhere.md). Amendments from the critic pass (2026-12-09): both arms start from the same complete bundle (H165 test-1/fitted-continued: model, optimizer, loader cursor, seed); no separately refitted keep network in either arm. Forward corruption, the stored levels' use in opening and stopping, count targets and the 1/t weight are unchanged in both arms; changed own trajectories can change stops and count targets indirectly, which is part of the treatment.",
+  "claim": "A hidden field that is eligible for a reveal does not have to wait until the falling level reaches its stored reveal level, and a document can stop when a call adds nothing. Building the reverse process that way deletes the stored reveal levels of fields, the due test and the stop by stored levels; the model is then judged by training with it.",
+  "mechanism": "Owner, 2026-12-09: \"no dont do it, jesus, just build it and see if it mproves, you are going to circle and churn otherwise\" (in reply to a proposed side-by-side training comparison). So the mechanism is built directly, not probed with a switch. (1) Fields: on every ordinary call every hidden field that the mark rules allow is offered to the keep network (H165), which keeps a drawn value when its logit is positive. Stored reveal levels of fields, the due test and the due inputs as a separate idea are deleted (the keep network's per-field flag becomes: hidden and offered). (2) Stop: when an ordinary call opens no slot, keeps no field, accepts no revision and the count law asks for no further slot, the next call is the last; the last call is a fresh joint draw that keeps every remaining eligible field, as now. The stop by stored levels (halved level under every stored level) and the jump to the next stored level are deleted. The call ceiling stays as the safety limit. Unchanged: the level clock that feeds the count law and births (including its halving, recorded as a cost setting in docs/hand_set_values_measured.md), the opening rule, the keep network's acceptance of drawn values, H163 revision, the circuit, the forward corruption and its 1/t weight. Training uses the same shared path, so own-trajectory exposure follows the same rule and the same stop.",
   "retired_mechanisms": [
-    "If kept: stored reveal levels per field, the due test, the reveal-level range used by the stop, and the tests that pin them (the level clock for births and the count law stays)"
+    "Stored reveal levels per field and per newborn slot (reveal_levels, slot_reveal_levels, hidden_reveal_levels, reveal_level_range), the due test, CallReport.due as a count of waiting fields, Survivor.levels and forward_hidden_reveal_levels where only the stop read them",
+    "The stop test by stored levels and the Continue jump in opening_decision; the last call becomes an explicit flag instead of next level equal to zero where that is all it meant",
+    "Tests and report fields that pin those (list in .agents/level-everywhere.md)"
   ],
   "code_facts": [
     "src/reverse.rs CoupledMarks::new: a hidden field is due when it is the last call or its stored level is at or above the next level; endpoints of closed or drawn-EMPTY slots and a newborn slot's EMPTY relation get no mark on ordinary calls; src/extract/coupled.rs builds keep inputs only from the marks.",
@@ -28,38 +30,63 @@
     }
   ],
   "confounders": [
-    "Saved-weight results measure a model trained with waiting, not an adapted one; they are the starting gap, not the verdict.",
-    "One checkpoint is one sample; the paired document interval does not cover the swing between checkpoints. Three rows per arm are read as a trend; if the window does not cover the swing the result is unresolved.",
-    "Forward corruption, stopping by stored levels, count targets and the forward loss weight stay; the two arms differ only in the due test, and through it in own trajectories.",
-    "Both arms use the same probe build (branch state before the dead-code deletions, which were meant to change no computation) and the same start bundle, loader cursor and seed.",
-    "A favourable treatment row against a control trough, or the reverse, would mislead; the summary uses all three rows of both arms."
+    "Saved-weight results measure a model trained with waiting; the verdict on quality comes from training under the new rule.",
+    "The new stop and the removal of waiting land together by the owner's instruction; the stop alone was replayed on a saved trace (about 9% fewer calls, 0.5 to 3.4% of ordinarily kept fields after the first such call).",
+    "A call that adds nothing is a chance event; a later call could still have kept something.",
+    "The keep network's inputs change meaning (all hidden fields offered); it is refitted, and it trains during training."
   ],
   "tests": [
     {
-      "tier": 3,
-      "kind": "train_probe",
-      "cost_minutes": 240,
-      "cost_basis": "Training runs (the exception to the 20-minute limit; launch note and hardest-batch replay required; started only on the owner's word). Two arms of 120 updates from the same bundle, data order and seed, 45 to 50 s per update, snapshots at 12120, 12160 and 12200, a 47-document run (about 6 minutes) on each snapshot. The control arm is the training of the current design that would be resumed anyway; the added cost is the treatment arm, about 2 hours.",
-      "purpose": "Control: waiting rule. Treatment: switch on. Same probe binary. At each of the three rows compare treatment minus control on the 47 documents (last-call F1, TP, FP, precision, recall, with first-call values, gold log probability, facts per document, calls, seconds, peak memory) with the paired document interval; summarise by the mean of the three paired differences and by the direction of the gap from row to row. The simplification is adopted if the gap seen on saved weights (F1 -0.027, FP +169) closes to within the paired interval over the rows with no clear loss of correct facts; it is dropped if the gap stays or widens over the three rows; otherwise unresolved and reported as such. Also report per arm: fields offered and revealed per call, the keep loss, the share of revealed sets jointly right (experiments/tools/kept-fields.mjs). The decision tool is run per row (report against report); the three-row summary is computed beside it.",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "Cost before build: on random tensors at the largest shapes (11 documents x 256 slots) time the per-mark score pass and the keep decision and loss with every hidden field of every slot marked (5 marks per slot) beside today's due-only marks, forward and with gradient where one exists, seconds and peak memory; and count calls per document under the new stop on the saved trace.",
+      "purpose": "Cost admission.",
       "control": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-0/waiting-12200.json"
+        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/inputs/test-0/baseline.json"
       },
       "treatment": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-0/no-waiting-12200.json"
+        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/inputs/test-0/candidate.json"
       },
       "differs": [
         "model",
-        "settings"
+        "evaluator"
       ],
       "signature": [],
       "guardrails": [
         {
-          "metric": "f1",
-          "direction": "not_down",
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
           "tolerance": 0
-        },
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 19,
+      "cost_basis": "keep_fit continued for 10 minutes from the H165 fitted network under the new rule, then one 47-document run.",
+      "purpose": "Breakage check on saved weights (step 12080), against the saved H165 run: the look with a scratch switch gave TP 338 against 356 [-50,+10] and F1 24.2% against 26.9% after a refit, so a lower F1 here is expected and is not the verdict; the guardrail is that correct facts do not clearly fall. Report TP, FP, precision, recall, F1 first and last, gold log probability, facts per document, calls, seconds, share kept on the last call, revealed sets jointly right, calls saved by the new stop. Whether the design improves is read from training with it (launch note, owner's word).",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network-continued.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-1/no-waiting.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ],
+      "signature": [],
+      "guardrails": [
         {
           "metric": "tp",
           "direction": "not_down",
@@ -70,8 +97,8 @@
   ],
   "review": {
     "status": "approved",
-    "notes": "One independent critic pass (different vendor, codex exec); verdict revise; adopted: same start bundle for both arms, three rows at 40/80/120 updates read as a trend, corrected code facts on eligibility and the terminal attached call, signature on paired quality over the window instead of fewer wrong facts, confounders. Kept against the critic: the runs exceed 20 minutes because they are training, which AGENTS.md exempts; they need a launch note and the owner's word."
+    "notes": "One independent critic pass (different vendor, codex exec); verdict revise; adopted: same start bundle for both arms, three rows at 40/80/120 updates read as a trend, corrected code facts on eligibility and the terminal attached call, signature on paired quality over the window instead of fewer wrong facts, confounders. Kept against the critic: the runs exceed 20 minutes because they are training, which AGENTS.md exempts; they need a launch note and the owner's word. 2026-12-09: the side-by-side training comparison was withdrawn on the owner's instruction and replaced by a direct build; the critic's code-fact corrections stay adopted; its point that a dry call must also consider soft-state updates is adopted in the stop (a call that records new soft feedback but keeps nothing still counts as adding nothing only if no field, slot or revision changed)."
   },
   "decision": null,
-  "amended": "2026-12-09T09:24:01Z"
+  "amended": "2026-12-09T09:26:38Z"
 }
