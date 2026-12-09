@@ -859,6 +859,7 @@ impl ChainInputs {
         tensor.clone().slice(ranges).reshape(out)
     }
 
+    #[cfg(test)]
     pub fn leaf(&self, slot: usize, field: usize) -> Tensor<2> { Self::slot::<3, 2>(&self.leaves[field], slot) }
     pub fn gate(&self, slot: usize) -> Tensor<4> { Self::slot::<5, 4>(&self.gates, slot) }
     pub fn empty(&self,slot:usize)->Tensor<2> {Self::slot::<3,2>(&self.empty,slot)}

@@ -42,7 +42,7 @@ impl Toy {
         let mut normal = |scale: f64| (rng.random::<f64>() * 2.0 - 1.0) * scale;
         let potential = std::array::from_fn(|field| (0..slots).map(|_| {
             let classes = if field == 0 { relations } else { width };
-            (0..classes).map(|v| normal(1.5)).collect()
+            (0..classes).map(|_| normal(1.5)).collect()
         }).collect());
         let table = std::array::from_fn(|field| {
             let classes = if field == 0 { relations } else { width };

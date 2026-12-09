@@ -791,7 +791,7 @@ impl ChainCall {
     ) -> Vec<Tensor<1>> {
         let call = self;
         let device = call.gates.device();
-        let (documents, slots, states) = call.dims();
+        let (documents, slots, _) = call.dims();
         let mut inputs: Vec<DispatchTensor> = Vec::with_capacity(INPUTS);
         inputs.extend(call.potentials.iter().map(|t| t.clone().into_dispatch()));
         inputs.extend(call.tables.iter().map(|t| t.clone().into_dispatch()));

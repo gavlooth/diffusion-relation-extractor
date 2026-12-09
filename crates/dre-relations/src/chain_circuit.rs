@@ -1411,6 +1411,7 @@ impl ChainCall {
 
     /// Head-layout rows `[rows, queries, V]` gathered to the chain's documents `[Dd,Qm,V]`
     /// (past a document's count its last slot repeated).
+    #[cfg(test)]
     pub(crate) fn to_chain(&self, rows: Tensor<3>) -> Tensor<3> {
         let (documents, slots, _) = self.dims();
         let classes = rows.dims()[2];
