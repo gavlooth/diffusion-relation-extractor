@@ -1,0 +1,543 @@
+[
+ {
+  "id": "H166-reveal-by-readiness-not-by-drawn-value",
+  "test_index": 0,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "reasons": [
+   "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "eee48dd9b44619dc3c505d8ccbc5b006bc398b485d2017b21de99e32de677ecd",
+  "n_documents": 1,
+  "bootstrap": {
+   "resamples": 2000,
+   "seed": 20261106,
+   "confidence": 0.95,
+   "unit": "canonical_document",
+   "interval": "percentile",
+   "zero_denominator": 0
+  },
+  "signature": [],
+  "guardrails": [
+   {
+    "metric": "stage:cost_admission_failures",
+    "sources": [],
+    "direction": "not_up",
+    "control": 0,
+    "treatment": 0,
+    "point_estimate": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "n_documents": 1,
+    "tolerance": 0,
+    "failed": false,
+    "reasons": []
+   }
+  ],
+  "entry_commit": "1c8e226c31a047c646662068bdb33cbc6c716647",
+  "entry_sha256": "35a4bb3df90db89014cf00a903d043cbabc16bb97aeee862ba78521efe7bed01",
+  "report_inventory": {
+   "control": {
+    "sha256": "491ce763a05266fed09de9b202727381caf4451ce3e2975bc71822bc8433a96e",
+    "evaluator_sha256": "a3a415f9f3157fa38368293018fddc786b952fd77c61afbe169ca4ce078a80eb",
+    "model_sha256": "c12a501c4656196341e7b57f56349cee9a9985cbfe7730d7b41ea0aa6338a902",
+    "cohort_sha256": "eee48dd9b44619dc3c505d8ccbc5b006bc398b485d2017b21de99e32de677ecd"
+   },
+   "treatment": {
+    "sha256": "3801b96a8c613949a011dd6d273bcfae91e732460662aaf61849084c6d06bee4",
+    "evaluator_sha256": "a3a415f9f3157fa38368293018fddc786b952fd77c61afbe169ca4ce078a80eb",
+    "model_sha256": "eee48dd9b44619dc3c505d8ccbc5b006bc398b485d2017b21de99e32de677ecd",
+    "cohort_sha256": "eee48dd9b44619dc3c505d8ccbc5b006bc398b485d2017b21de99e32de677ecd"
+   }
+  },
+  "decided_at": "2026-12-09T07:53:35.867Z",
+  "measurements": {
+   "what": "Cost admission on random tensors of the production size (638 relations, hidden 512, circuit 1,024 states, 32 gate groups, token width 300); median of five runs, DGX Spark. The backing peaks within the three-case run include backing earlier cases left in the pool.",
+   "cases": [
+    {
+     "case": "11x256-support-4098",
+     "documents": 11,
+     "slots": 2816,
+     "widest_slots": 256,
+     "support": 4098,
+     "entropy_seconds": 0.002070247,
+     "readings_seconds": 0.00203364,
+     "label_gather_seconds": 0.001889288,
+     "keep_decision_seconds": 0.003699936,
+     "keep_loss_gradient_seconds": 0.008325805,
+     "keep_total_seconds": 0.018018916000000003,
+     "alone_pass_every_field_seconds": 0.283983548,
+     "alone_pass_every_field_events": 14068,
+     "alone_pass_one_event_per_slot_seconds": 0.065491578,
+     "seconds_ratio_to_alone_pass": 0.06345056298824749,
+     "keep_peak_committed_bytes": 269691392,
+     "alone_pass_every_field_peak_committed_bytes": 1792779264,
+     "failures": []
+    },
+    {
+     "case": "11x256-support-16386",
+     "documents": 11,
+     "slots": 2816,
+     "widest_slots": 256,
+     "support": 16386,
+     "entropy_seconds": 0.006380277,
+     "readings_seconds": 0.005897639,
+     "label_gather_seconds": 0.002114759,
+     "keep_decision_seconds": 0.003527249,
+     "keep_loss_gradient_seconds": 0.008535692,
+     "keep_total_seconds": 0.026455616,
+     "alone_pass_every_field_seconds": 0.282431636,
+     "alone_pass_every_field_events": 14068,
+     "alone_pass_one_event_per_slot_seconds": 0.069698089,
+     "seconds_ratio_to_alone_pass": 0.09367086624814226,
+     "keep_peak_committed_bytes": 2062267392,
+     "alone_pass_every_field_peak_committed_bytes": 2870723584,
+     "failures": []
+    },
+    {
+     "case": "2x256-support-90114",
+     "documents": 2,
+     "slots": 512,
+     "widest_slots": 256,
+     "support": 90114,
+     "entropy_seconds": 0.009056841,
+     "readings_seconds": 0.006266549,
+     "label_gather_seconds": 0.002741605,
+     "keep_decision_seconds": 0.00334341,
+     "keep_loss_gradient_seconds": 0.004623133,
+     "keep_total_seconds": 0.026031538,
+     "alone_pass_every_field_seconds": 0.062786934,
+     "alone_pass_every_field_events": 2556,
+     "alone_pass_one_event_per_slot_seconds": 0.022785871,
+     "seconds_ratio_to_alone_pass": 0.41460119712168136,
+     "keep_peak_committed_bytes": 2226009088,
+     "alone_pass_every_field_peak_committed_bytes": 2226051584,
+     "failures": []
+    }
+   ],
+   "cost_admission_failures": 0,
+   "current_build_baseline": "experiments H166 inputs/test-0/baseline.json: current seconds per update (hardest batches) and per extraction (372 s, 47 documents) from H163 start-12080"
+  }
+ },
+ {
+  "id": "H166-reveal-by-readiness-not-by-drawn-value",
+  "test_index": 1,
+  "tier": 2,
+  "verdict": "KILLED",
+  "reasons": [
+   "guardrails[0] f1: adverse effect exceeds tolerance and 95% CI excludes zero",
+   "guardrails[1] tp: adverse effect exceeds tolerance and 95% CI excludes zero"
+  ],
+  "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c",
+  "n_documents": 47,
+  "bootstrap": {
+   "resamples": 2000,
+   "seed": 20261106,
+   "confidence": 0.95,
+   "unit": "canonical_document",
+   "interval": "percentile",
+   "zero_denominator": 0
+  },
+  "signature": [],
+  "guardrails": [
+   {
+    "metric": "f1",
+    "sources": [],
+    "direction": "not_down",
+    "control": 0.2688821752265861,
+    "treatment": 0.20497512437810944,
+    "point_estimate": -0.06390705084847664,
+    "ci95": [
+     -0.08467503526844192,
+     -0.044778971941005566
+    ],
+    "n_documents": 47,
+    "tolerance": 0,
+    "failed": true,
+    "reasons": [
+     "adverse effect exceeds tolerance and 95% CI excludes zero"
+    ]
+   },
+   {
+    "metric": "tp",
+    "sources": [],
+    "direction": "not_down",
+    "control": 356,
+    "treatment": 309,
+    "point_estimate": -47,
+    "ci95": [
+     -81,
+     -15
+    ],
+    "n_documents": 47,
+    "tolerance": 0,
+    "failed": true,
+    "reasons": [
+     "adverse effect exceeds tolerance and 95% CI excludes zero"
+    ]
+   }
+  ],
+  "entry_commit": "1c8e226c31a047c646662068bdb33cbc6c716647",
+  "entry_sha256": "35a4bb3df90db89014cf00a903d043cbabc16bb97aeee862ba78521efe7bed01",
+  "report_inventory": {
+   "control": {
+    "sha256": "d9a4330a11dcdbdcf2511f9773ea12d2d63869e31d9aa50a9211598d4e7c1076",
+    "evaluator_sha256": "14756fc0dbd0b6c02adfe5f763a741d5d8b1688a1f07e010ad96099fd7e101c2",
+    "model_sha256": "1f988a237cffcba868005a5b49174f676b0f0c0b973da4024b9eda40a70e9fa3",
+    "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+   },
+   "treatment": {
+    "sha256": "cab52fe9119ee6617a0d715a48825ba0d0bc602e37e107009edcb29bb178b42c",
+    "evaluator_sha256": "77ae2a5b804bbb510b7eca62defc8a6f9adc86f26d02f10998015ab819af49cc",
+    "model_sha256": "40a08c9bb6d7dbca7d349ebf17e5980aba40c93e263895aa83011a81bf517e32",
+    "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+   }
+  },
+  "decided_at": "2026-12-09T08:38:11.559Z",
+  "measurements": {
+   "what": "H163 start-12080 weights converted with the current converter (keep network fresh, model v25), the keep network refitted by keep_fit on the same 64 fit / 16 stopping documents with a 10-minute wall limit; then the 47-document exhaustive Re-DocRED cohort with proposed entities, against the saved H165 continued run (350-380 s).",
+   "conversion": {
+    "source": "slot-born-v26-h163/start-12080 (model ..._v23)",
+    "model": "multilingual_semantic_relation_soft_masked_slots_born_s1024_v25",
+    "reverse_policy": "slot_born_count_law_openings_local_empty_unit_temperature_circuit_revision_readiness_keep_v6",
+    "added_keep_tensors": 6,
+    "dropped_tensors": 0,
+    "optimizer_dropped_param_ids": 0,
+    "target_manifest_sha256": "d7e07572fb5eafed0ab0c31404cd482365440d0b75547613c4742a8311e59c20"
+   },
+   "fit": {
+    "h166": [
+     {
+      "pass": 0,
+      "seconds": 43.3,
+      "redrawn_stopping_loss": 0.6931472021467439,
+      "saved": false,
+      "stopping_due_fields": 11532,
+      "stopping_mean_readiness": 0.5,
+      "stopping_revealed_share": 0.0
+     },
+     {
+      "pass": 1,
+      "seconds": 188.6,
+      "redrawn_stopping_loss": 1.7224927441827182,
+      "saved": true,
+      "stopping_due_fields": 3712,
+      "stopping_mean_readiness": 0.7124851029268842,
+      "stopping_revealed_share": 0.6837284482758621,
+      "stopping_revealed_right_share_joint_label": 0.3135874067937034,
+      "fit_states_loss_best_epoch": 0.5752521346850069,
+      "fit_states_epochs": 11,
+      "fit_states_slots": 16362
+     },
+     {
+      "pass": 2,
+      "seconds": 371.0,
+      "redrawn_stopping_loss": 0.5565472382281073,
+      "saved": true,
+      "stopping_due_fields": 7571,
+      "stopping_mean_readiness": 0.35401282979276805,
+      "stopping_revealed_share": 0.20287940826839254,
+      "stopping_revealed_right_share_joint_label": 0.38495252008765524,
+      "fit_states_loss_best_epoch": 0.5880156741996851,
+      "fit_states_epochs": 15,
+      "fit_states_slots": 25291
+     },
+     {
+      "pass": 3,
+      "seconds": 547.2,
+      "redrawn_stopping_loss": 0.5294787305745475,
+      "saved": true,
+      "stopping_due_fields": 7569,
+      "stopping_mean_readiness": 0.3506860556917621,
+      "stopping_revealed_share": 0.21006738010305193,
+      "stopping_revealed_right_share_joint_label": 0.3863955119214586,
+      "fit_states_loss_best_epoch": 0.571463786502849,
+      "fit_states_epochs": 12,
+      "fit_states_slots": 42973
+     }
+    ],
+    "h166_note": "The 10-minute limit ended pass 4; the saved copy is pass 3 (model_sha256 40a08c9bb6d7dbca7d349ebf17e5980aba40c93e263895aa83011a81bf517e32), the best redrawn stopping loss before the limit. H166 fitted from fresh weights, H165 continued from its fitted network.",
+    "h165": [
+     {
+      "pass": 0,
+      "seconds": 34.8,
+      "redrawn_stopping_loss": 0.637427515914587,
+      "saved": false,
+      "stopping_kept_share_h165": 0.2957242724760202,
+      "stopping_kept_right_share_h165": 0.5277625068719076
+     },
+     {
+      "pass": 1,
+      "seconds": 229.7,
+      "redrawn_stopping_loss": 0.651359329058341,
+      "saved": true,
+      "stopping_kept_share_h165": 0.2471371092541009,
+      "stopping_kept_right_share_h165": 0.691296180338134,
+      "fit_states_loss_best_epoch": 0.5940962661051049,
+      "fit_states_epochs": 12,
+      "fit_states_slots": 15782
+     },
+     {
+      "pass": 2,
+      "seconds": 407.1,
+      "redrawn_stopping_loss": 0.5673057865100016,
+      "saved": true,
+      "stopping_kept_share_h165": 0.2850870060172386,
+      "stopping_kept_right_share_h165": 0.6292070735881347,
+      "fit_states_loss_best_epoch": 0.5981552546232062,
+      "fit_states_epochs": 10,
+      "fit_states_slots": 30360
+     },
+     {
+      "pass": 3,
+      "seconds": 593.6,
+      "redrawn_stopping_loss": 0.5904700844894883,
+      "saved": false,
+      "stopping_kept_share_h165": 0.26882052867522027,
+      "stopping_kept_right_share_h165": 0.6267970097757332,
+      "fit_states_loss_best_epoch": 0.5880242894547489,
+      "fit_states_epochs": 11,
+      "fit_states_slots": 45027
+     }
+    ],
+    "h165_note": "H165 continued fit from its fitted network; its losses use the 0/1 joint labels and are not comparable in size with the soft-label losses"
+   },
+   "run_seconds": {
+    "h166_total_wall_seconds": 382.944417331,
+    "h165_total_wall_seconds": 351.575872834,
+    "fit_start_to_run_end_seconds": 984
+   },
+   "h166": {
+    "overall_counts": {
+     "tp": 309,
+     "fp": 959,
+     "fn_": 1438,
+     "pair_covered": 908,
+     "pair_gold": 1356,
+     "emitted_positive_slots": 1282,
+     "query_slots": 1689,
+     "decoded_spans": 775,
+     "span_matched": 638,
+     "span_gold": 1260,
+     "wrong_relation": 199
+    },
+    "stages": {
+     "first": {
+      "f1": 0.032474804031354984,
+      "recall": 0.01659988551803091,
+      "exhaustive_precision": 0.7435897435897436,
+      "judged_only_precision": 0.7435897435897436,
+      "emitted_facts_per_document": 0.8297872340425532,
+      "chosen_size_per_document": 0.8297872340425532,
+      "fixed_target_gold_log_p": -2.5185449009246015,
+      "rematched_gold_log_p": -2.5185449009246015,
+      "cost_matched_gold_log_p": -1.7506299526133435,
+      "fixed_assignment_coverage": 0.026903262736119062,
+      "rematched_assignment_coverage": 0.026903262736119062
+     },
+     "settled": {
+      "f1": 0.19335548172757475,
+      "recall": 0.16657126502575845,
+      "exhaustive_precision": 0.23040380047505937,
+      "judged_only_precision": 0.23040380047505937,
+      "emitted_facts_per_document": 27.19148936170213,
+      "chosen_size_per_document": 27.19148936170213,
+      "fixed_target_gold_log_p": -11.70773914149082,
+      "rematched_gold_log_p": -11.70773914149082,
+      "cost_matched_gold_log_p": -6.87367328550108,
+      "fixed_assignment_coverage": 0.8116771608471666,
+      "rematched_assignment_coverage": 0.8116771608471666
+     },
+     "last": {
+      "f1": 0.20497512437810944,
+      "recall": 0.17687464224384658,
+      "exhaustive_precision": 0.24369085173501578,
+      "judged_only_precision": 0.24369085173501578,
+      "emitted_facts_per_document": 27.27659574468085,
+      "chosen_size_per_document": 27.27659574468085,
+      "fixed_target_gold_log_p": -4.748113409952914,
+      "rematched_gold_log_p": -11.846741953556137,
+      "cost_matched_gold_log_p": -6.893323258421261,
+      "fixed_assignment_coverage": 0.026903262736119062,
+      "rematched_assignment_coverage": 0.8116771608471666
+     }
+    },
+    "growth": {
+     "mean_calls": 15.212765957446809,
+     "opening_calls": 1501,
+     "single_opening_calls": 458,
+     "single_opening_share": 0.3051299133910726
+    },
+    "differences_last_minus_first": {
+     "cost_matched_gold_log_p": -5.142693305807917,
+     "exhaustive_precision": -0.4998988918547278,
+     "f1": 0.17250032034675444,
+     "fixed_assignment_coverage": 0.0,
+     "fixed_target_gold_log_p": -2.229568509028313,
+     "judged_only_precision": -0.4998988918547278,
+     "matched_volume_recall": -0.0011448196908986855,
+     "recall": 0.16027475672581568,
+     "rematched_assignment_coverage": 0.7847738981110475,
+     "rematched_gold_log_p": -9.328197052631536,
+     "trusted_exact_count_accuracy": 0.0,
+     "trusted_mean_absolute_count_error": -24.829787234042556
+    }
+   },
+   "h165": {
+    "overall_counts": {
+     "tp": 356,
+     "fp": 545,
+     "fn_": 1391,
+     "pair_covered": 766,
+     "pair_gold": 1356,
+     "emitted_positive_slots": 922,
+     "query_slots": 1655,
+     "decoded_spans": 581,
+     "span_matched": 518,
+     "span_gold": 1260,
+     "wrong_relation": 150
+    },
+    "stages": {
+     "first": {
+      "f1": 0.032474804031354984,
+      "recall": 0.01659988551803091,
+      "exhaustive_precision": 0.7435897435897436,
+      "judged_only_precision": 0.7435897435897436,
+      "emitted_facts_per_document": 0.8297872340425532,
+      "chosen_size_per_document": 0.8297872340425532,
+      "fixed_target_gold_log_p": -2.5185449009246015,
+      "rematched_gold_log_p": -2.5185449009246015,
+      "cost_matched_gold_log_p": -1.7506299526133435,
+      "fixed_assignment_coverage": 0.026903262736119062,
+      "rematched_assignment_coverage": 0.026903262736119062
+     },
+     "settled": {
+      "f1": 0.25725190839694656,
+      "recall": 0.19290211791642817,
+      "exhaustive_precision": 0.38602520045819017,
+      "judged_only_precision": 0.38602520045819017,
+      "emitted_facts_per_document": 18.97872340425532,
+      "chosen_size_per_document": 19.02127659574468,
+      "fixed_target_gold_log_p": -10.984112593925039,
+      "rematched_gold_log_p": -10.984112593925039,
+      "cost_matched_gold_log_p": -6.9925286579087125,
+      "fixed_assignment_coverage": 0.8111047510017172,
+      "rematched_assignment_coverage": 0.8111047510017172
+     },
+     "last": {
+      "f1": 0.2688821752265861,
+      "recall": 0.20377790497996565,
+      "exhaustive_precision": 0.3951165371809101,
+      "judged_only_precision": 0.3951165371809101,
+      "emitted_facts_per_document": 19.617021276595743,
+      "chosen_size_per_document": 19.680851063829788,
+      "fixed_target_gold_log_p": -4.263235677429971,
+      "rematched_gold_log_p": -11.371592676362054,
+      "cost_matched_gold_log_p": -7.1811728366891305,
+      "fixed_assignment_coverage": 0.026903262736119062,
+      "rematched_assignment_coverage": 0.8111047510017172
+     }
+    },
+    "growth": {
+     "mean_calls": 15.23404255319149,
+     "opening_calls": 1520,
+     "single_opening_calls": 485,
+     "single_opening_share": 0.3190789473684211
+    },
+    "differences_last_minus_first": {
+     "cost_matched_gold_log_p": -5.430542884075787,
+     "exhaustive_precision": -0.3484732064088335,
+     "f1": 0.2364073711952311,
+     "fixed_assignment_coverage": 0.0,
+     "fixed_target_gold_log_p": -1.7446907765053692,
+     "judged_only_precision": -0.3484732064088335,
+     "matched_volume_recall": 0.0,
+     "recall": 0.18717801946193474,
+     "rematched_assignment_coverage": 0.7842014882655981,
+     "rematched_gold_log_p": -8.853047775437453,
+     "trusted_exact_count_accuracy": 0.02127659574468085,
+     "trusted_mean_absolute_count_error": -18.4468085106383
+    }
+   },
+   "component_signal_same_script": {
+    "script": "experiments/tools/kept-fields.mjs on the two traces, one labelled reference of the 47 documents (every document exhaustive), eligible fields are the due fields, revealed fields those an ordinary call revealed; a revealed set is one slot's fields revealed on one call and is right when its values and the slot's held values agree together with one labelled fact; a revealed EMPTY is excluded from both shares.",
+    "h165_recomputed": {
+     "trajectories": 188,
+     "ordinary": {
+      "calls": 2316,
+      "due": 92841,
+      "deferred": 67688,
+      "kept": 22171,
+      "calls_keeping_nothing": 415,
+      "sets": 14608,
+      "sets_right": 6215,
+      "sets_wrong": 8345,
+      "sets_empty": 48,
+      "fields_right": 8595,
+      "fields_wrong": 13528,
+      "fields_empty": 48,
+      "empty_skipped_endpoints": 0,
+      "empty_skipped_relations": 0,
+      "skipped_counts_in_trace": false,
+      "revealed_share_of_due": 0.23880613091198932,
+      "set_sizes": {
+       "1": 8997,
+       "2": 3989,
+       "3": 1321,
+       "4": 272,
+       "5": 29
+      },
+      "sets_jointly_right_share": 0.4268543956043956,
+      "fields_right_share": 0.38850969579170996
+     },
+     "last": {
+      "calls": 188,
+      "due": 9167,
+      "kept": 9135
+     },
+     "revealed_on_last_call_share": 0.29179709959752126
+    },
+    "h166": {
+     "trajectories": 188,
+     "ordinary": {
+      "calls": 2324,
+      "due": 109689,
+      "deferred": 90099,
+      "kept": 17775,
+      "calls_keeping_nothing": 768,
+      "sets": 8710,
+      "sets_right": 3099,
+      "sets_wrong": 5470,
+      "sets_empty": 141,
+      "fields_right": 4639,
+      "fields_wrong": 12995,
+      "fields_empty": 141,
+      "empty_skipped_endpoints": 1672,
+      "empty_skipped_relations": 143,
+      "skipped_counts_in_trace": true,
+      "revealed_share_of_due": 0.1620490659956787,
+      "set_sizes": {
+       "1": 3566,
+       "2": 2494,
+       "3": 1618,
+       "4": 793,
+       "5": 239
+      },
+      "sets_jointly_right_share": 0.3616524681993231,
+      "fields_right_share": 0.2630713394578655
+     },
+     "last": {
+      "calls": 188,
+      "due": 13643,
+      "kept": 13551
+     },
+     "revealed_on_last_call_share": 0.43257996552384603
+    },
+    "note": "The H165 entry quoted 62.1% right from its builder's own scorer, whose reference file was not found; this script on the same trace judges the same 22,123 fields (and 48 EMPTY) and gives 38.9% by field and 42.7% by set. Both arms here use the same script."
+   },
+   "fitted_model_sha256": "40a08c9bb6d7dbca7d349ebf17e5980aba40c93e263895aa83011a81bf517e32"
+  }
+ }
+]
