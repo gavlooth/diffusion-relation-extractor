@@ -1,0 +1,64 @@
+{
+  "id": "H173-partly-labelled-documents-keep-every-labelled-fact",
+  "created": "2026-12-09T23:30:00Z",
+  "status": "approved",
+  "claim": "On a partly labelled document the placement of labelled facts onto slots can run out of slots, or find no compatible slot, and the fact then gets no content target for that update; nothing is skipped or reported per document. Giving the scoring frame of such a row at least as many real slots as it has labelled facts means every labelled fact is placed on every update, while unlabelled slots stay unknown.",
+  "mechanism": "TRAINING OBJECTIVE ON PARTLY LABELLED DOCUMENTS ONLY (a necessary adaptation: a set of facts of unknown size with partial labels; AGENTS.md lists the exact form of this draw as owed). No property D1-D10 is weakened: the forward corruption, the model's own reverse calls and births, the soft feedback and the circuit are unchanged; unknown slots get no target toward EMPTY or toward any fact. In production_triplet.rs rollout, the attached scoring frame of each partly labelled row has max(slots after the rollout, number of labelled facts) real slots: the deficit is appended as ordinary all-hidden slots (TrainingSlots::new, MaskedState::expanded), and that range is given to placed_facts and the attached circuit. Survivor identities and aliases, own-trajectory matching, keyed draws and the sampled corruption are kept. The appended slots exist only in the scoring frame; the pre-opening state and the count law see the original slot count. In content_target the per-slot repeat exclusions of partial rows are removed and unmatched slots are marginalised over their legal values; document-wide checked negatives stay. The count target of such a row stays unknown and it gives no keep or reopen example. A row whose labelled facts exceed the slot ceiling the machine allows is reported per document and not trained on, as today's capacity rule does. Reported per update: labelled facts of partial rows, how many were placed, slots appended.",
+  "retired_mechanisms": [
+    "Placement on partial rows that stops when slots run out and leaves a labelled fact without a content target"
+  ],
+  "code_facts": [
+    "src/train/production_triplet.rs placed_facts (about line 584): stops when slots run out and skips a fact with no compatible assignment.",
+    "src/train/production_triplet.rs rollout (branch draw about line 1601; expansion and placement about line 1966): own rows keep compatible matches, then place uncovered facts into hidden slots, then into remaining showing slots.",
+    "src/train/production_query.rs:31 on: labelled_facts, assigned_facts, assignment_coverage, missing_beyond_capacity are aggregate counters; none is per partial row.",
+    "The guard that rejected a short placement was removed with H070 (commit 028a09a9); AGENTS.md still says such batches are skipped and counted, which the code no longer does."
+  ],
+  "prior_evidence": "Reading of the code by an independent model (codex exec, .agents/partial-label-codex.md). The v28 run logged zero skipped batches over its first 44 updates. The shortfall on partial rows has not been measured; the cost test measures it first from the trainer's counters on the hardest partly labelled batch.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision": null,
+  "confounders": [
+    "If the measured shortfall on partial rows is already zero, the change alters nothing and is dropped as unneeded.",
+    "Appended slots widen the attached tensors of partial rows; cost is measured on the hardest partly labelled batch from the corpus scan.",
+    "Its effect on quality can only be seen in training."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "First, from the present build: labelled against assigned facts on partial rows over the hardest partly labelled training batches found by a scan of all training data (largest labelled-fact count, most tokens, most candidate spans). Then one update each on those batches with the change: seconds and peak memory beside the present build's on the same batches, full assignment, no dropped document. Admitted when an update adds no more than the spread of the hardest batches' update seconds and the peak stays under 80 GB.",
+      "purpose": "Shortfall measurement and cost admission.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Design and reading by an independent model of another vendor (codex exec, .agents/partial-label-codex.md), which found that the present code drops such facts silently instead of skipping the batch; adopted as written. No further review round (owner, 2026-12-09: \"minimize testing from now on\")."
+  }
+}
