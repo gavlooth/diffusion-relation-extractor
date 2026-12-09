@@ -238,7 +238,9 @@ All on the H165 keep-network bundle (step 12080, saved weights), 47 exhaustive R
 | Level falls to a quarter per call | 301 | 475 | 38.8% | 17.2% | 23.9% | 9 | 252 |
 | Every hidden field is a candidate on every call (keep network unchanged) | 305 | 746 | 29.0% | 17.5% | 21.8% | 12 | 394 |
 | Same, keep network refitted 10 minutes under that rule | 338 | 714 | 32.1% | 19.3% | 24.2% | 12 | 348 |
+| Built (H167): no stored levels, the stop after a call that adds nothing, keep network refitted 10 minutes | 266 | 340 | 43.9% | 15.2% | 22.6% | 16.3 | 563 |
 
+The H167 build (test 1 of its entry) ended 185 of 188 trajectories by a call that added nothing and 3 with no eligible field hidden; the paired TP difference against the current rule is [-117, -64], so the entry's guardrail killed the saved-weights check. Its refit completed one pass in the ten minutes (stopping loss 0.698 against 0.565 for the starting network on its own states), where H165's continuation completed three.
 Paired against the current rule: quarter step F1 [-0.047, -0.014]; every field a candidate [-0.071, -0.031]; refitted [-0.048, -0.007], TP [-50, +10].
 On the 15 documents a three-quarter step finished before it was stopped at 24 minutes (30 calls per trajectory): TP 154, FP 325, recall 25.5%, precision 32.2%, F1 28.5%, against 117, 195, 19.4%, 37.5%, 25.6% for halving and 95, 175, 15.8%, 35.2%, 21.8% for the quarter step on the same documents.
 Stopping at the first call that keeps nothing (replayed on the saved trace): 8 to 9% fewer calls, about 5% less time; 0.5 to 3.4% of ordinarily kept fields come after such a call.
