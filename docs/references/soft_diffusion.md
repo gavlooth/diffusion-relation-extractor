@@ -453,6 +453,10 @@ The fit used the count fit's patience and rate reductions for epochs on the reco
 
 The SPEC text before 2026-12-09: "The positive strengths are `κ=9·sigmoid(raw−c)` with `c=ln(9/ln 2−1)`, so the raw value 0 gives κ = ln 2 ≈ 0.69, the value softplus(0) takes (the cap keeps κ from growing until soft evidence excludes)." The code comment: "owner requirement (2026-11-02): effective strength κ = 9·σ(raw − offset) ∈ (0, 9) (D2/D3), giving the factor m_f^{κλ_f} after normalisation; starts at 0.0 (κ = ln 2, weighted by λ)." Nine was the earlier evidence cap, not derived; no saved κ came near it. A fresh relation feedback scale then started at 10⁻⁶ and the default gradient clip was 1.0.
 
+## History — frozen H070 document count prior (superseded 2026-12-09)
+
+The `slots_born_design.md` text before 2026-12-09: "H070 freezes the H062 total-count prior for the document's source, language and byte length: a negative binomial with mean μ0 and dispersion k, ratio q = μ0/(k + μ0)." The code held 18 language terms, three byte-length constants and per-source means and dispersions (REDFM, SREDFM and Re-DocRED fitted by H062; KLUE and WebRED from H063) as constants, refused any other source or language, computed the baseline in f64, and the count network read occupancy through a 0.5 cut. The terms are now learned parameters starting at those values; the baseline is computed in f32.
+
 ## History — the memory-less keep network (H165, superseded by H168, 2026-12-09)
 
 **What the memory-less network read and gave.** Per slot and call, 530 inputs:

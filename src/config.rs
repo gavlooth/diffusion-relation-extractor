@@ -16,6 +16,7 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// v24: a learned keep network decides which offered fields a reverse call keeps (H165).
 /// v25: the keep network carries a recurrent state per slot and reads the drawn relation, the drawn spans' source states and the duplicate count (H168).
 /// v26: the keep network reads each kind of scalar input at its own scale, the drawn relation's EMPTY flag and the circuit's joint probability of the offered draw (H170).
+/// v27: the keep network checks the set it keeps (H171), the soft-evidence strength is softplus(raw), the count network reads continuous occupancy, and the document count prior is learned.
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v27";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";

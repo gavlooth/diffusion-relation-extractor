@@ -848,7 +848,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
         &[Some(dup.clone()),Some(dup),None],&[[true;5],[true;5],[false;5]]).unwrap();
     let cache=head.prepare(features.clone(),features,None,&layout);
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
-    let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
+    let prior=CountPriorInput::new(0,0,"redocred","en",2,cap);
     let (pre,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,std::slice::from_ref(&prior)).unwrap();
     let plain_state=state.detached_for(false);
     let (plain,_)=head.valid().step_with_count_inputs(&plan,&plan.tensors(&device).without_autodiff(),
@@ -925,6 +925,9 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let grads=GradientsParams::from_grads(count_nll.backward(),&head);
     let residual=host(grads.get::<2>(head.count_output.weight.id).expect("trusted pre-birth count reaches residual weights"));
     assert!(residual.iter().all(|v|v.is_finite()) && residual.iter().any(|&v|v!=0.0));
+    // The document's source row of the learned count prior receives the count gradient; the other rows none.
+    let prior=host(grads.get::<2>(head.count_prior_sources.id).expect("trusted count reaches the prior"));
+    assert!(prior[6..9].iter().all(|&value|value.is_finite() && value!=0.0) && prior[..6].iter().chain(&prior[9..]).all(|&value|value==0.0));
 }
 
 /// T09 keeps the original full target, weighting only the forward survivors' hidden
@@ -1738,7 +1741,7 @@ fn opening_trace_prints_every_field_cpu(){
     use dre_relations::slot_born::{OpeningDecision,SlotBirthPlan};
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,filled:0.25,max_slots:8,
-        measures:Default::default(),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
+        measures:Default::default(),prior_parameters:Tensor::ones([2],&device),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
     let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,next_level:0.96,last:false,cap_terminal:false};
     let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88};

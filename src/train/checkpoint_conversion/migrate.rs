@@ -1093,7 +1093,7 @@ pub fn convert_migrate(
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
         if retired_revision.is_some() {
-            if revision::is_keep_parameter(&name) {
+            if revision::is_fresh_parameter(&name) {
                 let bytes = initial_bytes(&fresh)?;
                 merged_tensors.push(initialize_parameter(fresh, bytes, &mut next_id)?);
                 added_names.push(name);
@@ -1400,13 +1400,13 @@ mod tests {
         };
         let weights_path = source.join(WEIGHTS_FILE);
         let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
-        // No earlier model holds the keep network or Adam state for it.
-        let keep_ids = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
+        // No earlier model holds the keep network, the count prior or Adam state for them.
+        let keep_ids = weights.iter().filter(|tensor| revision::is_fresh_parameter(&tensor.name))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
-        assert_eq!(keep_ids.len(), revision::keep_parameters().count());
+        assert_eq!(keep_ids.len(), revision::fresh_parameters().count());
         let keep_shapes = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
             .map(|tensor| (tensor.name.clone(), tensor.shape.to_vec())).collect::<BTreeMap<_, _>>();
-        weights.retain(|tensor| !revision::is_keep_parameter(&tensor.name));
+        weights.retain(|tensor| !revision::is_fresh_parameter(&tensor.name));
         let of_keep = |key: &str| key.split('.').next().and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| keep_ids.contains(&id));
         let max_id = weights.iter().filter_map(|tensor| tensor.param_id).max().unwrap();
         let retired_names = revision::retired_parameters(Some(source_model)).unwrap();
@@ -1453,7 +1453,7 @@ mod tests {
         for check in [
             "preserved_weights_adam_moments_and_clocks_verified", "preserved_shared_weights_verified",
             "loader_seed_and_schedule_verified", "preserved_circuit_momentum_verified",
-            "fresh_keep_network_ids_and_empty_adam_verified",
+            "fresh_keep_network_ids_and_empty_adam_verified", "fresh_count_prior_ids_and_empty_adam_verified",
         ] {
             assert_eq!(report[check], true, "{check}");
         }
@@ -1462,7 +1462,7 @@ mod tests {
         assert_eq!(report["dropped_tensors"], json!(names));
         let mut added = report["added_tensors"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect::<Vec<_>>();
         added.sort_unstable();
-        let mut keep = revision::keep_parameters().collect::<Vec<_>>();
+        let mut keep = revision::fresh_parameters().collect::<Vec<_>>();
         keep.sort_unstable();
         assert_eq!(added, keep);
         assert_eq!(report["optimizer_dropped_param_ids"], retired_names.len());
@@ -1490,10 +1490,10 @@ mod tests {
         }
         assert!((f64::from(values(evidence)[0]).exp().ln_1p() - std::f64::consts::LN_2).abs() < 1e-6);
         assert_eq!(report["soft_evidence_strengths_preserved_verified"], true);
-        // Every new keep tensor has a fresh ID and no Adam entry; every retired one has none left.
-        let new_ids = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
+        // Every new keep and count prior tensor has a fresh ID and no Adam entry; every retired one has none left.
+        let new_ids = weights.iter().filter(|tensor| revision::is_fresh_parameter(&tensor.name))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
-        assert_eq!(new_ids.len(), revision::keep_parameters().count());
+        assert_eq!(new_ids.len(), revision::fresh_parameters().count());
         assert!(new_ids.is_disjoint(&old_ids), "every keep tensor has a new ID, those named as before included");
         for name in retired_names.iter().filter(|name| revision::is_keep_parameter(name)) {
             let fresh = weights.iter().find(|tensor| tensor.name == *name).unwrap();

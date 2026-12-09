@@ -43,7 +43,8 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
             empty_mass:if empty {slots as f64}else{0.0},filled:if empty {0.0}else{slots as f64},
-            max_slots,measures:Default::default(),log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
+            max_slots,measures:Default::default(),prior_parameters:Tensor::ones([2],device),
+            log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
         own_posterior:None,doc_relays:None,doc_offsets:vec![0],context:frame.context.clone(),no_relation:0,
         document_legal_labels:vec![vec![2]]}
 }
@@ -331,6 +332,21 @@ fn growth_free_anchor_is_the_first_call_of_the_last_run_without_births_cpu(){
     let mut growing=None;
     for zero_growth in [Some(true),Some(false),None] {growth_free(&mut growing,zero_growth,||1);}
     assert_eq!(growing,None,"a last call that still opened slots leaves no growth-free call");
+}
+
+#[test]
+fn count_inputs_use_fact_probabilities_on_both_sides_of_half_cpu() {
+    use dre_relations::count_features::{CountContext,count_scalars,state_measures};
+    let (frame,_)=frame(3);
+    let state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+    let measures=state_measures(&state,&[0,1,2],&[0.75,0.5,0.25],None);
+    assert_eq!((measures.answer_expected,measures.occupancy_variance),(1.5,0.625));
+    let previous=state_measures(&state,&[0,1,2],&[0.75,0.625,0.25],None);
+    let change=measures.minus(previous);
+    let scalars=count_scalars(&measures,&change,&CountContext::default());
+    assert_eq!(scalars[0],7.0/12.0);
+    assert_eq!(scalars[2],0.5);
+    assert_eq!(scalars[13],0.125_f64.ln_1p() as f32);
 }
 
 /// H095: the host cost of the count network's state inputs (`count_features::state_measures` and

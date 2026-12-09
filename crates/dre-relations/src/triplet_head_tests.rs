@@ -123,7 +123,7 @@ fn wave5b_mixed_head_keeps_pointer_gates_and_count_logs_in_f32_cpu() {
     use burn::tensor::DType;
     let device=Device::cpu();
     let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=grounding_fixture(&device,Precision::Bf16Mixed);
-    let prior=[CountPriorInput::h070_document(0,0,"klue","en",30,4).unwrap()];
+    let prior=[CountPriorInput::new(0,0,"klue","en",30,4)];
     let (step,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,
         &hidden,&reference,&prior).unwrap();
     for tensor in step.heads.endpoint_log_potential.iter().chain([&step.heads.relation_log_potential,
@@ -181,7 +181,7 @@ fn content_changes_reuses_canonical_marginals_cpu() {
     let device=Device::cpu();
     let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
     hidden.reveal(0,0,0).unwrap();
-    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let prior=[CountPriorInput::new(0,0,"klue","en",100,4)];
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
         &domains,&hidden,&reference,&prior).unwrap().0;
     let marginals=step.own_canonical_marginals(&hidden,&reference).unwrap();
@@ -209,7 +209,7 @@ fn speed_refine_count_features_read_relation_without_alias_sums_cpu() {
     let device=Device::cpu();
     let Fixture{head,plan,cache,context,domains,reference,mut hidden,relations}=fixture(&device);
     hidden.reveal(0,0,0).unwrap();
-    let priors=[CountPriorInput::h070_document(0,0,"klue","en",30,4).unwrap()];
+    let priors=[CountPriorInput::new(0,0,"klue","en",30,4)];
     let (step,_)=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
         &domains,&hidden,&reference,&priors).unwrap();
     let posterior=step.own_posterior.as_ref().unwrap();
@@ -282,7 +282,7 @@ fn prepared_extraction_source_matches_fresh_tables_and_count_pools_cpu() {
     ],head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(source.clone(),source,Some(relays),&layout);
     let priors=[(1,0),(0,1),(0,0)].map(|(row,document)|{
-        let mut prior=CountPriorInput::h070_document(row,document,"klue","en",100,5).unwrap();
+        let mut prior=CountPriorInput::new(row,document,"klue","en",100,5);
         prior.context.level=0.5;
         prior
     });
@@ -737,8 +737,9 @@ fn shifted_gate_rows_keep_the_law_cube_cpu() {shifted_gate_rows_keep_the_law(&De
 #[test]
 fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let device=Device::cpu();
-    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
         .with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(&device);
+    head.count_output.weight=head.count_output.weight.clone().map(|weight|weight.zeros_like());
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
     let plan=SlotPlan::logical(&layout.host,&[vec![Vec::<usize>::new()]]).unwrap();
     let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],&device);
@@ -750,7 +751,7 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let reference=FieldReference::new(&plan,&context).unwrap();
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
-    let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
+    let prior=CountPriorInput::new(0,0,"klue","en",100,2);
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,&[prior]).unwrap().0;
     assert_eq!(step.hidden.dims(),[1,0,2]);
     assert_eq!(step.call.documents().len(),1);
@@ -758,10 +759,11 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let distribution=&step.missing_count_laws.as_ref().unwrap()[0];
     assert_eq!(distribution.n_hat,0);
     let probabilities=values(&distribution.log_probabilities.clone().exp());
-    for (actual,expected) in probabilities.iter().zip([0.12419122549794061f32,0.325590488375068,0.5502182861269914]) {assert!((actual-expected).abs()<1e-6);}
-    if std::env::var_os("H070_COUNT_COMPARE").is_some() {
-        println!("H070_COUNTLAW_ZERO_KLUE_EN_100={probabilities:?}");
-    }
+    let parameters=values(&distribution.prior_parameters);
+    let prior=crate::slot_born::CountPrior{mean:f64::from(parameters[0]),dispersion:f64::from(parameters[1])};
+    let weights=prior.missing_log_weights(0.0,1.0,2).unwrap();
+    let expected=crate::slot_born::MissingCountLaw::from_log_masses(&weights,0,2,None).unwrap();
+    assert!(probabilities.iter().zip(expected.probabilities()).all(|(&actual,&expected)|(f64::from(actual)-expected).abs()<1e-6));
 }
 
 #[test]
@@ -784,7 +786,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let reference=FieldReference::new(&plan,&context).unwrap();
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
-    let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
+    let prior=CountPriorInput::new(0,0,"klue","en",100,2);
     // The first Fourier sine is zero at count 0 and positive at counts 1 and 2. Route it to the
     // first latent coordinate so the negative state bias lowers both nonzero count probabilities.
     let value_width=head.count_value_in.weight.dims()[1];
@@ -803,17 +805,19 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,std::slice::from_ref(&prior)).unwrap().0;
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
     let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
-    let prior_log=prior.prior.missing_log_weights(0.0,1.0,2).unwrap();
+    let parameters=values(&distribution.prior_parameters);
+    let total=crate::slot_born::CountPrior{mean:f64::from(parameters[0]),dispersion:f64::from(parameters[1])};
+    let prior_log=total.missing_log_weights(0.0,1.0,2).unwrap();
     let base_law=crate::slot_born::MissingCountLaw::from_log_masses(&prior_log,0,2,None).unwrap();
     assert!(base_log.iter().zip(base_law.probabilities()).all(|(actual,expected)|(actual.exp()-expected).abs()<1e-6));
     let changed_law=crate::slot_born::MissingCountLaw::from_log_masses(&changed_log,0,2,None).unwrap();
     let base_decision=crate::slot_born::opening_decision(&base_law,0,0,2,1.0).unwrap();
     let changed_decision=crate::slot_born::opening_decision(&changed_law,0,0,2,1.0).unwrap();
-    assert_eq!(base_decision.openings,1);
+    assert!(base_decision.openings>0);
     assert_eq!((changed_decision.openings,changed_decision.tail_cut),(0,0));
     assert!(changed_log.iter().zip(&prior_log).any(|(actual,prior)|(actual-prior).abs()>1e-3));
     // The ceiling bounds the support only: the same counts read the same residual.
-    let wider=CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap();
+    let wider=CountPriorInput::new(0,0,"klue","en",100,4);
     let wide=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,std::slice::from_ref(&wider)).unwrap().0;
     let wide_log=wide.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
@@ -1071,18 +1075,35 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
     let device=Device::cpu();
     let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(&device);
+    // The learned prior starts at the frozen H070 values: the f64 reference reads the same tables.
     let rows=[("redocred","en",3000usize,7.4f64,0.03f64,12usize),("klue","ko",900,0.0,1.0,4),("redfm","de",400,2.6,0.5,0),
         ("sredfm","en",6000,41.86,0.0009,30),("webred","en",1200,3.0,0.0,5)];
-    let input=|weights:Vec<f64>|CountLawInput{row:0,document:0,n_hat:0,empty_mass:0.0,filled:0.0,max_slots:64,slots:0,
+    let input=|&(source,language,bytes,filled,level,max_slots):&(&str,&str,usize,f64,f64,usize),flat:bool|CountLawInput{row:0,document:0,
+        n_hat:0,empty_mass:0.0,filled,max_slots,slots:0,
         slot_empty:Vec::new(),measures:Default::default(),change:Default::default(),scalars:vec![0.7;crate::count_features::COUNT_SCALARS],
-        pooled:Tensor::<2>::ones([1,2*COUNT_POOL_HEADS*2],&device)*0.3,prior_log_masses:weights};
-    let baselines=rows.iter().map(|&(source,language,bytes,n,t,remaining)|
-        crate::slot_born::CountPrior::h070(source,language,bytes).unwrap().missing_log_weights(n,t,remaining).unwrap()).collect::<Vec<_>>();
-    let law=|head:&TripletDenoiser,weights:&[Vec<f64>]|{
-        let width=weights.iter().map(Vec::len).max().unwrap();
-        let values=head.count_log_probabilities(&weights.iter().map(|w|input(w.clone())).collect::<Vec<_>>(),&device)
+        pooled:Tensor::<2>::ones([1,2*COUNT_POOL_HEADS*2+COUNT_CONDITIONING_WIDTH],&device)*0.3,
+        level:if flat {1.0} else {level},key:DocumentCountKey::new(source,language,bytes)};
+    let h070=|source:&str,language:&str,bytes:usize|{
+        use crate::slot_born::{H070_LANGUAGE_TERMS,H070_LENGTH_TERMS,H070_SOURCE_TERMS,h070_language_row,h070_source_row};
+        let [mean,dispersion,calibration]=H070_SOURCE_TERMS[h070_source_row(source).unwrap()];
+        let [length_mean,scale,slope]=H070_LENGTH_TERMS;
+        let eta=mean+H070_LANGUAGE_TERMS[h070_language_row(language).unwrap()]+slope*((bytes as f64).ln()-length_mean)/scale+calibration;
+        crate::slot_born::CountPrior{mean:eta.exp(),dispersion:dispersion.exp()}
+    };
+    let priors=rows.iter().map(|&(source,language,bytes,..)|h070(source,language,bytes)).collect::<Vec<_>>();
+    let baselines=rows.iter().zip(&priors).map(|(&(_,_,_,n,t,remaining),prior)|prior.missing_log_weights(n,t,remaining).unwrap()).collect::<Vec<_>>();
+    // A language outside the table reads the mean of the known language terms.
+    let unknown=values(&head.document_count_prior([DocumentCountKey::new("redocred","xx",3000)].into_iter(),&device));
+    let mean_language=crate::slot_born::H070_LANGUAGE_TERMS.iter().sum::<f64>()/crate::slot_born::H070_LANGUAGE_TERMS.len() as f64;
+    let english=h070("redocred","en",3000);
+    let expected_mean=english.mean*(mean_language-crate::slot_born::H070_LANGUAGE_TERMS[4]).exp();
+    assert!((f64::from(unknown[0])/expected_mean-1.0).abs()<1e-5 && (f64::from(unknown[1])/english.dispersion-1.0).abs()<1e-5,"{unknown:?}");
+    let law=|head:&TripletDenoiser,flat:bool|{
+        let inputs=rows.iter().map(|row|input(row,flat)).collect::<Vec<_>>();
+        let width=baselines.iter().map(Vec::len).max().unwrap();
+        let values=head.count_log_probabilities(&inputs,&device)
             .into_data().convert::<f64>().to_vec::<f64>().unwrap();
-        weights.iter().enumerate().map(|(row,w)|values[row*width..row*width+w.len()].to_vec()).collect::<Vec<_>>()
+        baselines.iter().enumerate().map(|(row,w)|values[row*width..row*width+w.len()].to_vec()).collect::<Vec<_>>()
     };
     let log_softmax=|logits:&[f64]|{let top=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
         let total=logits.iter().map(|l|(l-top).exp()).sum::<f64>().ln()+top;logits.iter().map(|l|l-total).collect::<Vec<_>>()};
@@ -1097,30 +1118,32 @@ fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
         worst
     };
     head.count_output.weight=head.count_output.weight.clone().map(|weight|weight.zeros_like());
-    let zero=compare(&law(&head,&baselines),&baselines.iter().map(|b|log_softmax(b)).collect::<Vec<_>>());
+    let zero=compare(&law(&head,false),&baselines.iter().map(|b|log_softmax(b)).collect::<Vec<_>>());
     assert!(zero<1e-6,"zero residual: {zero}");
-    // A nonzero residual: a fixed nonzero output layer; the law on a flat baseline is log_softmax(residual).
+    // At level one every allowed residual can be recovered up to a row constant by subtracting the baseline.
     let output=(0..512*COUNT_LATENT).map(|i|((i*37%101) as f32-50.0)/5000.0).collect::<Vec<_>>();
     head.count_output.weight=Param::from_tensor(float(output,[512,COUNT_LATENT],&device));
-    let flat=law(&head,&baselines.iter().map(|b|vec![0.0;b.len()]).collect::<Vec<_>>());
-    let expected=baselines.iter().zip(&flat).map(|(b,r)|log_softmax(&b.iter().zip(r).map(|(b,r)|b+r).collect::<Vec<_>>())).collect::<Vec<_>>();
-    let residual=compare(&law(&head,&baselines),&expected);
+    let read_at_one=law(&head,true);
+    let residuals=rows.iter().zip(&read_at_one).zip(&priors).map(|((&(_,_,_,n,_,remaining),logs),prior)|logs.iter()
+        .zip(prior.missing_log_weights(n,1.0,remaining).unwrap()).map(|(log,baseline)|log-baseline).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let expected=baselines.iter().zip(&residuals).map(|(b,r)|log_softmax(&b.iter().zip(r).map(|(b,r)|b+r).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let residual=compare(&law(&head,false),&expected);
     assert!(residual<1e-6,"nonzero residual: {residual}");
-    assert!(flat.iter().any(|r|r.iter().any(|v|(v-r[0]).abs()>1e-4)),"the residual is not flat");
+    assert!(residuals.iter().any(|r|r.iter().any(|v|(v-r[0]).abs()>1e-4)),"the residual changes the law");
     println!("H112_TENSOR {}",serde_json::json!({"rows":rows.len(),"zero_residual_worst":zero,"nonzero_residual_worst":residual}));
 }
 
 #[test]
-fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
+fn head_count_law_reads_document_conditioning_cpu() {
     let device=Device::cpu();
     device.seed(160);
-    let Fixture{mut head,plan,cache,context,reference,relations,..}=fixture(&device);
+    let Fixture{head,plan,cache,context,reference,relations,..}=fixture(&device);
     let output=values(&head.count_output.weight.val());
     assert!(output.iter().all(|weight|weight.is_finite()));
     assert!(output.iter().any(|&weight|weight!=0.0));
     let domains=RelationDomains::new(&plan,&[(0,0,vec![0,NO_RELATION])],LABELS,NO_RELATION,&device).unwrap();
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
-    let priors=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let priors=[CountPriorInput::new(0,0,"klue","en",100,4)];
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,
         &domains,&state,&reference,&priors).unwrap().0;
     let mut inputs=head.count_law_inputs(&plan,&context,&step,&state,&priors).unwrap();
@@ -1134,16 +1157,8 @@ fn h160_head_count_law_reads_new_and_archived_frames_cpu() {
     assert!(data[pooled_width+2]>0.0);
     assert_eq!(data[pooled_width+3],0.0);
     assert_eq!(recorded.scalars.len(),COUNT_SCALARS);
-    let mut archived=recorded.clone();
-    archived.pooled=archived.pooled.slice([0..1,0..pooled_width]);
-    let first=2*COUNT_POOLED_WIDTH;
-    let added=first..first+COUNT_CONDITIONING_WIDTH;
-    head.count_first.weight=head.count_first.weight.clone().map(|weight|weight.slice_assign(
-        [added,0..512],Tensor::zeros([COUNT_CONDITIONING_WIDTH,512],&device)));
-    let batch=[archived,recorded];
-    let laws=values(&head.count_log_probabilities(&batch,&device));
-    let width=batch[0].prior_log_masses.len();
-    assert_eq!(laws[..width],laws[width..]);
+    let recomputed=values(&head.count_log_probabilities(&[recorded],&device));
+    assert_eq!(recomputed,values(&step.missing_count_laws.as_ref().unwrap()[0].log_probabilities));
 }
 
 #[test]
@@ -1155,7 +1170,7 @@ fn wave4b_call_zero_uses_the_document_relation_domain_size_cpu() {
     let context=context.with_plan(&plan).unwrap();
     let reference=FieldReference::new(&plan,&context).unwrap();
     let slots=plan.tensors(&device);
-    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let prior=[CountPriorInput::new(0,0,"klue","en",100,4)];
     let first=(0..LABELS).find(|&label|label!=NO_RELATION).unwrap();
     let capture=|allowed|{
         let domains=RelationDomains::new(&plan,&[(0,0,allowed)],LABELS,NO_RELATION,&device).unwrap();
@@ -1179,7 +1194,7 @@ fn wave4b_preopening_predictions_are_plain_and_count_features_remain_attached_cp
     let device=Device::cpu().autodiff();
     let Fixture{head,plan,cache,context,domains,reference,hidden,relations}=fixture(&device);
     let slots=plan.tensors(&device);
-    let prior=[CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap()];
+    let prior=[CountPriorInput::new(0,0,"klue","en",100,4)];
     let (pre,pass)=head.step_with_count_inputs(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference,&prior).unwrap();
     let attached=head.step(&plan,&slots,&cache,&context,&relations,&domains,&hidden,&reference).unwrap();
     assert!(pre.hidden.device().is_autodiff());

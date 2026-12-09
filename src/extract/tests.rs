@@ -728,7 +728,7 @@ fn extraction_count_context_follows_the_trainer_rule_cpu(){
     let texts=["Ada Lovelace worked with Charles Babbage in London.","Alan Turing studied in Cambridge. Turing then moved to Manchester."];
     let documents=(0..2).map(|index|DocumentRequest{id:["first","second"][index],raw:texts[index].as_bytes(),provided:None,
         mode:ExtractionMode::ProposedEntities,facts:None,
-        request:ExtractionRequest{source:"redfm",language:"en",limits:ExtractionLimits{max_slots:3,max_calls:3,deadline:None}},gold:None}).collect::<Vec<_>>();
+        request:ExtractionRequest{source:"redfm",language:["en","unlisted"][index],limits:ExtractionLimits{max_slots:3,max_calls:3,deadline:None}},gold:None}).collect::<Vec<_>>();
     let ontologies=(0..2).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
     let seen=std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let sink=seen.clone();

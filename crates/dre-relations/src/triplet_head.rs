@@ -27,30 +27,43 @@ use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseG
 pub const COUNT_POOL_HEADS:usize=4;
 /// Units of each pooled-state projection of the count network (document, slots), generous per AGENTS.md.
 pub const COUNT_POOLED_WIDTH:usize=256;
-/// Inputs of `count_first`: the two pooled projections, document conditioning, ln(1+n̂), and the gated state scalars.
+/// Inputs of `count_first`: pooled projections, document conditioning, log expected occupancy, and gated state scalars.
 pub const COUNT_FIRST_INPUTS:usize=2*COUNT_POOLED_WIDTH+COUNT_CONDITIONING_WIDTH+1+COUNT_SCALARS;
 /// Fourier input width and learned latent dimension of the missing-count value MLP (replaces R04 7-feature basis).
 pub const COUNT_VALUE_DIM:usize=64;
 pub const COUNT_LATENT:usize=64;
 
-/// Per-document H070 count prior, the operational canvas limit supplied by the caller, and the
-/// pass's context for the count network's state inputs (level, call, previous measures; H095).
+/// What the document count prior reads of a document: its source and language rows in the H070
+/// tables (`None` outside them) and the natural log of its raw UTF-8 byte length.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct DocumentCountKey {
+    pub source:Option<usize>,
+    pub language:Option<usize>,
+    pub log_bytes:f64,
+}
+
+impl DocumentCountKey {
+    pub fn new(source:&str,language:&str,raw_utf8_bytes:usize)->Self {
+        Self{source:crate::slot_born::h070_source_row(source),language:crate::slot_born::h070_language_row(language),
+            log_bytes:(raw_utf8_bytes.max(1) as f64).ln()}
+    }
+}
+
+/// A document's location, prior key, operational slot limit, and count context for this pass.
 #[derive(Debug,Clone)]
 pub struct CountPriorInput {
     pub row:usize,
     pub document:usize,
-    pub prior:crate::slot_born::CountPrior,
+    pub key:DocumentCountKey,
     pub max_slots:usize,
     pub context:CountContext,
 }
 
 impl CountPriorInput {
-    /// Build the H070 prior from the source identity, source language, raw UTF-8 byte length, and
-    /// an explicit caller-selected operational slot limit; the context starts at level 1, call 0.
-    pub fn h070_document(row:usize,document:usize,source:&str,language:&str,raw_utf8_bytes:usize,max_slots:usize)
-        ->Result<Self,String>{
-        Ok(Self{row,document,prior:crate::slot_born::CountPrior::h070(source,language,raw_utf8_bytes)?,max_slots,
-            context:CountContext{level:1.0,..CountContext::default()}})
+    /// The context begins at level 1 on call 0, before any slots exist.
+    pub fn new(row:usize,document:usize,source:&str,language:&str,raw_utf8_bytes:usize,max_slots:usize)->Self {
+        Self{row,document,key:DocumentCountKey::new(source,language,raw_utf8_bytes),max_slots,
+            context:CountContext{level:1.0,..CountContext::default()}}
     }
 }
 
@@ -67,6 +80,8 @@ pub struct MissingCountDistribution {
     pub max_slots:usize,
     /// The state measures the law read (H095): the caller carries them to the next pass.
     pub measures:StateMeasures,
+    /// Learned total-count mean and dispersion, in that order, for the pressure report.
+    pub prior_parameters:Tensor<1>,
     /// `log q(m)` for `m = 0..=max_slots - existing_slots`.
     pub log_probabilities:Tensor<1>,
 }
@@ -91,16 +106,33 @@ pub struct CountLawInput {
     pub change:StateMeasures,
     pub scalars:Vec<f32>,
     /// Concatenated attention pools of the document's source and relay states and of its
-    /// current slot states, followed by the document conditioning. Archived frames may omit the
-    /// conditioning values, whose contribution is then zero.
+    /// current slot states, followed by the document conditioning.
     pub pooled:Tensor<2>,
-    /// The baseline's log weights of the missing count `m` on the legal support: the posterior of
-    /// the H070 prior's count given `filled` survivors at the pass's level (H108, `CountPrior::missing_log_weights`).
-    pub prior_log_masses:Vec<f64>,
+    pub level:f64,
+    pub key:DocumentCountKey,
 }
 
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
+
+/// With survivor count n and noise level t, thinning the learned NegBin(k, q) total count gives
+/// missing counts NegBin(k + n, t*q). Each increment is log(weight[m+1] / weight[m]).
+fn missing_count_prior_logits(prior:&Tensor<2>,filled:Tensor<2>,inputs:&[CountLawInput],width:usize,device:&Device)->Tensor<2> {
+    let batch=inputs.len();
+    let zero=Tensor::zeros([batch,1],device);
+    if width==1 {return zero;}
+    let mean=prior.clone().narrow(1,0,1);
+    let dispersion=prior.clone().narrow(1,1,1);
+    let log_ratio=burn::tensor::activation::log_sigmoid(mean.log()-dispersion.clone().log());
+    // At level zero only count zero is legal. Use a finite increment before applying that mask.
+    let log_level=float(inputs.iter().map(|input|if input.level==0.0 {0.0} else {input.level.ln() as f32}).collect(),[batch,1],device);
+    let before=float((0..width-1).map(|missing|missing as f32).collect(),[1,width-1],device);
+    let increments=(dispersion+filled+before.clone()).log()-(before+1.0).log()+log_ratio+log_level;
+    let logits=Tensor::cat(vec![zero,increments.cumsum(1)],1);
+    let outside=inputs.iter().flat_map(|input|(0..width).map(move |missing|
+        missing>input.max_slots-input.slots || (input.level==0.0 && missing!=0))).collect();
+    logits.mask_fill(crate::plan::boolean(outside,[batch,width],device),COUNT_PADDING_LOG_MASS)
+}
 /// Units of the keep network's first digest layer (generous per AGENTS.md "Faithful first"; sized by judgement).
 pub const KEEP_DIGEST:usize=1024;
 /// Units of the keep network's digest output, of each slot's recurrent state and of each hidden
@@ -267,6 +299,11 @@ impl TripletDenoiserConfig {
             count_doc_pool:LinearConfig::new(h,COUNT_POOL_HEADS).init(device),
             count_slot_pool:LinearConfig::new(h,COUNT_POOL_HEADS).init(device),
             count_document:LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device),
+            count_prior_sources:Param::from_tensor(float(crate::slot_born::H070_SOURCE_TERMS.iter().flatten().map(|&v|v as f32).collect(),
+                [crate::slot_born::H070_SOURCE_TERMS.len(),3],device)),
+            count_prior_languages:Param::from_tensor(float(crate::slot_born::H070_LANGUAGE_TERMS.iter().map(|&v|v as f32).collect(),
+                [crate::slot_born::H070_LANGUAGE_TERMS.len()],device)),
+            count_prior_length:Param::from_tensor(float(crate::slot_born::H070_LENGTH_TERMS.iter().map(|&v|v as f32).collect(),[3],device)),
             count_slot:LinearConfig::new(COUNT_POOL_HEADS*h,COUNT_POOLED_WIDTH).init(device),
             count_first:LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device),
             count_second:LinearConfig::new(512,512).init(device),
@@ -751,6 +788,9 @@ pub struct TripletDenoiser {
     /// projections and 512-wide state MLP, learned count-value MLP, and scalar group gates.
     pub count_doc_pool:Linear,pub count_slot_pool:Linear,
     pub count_document:Linear,pub count_slot:Linear,
+    /// The document count prior's terms, learned from the H070 values (`slot_born::H070_*`): per
+    /// source row (mean, log dispersion, calibration), per language, and (length mean, scale, slope).
+    pub count_prior_sources:Param<Tensor<2>>,pub count_prior_languages:Param<Tensor<1>>,pub count_prior_length:Param<Tensor<1>>,
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     pub count_value_in:Linear,pub count_value_out:Linear,
     pub count_gates:Param<Tensor<1>>,
@@ -1134,11 +1174,11 @@ impl TripletDenoiser {
         ->Result<Vec<MissingCountDistribution>,String>{
         let inputs=self.count_law_inputs_at(plan,context,step,state,priors,n_hat_override,prepared)?;
         if inputs.is_empty(){return Ok(Vec::new());}
-        let log_probabilities=self.count_log_probabilities(&inputs,&context.values.device());
+        let (log_probabilities,prior_parameters)=self.count_log_probabilities_and_prior(&inputs,&context.values.device());
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
-            let support=input.prior_log_masses.len();
+            let support=input.max_slots-input.slots+1;
             MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,filled:input.filled,
-                max_slots:input.max_slots,measures:input.measures,
+                max_slots:input.max_slots,measures:input.measures,prior_parameters:prior_parameters.clone().narrow(0,index,1).reshape([2]),
                 log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
         }).collect())
     }
@@ -1216,9 +1256,10 @@ impl TripletDenoiser {
             }
             let slot_indices=plan.rows()[prior.row].iter().enumerate().filter_map(|(query,slot)|
                 (slot.document==prior.document).then_some(query)).collect::<Vec<_>>();
-            if slot_indices.len()>prior.max_slots {
+            if slot_indices.len()>prior.max_slots || (prior.max_slots-slot_indices.len()).checked_add(1).is_none() {
                 return Err(format!("document ({},{}) already exceeds its operational slot limit",prior.row,prior.document));
             }
+            if !(0.0..=1.0).contains(&prior.context.level) {return Err("diffusion level must be in [0,1]".into());}
             let in_chain=chain_docs.iter().any(|document|
                 document.row==prior.row&&document.source_document==prior.document&&document.slots==slot_indices);
             if in_chain {
@@ -1239,22 +1280,18 @@ impl TripletDenoiser {
                 Some((empty,collisions)) if in_chain=>(slot_indices.iter().map(|&slot|empty[prior.row*queries+slot]).collect::<Vec<_>>(),collisions[index]),
                 _=>(Vec::new(),0.0),
             };
-            let (n_hat,empty_mass,filled)=if in_chain&&slot_features.is_some() {
-                let empty_sum=slot_empty.iter().sum::<f32>();
-                let filled=(slot_indices.len() as f32-empty_sum).max(0.0);
-                // Simplification R06 (design choice): H108 plugs fractional expected occupancy into the negative-binomial survivor posterior as if it were observed count evidence; it does not marginalize over latent occupied-slot counts.
-                (filled.round() as usize,f64::from(empty_sum),f64::from(filled))
-            }else{(0,0.0,0.0)};
-            let (n_hat,filled)=n_hat_override.map_or((n_hat,filled),|n_hats|(n_hats[index],n_hats[index] as f64));
-            let remaining=prior.max_slots-slot_indices.len();
-            // H108: the forward process's posterior of the missing count at this pass's level.
-            let prior_log_masses=prior.prior.missing_log_weights(filled,prior.context.level,remaining)?;
+            let owners=slot_indices.iter().map(|&query|prior.row*plan.slots_per_row()+query).collect::<Vec<_>>();
+            let measures=state_measures(state,&owners,&slot_empty,prior.context.previous.as_ref());
+            // Simplification R06 (design choice): H108 plugs the expected occupancy into the thinning
+            // posterior as the survivor count. Only the opening decision reads its rounded value.
+            let filled=measures.answer_expected;
+            let (n_hat,filled)=n_hat_override.map_or((filled.round() as usize,filled),|n_hats|(n_hats[index],n_hats[index] as f64));
             let range=plan.document_range(prior.row,prior.document);
-            meta.push((prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,range,legal_labels,collision));
+            meta.push((prior,slot_indices,slot_empty,n_hat,measures,filled,range,legal_labels,collision,owners));
         }
         let n_docs=meta.len();
         if n_docs==0 {return Ok(Vec::new());}
-        let documents=meta.iter().map(|(prior,_,_,_,_,_,_,range,..)|(prior.row,prior.document,*range));
+        let documents=meta.iter().map(|(prior,_,_,_,_,_,range,..)|(prior.row,prior.document,*range));
         let doc_pooled=match prepared {
             Some(prepared) if documents.clone().eq(prepared.count_documents.iter().copied())=>prepared.count_pool.clone(),
             _=>self.count_document_pool(context,&step.doc_relays,&step.doc_offsets,&documents.collect::<Vec<_>>()),
@@ -1283,69 +1320,85 @@ impl TripletDenoiser {
         let mut nonempty_pos=vec![None;n_docs];
         for (k,&doc_i) in nonempty.iter().enumerate() {nonempty_pos[doc_i]=Some(k);}
         let mut output=Vec::with_capacity(n_docs);
-        for (doc_i,(prior,slot_indices,slot_empty,n_hat,empty_mass,filled,prior_log_masses,range,legal_labels,collision)) in meta.into_iter().enumerate() {
+        for (doc_i,(prior,slot_indices,slot_empty,n_hat,measures,filled,range,legal_labels,collision,owners)) in meta.into_iter().enumerate() {
             let document=doc_pooled.clone().slice([doc_i..doc_i+1,0..COUNT_POOL_HEADS*h]);
             let slot=match (nonempty_pos[doc_i],&slot_pooled_batch) {
                 (Some(k),Some(batch))=>batch.clone().slice([k..k+1,0..COUNT_POOL_HEADS*h]),
                 _=>Tensor::zeros([1,COUNT_POOL_HEADS*h],&device),
             };
-            // The state inputs (H095), by the one shared function: owners are the row's slots in the state.
-            let owners=slot_indices.iter().map(|&query|prior.row*plan.slots_per_row()+query).collect::<Vec<_>>();
-            let measures=state_measures(state,&owners,&slot_empty,prior.context.previous.as_ref());
             let change=prior.context.previous.map_or(StateMeasures::default(),|previous|measures.minus(previous));
             let scalars=count_scalars(&measures,&change,&prior.context).to_vec();
             let observed=owners.iter().map(|&owner|state.owner_conditioning(owner)).collect::<Vec<_>>();
             let extra=count_conditioning(range.1+1-range.0,legal_labels,labels,&observed,&slot_empty,collision);
             let conditioning=crate::plan::float(extra.to_vec(),[1,COUNT_CONDITIONING_WIDTH],&device);
-            output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass,filled,max_slots:prior.max_slots,
-                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot,conditioning],1),slot_empty,measures,change,scalars,prior_log_masses});
+            output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass:measures.empty_mass,filled,max_slots:prior.max_slots,
+                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot,conditioning],1),slot_empty,measures,change,scalars,
+                level:prior.context.level,key:prior.key});
         }
         Ok(output)
     }
 
     /// The missing-count laws of a batch of inputs, one row each: `log q(m)` for `m` on the row's
-    /// legal support (`prior_log_masses.len()` entries), then padding that carries no mass. Training
+    /// legal support, then padding that carries no mass. Training
     /// and extraction compute the law here.
     pub fn count_log_probabilities(&self,inputs:&[CountLawInput],device:&Device)->Tensor<2>{
-        if inputs.is_empty() { return Tensor::zeros([0,0],device); }
-        let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),self.hidden);
+        self.count_log_probabilities_and_prior(inputs,device).0
+    }
+
+    /// `[N, 2]`: each document's total-count prior (mean μ0, dispersion k) from the learned H070
+    /// terms: log μ0 = source mean + language term + slope · (ln bytes − length mean) / length scale
+    /// + calibration, k = exp(log dispersion). A source or language outside the tables reads the
+    /// mean of the known rows.
+    pub fn document_count_prior(&self,keys:impl ExactSizeIterator<Item=DocumentCountKey>,device:&Device)->Tensor<2> {
+        let batch=keys.len();
+        let sources=self.count_prior_sources.val();
+        let languages=self.count_prior_languages.val();
+        let [source_rows,_]=sources.dims();
+        let [language_rows]=languages.dims();
+        let keys=keys.collect::<Vec<_>>();
+        let weights=|rows:usize,pick:fn(&DocumentCountKey)->Option<usize>|float(keys.iter().flat_map(|key|(0..rows).map(move |row|
+            match pick(key) {Some(at)=>f32::from(u8::from(at==row)),None=>1.0/rows as f32})).collect(),[batch,rows],device);
+        let source=weights(source_rows,|key|key.source).matmul(sources);
+        let language=weights(language_rows,|key|key.language).matmul(languages.reshape([language_rows,1]));
+        let length=self.count_prior_length.val().reshape([1,3]);
+        let log_bytes=float(keys.iter().map(|key|key.log_bytes as f32).collect(),[batch,1],device);
+        let standardized=(log_bytes-length.clone().narrow(1,0,1))/length.clone().narrow(1,1,1);
+        let log_mean=source.clone().narrow(1,0,1)+language+standardized*length.narrow(1,2,1)+source.clone().narrow(1,2,1);
+        Tensor::cat(vec![log_mean.exp(),source.narrow(1,1,1).exp()],1)
+    }
+
+    fn count_log_probabilities_and_prior(&self,inputs:&[CountLawInput],device:&Device)->(Tensor<2>,Tensor<2>){
+        if inputs.is_empty() { return (Tensor::zeros([0,0],device),Tensor::zeros([0,2],device)); }
+        let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.max_slots-input.slots+1).max().unwrap(),self.hidden);
         let pool_in=COUNT_POOL_HEADS*h;
         let pooled_width=2*pool_in;
         let mut pools=Vec::with_capacity(batch);
         let mut extra=Vec::with_capacity(batch);
         for input in inputs {
-            let [rows,width]=input.pooled.dims();
-            assert_eq!(rows,1,"a count input describes one document");
-            let conditioning=if width==pooled_width {
-                Tensor::zeros([1,COUNT_CONDITIONING_WIDTH],device)
-            } else {
-                assert_eq!(width,pooled_width+COUNT_CONDITIONING_WIDTH,"invalid count input width");
-                input.pooled.clone().slice([0..1,pooled_width..width])
-            };
+            let width=pooled_width+COUNT_CONDITIONING_WIDTH;
+            assert_eq!(input.pooled.dims(),[1,width],"invalid count input shape");
             pools.push(input.pooled.clone().slice([0..1,0..pooled_width]));
-            extra.push(conditioning);
+            extra.push(input.pooled.clone().slice([0..1,pooled_width..width]));
         }
         let pooled=Tensor::cat(pools,0);
         let extra=Tensor::cat(extra,0);
-        let projected=Tensor::cat(vec![project(&self.count_document,pooled.clone().slice([0..batch,0..pool_in]),self.mixed),
-            project(&self.count_slot,pooled.slice([0..batch,pool_in..2*pool_in]),self.mixed)],1);
-        // n̂ enters on a log scale of its own; the operational ceiling bounds the support only and
-        // never rescales what the residual reads.
-        let n_hat=crate::plan::float(inputs.iter().map(|input|(input.n_hat as f32).ln_1p()).collect::<Vec<_>>(),[batch,1],device);
+        let document=project(&self.count_document,pooled.clone().slice([0..batch,0..pool_in]),self.mixed);
+        let slot=project(&self.count_slot,pooled.slice([0..batch,pool_in..2*pool_in]),self.mixed);
+        let prior=self.document_count_prior(inputs.iter().map(|input|input.key),device);
+        let filled=crate::plan::float(inputs.iter().map(|input|input.filled as f32).collect::<Vec<_>>(),[batch,1],device);
         let groups=Tensor::<1,Int>::from_data(TensorData::new(COUNT_SCALAR_GROUPS.iter().map(|&group|group as i64).collect::<Vec<_>>(),[COUNT_SCALARS]),device);
         let gates=sigmoid(self.count_gates.val()).select(0,groups).reshape([1,COUNT_SCALARS]);
         let scalars=crate::plan::float(inputs.iter().flat_map(|input|input.scalars.iter().copied()).collect::<Vec<_>>(),[batch,COUNT_SCALARS],device)*gates;
         // Generous state vector scored against the learned Fourier count-value MLP (replaces R04 fixed basis).
-        let first=gelu(project(&self.count_first,Tensor::cat(vec![projected,extra,n_hat,scalars],1),self.mixed));
+        let first=gelu(project(&self.count_first,Tensor::cat(vec![document,slot,extra,filled.clone().log1p(),scalars],1),self.mixed));
         let second=gelu(project(&self.count_second,first,self.mixed));
         let state=project(&self.count_output,second,self.mixed);
         let fourier=crate::plan::float((0..width).flat_map(|missing|crate::pointer::position_features(missing,COUNT_VALUE_DIM)).collect::<Vec<_>>(),
             [width,COUNT_VALUE_DIM],device);
         let value_embeddings=project(&self.count_value_out,gelu(project(&self.count_value_in,fourier,self.mixed)),self.mixed);
         let residual=state.matmul(value_embeddings.transpose());
-        let prior_logits=crate::plan::float(inputs.iter().flat_map(|input|(0..width).map(|missing|
-            input.prior_log_masses.get(missing).map_or(COUNT_PADDING_LOG_MASS,|&mass|mass as f32))).collect::<Vec<_>>(),[batch,width],device);
-        log_softmax(prior_logits+residual,1)
+        let prior_logits=missing_count_prior_logits(&prior,filled,inputs,width,device);
+        (log_softmax(prior_logits+residual,1),prior)
     }
     /// The network half of `step`: the query from the masked state and the head outputs.
     #[allow(clippy::too_many_arguments)]

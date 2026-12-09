@@ -262,7 +262,8 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
         &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
     }
-    ids.push(model.denoiser.count_gates.id);
+    let denoiser=&model.denoiser;
+    ids.extend([denoiser.count_gates.id,denoiser.count_prior_sources.id,denoiser.count_prior_languages.id,denoiser.count_prior_length.id]);
     // Every parameter of the keep network: its digest, state cell, initial state and decision.
     let mut keep=CollectIds(Vec::new());
     model.denoiser.keep_network.visit(&mut keep);
@@ -281,7 +282,8 @@ fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
         .chain([&model.denoiser.count_doc_pool,&model.denoiser.count_slot_pool,&model.denoiser.count_document,&model.denoiser.count_slot,
             &model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output,&model.denoiser.count_value_in,&model.denoiser.count_value_out])
         .flat_map(|layer|std::iter::once(layer.weight.id).chain(layer.bias.as_ref().map(|bias|bias.id)))
-        .chain(std::iter::once(model.denoiser.count_gates.id)).collect()
+        .chain([model.denoiser.count_gates.id,model.denoiser.count_prior_sources.id,model.denoiser.count_prior_languages.id,
+            model.denoiser.count_prior_length.id]).collect()
 }
 /// Circuit-first saves zero shared and per-edge gates (plan §A3.4, S2 Table 5).
 /// Joint uses the loaded gates and trains them at the router rate.

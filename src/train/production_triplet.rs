@@ -1525,8 +1525,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         // Each pass sets the rows' level and call; a row's previous pass's measures carry over (H095).
         let mut priors=batch.iter().enumerate().map(|(row,document)|{
             let example=&examples[document.index];
-            CountPriorInput::h070_document(row,0,&example.record.source,&example.record.language,example.record.text.len(),max_slots)
-        }).collect::<Result<Vec<_>,_>>()?;
+            CountPriorInput::new(row,0,&example.record.source,&example.record.language,example.record.text.len(),max_slots)
+        }).collect::<Vec<_>>();
         let allowed=batch.iter().enumerate().map(|(row,document)|Ok::<_,String>((row,0,
             crate::schema_domain::schema_domain(config,Some(&examples[document.index].output_schema))?.labels().to_vec())))
             .collect::<Result<Vec<_>,_>>()?;

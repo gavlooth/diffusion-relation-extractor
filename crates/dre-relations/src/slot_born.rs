@@ -271,10 +271,40 @@ pub fn partial_supervision<Identity: Ord + Clone>(
     })
 }
 
-// Simplification R10 (design choice): the frozen H070 count prior restricts the base document-count family to a negative binomial parameterized by source/language/byte-length terms, not a free empirical count distribution.
-/// The pinned H070 document prior: a negative binomial over the document's total fact count C with
-/// mean μ0 (`mean`) and dispersion k (`dispersion`); H062 fitted terms for REDFM, SREDFM and
-/// Re-DocRED, and the H063 teacher-weighted initialization terms for KLUE and WebRED.
+// Simplification R10 (design choice): the document count prior is a negative binomial whose log mean
+// is a source term, a language term, a length term and a calibration, not a free count distribution.
+/// The starting values of the learned document count prior: the H070 terms (H062 fits for REDFM,
+/// SREDFM and Re-DocRED; H063 teacher-weighted terms for KLUE and WebRED, which share a row).
+/// log μ0 = source mean + language term + slope · (ln bytes − length mean) / length scale + calibration,
+/// k = exp(log dispersion). A source or language outside the tables reads the mean of the known rows.
+pub const H070_LANGUAGES:[&str;18]=["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
+pub const H070_LANGUAGE_TERMS:[f64;18]=[
+    -0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
+    0.18843272533364938,0.25731758021144824,0.024976004695852972,-0.5119425988304728,
+    0.01728496801432882,0.07553758599568842,-0.18493460036757564,0.05974840430749766,
+    0.2340517883407406,0.3707071576020317,-0.3536956728711419,-0.2556996598013642,
+    0.05775399253831833,0.005450008706419931
+];
+/// Per source row: (source mean, log dispersion, calibration).
+pub const H070_SOURCE_TERMS:[[f64;3];4]=[
+    [2.5658692641076377,0.8121482078580676,-0.015330603530144846],
+    [3.4394604315922774,1.0306011544877407,-0.08637255771493926],
+    [2.9733204268080007,1.3617281788779798,0.0],
+    [3.147351227225754,1.2407167215436288,0.0],
+];
+/// (length mean, length scale, length slope) of the log raw UTF-8 byte length.
+pub const H070_LENGTH_TERMS:[f64;3]=[6.571259329415561,0.7309000592728985,0.3541344639073885];
+
+/// The source row of `H070_SOURCE_TERMS`, if the table knows the source.
+pub fn h070_source_row(source:&str)->Option<usize> {
+    match source {"redfm"=>Some(0),"sredfm"=>Some(1),"redocred"=>Some(2),"klue"|"webred"=>Some(3),_=>None}
+}
+
+/// The row of `H070_LANGUAGE_TERMS`, if the table knows the language.
+pub fn h070_language_row(language:&str)->Option<usize> {H070_LANGUAGES.iter().position(|&known|known==language)}
+
+/// A negative-binomial total fact count with mean `mean` and dispersion `dispersion`. Its thinning
+/// posterior is the baseline of the missing-count law; these scalar methods serve pressure reports.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CountPrior {
     pub mean: f64,
@@ -282,39 +312,17 @@ pub struct CountPrior {
 }
 
 impl CountPrior {
-    /// The prior of a document from its source, language and raw UTF-8 byte length.
-    pub fn h070(source:&str,language:&str,utf8_bytes:usize)->Result<Self,String>{
-        const LANGUAGES:[&str;18]=["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
-        const LANGUAGE_TERMS:[f64;18]=[
-            -0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
-            0.18843272533364938,0.25731758021144824,0.024976004695852972,-0.5119425988304728,
-            0.01728496801432882,0.07553758599568842,-0.18493460036757564,0.05974840430749766,
-            0.2340517883407406,0.3707071576020317,-0.3536956728711419,-0.2556996598013642,
-            0.05775399253831833,0.005450008706419931
-        ];
-        const BYTE_MEAN:f64=6.571259329415561;
-        const BYTE_SCALE:f64=0.7309000592728985;
-        const BYTE_SLOPE:f64=0.3541344639073885;
-        let language_index=LANGUAGES.iter().position(|&value|value==language)
-            .ok_or_else(||format!("H070 count prior has no language {language:?}"))?;
-        let (source_mean,log_dispersion,calibration):(f64,f64,f64)=match source {
-            "redfm"=>(2.5658692641076377,0.8121482078580676,-0.015330603530144846),
-            "sredfm"=>(3.4394604315922774,1.0306011544877407,-0.08637255771493926),
-            "redocred"=>(2.9733204268080007,1.3617281788779798,0.0),
-            "klue"|"webred"=>(3.147351227225754,1.2407167215436288,0.0),
-            _=>return Err(format!("H070 count prior has no source {source:?}")),
-        };
-        let eta=source_mean+LANGUAGE_TERMS[language_index]+BYTE_SLOPE*((utf8_bytes.max(1) as f64).ln()-BYTE_MEAN)/BYTE_SCALE+calibration;
-        Ok(Self{mean:eta.exp(),dispersion:log_dispersion.exp()})
-    }
-
     /// q = μ0 / (k + μ0), the prior's ratio.
     pub fn ratio(&self)->f64 {self.mean/(self.dispersion+self.mean)}
 
     fn posterior(&self,filled:f64,level:f64)->Result<(f64,f64),String>{
         if !filled.is_finite()||filled<0.0 {return Err("filled slots must be finite and nonnegative".into());}
         if !(0.0..=1.0).contains(&level) {return Err("diffusion level must be in [0,1]".into());}
-        Ok((self.dispersion+filled,level*self.ratio()))
+        if !self.mean.is_finite() || self.mean<0.0 || !self.dispersion.is_finite() || self.dispersion<=0.0 {
+            return Err("invalid count prior mean or dispersion".into());
+        }
+        // Keep the ratio in log space even when a very small dispersion makes q round to one.
+        Ok((self.dispersion+filled,level.ln()-(self.dispersion/self.mean).ln_1p()))
     }
 
     /// H108: the missing count m under design §1's forward process (each fact survives to level t
@@ -324,13 +332,12 @@ impl CountPrior {
     /// weights for m = 0..=remaining: l(0) = 0, l(m + 1) = l(m) + ln((k + n + m)/(m + 1)) + ln(t q);
     /// at t q = 0 every positive m has no mass (the exact limit).
     pub fn missing_log_weights(&self,filled:f64,level:f64,remaining:usize)->Result<Vec<f64>,String>{
-        let (shape,ratio)=self.posterior(filled,level)?;
-        let step=ratio.ln();
+        let (shape,log_ratio)=self.posterior(filled,level)?;
         let mut weights=Vec::with_capacity(remaining.saturating_add(1));
         let mut weight=0.0;
         weights.push(weight);
         for m in 0..remaining {
-            weight=if ratio==0.0 {f64::NEG_INFINITY} else {weight+((shape+m as f64)/(m as f64+1.0)).ln()+step};
+            weight+=((shape+m as f64)/(m as f64+1.0)).ln()+log_ratio;
             weights.push(weight);
         }
         Ok(weights)
@@ -338,27 +345,36 @@ impl CountPrior {
 
     /// The untruncated posterior mean (k + n) t q / (1 - t q).
     pub fn missing_mean(&self,filled:f64,level:f64)->Result<f64,String>{
-        let (shape,ratio)=self.posterior(filled,level)?;
-        Ok(shape*ratio/(1.0-ratio))
+        let (shape,log_ratio)=self.posterior(filled,level)?;
+        Ok(shape*log_ratio.exp()/-log_ratio.exp_m1())
     }
 
     /// P(m > remaining | n, t) of the untruncated posterior: the mass the remaining slots cannot
     /// hold (a trajectory at the ceiling while it is positive ends for capacity).
     pub fn missing_mass_beyond(&self,filled:f64,level:f64,remaining:usize)->Result<f64,String>{
-        let (shape,ratio)=self.posterior(filled,level)?;
-        if ratio==0.0 {return Ok(0.0);}
-        let mut log_mass=shape*(-ratio).ln_1p();
-        let mut held=log_mass.exp();
+        let (shape,log_ratio)=self.posterior(filled,level)?;
+        if log_ratio==f64::NEG_INFINITY {return Ok(0.0);}
+        let log_empty=if log_ratio < -std::f64::consts::LN_2 {
+            (-log_ratio.exp()).ln_1p()
+        } else {
+            (-log_ratio.exp_m1()).ln()
+        };
+        let mut log_mass=shape*log_empty;
+        let positive_mass=-log_mass.exp_m1();
+        if remaining==0 {return Ok(positive_mass);}
+        let mut held_positive=0.0;
         for m in 0..remaining {
-            log_mass+=((shape+m as f64)/(m as f64+1.0)).ln()+ratio.ln();
-            held+=log_mass.exp();
+            log_mass+=((shape+m as f64)/(m as f64+1.0)).ln()+log_ratio;
+            held_positive+=log_mass.exp();
         }
         // Above the mode, sum the decreasing tail directly: 1 - held would erase small
         // positive tails and could incorrectly report a capacity-limited run as a natural stop.
         let first = remaining as f64 + 1.0;
-        let next_ratio = (shape + first) / (first + 1.0) * ratio;
-        if next_ratio <= 1.0 {
-            let mut mass = (log_mass + ((shape + remaining as f64) / first).ln() + ratio.ln()).exp();
+        let ratio=log_ratio.exp();
+        let tail_ratio=ratio.max((shape+first)/(first+1.0)*ratio);
+        // Use the finite complement if the tail's geometric decay would take longer than the prefix.
+        if 1.0-tail_ratio >= 1.0/first {
+            let mut mass = (log_mass + ((shape + remaining as f64) / first).ln() + log_ratio).exp();
             let mut tail = mass;
             let mut missing = first;
             loop {
@@ -369,7 +385,7 @@ impl CountPrior {
                 missing += 1.0;
             }
         }
-        Ok((1.0-held).clamp(0.0,1.0))
+        Ok((positive_mass-held_positive).clamp(0.0,1.0))
     }
 }
 
@@ -539,25 +555,6 @@ mod tests {
         assert_eq!(pre_opening_missing_target(&["a", "b"], &duplicates).missing_count, 1);
     }
 
-    #[test]
-    fn h070_prior_selects_sources_by_name_and_uses_raw_byte_length() {
-        let prior=|source:&str|CountPrior::h070(source,"en",100).unwrap();
-        assert_eq!(prior("klue"),prior("webred"));
-        assert_ne!(prior("redfm"),prior("sredfm"));
-        assert_ne!(prior("redfm"),prior("redocred"));
-        assert_ne!(prior("redocred"),prior("klue"));
-        // The H062 total-count masses log P(C = c), c = 0..4, of KLUE English at 100 bytes: at level
-        // one with nothing filled the posterior of the missing count is the prior itself.
-        let expected=[-4.908275631904327,-3.944457729648873,-3.4197830673870726,-3.0981950684862394,-2.8960544755198203];
-        let klue=prior("klue");
-        assert!((klue.dispersion*(1.0-klue.ratio()).ln()-expected[0]).abs()<1e-12);
-        for (weight,mass) in klue.missing_log_weights(0.0,1.0,4).unwrap().iter().zip(expected) {
-            assert!((weight-(mass-expected[0])).abs()<1e-12);
-        }
-        assert!(CountPrior::h070("unknown","en",100).is_err());
-        assert!(CountPrior::h070("klue","xx",100).is_err());
-    }
-
     /// H112 tests[0], H108 (a2) check 1: the production baseline against the verified offline
     /// reference (experiments/tools/h108/reference.mjs, levelPosteriorLogits with (k, q) read from
     /// the H070 masses), on the grid experiments/tools/h112/fixture.mjs writes.
@@ -566,9 +563,20 @@ mod tests {
         let fixture:serde_json::Value=serde_json::from_str(include_str!("../../../experiments/tools/h112/baseline-fixture.json")).unwrap();
         let cases=fixture["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
+        // Recover the archived mean and dispersion from two consecutive weight ratios at t=1, n=0.
+        let key=|case:&serde_json::Value|(case["source"].as_str().unwrap().to_owned(),
+            case["language"].as_str().unwrap().to_owned(),case["bytes"].as_u64().unwrap());
+        let priors=cases.iter().filter(|case|case["t"].as_f64()==Some(1.0) && case["n"].as_f64()==Some(0.0)
+            && case["remaining"].as_u64()==Some(5)).map(|case|{
+            let first=case["logits"][1].as_f64().unwrap();
+            let second=case["logits"][2].as_f64().unwrap();
+            let q=2.0*(second-first).exp()-first.exp();
+            let dispersion=first.exp()/q;
+            (key(case),CountPrior{mean:dispersion*q/(1.0-q),dispersion})
+        }).collect::<std::collections::BTreeMap<_,_>>();
         let mut worst=0.0f64;
         for case in cases {
-            let prior=CountPrior::h070(case["source"].as_str().unwrap(),case["language"].as_str().unwrap(),case["bytes"].as_u64().unwrap() as usize).unwrap();
+            let prior=priors[&key(case)];
             let (n,t,remaining)=(case["n"].as_f64().unwrap(),case["t"].as_f64().unwrap(),case["remaining"].as_u64().unwrap() as usize);
             let weights=prior.missing_log_weights(n,t,remaining).unwrap();
             let reference=case["logits"].as_array().unwrap();

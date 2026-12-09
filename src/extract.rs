@@ -15,7 +15,7 @@ use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
 use dre_relations::triplet_head::{CountPriorInput,TripletStep};
-use dre_relations::slot_born::{MissingCountLaw,SlotBirthPlan,opening_decision,slot_birth_plan};
+use dre_relations::slot_born::{CountPrior,MissingCountLaw,SlotBirthPlan,opening_decision,slot_birth_plan};
 use dre_relations::same_entity::LinkMention;
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
@@ -309,7 +309,7 @@ type GoldStep=(usize,Rc<GoldFrame>,usize);
 /// One document's progress through a batched extraction.
 struct DocumentRun<'a> {
     request:&'a DocumentRequest<'a>,ontology:&'a PreparedExtractionOntology<'a>,started:Instant,
-    source:SourceText,snapshot:[u8;32],frame:DocumentFrame,frozen_ids:Vec<u32>,total_prior:dre_relations::slot_born::CountPrior,
+    source:SourceText,snapshot:[u8;32],frame:DocumentFrame,frozen_ids:Vec<u32>,
     supplied:Option<Vec<[PointerEndpoint;2]>>,runs:Vec<ExtractionTrajectory>,refinement:RefinementDiagnostics,
     step_checks:Vec<StepCheck>,link_cache:EntityLinkCache,completed:Option<LegalReadout>,first:Option<StepReadout>,
     first_gold:Option<GoldStep>,terminal_gold:Option<GoldStep>,
@@ -400,21 +400,30 @@ impl Extractor {
 
 /// The log masses of every row's normalized missing-count law, in one read.
 fn count_logs(laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<Vec<f64>>,String>{
-    Ok(count_logs_and_changes(laws,None)?.0)
+    Ok(read_count_logs(laws,std::iter::empty())?.0)
+}
+
+fn read_count_logs(laws:&[dre_relations::triplet_head::MissingCountDistribution],extra:impl Iterator<Item=Tensor<1>>)
+    ->Result<(Vec<Vec<f64>>,Vec<f64>),String>{
+    let lengths=laws.iter().map(|law|law.log_probabilities.dims()[0]).collect::<Vec<_>>();
+    let tensors=laws.iter().map(|law|law.log_probabilities.clone().inner()).chain(extra).collect::<Vec<_>>();
+    if tensors.is_empty() {return Ok((Vec::new(),Vec::new()));}
+    let mut values=Tensor::cat(tensors,0).into_data().try_to_vec_as::<f64>()
+        .map_err(|error|format!("cannot read missing-count information: {error}"))?;
+    let extra=values.split_off(lengths.iter().sum());
+    let mut start=0;
+    let logs=lengths.into_iter().map(|length|{let row=values[start..start+length].to_vec();start+=length;row}).collect();
+    Ok((logs,extra))
 }
 
 fn count_logs_and_changes(laws:&[dre_relations::triplet_head::MissingCountDistribution],changes:Option<Tensor<2>>)
-    ->Result<(Vec<Vec<f64>>,Vec<f64>),String>{
-    if laws.is_empty() && changes.is_none() {return Ok((Vec::new(),Vec::new()));}
-    let lengths=laws.iter().map(|law|law.log_probabilities.dims()[0]).collect::<Vec<_>>();
-    let tensors=laws.iter().map(|law|law.log_probabilities.clone().inner())
+    ->Result<(Vec<Vec<f64>>,Vec<CountPrior>,Vec<f64>),String>{
+    let diagnostics=laws.iter().map(|law|law.prior_parameters.clone().inner())
         .chain(changes.map(|values|{let count=values.shape().num_elements();values.reshape([count])}));
-    let mut values=Tensor::cat(tensors.collect(),0)
-        .into_data().try_to_vec_as::<f64>().map_err(|error|format!("cannot read missing-count laws and content change: {error}"))?;
-    let changes=values.split_off(lengths.iter().sum());
-    let mut start=0;
-    let logs=lengths.into_iter().map(|length|{let values=values[start..start+length].to_vec();start+=length;values}).collect();
-    Ok((logs,changes))
+    let (logs,mut parameters)=read_count_logs(laws,diagnostics)?;
+    let changes=parameters.split_off(2*laws.len());
+    let priors=parameters.chunks_exact(2).map(|pair|CountPrior{mean:pair[0],dispersion:pair[1]}).collect();
+    Ok((logs,priors,changes))
 }
 
 /// One row of `pre_openings`: its physical row (one document per row), level, count key and call;
@@ -666,7 +675,7 @@ impl Extractor {
 
     /// Validate and tokenize one document before batched encoding.
     fn prepare_document_source<'a>(&self,request:&'a DocumentRequest<'a>,ontology:&'a PreparedExtractionOntology<'a>,
-        trajectories:usize)->Result<(Instant,SourceText,[u8;32],dre_relations::slot_born::CountPrior,TokenizedSource,Vec<ExtractionTrajectory>),ExtractError>{
+        trajectories:usize)->Result<(Instant,SourceText,[u8;32],TokenizedSource,Vec<ExtractionTrajectory>),ExtractError>{
         let started=Instant::now();
         let limits=request.request.limits;
         limits.before_readout()?;
@@ -676,9 +685,6 @@ impl Extractor {
         let source=SourceText::from_bytes(request.raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
         validate_provided(&source,request.provided,request.facts)?;
         let snapshot=sha256(request.raw);
-        // Simplification X13 (design choice): H070 starts the count law from the frozen H062 source/language/byte-length prior; the document's neural residual adapts this transferred baseline (slots_born_design.md §5, §7).
-        let total_prior=dre_relations::slot_born::CountPrior::h070(request.request.source,request.request.language,request.raw.len())
-            .map_err(ExtractError::Output)?;
         let tokenized=self.tokenize_source(&source)?;
         let mut identity=request.id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
@@ -690,7 +696,7 @@ impl Extractor {
             ExtractionTrajectory{host:host.clone(),row:None,level:1.0,key,rng:StdRng::seed_from_u64(key),
                 draw:None,draw_scores:None,exit:None,last_next:false,capacity_reached:false}
         }).collect();
-        Ok((started,source,snapshot,total_prior,tokenized,runs))
+        Ok((started,source,snapshot,tokenized,runs))
     }
 
     /// Extract documents together: every trajectory of every document is one row of each network
@@ -710,9 +716,9 @@ impl Extractor {
         let mut metas=Vec::with_capacity(prepared.len());
         for item in prepared {
             match item {
-                Ok((started,source,snapshot,total_prior,tokenized,runs))=>{
+                Ok((started,source,snapshot,tokenized,runs))=>{
                     tokenized_batch.push(tokenized);
-                    metas.push(Ok((started,source,snapshot,total_prior,runs)));
+                    metas.push(Ok((started,source,snapshot,runs)));
                 }
                 Err(error)=>metas.push(Err(error)),
             }
@@ -722,10 +728,10 @@ impl Extractor {
             self.encode_tokenized_frames(tokenized_batch).into_iter()
         };
         let mut runs:Vec<Result<DocumentRun<'a>,ExtractError>>=metas.into_iter().enumerate().map(|(index,meta)|{
-            let (started,source,snapshot,total_prior,runs)=meta?;
+            let (started,source,snapshot,runs)=meta?;
             let frame=encoded_frames.next().expect("encoded frame for valid document");
             Ok(DocumentRun{request:&documents[index],ontology:&ontologies[index],started,
-                frozen_ids:frame.tokenized.ids().to_vec(),source,snapshot,frame,total_prior,
+                frozen_ids:frame.tokenized.ids().to_vec(),source,snapshot,frame,
                 supplied:None,runs,refinement:RefinementDiagnostics{documents:1,steps:Vec::new()},step_checks:Vec::new(),
                 link_cache:EntityLinkCache::default(),completed:None,first:None,first_gold:None,terminal_gold:None,settled:None,
                 termination:ExtractionExit::CallCap,done:false,error:None,statistics:None,zero_growth:None,current_gold:None})
@@ -762,8 +768,8 @@ impl Extractor {
         let mut allowed=runs.iter().flat_map(|run|std::iter::repeat_n(run.ontology.allowed.clone(),trajectories)).collect::<Vec<_>>();
         // Each call sets the rows' level and call; a row's previous call's measures carry over (H095).
         let mut priors=runs.iter().enumerate().flat_map(|(index,run)|(0..trajectories).map(move |trajectory|
-            CountPriorInput::h070_document(index*trajectories+trajectory,0,run.request.request.source,run.request.request.language,
-                run.request.raw.len(),run.request.request.limits.max_slots))).collect::<Result<Vec<_>,_>>()?;
+            CountPriorInput::new(index*trajectories+trajectory,0,run.request.request.source,run.request.request.language,
+                run.request.raw.len(),run.request.request.limits.max_slots))).collect::<Vec<_>>();
         {
             let _phase=phase("extract_source_projections");
             self.model.denoiser.prepare_extraction_source(&mut source.cache,&source.context,relations,&priors)?;
@@ -836,7 +842,7 @@ impl Extractor {
             let change_rows=preopening_marginals.as_ref().map(|marginals|
                 prepass.content_change_rows_from_marginals(&state,marginals)).transpose()?;
             let laws=prepass.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
-            let (logs,change_rows)=count_logs_and_changes(laws,change_rows)?;
+            let (logs,total_priors,change_rows)=count_logs_and_changes(laws,change_rows)?;
             let content=prepass.call.documents().iter().map(|document|{
                 let sum=if change_rows.is_empty() {0.0} else {document.slots.iter()
                     .map(|&slot|change_rows[document.row*queries+slot]).sum::<f64>()};
@@ -857,7 +863,7 @@ impl Extractor {
                         let opening_row=OpeningRow{row:r,level:row.level,key:row.key,call,after_nothing_added:row.last_next,
                             has_hidden:row.host.has_hidden(),at_call_cap:last};
                         let (opening,trace)=opening_pressure(&laws[r],&logs[r],row.host.slots,&opening_row,seed,
-                            Some((&run.total_prior,content[r])),Instant::now())?;
+                            Some((&total_priors[r],content[r])),Instant::now())?;
                         let mut trace=trace.expect("inference pressure capture was requested");
                         trace.trajectory=trajectory;
                         trace.represented_facts=represented_facts(&state,r*queries..r*queries+row.host.slots,&run.ontology.labels,no_relation);
@@ -908,7 +914,7 @@ impl Extractor {
                                 "newborns":birth.newborn_count,"level":row.level,"next_level":birth.next_level,
                                 "last":birth.last,"cap_terminal":birth.cap_terminal,"capacity_reached":trace.capacity_reached,
                                 "p_zero":trace.probabilities.first(),"f_star":trace.expected_f1,
-                                "answer_slots":law.measures.answer_slots,"answer_expected":law.measures.answer_expected,
+                                "answer_expected":law.measures.answer_expected,
                                 "represented":&trace.represented_facts}));
                         }
                     }
