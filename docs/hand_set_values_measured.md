@@ -215,3 +215,11 @@ The clip limit 1.0 is reached on every update (norm never below 14.8), so every 
 | Every other group | 66 million | under 0.2% | 0.979 to 1.000 |
 
 The token table rows are ones the data rarely or never shows. Reading: the limit's value has almost no effect on the update; what it does is give every update the same size whatever the loss of its batch (batch losses range from 37 to 5,710 on the hardest batches). That is a stabilising simplification that keeps training converging under the 1/t weight. Verdict: kept fixed, reason convergence; not a placeholder. Command: `work/moved-and-binding/adam_eps.py` on dgx.
+
+### Clip, judged as a design (2026-12-09, corrects the paragraph above)
+
+Owner, 2026-12-09: a simplification "must be either deemed good design choices or replaced with good (non intentionally simplified) design choices".
+
+What spreads the gradient norm is not the 1/t weight. Over 344 updates of the H163 run: correlation of log norm with log loss 0.93, with log labelled facts per document 0.86, with log mean noise weight 0.14 (the mean weight is 1.17 at the median and 1.62 at the 95th percentile). The loss is summed over a batch's facts and divided by its documents, so a batch of fact-dense documents (32 facts per document at the 95th percentile) has about ten times the loss and gradient of a sparse one (2.8 at the 5th).
+
+Because the limit is always reached, any per-batch scale on the loss is erased: each update counts the same, so a hidden field in a fact-dense batch weighs roughly a tenth of one in a sparse batch. That is the same weighting as averaging the loss over a batch's hidden fields, the usual form for masked training. Judged a good design choice on that argument, not on a comparison: no run without it exists. It should be written as what it is (scale each update's gradient to unit norm; the limit value is not a quantity of the model) rather than as a clip limit of 1.0; that rewrite changes no update while the norm stays above 1, which held on all 1,950 measured updates.
