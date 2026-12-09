@@ -7,7 +7,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::{KeepCounts,KeepExamples,ObjectivePart,gold_likelihood};
+pub(crate) use triplet::{KeepExamples,ObjectivePart,gold_likelihood};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]

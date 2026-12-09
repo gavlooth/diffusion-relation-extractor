@@ -254,7 +254,7 @@ pub(super) fn verify_schema(
             "revision retirement source lacks shared tensor {name}"
         )));
     }
-    if let Some(name) = fresh.iter()
+    if let Some(name) = fresh.iter().copied()
         .find(|name| (before.contains_key(*name) && !retired_names.contains(name)) || !target_names.contains(*name))
     {
         return Err(invalid(format!(

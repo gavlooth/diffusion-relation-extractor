@@ -4,7 +4,7 @@ use super::*;
 use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
 use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
 use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
-use dre_relations::triplet_head::{KEEP_WIDTH, KeepDecision, KeepNetwork, KeepSlotInput, SoftMask, keep_inputs, offered_field_mask, offered_log_probability};
+use dre_relations::triplet_head::{KeepDecision, KeepNetwork, KeepSlotInput, SoftMask, keep_inputs, offered_field_mask, offered_log_probability};
 pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
