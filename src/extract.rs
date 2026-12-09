@@ -979,15 +979,28 @@ impl Extractor {
                         let selected = report.selected.iter().map(|&(field, score)|
                             serde_json::json!([field.slot, field.field, score])).collect::<Vec<_>>();
                         // Every slot a field was kept in, as the offline right/wrong count reads it:
-                        // its drawn relation, drawn endpoint bytes and the fields it holds after the call.
-                        let kept_slots = report.committed.iter().map(|(field, _)| field.slot).collect::<BTreeSet<_>>().into_iter().map(|slot| {
+                        // its drawn relation, drawn endpoint bytes and the fields it holds after the
+                        // call's keeps (before any reopening at its end, H172).
+                        let held_after_keeps = |slot: usize| {
+                            let mut held = row.host.held(slot);
+                            for field in report.reopened.iter().filter(|field| field.slot == slot) { held[field.field] = true; }
+                            held
+                        };
+                        let slot_values = |slot: usize| {
                             let boundaries = frame.reference.boundaries(r * queries + slot);
                             serde_json::json!({"slot": slot, "relation": draw[slot][RELATION],
                                 "bytes": draw[slot][1..].iter().map(|&index| boundaries.get(index).copied()).collect::<Vec<_>>(),
-                                "held": row.host.held(slot)})
-                        }).collect::<Vec<_>>();
+                                "held": held_after_keeps(slot)})
+                        };
+                        let kept_slots = report.committed.iter().map(|(field, _)| field.slot).collect::<BTreeSet<_>>().into_iter()
+                            .map(|slot| slot_values(slot)).collect::<Vec<_>>();
+                        // H172: the reopened fields, and their slots' values before the reopening.
+                        let reopened_slots = report.reopened.iter().map(|field| field.slot).collect::<BTreeSet<_>>().into_iter()
+                            .map(|slot| slot_values(slot)).collect::<Vec<_>>();
                         eprintln!("{}", serde_json::json!({"kind":"reveal_call","document":run.request.id,"call":call,"trajectory":trajectory,
                             "last":birth.last,"selected":selected,"kept_slots":kept_slots,
+                            "reopened":report.reopened.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),
+                            "reopened_slots":reopened_slots,
                             "revised_units":{"subject_pair":report.revised_units[0],
                                 "object_pair":report.revised_units[1],"whole_fact":report.revised_units[2]},
                             "remasked":report.remasked.iter().map(|field|[field.slot,field.field]).collect::<Vec<_>>(),

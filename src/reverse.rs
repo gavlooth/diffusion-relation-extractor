@@ -111,6 +111,16 @@ impl TrajectoryState {
         std::array::from_fn(|field|self.value(FieldRef{slot,field}).is_some())
     }
 
+    /// Which of a slot's five fields the caller supplied.
+    pub(crate) fn supplied(&self,slot:usize)->[bool;CHAIN_FIELDS] {
+        std::array::from_fn(|field|self.supplied.contains_key(&FieldRef{slot,field}))
+    }
+
+    /// Returns a held unsupplied field to hidden (H172), giving the value it held.
+    pub(crate) fn reopen(&mut self,field:FieldRef)->Result<FieldValue,String> {
+        self.revealed.remove(&field).ok_or_else(||"only a held unsupplied field can be reopened".into())
+    }
+
     pub(crate) fn reveal(&mut self,field:FieldRef,value:FieldValue)->Result<(),String> {
         if field.slot>=self.slots || field.field>=CHAIN_FIELDS {return Err("prediction outside materialized fields".into());}
         if self.value(field).is_some() {return Err("prediction cannot replace a supplied or revealed field".into());}
@@ -208,6 +218,8 @@ pub(crate) struct CallReport {
     pub hidden:usize,pub offered:usize,pub revealed:usize,
     /// Fields re-masked, of them positive values; committed; marks the keep network deferred.
     pub remasked:Vec<FieldRef>,pub remasked_positive:usize,
+    /// Held fields the keep network hid again at the end of the call (H172).
+    pub reopened:Vec<FieldRef>,
     pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
     /// Locally closed slots.
     pub empty_commits:usize,

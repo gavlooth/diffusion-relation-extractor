@@ -78,13 +78,13 @@ fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
     states.loss(&model.denoiser.keep_network.valid()).map_or(f64::NAN, |loss| scalar(loss) / states.labelled() as f64)
 }
 
-/// Field and subset loss sums from one replay.
-fn loss_parts(model: &RelationExtractor, states: &KeepExamples) -> [f64; 2] {
+/// Field, subset and reopen loss sums from one replay.
+fn loss_parts(model: &RelationExtractor, states: &KeepExamples) -> [f64; 3] {
     let which = (0..states.trajectories()).collect::<Vec<_>>();
     let (loss, _) = states.loss_of(&model.denoiser.keep_network.valid(), &which).expect("labelled stopping calls");
-    let parts = Tensor::cat(vec![loss.fields, loss.sets], 0);
+    let parts = Tensor::cat(vec![loss.fields, loss.sets, loss.reopen], 0);
     let parts = parts.into_data().try_to_vec_as::<f32>().expect("keep loss readback");
-    [f64::from(parts[0]), f64::from(parts[1])]
+    [f64::from(parts[0]), f64::from(parts[1]), f64::from(parts[2])]
 }
 
 /// Per document of the first `count` trajectories of `states` (their origins, `microbatch_examples`):
@@ -103,7 +103,7 @@ fn by_document(model: &RelationExtractor, states: &KeepExamples, count: usize) -
 /// the share of labels that say right, the entropy of the pooled labels and the mean of the per-field
 /// entropies weighted by each field's labelled count, in nats: a loss below it is below what the
 /// labels' base rates alone give), subset and ranked-prefix results, and noise input deciles.
-fn part_report(loss: Option<[f64; 2]>, states: &KeepExamples) -> Value {
+fn part_report(loss: Option<[f64; 3]>, states: &KeepExamples) -> Value {
     let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
     let binary_entropy = |p: f64| -[p, 1.0 - p].iter().filter(|&&q| q > 0.0).map(|q| q * q.ln()).sum::<f64>();
     let entropy = |right: usize, whole: usize| share(right, whole).map(binary_entropy);
@@ -120,7 +120,7 @@ fn part_report(loss: Option<[f64; 2]>, states: &KeepExamples) -> Value {
         (0..=10).map(|decile| levels[(decile * (levels.len() - 1)) / 10]).collect::<Vec<_>>()
     });
     let sets = &states.sets;
-    let combined = loss.map(|[fields, subsets]| (fields + subsets) / labelled as f64);
+    let combined = loss.map(|parts| parts.iter().sum::<f64>() / states.labelled() as f64);
     let set_right = (sets.slots > 0).then(|| sets.right_share_sum / sets.slots as f64);
     json!({"loss": combined, "slots": states.rows(), "trajectories": states.trajectories(), "labelled_fields": states.labelled(),
         "marked_fields": counts.marked, "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
@@ -129,8 +129,12 @@ fn part_report(loss: Option<[f64; 2]>, states: &KeepExamples) -> Value {
         "right_share_by_field": (0..counts.labelled.len()).map(|field| share(counts.right[field], counts.labelled[field])).collect::<Vec<_>>(),
         "label_entropy_pooled": entropy(right, labelled), "label_entropy_by_field": by_field,
         "target_slots": counts.target_slots, "tied_slots": counts.tied_slots, "tied_share": share(counts.tied_slots, counts.target_slots),
-        "field_loss": loss.map(|[fields, _]| fields / labelled as f64),
-        "set_loss": loss.filter(|_| sets.offered > 0).map(|[_, subsets]| subsets / sets.offered as f64),
+        "field_loss": loss.map(|[fields, _, _]| fields / labelled as f64),
+        "set_loss": loss.filter(|_| sets.offered > 0).map(|[_, subsets, _]| subsets / sets.offered as f64),
+        "reopen_loss": loss.filter(|_| counts.reopen_labelled > 0).map(|[_, _, reopen]| reopen / counts.reopen_labelled as f64),
+        "reopen_label_entropy": entropy(counts.reopen_right, counts.reopen_labelled),
+        "reopenable_fields": counts.reopenable, "reopened_fields": counts.reopened,
+        "reopen_labelled": counts.reopen_labelled, "labelled_reopen": counts.reopen_right, "reopened_labelled_reopen": counts.reopened_right,
         "labelled_sets": sets.subsets, "set_label_entropy": set_right.map(binary_entropy),
         "ranked_prefixes": sets.prefixes, "ranked_prefix_label_entropy": entropy(sets.right_prefixes, sets.prefixes),
         "ranked_prefix_loss": (sets.prefixes > 0).then(|| sets.prefix_loss_sum / sets.prefixes as f64),

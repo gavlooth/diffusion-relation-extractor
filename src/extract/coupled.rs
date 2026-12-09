@@ -355,6 +355,10 @@ pub(crate) struct KeepSlot {
     /// (`offered_log_probability`); the keep label's tie rule compares them (H169).
     pub alone: [Option<f32>; CHAIN_FIELDS],
     pub decision: KeepDecision,
+    /// H172: the held unsupplied fields before the call on an ordinary call (the fields it may
+    /// reopen) and those it reopened.
+    pub reopenable: usize,
+    pub reopened: usize,
 }
 
 /// The keep network's reading of one call: one input row per slot with a scored proposal.
@@ -492,26 +496,41 @@ pub(crate) fn refine(
     if joint.iter().flatten().flatten().any(|log| log.is_nan()) {
         return Err("invalid joint log probabilities".into());
     }
-    // One keep input row per slot with a scored mark, in row then slot order. The other slots a
-    // row's slot is compared with, and its duplicates, are those of its own trajectory.
+    // One keep input row per slot with a scored mark and, on an ordinary call, per slot holding an
+    // unsupplied field (H172), in row then slot order. The other slots a row's slot is compared
+    // with, and its duplicates, are those of its own trajectory.
     let mut slot_inputs = Vec::new();
     let mut keep_slots = Vec::new();
     let mut offered_masks = Vec::new();
     for (index, ((row, offered), joint)) in rows.iter().zip(offered).zip(joint).enumerate() {
         let facts = row.host.held_facts();
-        for ((slot, offered), joint) in offered.into_iter().zip(joint) {
+        let mut read = offered.into_iter().zip(joint).map(|((slot, offered), joint)| (slot, (offered, joint))).collect::<BTreeMap<_, _>>();
+        if !row.births.last {
+            for slot in 0..row.host.slots {
+                let (held, supplied) = (row.host.held(slot), row.host.supplied(slot));
+                if (0..CHAIN_FIELDS).any(|field| held[field] && !supplied[field]) {
+                    read.entry(slot).or_insert(([None; CHAIN_FIELDS], None));
+                }
+            }
+        }
+        for (slot, (offered, joint)) in read {
             let owner = owners[index][slot];
             let drawn = drawn[index][slot];
-            slot_inputs.push(KeepSlotInput { owner, drawn, next_level: row.births.next_level, held: row.host.held(slot), offered,
+            let (held, supplied) = (row.host.held(slot), row.host.supplied(slot));
+            slot_inputs.push(KeepSlotInput { owner, drawn, next_level: row.births.next_level, held, offered,
                 previous: row.host.keep.decisions(slot), duplicates: facts.get(&drawn).copied().unwrap_or(0), joint });
             offered_masks.push(offered_field_mask(&offered));
             keep_slots.push(KeepSlot { row: index, slot, owner,
                 #[cfg(test)]
                 logits: [None; CHAIN_FIELDS],
-                alone: offered.map(|log| log.map(offered_log_probability)), decision: KeepDecision::default() });
+                alone: offered.map(|log| log.map(offered_log_probability)), decision: KeepDecision::default(),
+                reopenable: (0..CHAIN_FIELDS).filter(|&field| !row.births.last && held[field] && !supplied[field])
+                    .fold(0, |mask, field| mask | 1 << field),
+                reopened: 0 });
         }
     }
     let mut kept = rows.iter().map(|row| vec![0; row.host.slots]).collect::<Vec<_>>();
+    let mut reopen = vec![Vec::new(); rows.len()];
     let keep_call = if slot_inputs.is_empty() { None } else {
         let _phase = dre_core::profile::component("extract_call_keep", || step.hidden.device());
         let marginals = marginals.as_ref().ok_or("a keep call has no field marginals")?;
@@ -527,12 +546,20 @@ pub(crate) fn refine(
             {
                 slot.logits = std::array::from_fn(|field| slot.alone[field].map(|_| keep_read.logits(index)[field]));
             }
+            // A held unsupplied field with a positive reopen logit is hidden again at the end of
+            // the call (H172); a field kept on this call was hidden before it, so it is not reopened.
+            slot.reopened = (0..CHAIN_FIELDS).filter(|&field| slot.reopenable >> field & 1 != 0 && keep_read.reopen(index)[field] > 0.0)
+                .fold(0, |mask, field| mask | 1 << field);
+            let reopened = slot.reopened;
             let previous_decisions = std::array::from_fn(|field| {
                 let bit = 1 << field;
-                if offered & bit == 0 { 0.0 } else if decision.kept & bit != 0 { 1.0 } else { -1.0 }
+                if reopened & bit != 0 || (offered & bit != 0 && decision.kept & bit == 0) { -1.0 }
+                else if offered & bit != 0 { 1.0 } else { 0.0 }
             });
             rows[slot.row].host.keep.set(slot.slot, keep_read.state(index).into(), previous_decisions);
             kept[slot.row][slot.slot] = decision.kept;
+            reopen[slot.row].extend((0..CHAIN_FIELDS).filter(|&field| reopened >> field & 1 != 0)
+                .map(|field| FieldRef { slot: slot.slot, field }));
             slot.decision = decision;
         }
         Some(KeepCall { inputs, slots: keep_slots })
@@ -541,10 +568,10 @@ pub(crate) fn refine(
     let mut outcomes = Vec::with_capacity(rows.len());
     let mut hosts = Vec::with_capacity(rows.len());
     let mut next = state.clone();
-    for ((((((row, values), marks), confidence), kept), scores), owners) in rows.iter().zip(drawn)
-        .zip(marks).zip(alone).zip(kept).zip(scores).zip(owners)
+    for (((((((row, values), marks), confidence), kept), scores), owners), reopen) in rows.iter().zip(drawn)
+        .zip(marks).zip(alone).zip(kept).zip(scores).zip(owners).zip(reopen)
     {
-        let report = marks.plan_commit(&confidence, &kept, |field| {
+        let mut report = marks.plan_commit(&confidence, &kept, |field| {
             drawn_value(&values, step.no_relation, field)
         })?;
         let mut host = row.host.clone();
@@ -552,6 +579,12 @@ pub(crate) fn refine(
             let owner = owners[field.slot];
             host.reveal(field, value)?;
             next.reveal(owner, field.field, state_value(value, field.field, owner, step.no_relation, reference))?;
+        }
+        // After the call's keeps, the reopened fields return to hidden (H172).
+        for field in reopen {
+            host.reopen(field)?;
+            next.remask(owners[field.slot], field.field)?;
+            report.reopened.push(field);
         }
         hosts.push(host);
         outcomes.push((report, values, scores));

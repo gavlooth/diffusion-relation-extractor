@@ -1815,7 +1815,8 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
         logits:offered(fields,[1.0;CHAIN_FIELDS]),alone:offered(fields,log),
         decision:dre_relations::triplet_head::KeepDecision{kept:fields.iter().filter(|field|kept.contains(field))
             .fold(0,|mask,&field|mask|1<<field),prefixes:Vec::new(),chain:if fields.len()<2 {0} else {
-                fields.iter().scan(0usize,|mask,&field|{*mask|=1<<field;Some(*mask)}).fold(0u32,|bits,mask|bits|1<<mask)}}};
+                fields.iter().scan(0usize,|mask,&field|{*mask|=1<<field;Some(*mask)}).fold(0u32,|bits,mask|bits|1<<mask)}},
+        reopenable:0,reopened:0};
     let call=|slots:Vec<coupled::KeepSlot>|KeepCall{inputs:Tensor::<2>::zeros([slots.len(),4],&device),slots};
     let all=[0,1,2,3,4];
     let (relation_first,subject_start_first)=([-0.5,-9.0,-9.0,-2.0,-9.0],[-1.0,-0.1,-0.3,-1.0,-1.0]);
@@ -1850,7 +1851,7 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     assert!((keep_set_loss(&zero,&step,&read.sets).into_scalar::<f32>()-7.0*f32::ln(2.0)).abs()<1e-5);
     // The kept relation and object start are not right together.
     assert_eq!(examples.counts,KeepCounts{marked:8,kept:2,kept_labelled:2,kept_right:0,labelled:[3,1,1,2,1],right:[3,1,0,1,1],
-        target_slots:2,tied_slots:2});
+        target_slots:2,tied_slots:2,..KeepCounts::default()});
     assert_eq!((examples.labelled(),examples.trajectories.len()),(8,1));
     // The same slots under other decisions, on the next call of the same exposure row: the same
     // labels. The kept object start alone is right; the five kept fields together are not.
@@ -1875,7 +1876,13 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     holding.reveal(2,3,near[3]).unwrap();
     let held=vec![empty,empty,[second[0],second[1],second[2],near[3],second[4]]];
     let mut none=KeepExamples::default();
-    none.record(&holding,call(vec![slot(2,&[1,2,4],&[1],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,0)],&[held.as_slice()]);
+    // The held relation and object start may be reopened (H172): removing either one leaves held
+    // values that agree with a fact, and the smaller mask, the relation, is the label.
+    none.record(&holding,call(vec![coupled::KeepSlot{reopenable:0b01001,reopened:0b01000,..slot(2,&[1,2,4],&[1],[0.0;CHAIN_FIELDS])}]),
+        &[(&trusted,0..3,0)],&[held.as_slice()]);
+    assert_eq!((&none.trajectories[0][0].reopen_labels[..],&none.trajectories[0][0].reopen_known[..]),
+        (&[1.0,0.0,0.0,0.0,0.0][..],&[1.0,0.0,0.0,1.0,0.0][..]));
+    assert_eq!((none.counts.reopenable,none.counts.reopened,none.counts.reopen_labelled,none.counts.reopen_right,none.counts.reopened_right),(2,1,2,1,0));
     assert_eq!((&none.trajectories[0][0].labels[..],&none.trajectories[0][0].known[..]),
         (&[0.0;CHAIN_FIELDS][..],&[0.0,1.0,1.0,0.0,1.0][..]));
     assert_eq!((none.counts.kept_labelled,none.counts.kept_right,none.counts.tied_slots),(1,0,0));
@@ -1895,7 +1902,9 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     for owner in [0,1] {
         for (field,&value) in near.iter().enumerate() {repeated.reveal(owner,field,value).unwrap();}
     }
-    assert_eq!(slots_that_can_close(&repeated,0..3,&gold),[true,true,false]);
+    assert_eq!(slots_that_can_close(&repeated,0..3,&gold).0,[true,true,false]);
+    // Held values that agree with a fact are kept: nothing is to be reopened.
+    assert_eq!(reopen_target(&repeated,0,&gold,0b11111,true),Some(0));
     // The same call on a partly labelled document: counted, never labelled.
     let mut unknown=KeepExamples::default();
     let partial=occurrence(false);

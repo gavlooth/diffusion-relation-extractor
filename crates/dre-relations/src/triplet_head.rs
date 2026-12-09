@@ -378,6 +378,9 @@ pub struct KeepNetwork {
     pub set_check_first:Linear,
     pub set_check_second:Linear,
     pub set_check_output:Linear,
+    /// H172: one reopen logit per field from the decision features, zero at the start; a positive
+    /// logit hides a held unsupplied field again at the end of an ordinary call.
+    pub reopen_output:Linear,
     hidden:usize,
     mixed:bool,
 }
@@ -385,6 +388,8 @@ pub struct KeepNetwork {
 /// The field logits, updated states and the decision features shared with the set check.
 pub struct KeepStep {
     pub logits:Tensor<2>,
+    /// `[N, 5]` reopen logits (H172).
+    pub reopen:Tensor<2>,
     pub state:Tensor<2>,
     decided:Tensor<2>,
 }
@@ -414,12 +419,14 @@ pub struct KeepRead {
 }
 
 impl KeepRead {
-    const STRIDE:usize=2*CHAIN_FIELDS+KEEP_WIDTH;
+    const STRIDE:usize=3*CHAIN_FIELDS+KEEP_WIDTH;
     fn row(&self,slot:usize)->&[f32] {&self.values[slot*Self::STRIDE..(slot+1)*Self::STRIDE]}
     /// The field logits of slot `slot`.
     pub fn logits(&self,slot:usize)->&[f32] {&self.row(slot)[..CHAIN_FIELDS]}
     /// The updated recurrent state of slot `slot`.
     pub fn state(&self,slot:usize)->&[f32] {&self.row(slot)[CHAIN_FIELDS..CHAIN_FIELDS+KEEP_WIDTH]}
+    /// The reopen logits of slot `slot` (H172).
+    pub fn reopen(&self,slot:usize)->&[f32] {&self.row(slot)[2*CHAIN_FIELDS+KEEP_WIDTH..]}
 }
 
 /// Bit `f` is set when field `f` has an offered value.
@@ -464,6 +471,8 @@ impl KeepNetwork {
             set_check_first:LinearConfig::new(KEEP_WIDTH+CHAIN_FIELDS,KEEP_WIDTH).init(device),
             set_check_second:LinearConfig::new(KEEP_WIDTH,KEEP_WIDTH).init(device),
             set_check_output:LinearConfig::new(KEEP_WIDTH,1).with_initializer(Initializer::Zeros).init(device),
+            // Zero at the start: a fresh network reopens nothing.
+            reopen_output:LinearConfig::new(KEEP_WIDTH,CHAIN_FIELDS).with_initializer(Initializer::Zeros).init(device),
             hidden,mixed,
         }
     }
@@ -501,7 +510,7 @@ impl KeepNetwork {
         let decided=gelu(project(&self.decision_first,decision,mixed));
         let decided=gelu(project(&self.decision_second,decided,mixed));
         // No activation on the logits.
-        KeepStep {logits:project(&self.decision_output,decided.clone(),mixed),state,decided}
+        KeepStep {logits:project(&self.decision_output,decided.clone(),mixed),reopen:project(&self.reopen_output,decided.clone(),mixed),state,decided}
     }
 
     /// One set logit per (row in `read`, candidate field mask).
@@ -586,12 +595,12 @@ impl KeepNetwork {
         let checked=gelu(project(&self.set_check_first,Tensor::cat(vec![decided,prefixes],1),self.mixed));
         let checked=gelu(project(&self.set_check_second,checked,self.mixed));
         let set=project(&self.set_check_output,checked,self.mixed).reshape([rows,fields]);
-        let values=Tensor::cat(vec![logits,read.state.clone(),set],1).into_data().try_to_vec_as::<f32>()
-            .map_err(|error|format!("cannot read keep logits, states and set logits: {error}"))?;
-        let stride=2*fields+KEEP_WIDTH;
+        let values=Tensor::cat(vec![logits,read.state.clone(),set,read.reopen.clone()],1).into_data().try_to_vec_as::<f32>()
+            .map_err(|error|format!("cannot read keep logits, states, set and reopen logits: {error}"))?;
+        let stride=KeepRead::STRIDE;
         let mut decisions=Vec::with_capacity(rows);
         for (&offered,row) in offered.iter().zip(values.chunks_exact(stride)) {
-            let (logits,set)=(&row[..fields],&row[fields+KEEP_WIDTH..]);
+            let (logits,set)=(&row[..fields],&row[fields+KEEP_WIDTH..2*fields+KEEP_WIDTH]);
             if logits.iter().enumerate().any(|(field,logit)|offered>>field&1!=0&&logit.is_nan()) {return Err("invalid field keep logit".into());}
             decisions.push(if offered.count_ones()==1 {
                 KeepDecision{kept:if logits[offered.trailing_zeros() as usize]>0.0 {offered} else {0},..KeepDecision::default()}

@@ -1064,8 +1064,11 @@ pub fn convert_migrate(
     let reset_set: BTreeSet<&str> = options.reset.iter().map(String::as_str).collect();
     let head = head_transfers(&source_by_name, &fresh_tensors, &reset_set, config.denoiser.hidden)?;
     let target_names: BTreeSet<String> = fresh_tensors.iter().map(|t| t.name.clone()).collect();
+    // A v27 source keeps its keep network and its softplus soft-evidence strengths (H172).
+    let from_set_check = source_model == Some(revision::SET_CHECK_MODEL);
+    let warm_fresh = revision::fresh_parameters(source_model, &source_by_name);
     if let Some(retired_names) = retired_revision {
-        revision::verify_schema(&source_by_name, &target_names, retired_names)?;
+        revision::verify_schema(&source_by_name, &target_names, retired_names, &warm_fresh, from_set_check)?;
     }
     for unknown in reset_set.iter().filter(|name| !target_names.contains(**name)) {
         return Err(invalid(format!("reset parameter does not exist in target model: {unknown}")));
@@ -1093,7 +1096,7 @@ pub fn convert_migrate(
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
         if retired_revision.is_some() {
-            if revision::is_fresh_parameter(&name) {
+            if warm_fresh.contains(&name.as_str()) {
                 let bytes = initial_bytes(&fresh)?;
                 merged_tensors.push(initialize_parameter(fresh, bytes, &mut next_id)?);
                 added_names.push(name);
@@ -1107,7 +1110,7 @@ pub fn convert_migrate(
                 return Err(invalid(format!("revision retirement shared tensor layout differs for {name}")));
             }
             kept_param_ids.extend(old.param_id);
-            merged_tensors.push(if name == revision::SOFT_EVIDENCE { softplus_evidence(old)? } else { copy_tensor(old)? });
+            merged_tensors.push(if name == revision::SOFT_EVIDENCE && !from_set_check { softplus_evidence(old)? } else { copy_tensor(old)? });
             copied_names.push(name);
             continue;
         }
@@ -1319,7 +1322,7 @@ pub fn convert_migrate(
     });
     if let Some(retired_names) = retired_revision {
         merge_json(&mut report, &revision::verify_transfer(
-            source, &temporary.0, &source_by_name, retired_names, has_resume,
+            source, &temporary.0, &source_by_name, retired_names, &warm_fresh, !from_set_check, has_resume,
         )?);
         report["model"] = json!(config.model);
         report["reverse_policy"] = json!(config.reverse_policy);
@@ -1401,12 +1404,13 @@ mod tests {
         let weights_path = source.join(WEIGHTS_FILE);
         let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
         // No earlier model holds the keep network, the count prior or Adam state for them.
-        let keep_ids = weights.iter().filter(|tensor| revision::is_fresh_parameter(&tensor.name))
+        let fresh = revision::fresh_parameters(Some(source_model), &BTreeMap::new());
+        let keep_ids = weights.iter().filter(|tensor| fresh.contains(&tensor.name.as_str()))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
-        assert_eq!(keep_ids.len(), revision::fresh_parameters().count());
+        assert_eq!(keep_ids.len(), fresh.len());
         let keep_shapes = weights.iter().filter(|tensor| revision::is_keep_parameter(&tensor.name))
             .map(|tensor| (tensor.name.clone(), tensor.shape.to_vec())).collect::<BTreeMap<_, _>>();
-        weights.retain(|tensor| !revision::is_fresh_parameter(&tensor.name));
+        weights.retain(|tensor| !fresh.contains(&tensor.name.as_str()));
         let of_keep = |key: &str| key.split('.').next().and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| keep_ids.contains(&id));
         let max_id = weights.iter().filter_map(|tensor| tensor.param_id).max().unwrap();
         let retired_names = revision::retired_parameters(Some(source_model)).unwrap();
@@ -1462,7 +1466,7 @@ mod tests {
         assert_eq!(report["dropped_tensors"], json!(names));
         let mut added = report["added_tensors"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect::<Vec<_>>();
         added.sort_unstable();
-        let mut keep = revision::fresh_parameters().collect::<Vec<_>>();
+        let mut keep = fresh.clone();
         keep.sort_unstable();
         assert_eq!(added, keep);
         assert_eq!(report["optimizer_dropped_param_ids"], retired_names.len());
@@ -1491,9 +1495,9 @@ mod tests {
         assert!((f64::from(values(evidence)[0]).exp().ln_1p() - std::f64::consts::LN_2).abs() < 1e-6);
         assert_eq!(report["soft_evidence_strengths_preserved_verified"], true);
         // Every new keep and count prior tensor has a fresh ID and no Adam entry; every retired one has none left.
-        let new_ids = weights.iter().filter(|tensor| revision::is_fresh_parameter(&tensor.name))
+        let new_ids = weights.iter().filter(|tensor| fresh.contains(&tensor.name.as_str()))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
-        assert_eq!(new_ids.len(), revision::fresh_parameters().count());
+        assert_eq!(new_ids.len(), fresh.len());
         assert!(new_ids.is_disjoint(&old_ids), "every keep tensor has a new ID, those named as before included");
         for name in retired_names.iter().filter(|name| revision::is_keep_parameter(name)) {
             let fresh = weights.iter().find(|tensor| tensor.name == *name).unwrap();
@@ -1521,6 +1525,58 @@ mod tests {
     #[test]
     fn migrate_v26_replaces_the_whole_keep_network_cpu() {
         check_warm_start(revision::SCALED_KEEP_MODEL);
+    }
+
+    /// H172: a v27 bundle keeps its fitted keep network, count prior and soft-evidence values; the
+    /// migration adds only the reopen output, at zero, with fresh IDs and no Adam state.
+    #[test]
+    fn migrate_v27_adds_the_reopen_output_at_zero_and_keeps_the_keep_network_cpu() {
+        let root = super::super::TemporaryBundle::new(&std::env::temp_dir()).unwrap();
+        let source = super::super::tests::native_bundle(&root.0, 2);
+        let target = root.0.join("reopen");
+        let mut manifest = closed_bundle(&source).unwrap();
+        let mut config = read_json(&source.join(CONFIG_FILE)).unwrap();
+        config["model"] = json!(revision::SET_CHECK_MODEL);
+        write_json(&source.join(CONFIG_FILE), &config).unwrap();
+        manifest.ablation_switches.insert("model".into(), revision::SET_CHECK_MODEL.into());
+        let load = |path: &Path| {
+            let reader = Reader::from_file_exact(path).unwrap();
+            let (metadata, scalars) = (reader.metadata().clone(), reader.scalars().clone());
+            let tensors = reader.into_tensors().unwrap().into_iter().map(|tensor| {
+                let bytes = burn::tensor::Bytes::from_bytes_vec(tensor.to_bytes().unwrap().to_vec());
+                Tensor::new(tensor.name, tensor.dtype, tensor.shape.to_vec(), tensor.param_id, bytes)
+            }).collect::<Vec<_>>();
+            (tensors, metadata, scalars)
+        };
+        let reopen = ["denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"];
+        let (mut weights, meta, scalars) = load(&source.join(WEIGHTS_FILE));
+        let reopen_ids = weights.iter().filter(|tensor| reopen.contains(&tensor.name.as_str())).filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
+        weights.retain(|tensor| !reopen.contains(&tensor.name.as_str()));
+        let kept = weights.iter().find(|tensor| tensor.name == "denoiser.keep_network.decision_output.weight")
+            .map(|tensor| (tensor.param_id, values(tensor))).unwrap();
+        write_pack(&source.join(WEIGHTS_FILE), weights, meta, scalars).unwrap();
+        let of_reopen = |key: &str| key.split('.').next().and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| reopen_ids.contains(&id));
+        let (mut moments, mut paths, mut scalars) = load(&source.join(OPTIMIZER_FILE));
+        moments.retain(|tensor| !tensor.param_id.is_some_and(|id| reopen_ids.contains(&id)));
+        paths.retain(|key, _| !of_reopen(key.as_str()));
+        scalars.retain(|key, _| !of_reopen(key.as_str()));
+        write_pack(&source.join(OPTIMIZER_FILE), moments, paths, scalars).unwrap();
+        super::super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
+        update_files(&source, &mut manifest, &[CONFIG_FILE, WEIGHTS_FILE, OPTIMIZER_FILE, OPTIMIZER_INVENTORY_FILE]).unwrap();
+        write_json(&source.join(MANIFEST_FILE), &manifest).unwrap();
+        let source_hash = checksum(&source.join(MANIFEST_FILE)).unwrap();
+        let report = convert_migrate(&source, &target, &source_hash, &MigrateOptions::default()).unwrap();
+        let mut added = report["added_tensors"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect::<Vec<_>>();
+        added.sort_unstable();
+        assert_eq!(added, ["denoiser.keep_network.reopen_output.bias", "denoiser.keep_network.reopen_output.weight"]);
+        assert_eq!(read_json(&target.join(CONFIG_FILE)).unwrap()["model"], crate::config::TRIPLET_MODEL);
+        let (weights, _, _) = load(&target.join(WEIGHTS_FILE));
+        for name in reopen {
+            assert!(values(weights.iter().find(|tensor| tensor.name == name).unwrap()).iter().all(|&value| value == 0.0), "{name}");
+        }
+        let after = weights.iter().find(|tensor| tensor.name == "denoiser.keep_network.decision_output.weight").unwrap();
+        assert_eq!((after.param_id, values(after)), kept, "the fitted keep network is kept");
+        assert_eq!(report["preserved_shared_weights_verified"], true);
     }
 
     #[test]

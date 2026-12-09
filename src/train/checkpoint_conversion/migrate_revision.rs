@@ -121,21 +121,32 @@ const SET_CHECK_PARAMETERS: &[&str] = &[
     "denoiser.keep_network.set_check_output.bias",
 ];
 
-/// Every keep tensor is fresh after a warm start, including those whose names the source shares.
+/// The reopen output of H172 (v28), zero in a fresh network so that it reopens nothing.
+const REOPEN_PARAMETERS: &[&str] = &["denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"];
+
+/// The keep network with the set check (H171) and the learned count prior (v27). A warm start from
+/// it keeps its keep network and adds the reopen output, and the count prior's terms if the source
+/// lacks them; its soft-evidence strength is already softplus.
+pub(super) const SET_CHECK_MODEL: &str =
+    "multilingual_semantic_relation_soft_masked_slots_born_s1024_v27";
+
+/// Every keep tensor is fresh after a warm start from v26 or earlier, including those whose names the source shares.
 pub(super) fn keep_parameters() -> impl Iterator<Item = &'static str> {
-    SCALED_KEEP_PARAMETERS.iter().chain(SET_CHECK_PARAMETERS).copied()
+    SCALED_KEEP_PARAMETERS.iter().chain(SET_CHECK_PARAMETERS).chain(REOPEN_PARAMETERS).copied()
 }
 
 pub(super) fn is_keep_parameter(name: &str) -> bool {
-    SCALED_KEEP_PARAMETERS.contains(&name) || SET_CHECK_PARAMETERS.contains(&name)
+    keep_parameters().any(|keep| keep == name)
 }
 
-/// Both output layers are zero in a fresh keep network.
+/// The output layers are zero in a fresh keep network.
 pub(super) const KEEP_OUTPUT: &[&str] = &[
     "denoiser.keep_network.decision_output.weight",
     "denoiser.keep_network.decision_output.bias",
     "denoiser.keep_network.set_check_output.weight",
     "denoiser.keep_network.set_check_output.bias",
+    "denoiser.keep_network.reopen_output.weight",
+    "denoiser.keep_network.reopen_output.bias",
 ];
 
 /// The learned document count prior's terms (v27). A warm start adds them at the frozen H070
@@ -144,18 +155,19 @@ const COUNT_PRIOR_PARAMETERS: &[&str] = &[
     "denoiser.count_prior_sources", "denoiser.count_prior_languages", "denoiser.count_prior_length",
 ];
 
-/// The tensors a warm start adds fresh: the whole keep network and the count prior's terms.
-pub(super) fn fresh_parameters() -> impl Iterator<Item = &'static str> {
-    keep_parameters().chain(COUNT_PRIOR_PARAMETERS.iter().copied())
-}
-
-pub(super) fn is_fresh_parameter(name: &str) -> bool {
-    is_keep_parameter(name) || COUNT_PRIOR_PARAMETERS.contains(&name)
+/// The tensors a warm start from `model` adds fresh: from v27, the reopen output and the count
+/// prior's terms the source lacks; from earlier models, the whole keep network and the count prior.
+pub(super) fn fresh_parameters(model: Option<&str>, before: &BTreeMap<String, Tensor>) -> Vec<&'static str> {
+    if model == Some(SET_CHECK_MODEL) {
+        REOPEN_PARAMETERS.iter().chain(COUNT_PRIOR_PARAMETERS).copied().filter(|name| !before.contains_key(*name)).collect()
+    } else {
+        keep_parameters().chain(COUNT_PRIOR_PARAMETERS.iter().copied()).collect()
+    }
 }
 
 /// The raw soft-evidence strengths per family (relation, endpoint). Up to v26 the strength was
-/// κ = 9σ(raw − ln(9/ln 2 − 1)); since v27 it is κ = softplus(raw). A warm start rewrites each
-/// saved raw value so that its strength is unchanged.
+/// κ = 9σ(raw − ln(9/ln 2 − 1)); since v27 it is κ = softplus(raw). A warm start from v26 or
+/// earlier rewrites each saved raw value so that its strength is unchanged.
 pub(super) const SOFT_EVIDENCE: &str = "denoiser.soft_evidence";
 
 /// The v27 raw value, ln(exp(κ) − 1), of the strength κ that the raw value `raw` gave up to v26.
@@ -168,6 +180,7 @@ pub(super) fn softplus_evidence_raw(raw: f64) -> f64 {
 /// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
+        Some(SET_CHECK_MODEL) => Some(&[]),
         Some(SCALED_KEEP_MODEL) => Some(SCALED_KEEP_PARAMETERS),
         Some(RECURRENT_KEEP_MODEL) => Some(&RECURRENT_KEEP_PARAMETERS),
         Some(MEMORYLESS_KEEP_MODEL) => Some(&MEMORYLESS_KEEP_PARAMETERS),
@@ -209,13 +222,15 @@ fn require_same_tensor(before: &Tensor, after: &Tensor) -> Result<(), BundleErro
 }
 
 /// The source's tensors that the target no longer holds must be exactly the retired ones it does not
-/// reuse by name; every keep network tensor the source holds must be retired (a keep network is
-/// replaced whole, its same-name tensors included); every target tensor the source lacks must be a
-/// fresh one (`fresh_parameters`).
+/// reuse by name; unless the source is v27 (`SET_CHECK_MODEL`), every keep network tensor the source
+/// holds must be retired (a keep network is replaced whole, its same-name tensors included); every
+/// target tensor the source lacks must be one of `fresh`.
 pub(super) fn verify_schema(
     before: &BTreeMap<String, Tensor>,
     target_names: &BTreeSet<String>,
     retired_names: &[&str],
+    fresh: &[&str],
+    keeps_keep_network: bool,
 ) -> Result<(), BundleError> {
     let removed = before
         .keys()
@@ -228,18 +243,18 @@ pub(super) fn verify_schema(
             "revision retirement found unexpected removed tensors: {removed:?}"
         )));
     }
-    if let Some(name) = before.keys().find(|name| name.starts_with("denoiser.keep_network.") && !retired_names.contains(&name.as_str())) {
+    if let Some(name) = before.keys().find(|name| !keeps_keep_network && name.starts_with("denoiser.keep_network.") && !retired_names.contains(&name.as_str())) {
         return Err(invalid(format!("warm start keeps the earlier keep network tensor {name}")));
     }
     if let Some(name) = target_names
         .iter()
-        .find(|name| !before.contains_key(*name) && !is_fresh_parameter(name))
+        .find(|name| !before.contains_key(*name) && !fresh.contains(&name.as_str()))
     {
         return Err(invalid(format!(
             "revision retirement source lacks shared tensor {name}"
         )));
     }
-    if let Some(name) = fresh_parameters()
+    if let Some(name) = fresh.iter()
         .find(|name| (before.contains_key(*name) && !retired_names.contains(name)) || !target_names.contains(*name))
     {
         return Err(invalid(format!(
@@ -314,6 +329,8 @@ pub(super) fn verify_transfer(
     target: &Path,
     before: &BTreeMap<String, Tensor>,
     retired_names: &[&str],
+    fresh: &[&str],
+    rewrites_soft_evidence: bool,
     has_resume: bool,
 ) -> Result<Value, BundleError> {
     let tensors = Reader::from_file_exact(target.join(WEIGHTS_FILE))
@@ -325,7 +342,7 @@ pub(super) fn verify_transfer(
         .map(|tensor| (tensor.name.as_str(), tensor))
         .collect::<BTreeMap<_, _>>();
     // The shared tensors and the target's fresh ones: a retired name the target reuses is one of the latter.
-    if before.len() + fresh_parameters().count() != after.len() + retired_names.len() {
+    if before.len() + fresh.len() != after.len() + retired_names.len() {
         return Err(invalid(
             "revision retirement changed the shared tensor inventory",
         ));
@@ -335,7 +352,7 @@ pub(super) fn verify_transfer(
         .filter_map(|tensor| tensor.param_id)
         .collect::<BTreeSet<_>>();
     let mut added = BTreeMap::new();
-    for name in fresh_parameters() {
+    for &name in fresh {
         let id = after
             .get(name)
             .and_then(|tensor| tensor.param_id)
@@ -343,8 +360,8 @@ pub(super) fn verify_transfer(
             .ok_or_else(|| invalid(format!("tensor {name} lacks a fresh ID")))?;
         added.insert(name, id);
     }
-    // A fresh keep network keeps nothing until fitted.
-    for &name in KEEP_OUTPUT {
+    // A fresh keep network keeps nothing and reopens nothing until fitted.
+    for &name in KEEP_OUTPUT.iter().filter(|name| fresh.contains(name)) {
         let tensor = after.get(name).ok_or_else(|| invalid(format!("missing keep network tensor {name}")))?;
         if tensor.to_bytes().map_err(weights_error)?.iter().any(|&byte| byte != 0) {
             return Err(invalid(format!("fresh tensor {name} is not zero")));
@@ -354,7 +371,7 @@ pub(super) fn verify_transfer(
     for (name, tensor) in before {
         if retired_names.contains(&name.as_str()) {
             // A retired name the target reuses holds the fresh tensor checked above.
-            if after.contains_key(name.as_str()) && !is_fresh_parameter(name) {
+            if after.contains_key(name.as_str()) && !fresh.contains(&name.as_str()) {
                 return Err(invalid(format!("retired tensor {name} is still present")));
             }
             retired.insert(
@@ -367,7 +384,7 @@ pub(super) fn verify_transfer(
             let same = after
                 .get(name.as_str())
                 .ok_or_else(|| invalid(format!("missing shared tensor {name}")))?;
-            if name == SOFT_EVIDENCE {
+            if name == SOFT_EVIDENCE && rewrites_soft_evidence {
                 require_same_tensor(&super::softplus_evidence(tensor)?, same)?;
             } else {
                 require_same_tensor(tensor, same)?;

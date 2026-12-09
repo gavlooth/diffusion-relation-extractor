@@ -487,18 +487,18 @@ fn consistent_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[Gold
 }
 
 /// Per slot of `owners`, whether it can close: whether every distinct labelled fact still fits,
-/// one to one, on the other open slots. An edge needs agreement with every field the slot holds
+/// one to one, on the other open slots; and whether every fact fits on the open slots (so a slot
+/// already closed may stay closed, H172). An edge needs agreement with every field the slot holds
 /// and with its legal relations, under any legal alias (`agrees_with_fact`). Slots holding the
 /// same fact cover it once, and a closed slot holds none. A slot left out of a maximum matching
 /// that places every fact can close, and so can every slot whose fact such a slot can take in its
 /// place, step after step.
-fn slots_that_can_close(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->Vec<bool> {
+fn slots_that_can_close(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->(Vec<bool>,bool) {
     let open=owners.clone().enumerate().filter_map(|(slot,owner)|{
         let held=state.owner_conditioning(owner);
         (held[0]!=Some(state.no_relation)).then_some((slot,owner,held))
     }).collect::<Vec<_>>();
     let mut can_close=vec![false;owners.len()];
-    if open.len()<=gold.len() {return can_close;}
     let compatible=open.iter().map(|&(_,owner,held)|{
         gold.iter().enumerate().filter_map(|(fact,gold)|agrees_with_fact(state,owner,gold,&held).then_some(fact)).collect::<Vec<_>>()
     }).collect::<Vec<_>>();
@@ -511,7 +511,7 @@ fn slots_that_can_close(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[
         seen.fill(false);
         if augment(slot,&compatible,&mut slot_for_fact,&mut seen) {matched+=1;} else {unused.push(slot);}
     }
-    if matched!=gold.len() {return can_close;}
+    if matched!=gold.len() {return (can_close,false);}
     for &slot in &unused {can_close[open[slot].0]=true;}
     while let Some(slot)=unused.pop() {
         for &fact in &compatible[slot] {
@@ -522,7 +522,26 @@ fn slots_that_can_close(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[
             }
         }
     }
-    can_close
+    (can_close,true)
+}
+
+/// The reopen target of a read slot (H172): a mask of its held unsupplied fields `reopenable`, or
+/// `None` when no reopening lets its held values agree with a labelled fact. Held values that
+/// agree together with a labelled fact give the empty mask. Otherwise the smallest set of held
+/// unsupplied fields whose removal leaves held values that agree with one; among sets of that
+/// size the call's held-alone log probabilities would decide, but a held field is conditioned on
+/// its own value in the call's pass, so they are all zero and the smaller mask decides. A slot
+/// closed EMPTY is right when every labelled fact fits on the open slots (`facts_fit`); otherwise
+/// all its held unsupplied fields are to be reopened.
+fn reopen_target(state:&MaskedState,owner:usize,gold:&[GoldTriplet],reopenable:usize,facts_fit:bool)->Option<usize> {
+    let held=state.owner_conditioning(owner);
+    if held[0]==Some(state.no_relation) {return Some(if facts_fit {0} else {reopenable});}
+    let mut removals=(0..1usize<<CHAIN_FIELDS).filter(|&mask|mask&!reopenable==0).collect::<Vec<_>>();
+    removals.sort_by_key(|&mask|(mask.count_ones(),mask));
+    removals.into_iter().find(|&mask|{
+        let shown=std::array::from_fn(|field|if mask>>field&1!=0 {None} else {held[field]});
+        gold.iter().any(|fact|agrees_with_fact(state,owner,fact,&shown))
+    })
 }
 
 /// An own row's coverage at a pre-opening state, `[covered, fully revealed, duplicates]`: the
@@ -650,6 +669,9 @@ pub(crate) struct KeepCounts {
     pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize,
     pub labelled:[usize;CHAIN_FIELDS],pub right:[usize;CHAIN_FIELDS],
     pub target_slots:usize,pub tied_slots:usize,
+    /// H172: held unsupplied fields read, of them reopened; those with a known reopen label, of
+    /// them labelled reopen, and reopened with that label.
+    pub reopenable:usize,pub reopened:usize,pub reopen_labelled:usize,pub reopen_right:usize,pub reopened_right:usize,
 }
 
 impl KeepCounts {
@@ -664,6 +686,11 @@ impl KeepCounts {
         }
         self.target_slots+=other.target_slots;
         self.tied_slots+=other.tied_slots;
+        self.reopenable+=other.reopenable;
+        self.reopened+=other.reopened;
+        self.reopen_labelled+=other.reopen_labelled;
+        self.reopen_right+=other.reopen_right;
+        self.reopened_right+=other.reopened_right;
     }
 }
 
@@ -807,15 +834,20 @@ pub(crate) struct KeepRecord {
     pub(crate) labels:Vec<f32>,
     pub(crate) known:Vec<f32>,
     pub(crate) sets:Vec<KeepSetLabels>,
+    /// Row-major `[N,5]`: 1 where a held unsupplied field is labelled reopen (`reopen_target`); 1 where that label is known (H172).
+    pub(crate) reopen_labels:Vec<f32>,
+    pub(crate) reopen_known:Vec<f32>,
 }
 
 pub(crate) struct KeepLoss {
     pub fields:Tensor<1>,
     pub sets:Tensor<1>,
+    /// H172: the reopen output's loss over held unsupplied fields with a known label.
+    pub reopen:Tensor<1>,
 }
 
 impl KeepLoss {
-    pub(crate) fn total(self)->Tensor<1> { self.fields+self.sets }
+    pub(crate) fn total(self)->Tensor<1> { self.fields+self.sets+self.reopen }
 }
 
 fn keep_set_loss(network:&KeepNetwork,read:&KeepStep,sets:&[KeepSetLabels])->Tensor<1> {
@@ -881,21 +913,23 @@ impl KeepExamples {
     /// (`slots_that_can_close`), a function of the call's state and the labelled facts alone.
     fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>,usize)],
         drawn:&[&[[usize;CHAIN_FIELDS]]]) {
-        let mut can_close:Vec<Option<Vec<bool>>>=vec![None;rows.len()];
+        let mut can_close:Vec<Option<(Vec<bool>,bool)>>=vec![None;rows.len()];
         let mut taken=Vec::new();
-        // Per call row with a labelled slot: the row, its slots and their labels.
-        let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>,Vec<KeepSetLabels>)>=Vec::new();
+        // Per call row with a labelled slot: the row, its slots, their keep labels and sets, and their reopen labels.
+        let mut records:Vec<(usize,Vec<usize>,Vec<f32>,Vec<f32>,Vec<KeepSetLabels>,Vec<f32>,Vec<f32>)>=Vec::new();
         for (index,slot) in call.slots.iter().enumerate() {
             let (doc,owners,_)=&rows[slot.row];
             let offered=offered_field_mask(&slot.alone);
             let kept=slot.decision.kept;
             self.counts.marked+=offered.count_ones() as usize;
             self.counts.kept+=kept.count_ones() as usize;
+            self.counts.reopenable+=slot.reopenable.count_ones() as usize;
+            self.counts.reopened+=slot.reopened.count_ones() as usize;
             if !doc.complete {continue;}
             let values=drawn[slot.row][slot.slot];
-            let (labels,right)=if values[0]==state.no_relation {
-                let closing=can_close[slot.row].get_or_insert_with(||slots_that_can_close(state,owners.clone(),&doc.gold));
-                let empty=closing[slot.owner-owners.start];
+            let closing=&*can_close[slot.row].get_or_insert_with(||slots_that_can_close(state,owners.clone(),&doc.gold));
+            let (labels,right)=if offered==0 {([None;CHAIN_FIELDS],0)} else if values[0]==state.no_relation {
+                let empty=closing.0[slot.owner-owners.start];
                 // Every set of the offered fields takes the slot's one EMPTY label.
                 let right=if empty {u32::MAX} else {0};
                 (slot.alone.map(|log|log.map(|_|empty)),right)
@@ -905,6 +939,10 @@ impl KeepExamples {
                 self.counts.target_slots+=1;
                 self.counts.tied_slots+=usize::from(tied);
                 (std::array::from_fn(|field|slot.alone[field].map(|_|target>>field&1==1)),right)
+            };
+            let reopen:[Option<bool>;CHAIN_FIELDS]=match (slot.reopenable!=0).then(||reopen_target(state,slot.owner,&doc.gold,slot.reopenable,closing.1)).flatten() {
+                Some(target)=>std::array::from_fn(|field|(slot.reopenable>>field&1!=0).then_some(target>>field&1!=0)),
+                None=>[None;CHAIN_FIELDS],
             };
             let checked=slot.decision.chain;
             let sets=KeepSetLabels{offered,right,checked};
@@ -916,12 +954,24 @@ impl KeepExamples {
                     self.hash.update((value as u64).to_le_bytes());
                 }
                 self.hash.update(labels.map(|label|match label {None=>0u8,Some(false)=>1,Some(true)=>2}));
+                self.hash.update(reopen.map(|label|match label {None=>0u8,Some(false)=>1,Some(true)=>2}));
                 self.hash.update(right.to_le_bytes());
             }
-            if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new(),Vec::new()));}
-            let (_,slots,record_labels,known,record_sets)=records.last_mut().expect("a record was just opened");
+            if records.last().is_none_or(|record|record.0!=slot.row) {
+                records.push((slot.row,Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new()));
+            }
+            let (_,slots,record_labels,known,record_sets,reopen_labels,reopen_known)=records.last_mut().expect("a record was just opened");
             slots.push(slot.slot);
             record_sets.push(sets);
+            for (field,label) in reopen.into_iter().enumerate() {
+                reopen_labels.push(if label==Some(true) {1.0} else {0.0});
+                reopen_known.push(if label.is_some() {1.0} else {0.0});
+                if let Some(label)=label {
+                    self.counts.reopen_labelled+=1;
+                    self.counts.reopen_right+=usize::from(label);
+                    self.counts.reopened_right+=usize::from(label&&slot.reopened>>field&1!=0);
+                }
+            }
             for (field,label) in labels.into_iter().enumerate() {
                 record_labels.push(if label==Some(true) {1.0} else {0.0});
                 known.push(if label.is_some() {1.0} else {0.0});
@@ -945,7 +995,7 @@ impl KeepExamples {
             call.inputs.select(0,Tensor::<1,Int>::from_data(TensorData::new(taken,[kept]),&device))
         };
         let mut start=0;
-        for (row,slots,labels,known,sets) in records {
+        for (row,slots,labels,known,sets,reopen_labels,reopen_known) in records {
             let count=slots.len();
             self.rows+=count;
             let trajectory=match self.by_row.get(&rows[row].2) {
@@ -957,13 +1007,13 @@ impl KeepExamples {
                     self.trajectories.len()-1
                 }
             };
-            self.trajectories[trajectory].push(KeepRecord{slots,inputs:inputs.clone().narrow(0,start,count),labels,known,sets});
+            self.trajectories[trajectory].push(KeepRecord{slots,inputs:inputs.clone().narrow(0,start,count),labels,known,sets,reopen_labels,reopen_known});
             start+=count;
         }
     }
 
-    /// The number of fields with a known label.
-    pub(crate) fn labelled(&self)->usize {self.counts.labelled.iter().sum()}
+    /// The number of keep and reopen labels that are known.
+    pub(crate) fn labelled(&self)->usize {self.counts.labelled.iter().sum::<usize>()+self.counts.reopen_labelled}
 
     /// The number of slot reads.
     pub(crate) fn rows(&self)->usize {self.rows}
@@ -1024,7 +1074,7 @@ impl KeepExamples {
     /// and the same-call summaries. The inputs and labels come from the recorded draws.
     pub(crate) fn loss_of(&self,network:&KeepNetwork,which:&[usize])->Option<(KeepLoss,usize)> {
         let labelled=which.iter().flat_map(|&at|&self.trajectories[at])
-            .map(|call|call.known.iter().filter(|&&known|known>0.0).count()).sum::<usize>();
+            .map(|call|call.known.iter().chain(&call.reopen_known).filter(|&&known|known>0.0).count()).sum::<usize>();
         if labelled==0 {return None;}
         let initial=network.initial.val();
         let device=initial.device();
@@ -1036,10 +1086,10 @@ impl KeepExamples {
             total+=self.trajectories[at].iter().flat_map(|call|&call.slots).max().map_or(0,|slot|slot+1);
         }
         let mut states=Tensor::<2>::zeros([total,KEEP_WIDTH],&device)+initial.reshape([1,KEEP_WIDTH]);
-        let mut loss=KeepLoss{fields:Tensor::zeros([1],&device),sets:Tensor::zeros([1],&device)};
+        let mut loss=KeepLoss{fields:Tensor::zeros([1],&device),sets:Tensor::zeros([1],&device),reopen:Tensor::zeros([1],&device)};
         for call in 0..which.iter().map(|&at|self.trajectories[at].len()).max().unwrap_or(0) {
             let (mut at,mut groups,mut inputs,mut labels,mut known)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
-            let mut sets=Vec::new();
+            let (mut sets,mut reopen_labels,mut reopen_known)=(Vec::new(),Vec::new(),Vec::new());
             for (position,&trajectory) in which.iter().enumerate() {
                 let Some(record)=self.trajectories[trajectory].get(call) else {continue;};
                 let group=inputs.len();
@@ -1049,6 +1099,8 @@ impl KeepExamples {
                 labels.extend_from_slice(&record.labels);
                 known.extend_from_slice(&record.known);
                 sets.extend_from_slice(&record.sets);
+                reopen_labels.extend_from_slice(&record.reopen_labels);
+                reopen_known.extend_from_slice(&record.reopen_known);
             }
             let rows=at.len();
             let at=Tensor::<1,Int>::from_data(TensorData::new(at,[rows]),&device);
@@ -1057,6 +1109,7 @@ impl KeepExamples {
             let fields=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,[rows,CHAIN_FIELDS]),&device);
             loss.fields=loss.fields+keep_loss(read.logits.clone(),fields(labels),fields(known));
             loss.sets=loss.sets+keep_set_loss(network,&read,&sets);
+            loss.reopen=loss.reopen+keep_loss(read.reopen.clone(),fields(reopen_labels),fields(reopen_known));
             states=read.store_states(states,at);
         }
         Some((loss,labelled))
@@ -1084,7 +1137,8 @@ impl KeepExamples {
                     examples.counts.labelled[at%CHAIN_FIELDS]+=1;
                     examples.counts.right[at%CHAIN_FIELDS]+=usize::from(label>0.5);
                 }
-                KeepRecord{slots,inputs,labels,known,sets}
+                let unread=vec![0.0;labels.len()];
+                KeepRecord{slots,inputs,labels,known,sets,reopen_labels:unread.clone(),reopen_known:unread}
             }).collect();
             examples.origins.push(examples.trajectories.len());
             examples.trajectories.push(records);
