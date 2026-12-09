@@ -1953,16 +1953,18 @@ fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
     assert!(known.gradients.is_none(),"a keep read ends with the exposure calls");
     let examples=&known.keep_examples;
     assert!(examples.labelled()>0);
-    assert_eq!(examples.labelled(),examples.counts.marked,"every marked field of a fully labelled document has a label");
+    assert_eq!(examples.counts.labelled.iter().sum::<usize>(),examples.counts.marked,"every marked field of a fully labelled document has a label");
+    assert!(examples.counts.reopen_labelled>0&&examples.counts.reopen_labelled<=examples.counts.reopenable,
+        "held unsupplied fields of a fully labelled document get reopen labels");
     let loss=examples.loss(&model.denoiser.keep_network).expect("labelled fields give a loss");
     let gradients=GradientsParams::from_grads(loss.backward(),&model);
     let reached=parameter_gradients(&model,&[&gradients]).into_iter()
         .filter(|(_,gradient)|gradient.as_ref().is_some_and(|values|values.iter().any(|&value|value!=0.0)))
         .map(|(name,_)|name).collect::<Vec<_>>();
     // The loss replays whole trajectories through the states, so the gradient reaches the digest,
-    // the state cell's gates, the learned initial state and the decision, and nothing else.
+    // the state cell's gates, the learned initial state, the decision, the set check and the reopen output, and nothing else.
     for name in ["digest_first.weight","memory.update_gate.hidden_transform.weight","initial","decision_first.weight",
-        "decision_output.weight","set_check_first.weight","set_check_output.weight"] {
+        "decision_output.weight","set_check_first.weight","set_check_output.weight","reopen_output.weight"] {
         let name=format!("denoiser.keep_network.{name}");
         assert!(reached.iter().any(|reached|reached.starts_with(&format!("{name} "))),"the keep loss did not reach {name}: {reached:?}");
     }
