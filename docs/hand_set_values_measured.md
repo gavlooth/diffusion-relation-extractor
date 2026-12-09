@@ -200,3 +200,18 @@ Ordered by how much of the model or of the training a finding touches, then by h
 ## Reading of the relation soft-mask numbers (2026-12-09)
 
 The relation scale is not held down by its starting value. The endpoint scale started at the same raw value (−13.8) in the same optimizer group (rate 1e-2, outside the clip) and rose to raw −3.25 (0.037); the relation scale rose to raw −11.2 and is falling, and the relation evidence strength κ has fallen steadily from 0.69 to 0.15. Training is turning relation feedback down. Changing the starting value or the parameterisation would not fix this; what needs explaining is why feeding the guessed relation back does not lower the loss.
+
+## Gradient clip: what the constant does (2026-12-09)
+
+The clip limit 1.0 is reached on every update (norm never below 14.8), so every update uses the gradient direction scaled to norm 1. Adam divides by the root of its running second moment, so the limit's value cancels except against Adam's epsilon (1e-8). Measured on the update-12424 optimizer state, share of each group's elements whose root second moment is under epsilon, and the mean share of the full step they receive:
+
+| Group | Elements | Under epsilon | Mean share of full step |
+|---|---:|---:|---:|
+| Token table | 33,554,432 | 70.6% | 0.289 |
+| Circuit | 7,344,640 | 11.1% | 0.877 |
+| Pointer head | 5,512,706 | 5.7% | 0.936 |
+| Same-entity linker (outside the clip) | 2,636,800 | 5.7% | 0.930 |
+| Lngram | 9,159,552 | 1.3% | 0.983 |
+| Every other group | 66 million | under 0.2% | 0.979 to 1.000 |
+
+The token table rows are ones the data rarely or never shows. Reading: the limit's value has almost no effect on the update; what it does is give every update the same size whatever the loss of its batch (batch losses range from 37 to 5,710 on the hardest batches). That is a stabilising simplification that keeps training converging under the 1/t weight. Verdict: kept fixed, reason convergence; not a placeholder. Command: `work/moved-and-binding/adam_eps.py` on dgx.
