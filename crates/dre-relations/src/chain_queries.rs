@@ -79,12 +79,8 @@ pub struct SlotAnswers {pub log_condition:Vec<f64>,pub log_evidence:Vec<f64>,pub
 
 struct ScoredProposal {
     sample: ChainSample,
-    fields: Vec<Vec<[Option<ProposalEvent>; CHAIN_FIELDS]>>,
-}
-
-struct ProposalEvent {
-    evidence: FieldEvidence,
-    log_probability: f64,
+    /// Each requested field's log probability under the proposal.
+    fields: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>,
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
@@ -341,8 +337,8 @@ impl ConditionPass {
             let events=missing.iter().map(|&(d,at)|self.proposal_event(d,at.slot,at.field,&sample.documents[d]))
                 .collect::<Vec<_>>();
             let scores=self.score_proposal_events(&missing,&events);
-            for (((d,at),evidence),log_probability) in missing.into_iter().zip(events).zip(scores) {
-                scored.fields[d][at.slot][at.field]=Some(ProposalEvent{evidence,log_probability});
+            for ((d,at),log_probability) in missing.into_iter().zip(scores) {
+                scored.fields[d][at.slot][at.field]=Some(log_probability);
             }
         }
         Ref::map(self.scored.borrow(),|scored|scored.as_ref().expect("a scored proposal"))
@@ -741,8 +737,7 @@ impl ChainCall {
         let mut scores:FieldLogProbabilities=pass.call.counts.iter().map(|&slots|vec![[None;CHAIN_FIELDS];slots]).collect();
         for (document,fields) in requested.iter().enumerate() {
             for &FieldRef{slot,field} in fields {
-                let event=scored.fields[document][slot][field].as_ref().expect("requested proposal score");
-                scores[document][slot][field]=Some(event.log_probability);
+                scores[document][slot][field]=Some(scored.fields[document][slot][field].expect("requested proposal score"));
             }
         }
         scores
