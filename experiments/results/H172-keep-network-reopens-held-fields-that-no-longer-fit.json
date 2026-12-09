@@ -123,6 +123,65 @@
   },
   {
     "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "db143bc87a757544c8dbfef6e1bbfde6ffaf2246",
+    "entry_sha256": "9f9807ac978413634f9f8a1484ca48a6a1bce92e2af017dbabb5fdc47e4a509b",
+    "report_inventory": {
+      "control": {
+        "sha256": "1967f8e86989e5e1df6bed1f7e231d03980883b12a02461aae4347db867b8a05",
+        "evaluator_sha256": "59482bf79e1efa42915031958a3c4229df8f79550c155aaf346af1fae9c590f1",
+        "model_sha256": "841d385fce23baec2c476fab816b09b05db94a0aefcea4c78cfd301062cfa826",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      },
+      "treatment": {
+        "sha256": "958b1d00a500c0d84a7369b760096402baf8587c01081afbdacb3ad6f7ecdb70",
+        "evaluator_sha256": "c278c109ba5e387f28bd3bcc672a143ae6394e8befea7164f913e99b46a9a738",
+        "model_sha256": "862b9705fa3fa075470480f7c8e7febe20da426de099541f7cd8cff5dec6de7f",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T20:25:38.879Z"
+  },
+  {
+    "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
     "kind": "results",
     "recorded": "2026-12-09",
     "source_commits": {
@@ -342,7 +401,13 @@
         "keep_call_11x256_seconds": 0.047,
         "keep_side_11x256_seconds": 0.408,
         "keep_call_188x256_seconds": 0.91,
-        "keep_call_188x256_seconds_H171": 0.833
+        "keep_call_188x256_seconds_H171": 0.833,
+        "test_0_decide": {
+          "verdict": "SURVIVES",
+          "note": "decide.mjs --test-index 0 on reports rebuilt from the quiet-host raw.log (inputs/test-0; the contended files moved to inputs/test-0/contended). Its output is the test-0 entry before this summary.",
+          "admission_failures": 0,
+          "keep_call_188x256_seconds": 0.91
+        }
       },
       "tests_run_after_the_verdict": {
         "passed": [
@@ -358,6 +423,109 @@
             "keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu"
           ],
           "kernel": "reduce_kernel_fused_in_f32_size_in_4_out_f32_size_out_1_acc_f32 (burn-cubecl-fusion ReduceKernelBroadcasted with a fused mask_fill on a broadcast u8 mask): the lowered module inserts the 4-wide select result as one element of a 4 x f32 vector (llvm.insertelement of a vector) and fails verification in vendor/cubecl-llvm. Whether it is hit varies between runs. It first appears with the step-4 count prior (H170 binary passes), which changed the fused graph. GPU builds are not affected."
+        }
+      },
+      "smaller_continued_fit": {
+        "start": "The same migrated v28 copy; keep_fit with --first fit=16,stopping=8 (same split), 10-minute wall limit, stopped after pass 1 wrote its line (175 s in all).",
+        "files": "dgx-christos:~/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/after-verdict-2",
+        "note": "Each pass relabels the stopping documents from its own rollouts, so the two passes' losses are on different examples.",
+        "passes": [
+          {
+            "pass": 0,
+            "seconds": 23.8,
+            "combined_loss": 0.7925,
+            "field_loss": 0.5116,
+            "field_label_entropy": 0.65,
+            "set_loss": 0.4684,
+            "ranked_prefix_loss": 0.5056,
+            "set_label_entropy": 0.5838,
+            "reopen_loss": 0.6931,
+            "reopen_label_entropy": 0.3865,
+            "reopen_labelled": 8150,
+            "labelled_reopen": 1060,
+            "labelled_reopen_share": 0.13,
+            "reopened_fields": 0,
+            "reopen_logits_positive_share": 0,
+            "kept_share": 0.204,
+            "kept_right_share": 0.726
+          },
+          {
+            "pass": 1,
+            "seconds": 164.5,
+            "saved": true,
+            "combined_loss": 0.6651,
+            "field_loss": 0.5607,
+            "field_label_entropy": 0.6732,
+            "set_loss": 0.5057,
+            "ranked_prefix_loss": 0.6304,
+            "set_label_entropy": 0.6234,
+            "reopen_loss": 0.5397,
+            "reopen_label_entropy": 0.4697,
+            "reopen_labelled": 15043,
+            "labelled_reopen": 2691,
+            "labelled_reopen_share": 0.179,
+            "reopened_fields": 22,
+            "reopened_labelled_reopen": 9,
+            "reopen_logits_positive_share": 0.0015,
+            "kept_share": 0.239,
+            "kept_right_share": 0.555
+          }
+        ],
+        "reading": "Pass 1 beat the incumbent on the combined loss through the reopen part (0.693 to 0.540), still above its label entropy (0.470); field and set losses rose (0.512 to 0.561, 0.468 to 0.506) with their label entropies (0.650 to 0.673, 0.584 to 0.623). The reopen output reopens 22 of 15,043 held unsupplied fields on the stopping documents, 9 of them labelled reopen.",
+        "three_documents": {
+          "H172_pass_1": {
+            "kept_sets": 726,
+            "right_together": 421,
+            "share": 0.5799,
+            "wrong_with_a_right_part": 149,
+            "sizes": [
+              250,
+              170,
+              136,
+              70,
+              100
+            ],
+            "sizes_right": [
+              164,
+              113,
+              61,
+              38,
+              45
+            ],
+            "last_call_share": 0.2045,
+            "calls_per_trajectory": 16.92,
+            "tp": 29,
+            "fp": 32,
+            "fn_inferred": 57,
+            "held_values_fit_no_fact": {
+              "slot_reads": 4601,
+              "fit_no_fact": 1953,
+              "share": 0.4245
+            },
+            "reopened": {
+              "fields": 61,
+              "on_values_fitting_no_fact": 57,
+              "came_back": 16,
+              "came_back_different": 12,
+              "came_back_different_and_right": 7
+            }
+          },
+          "H171_after_count_changes": {
+            "kept_sets": 794,
+            "right_together": 475,
+            "share": 0.5982,
+            "wrong_with_a_right_part": 92,
+            "last_call_share": 0.1824,
+            "calls_per_trajectory": 17.08,
+            "tp": 23,
+            "fp": 26,
+            "held_values_fit_no_fact": {
+              "slot_reads": 4362,
+              "fit_no_fact": 1865,
+              "share": 0.4276
+            }
+          },
+          "fn_note": "fn_inferred = 86 labelled facts (H172 test 1: TP 21 + FN 65) minus TP."
         }
       }
     }
