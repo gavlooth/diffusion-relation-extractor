@@ -1,0 +1,312 @@
+[
+  {
+    "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] stage:cost_admission_failures: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 2,
+        "point_estimate": 2,
+        "ci95": [
+          2,
+          2
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "db143bc87a757544c8dbfef6e1bbfde6ffaf2246",
+    "entry_sha256": "9f9807ac978413634f9f8a1484ca48a6a1bce92e2af017dbabb5fdc47e4a509b",
+    "report_inventory": {
+      "control": {
+        "sha256": "5e25aac52320e743b445b0659be72c87b9edd81f24cab5c41d2b42df615172c3",
+        "evaluator_sha256": "59482bf79e1efa42915031958a3c4229df8f79550c155aaf346af1fae9c590f1",
+        "model_sha256": "841d385fce23baec2c476fab816b09b05db94a0aefcea4c78cfd301062cfa826",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      },
+      "treatment": {
+        "sha256": "4e6e946877d36b31267c280956c9ad9145a5b5b97c104941561705306d040f36",
+        "evaluator_sha256": "c278c109ba5e387f28bd3bcc672a143ae6394e8befea7164f913e99b46a9a738",
+        "model_sha256": "75c701d3cb86b1f710a8851bb0ba389e3ba8bb4cd0fd132a3ebe525e5222e9e8",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T18:45:48.070Z"
+  },
+  {
+    "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] stage:held_values_fit_no_fact_as_often: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "393924599c8bde31db13cd3562538a3d0bdd4e03b49b5ccc6080cb4a984b121c",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:held_values_fit_no_fact_as_often",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 1,
+        "point_estimate": 1,
+        "ci95": [
+          1,
+          1
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "db143bc87a757544c8dbfef6e1bbfde6ffaf2246",
+    "entry_sha256": "9f9807ac978413634f9f8a1484ca48a6a1bce92e2af017dbabb5fdc47e4a509b",
+    "report_inventory": {
+      "control": {
+        "sha256": "45d6a49ac9e17129c1addcf3acde96c74fff5cdd00ee1822ce41bf0d23ab68f2",
+        "evaluator_sha256": "bde9bc5188299906216b2f8c942db4f75b32bad15975d2bb51c28000b53969d8",
+        "model_sha256": "fixed",
+        "cohort_sha256": "393924599c8bde31db13cd3562538a3d0bdd4e03b49b5ccc6080cb4a984b121c"
+      },
+      "treatment": {
+        "sha256": "78df061460de782aa378dfb693ac14bffaccab51a72ca370618b548331b5f30d",
+        "evaluator_sha256": "bde9bc5188299906216b2f8c942db4f75b32bad15975d2bb51c28000b53969d8",
+        "model_sha256": "ab4729dcb33b24ad40667155c39030a81b049230f50235f79126840ed6ce1feb",
+        "cohort_sha256": "393924599c8bde31db13cd3562538a3d0bdd4e03b49b5ccc6080cb4a984b121c"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/inputs/test-1/fixed.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/test-1/three-documents-verdict.json"
+    },
+    "decided_at": "2026-12-09T18:59:34.010Z"
+  },
+  {
+    "id": "H172-keep-network-reopens-held-fields-that-no-longer-fit",
+    "kind": "results",
+    "recorded": "2026-12-09",
+    "source_commits": {
+      "one_readback": "f6e05578",
+      "mechanism": "b6490ed9",
+      "fixes": "3d9bab6c",
+      "scorer": "81ea5803",
+      "build": "81ea5803"
+    },
+    "files": "dgx-christos:~/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit (bin/ with SHA256SUMS and SOURCE, inputs/test-0/, test-1/)",
+    "binaries_sha256": {
+      "keep_fit": "af352a23ee58f7a94f55fb009fe84df7a144374fe1dd583f25b283c931391956",
+      "eval_modes": "bde9bc5188299906216b2f8c942db4f75b32bad15975d2bb51c28000b53969d8",
+      "convert_bundle": "0c14d1b2ceebf3509d29679b81d5a00d37656c54e6f408a445be0b60b6663a38"
+    },
+    "test_0_cost": {
+      "verdict": "KILLED",
+      "admission_failures": 2,
+      "note": "The keep call now reads every slot holding an unsupplied field and returns field logits, states, ranked-prefix set logits and reopen logits in one readback. The keep side at 11 x 256 (score pass with 5 marks, joint events and keep call) took 0.583 s against the 0.537 s admitted for H165 (H171: 0.407 s); the case with spans of 28 tokens 0.586 s. The keep call at 188 x 256 took 0.923 s against H171's 0.833 s with two readbacks, so the single readback did not make it faster. Test 1 was run regardless, on the owner's instruction.",
+      "keep_side_11x256_seconds": 0.583,
+      "keep_call_11x256_seconds": 0.0597,
+      "keep_call_11x256_spans_28_seconds": 0.0625,
+      "keep_call_188x256_seconds": 0.923,
+      "keep_call_188x256_seconds_H171": 0.833,
+      "keep_call_188x256_breakdown": "pool 0.026 s, decision 0.897 s (step, device ranking, set check on every ranked prefix, reopen output, one readback)",
+      "loss_21_calls_seconds": 2.92,
+      "loss_21_calls_peak_bytes": 9755681280,
+      "loss_43_calls_seconds": 6.01,
+      "loss_43_calls_peak_bytes": 19467282944
+    },
+    "test_1": {
+      "verdict": "KILLED",
+      "stage": 1,
+      "note": "The reopen output was never trained and reopened nothing, so this test measured a keep network fitted for one pass, not reopening. keep_fit labels from rollouts of the current network: pass 0's fresh network keeps nothing, so no slot holds an unsupplied field and pass 1 trains no reopen label (reopen loss stays ln 2). Pass 2, the first with reopen labels (2,802 of 13,643 held unsupplied fields labelled reopen on the stopping documents after pass 1), took longer than the rest of the 12-minute limit (H171's pass 2 ended at 598 s, H172's pass 1 at 268 s with every holding slot now read), so the saved copy is pass 1's. Its keep network keeps earlier and more (0.8% of kept fields on the last call against 20.5%), so more slot reads sit on held values that fit no fact.",
+      "fit": {
+        "wall_limit_seconds": 720,
+        "exit": 124,
+        "passes": [
+          {
+            "pass": 0,
+            "field_loss": 0.6931,
+            "set_loss": 0.6931,
+            "field_label_entropy": 0.6323,
+            "set_label_entropy": 0.6709,
+            "reopen_labelled": 0,
+            "kept_share": 0
+          },
+          {
+            "pass": 1,
+            "best": true,
+            "seconds": 223.5,
+            "field_loss": 0.6616,
+            "set_loss": 1.0291,
+            "field_label_entropy": 0.686,
+            "set_label_entropy": 0.6814,
+            "ranked_prefix_loss": 1.3242,
+            "reopen_loss": 0.6931,
+            "reopen_label_entropy": 0.5078,
+            "reopenable_fields": 13643,
+            "reopen_labelled": 13643,
+            "labelled_reopen": 2802,
+            "reopened_fields": 0,
+            "kept_share": 0.319,
+            "kept_right_share": 0.547,
+            "kept_sets_by_size": [
+              442,
+              321,
+              179,
+              89,
+              64
+            ],
+            "right_kept_sets_by_size": [
+              285,
+              153,
+              92,
+              41,
+              45
+            ],
+            "saved_model_sha256": "ab4729dcb33b24ad40667155c39030a81b049230f50235f79126840ed6ce1feb"
+          }
+        ]
+      },
+      "held_values_fit_no_fact": {
+        "script": "experiments/tools/held-fit.mjs",
+        "H172": {
+          "slot_reads": 3133,
+          "fit_no_fact": 1969,
+          "share": 0.6285
+        },
+        "H171": {
+          "slot_reads": 3535,
+          "fit_no_fact": 1287,
+          "share": 0.3641
+        },
+        "difference": 0.2644,
+        "interval_95": [
+          0.139,
+          0.3738
+        ],
+        "bootstrap": "10000 resamples over 12 trajectories, seed 20261209"
+      },
+      "reopened": {
+        "fields": 0,
+        "on_values_fitting_no_fact": 0,
+        "came_back": 0,
+        "came_back_different": 0,
+        "came_back_different_and_right": 0
+      },
+      "three_documents": {
+        "H172": {
+          "kept_sets": 821,
+          "right_together": 367,
+          "share": 0.447,
+          "wrong_with_a_right_part": 173,
+          "sizes": [
+            292,
+            255,
+            159,
+            80,
+            55
+          ],
+          "sizes_right": [
+            164,
+            85,
+            52,
+            26,
+            40
+          ],
+          "last_call_share": 0.0085,
+          "calls_per_trajectory": 15.33,
+          "tp": 21,
+          "fp": 38,
+          "fn": 65
+        },
+        "H171": {
+          "kept_sets": 751,
+          "right_together": 475,
+          "share": 0.6325,
+          "wrong_with_a_right_part": 86,
+          "sizes": [
+            265,
+            279,
+            153,
+            28,
+            37
+          ],
+          "sizes_right": [
+            155,
+            177,
+            106,
+            12,
+            25
+          ],
+          "last_call_share": 0.2045,
+          "calls_per_trajectory": 15.33,
+          "tp": 22,
+          "fp": 23,
+          "fn": 64
+        },
+        "H171_after_count_changes": {
+          "kept_sets": 794,
+          "right_together": 475,
+          "share": 0.5982,
+          "wrong_with_a_right_part": 92,
+          "sizes": [
+            299,
+            296,
+            156,
+            26,
+            39
+          ],
+          "sizes_right": [
+            153,
+            179,
+            104,
+            12,
+            27
+          ],
+          "last_call_share": 0.1824,
+          "calls_per_trajectory": 17.08,
+          "tp": 23,
+          "fp": 26
+        }
+      }
+    }
+  }
+]
