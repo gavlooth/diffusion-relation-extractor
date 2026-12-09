@@ -1,0 +1,386 @@
+[
+  {
+    "id": "H167-fields-need-not-wait-for-a-stored-level",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "d4427349d50e314c5e7d70adf08e9dbf92d8bd59",
+    "entry_sha256": "0cf9533803277f00ba7d68b8cec450035bd514dc4d2a62dc2615c6259ba99ac2",
+    "report_inventory": {
+      "control": {
+        "sha256": "17439780b1342bd63bed795b0b957725f67570928ae5bce71baf51a58968ce76",
+        "evaluator_sha256": "618754d8a80abdd39368da6fc0076a2d57f5c8856ca780acd0ee674898aef3e8",
+        "model_sha256": "a8c35162c0d8af74da6a93730554d90c6faae22eeb63687c0e1f6a8a40103b09",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      },
+      "treatment": {
+        "sha256": "9f2bcba51502d74417168cc55ccab9647f2d2061c146cb837673e99a93f36e8b",
+        "evaluator_sha256": "618754d8a80abdd39368da6fc0076a2d57f5c8856ca780acd0ee674898aef3e8",
+        "model_sha256": "d8249e93727991d4b63d41639b2c07887153c6efbcbd5c3e59c1586222e63c90",
+        "cohort_sha256": "48de67fce288049e6771d6820fa83d13ebe01fa48c509242f2bfe07fd03f26dc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-09T09:41:28.651Z"
+  },
+  {
+    "id": "H167-fields-need-not-wait-for-a-stored-level",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] tp: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c",
+    "n_documents": 47,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 356,
+        "treatment": 266,
+        "point_estimate": -90,
+        "ci95": [
+          -117,
+          -64
+        ],
+        "n_documents": 47,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "d4427349d50e314c5e7d70adf08e9dbf92d8bd59",
+    "entry_sha256": "0cf9533803277f00ba7d68b8cec450035bd514dc4d2a62dc2615c6259ba99ac2",
+    "report_inventory": {
+      "control": {
+        "sha256": "d9a4330a11dcdbdcf2511f9773ea12d2d63869e31d9aa50a9211598d4e7c1076",
+        "evaluator_sha256": "14756fc0dbd0b6c02adfe5f763a741d5d8b1688a1f07e010ad96099fd7e101c2",
+        "model_sha256": "1f988a237cffcba868005a5b49174f676b0f0c0b973da4024b9eda40a70e9fa3",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      },
+      "treatment": {
+        "sha256": "a3c148e34ddb1d72120aeef4fbc74c2e0f32412dc0925ee22489fa87111c559d",
+        "evaluator_sha256": "b1d0686115fac7a8cd5f19ce3558de2f24b22f94e5e3f4ff7f6ecde9d83ce355",
+        "model_sha256": "ff300998703519e66c5530b33617b93e4ad48c0e7453bc0608280d54dc8dc9ab",
+        "cohort_sha256": "41fccab2abfe78482af7da444c686bef37230aa76af9ac4b50a06c12bd9f630c"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network-continued.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-1/no-waiting.json"
+    },
+    "decided_at": "2026-12-09T10:45:07.234Z"
+  },
+  {
+    "id": "H167-fields-need-not-wait-for-a-stored-level",
+    "kind": "measurements",
+    "recorded": "2026-12-09",
+    "source_commits": {
+      "build": "2fc7719e",
+      "documents_and_tool": "56240467"
+    },
+    "note": "Test 0 survived; test 1 was KILLED by its TP guardrail (the verdict of decide.mjs). Training was not started.",
+    "test_0_cost": {
+      "shape": "11 documents x 256 slots, random tensors, CUDA (DGX Spark GB10), median of five runs after one warm-up",
+      "keep_decision_seconds": 0.003400348,
+      "keep_loss_gradient_seconds": 0.007096775,
+      "keep_peak_committed_bytes": 73576448,
+      "alone_score_pass": {
+        "1_mark_per_slot": [
+          0.074527927,
+          1427843584
+        ],
+        "2": [
+          0.138605018,
+          1697332736
+        ],
+        "3": [
+          0.204047958,
+          1697337856
+        ],
+        "4": [
+          0.267424269,
+          1966827008
+        ],
+        "5": [
+          0.333097962,
+          2236316160
+        ]
+      },
+      "today_due_only_marks_from_the_h165_trace": {
+        "mean_layers": 1.9606222654350998,
+        "largest_layers_by_marks_per_slot": 3,
+        "mean_marks_per_slot": 1.3410602331596198,
+        "max_marks_per_slot": 2.9696969696969697,
+        "mean_marks_per_ordinary_row": 38.79922279792746,
+        "hidden_fields_per_slot_mean": 3.2280709702589325
+      },
+      "whole_call_seconds": {
+        "today_2_layers": 0.149102141,
+        "today_3_layers": 0.214545081,
+        "every_hidden_field_5_layers": 0.343595085
+      },
+      "admission_rule": "A load fails when score pass + keep decision + keep loss with gradient exceeds the grouped dependence pass H165 admitted at 11 x 256, or when its CUDA backing peak exceeds memory_limit_bytes.",
+      "admitted_reference_seconds": 0.536751039,
+      "calls_replayed_on_the_h165_trace": {
+        "trajectory_calls_today": 2504,
+        "trajectory_calls_under_the_new_stop": 2445,
+        "document_calls_today": 716,
+        "document_calls_under_the_new_stop": 687,
+        "note": "replay on the waiting rule's own states: the first ordinary call that opened no slot, kept no field and revised nothing is followed by one last call"
+      }
+    },
+    "test_1": {
+      "start_bundle": "H165-learned-keep-network/test-1/fitted-continued",
+      "fit": {
+        "wall_limit_seconds": 600,
+        "exit": "124 (the wall limit)",
+        "passes": [
+          {
+            "pass": 0,
+            "seconds": 92.467702707,
+            "stopping_loss": 0.564952774569562,
+            "stopping_kept_share": 0.1711169000325627,
+            "stopping_kept_right_share": 0.5699333967649858,
+            "fit_states_loss": null,
+            "fit_slots": null,
+            "saved": false
+          },
+          {
+            "pass": 1,
+            "seconds": 418.502356952,
+            "stopping_loss": 0.6979957346067504,
+            "stopping_kept_share": 0.16779842744817727,
+            "stopping_kept_right_share": 0.7417465388711395,
+            "fit_states_loss": 0.5641303601229242,
+            "fit_slots": 24281,
+            "saved": true
+          }
+        ],
+        "note": "pass 0 is the starting network on its own states, not a candidate; the one fitted pass (1) is the saved copy. H165's continuation completed three passes in the same wall time."
+      },
+      "first_gpu_command": "2026-12-09T11:25:25+01:00",
+      "readable_result": "2026-12-09T11:44:49+01:00",
+      "total_seconds": 1164,
+      "h165_saved": {
+        "tp": 356,
+        "fp": 545,
+        "fn": 1391,
+        "precision": 0.3951165371809101,
+        "recall": 0.20377790497996565,
+        "f1": 0.2688821752265861,
+        "wall_seconds": 351.575872834,
+        "mean_document_calls": 15.23404255319149,
+        "calls_per_trajectory": 13.319148936170214,
+        "first": {
+          "f1": 0.032474804031354984,
+          "fixed_target_gold_log_p": -2.5185449009246015
+        },
+        "settled": {
+          "f1": 0.25725190839694656,
+          "fixed_target_gold_log_p": -10.984112593925039
+        },
+        "last": {
+          "f1": 0.2688821752265861,
+          "fixed_target_gold_log_p": -4.263235677429971,
+          "rematched_gold_log_p": -11.371592676362054,
+          "emitted_facts_per_document": 19.617021276595743
+        },
+        "kept_on_last_call_share": 0.29179709959752126,
+        "sets_jointly_right_share": 0.4268543956043956,
+        "fields_right_share": 0.38850969579170996,
+        "natural_stops": 188,
+        "call_caps": 0,
+        "capacity_exits": 0,
+        "nothing_hidden_stops": null
+      },
+      "scratch_switch_look": {
+        "source": "entry prior_evidence, scratch build work/look-level, keep network refitted 10 minutes",
+        "tp": 338,
+        "fp": 714,
+        "precision": 0.321,
+        "f1": 0.242,
+        "calls_per_trajectory": 12.3,
+        "not_recomputed": true
+      },
+      "no_waiting_build": {
+        "tp": 266,
+        "fp": 340,
+        "fn": 1481,
+        "precision": 0.4389438943894389,
+        "recall": 0.1522610188895249,
+        "f1": 0.22609434764130898,
+        "wall_seconds": 562.925525257,
+        "mean_document_calls": 20.23404255319149,
+        "first": {
+          "f1": 0.02807411566535654,
+          "recall": 0.014310246136233544,
+          "exhaustive_precision": 0.7352941176470589,
+          "emitted_facts_per_document": 0.723404255319149,
+          "fixed_target_gold_log_p": -2.5185449009246015,
+          "rematched_gold_log_p": -2.5185449009246015
+        },
+        "settled": {
+          "f1": 0.20899357601713062,
+          "recall": 0.13966800228963938,
+          "exhaustive_precision": 0.41496598639455784,
+          "emitted_facts_per_document": 12.787234042553191,
+          "fixed_target_gold_log_p": -10.303377518218486,
+          "rematched_gold_log_p": -10.303377518218486
+        },
+        "last": {
+          "f1": 0.22609434764130898,
+          "recall": 0.1522610188895249,
+          "exhaustive_precision": 0.4389438943894389,
+          "emitted_facts_per_document": 13.127659574468085,
+          "fixed_target_gold_log_p": -4.362211603692444,
+          "rematched_gold_log_p": -10.67624932664065
+        },
+        "step_totals": {
+          "trajectories": 3066,
+          "hidden": 187651,
+          "offered": 177528,
+          "committed": 32600,
+          "deferred": 144928,
+          "natural_stops": 188,
+          "call_caps": 0,
+          "capacity_exits": 0,
+          "nothing_added": 185,
+          "nothing_hidden_stops": 3,
+          "openings": 6588,
+          "remasked": 3770,
+          "kept_fields": 259998
+        },
+        "step_rows": 38,
+        "calls_per_trajectory": 16.30851063829787,
+        "kept_on_last_call_share": 0.33266871165644174,
+        "sets_jointly_right_share": 0.39669778699861685,
+        "fields_right_share": 0.3645342933628727,
+        "stops": {
+          "by_a_call_that_added_nothing": 185,
+          "by_nothing_left_hidden": 3,
+          "by_the_call_ceiling": 0,
+          "by_capacity": 0
+        }
+      },
+      "kept_fields_tool": {
+        "h165": {
+          "trajectories": 188,
+          "ordinary": {
+            "calls": 2316,
+            "offered": 92841,
+            "deferred": 67688,
+            "kept": 22171,
+            "calls_keeping_nothing": 415,
+            "calls_adding_nothing": null,
+            "sets": 14608,
+            "sets_right": 6215,
+            "sets_wrong": 8345,
+            "sets_empty": 48,
+            "fields_right": 8595,
+            "fields_wrong": 13528,
+            "fields_empty": 48,
+            "kept_share_of_offered": 0.23880613091198932,
+            "set_sizes": {
+              "1": 8997,
+              "2": 3989,
+              "3": 1321,
+              "4": 272,
+              "5": 29
+            },
+            "sets_jointly_right_share": 0.4268543956043956,
+            "fields_right_share": 0.38850969579170996
+          },
+          "last": {
+            "calls": 188,
+            "offered": 9167,
+            "kept": 9135
+          },
+          "revealed_on_last_call_share": 0.29179709959752126
+        },
+        "no_waiting": {
+          "trajectories": 188,
+          "ordinary": {
+            "calls": 2878,
+            "offered": 166683,
+            "deferred": 144928,
+            "kept": 21755,
+            "calls_keeping_nothing": 668,
+            "calls_adding_nothing": 185,
+            "sets": 11657,
+            "sets_right": 4589,
+            "sets_wrong": 6979,
+            "sets_empty": 89,
+            "fields_right": 7898,
+            "fields_wrong": 13768,
+            "fields_empty": 89,
+            "kept_share_of_offered": 0.1305172093134873,
+            "set_sizes": {
+              "1": 4960,
+              "2": 4175,
+              "3": 1916,
+              "4": 333,
+              "5": 273
+            },
+            "sets_jointly_right_share": 0.39669778699861685,
+            "fields_right_share": 0.3645342933628727
+          },
+          "last": {
+            "calls": 188,
+            "offered": 10845,
+            "kept": 10845
+          },
+          "revealed_on_last_call_share": 0.33266871165644174
+        }
+      }
+    }
+  }
+]
