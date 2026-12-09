@@ -307,6 +307,59 @@
           "fp": 26
         }
       }
+    },
+    "after_the_verdict": {
+      "note": "Numbers taken after the verdicts above, under the same entry; they do not change them.",
+      "continued_fit": {
+        "start": "H171's fitted copy with the count changes (H171 step-4 bundle, v27) migrated to v28 by this build: keep and set outputs fitted, reopen output at zero; keep_fit continued from it with H169's arguments, the starting network as the incumbent, 12-minute wall limit, to be stopped after pass 1 (the first pass trained on reopen labels).",
+        "files": "dgx-christos:~/dre-scratch/experiments/H172-keep-network-reopens-held-fields-that-no-longer-fit/after-verdict",
+        "pass_0": {
+          "seconds": 148.2,
+          "field_loss": 0.5472,
+          "field_label_entropy": 0.6721,
+          "set_loss": 0.4989,
+          "reopen_loss": 0.6931,
+          "reopen_labelled": 19165,
+          "labelled_reopen": 2885,
+          "reopen_label_entropy": 0.4236,
+          "kept_share": 0.222,
+          "kept_right_share": 0.692,
+          "kept_sets_by_size": [
+            402,
+            378,
+            176,
+            38,
+            55
+          ]
+        },
+        "pass_1": null,
+        "result": "Pass 1 did not end within the remaining 572 s of the 12-minute limit, so no pass trained the reopen output to completion, no copy was written and the three documents were not run. With a fitted keep network every ordinary call reads every slot holding an unsupplied field (19,165 reopen labels on the 16 stopping documents against 2,802 after H172's pass 1), so one pass takes longer than the limit allows. The reopen label entropy (0.424 nats, 15.1% labelled reopen) is what a trained reopen output would have to beat; at zero it sits at ln 2."
+      },
+      "cost_on_a_quiet_host": {
+        "note": "The test-0 measurement ran while the CPU tests of the same build ran beside it. Rerun alone (same binaries, 21:22): the score pass and joint events are as in H171, so the extra 0.18 s at 11 x 256 was host contention, not H172.",
+        "alone_score_11x256_seconds": 0.284,
+        "joint_11x256_seconds": 0.077,
+        "keep_call_11x256_seconds": 0.047,
+        "keep_side_11x256_seconds": 0.408,
+        "keep_call_188x256_seconds": 0.91,
+        "keep_call_188x256_seconds_H171": 0.833
+      },
+      "tests_run_after_the_verdict": {
+        "passed": [
+          "migrate_v27_adds_the_reopen_output_at_zero_and_keeps_the_keep_network_cpu",
+          "migrate_v26_replaces_the_whole_keep_network_cpu",
+          "migrate_recurrent_keep_network_is_replaced_whole_and_everything_else_is_untouched_cpu",
+          "migrate_memoryless_keep_network_is_replaced_and_everything_else_is_untouched_cpu",
+          "migrate_circuit_revision_adds_the_keep_network_and_strips_the_threshold_cpu"
+        ],
+        "failing_on_the_cpu_backend": {
+          "tests": [
+            "keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu",
+            "keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu"
+          ],
+          "kernel": "reduce_kernel_fused_in_f32_size_in_4_out_f32_size_out_1_acc_f32 (burn-cubecl-fusion ReduceKernelBroadcasted with a fused mask_fill on a broadcast u8 mask): the lowered module inserts the 4-wide select result as one element of a 4 x f32 vector (llvm.insertelement of a vector) and fails verification in vendor/cubecl-llvm. Whether it is hit varies between runs. It first appears with the step-4 count prior (H170 binary passes), which changed the fused graph. GPU builds are not affected."
+        }
+      }
     }
   }
 ]
