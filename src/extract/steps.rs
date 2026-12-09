@@ -68,7 +68,7 @@ pub struct StepStatistics {
     pub step:usize,
     /// Counts over the document's trajectories, never a fixed canvas or block; `due` counts the
     /// hidden fields whose stored reveal level reached the call's next level (H113).
-    pub trajectories:u64,pub hidden:u64,pub revealed:u64,
+    pub trajectories:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
     #[serde(default)]
     pub due:u64,
     pub preopening_slots:u64,pub openings:u64,pub slot_calls:u64,
@@ -99,12 +99,10 @@ pub struct StepStatistics {
     /// Non-EMPTY facts in all draws available to the readout, including stopped trajectories.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub pooled_drawn_facts:Option<u64>,
-    /// Chosen fields not revealed because their slot's draw was EMPTY: endpoint fields, and the
-    /// relation of a newborn slot before the last call.
-    #[serde(default)]
-    pub empty_skipped_endpoints:u64,
-    #[serde(default)]
-    pub empty_skipped_relations:u64,
+    /// Hidden fields with a positive drawn value; the largest c among them and among the hidden ∅
+    /// fields, with sums and counts across calls.
+    pub positive_hidden:u64,pub best_positive_sum:f64,pub best_positive_calls:u64,
+    pub best_empty_sum:f64,pub best_empty_calls:u64,
     /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (S1 Eq.(3)).
     pub soft_mask:SoftMaskStatistics,
     /// Wall time of the call's trajectory passes, and of the legal readout that follows them.
@@ -115,7 +113,7 @@ pub struct StepStatistics {
 }
 impl StepStatistics {
     pub(crate) fn add_call(&mut self,report:&crate::reverse::CallReport,drawn:usize) {
-        self.trajectories+=1;self.hidden+=report.hidden as u64;self.revealed+=report.revealed as u64;
+        self.trajectories+=1;self.hidden+=report.hidden as u64;self.width+=report.width as u64;self.revealed+=report.revealed as u64;
         self.due+=report.due as u64;
         self.remasked+=report.remasked.len() as u64;self.remasked_positive+=report.remasked_positive as u64;
         self.committed+=report.committed.len() as u64;self.deferred+=report.deferred as u64;
@@ -128,11 +126,14 @@ impl StepStatistics {
         self.committed_same_units += report.committed_same_units as u64;
         self.committed_changed_units += report.committed_changed_units as u64;
         self.drawn_facts+=drawn as u64;
-        self.empty_skipped_endpoints+=report.empty_skipped_endpoints as u64;
-        self.empty_skipped_relations+=report.empty_skipped_relations as u64;
+        self.positive_hidden+=report.positive_hidden as u64;
+        for (value,sum,calls) in [(report.best_positive,&mut self.best_positive_sum,&mut self.best_positive_calls),
+            (report.best_empty,&mut self.best_empty_sum,&mut self.best_empty_calls)] {
+            if let Some(value)=value {*sum+=value;*calls+=1;}
+        }
     }
     fn add(&mut self,other:&Self) {
-        self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.revealed+=other.revealed;
+        self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
         self.preopening_slots+=other.preopening_slots;self.openings+=other.openings;self.slot_calls+=other.slot_calls;
         self.due+=other.due;
         self.natural_stops+=other.natural_stops;self.call_caps+=other.call_caps;self.capacity_exits+=other.capacity_exits;
@@ -148,8 +149,9 @@ impl StepStatistics {
         self.committed_changed_units += other.committed_changed_units;
         self.drawn_facts+=other.drawn_facts;self.soft_mask.add(&other.soft_mask);
         if let Some(draws)=other.pooled_drawn_facts {*self.pooled_drawn_facts.get_or_insert(0)+=draws;}
-        self.empty_skipped_endpoints+=other.empty_skipped_endpoints;
-        self.empty_skipped_relations+=other.empty_skipped_relations;
+        self.positive_hidden+=other.positive_hidden;
+        self.best_positive_sum+=other.best_positive_sum;self.best_positive_calls+=other.best_positive_calls;
+        self.best_empty_sum+=other.best_empty_sum;self.best_empty_calls+=other.best_empty_calls;
         self.call_ms+=other.call_ms;self.readout_ms+=other.readout_ms;
     }
 }

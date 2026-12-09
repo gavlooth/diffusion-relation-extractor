@@ -96,21 +96,6 @@ impl TrajectoryState {
         reveal_level_range(self.hidden_fields().map(|at|self.reveal_level(at)))
     }
 
-    /// The due fields of every slot at a call to `births.next_level`: the hidden fields whose stored
-    /// reveal level is at or above it, every hidden field on the last call. Only the stored state
-    /// and levels decide, never a drawn value, so the fields a call chooses from are fixed before
-    /// its joint draw.
-    pub(crate) fn due_fields(&self,births:&SlotBirthPlan)->Vec<[bool;CHAIN_FIELDS]> {
-        let last=births.next_level==0.0;
-        (0..self.slots).map(|slot|{
-            let closed=self.value(FieldRef{slot,field:RELATION})==Some(FieldValue::Empty);
-            std::array::from_fn(|field|{
-                let at=FieldRef{slot,field};
-                self.value(at).is_none()&&!(field!=RELATION&&closed)&&(last||self.reveal_level(at)>=births.next_level)
-            })
-        }).collect()
-    }
-
     fn value(&self,field:FieldRef)->Option<FieldValue> {
         self.supplied.get(&field).or_else(||self.revealed.get(&field)).copied()
     }
@@ -212,25 +197,25 @@ impl CoupledRelease {
 /// What one call did to one document, for the per-call report.
 #[derive(Debug,Clone,Default,PartialEq)]
 pub(crate) struct CallReport {
-    /// Number of hidden fields, due fields (stored reveal level at or above the next level) and
-    /// revisable predicted fields.
-    pub hidden:usize,pub due:usize,pub revealed:usize,
-    /// Fields re-masked, of them positive values; committed; due fields the keep network deferred.
+    /// Number of hidden fields, due fields (stored reveal level at or above the next level),
+    /// proposal marks (due fields with a drawn value to keep) and revisable predicted fields.
+    pub hidden:usize,pub due:usize,pub width:usize,pub revealed:usize,
+    /// Fields re-masked, of them positive values; committed; marks the keep network deferred.
     pub remasked:Vec<FieldRef>,pub remasked_positive:usize,
     pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
     /// Locally closed slots.
     pub empty_commits:usize,
-    /// Chosen fields not revealed because their slot's draw was EMPTY: endpoint fields, and the
-    /// relation of a newborn slot before the last call.
-    pub empty_skipped_endpoints:usize,pub empty_skipped_relations:usize,
     /// Returned fields after re-masking: with another value, with the same one.
     pub returned_changed:usize,pub returned_same:usize,
     pub kept_fields:usize,
     pub revised_units:[usize;3],
     pub drawn_same_units:usize,pub drawn_changed_units:usize,
     pub committed_same_units:usize,pub committed_changed_units:usize,
-    /// The keep logit of each field an ordinary call revealed.
-    pub selected:Vec<(FieldRef,f32)>,
+    /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
+    /// hidden ∅ fields.
+    pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,
+    /// Selected proposal log probabilities, shared by every member of a coupled proposal.
+    pub selected:Vec<(FieldRef,f64)>,
 }
 
 fn validate_reverse_draw(
@@ -271,15 +256,11 @@ impl CoupledMark {
 
 pub(crate) struct CoupledMarks {
     marks: Vec<CoupledMark>,
-    first_newborn: usize,
     last: bool,
     report: CallReport,
 }
 
 impl CoupledMarks {
-    /// One mark per due field, chosen from the stored state alone (`TrajectoryState::due_fields`).
-    /// The draw only supplies values: it must agree with the held fields and give every field of a
-    /// slot EMPTY or none.
     pub(crate) fn new(
         state: &TrajectoryState,
         draw: &DocumentSample,
@@ -290,14 +271,24 @@ impl CoupledMarks {
         validate_reverse_draw(state, draw, births, &value)?;
         let last = births.next_level == 0.0;
         report.revealed = state.revealed.len();
-        report.hidden += state.hidden_fields().count();
         let mut marks = Vec::new();
-        for (slot, due) in state.due_fields(births).into_iter().enumerate() {
-            let drawn_empty = value(FieldRef { slot, field: RELATION }) == FieldValue::Empty;
-            for field in 0..CHAIN_FIELDS {
-                if (value(FieldRef { slot, field }) == FieldValue::Empty) != drawn_empty {
+        for slot in 0..state.slots {
+            let newborn = slot >= births.first_newborn_id;
+            let relation = FieldRef { slot, field: RELATION };
+            let closed = state.value(relation) == Some(FieldValue::Empty);
+            let drawn_empty = value(relation) == FieldValue::Empty;
+            let mut due = [false; CHAIN_FIELDS];
+            for (field, due) in due.iter_mut().enumerate() {
+                let at = FieldRef { slot, field };
+                if (value(at) == FieldValue::Empty) != drawn_empty {
                     return Err(format!("joint draw mixes EMPTY and positive fields in slot {slot}"));
                 }
+                if state.value(at).is_some() || field != RELATION && closed {
+                    continue;
+                }
+                report.hidden += 1;
+                *due = last || state.reveal_level(at) >= births.next_level;
+                report.due += usize::from(*due);
             }
             for (field, unit) in [
                 (RELATION, UnitKind::Relation),
@@ -306,37 +297,49 @@ impl CoupledMarks {
                 (3, UnitKind::ObjectStart),
                 (4, UnitKind::ObjectEnd),
             ] {
-                if due[field] {
-                    report.due += 1;
+                if due[field]
+                    && !(drawn_empty && (field != RELATION || newborn && !last))
+                {
                     let members = std::array::from_fn(|member| member == field);
                     marks.push(CoupledMark { slot, unit, members });
                 }
             }
         }
-        Ok(Self { marks, first_newborn: births.first_newborn_id, last, report })
+        report.width = marks.len();
+        Ok(Self { marks, last, report })
     }
 
-    /// The marks an ordinary call decides by keep logit, one per due field. The last call keeps
-    /// every due field and asks for no logit.
-    pub(crate) fn ordinary_marks(&self) -> &[CoupledMark] {
+    /// The marks an ordinary call scores: each needs the circuit's log probability of its drawn
+    /// value alone and a keep logit. The last call keeps every due field and scores none.
+    pub(crate) fn score_marks(&self) -> &[CoupledMark] {
         if self.last { &[] } else { &self.marks }
     }
 
     // ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08): S2 Algorithm 3 keeps the
-    // proposals whose dependence is below a fixed threshold. Here the keep network decides (H165),
-    // from the state and the circuit's marginals alone (H166).
-    /// The call's commits. On an ordinary call a due field is chosen when its keep logit is
-    /// positive, whatever the draw; the other due fields stay due, and a call may keep none. The
-    /// last call chooses every due field. The draw gives the value of each chosen field; where the
-    /// slot's draw is EMPTY the EMPTY mark rule applies unchanged: its endpoint fields, and a
-    /// newborn slot's relation before the last call, are not revealed and are counted. `keep`
-    /// holds one logit per `ordinary_marks` entry.
+    // proposals whose dependence is below a fixed threshold. Here the keep network decides (H165).
+    /// The call's commits. On an ordinary call a marked field is kept when its keep logit is
+    /// positive, that is when its drawn value is more likely right than wrong; the other marked
+    /// fields stay due, and a call may keep none. The last call keeps every marked field.
+    /// `confidence` and `keep` hold one value per `score_marks` entry.
     pub(crate) fn plan_commit(
-        self, keep: &[f32], value: impl Fn(FieldRef) -> FieldValue,
+        self, confidence: &[f64], keep: &[f32], value: impl Fn(FieldRef) -> FieldValue,
     ) -> Result<CallReport, String> {
-        let Self { marks, first_newborn, last, mut report } = self;
-        if !last && (keep.len() != marks.len() || keep.iter().any(|logit| logit.is_nan())) {
-            return Err("invalid keep logits".into());
+        let Self { marks, last, mut report } = self;
+        if !last {
+            if confidence.len() != marks.len() || keep.len() != marks.len()
+                || confidence.iter().any(|score| score.is_nan()) || keep.iter().any(|logit| logit.is_nan())
+            {
+                return Err("invalid proposal log probabilities or keep logits".into());
+            }
+            for (mark, &score) in marks.iter().zip(confidence) {
+                let best = if value(FieldRef { slot: mark.slot, field: RELATION }) == FieldValue::Empty {
+                    &mut report.best_empty
+                } else {
+                    report.positive_hidden += mark.fields().count();
+                    &mut report.best_positive
+                };
+                *best = Some(best.map_or(score, |v| v.max(score)));
+            }
         }
         for (index, mark) in marks.iter().enumerate() {
             if !last && keep[index] <= 0.0 {
@@ -345,12 +348,8 @@ impl CoupledMarks {
             }
             for field in mark.fields() {
                 let drawn = value(field);
-                if drawn == FieldValue::Empty && (field.field != RELATION || field.slot >= first_newborn && !last) {
-                    if field.field == RELATION { report.empty_skipped_relations += 1 } else { report.empty_skipped_endpoints += 1 }
-                    continue;
-                }
-                if !last { report.selected.push((field, keep[index])); }
-                if drawn == FieldValue::Empty { report.empty_commits += 1; }
+                if !last { report.selected.push((field, confidence[index])); }
+                if drawn == FieldValue::Empty && field.field == RELATION { report.empty_commits += 1; }
                 report.committed.push((field, drawn));
             }
         }

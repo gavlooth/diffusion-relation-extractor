@@ -1,6 +1,6 @@
-//! H165, H166: the keep network (`TripletDenoiser::keep_network`) fitted alone on the model's own
+//! H165: the keep network (`TripletDenoiser::keep_network`) fitted alone on the model's own
 //! trajectories of trusted training documents, into a bundle copy whose other weights are the
-//! source's. Its labels are the soft readiness targets of `KeepExamples`.
+//! source's.
 //!
 //! A pass draws every fit document's own trajectory under the network's current weights (the
 //! trainer's objective for `ObjectivePart::KeepExamples`: own branch, each trajectory to its last
@@ -79,13 +79,11 @@ fn mean_loss(model: &RelationExtractor, states: &KeepExamples) -> f64 {
 }
 
 fn part_report(loss: Option<f64>, states: &KeepExamples) -> Value {
-    let share = |part: f64, whole: usize| (whole > 0).then(|| part / whole as f64);
+    let share = |part: usize, whole: usize| (whole > 0).then(|| part as f64 / whole as f64);
     let counts = states.counts;
-    json!({"loss": loss, "slots": states.rows(), "labelled_fields": states.labelled(), "due_fields": counts.due,
-        "mean_readiness": share(counts.readiness, counts.due),
-        "revealed_share": share(counts.chosen as f64, counts.due),
-        "revealed_labelled_fields": counts.revealed_labelled,
-        "revealed_right_share": share(counts.revealed_right as f64, counts.revealed_labelled)})
+    json!({"loss": loss, "slots": states.rows(), "labelled_fields": states.labelled(), "marked_fields": counts.marked,
+        "kept_fields": counts.kept, "kept_share": share(counts.kept, counts.marked),
+        "kept_right_share": share(counts.kept_right, counts.kept_labelled)})
 }
 
 /// Fits `model`'s network on kept states: steps on shuffled groups of `slots_per_step` slots of

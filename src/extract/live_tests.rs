@@ -136,40 +136,6 @@ fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,h
     Ok((report, draw))
 }
 
-/// H166: the keep network chooses from the stored state and the circuit's marginals alone. Two
-/// different joint draws from the same state give the same keep inputs and the same logits.
-#[test]
-fn the_keep_decision_is_the_same_for_two_draws_from_one_state_cpu(){
-    let (frame,device)=frame(2);
-    let state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
-    let mut rng=StdRng::seed_from_u64(166);
-    let mut host=TrajectoryState::new(BTreeMap::new(),&mut rng).unwrap();
-    let births=SlotBirthPlan{first_newborn_id:0,newborn_count:2,birth_level:1.0,next_level:0.5,
-        kind:OpeningKind::Open,terminal:false,cap_terminal:false};
-    host.append_births(&births,&mut rng).unwrap();
-    let content=step(&frame,&device,false,0,4);
-    let [_,_,hidden]=content.hidden.dims();
-    let mut keep=dre_relations::triplet_head::KeepNetwork::new(hidden,&device);
-    keep.output.weight=keep.output.weight.clone().map(|weight|{
-        let tracked=weight.is_require_grad();
-        weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)).set_require_grad(tracked)
-    });
-    let run=|seed:u64|{
-        let (mut state,mut host)=(state.clone(),host.clone());
-        let mut rng=StdRng::seed_from_u64(seed);
-        let draws=coupled::refine(&content,&mut state,&frame.reference,
-            &mut [RowCall{document:0,trajectory:0,host:&mut host,births:&births,rng:&mut rng,revisions:CallReport::default()}],
-            |inputs|keep.logits(inputs,false),&BTreeSet::new()).unwrap();
-        let call=draws.keep.expect("an ordinary call with due fields reads the keep network");
-        (call.slots.iter().map(|slot|slot.logits).collect::<Vec<_>>(),
-            call.inputs.into_data().try_to_vec_as::<f32>().unwrap(),draws.outcomes[0].1.clone())
-    };
-    let (logits,inputs,draw)=run(1);
-    assert!(logits.iter().flatten().flatten().any(|&logit|logit!=0.0),"the network reads its inputs");
-    let other=(2..60).map(run).find(|other|other.2!=draw).expect("another seed draws another joint");
-    assert_eq!((&other.0,&other.1),(&logits,&inputs),"the draw does not enter the decision");
-}
-
 #[test]
 fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (zero,device)=frame(0);
@@ -220,7 +186,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
         known:[false,true,false,false,false]})],&frame.reference,&frame.domains).unwrap();
     let content=step(&frame,&device,false,0,4);
     let evidence=state.to_chain_evidence(content.call.documents());
-    state.set_soft_mask_rows(content.soft_mask(&content.call.canonical_field_marginals(&evidence,&frame.reference).unwrap(),&frame.reference),&[0]);
+    state.record_call(&content,&content.call.canonical_field_marginals(&evidence,&frame.reference).unwrap(),&[0]);
     host.reveal(relation,FieldValue::Empty).unwrap();
     state.reveal(0,RELATION,0).unwrap();
     let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,

@@ -29,7 +29,7 @@ fn draw(slots: usize) -> DocumentSample {
         endpoints: vec![[dre_relations::pointer::PointerEndpoint { token: 1, byte_offset: 0 }; 4]; slots] }
 }
 
-/// H165: an ordinary call reveals exactly the due fields whose keep logit is positive, several of
+/// H165: an ordinary call keeps exactly the marked fields whose keep logit is positive, several of
 /// one slot or none at all. A deferred field keeps its stored level and stays due, and the last
 /// call keeps every due field.
 #[test]
@@ -39,60 +39,30 @@ fn keep_logits_decide_ordinary_calls_and_a_deferred_field_is_kept_on_the_last_ca
     state.reveal_levels[b1.slot][b1.field] = 0.1;
     let value = |_| FieldValue::Value(1);
     let sample = draw(2);
-    let marked = |marks: &CoupledMarks| marks.ordinary_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
+    let marked = |marks: &CoupledMarks| marks.score_marks().iter().flat_map(CoupledMark::fields).collect::<Vec<_>>();
     let marks = CoupledMarks::new(&state, &sample, &plan(2,0.5), CallReport::default(), value).unwrap();
     assert_eq!(marked(&marks), [a0,a1,a2,b0]);
-    let report = marks.plan_commit(&[0.3,1.0,-0.2,0.0], value).unwrap();
-    assert_eq!((report.due,report.deferred),(4,2));
+    let report = marks.plan_commit(&[-0.5,-0.2,-0.2,-0.1], &[0.3,1.0,-0.2,0.0], value).unwrap();
+    assert_eq!((report.due,report.width,report.deferred),(4,4,2));
     assert_eq!(report.committed,[(a0,FieldValue::Value(1)),(a1,FieldValue::Value(1))],"two fields of one slot are kept together");
-    assert_eq!(report.selected,[(a0,0.3),(a1,1.0)]);
+    assert_eq!(report.selected,[(a0,-0.5),(a1,-0.2)]);
     for &(field, value) in &report.committed { state.reveal(field, value).unwrap(); }
     for field in [a2,b0] {
         assert_eq!(state.value(field),None);
         assert_eq!(state.reveal_level(field),1.0);
     }
-    // A call may keep nothing: every due field stays due.
+    // A call may keep nothing: every marked field stays due.
     let marks = CoupledMarks::new(&state, &sample, &plan(2,0.25), CallReport::default(), value).unwrap();
     assert_eq!(marked(&marks), [a2,b0],"the deferred fields are marked again");
-    let report = marks.plan_commit(&[-1.0,-1.0], value).unwrap();
+    let report = marks.plan_commit(&[-0.2,-0.1], &[-1.0,-1.0], value).unwrap();
     assert_eq!((report.due,report.deferred,report.committed.len()),(2,2,0));
     let marks = CoupledMarks::new(&state, &sample, &plan(2,0.25), CallReport::default(), value).unwrap();
-    assert!(marks.plan_commit(&[f32::NAN,1.0], value).is_err(),"a keep logit must be a number");
-    // The last call asks for no logit and keeps every due field, the deferred ones included.
+    assert!(marks.plan_commit(&[-0.2,-0.1], &[f32::NAN,1.0], value).is_err(),"a keep logit must be a number");
+    // The last call scores nothing and keeps every due field, the deferred ones included.
     let marks = CoupledMarks::new(&state, &sample, &plan(2,0.0), CallReport::default(), value).unwrap();
-    assert!(marks.ordinary_marks().is_empty());
-    let last = marks.plan_commit(&[], value).unwrap();
+    assert!(marks.score_marks().is_empty());
+    let last = marks.plan_commit(&[], &[], value).unwrap();
     assert_eq!(last.committed.iter().map(|&(field,_)|field).collect::<Vec<_>>(),[a2,b0,b1]);
-}
-
-/// H166: the fields a call chooses from are fixed by the stored state and levels; two different draws
-/// from the same state give the same due fields and the same marks. The draw only gives the chosen
-/// fields' values, and where a slot's draw is EMPTY the EMPTY rule is unchanged: its endpoint fields
-/// (and a newborn slot's relation before the last call) are not revealed, and each case is counted.
-#[test]
-fn the_chosen_fields_do_not_depend_on_the_draw_and_the_empty_rule_only_filters_their_values() {
-    let mut rng = StdRng::seed_from_u64(166);
-    let mut state = TrajectoryState::new(BTreeMap::new(), &mut rng).unwrap();
-    state.append_births(&SlotBirthPlan { newborn_count: 2, ..plan(0,0.5) }, &mut rng).unwrap();
-    for slot in 0..2 { state.reveal_levels[slot] = [1.0; CHAIN_FIELDS]; }
-    let sample = draw(2);
-    let positive = |_| FieldValue::Value(1);
-    let second_empty = |field: FieldRef| if field.slot == 1 { FieldValue::Empty } else { FieldValue::Value(1) };
-    assert_eq!(state.due_fields(&plan(2,0.5)), vec![[true; CHAIN_FIELDS]; 2]);
-    let first = CoupledMarks::new(&state, &sample, &plan(2,0.5), CallReport::default(), positive).unwrap();
-    let second = CoupledMarks::new(&state, &sample, &plan(2,0.5), CallReport::default(), second_empty).unwrap();
-    assert_eq!(first.ordinary_marks().len(), 10);
-    assert_eq!(first.ordinary_marks(), second.ordinary_marks(), "a draw does not change which fields are chosen from");
-    let report = second.plan_commit(&[1.0; 10], second_empty).unwrap();
-    assert_eq!(report.committed.len(), 6);
-    assert_eq!(report.committed[5], (at(1,RELATION), FieldValue::Empty));
-    assert_eq!((report.due,report.empty_commits,report.empty_skipped_endpoints,report.empty_skipped_relations),(10,1,4,0));
-    // A newborn slot's EMPTY relation waits for the last call.
-    let newborn = SlotBirthPlan { first_newborn_id: 1, newborn_count: 1, ..plan(2,0.5) };
-    let second = CoupledMarks::new(&state, &sample, &newborn, CallReport::default(), second_empty).unwrap();
-    let report = second.plan_commit(&[1.0; 10], second_empty).unwrap();
-    assert_eq!(report.committed.len(), 5);
-    assert_eq!((report.empty_commits,report.empty_skipped_endpoints,report.empty_skipped_relations),(0,4,1));
 }
 
 #[test]

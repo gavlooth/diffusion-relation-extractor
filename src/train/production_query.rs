@@ -7,7 +7,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::{KeepExamples,ObjectivePart,gold_likelihood};
+pub(crate) use triplet::{KeepCounts,KeepExamples,ObjectivePart,gold_likelihood};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -23,7 +23,7 @@ pub(super) enum DenoisingMetric {
     CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
     DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows, RepeatExcludedSlots,
     ForwardHiddenFields, ForwardHiddenNll, ForwardHiddenExtraNll, UnitRemainderNll,
-    KeepLoss, KeepLabelledFields, KeepDueFields, KeepChosenFields, KeepReadiness, KeepRevealedLabelledFields, KeepRevealedRightFields,
+    KeepLoss, KeepLabelledFields, KeepMarkedFields, KeepKeptFields, KeepKeptLabelledFields, KeepKeptRightFields,
     Count,
 }
 /// Additive sums. Count likelihood has its own trusted-record denominator; surplus slots
@@ -42,7 +42,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
     "missing_beyond_capacity", "repeat_excluded_slots",
     "forward_hidden_fields", "forward_hidden_nll", "forward_hidden_extra_nll", "unit_remainder_nll",
-    "keep_loss", "keep_labelled_fields", "keep_due_fields", "keep_chosen_fields", "keep_readiness", "keep_revealed_labelled_fields", "keep_revealed_right_fields",
+    "keep_loss", "keep_labelled_fields", "keep_marked_fields", "keep_kept_fields", "keep_kept_labelled_fields", "keep_kept_right_fields",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -144,13 +144,11 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "policy":"forward_hidden_survivor_joint_inverse_time; remaining_content_conditional_and_count_unit; own_unit"}));
     report.insert("assignment_coverage".into(),json!(ratio(value(M::AssignedFacts as usize),value(M::LabelledFacts as usize))));
     // The keep network on own-trajectory exposure calls: its mean loss over labelled fields, the
-    // share of due fields it chose, its mean readiness over the due fields, and the share of the
-    // fields an ordinary call revealed on a labelled document that were right by the joint label.
+    // share of marked fields it kept, and the share of its kept labelled fields that were right.
     report.insert("keep_network".into(),json!({
         "loss_mean":ratio(value(M::KeepLoss as usize),value(M::KeepLabelledFields as usize)),
-        "chosen_share":ratio(value(M::KeepChosenFields as usize),value(M::KeepDueFields as usize)),
-        "mean_readiness":ratio(value(M::KeepReadiness as usize),value(M::KeepDueFields as usize)),
-        "revealed_right_share":ratio(value(M::KeepRevealedRightFields as usize),value(M::KeepRevealedLabelledFields as usize))}));
+        "kept_share":ratio(value(M::KeepKeptFields as usize),value(M::KeepMarkedFields as usize)),
+        "kept_right_share":ratio(value(M::KeepKeptRightFields as usize),value(M::KeepKeptLabelledFields as usize))}));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
