@@ -10,13 +10,8 @@ pub(super) const BANDIT_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v22";
 pub(super) const FIELDWISE_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v21";
-/// A bundle of the previous keep-network shape (H165, v24): its keep network reads inputs of the
-/// old width, so a warm start drops its six tensors with their Adam state and adds the keep network
-/// of the current width fresh, like every other source.
-pub(super) const KEEP_INPUT_MODEL: &str =
-    "multilingual_semantic_relation_soft_masked_slots_born_s1024_v24";
-/// The keep network (H165): no earlier model holds one of the current width, so every warm start
-/// adds it fresh, with new parameter IDs and no Adam state.
+/// The keep network (H165): no earlier model holds it, so every warm start adds it fresh, with
+/// new parameter IDs and no Adam state.
 pub(super) const KEEP_PARAMETERS: [&str; 6] = [
     "denoiser.keep_network.first.weight",
     "denoiser.keep_network.first.bias",
@@ -29,7 +24,6 @@ pub(super) const KEEP_PARAMETERS: [&str; 6] = [
 /// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
-        Some(KEEP_INPUT_MODEL) => Some(&KEEP_PARAMETERS),
         Some(CIRCUIT_REVISION_MODEL) => Some(&[]),
         Some(BANDIT_MODEL) => Some(&[
             "denoiser.revision_in.weight",
@@ -72,11 +66,9 @@ pub(super) fn verify_schema(
     target_names: &BTreeSet<String>,
     retired_names: &[&str],
 ) -> Result<(), BundleError> {
-    // A keep network of the old input width is dropped and added again at the current width.
-    let replaced = |name: &str| retired_names.contains(&name) && KEEP_PARAMETERS.contains(&name);
     let removed = before
         .keys()
-        .filter(|name| !target_names.contains(*name) || replaced(name))
+        .filter(|name| !target_names.contains(*name))
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
     if removed != retired_names.iter().copied().collect::<BTreeSet<_>>() {
@@ -94,7 +86,7 @@ pub(super) fn verify_schema(
     }
     if let Some(name) = KEEP_PARAMETERS
         .iter()
-        .find(|name| before.contains_key(**name) && !replaced(name) || !target_names.contains(**name))
+        .find(|name| before.contains_key(**name) || !target_names.contains(**name))
     {
         return Err(invalid(format!(
             "warm start does not add a fresh keep network tensor {name}"
@@ -199,7 +191,7 @@ pub(super) fn verify_transfer(
     let mut retired = BTreeMap::new();
     for (name, tensor) in before {
         if retired_names.contains(&name.as_str()) {
-            if after.contains_key(name.as_str()) && !KEEP_PARAMETERS.contains(&name.as_str()) {
+            if after.contains_key(name.as_str()) {
                 return Err(invalid(format!("retired tensor {name} is still present")));
             }
             retired.insert(
