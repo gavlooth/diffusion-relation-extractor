@@ -227,3 +227,20 @@ Because the limit is always reached, any per-batch scale on the loss is erased: 
 ### Relation feedback: what the saved metrics add (2026-12-09)
 
 Over 344 H163 updates the fed-back distributions have similar entropy in both families: relation 2.57 nats at the median (2.00 to 3.73 between the 5th and 95th percentile), endpoint 2.25 (1.48 to 3.83). The endpoint entropy gate moved to cover its entropies (half open at 2.63 nats, so about 0.8 open at the median); the relation gate stayed near its start (half open at 1.89 nats, so about 0.05 open at the median) on top of a scale of 8e-6. Mean strength reaching a hidden field: relation 2.3e-6, endpoint 0.023. So relation guesses are not flatter than endpoint guesses; training chose not to open the relation path, and it lowered the relation evidence strength steadily, which points to the fed-back relation guess being unhelpful or misleading to the loss. An outside review of the code path (.agents/relation-feedback-diagnosis-codex.md) found no wrong tensor, sign or normaliser; it names the different handling of EMPTY in the relation evidence as the first thing to measure. Not yet measured: gold likelihood on one fixed batch with relation feedback at its trained strength against zero, split by whether the first-pass relation guess favours the labelled relation and by EMPTY targets.
+
+## Level halving, turn-taking and the stop: measured (2026-12-09)
+
+All on the H165 keep-network bundle (step 12080, saved weights), 47 exhaustive Re-DocRED documents unless stated; scratch builds, not registered tests.
+
+| Change (only this changed) | TP | FP | Precision | Recall | F1 | Calls per trajectory | Seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Current: level halves, a field waits until its stored level is reached | 356 | 545 | 39.5% | 20.4% | 26.9% | 13 | 353 |
+| Level falls to a quarter per call | 301 | 475 | 38.8% | 17.2% | 23.9% | 9 | 252 |
+| Every hidden field is a candidate on every call (keep network unchanged) | 305 | 746 | 29.0% | 17.5% | 21.8% | 12 | 394 |
+| Same, keep network refitted 10 minutes under that rule | 338 | 714 | 32.1% | 19.3% | 24.2% | 12 | 348 |
+
+Paired against the current rule: quarter step F1 [-0.047, -0.014]; every field a candidate [-0.071, -0.031]; refitted [-0.048, -0.007], TP [-50, +10].
+On the 15 documents a three-quarter step finished before it was stopped at 24 minutes (30 calls per trajectory): TP 154, FP 325, recall 25.5%, precision 32.2%, F1 28.5%, against 117, 195, 19.4%, 37.5%, 25.6% for halving and 95, 175, 15.8%, 35.2%, 21.8% for the quarter step on the same documents.
+Stopping at the first call that keeps nothing (replayed on the saved trace): 8 to 9% fewer calls, about 5% less time; 0.5 to 3.4% of ordinarily kept fields come after such a call.
+
+Reading. Making a field wait for its stored level is doing useful work: removing it costs about 7 points of precision even after the keep network is refitted. The step factor is a point on a cost curve: fewer calls lose correct facts, more calls find more correct and more wrong facts and raise F1 on the 15 documents at 2.3 times the calls. Verdict: the halving factor and the stored reveal levels are kept; the factor is a cost setting chosen on this curve (D10), not a placeholder. Not tested: any of this after training under a changed rule.
