@@ -135,14 +135,7 @@ The accepted or retained observations condition the ordinary content pass and it
 
 **Architectural deviation from S2 Algorithm 3; an extra adaptation.** S2 Algorithm 3 keeps the proposals whose dependence δ is below a fixed threshold. Here a learned network decides which of the offered fields a reverse call keeps; since H167 every eligible hidden field is offered. The owner's words, 2026-12-08: "why ... do we have a placeholder and not something trainalbe and per case tunable" and "you have to mark the mlp as an architectural derivation desicion". The deviation is marked at the network's definition (`crates/dre-relations/src/triplet_head.rs`, `KeepNetwork`) and at the keep rule (`src/reverse.rs`, `CoupledMarks::plan_commit`). Registration: [H165](../../experiments/ledger/H165-learned-keep-network.json).
 
-**What the network reads and gives.** Per slot and call, 530 inputs:
-- the slot's final hidden state (512), detached;
-- the call's next noise level;
-- per field: whether it is held, whether it is offered with a drawn proposal, and the circuit's log probability of its drawn value alone (0 where it is not offered);
-- the slot's count of offered fields;
-- whether the slot's drawn relation is EMPTY.
-
-Two hidden layers of 512 units give one logit per field. A positive logit says the drawn value is more likely right than wrong.
+**What the network reads and gives.** Since H168 the network has a memory per slot and reads the text of the guess; see "Extra adaptation — the keep network with a memory per slot" below. The memory-less network of H165 moved to its history section. It gives one logit per field; a positive logit says the drawn value is more likely right than wrong.
 
 **The keep rule.** On an ordinary call an offered field is kept when its logit is positive. Several fields of one slot may be kept together, and a call may keep none. A deferred field stays hidden and is offered again at the next call. The last call keeps every remaining eligible field, as before; the next section says when it comes. Extraction and both own-trajectory training paths run the same rule (`src/extract/coupled.rs`, `refine`), so D6 holds.
 
@@ -186,6 +179,22 @@ The network has its own parameter group at the gate head's rate (S2 Table 5, 10�
 **Saved-weights check (H167 test 1).** On the H165 weights (trained only with waiting), 47 exhaustive documents, with the keep network refitted ten minutes under the new rule: TP 266, FP 340, precision 43.9%, recall 15.2%, F1 22.6%, 16.3 calls per trajectory and 563 s, against 356, 545, 39.5%, 20.4%, 26.9%, 13.3 and 352 s. The entry's guardrail on true positives failed ([-117, -64]). The main weights had never seen the rule, and the refit completed one pass; whether training under the rule recovers the facts is not measured. Numbers: `../../experiments/results/H167-fields-need-not-wait-for-a-stored-level.json`.
 
 **Properties.** D5 (a variable number of calls up to the accepted cap), D6 (the shared path), D9 and D2 are kept. No property is removed in the lead's reading; if the owner reads D5's "visibility progresses toward a clearer answer" as requiring a falling schedule, the plain sentence is: "Extraction no longer follows a falling noise level for its fields; a document takes its last call after a call that opens nothing, keeps nothing and revises nothing, still under the cap of 320 you accepted on 2026-11-24."
+
+## Extra adaptation — the keep network with a memory per slot and the text of the guess (H168, owner 2026-12-09)
+
+**Architectural deviation from S2 Algorithm 3; an extra adaptation, built on the keep network of H165.** The owner's words, 2026-12-09: the network "add it along generus mlp. i thik gru is better here"; and in `AGENTS.md`: "gru is an mlp + memory, so mlp is implied". It must reproduce at least what the stored reveal levels did before H167 and can surpass it with enough information. The deviation is marked at `KeepNetwork` (`crates/dre-relations/src/triplet_head.rs`). Registration: [H168](../../experiments/ledger/H168-keep-network-with-memory-and-the-text-of-the-guess.json).
+
+**What it reads (per offered slot and call).** The slot's detached final hidden state; the vector of the drawn relation (the runtime `relations` tensor); the mean of the encoder's final states (`h_final`, not `values`, which also holds NONE) over the drawn subject tokens and over the drawn object tokens, their product and their absolute difference (zeros where a span is not drawn or the slot is drawn EMPTY; a drawn endpoint indexes the document's sorted raw byte boundaries, the half-open byte span is mapped to tokens by `raw_covers_to_tokens` with the document's offset in its packed row); and 37 scalars: per field its held and offered flags, the circuit's log probability of the drawn value alone, the entropy and the log of the largest probability of its marginal and the previous decision on it, then the level, the log probability that the slot is EMPTY, the count of offered fields, span lengths and their distance in tokens, and the count of other slots of the same trajectory that already hold the same fact.
+
+**Layers.** Each 512-wide block goes through its own `RmsNorm` (the head's normalisation); the scalars through their own and then widened alone to 256 with GELU, so they are not drowned among 3,000 vector inputs; the concatenation goes through the digest (1024 then 512, GELU); one GRU cell with a 512 state per slot takes the digest in, from a learned initial vector; the decision reads [state, mean of the other open slots' states of the same trajectory from before this call's update, digest] through 512 and 512 units (GELU) to five logits with no activation. No layer with a nonlinearity is narrower than its input except the registered digest and decision widths. The sizes are sized by judgement under the generous MLP/GRU rule of "Faithful first", not by a sizing campaign (`../simplification_judgements.md` B23, `../hand_set_values_audit.md` H17, H41).
+
+**The state.** It belongs to (document occurrence, trajectory, slot creation index) and lives in `TrajectoryState::keep` (`src/reverse.rs`) beside the held values: initialised from the learned vector at the slot's birth and at each new trajectory, kept when H163 revision reopens the slot, found by original trajectory and slot index after rows are selected or compacted in training exposure. It is never in `MaskedState`, and never an input of the denoiser or the circuit (D3 and D8 unchanged; tested: the joint draw and the circuit's scores are the same under two different states). The last call keeps everything as before and updates nothing.
+
+**Training.** The same labels and binary cross-entropy as H165. Exposure records each trajectory whole: its calls with births, slot indices, detached inputs, offered and known masks, joint 0/1 labels and the decisions actually taken. The loss replays each trajectory from the learned initial vector through digest, GRU and decision, all trajectories together by call, with gradient through the states and the same-call summaries; it reaches only the keep parameters. `keep_fit` keeps each cached redraw as a separate trajectory and redraws complete trajectories under the current network between passes. All parameters are in the keep optimizer group, outside the clip.
+
+**Bundles.** Model identity v25. `convert_bundle migrate` from v24 removes the old keep network's six tensors and their optimizer entries and adds the new ones with fresh IDs and no optimizer state; every other tensor, optimizer entry and the resume cursor are untouched.
+
+**Attribution.** Which inputs the fitted network uses is measured on held-out trajectories without retraining (`keep_fit attribute`, `../../experiments/tools/keep-attribution.mjs`): one group shuffled across whole trajectories, exact Shapley shares over the groups with the shuffled background, and the recurrent state reset at chosen calls. Numbers: `../../experiments/results/H168-keep-network-with-memory-and-the-text-of-the-guess.json`.
 
 ## Adaptations adopted on `slots-born` 2026-11-27 (lead, under the owner's autonomy rule; H110, H112, H113)
 
@@ -388,6 +397,19 @@ The H107 split described above replaced this rule on branch `empty-versus-fact-a
 ## History — gold facts placed by cost matching in training (superseded on `slots-born`, 2026-11-29, H120)
 
 Retained for provenance. Until H120 the training objective placed the gold facts not held by forward survivors on the opened slots by a one-to-one Hungarian assignment of detached marginal-product costs, each fact-slot pair at its cheapest legal alias (`matched_aliases`, `src/train/production_triplet.rs:256-304` at fcf9f53e); own-trajectory rows were placed by that cost alone. With fewer free slots than uncovered facts it kept the facts the model already found likely: over updates 8986–9157, 39,858 of 49,194 labelled fact occurrences got a slot. The rule that replaces it: the forward draw places facts (`placed_facts`; `../slots_born_design.md` §1 "Training"; ledger `../../experiments/ledger/H120-forward-draw-places-facts.json`). No property D1–D10 is changed. D9's 2026-11-18 addition names "training's one-to-one matching" for the re-matched number: the report now runs training's current placement on each frame, and the cost matching survives only in the report code (`src/train/production_gold_likelihood.rs`) for `cost_matched_gold_log_p` (D9, addition of 2026-11-29).
+
+## History — the memory-less keep network (H165, superseded by H168, 2026-12-09)
+
+**What the memory-less network read and gave.** Per slot and call, 530 inputs:
+- the slot's final hidden state (512), detached;
+- the call's next noise level;
+- per field: whether it is held, whether it is offered with a drawn proposal, and the circuit's log probability of its drawn value alone (0 where it is not offered);
+- the slot's count of offered fields;
+- whether the slot's drawn relation is EMPTY.
+
+Two hidden layers of 512 units give one logit per field. A positive logit says the drawn value is more likely right than wrong.
+
+Two hidden layers of 512 units gave one logit per field; the network was fitted with the labels and fit procedure that still hold for the network with memory. Its H167 refit on saved weights: TP 266, FP 340, F1 22.6% (see the H167 section).
 
 ## History — S2 dependence threshold on reveal proposals (superseded by the keep network, H165, 2026-12-08)
 

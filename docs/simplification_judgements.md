@@ -125,6 +125,7 @@ Sources named in the tables: **MEAS** = `docs/hand_set_values_measured.md`; **AU
 | B20 | = X05, R24 | Ontology solver limits 10 / 65,536. | see X05 | see X05 | see X05 | **good design, case made**: see X05; plus B15 for the missing counter. R24's copy of the solver has no caller (delete). | see X05 |
 | B21 | = R10, X13 | Count prior frozen in source. | see R10 | see R10 | see R10 | **good design, case made**: see R10; the hard error is B14. | see R10 |
 | B22 | = X14 | Readout trajectories 4. | see X14 | see X14 | see X14 | **replace**: see X14. | see X14 |
+| B23 | `dre-relations/src/triplet_head.rs:103-107` | Keep network sizes (H168): a digest of 1024 then 512 units, one GRU state of 512 per slot, a decision of 512 then 512 units to 5 logits. | A size set by a sizing campaign. | architecture (extra adaptation, `soft_diffusion.md`, keep network with a memory per slot) | `AGENTS.md` "Faithful first" (owner, 2026-12-09: "gru is an mlp + memory, so mlp is implied"): generous, by return on investment, sized by judgement and not by a campaign of sizing tests. The cost of the sizes is measured in H168 test 0. | **good design, case not yet shown**: sized by judgement as the rule requires; whether a smaller network does as well is for attribution on the trained network (`AGENTS.md`, 2026-12-09), not for a sizing campaign. | unknown; about twelve times the weights of the memory-less network; no build to remove |
 
 ## Counts
 
