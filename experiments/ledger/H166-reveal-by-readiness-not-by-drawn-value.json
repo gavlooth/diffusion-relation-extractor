@@ -1,9 +1,9 @@
 {
   "id": "H166-reveal-by-readiness-not-by-drawn-value",
   "created": "2026-12-09T08:30:00Z",
-  "status": "registered",
-  "claim": "The H165 keep network decides from the value that was drawn (its inputs include the circuit's log probability of the drawn value and whether the drawn relation is EMPTY), so the kept values are not draws from the circuit's conditional: the reverse step does not match the forward corruption, which hides fields without regard to their values. Deciding which fields are ready from the state and the circuit's distribution of each field, never from the draw, and then keeping the drawn values of exactly those fields, restores a matching reverse step and does not lower quality.",
-  "mechanism": "ARCHITECTURAL DEVIATION, narrowed (the H165 extra adaptation stays: a learned decision replaces S2 Algorithm 3's fixed threshold; owner 2026-12-08 'you have to mark the mlp as an architectural derivation desicion'). Change to the keep network only. Inputs per slot: detached hidden state, next noise level, per field held flag, due flag, and two numbers of the circuit's canonical marginal of that field under this call's condition (its entropy and the log of its largest probability), the count of due fields, and the log probability that the slot is EMPTY. Removed inputs: the log probability of the drawn value alone, the drawn-EMPTY flag. Output as now: one logit per field; a due field is revealed when its logit is positive; the values revealed are those of the call's joint draw for exactly those fields. Label per due field on a fully labelled document: the circuit marginal's probability mass on the values that, with the slot's held values, agree with one labelled fact (for the relation of a slot the placement gives no fact: the EMPTY mass), a number in [0,1] used as a soft target of the same binary cross-entropy; no loss where the label is unknown. Choosing the set of fields from the revealed state alone and drawing them jointly is an exact reverse step when the circuit's joint is exact (any revealing order that does not look at the hidden values is). Unchanged: dueness and stored reveal levels, births, the last call, H163 revision, the circuit, the forward corruption. Not changed here and listed as a remaining value-dependent rule to measure: marks are skipped for the endpoints of a slot whose draw is EMPTY and for a newborn slot's EMPTY relation before the last call (src/reverse.rs mark construction).",
+  "status": "approved",
+  "claim": "Removing the drawn value from the keep decision removes a selection bias in ordinary field reveals: the kept values of the chosen fields are then draws from the circuit's joint conditional. This does not establish that the whole reverse process matches the forward corruption (EMPTY mark rule, births, revision, the last call and the timing of reveals are unchanged and are named as limits). The run measures joint consistency of revealed sets, extraction quality and cost.",
+  "mechanism": "ARCHITECTURAL DEVIATION, narrowed (the H165 extra adaptation stays: a learned decision replaces S2 Algorithm 3's fixed threshold; owner 2026-12-08 'you have to mark the mlp as an architectural derivation desicion'). Change to the keep network only. Inputs per slot: detached hidden state, next noise level, per field held flag, due flag, and two numbers of the circuit's canonical marginal of that field under this call's condition (its entropy and the log of its largest probability), the count of due fields, and the log probability that the slot is EMPTY. Removed inputs: the log probability of the drawn value alone, the drawn-EMPTY flag. Output as now: one logit per field; a due field is revealed when its logit is positive; the values revealed are those of the call's joint draw for exactly those fields. Label per due field on a fully labelled document: the circuit marginal's probability mass on the values that, with the slot's held values, agree with one labelled fact (for the relation of a slot the placement gives no fact: the EMPTY mass), a number in [0,1] used as a soft target of the same binary cross-entropy; no loss where the label is unknown. Choosing the set of fields from the revealed state alone and drawing them jointly is an exact reverse step when the circuit's joint is exact (any revealing order that does not look at the hidden values is). Unchanged: dueness and stored reveal levels, births, the last call, H163 revision, the circuit, the forward corruption. Not changed here and listed as a remaining value-dependent rule to measure: marks are skipped for the endpoints of a slot whose draw is EMPTY and for a newborn slot's EMPTY relation before the last call (src/reverse.rs mark construction). Amendments from the critic pass (2026-12-09): (1) held flags, due flags, the count of due fields and which slots get a keep row are built before the joint draw from the stored state and reveal levels only; they are not derived from the EMPTY-filtered marks, which depend on the draw. (2) Fields are chosen before the draw is consulted; the revealed values are those of one joint draw for the chosen fields; where a chosen endpoint's slot is drawn EMPTY the existing EMPTY rule applies unchanged and the case is counted. (3) The soft target is the mass of the union of distinct canonical values that, with the held values, are consistent with one labelled fact, using legal joint mention aliases (no double counting of overlapping aliases, no independent combination of incompatible start and end aliases); EMPTY and unplaced slots are labelled by the objective's own placement; partly labelled documents contribute nothing. Labels exist only in training example construction, never as an input or in extraction. (4) No claim of exact reversal is made.",
   "retired_mechanisms": [
     "The per-mark log probability of the drawn value alone as a keep-network input, and the alone-probability pass on ordinary calls if nothing else reads it (report fields that only described it go with it)",
     "The drawn-EMPTY flag input",
@@ -19,7 +19,7 @@
   "prior_evidence": "Independent critic (different vendor), 2026-12-09, on the pacing brief: 'the coded forward corruption is value-independent conditional on lifetime; it does not imply keeping a candidate according to its drawn value ... kept values are biased'. H165 on step 12080, 47 documents, fit continued: TP 356, FP 545, precision 39.5%, F1 26.9%; 62.1% of fields kept on ordinary calls right; the look before H165 gave AUC 0.60 for the drawn value's probability alone and 0.786 for a network on state scalars, so most of the signal was not in the drawn value.",
   "signature": [
     {
-      "metric": "stage:kept_right_share",
+      "metric": "stage:revealed_sets_jointly_right_share",
       "direction": "up",
       "min_effect": 0
     }
@@ -31,18 +31,8 @@
       "tolerance": 0
     },
     {
-      "metric": "recall",
-      "direction": "not_down",
-      "tolerance": 0
-    },
-    {
       "metric": "tp",
       "direction": "not_down",
-      "tolerance": 0
-    },
-    {
-      "metric": "fp",
-      "direction": "not_up",
       "tolerance": 0
     }
   ],
@@ -52,14 +42,17 @@
     "The main weights were trained with own-trajectory states made under the 0.05 rule; both arms share that.",
     "The EMPTY mark rule stays value-dependent; report how many endpoint marks were skipped because the slot's draw was EMPTY.",
     "Readout trajectories: both arms at 4 (the bundle's value), so the comparison is with the saved H165 run.",
-    "The entry-level signature is the component signal (share of fields revealed on ordinary calls that are right by the joint label, 62.1% for H165); the decision tool judges test 1 on the harm guardrails only, and the share is reported beside them."
+    "The entry-level signature is the component signal (share of fields revealed on ordinary calls that are right by the joint label, 62.1% for H165); the decision tool judges test 1 on the harm guardrails only, and the share is reported beside them.",
+    "A value-blind choice of fields preserves the joint conditional on the chosen fields; it does not make the timing of reveals match the forward process. Revision (ranked by the probability of previously drawn values, accepted by the new draw's probability), births, the last call and the EMPTY mark rule still depend on drawn values.",
+    "Kept-right share can rise merely because hard fields are deferred to the last call; the matched-population report and the last-call share guard against that reading.",
+    "Requiring every metric not to worsen would reject a useful precision/recall trade; the tool judges F1 and correct facts, the trade is reported with its cost."
   ],
   "tests": [
     {
       "tier": 1,
       "kind": "offline",
       "cost_minutes": 15,
-      "cost_basis": "Cost before build: time the two marginal summaries per field and the soft-label gather on random tensors at 11 documents x 256 slots with 638 relation labels and the widest endpoint support the model allows, forward only (labels and inputs are detached), beside the alone-probability pass removed; and the keep decision and loss at the new input width. Seconds and peak memory.",
+      "cost_basis": "Cost before build: time the two marginal summaries per field and the soft-label gather on random tensors at 11 documents x 256 slots with 638 relation labels and the widest endpoint support the model allows, forward only (labels and inputs are detached), beside the alone-probability pass removed; and the keep decision and loss at the new input width. Seconds and peak memory. Include the keep network's loss with gradient at the hardest real shapes and peak memory, beside the current seconds per update and per extraction (H165 hardest-batch table).",
       "purpose": "Cost admission against the pass it removes.",
       "control": {
         "kind": "report",
@@ -88,9 +81,9 @@
       "requires_survival": [
         0
       ],
-      "cost_minutes": 20,
-      "cost_basis": "keep_fit as for H165 (wall limit 15 minutes, best bundle saved after each pass) then one 47-document run (353 s for H165).",
-      "purpose": "H163 start-12080 weights with only the keep network refitted under the new inputs and labels, 47-document exhaustive Re-DocRED cohort, proposed entities, against the saved H165 continued run. Report first and last TP/FP/precision/recall/F1, pair coverage, gold log probability, facts per document, calls, seconds, fields kept on ordinary calls and their share right by the joint label, share kept on the last call, endpoint marks skipped for an EMPTY draw.",
+      "cost_minutes": 19,
+      "cost_basis": "keep_fit with a 10-minute wall limit (best bundle saved after each pass) then one 47-document run (353 s for H165): about 17 minutes plus scoring.",
+      "purpose": "H163 start-12080 weights with only the keep network refitted under the new inputs and labels, 47-document exhaustive Re-DocRED cohort, proposed entities, against the saved H165 continued run. Report first and last TP/FP/precision/recall/F1, pair coverage, gold log probability, facts per document, calls, seconds, fields kept on ordinary calls and their share right by the joint label, share kept on the last call, endpoint marks skipped for an EMPTY draw. Component signal, reported with a matched population: among ordinary-call revealed field sets on labelled slots, the share whose revealed values and held values jointly agree with one labelled fact, with the counts of eligible and revealed fields, revealed-set sizes, per-field right share, EMPTY exclusions and the last-call share, so that deferring hard fields cannot pass as improvement. Also first, growth-free and last F1 and gold log probability (D9), recall, precision and FP with paired intervals; an interval including zero is reported as unresolved.",
       "control": {
         "kind": "report",
         "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network-continued.json"
@@ -112,26 +105,17 @@
           "tolerance": 0
         },
         {
-          "metric": "recall",
-          "direction": "not_down",
-          "tolerance": 0
-        },
-        {
           "metric": "tp",
           "direction": "not_down",
-          "tolerance": 0
-        },
-        {
-          "metric": "fp",
-          "direction": "not_up",
           "tolerance": 0
         }
       ]
     }
   ],
   "review": {
-    "status": "pending",
-    "notes": ""
+    "status": "approved",
+    "notes": "One independent critic pass (different vendor, codex exec); verdict revise; changes adopted: no exactness claim, inputs and eligibility built before the draw, union-of-canonical-values soft target with joint aliases, joint-consistency signal with matched population, fit shortened to fit the 20-minute limit, backward pass in the cost timing, D9 quantities reported. Not adopted: an enumerated full-transition check of births, revision and the last call, which belongs to the pacing entry that changes them."
   },
-  "decision": null
+  "decision": null,
+  "amended": "2026-12-09T07:31:02Z"
 }
