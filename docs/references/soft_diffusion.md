@@ -133,39 +133,45 @@ The accepted or retained observations condition the ordinary content pass and it
 
 ## Extra adaptation — learned keep network (H165, owner 2026-12-08)
 
-**Architectural deviation from S2 Algorithm 3; an extra adaptation.** S2 Algorithm 3 keeps the proposals whose dependence δ is below a fixed threshold. Here a learned network decides which due fields a reverse call keeps. The owner's words, 2026-12-08: "why ... do we have a placeholder and not something trainalbe and per case tunable" and "you have to mark the mlp as an architectural derivation desicion". The deviation is marked at the network's definition (`crates/dre-relations/src/triplet_head.rs`, `KeepNetwork`) and at the keep rule (`src/reverse.rs`, `CoupledMarks::plan_commit`). Registration: [H165](../../experiments/ledger/H165-learned-keep-network.json).
+**Architectural deviation from S2 Algorithm 3; an extra adaptation.** S2 Algorithm 3 keeps the proposals whose dependence δ is below a fixed threshold. Here a learned network decides which due fields a reverse call keeps. The owner's words, 2026-12-08: "why ... do we have a placeholder and not something trainalbe and per case tunable" and "you have to mark the mlp as an architectural derivation desicion". The deviation is marked at the network's definition (`crates/dre-relations/src/triplet_head.rs`, `KeepNetwork`) and at the keep rule (`src/reverse.rs`, `CoupledMarks::plan_commit`). Registration: [H165](../../experiments/ledger/H165-learned-keep-network.json), changed by [H166](../../experiments/ledger/H166-reveal-by-readiness-not-by-drawn-value.json).
 
-**What the network reads and gives.** Per slot and call, 530 inputs:
+**Decision from the state and the marginals, not from the draw (2026-12-09).** H165's network read the circuit's probability of the drawn value and whether the drawn relation was EMPTY, so the values it kept were not draws from the circuit's conditional: the independent critic (a different vendor, 2026-12-09) found that the coded forward corruption hides fields without regard to their values, so keeping a candidate according to its drawn value biases the kept values. The network now chooses the fields to reveal before the joint draw, from the stored state and the circuit's marginals alone, and the draw supplies only the values of the chosen fields. The kept values of the chosen fields are then draws from the circuit's joint conditional; the timing of reveals, the EMPTY mark rule, births, revision and the last call are unchanged and still depend on drawn values where they did. This is not a claim that the whole reverse process matches the forward corruption.
+
+**What the network reads and gives.** Per slot and call, 535 inputs, none of them a drawn value:
 - the slot's final hidden state (512), detached;
 - the call's next noise level;
-- per field: whether it is held, whether it is due with a drawn proposal, and the circuit's log probability of its drawn value alone (0 where it is not due);
+- per field: whether it is held and whether it is due (stored reveal level at or above the next level);
+- per field: the entropy of the circuit's canonical marginal of that field under this call's condition, and the log of that marginal's largest probability;
 - the slot's count of due fields;
-- whether the slot's drawn relation is EMPTY.
+- the log probability that the slot is EMPTY (the relation marginal).
 
-Two hidden layers of 512 units give one logit per field. A positive logit says the drawn value is more likely right than wrong.
+Two hidden layers of 512 units give one logit per field: its readiness, the log odds that the marginal puts its mass on values that agree with a labelled fact.
 
-**The keep rule.** On an ordinary call a due field is kept when its logit is positive. Several fields of one slot may be kept together, and a call may keep none. A deferred field stays due with its stored reveal level. The last call keeps every due field, as before. The level still falls on every call, so the schedule stop is unchanged. Extraction and both own-trajectory training paths run the same rule (`src/extract/coupled.rs`, `refine`), so D6 holds.
+**The keep rule.** On an ordinary call a due field is chosen when its logit is positive, whatever the draw. Several fields of one slot may be chosen together, and a call may choose none. A deferred field stays due with its stored reveal level. The last call chooses every due field, as before. The level still falls on every call, so the schedule stop is unchanged. The draw then gives each chosen field its value; where a chosen endpoint's slot is drawn EMPTY (or a newborn slot's relation before the last call) the earlier EMPTY rule applies unchanged: the field is not revealed and the case is counted in the call report and the trace. The canonical marginals are computed once per ordinary call and serve both the keep readings and the soft feedback. Extraction and both own-trajectory training paths run the same rule (`src/extract/coupled.rs`, `refine`), so D6 holds.
 
-**Unchanged.** The forward corruption, the due schedule, the joint circuit draw, the last call, H163 revision and circuit-only output (D8). The network scores a drawn proposal; it emits no fact and no score of the output.
+**Unchanged.** The forward corruption, the due schedule, the joint circuit draw, the last call, H163 revision and circuit-only output (D8). The network chooses fields; it emits no fact and no score of the output.
 
-**Training.** Binary cross-entropy on the own-trajectory exposure calls of fully labelled documents, from detached inputs, so the loss reaches no other parameter. The labels:
-- joint within a slot: the fields the network keeps on a call are right only if, with the slot's held values, they agree together with one labelled fact; a deferred field is right only if it agrees together with them. A field right alone but wrong beside the kept ones is labelled wrong.
-- a due relation drawn EMPTY takes the objective's own target at that state: right when the placement gives the slot no fact, wrong when it gives one.
-- a partly labelled document gives no example. Its right draws could be labelled and its wrong ones could not, and only judgements where both labels are possible keep a positive logit meaning more likely right than wrong.
+**Training.** Binary cross-entropy on the own-trajectory exposure calls of fully labelled documents, from detached inputs, so the loss reaches no other parameter. The target of a due field is the soft label in [0,1]:
+- the canonical marginal's probability mass on the distinct values that, with the slot's held values, agree with one labelled fact, taken one fact at a time and over each fact's legal mention pairs (a value shared by two facts or two aliases counts once; a start and an end of different mentions are never combined);
+- for a slot the placement gives no fact, the mass on EMPTY (the relation) or on inactive (an endpoint), the objective's own target at that state;
+- a partly labelled document gives no example: a value its labels do not list could still be right, so no mass is a right answer there.
 
-The network has its own parameter group at the gate head's rate (S2 Table 5, 10⁻³), without weight decay, outside the global clip. The attached terminal call is always a last call, so it adds no example.
+The labels are built in training only. The network has its own parameter group at the gate head's rate (S2 Table 5, 10⁻³), without weight decay, outside the global clip. The attached terminal call is always a last call, so it adds no example.
 
-**Conversion and fit.** `convert_bundle migrate` adds the network fresh to a v21–v23 bundle, with a zero output layer (it keeps nothing on ordinary calls until fitted) and no Adam state, and strips `guidance.dependence_threshold`; every shared weight, Adam clock and pending flow is preserved. `keep_fit` then fits the network alone on trusted training documents:
+**Conversion and fit.** `convert_bundle migrate` adds the network fresh to a v21–v24 bundle (a v24 bundle's network reads inputs of another width, so its tensors and Adam state are dropped and the current ones added; the model identity becomes `…slots_born_s1024_v25` and the reverse policy `…readiness_keep_v6`), with a zero output layer (it keeps nothing on ordinary calls until fitted) and no Adam state, and strips `guidance.dependence_threshold`; every shared weight, Adam clock and pending flow is preserved. `keep_fit` then fits the network alone on trusted training documents:
 
 - A pass draws the fit documents' own trajectories under the network's current weights and keeps the calls' keep inputs and labels, so the fit states are the ones its own rule makes.
 - On the states kept so far, from every pass, it takes steps over epochs until the loss on the stopping documents' kept states stops improving (the count fit's patience and rate reductions; no epoch count is set).
 - It then redraws the stopping documents' trajectories under the fitted network. While that redrawn loss improves it writes the bundle copy again and runs another pass; the first pass that does not improve ends the fit. An interrupted fit leaves the best pass so far.
 - The starting network keeps nothing on an ordinary call and is not a candidate; the first fitted pass is. The states of every pass stay in the fit because the first fitted network has seen no slot that holds a kept field.
 - Every other weight in the copy is the source's, byte for byte.
+- Each pass reports the mean predicted readiness, the share of due fields chosen and, for reporting only, how many revealed fields were right by the old joint label (the revealed fields and the slot's held values agree together with one labelled fact), so H165 and H166 compare.
 
-**Retired with it.** `guidance.dependence_threshold` and its 0.05 placeholder (simplification X01), the least-dependent fallback, the one-field-per-slot cut, the grouped dependence pass of each call, and the report fields that described them.
+**Retired with it.** `guidance.dependence_threshold` and its 0.05 placeholder (simplification X01), the least-dependent fallback, the one-field-per-slot cut, the grouped dependence pass of each call, and the report fields that described them (H165). With H166: the circuit's log probability of the drawn value as a keep input, the drawn-EMPTY input, the alone-probability pass on ordinary calls (it stays for the readout's fact probabilities) with the report fields that only described it (`positive_hidden`, `best_positive`, `best_empty`, the proposal log probabilities in `selected`, `width`), the sampled 0/1 keep label and its joint-label reconstruction from draws (the joint label survives only as a reported count). The superseded inputs and labels are in "History — keep network that read the drawn value".
 
 **Cost (H165 test 0, DGX Spark).** At 11 documents of 256 slots the decision pass takes 0.003 s and the loss with gradient 0.007 s, with a backing peak of 74 MB in a fresh process. The grouped dependence pass it removes takes 0.54 s there with a peak of 1.5 GB. On the hardest batches' shapes the two keep passes together take 1.3% to 36% of the removed pass.
+
+**Cost (H166 test 0, DGX Spark, `experiments/results/H166-reveal-by-readiness-not-by-drawn-value.json`).** At 11 documents of 256 slots with 638 relations and endpoint supports of 4,098 and 16,386, the two marginal summaries, the soft-label gather (8 values per slot field), the decision pass and the loss with gradient together take 0.018 s and 0.026 s, against 0.28 s for the alone-probability pass they replace on ordinary calls (6% and 9%); at 2 documents of 256 slots with the model's bound of 90,114 support they take 0.026 s against 0.063 s (41%).
 
 ## Adaptations adopted on `slots-born` 2026-11-27 (lead, under the owner's autonomy rule; H110, H112, H113)
 
@@ -373,6 +379,14 @@ Retained for provenance. Until H165 an ordinary reverse call chose its commits b
 - **The setting, from `src/config.rs` at `eb328bc2`.** "Dependence threshold τ of S2 Algorithm 3 (Eq. (12), §5): candidates with δ_i < τ commit, else the one of lowest δ. S2 does not report τ for its Pareto operating points (A.3.4 Table 12 gives only the candidate width; its row for 4 tokens per step is "NFE 154.2, dw = 4"); the one stated value is App. C, Figures 12 and 13, "δ = 0.05, width 16". To be chosen by a validation sweep once a trained checkpoint exists." Default 0.05.
 - **The plan's paragraph, moved from `../faithful_head_plan.md` §A4.** "**δ threshold τ_δ.** One setting, `guidance.dependence_threshold`, to be chosen by a validation sweep once a trained checkpoint exists. READ (A.3.4, Table 12): S2 reports five Pareto-front operating points by NFE and deferral width only (NFE 53.8 dw 16, 74.9 dw 16, 103.0 dw 8, 131.0 dw 5, 154.2 dw 4); no τ is given for any of them, and B.5's τ is the evidence temperature (our γ), not this threshold. The row matching our default budget (4 tokens per step, w = 4) is "NFE 154.2, dw = 4", without a τ. The one value S2 states is App. C, Figures 12 and 13 (HumanEval deferral traces): "δ = 0.05, width 16". Until swept: τ_δ = 0.05."
 - **Why it was replaced.** The threshold was a hand-set placeholder that no sweep had set. On the H163 start-12080 look (47 documents, threshold-off states) low δ did not tell right draws from wrong ones: held-out AUC 0.46, against 0.60 for the circuit's probability of the value alone and 0.786 for a small network on the scalar inputs ([H165 `prior_evidence`](../../experiments/ledger/H165-learned-keep-network.json)). Removing the threshold alone (H164 test 0) already raised last-call F1 on the same cohort (372 TP, 790 FP).
+
+## History — keep network that read the drawn value (H165, superseded by H166, 2026-12-09)
+
+Retained for provenance. Until H166 the keep network chose fields from the drawn proposal.
+
+- **Inputs (530).** The slot's detached hidden state (512), the next noise level, per field its held flag, its due flag (a due field with a drawn proposal) and the circuit's log probability of its drawn value alone (0 where not due), the count of due fields, and whether the slot's drawn relation was EMPTY.
+- **Labels.** Joint within a slot: the fields the network kept on a call were right only if, with the slot's held values, they agreed together with one labelled fact, and a deferred field only if it agreed together with them; a due relation drawn EMPTY took the objective's own target at that state. The target was 0 or 1.
+- **Why it was replaced.** The kept values were not draws from the circuit's conditional, since the decision read the value drawn (independent critic, 2026-12-09, quoted above). H165 on step 12080, 47 documents: TP 356, FP 545, precision 39.5%, F1 26.9%, 62.1% of the ordinary-call fields kept right by the joint label.
 
 ## Enhancement candidates
 
