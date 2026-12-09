@@ -60,6 +60,7 @@ fn restart_cuda_peak() -> Option<u64> {
 fn keep_memory_cost_gpu() {
     use burn::tensor::Distribution;
     use burn::nn::LinearConfig;
+    use rand::Rng;
     use dre_relations::triplet_head::{KEEP_KINDS, KEEP_SCALARS, KEEP_SCALAR_WIDTH, KEEP_WIDTH, KeepNetwork, TripletDenoiserConfig, keep_input_width, pool_spans};
     let plain = dre_core::gpu_device();
     let attached = plain.clone().autodiff();
