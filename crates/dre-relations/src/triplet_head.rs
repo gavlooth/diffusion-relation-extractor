@@ -359,11 +359,14 @@ impl KeepStep {
     }
 }
 
-/// The mask kept on an ordinary call and all ranked prefixes with their set logits.
+/// The mask kept on an ordinary call, all ranked prefixes of positive fields with their set logits,
+/// and `chain`: bit `mask` set for every prefix of all the offered fields ranked by field logit
+/// (none for a slot with one offered field), the set examples the training records.
 #[derive(Debug,Default)]
 pub struct KeepDecision {
     pub kept:usize,
     pub prefixes:Vec<(usize,f32)>,
+    pub chain:u32,
 }
 
 /// Bit `f` is set when field `f` has an offered value.
@@ -371,11 +374,17 @@ pub fn offered_field_mask<T>(fields:&[Option<T>;CHAIN_FIELDS])->usize {
     fields.iter().enumerate().fold(0,|mask,(field,value)|mask|(usize::from(value.is_some())<<field))
 }
 
-fn ranked_keep_prefixes(logits:&[f32],offered:usize)->impl Iterator<Item=usize> {
+/// The offered fields by decreasing logit, ties in field order, as the growing masks of their
+/// prefixes, each with whether its last field's logit is positive.
+fn ranked_offered_prefixes(logits:&[f32],offered:usize)->impl Iterator<Item=(usize,bool)>+'_ {
     let mut fields:[usize;CHAIN_FIELDS]=std::array::from_fn(|field|field);
     fields.sort_unstable_by(|&a,&b|logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
-    fields.into_iter().filter(move |&field|offered>>field&1!=0&&logits[field]>0.0)
-        .scan(0usize,|mask,field|{*mask|=1<<field;Some(*mask)})
+    fields.into_iter().filter(move |&field|offered>>field&1!=0)
+        .scan(0usize,move |mask,field|{*mask|=1<<field;Some((*mask,logits[field]>0.0))})
+}
+
+fn ranked_keep_prefixes(logits:&[f32],offered:usize)->impl Iterator<Item=usize>+'_ {
+    ranked_offered_prefixes(logits,offered).take_while(|&(_,positive)|positive).map(|(mask,_)|mask)
 }
 
 fn kept_prefix(prefixes:&[(usize,f32)])->usize {
@@ -462,7 +471,7 @@ impl KeepNetwork {
             return Err("keep decisions require one mask and field logit row per slot".into());
         }
         let mut candidates=Vec::new();
-        // Per slot: the kept mask of a one-field slot, or the number of its ranked prefixes.
+        // Per slot: the kept mask of a one-field slot, or the number of its ranked prefixes and its chain.
         let mut decided=Vec::with_capacity(offered.len());
         for (row,(&offered,logits)) in offered.iter().zip(field_logits).enumerate() {
             if logits.len()!=CHAIN_FIELDS||logits.iter().enumerate().any(|(field,logit)|offered>>field&1!=0&&logit.is_nan()) {
@@ -474,7 +483,8 @@ impl KeepNetwork {
             }
             let start=candidates.len();
             candidates.extend(ranked_keep_prefixes(logits,offered).map(|mask|(row,mask)));
-            decided.push(Ok(candidates.len()-start));
+            let chain=ranked_offered_prefixes(logits,offered).fold(0u32,|bits,(mask,_)|bits|1<<mask);
+            decided.push(Ok((candidates.len()-start,chain)));
         }
         let logits=if candidates.is_empty() {Vec::new()} else {
             self.check_sets(read,&candidates).into_data().try_to_vec_as::<f32>()
@@ -483,11 +493,11 @@ impl KeepNetwork {
         if logits.iter().any(|logit|logit.is_nan()) {return Err("invalid set keep logit".into());}
         let mut scored=candidates.into_iter().zip(logits).map(|((_,mask),logit)|(mask,logit));
         Ok(decided.into_iter().map(|decided|match decided {
-            Ok(count)=>{
+            Ok((count,chain))=>{
                 let prefixes=scored.by_ref().take(count).collect::<Vec<_>>();
-                KeepDecision{kept:kept_prefix(&prefixes),prefixes}
+                KeepDecision{kept:kept_prefix(&prefixes),prefixes,chain}
             }
-            Err(kept)=>KeepDecision{kept,prefixes:Vec::new()},
+            Err(kept)=>KeepDecision{kept,..KeepDecision::default()},
         }).collect())
     }
 

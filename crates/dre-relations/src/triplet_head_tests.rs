@@ -1310,6 +1310,8 @@ fn keeping_stops_at_the_first_rejected_ranked_prefix_cpu() {
 
     let ranked=masks(&[3.0,1.0,3.0,-1.0,9.0]);
     assert_eq!(ranked,[0b00001,0b00101,0b00111],"equal field logits follow field order");
+    let chain=ranked_offered_prefixes(&[3.0,1.0,3.0,-1.0,9.0],0b01111).collect::<Vec<_>>();
+    assert_eq!(chain,[(0b00001,true),(0b00101,true),(0b00111,true),(0b01111,false)],"the chain goes on past the positive fields");
     let score=|logits:[f32;3]|ranked.iter().copied().zip(logits).collect::<Vec<_>>();
     assert_eq!(kept_prefix(&score([-1.0,1.0,1.0])),0);
     assert_eq!(kept_prefix(&score([1.0,1.0,-1.0])),0b00101);

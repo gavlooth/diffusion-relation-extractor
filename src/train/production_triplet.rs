@@ -720,26 +720,28 @@ fn keep_target(right:u32,alone:&[Option<f32>;CHAIN_FIELDS])->(usize,bool) {
     (target,count>1)
 }
 
-/// Bit `mask` of `right` is the label for the nonempty subset `mask` of `offered`.
+/// One slot's set labels: bit `mask` of `right` says whether the subset `mask` of `offered` is right
+/// together, and bit `mask` of `checked` marks the set examples: the prefixes of the slot's offered
+/// fields ranked by field logit on the call (`KeepDecision::chain`), at most five, which include
+/// every prefix the decision checked. H171 test 0 found the loss over all 31 subsets per slot too
+/// slow, and the entry's rule replaced it by the ranked prefixes.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) struct KeepSetLabels {
     pub offered:usize,
     right:u32,
+    checked:u32,
 }
 
 impl KeepSetLabels {
     pub(crate) fn is_right(self,mask:usize)->bool { self.right>>mask&1!=0 }
 
-    fn subsets(self)->impl Iterator<Item=(usize,bool)> {
-        std::iter::successors((self.offered!=0).then_some(self.offered),move |&mask|{
-            let next=(mask-1)&self.offered;
-            (next!=0).then_some(next)
-        }).map(move |mask|(mask,self.is_right(mask)))
+    /// The set examples, by increasing mask, with their labels. A slot with one offered field has
+    /// none: it is decided by its field logit alone.
+    pub(crate) fn examples(self)->impl Iterator<Item=(usize,bool)> {
+        (1..1usize<<CHAIN_FIELDS).filter(move |&mask|self.checked>>mask&1!=0).map(move |mask|(mask,self.is_right(mask)))
     }
 
-    /// The number of set examples of the slot: every nonempty subset of its offered fields, none
-    /// with one offered field (there the field's own label is the set's, and the field logit decides).
-    fn count(self)->usize { if self.offered.count_ones()<2 {0} else {(1<<self.offered.count_ones())-1} }
+    fn count(self)->usize { self.checked.count_ones() as usize }
 }
 
 /// Fit diagnostics. Each slot has equal weight in the subset label rate.
@@ -764,7 +766,7 @@ impl KeepSetCounts {
             self.slots+=1;
             self.offered+=labels.offered.count_ones() as usize;
             self.subsets+=subsets;
-            self.right_share_sum+=labels.subsets().filter(|&(_,right)|right).count() as f64/subsets as f64;
+            self.right_share_sum+=labels.examples().filter(|&(_,right)|right).count() as f64/subsets as f64;
         }
         for &(mask,logit) in prefixes {
             let right=labels.is_right(mask);
@@ -824,10 +826,10 @@ fn keep_set_loss(network:&KeepNetwork,read:&KeepStep,sets:&[KeepSetLabels])->Ten
     for (row,&sets) in sets.iter().enumerate() {
         let subsets=sets.count();
         if subsets==0 {continue;}
-        // Per slot the mean over its subsets times its number of offered fields, so the set output
-        // weighs as much per slot as the field output.
+        // Per slot the mean over its examples times its number of offered fields, so the set
+        // output weighs as much per slot as the field output.
         let weight=sets.offered.count_ones() as f32/subsets as f32;
-        for (mask,right) in sets.subsets() {
+        for (mask,right) in sets.examples() {
             candidates.push((row,mask));
             labels.push(if right {1.0} else {0.0});
             weights.push(weight);
@@ -894,8 +896,8 @@ impl KeepExamples {
             let (labels,right)=if values[0]==state.no_relation {
                 let closing=can_close[slot.row].get_or_insert_with(||slots_that_can_close(state,owners.clone(),&doc.gold));
                 let empty=closing[slot.owner-owners.start];
-                // Every nonempty subset of the offered fields takes the slot's one EMPTY label.
-                let right=if empty {KeepSetLabels{offered,right:0}.subsets().fold(0u32,|bits,(mask,_)|bits|1<<mask)} else {0};
+                // Every set of the offered fields takes the slot's one EMPTY label.
+                let right=if empty {u32::MAX} else {0};
                 (slot.alone.map(|log|log.map(|_|empty)),right)
             } else {
                 let right=right_together(state,slot.owner,&doc.gold,&values,offered);
@@ -904,7 +906,8 @@ impl KeepExamples {
                 self.counts.tied_slots+=usize::from(tied);
                 (std::array::from_fn(|field|slot.alone[field].map(|_|target>>field&1==1)),right)
             };
-            let sets=KeepSetLabels{offered,right};
+            let checked=slot.decision.chain;
+            let sets=KeepSetLabels{offered,right,checked};
             self.sets.record(sets,kept,&slot.decision.prefixes);
             taken.push(index as i32);
             {
@@ -913,8 +916,7 @@ impl KeepExamples {
                     self.hash.update((value as u64).to_le_bytes());
                 }
                 self.hash.update(labels.map(|label|match label {None=>0u8,Some(false)=>1,Some(true)=>2}));
-                let right_subsets=sets.subsets().filter(|&(_,right)|right).fold(0u32,|bits,(mask,_)|bits|1<<mask);
-                self.hash.update(right_subsets.to_le_bytes());
+                self.hash.update(right.to_le_bytes());
             }
             if records.last().is_none_or(|record|record.0!=slot.row) {records.push((slot.row,Vec::new(),Vec::new(),Vec::new(),Vec::new()));}
             let (_,slots,record_labels,known,record_sets)=records.last_mut().expect("a record was just opened");
@@ -1060,7 +1062,8 @@ impl KeepExamples {
         Some((loss,labelled))
     }
 
-    /// Test fixture: each subset is right when all its fields have a known right label.
+    /// Test fixture: the ranked prefixes are the known fields in field order (two or more), and a
+    /// set is right when all its fields have a known right label.
     #[cfg(test)]
     pub(crate) fn from_trajectories(trajectories:Vec<Vec<(Vec<usize>,Tensor<2>,Vec<f32>,Vec<f32>)>>)->Self {
         let mut examples=Self::default();
@@ -1070,10 +1073,12 @@ impl KeepExamples {
                 let sets=known.chunks_exact(CHAIN_FIELDS).zip(labels.chunks_exact(CHAIN_FIELDS)).map(|(known,labels)|{
                     let offered=(0..CHAIN_FIELDS).filter(|&field|known[field]>0.0).fold(0usize,|mask,field|mask|1<<field);
                     let right_fields=(0..CHAIN_FIELDS).filter(|&field|labels[field]>0.0).fold(0usize,|mask,field|mask|1<<field);
-                    let sets=KeepSetLabels{offered,right:0};
-                    let right=sets.subsets().filter(|&(mask,_)|mask&!right_fields==0).fold(0,|bits,(mask,_)|bits|1<<mask);
-                    examples.sets.record(KeepSetLabels{offered,right},0,&[]);
-                    KeepSetLabels{offered,right}
+                    let right=(1..1u32<<CHAIN_FIELDS).filter(|&mask|mask as usize&!right_fields==0).fold(0,|bits,mask|bits|1<<mask);
+                    let checked=if offered.count_ones()<2 {0} else {(0..CHAIN_FIELDS).filter(|&field|offered>>field&1!=0)
+                        .scan(0usize,|mask,field|{*mask|=1<<field;Some(*mask)}).fold(0u32,|bits,mask|bits|1<<mask)};
+                    let sets=KeepSetLabels{offered,right,checked};
+                    examples.sets.record(sets,0,&[]);
+                    sets
                 }).collect();
                 for (at,&label) in labels.iter().enumerate().filter(|&(at,_)|known[at]>0.0) {
                     examples.counts.labelled[at%CHAIN_FIELDS]+=1;

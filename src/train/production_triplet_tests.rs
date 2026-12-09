@@ -1807,10 +1807,12 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     let occurrence=|complete:bool|Occurrence{key,sampled_level:0.5,soft:false,own:true,gold:gold.clone(),complete,
         order:creation_order(gold.len(),seed,key),survivors:Vec::new(),overflow:false};
     let offered=|fields:&[usize],log:[f32;CHAIN_FIELDS]|std::array::from_fn::<_,CHAIN_FIELDS,_>(|field|fields.contains(&field).then_some(log[field]));
+    // Every field logit is one: the ranked chain follows field order, whatever is kept.
     let slot=|slot:usize,fields:&[usize],kept:&[usize],log:[f32;CHAIN_FIELDS]|coupled::KeepSlot{row:0,slot,owner:slot,
         logits:offered(fields,[1.0;CHAIN_FIELDS]),alone:offered(fields,log),
         decision:dre_relations::triplet_head::KeepDecision{kept:fields.iter().filter(|field|kept.contains(field))
-            .fold(0,|mask,&field|mask|1<<field),prefixes:Vec::new()}};
+            .fold(0,|mask,&field|mask|1<<field),prefixes:Vec::new(),chain:if fields.len()<2 {0} else {
+                fields.iter().scan(0usize,|mask,&field|{*mask|=1<<field;Some(*mask)}).fold(0u32,|bits,mask|bits|1<<mask)}}};
     let call=|slots:Vec<coupled::KeepSlot>|KeepCall{inputs:Tensor::<2>::zeros([slots.len(),4],&device),slots};
     let all=[0,1,2,3,4];
     let (relation_first,subject_start_first)=([-0.5,-9.0,-9.0,-2.0,-9.0],[-1.0,-0.1,-0.3,-1.0,-1.0]);
@@ -1830,14 +1832,15 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     assert_eq!(read.known,[1.0,0.0,0.0,1.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
     for (owner,sets) in read.sets[..2].iter().enumerate() {
         let bits=right_together(&state,owner,&gold,&drawn[owner],sets.offered);
-        let expected=(1..1usize<<CHAIN_FIELDS).rev().filter(|mask|mask&!sets.offered==0)
+        let prefixes=[&[0,3][..],&all[..]][owner].iter().scan(0usize,|mask,&field|{*mask|=1<<field;Some(*mask)})
             .map(|mask|(mask,bits>>mask&1!=0)).collect::<Vec<_>>();
-        assert_eq!(sets.subsets().collect::<Vec<_>>(),expected);
+        assert_eq!(sets.examples().collect::<Vec<_>>(),prefixes);
     }
-    assert_eq!(read.sets[0].subsets().collect::<Vec<_>>(),[(0b01001,false),(0b01000,true),(0b00001,true)]);
-    assert_eq!(read.sets[2].subsets().collect::<Vec<_>>(),[(1,true)]);
+    assert_eq!(read.sets[0].examples().collect::<Vec<_>>(),[(0b00001,true),(0b01001,false)]);
+    assert!(read.sets[0].is_right(0b01000));
+    assert_eq!((read.sets[2].examples().count(),read.sets[2].is_right(1)),(0,true));
     // Zero set logits give ln 2 per offered field of each slot with two or more offered fields,
-    // whatever its number of subsets; the one-field EMPTY slot gives no set example.
+    // whatever its number of prefixes; the one-field EMPTY slot gives no set example.
     let zero=KeepNetwork::new(1,false,&device);
     let step=zero.step(Tensor::zeros([3,dre_relations::triplet_head::keep_input_width(1)],&device),
         zero.previous_states(&[None;3]),&[0;3]);
@@ -1873,7 +1876,7 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     assert_eq!((&none.trajectories[0][0].labels[..],&none.trajectories[0][0].known[..]),
         (&[0.0;CHAIN_FIELDS][..],&[0.0,1.0,1.0,0.0,1.0][..]));
     assert_eq!((none.counts.kept_labelled,none.counts.kept_right,none.counts.tied_slots),(1,0,0));
-    assert!(none.trajectories[0][0].sets[0].subsets().all(|(_,right)|!right));
+    assert!(none.trajectories[0][0].sets[0].examples().all(|(_,right)|!right));
     // With the third slot closed, both open slots are needed, so EMPTY is wrong. Another exposure
     // row, even of the same document, is a trajectory of its own.
     let mut one_closed=state.clone();
@@ -1882,7 +1885,7 @@ fn keep_labels_are_the_largest_right_together_set_whatever_is_kept_and_unknown_o
     examples.record(&one_closed,call(vec![slot(0,&[0],&[0],[0.0;CHAIN_FIELDS])]),&[(&trusted,0..3,1)],&[closed.as_slice()]);
     assert_eq!((examples.trajectories.len(),examples.trajectories[1].len()),(2,1));
     assert_eq!((examples.trajectories[1][0].labels[0],examples.trajectories[1][0].known[0]),(0.0,1.0));
-    assert_eq!(examples.trajectories[1][0].sets[0].subsets().collect::<Vec<_>>(),[(1,false)]);
+    assert_eq!((examples.trajectories[1][0].sets[0].examples().count(),examples.trajectories[1][0].sets[0].is_right(1)),(0,false));
     assert_eq!((examples.counts.kept_labelled,examples.counts.kept_right),(9,1));
     // Two slots hold the same fact: either can close, but the one slot that can fit the second fact cannot.
     let mut repeated=state.clone();
