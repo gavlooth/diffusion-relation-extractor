@@ -1,0 +1,59 @@
+{
+  "id": "H168-keep-network-with-memory-and-the-text-of-the-guess",
+  "created": "2026-12-09T12:10:00Z",
+  "status": "registered",
+  "claim": "With waiting removed (H167) the keep network must itself supply the pacing the stored reveal levels gave, and it can go further if it sees what it is judging. A keep network with one recurrent state per slot carried across calls, fed the guessed relation, the encoder's states at the guessed names and whether another slot already holds the same fact, keeps more right fields and fewer wrong ones than the memory-less network of H165/H167.",
+  "mechanism": "ARCHITECTURAL DEVIATION (extra adaptation; the keep network stays the learned acceptance of drawn values that replaced S2 Algorithm 3's threshold). Owner, 2026-12-09: the network needs to reproduce at least what turn-taking did and can surpass it with enough information; 'add it along generus mlp. i thik gru is better here'; AGENTS.md allows 'a GRU where the job needs memory across calls'. Per slot and call the input is: the detached slot hidden state (512); the embedding of the drawn relation (512); the mean of the encoder's final states over the tokens of the drawn subject span and of the drawn object span (512 each) and their elementwise product and absolute difference (512 each; zeros where a span is not drawn or the slot is drawn EMPTY); and scalars: per field held flag, offered flag, the circuit's log probability of the drawn value alone, the entropy and the log of the largest probability of that field's marginal, the previous call's keep decision; the level, the log probability that the slot is EMPTY, the count of offered fields, span lengths and distance in tokens, and the count of other slots of the document that already hold the same relation with the same subject and object spans. Layers: inputs -> 1024 -> 512 (digest); one GRU cell with a 512 state per slot, started from a learned vector when the slot opens and carried across calls of the trajectory, updated once per call from the digest; decision from [state, mean of the states of the document's other open slots, digest] -> 512 -> 512 -> 5 logits. A field is kept when its logit is positive, as now. The state lives in the trajectory state beside the held values, in extraction and in training's own-trajectory exposure; it is not an input of the denoiser or the circuit (D3, D8 unchanged). Training: the same labels and binary cross-entropy as H165 (joint 0/1 labels on fully labelled documents), over each slot's sequence of calls in an own-trajectory rollout, with gradient through the recurrent state along the sequence and all inputs detached; its own optimizer group as now; keep_fit fits it from rollouts redrawn under the current network. Agreement across trajectories is deliberately not an input (the final pooling assumes independent trajectories).",
+  "retired_mechanisms": [
+    "The memory-less keep network (hidden + scalars -> 512 -> 512 -> 5) and its input builder"
+  ],
+  "code_facts": [
+    "crates/dre-relations/src/triplet_head.rs: KeepNetwork (hidden+KEEP_SCALARS -> 512 -> 512 -> 5), KeepSlotInput, keep_inputs, keep_loss, TripletDenoiser::keep_logits; the detached slot state is TripletStep.hidden [B,Q,512].",
+    "src/extract/coupled.rs refine(): draws the joint, scores each mark's drawn value alone, builds keep inputs per slot and takes keep logits through a closure; called by extraction (src/extract.rs) and by training exposure (src/train/production_triplet.rs).",
+    "crates/dre-relations/src/pointer.rs SourcePointerContext: h_final [B,T,512] and values hold the encoder's final token states the pointers read; drawn endpoints are indices into each document's boundaries (FieldReference).",
+    "The relation embeddings the relation field's input mixture uses (triplet_head.rs, the `relations` matrix passed into the denoiser) give one 512 vector per label.",
+    "src/train/production_triplet.rs KeepExamples records per-call inputs and labels on detached own-trajectory exposure calls; src/train/keep_fit.rs caches them per pass and fits only the keep network.",
+    "Per-trajectory state that persists across calls: TrajectoryState (src/reverse.rs) and MaskedState (crates/dre-relations/src/field_state.rs); slots keep their index within a trajectory and new slots are appended."
+  ],
+  "prior_evidence": "H167 build on saved weights (step 12080, 47 documents), memory-less keep network refitted one pass: TP 266, FP 340, precision 43.9%, recall 15.2%, F1 22.6%, 16.3 calls per trajectory, against H165 with waiting: 356, 545, 39.5%, 20.4%, 26.9%, 13.3. Offline look on saved states: today's inputs give AUC 0.786 for right against wrong draws; hand-made memory features and the relation's identity add nothing (0.789, 0.786), which does not test a learned memory or the text of the guessed spans. Historical body probe (PLAN.md): a small network on encoder features of supplied entity pairs scored 38.8% F1 where the head scored 21.1% on the same eight documents (older model, different setup).",
+  "signature": [
+    { "metric": "f1", "direction": "up", "min_effect": 0 }
+  ],
+  "guardrails": [
+    { "metric": "tp", "direction": "not_down", "tolerance": 0 }
+  ],
+  "confounders": [
+    "The control is the H167 build with its one-pass refit of the memory-less network; H165 with waiting (F1 26.9%) is reported beside it as the level to reach on saved weights.",
+    "The main weights were trained under waiting; the verdict on the design as a whole comes from training.",
+    "Fit budget: the same documents and wall limit for both networks; the new network has about twelve times the weights and may need more passes; report the redrawn stopping loss per pass.",
+    "Which inputs the trained network uses is judged by attribution on held-out states (AGENTS.md, 2026-12-09), not by retraining variants: shuffle one input group, exact Shapley over the input groups, input sensitivity, resetting the recurrent state at chosen calls.",
+    "The keep fit uses 64 fit and 16 stopping training documents; a network this size can memorise them; the stopping loss on redrawn states and the 47 validation documents are the check."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "Cost before build: random tensors at 11 documents x 256 slots, 4096 tokens: gathering and pooling the two spans' encoder states per slot, the digest layers, the GRU cell and the decision layers, forward, and the loss with gradient through a sequence of 21 calls (the longest trajectory seen); seconds and peak memory beside the keep-side call of the H167 build (0.344 s) and the seconds per update and per extraction.",
+      "purpose": "Cost admission.",
+      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H168-keep-network-with-memory-and-the-text-of-the-guess/inputs/test-0/baseline.json" },
+      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H168-keep-network-with-memory-and-the-text-of-the-guess/inputs/test-0/candidate.json" },
+      "differs": ["model", "evaluator"],
+      "signature": [],
+      "guardrails": [ { "metric": "stage:cost_admission_failures", "direction": "not_up", "tolerance": 0 } ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0],
+      "cost_minutes": 19,
+      "cost_basis": "keep_fit with a 10-minute wall limit (best bundle saved after each pass), then one 47-document run.",
+      "purpose": "Step-12080 weights, new keep network fitted from fresh weights, 47-document exhaustive Re-DocRED cohort, against the H167 build's saved run. Report TP, FP, precision, recall, F1 first / growth-free / last, gold log probability, facts per document, calls per trajectory, seconds, share kept on the last call, revealed sets jointly right, and the same numbers beside H165 with waiting. Then the attribution table on held-out states for the input groups (slot state, relation, span states, duplicate flag, scalars, recurrent state).",
+      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-1/no-waiting.json" },
+      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H168-keep-network-with-memory-and-the-text-of-the-guess/test-1/memory.json" },
+      "differs": ["model", "evaluator", "settings"]
+    }
+  ],
+  "review": { "status": "pending", "notes": "" },
+  "decision": null
+}
