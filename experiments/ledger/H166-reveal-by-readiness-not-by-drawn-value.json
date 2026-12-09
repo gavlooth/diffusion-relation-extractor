@@ -17,19 +17,42 @@
     "src/reverse.rs CoupledMarks::new: endpoint fields of a slot drawn EMPTY and a newborn slot's EMPTY relation get no mark on ordinary calls."
   ],
   "prior_evidence": "Independent critic (different vendor), 2026-12-09, on the pacing brief: 'the coded forward corruption is value-independent conditional on lifetime; it does not imply keeping a candidate according to its drawn value ... kept values are biased'. H165 on step 12080, 47 documents, fit continued: TP 356, FP 545, precision 39.5%, F1 26.9%; 62.1% of fields kept on ordinary calls right; the look before H165 gave AUC 0.60 for the drawn value's probability alone and 0.786 for a network on state scalars, so most of the signal was not in the drawn value.",
-  "signature": [],
+  "signature": [
+    {
+      "metric": "stage:kept_right_share",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
   "guardrails": [
-    { "metric": "f1", "direction": "not_down", "tolerance": 0 },
-    { "metric": "recall", "direction": "not_down", "tolerance": 0 },
-    { "metric": "tp", "direction": "not_down", "tolerance": 0 },
-    { "metric": "fp", "direction": "not_up", "tolerance": 0 }
+    {
+      "metric": "f1",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fp",
+      "direction": "not_up",
+      "tolerance": 0
+    }
   ],
   "confounders": [
     "The claim is about the reverse step matching the forward corruption; the run can only show that quality is not harmed. An interval that includes zero is unresolved, not proof of no effect.",
     "The keep network is refitted from fresh weights (its input width changes), on the same 64 fit / 16 stopping training documents and wall limit as H165's continued fit; a difference can come from the fit, not the inputs. Report the redrawn stopping loss per pass beside H165's.",
     "The main weights were trained with own-trajectory states made under the 0.05 rule; both arms share that.",
     "The EMPTY mark rule stays value-dependent; report how many endpoint marks were skipped because the slot's draw was EMPTY.",
-    "Readout trajectories: both arms at 4 (the bundle's value), so the comparison is with the saved H165 run."
+    "Readout trajectories: both arms at 4 (the bundle's value), so the comparison is with the saved H165 run.",
+    "The entry-level signature is the component signal (share of fields revealed on ordinary calls that are right by the joint label, 62.1% for H165); the decision tool judges test 1 on the harm guardrails only, and the share is reported beside them."
   ],
   "tests": [
     {
@@ -38,24 +61,77 @@
       "cost_minutes": 15,
       "cost_basis": "Cost before build: time the two marginal summaries per field and the soft-label gather on random tensors at 11 documents x 256 slots with 638 relation labels and the widest endpoint support the model allows, forward only (labels and inputs are detached), beside the alone-probability pass removed; and the keep decision and loss at the new input width. Seconds and peak memory.",
       "purpose": "Cost admission against the pass it removes.",
-      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H166-reveal-by-readiness-not-by-drawn-value/inputs/test-0/baseline.json" },
-      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H166-reveal-by-readiness-not-by-drawn-value/inputs/test-0/candidate.json" },
-      "differs": ["model", "evaluator"],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H166-reveal-by-readiness-not-by-drawn-value/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H166-reveal-by-readiness-not-by-drawn-value/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
       "signature": [],
-      "guardrails": [ { "metric": "stage:cost_admission_failures", "direction": "not_up", "tolerance": 0 } ]
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
     },
     {
       "tier": 2,
       "kind": "fixed_checkpoint",
-      "requires_survival": [0],
+      "requires_survival": [
+        0
+      ],
       "cost_minutes": 20,
       "cost_basis": "keep_fit as for H165 (wall limit 15 minutes, best bundle saved after each pass) then one 47-document run (353 s for H165).",
       "purpose": "H163 start-12080 weights with only the keep network refitted under the new inputs and labels, 47-document exhaustive Re-DocRED cohort, proposed entities, against the saved H165 continued run. Report first and last TP/FP/precision/recall/F1, pair coverage, gold log probability, facts per document, calls, seconds, fields kept on ordinary calls and their share right by the joint label, share kept on the last call, endpoint marks skipped for an EMPTY draw.",
-      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network-continued.json" },
-      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H166-reveal-by-readiness-not-by-drawn-value/test-1/readiness.json" },
-      "differs": ["model", "evaluator", "settings"]
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H165-learned-keep-network/test-1/keep-network-continued.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H166-reveal-by-readiness-not-by-drawn-value/test-1/readiness.json"
+      },
+      "differs": [
+        "model",
+        "evaluator",
+        "settings"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "f1",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "recall",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "tp",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "fp",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
     }
   ],
-  "review": { "status": "pending", "notes": "" },
+  "review": {
+    "status": "pending",
+    "notes": ""
+  },
   "decision": null
 }
