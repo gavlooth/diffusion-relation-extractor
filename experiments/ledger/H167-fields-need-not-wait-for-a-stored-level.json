@@ -1,49 +1,77 @@
 {
   "id": "H167-fields-need-not-wait-for-a-stored-level",
   "created": "2026-12-09T10:30:00Z",
-  "status": "registered",
-  "claim": "A hidden field does not have to wait until the falling level reaches its stored reveal level: with every hidden field offered to the keep network on every call, a model trained under that rule extracts as well as one trained under the waiting rule. If so the stored reveal levels and the due test can be deleted from the reverse process.",
-  "mechanism": "One switch in the shared reveal path (src/reverse.rs, the line that sets a field due when it is the last call or its stored level is at or above the next level): with the switch on, every hidden field of an open slot is due on every call. The keep network (H165), births, the level clock for the count law, the stop rule, the last call, H163 revision and the forward corruption are unchanged. The same path runs in extraction and in the detached own-trajectory exposure of training, so the treatment arm trains on its own states under the rule. The switch is an environment variable in a probe build used for both arms; it is not merged. If the claim holds, the stored levels, the due test and their callers are removed in a separate change (list of sites: .agents/level-everywhere.md).",
+  "status": "approved",
+  "claim": "A hidden field that is eligible for a reveal does not have to wait until the falling level reaches its stored reveal level: a model trained with eligible hidden fields offered to the keep network on every ordinary call extracts as well as one trained under the waiting rule, within the uncertainty the window allows. If so the stored reveal levels of fields and the due test can be deleted from the reverse process.",
+  "mechanism": "One switch in the shared reveal path (src/reverse.rs, the line that sets a field due when it is the last call or its stored level is at or above the next level): with the switch on, every hidden field that the mark rules already allow is due on every ordinary call (endpoints of slots closed or drawn EMPTY and a newborn slot's EMPTY relation stay excluded as now; the attached training call is the last call, where every eligible field is due already, so the switch changes detached exposure and extraction only). The keep network (H165), births, the level clock for the count law, the stop rule, the last call, H163 revision and the forward corruption are unchanged. The same path runs in extraction and in the detached own-trajectory exposure of training, so the treatment arm trains on its own states under the rule. The switch is an environment variable in a probe build used for both arms; it is not merged. If the claim holds, the stored levels, the due test and their callers are removed in a separate change (list of sites: .agents/level-everywhere.md). Amendments from the critic pass (2026-12-09): both arms start from the same complete bundle (H165 test-1/fitted-continued: model, optimizer, loader cursor, seed); no separately refitted keep network in either arm. Forward corruption, the stored levels' use in opening and stopping, count targets and the 1/t weight are unchanged in both arms; changed own trajectories can change stops and count targets indirectly, which is part of the treatment.",
   "retired_mechanisms": [
     "If kept: stored reveal levels per field, the due test, the reveal-level range used by the stop, and the tests that pin them (the level clock for births and the count law stays)"
   ],
   "code_facts": [
-    "src/reverse.rs CoupledMarks::new: `*due = last || state.reveal_level(at) >= births.next_level` is the only place a hidden field is made to wait.",
+    "src/reverse.rs CoupledMarks::new: a hidden field is due when it is the last call or its stored level is at or above the next level; endpoints of closed or drawn-EMPTY slots and a newborn slot's EMPTY relation get no mark on ordinary calls; src/extract/coupled.rs builds keep inputs only from the marks.",
     "src/extract/coupled.rs refine() is called by extraction (src/extract.rs) and by training's detached exposure and attached terminal paths (src/train/production_triplet.rs), so one switch changes all three.",
     "The keep network's inputs include the due flags and the count of due fields (crates/dre-relations/src/triplet_head.rs keep_inputs); under the switch they are all set for hidden fields."
   ],
   "prior_evidence": "Saved weights (step 12080, H165 bundle, 47 exhaustive Re-DocRED documents, scratch build work/look-level on dgx): switch on with the keep network unchanged: TP 305, FP 746, F1 21.8% against 356, 545, 26.9% (F1 difference [-0.071, -0.031]); with the keep network refitted 10 minutes under the switch: TP 338 (difference [-50, +10]), FP 714, precision 32.1% against 39.5%, F1 24.2% (difference [-0.048, -0.007]), 12.3 calls per trajectory against 13.4. The main weights were trained only under the waiting rule. Owner, 2026-12-09: 'hold on 2.7 points is marginal'.",
   "signature": [
-    { "metric": "fp", "direction": "down", "min_effect": 0 }
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
   ],
   "guardrails": [
-    { "metric": "f1", "direction": "not_down", "tolerance": 0 },
-    { "metric": "tp", "direction": "not_down", "tolerance": 0 }
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    }
   ],
   "confounders": [
-    "One checkpoint per arm is one sample; a paired document bootstrap does not cover where a checkpoint falls in its training swing. Read the trend over the registered rows, not one endpoint.",
-    "40 updates may be too few for the model to adapt; a gap that neither closes nor widens is unresolved and both arms continue to the next row.",
-    "The keep network of the treatment arm starts from the copy refitted under the switch; the control arm from the H165 continued fit. Both train their keep network during the probe.",
-    "Both arms use the same probe binary and the same data order; the build is from the branch state before the dead-code deletions, which were meant to change no computation.",
-    "The comparison within test 0 is treatment against control at the same step; the entry signature (fewer wrong facts than the treatment arm had on saved weights) is read on the treatment arm across rows."
+    "Saved-weight results measure a model trained with waiting, not an adapted one; they are the starting gap, not the verdict.",
+    "One checkpoint is one sample; the paired document interval does not cover the swing between checkpoints. Three rows per arm are read as a trend; if the window does not cover the swing the result is unresolved.",
+    "Forward corruption, stopping by stored levels, count targets and the forward loss weight stay; the two arms differ only in the due test, and through it in own trajectories.",
+    "Both arms use the same probe build (branch state before the dead-code deletions, which were meant to change no computation) and the same start bundle, loader cursor and seed.",
+    "A favourable treatment row against a control trough, or the reverse, would mislead; the summary uses all three rows of both arms."
   ],
   "tests": [
     {
       "tier": 3,
       "kind": "train_probe",
-      "cost_minutes": 90,
-      "cost_basis": "Two arms of 40 updates from the same step-12080 bundle with the same data order (about 45 to 50 s per update on the hardest-batch table, 35 minutes per arm), then the 47-document run on each arm's end state (6 minutes each). Training runs need the launch note of AGENTS.md and are started only on the owner's word.",
-      "purpose": "Control: waiting rule. Treatment: switch on. Same probe binary, same start weights, same loader cursor and seed. Compare at step 12120 on the 47 documents: TP, FP, precision, recall, F1 first and last, gold log probability, facts per document, calls, seconds, and each arm's keep loss and share of revealed fields right during training. Continue both arms to 12160 and 12200 only if the row is unresolved.",
-      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-0/waiting-12120.json" },
-      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-0/no-waiting-12120.json" },
-      "differs": ["model", "settings"],
+      "cost_minutes": 240,
+      "cost_basis": "Training runs (the exception to the 20-minute limit; launch note and hardest-batch replay required; started only on the owner's word). Two arms of 120 updates from the same bundle, data order and seed, 45 to 50 s per update, snapshots at 12120, 12160 and 12200, a 47-document run (about 6 minutes) on each snapshot. The control arm is the training of the current design that would be resumed anyway; the added cost is the treatment arm, about 2 hours.",
+      "purpose": "Control: waiting rule. Treatment: switch on. Same probe binary. At each of the three rows compare treatment minus control on the 47 documents (last-call F1, TP, FP, precision, recall, with first-call values, gold log probability, facts per document, calls, seconds, peak memory) with the paired document interval; summarise by the mean of the three paired differences and by the direction of the gap from row to row. The simplification is adopted if the gap seen on saved weights (F1 -0.027, FP +169) closes to within the paired interval over the rows with no clear loss of correct facts; it is dropped if the gap stays or widens over the three rows; otherwise unresolved and reported as such. Also report per arm: fields offered and revealed per call, the keep loss, the share of revealed sets jointly right (experiments/tools/kept-fields.mjs). The decision tool is run per row (report against report); the three-row summary is computed beside it.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-0/waiting-12200.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H167-fields-need-not-wait-for-a-stored-level/test-0/no-waiting-12200.json"
+      },
+      "differs": [
+        "model",
+        "settings"
+      ],
       "signature": [],
       "guardrails": [
-        { "metric": "f1", "direction": "not_down", "tolerance": 0 },
-        { "metric": "tp", "direction": "not_down", "tolerance": 0 }
+        {
+          "metric": "f1",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "tp",
+          "direction": "not_down",
+          "tolerance": 0
+        }
       ]
     }
   ],
-  "review": { "status": "pending", "notes": "" },
-  "decision": null
+  "review": {
+    "status": "approved",
+    "notes": "One independent critic pass (different vendor, codex exec); verdict revise; adopted: same start bundle for both arms, three rows at 40/80/120 updates read as a trend, corrected code facts on eligibility and the terminal attached call, signature on paired quality over the window instead of fewer wrong facts, confounders. Kept against the critic: the runs exceed 20 minutes because they are training, which AGENTS.md exempts; they need a launch note and the owner's word."
+  },
+  "decision": null,
+  "amended": "2026-12-09T09:24:01Z"
 }
