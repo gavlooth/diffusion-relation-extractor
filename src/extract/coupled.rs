@@ -520,20 +520,18 @@ pub(crate) fn refine(
         let previous = keep.previous_states(&keep_slots.iter().map(|slot| rows[slot.row].host.keep.state(slot.slot)).collect::<Vec<_>>());
         let groups = keep_slots.iter().map(|slot| slot.row).collect::<Vec<_>>();
         let read = keep.step(inputs.clone(), previous, &groups);
-        let values = Tensor::cat(vec![read.logits.clone(), read.state.clone()], 1).into_data().try_to_vec_as::<f32>()
-            .map_err(|error| format!("cannot read keep logits and states: {error}"))?;
-        let values = values.chunks_exact(CHAIN_FIELDS + KEEP_WIDTH);
-        let decisions = keep.keep_decisions(&read, &offered_masks, values.clone().map(|values| &values[..CHAIN_FIELDS]))?;
-        for (((slot, &offered), decision), values) in keep_slots.iter_mut().zip(&offered_masks).zip(decisions).zip(values) {
+        let mut keep_read = keep.read_call(&read, &offered_masks)?;
+        let decisions = std::mem::take(&mut keep_read.decisions);
+        for (index, ((slot, &offered), decision)) in keep_slots.iter_mut().zip(&offered_masks).zip(decisions).enumerate() {
             #[cfg(test)]
             {
-                slot.logits = std::array::from_fn(|field| slot.alone[field].map(|_| values[field]));
+                slot.logits = std::array::from_fn(|field| slot.alone[field].map(|_| keep_read.logits(index)[field]));
             }
             let previous_decisions = std::array::from_fn(|field| {
                 let bit = 1 << field;
                 if offered & bit == 0 { 0.0 } else if decision.kept & bit != 0 { 1.0 } else { -1.0 }
             });
-            rows[slot.row].host.keep.set(slot.slot, values[CHAIN_FIELDS..].into(), previous_decisions);
+            rows[slot.row].host.keep.set(slot.slot, keep_read.state(index).into(), previous_decisions);
             kept[slot.row][slot.slot] = decision.kept;
             slot.decision = decision;
         }

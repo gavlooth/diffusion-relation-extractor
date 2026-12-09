@@ -124,10 +124,10 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
             }
         }
         let read = network.step_with(Tensor::cat(inputs, 0), previous, others);
-        let values = read.logits.clone().into_data().to_vec::<f32>().expect("keep logits readback");
         let offered = present.iter().flat_map(|&trajectory| examples.calls(trajectory)[call].sets.iter().map(|sets| sets.offered)).collect::<Vec<_>>();
-        let decisions = network.keep_decisions(&read, &offered, values.chunks_exact(CHAIN_FIELDS))
-            .expect("keep decisions on the recorded draws");
+        let keep_read = network.read_call(&read, &offered).expect("keep decisions on the recorded draws");
+        let values = (0..offered.len()).flat_map(|slot| keep_read.logits(slot).to_vec()).collect::<Vec<_>>();
+        let decisions = keep_read.decisions;
         let mut start = 0;
         for (&trajectory, &rows) in present.iter().zip(&sizes) {
             let end = start + rows;

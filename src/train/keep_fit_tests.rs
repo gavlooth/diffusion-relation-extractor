@@ -118,10 +118,7 @@ fn keep_memory_cost_gpu() {
             "one_widening_seconds": one_seconds, "one_widening_peak_committed_bytes": one_peak, "timed_runs": 5}));
         let (step_seconds, step_peak) = measure(&plain, &mut || {
             let read = network.step(inputs.clone(), previous.clone(), &groups);
-            let values = Tensor::cat(vec![read.logits.clone(), read.state.clone()], 1).into_data()
-                .try_to_vec_as::<f32>().unwrap();
-            let logits = values.chunks_exact(CHAIN_FIELDS + KEEP_WIDTH).map(|row| &row[..CHAIN_FIELDS]);
-            let _ = network.keep_decisions(&read, &offered, logits).unwrap();
+            let _ = network.read_call(&read, &offered).unwrap();
         });
         println!("KEEP_MEMORY_COST {}", json!({"case": case, "part": "keep_call", "rows": documents, "slots": total, "tokens": tokens,
             "span_tokens": span_tokens, "hidden": hidden, "keep_inputs": width,

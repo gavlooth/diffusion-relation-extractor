@@ -1333,6 +1333,43 @@ fn keeping_stops_at_the_first_rejected_ranked_prefix_cpu() {
     assert_eq!(kept_prefix(&score([1.0,0.0,1.0])),0b00001);
 }
 
+/// The decisions of one forward and one readback (`read_call`) are those of the two-pass rule on
+/// random inputs and outputs, ties included: fields 1 and 2 share their output column, so their
+/// logits are equal on every row.
+#[test]
+fn one_readback_keep_decisions_equal_the_two_pass_decisions_cpu() {
+    use burn::tensor::Distribution;
+    let device=Device::cpu();
+    let hidden=4;
+    let rows=64;
+    let mut keep=KeepNetwork::new(hidden,false,&device);
+    let weight=Tensor::<2>::random([KEEP_WIDTH,CHAIN_FIELDS],Distribution::Normal(0.0,0.05),&device);
+    let shared=weight.clone().narrow(1,1,1);
+    let weight=Tensor::cat(vec![weight.clone().narrow(1,0,2),shared,weight.narrow(1,3,2)],1);
+    keep.decision_output.weight=Param::from_tensor(weight);
+    keep.decision_output.bias=Some(Param::from_tensor(float(vec![0.02,0.01,0.01,-0.01,0.0],[CHAIN_FIELDS],&device)));
+    keep.set_check_output.weight=Param::from_tensor(Tensor::random([KEEP_WIDTH,1],Distribution::Normal(0.0,0.05),&device));
+    let inputs=Tensor::<2>::random([rows,keep_input_width(hidden)],Distribution::Normal(0.0,1.0),&device);
+    let previous=Tensor::<2>::random([rows,KEEP_WIDTH],Distribution::Normal(0.0,1.0),&device);
+    let read=keep.step(inputs,previous,&(0..rows).map(|row|row/8).collect::<Vec<_>>());
+    let offered=(0..rows).map(|row|(row*7+3)%(1<<CHAIN_FIELDS)).collect::<Vec<_>>();
+    let logits=values(&read.logits);
+    let two_pass=keep.keep_decisions(&read,&offered,logits.chunks_exact(CHAIN_FIELDS)).unwrap();
+    let one=keep.read_call(&read,&offered).unwrap();
+    assert!(one.decisions.iter().any(|decision|decision.kept.count_ones()>1),"some slot keeps a set");
+    assert!(one.decisions.iter().any(|decision|decision.kept==0&&!decision.prefixes.is_empty()),"some slot rejects its prefixes");
+    for (row,(a,b)) in one.decisions.iter().zip(&two_pass).enumerate() {
+        assert_eq!((a.kept,a.chain),(b.kept,b.chain),"row {row}");
+        assert_eq!(a.prefixes.len(),b.prefixes.len(),"row {row}");
+        for (&(mask,logit),&(other_mask,other)) in a.prefixes.iter().zip(&b.prefixes) {
+            assert_eq!(mask,other_mask,"row {row}");
+            assert!((logit-other).abs()<1e-5,"row {row}: {logit} against {other}");
+        }
+        assert_eq!(one.logits(row),&logits[row*CHAIN_FIELDS..(row+1)*CHAIN_FIELDS]);
+    }
+    assert_eq!(one.state(3),&values(&read.state)[3*KEEP_WIDTH..4*KEEP_WIDTH]);
+}
+
 #[test]
 fn a_fresh_keep_network_keeps_nothing_cpu() {
     let device=Device::cpu();
