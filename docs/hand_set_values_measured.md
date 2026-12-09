@@ -196,3 +196,7 @@ Ordered by how much of the model or of the training a finding touches, then by h
 - **Per-source drop counts** for any document cap: the loader keeps one `skipped` map without sources; log skipped documents by stratum.
 - **Earliest bundle ≠ initial value.** For 261 tensors the earliest bundle is 7992 (11-23) and for 134 it is 2310 (10-16), so "stuck" there means no movement over the span since that save, not since initialisation. Where the code initial is known the row also shows "vs init". Two parameters have no bundle earlier than 10458 (`soft_mask_*.0`): the ω_s start is the code value (1e-6).
 - **Span of the longest comparison:** 2310 → 12424 updates for 134 tensors; for the 75 tensors introduced at v24 (11180) it is only 1,244 updates.
+
+## Reading of the relation soft-mask numbers (2026-12-09)
+
+The relation scale is not held down by its starting value. The endpoint scale started at the same raw value (−13.8) in the same optimizer group (rate 1e-2, outside the clip) and rose to raw −3.25 (0.037); the relation scale rose to raw −11.2 and is falling, and the relation evidence strength κ has fallen steadily from 0.69 to 0.15. Training is turning relation feedback down. Changing the starting value or the parameterisation would not fix this; what needs explaining is why feeding the guessed relation back does not lower the loss.
