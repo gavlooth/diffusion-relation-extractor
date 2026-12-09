@@ -133,24 +133,24 @@ The accepted or retained observations condition the ordinary content pass and it
 
 ## Extra adaptation — learned keep network (H165, owner 2026-12-08)
 
-**Architectural deviation from S2 Algorithm 3; an extra adaptation.** S2 Algorithm 3 keeps the proposals whose dependence δ is below a fixed threshold. Here a learned network decides which due fields a reverse call keeps. The owner's words, 2026-12-08: "why ... do we have a placeholder and not something trainalbe and per case tunable" and "you have to mark the mlp as an architectural derivation desicion". The deviation is marked at the network's definition (`crates/dre-relations/src/triplet_head.rs`, `KeepNetwork`) and at the keep rule (`src/reverse.rs`, `CoupledMarks::plan_commit`). Registration: [H165](../../experiments/ledger/H165-learned-keep-network.json).
+**Architectural deviation from S2 Algorithm 3; an extra adaptation.** S2 Algorithm 3 keeps the proposals whose dependence δ is below a fixed threshold. Here a learned network decides which of the offered fields a reverse call keeps; since H167 every eligible hidden field is offered. The owner's words, 2026-12-08: "why ... do we have a placeholder and not something trainalbe and per case tunable" and "you have to mark the mlp as an architectural derivation desicion". The deviation is marked at the network's definition (`crates/dre-relations/src/triplet_head.rs`, `KeepNetwork`) and at the keep rule (`src/reverse.rs`, `CoupledMarks::plan_commit`). Registration: [H165](../../experiments/ledger/H165-learned-keep-network.json).
 
 **What the network reads and gives.** Per slot and call, 530 inputs:
 - the slot's final hidden state (512), detached;
 - the call's next noise level;
-- per field: whether it is held, whether it is due with a drawn proposal, and the circuit's log probability of its drawn value alone (0 where it is not due);
-- the slot's count of due fields;
+- per field: whether it is held, whether it is offered with a drawn proposal, and the circuit's log probability of its drawn value alone (0 where it is not offered);
+- the slot's count of offered fields;
 - whether the slot's drawn relation is EMPTY.
 
 Two hidden layers of 512 units give one logit per field. A positive logit says the drawn value is more likely right than wrong.
 
-**The keep rule.** On an ordinary call a due field is kept when its logit is positive. Several fields of one slot may be kept together, and a call may keep none. A deferred field stays due with its stored reveal level. The last call keeps every due field, as before. The level still falls on every call, so the schedule stop is unchanged. Extraction and both own-trajectory training paths run the same rule (`src/extract/coupled.rs`, `refine`), so D6 holds.
+**The keep rule.** On an ordinary call an offered field is kept when its logit is positive. Several fields of one slot may be kept together, and a call may keep none. A deferred field stays hidden and is offered again at the next call. The last call keeps every remaining eligible field, as before; the next section says when it comes. Extraction and both own-trajectory training paths run the same rule (`src/extract/coupled.rs`, `refine`), so D6 holds.
 
-**Unchanged.** The forward corruption, the due schedule, the joint circuit draw, the last call, H163 revision and circuit-only output (D8). The network scores a drawn proposal; it emits no fact and no score of the output.
+**Unchanged.** The forward corruption, the joint circuit draw, the last call, H163 revision and circuit-only output (D8). The network scores a drawn proposal; it emits no fact and no score of the output.
 
 **Training.** Binary cross-entropy on the own-trajectory exposure calls of fully labelled documents, from detached inputs, so the loss reaches no other parameter. The labels:
 - joint within a slot: the fields the network keeps on a call are right only if, with the slot's held values, they agree together with one labelled fact; a deferred field is right only if it agrees together with them. A field right alone but wrong beside the kept ones is labelled wrong.
-- a due relation drawn EMPTY takes the objective's own target at that state: right when the placement gives the slot no fact, wrong when it gives one.
+- an offered relation drawn EMPTY takes the objective's own target at that state: right when the placement gives the slot no fact, wrong when it gives one.
 - a partly labelled document gives no example. Its right draws could be labelled and its wrong ones could not, and only judgements where both labels are possible keep a positive logit meaning more likely right than wrong.
 
 The network has its own parameter group at the gate head's rate (S2 Table 5, 10⁻³), without weight decay, outside the global clip. The attached terminal call is always a last call, so it adds no example.
@@ -167,24 +167,30 @@ The network has its own parameter group at the gate head's rate (S2 Table 5, 10�
 
 **Cost (H165 test 0, DGX Spark).** At 11 documents of 256 slots the decision pass takes 0.003 s and the loss with gradient 0.007 s, with a backing peak of 74 MB in a fresh process. The grouped dependence pass it removes takes 0.54 s there with a peak of 1.5 GB. On the hardest batches' shapes the two keep passes together take 1.3% to 36% of the removed pass.
 
+## Extra adaptation — fields wait for nothing, and a call that adds nothing is followed by the last call (H167, owner 2026-12-09)
+
+**Extra adaptation, not a necessary one; it replaces the stored reveal levels and the schedule stop of H113 (moved to History below).** The owner's words, 2026-12-09, in reply to a proposed side-by-side training comparison: "no dont do it, jesus, just build it and see if it mproves, you are going to circle and churn otherwise". The mechanism is built directly, with no switch. Registration: [H167](../../experiments/ledger/H167-fields-need-not-wait-for-a-stored-level.json).
+
+**Fields.** On every ordinary call every eligible hidden field with a drawn value is offered to the keep network (H165). Eligible means unsupplied, unrevealed and not an endpoint of a slot closed EMPTY; the endpoints of a slot whose drawn relation is EMPTY and a newborn's drawn-EMPTY relation are not offered on an ordinary call. Nothing waits for a level: no field carries a stored reveal level, and there is no due test.
+
+**Stop.** After an ordinary call that opened no slot, kept no field and accepted no revision, with a count law that asks for no further slot, the next call is the last. A trajectory also takes its last call at once when the count law opens no slot and no eligible field is hidden. The last call is a fresh joint draw from the unchanged state that keeps every remaining eligible field and opens no slot. The call ceiling (320) is the safety limit and behaves as before: its call opens the count law's whole tail cut and is the last. Whether the last call is the next one is a decoder choice, as in H113 (S2 Algorithm 3 completes at k = M and does not say when).
+
+**Unchanged.** The level clock that feeds the count law and births (including its halving, a cost setting in `../hand_set_values_measured.md`), the opening rule and its cap, the forward corruption and its 1/t weight, the keep network's acceptance of drawn values, H163 revision, the circuit and circuit-only output (D8). The forward corruption still decides which fields a training row shows (`Survivor.reveal`); own-trajectory exposure runs the same shared path, so it follows the same rule and stop, and an own row whose exposure stopped runs the attached last call exactly once.
+
+**Keep network inputs.** The per-field flag and the count of fields keep their width and now mean "hidden and offered", so a bundle trained under waiting loads without migration. The bundle's policy names are unchanged for that reason.
+
+**Reports.** Per call: fields hidden, fields offered, fields kept (`committed`), and whether the call added nothing (`nothing_added`); trajectories ended by the stop (`natural_stops`, of them `nothing_hidden_stops` on a call with no eligible field hidden), by the ceiling (`call_caps`) and by capacity. `OpeningTrace.last` replaces the stored-level fields. D9 first, growth-free and last-call readouts are unchanged.
+
+**Cost (H167 test 0, DGX Spark).** At 11 documents of 256 slots the per-mark score pass takes 0.075 s at one mark per slot and 0.333 s at five (peak 1.4 GB and 2.2 GB); the keep decision and its loss with gradient add 0.011 s. The saved H165 trace's due-only marks need about two layers of the score pass on average (0.14 s) and at most three (0.20 s) by marks per slot; the worst case is the same five layers in either build. On that trace the stop alone gives 4.0% fewer calls per document (716 to 687) at the same states.
+
+**Properties.** D5 (a variable number of calls up to the accepted cap), D6 (the shared path), D9 and D2 are kept. No property is removed in the lead's reading; if the owner reads D5's "visibility progresses toward a clearer answer" as requiring a falling schedule, the plain sentence is: "Extraction no longer follows a falling noise level for its fields; a document takes its last call after a call that opens nothing, keeps nothing and revises nothing, still under the cap of 320 you accepted on 2026-11-24."
+
 ## Adaptations adopted on `slots-born` 2026-11-27 (lead, under the owner's autonomy rule; H110, H112, H113)
 
 Adopted by the lead's merge decision from H113 tier 3 (`../../experiments/ledger/H113-forward-schedule-stop-with-stored-reveal-levels.json`, `decision.lead_merge_decision`), not by the owner. Labels as the critics set them:
 
 - **Reveal order (H110, superseded by H139): our own design, corrected.** Neither S1 nor S2 has held fields competing with proposals. H110 read δ on the draw's condition, ranked held fields with the selected marks, and re-masked held fields only for a committing candidate.
 - **Level-conditioned count baseline (H112): the exact posterior of the forward process.** NegBin(k + n, t·μ0/(k + μ0)) replaces the level-blind p_H062(C = n̂ + m).
-- **One lifetime per newborn slot (H113): a training/extraction mismatch removed.** Extraction drew τ per field; training shares one τ per slot. Extraction now draws one τ per slot too, so the newborn joint law matches.
-- **Stored reveal levels, persistent dueness and the schedule stop (H113).** Each field carries r = τ(1 − u) and is due once the next level reaches r, staying due until it commits. The trajectory stops when c* = 0 and level/2 is at or below every hidden level. The last call (level 0) commits every hidden field from one joint draw. This replaces the coins, the U < 1/2 decision and FUTILITY_PATIENCE. S2 Algorithm 3 completes the block at k = M, but the timing rule is this design's own.
-- **Keeping the level on re-mask (H113): an extra adaptation, not a necessary one.**
-
-Evidence: H113 tier 3, 4 disjoint documents with gold on, package minus parent:
-- terminal_realized_field_share −0.394 [−0.486, −0.283];
-- last-call F1 −0.015 [−0.093, 0.038];
-- re-matched gold log p −0.80 [−1.81, 0.18];
-- capacity_deficit +8.8 [6.1, 11.4];
-- seconds −24.9 [−29.6, −19.5].
-
-Tier 2 on 5 seen documents gave a share of −0.428 [−0.500, −0.337], and every trajectory ended on the schedule. No quality gain is shown.
 
 Open items:
 - the count residual must be trained under the new baseline, which needs the owner's go; until then bundles are reset (see `../slots_born_design.md` §7);
@@ -207,6 +213,23 @@ Measured result on 2026-11-11 (production mean, 216 validation documents): gold 
 ### Planning corrections (2026-11-11)
 
 The first restoration draft added requirements the owner had not set: simultaneous statistically significant F1 and likelihood gains at every validation, and a monotonically rising likelihood while the target set shrank. Those are replaced by paired utility measurements on fixed targets, without weakening the owner's soft-mask, revision, slot-communication or circuit-output requirements. Other corrected assumptions: document averaging is not `1/t` weighting; endpoint joint masses need normalization before entropy; averaged weights do not imply matching optimizer moments; an initially zero interaction path is not working communication; a production continuation is not automatically a matched comparison. The automatic 192-update comparison is withdrawn from the plan. These are corrections to the draft, not approved departures from the owner contract.
+
+## History — stored reveal levels, persistent dueness and the schedule stop (H113, superseded by H167, 2026-12-09)
+
+Adopted by the lead's merge decision from H113 tier 3 (`../../experiments/ledger/H113-forward-schedule-stop-with-stored-reveal-levels.json`, `decision.lead_merge_decision`). Replaced by the section "fields wait for nothing" above.
+
+- **One lifetime per newborn slot (H113): a training/extraction mismatch removed.** Extraction drew τ per field; training shares one τ per slot. Extraction now draws one τ per slot too, so the newborn joint law matches.
+- **Stored reveal levels, persistent dueness and the schedule stop (H113).** Each field carries r = τ(1 − u) and is due once the next level reaches r, staying due until it commits. The trajectory stops when c* = 0 and level/2 is at or below every hidden level. The last call (level 0) commits every hidden field from one joint draw. This replaces the coins, the U < 1/2 decision and FUTILITY_PATIENCE. S2 Algorithm 3 completes the block at k = M, but the timing rule is this design's own.
+- **Keeping the level on re-mask (H113): an extra adaptation, not a necessary one.**
+
+Evidence: H113 tier 3, 4 disjoint documents with gold on, package minus parent:
+- terminal_realized_field_share −0.394 [−0.486, −0.283];
+- last-call F1 −0.015 [−0.093, 0.038];
+- re-matched gold log p −0.80 [−1.81, 0.18];
+- capacity_deficit +8.8 [6.1, 11.4];
+- seconds −24.9 [−29.6, −19.5].
+
+Tier 2 on 5 seen documents gave a share of −0.428 [−0.500, −0.337], and every trajectory ended on the schedule. No quality gain is shown.
 
 ## History — baseline design chosen 2026-11-11
 
