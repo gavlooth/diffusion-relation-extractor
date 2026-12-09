@@ -10,9 +10,10 @@ pub(super) const BANDIT_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v22";
 pub(super) const FIELDWISE_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v21";
-/// The keep network (H165): no earlier model holds it, so every warm start adds it fresh, with
-/// new parameter IDs and no Adam state.
-pub(super) const KEEP_PARAMETERS: [&str; 6] = [
+/// The memory-less keep network of H165 (v24): the identity whose bundles hold `MEMORYLESS_KEEP_PARAMETERS`.
+pub(super) const MEMORYLESS_KEEP_MODEL: &str =
+    "multilingual_semantic_relation_soft_masked_slots_born_s1024_v24";
+const MEMORYLESS_KEEP_PARAMETERS: [&str; 6] = [
     "denoiser.keep_network.first.weight",
     "denoiser.keep_network.first.bias",
     "denoiser.keep_network.second.weight",
@@ -20,10 +21,47 @@ pub(super) const KEEP_PARAMETERS: [&str; 6] = [
     "denoiser.keep_network.output.weight",
     "denoiser.keep_network.output.bias",
 ];
+/// The keep network with a recurrent state per slot (H168): no earlier model holds it, so every
+/// warm start adds it fresh, with new parameter IDs and no Adam state.
+pub(super) const KEEP_PARAMETERS: [&str; 32] = [
+    "denoiser.keep_network.slot_norm.gamma",
+    "denoiser.keep_network.relation_norm.gamma",
+    "denoiser.keep_network.subject_norm.gamma",
+    "denoiser.keep_network.object_norm.gamma",
+    "denoiser.keep_network.product_norm.gamma",
+    "denoiser.keep_network.difference_norm.gamma",
+    "denoiser.keep_network.scalar_norm.gamma",
+    "denoiser.keep_network.scalar_widen.weight",
+    "denoiser.keep_network.scalar_widen.bias",
+    "denoiser.keep_network.digest_first.weight",
+    "denoiser.keep_network.digest_first.bias",
+    "denoiser.keep_network.digest_second.weight",
+    "denoiser.keep_network.digest_second.bias",
+    "denoiser.keep_network.memory.update_gate.input_transform.weight",
+    "denoiser.keep_network.memory.update_gate.input_transform.bias",
+    "denoiser.keep_network.memory.update_gate.hidden_transform.weight",
+    "denoiser.keep_network.memory.update_gate.hidden_transform.bias",
+    "denoiser.keep_network.memory.reset_gate.input_transform.weight",
+    "denoiser.keep_network.memory.reset_gate.input_transform.bias",
+    "denoiser.keep_network.memory.reset_gate.hidden_transform.weight",
+    "denoiser.keep_network.memory.reset_gate.hidden_transform.bias",
+    "denoiser.keep_network.memory.new_gate.input_transform.weight",
+    "denoiser.keep_network.memory.new_gate.input_transform.bias",
+    "denoiser.keep_network.memory.new_gate.hidden_transform.weight",
+    "denoiser.keep_network.memory.new_gate.hidden_transform.bias",
+    "denoiser.keep_network.initial",
+    "denoiser.keep_network.decision_first.weight",
+    "denoiser.keep_network.decision_first.bias",
+    "denoiser.keep_network.decision_second.weight",
+    "denoiser.keep_network.decision_second.bias",
+    "denoiser.keep_network.decision_output.weight",
+    "denoiser.keep_network.decision_output.bias",
+];
 
 /// The parameters an earlier model's warm start drops; `None` for any other source.
 pub(super) fn retired_parameters(model: Option<&str>) -> Option<&'static [&'static str]> {
     match model {
+        Some(MEMORYLESS_KEEP_MODEL) => Some(&MEMORYLESS_KEEP_PARAMETERS),
         Some(CIRCUIT_REVISION_MODEL) => Some(&[]),
         Some(BANDIT_MODEL) => Some(&[
             "denoiser.revision_in.weight",

@@ -1454,10 +1454,26 @@ mod tests {
         assert!(config["guidance"].get("dependence_threshold").is_none());
         // The fresh keep network keeps nothing on an ordinary call: its output layer starts at zero.
         let (weights, _, _) = load_owned(&target.join(WEIGHTS_FILE));
-        for name in ["denoiser.keep_network.output.weight", "denoiser.keep_network.output.bias"] {
+        for name in ["denoiser.keep_network.decision_output.weight", "denoiser.keep_network.decision_output.bias"] {
             let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
             assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
         }
+        // Every new keep tensor has a fresh ID and no Adam entry; every retired one has none left.
+        let new_ids = weights.iter().filter(|tensor| revision::KEEP_PARAMETERS.contains(&tensor.name.as_str()))
+            .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
+        assert_eq!(new_ids.len(), revision::KEEP_PARAMETERS.len());
+        let target_adam = AdamState::read(&target.join(OPTIMIZER_FILE)).unwrap();
+        let held = target_adam.paths.keys().filter_map(|key| key.parse::<u64>().ok()).collect::<BTreeSet<_>>();
+        assert!(held.is_disjoint(&new_ids), "a fresh keep tensor has no Adam state");
+        for name in retired_names {
+            assert!(weights.iter().all(|tensor| tensor.name != *name || revision::KEEP_PARAMETERS.contains(name)),
+                "retired tensor {name} is gone");
+        }
+    }
+
+    #[test]
+    fn migrate_memoryless_keep_network_is_replaced_and_everything_else_is_untouched_cpu() {
+        check_warm_start(revision::MEMORYLESS_KEEP_MODEL);
     }
 
     #[test]

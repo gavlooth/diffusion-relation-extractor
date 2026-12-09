@@ -14,7 +14,8 @@ pub const NO_RELATION:&str="NO_RELATION";
 /// v20: add a single Multi-Subspace Grassmann Flow layer after graph_final to measure contribution.
 /// v23: held revision is proposed and scored under the same circuit conditional.
 /// v24: a learned keep network decides which offered fields a reverse call keeps (H165).
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v24";
+/// v25: the keep network carries a recurrent state per slot and reads the drawn relation, the drawn spans' source states and the duplicate count (H168).
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v25";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// Only the hidden fields of forward survivors receive the inverse-noise weight.
@@ -46,10 +47,11 @@ pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_f
 /// Nested whole-fact deletion at level t, then independent masking of a survivor's fields.
 pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
 /// Count-law openings on a decreasing level, one normalized joint draw over the materialized
-/// slots with local revisable EMPTY and circuit revision; the keep network keeps or defers each
-/// hidden field of an ordinary call, a call that adds nothing is followed by the last call, and
-/// the last call keeps every remaining eligible field.
-pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_unit_temperature_circuit_revision_learned_keep_v5";
+/// slots with local revisable EMPTY and circuit revision; the keep network, with a recurrent
+/// state per slot of the trajectory, keeps or defers each hidden field of an ordinary call, a
+/// call that adds nothing is followed by the last call, and the last call keeps every remaining
+/// eligible field.
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_unit_temperature_circuit_revision_learned_keep_with_slot_memory_v6";
 /// Source-ordered prefix diffusion (H125): gold facts are sorted canonically by minimum alias
 /// source span coordinates and paired with descending order-statistic lifetimes τ_(0) ≥ … ≥ τ_(F-1),
 /// so forward survivors are always the source-ordered prefix and newborn/hidden slots take remaining
