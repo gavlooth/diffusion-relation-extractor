@@ -1,41 +1,5 @@
 use super::*;
 
-/// The earlier polynomial integral evaluated by a Gauss–Legendre rule of exact order.
-fn link_f1_quadrature(probabilities: &[f64]) -> Vec<f64> {
-    let rule = gauss_legendre(probabilities.len().max(1));
-    let empty = probabilities.iter().map(|&p| 1.0 - p).product();
-    let scores = (1..=probabilities.len()).map(|size| {
-        rule.iter().map(|&(x, weight)| {
-            let factor = |p: f64| 1.0 - p + p * x;
-            let mass: f64 = probabilities.iter().copied().map(factor).product();
-            let included: f64 = probabilities[..size].iter().map(|&p| p / factor(p)).sum();
-            weight * 2.0 * x.powi(size as i32) * mass * included
-        }).sum()
-    });
-    std::iter::once(empty).chain(scores).collect()
-}
-
-#[test]
-fn wave5b_link_f1_poisson_binomial_matches_exact_quadrature_cpu() {
-    let cases: &[&[f64]] = &[
-        &[], &[0.0], &[1.0], &[0.5], &[1.0, 0.5], &[0.0, 0.0, 0.0],
-        &[1.0, 1.0, 1.0], &[1.0, 0.7, 0.5, 0.1, 0.0],
-        &[0.999_999_9, 0.52, 0.5, 0.48, 0.000_000_1],
-    ];
-    for probabilities in cases {
-        let actual = link_f1_by_size(probabilities);
-        let expected = link_f1_quadrature(probabilities);
-        for (size, (a, e)) in actual.into_iter().zip(expected).enumerate() {
-            assert!((a - e).abs() < 3e-14, "{probabilities:?} size {size}: {a} != {e}");
-        }
-    }
-    assert_eq!(decided_links(&[]), 0);
-    assert_eq!(decided_links(&[0.0]), 0);
-    assert_eq!(decided_links(&[1.0]), 1);
-    assert_eq!(decided_links(&[0.5]), 0, "empty wins its exact tie");
-    assert_eq!(decided_links(&[1.0, 0.5]), 1, "the smaller nonempty decision wins its exact tie");
-}
-
 fn mention(text: &str, tokens: (usize, usize), bytes: (usize, usize)) -> LinkMention {
     LinkMention {row:0,document:0,token_start:tokens.0,token_end:tokens.1,
         byte_start:bytes.0,byte_end:bytes.1,text:text.into()}

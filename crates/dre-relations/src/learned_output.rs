@@ -123,23 +123,6 @@ pub fn binary_bce(logits:Tensor<1>,targets:&KnownBinaryTargets)->Tensor<1> {
     if prepared.count==0 {zero_loss(logits)}else{prepared.bce(prepared.select_logits(logits))}
 }
 
-/// Component IDs are the smallest original node index, independent of edge order or orientation.
-pub fn connected_components(nodes:usize,edges:impl IntoIterator<Item=(usize,usize)>)->Vec<usize> {
-    fn root(parent:&mut[usize],mut node:usize)->usize {
-        while parent[node]!=node {parent[node]=parent[parent[node]];node=parent[node];}node
-    }
-    let mut parent=(0..nodes).collect::<Vec<_>>();let mut size=vec![1usize;nodes];
-    for (left,right) in edges {
-        assert!(left<nodes&&right<nodes,"link endpoint outside nodes");
-        let mut a=root(&mut parent,left);let mut b=root(&mut parent,right);if a==b {continue;}
-        if size[a]<size[b] {std::mem::swap(&mut a,&mut b);}
-        parent[b]=a;size[a]+=size[b];
-    }
-    let mut minimum=vec![usize::MAX;nodes];
-    for node in 0..nodes {let group=root(&mut parent,node);minimum[group]=minimum[group].min(node);}
-    (0..nodes).map(|node|minimum[root(&mut parent,node)]).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,11 +166,6 @@ mod tests {
         assert_eq!(host(&loss),vec![0.0]);
         let anchor=Tensor::<1>::ones([1],&device).require_grad();
         let gradients=(loss+anchor.sum()).backward();assert!(unknown.grad(&gradients).is_none());
-    }
-    #[test]
-    fn exp004_link_components_are_transitive_and_order_independent() {
-        assert_eq!(connected_components(5,[(2,1),(3,2)]),vec![0,1,1,1,4]);
-        assert_eq!(connected_components(5,[(2,3),(1,2),(3,1)]),vec![0,1,1,1,4]);
     }
     #[test]
     fn wave5b_learned_output_keeps_three_rows_and_mixed_gradients_cpu() {

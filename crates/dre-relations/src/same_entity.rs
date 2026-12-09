@@ -7,7 +7,7 @@
 //! interior representation (zero for one/two-token mentions), losing interior token order.
 //! a_m   = [h_start ; h_end ; mean_{start < t < end−1} h_t]            interior mean (0 for 1–2 token mentions)
 //! x_ij  = [a_i + a_j ; |a_i − a_j| ; a_i ⊙ a_j ; g_ij ; p_i + p_j ; |p_i − p_j| ; p_i ⊙ p_j]
-//! ℓ_ij  = W_o · MLP(x_ij),   links of a document = the expected-F1 set of the pairs' sigmoid(ℓ_ij)
+//! ℓ_ij  = W_o · MLP(x_ij),   link probability of the pair = sigmoid(ℓ_ij)
 //! ```
 //!
 //! `g_ij` contains exact and folded text match, trigram Jaccard, acronym match, token gap, token and
@@ -16,9 +16,8 @@
 //! on the GPU and are symmetric under swapping the mentions.
 //! Simplification R21 (design choice): these lexical and overlap features are inputs to the learned linker.
 //! Only requested pairs are scored in fixed tiles of `pair_chunk` pairs.
-//!
-//! Predicted links are grouped into entities as connected components; each entity keeps the original byte spans
-//! of its mentions, so no source offset is changed.
+//! Extraction groups the link probabilities into entities (`cluster_mentions` in `src/extract.rs`); each entity
+//! keeps the original byte spans of its mentions, so no source offset is changed.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -29,7 +28,7 @@ use burn::tensor::TensorData;
 
 use crate::learned_output::{
     KnownBinaryTargets, LEARNED_OUTPUT_CHUNK, LEARNED_OUTPUT_WIDTH, LearnedOutputMlp, binary_bce, binary_output_logits,
-    connected_components, symmetric_features,
+    symmetric_features,
 };
 use crate::plan::{DISTANCE_BUCKETS, distance_bucket};
 #[path = "same_entity_features.rs"]
@@ -604,138 +603,6 @@ impl SameEntityLinker {
     }
 }
 
-/// One linked entity: its mentions (ascending indices into the batch) and their unchanged byte spans.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkedEntity {
-    pub row: usize,
-    pub document: usize,
-    pub mentions: Vec<usize>,
-    pub byte_spans: Vec<(usize, usize)>,
-}
-
-/// Entity grouping of all mentions of a batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkedEntities {
-    /// Entity index of each mention.
-    pub entity_of_mention: Vec<usize>,
-    /// Entities ordered by `(row, document, smallest mention index)`.
-    pub entities: Vec<LinkedEntity>,
-}
-
-/// Simplification R22 (design choice): this exact calculation assumes independent pairwise links, which pairwise BCE does not establish; transitive closure can connect a pair without a selected direct edge.
-/// The number of decided links among one document's pairs, `probabilities` sorted descending: the
-/// decision is derived from the probabilities by the exact expected-F1 rule (the owner's rule of
-/// 2026-11-19 for inclusion, applied to links), with no threshold. Each pair is scored and trained
-/// alone (`link_targets`); using independent Bernoulli links is a decision surrogate, not a
-/// joint law established by that training. Under this assumption an F1-optimal set holds the most
-/// probable pairs (Lewis 1995, the probability ranking principle for F), so only its size k is chosen. With A the true links among the k and
-/// B the rest, E[F1_k] = E[2A / (k + A + B)] for k ≥ 1, and 1/(k + s) = ∫₀¹ x^{k+s−1} dx gives
-/// E[F1_k] = 2 ∫₀¹ x^k G(x) Σ_{i<k} p_i / (1 − p_i + p_i x) dx, G(x) = Π_i (1 − p_i + p_i x).
-/// The count law evaluates the integral by adding each coefficient's contribution to its decision size.
-/// E[F1_0] = P(no true link) = G(0): an empty decision against no true link scores 1, as in the
-/// inclusion decision (`extract::decision`). Ties keep the smaller k.
-pub fn decided_links(probabilities: &[f64]) -> usize {
-    let scores=link_f1_by_size(probabilities);
-    (0..scores.len()).fold(0,|best,k|if scores[k]>scores[best] {k}else{best})
-}
-
-fn link_f1_by_size(probabilities:&[f64])->Vec<f64>{
-    let n=probabilities.len();
-    let mut count=vec![0.0;n+1];
-    count[0]=1.0;
-    for (i,&p) in probabilities.iter().enumerate() {
-        for size in (1..=i+1).rev() {count[size]=count[size]*(1.0-p)+count[size-1]*p;}
-        count[0]*=1.0-p;
-    }
-    let mut scores=Vec::with_capacity(n+1);
-    scores.push(count[0]);
-    let mut included=vec![0.0;n+1];
-    for (i,&p) in probabilities.iter().enumerate() {
-        // Divide the total-count polynomial by this Bernoulli factor. Use the
-        // larger coefficient as denominator so each recurrence has gain <= 1.
-        if p>0.0 {
-            let absent=1.0-p;
-            let mut previous=0.0;
-            if absent>=p {
-                for size in 1..=n {
-                    previous=((count[size-1]-p*previous)/absent).max(0.0);
-                    included[size]+=p*previous;
-                }
-            }else{
-                for size in (1..=n).rev() {
-                    previous=((count[size]-absent*previous)/p).max(0.0);
-                    included[size]+=p*previous;
-                }
-            }
-        }
-        let k=i+1;
-        scores.push((1..=n).map(|size|2.0*included[size]/(k+size) as f64).sum());
-    }
-    scores
-}
-
-/// Gauss–Legendre nodes and weights of `n` points on [0, 1] (Newton on P_n from the
-/// cos(π(i + 3/4)/(n + 1/2)) start).
-#[cfg(test)]
-fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
-    (0..n).map(|i| {
-        let mut z = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
-        // The cosine seed converges in a few steps. Fail explicitly if floating-point
-        // arithmetic stalls rather than leaving extraction in an unending loop.
-        for _ in 0..64 {
-            let (mut current, mut previous) = (1.0, 0.0);
-            for j in 1..=n {
-                (current, previous) = (((2 * j - 1) as f64 * z * current - (j - 1) as f64 * previous) / j as f64, current);
-            }
-            let derivative = n as f64 * (z * current - previous) / (z * z - 1.0);
-            let step = current / derivative;
-            z -= step;
-            if step.abs() < 1e-15 {
-                return ((1.0 - z) / 2.0, 1.0 / ((1.0 - z * z) * derivative * derivative));
-            }
-        }
-        panic!("Gauss–Legendre root {i} of degree {n} did not converge");
-    }).collect()
-}
-
-/// Connected components of the decided links: per document, the `decided_links` most probable
-/// pairs. A mention without a link is its own entity.
-pub fn link_groups(batch: &LinkBatch, probabilities: &[f32]) -> LinkedEntities {
-    assert_eq!(probabilities.len(), batch.pair_count(), "one probability per pair");
-    let count = batch.mentions.len();
-    let mut documents = BTreeMap::<(usize, usize), Vec<usize>>::new();
-    for (index, &(first, _)) in batch.pairs.iter().enumerate() {
-        documents.entry((batch.mentions[first].row, batch.mentions[first].document)).or_default().push(index);
-    }
-    let mut links = Vec::new();
-    for mut pairs in documents.into_values() {
-        pairs.sort_by(|&a, &b| probabilities[b].total_cmp(&probabilities[a]).then(a.cmp(&b)));
-        let decided = decided_links(&pairs.iter().map(|&index| f64::from(probabilities[index])).collect::<Vec<_>>());
-        links.extend(pairs[..decided].iter().map(|&index| batch.pairs[index]));
-    }
-    // Simplification R22 (continued): selected pair edges become entity identity by transitive
-    // closure; components can merge mentions without a selected direct edge between them.
-    let component = connected_components(count, links.into_iter());
-    let mut order: Vec<usize> = (0..count).collect();
-    order.sort_by_key(|&index| (batch.mentions[index].row, batch.mentions[index].document, index));
-    let mut entity_of_component = vec![usize::MAX; count];
-    let mut entity_of_mention = vec![0; count];
-    let mut entities: Vec<LinkedEntity> = Vec::new();
-    for index in order {
-        let mention = &batch.mentions[index];
-        let group = component[index];
-        if entity_of_component[group] == usize::MAX {
-            entity_of_component[group] = entities.len();
-            entities.push(LinkedEntity { row: mention.row, document: mention.document, mentions: Vec::new(), byte_spans: Vec::new() });
-        }
-        let entity = entity_of_component[group];
-        entity_of_mention[index] = entity;
-        entities[entity].mentions.push(index);
-        entities[entity].byte_spans.push((mention.byte_start, mention.byte_end));
-    }
-    LinkedEntities { entity_of_mention, entities }
-}
-
 #[cfg(test)]
 #[path = "same_entity_tests.rs"]
 mod wave5b_tests;
@@ -743,20 +610,6 @@ mod wave5b_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn large_gauss_legendre_rules_integrate_polynomials() {
-        for n in [70, 71, 256] {
-            let rule = gauss_legendre(n);
-            assert_eq!(rule.len(), n);
-            assert!(rule.iter().all(|&(node, weight)| node > 0.0 && node < 1.0 && weight > 0.0 && weight.is_finite()));
-            assert!(rule.windows(2).all(|pair| pair[0].0 < pair[1].0));
-            for power in [0, 1, 5, 2 * n as i32 - 1] {
-                let integrated: f64 = rule.iter().map(|&(node, weight)| weight * node.powi(power)).sum();
-                assert!((integrated - 1.0 / f64::from(power + 1)).abs() < 1e-12, "{n}, {power}: {integrated}");
-            }
-        }
-    }
 
     fn mention(row: usize, document: usize, tokens: (usize, usize), bytes: (usize, usize), text: &str) -> LinkMention {
         LinkMention {
@@ -1115,61 +968,6 @@ mod tests {
         let gradients = target.sum().backward();
         assert_eq!(source.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(),
             vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn exp004_same_entity_groups_are_transitive_and_keep_byte_spans() {
-        let mentions = vec![
-            mention(0, 0, (0, 1), (0, 5), "Alice"),
-            mention(0, 0, (2, 3), (10, 15), "Alice"),
-            mention(0, 1, (5, 6), (30, 33), "Bob"),
-            mention(0, 0, (3, 4), (20, 23), "she"),
-            mention(0, 0, (4, 5), (25, 28), "Eve"),
-            mention(1, 0, (0, 1), (0, 5), "Alice"),
-        ];
-        let batch = LinkBatch::within_documents(mentions).unwrap();
-        assert_eq!(batch.pairs(), [(0, 1), (0, 3), (0, 4), (1, 3), (1, 4), (3, 4)]);
-        // Sorted 0.9 (0–1), 0.8 (1–3), 0.3, 0.2, 0.1, 0.05: E[F1_k] for k = 0..6 is 0.0096, 0.5534,
-        // 0.7804, 0.7323, 0.6739, 0.6078, 0.5470 (enumeration), so 0–1 and 1–3 are the links and
-        // 0–3 is not: 3 still joins 0 through 1. Eve stays alone.
-        let groups = link_groups(&batch, &[0.9, 0.1, 0.2, 0.8, 0.05, 0.3]);
-        assert_eq!(groups.entity_of_mention, [0, 0, 2, 0, 1, 3]);
-        assert_eq!(
-            groups.entities,
-            [
-                LinkedEntity { row: 0, document: 0, mentions: vec![0, 1, 3], byte_spans: vec![(0, 5), (10, 15), (20, 23)] },
-                LinkedEntity { row: 0, document: 0, mentions: vec![4], byte_spans: vec![(25, 28)] },
-                LinkedEntity { row: 0, document: 1, mentions: vec![2], byte_spans: vec![(30, 33)] },
-                LinkedEntity { row: 1, document: 0, mentions: vec![5], byte_spans: vec![(0, 5)] },
-            ]
-        );
-        let none = link_groups(&batch, &[0.0; 6]);
-        assert_eq!(none.entities.len(), 6);
-    }
-    /// The decided links against enumeration: over every outcome of independent links and every
-    /// subset of pairs, no subset has a higher expected F1 than the decided top-k, whose expected F1
-    /// the quadrature gives exactly.
-    #[test]
-    fn decided_links_maximise_expected_f1() {
-        let expected = |p: &[f64], chosen: u32| (0..1u32 << p.len()).map(|truth| {
-            let mass = (0..p.len()).map(|i| if truth >> i & 1 == 1 { p[i] } else { 1.0 - p[i] }).product::<f64>();
-            let (both, decided, true_links) = ((truth & chosen).count_ones(), chosen.count_ones(), truth.count_ones());
-            mass * if decided + true_links == 0 { 1.0 } else { 2.0 * both as f64 / (decided + true_links) as f64 }
-        }).sum::<f64>();
-        let mut seed = 7u64;
-        let mut uniform = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 11) as f64 / (1u64 << 53) as f64 };
-        for n in 1..=7 {
-            for _ in 0..20 {
-                let mut p = (0..n).map(|_| uniform().powi(2)).collect::<Vec<_>>();
-                p.sort_by(|a, b| b.total_cmp(a));
-                let k = decided_links(&p);
-                let best = (0..1u32 << n).map(|chosen| expected(&p, chosen)).fold(f64::NEG_INFINITY, f64::max);
-                let top = expected(&p, (1u32 << k) - 1);
-                assert!((top - best).abs() < 1e-12, "n {n} {p:?}: top-{k} {top} vs best {best}");
-            }
-        }
-        assert_eq!(decided_links(&[0.9, 0.8, 0.3, 0.2, 0.1, 0.05]), 2);
-        assert_eq!(decided_links(&[]), 0);
     }
 
     #[test]
