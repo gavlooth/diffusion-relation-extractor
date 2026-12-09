@@ -1,9 +1,9 @@
 {
   "id": "H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw",
   "created": "2026-12-09T16:50:00Z",
-  "status": "registered",
+  "status": "approved",
   "claim": "With a fixed label (H169) the keep network of H168 beats the label base rates only slightly on its own trajectories (0.594 against 0.673) and its kept sets are right together 49% of the time on three documents, against 60.5% for the memory-less network, which read its scalar inputs raw. H168 put a per-row RMS normalisation on the 37 scalar inputs, which are of different kinds: one log probability at its floor of -87 shrinks an active 0/1 flag to about 0.07 and turns absolute log probabilities into ratios to a changing size. It also lost the flag that the drawn relation is EMPTY, normalises the span product and difference blocks by their own size, and reads only the probability of each drawn value alone, never whether the drawn values go together. Giving each kind of input its own scale and the network the circuit's own measure of whether the drawn fields go together lets it tell right from wrong draws better: the loss on identical recorded calls falls, and kept sets are right together more often at no loss of right sets.",
-  "mechanism": "CHANGE OF THE KEEP NETWORK'S INPUT LAYER AND INPUTS ONLY (extra adaptation of H165/H168; the GRU, the decision layers, the label of H169, the keep rule, the last call and extraction are unchanged; no property D1-D10 is touched: the inputs are detached and the network emits no fact and no score of the output). Owner, 2026-12-09: the network not converging means it \"isn't the correct network or it doesnt get teh correct features\"; \"why don't we project them up ?\". (1) The per-row RMS normalisation of the scalar block (scalar_norm) is removed. Each scalar passes through a fixed transform with no constant chosen by hand and no stored statistic: 0/1 flags, the -1/0/+1 previous decisions and the noise level stay as they are; each log probability lp is read as the pair (exp(lp), ln(1 + |lp|)), so the floor of -87 becomes 4.48 and probabilities near 1 stay resolved; entropies and counts are read as ln(1 + x) (counts and lengths already are). (2) Each kind is widened by its own layers before the digest, so no kind sets the size of another: flags and previous decisions; log probabilities of the drawn values; entropies and largest probabilities of the marginals; lengths, distance, counts and the noise level. Each kind: two GELU layers to 256 units (sized by judgement, generously: the widest kind has 22 inputs). (3) The flag that the drawn relation is EMPTY returns (H165 had it). (4) The span product and absolute difference are computed inside the network from the normalised subject and object vectors and are not normalised again, so their size carries meaning; a slot without both spans gives zeros as today. (5) New input, if the cost test admits it: for each slot with two or more offered fields, the circuit's log probability of the offered drawn values together given the held values, and its difference from the sum of the log probabilities of each drawn value alone (how much the circuit says the drawn fields go together), read through the same transform as other log probabilities, the difference as sign and ln(1 + |x|). (6) keep_loss is written as -log_sigmoid((2 label - 1) logit) summed over known fields, the same function with the right derivative at a logit of exactly zero, where every fresh network starts (today clamp and abs give 1 - label instead of 0.5 - label). The output layer stays zero at the start, so a fresh network keeps nothing. Model identity v26; convert_bundle migrate from v25 replaces the keep network only, as the v24 to v25 migration did.",
+  "mechanism": "CHANGE OF THE KEEP NETWORK'S INPUT LAYER AND INPUTS ONLY (extra adaptation of H165/H168; the GRU, the decision layers, the label of H169, the keep rule, the last call and extraction are unchanged; no property D1-D10 is touched: the inputs are detached and the network emits no fact and no score of the output). Owner, 2026-12-09: the network not converging means it \"isn't the correct network or it doesnt get teh correct features\"; \"why don't we project them up ?\". (1) The per-row RMS normalisation of the scalar block (scalar_norm) is removed. Each scalar passes through a fixed transform with no constant chosen by hand and no stored statistic: 0/1 flags, the -1/0/+1 previous decisions and the noise level stay as they are; every log probability lp (of the drawn values, the largest of each marginal, and of EMPTY) is read as the pair (exp(lp), ln(1 + |lp|)), so the floor of -87 becomes 4.48 and probabilities near 1 stay resolved; entropies and counts are read as ln(1 + x), applied once (counts and lengths already are); both columns of a drawn value are zero where the field is not offered. The distribution of the noise levels the network reads is reported; nothing is added for it unless they are measured to bunch. (2) Each kind is widened by its own layers before the digest, so no kind sets the size of another: flags and previous decisions; log probabilities of the drawn values; entropies and largest probabilities of the marginals; lengths, distance, counts and the noise level. Each kind: two GELU layers to 256 units (sized by judgement, generously: the widest kind has 22 inputs). (3) The flag that the drawn relation is EMPTY returns (H165 had it). (4) The span product and absolute difference are computed inside the network from the normalised subject and object vectors and are not normalised again, so their size carries meaning; a slot without both spans gives zeros as today. (5) New input, if the cost test admits it: for each slot with two or more offered fields, the circuit's log probability of the offered drawn values together given the held values (one canonical event per such slot, batched through alone_log_probabilities on the draw's condition pass, so other slots stay free and latent paths are summed), and its difference from the sum of the unfloored log probabilities of each drawn value alone (how much the circuit says the drawn fields go together), read through the same transform as other log probabilities, the difference as sign and ln(1 + |x|). (6) keep_loss is written as -log_sigmoid((2 label - 1) logit) summed over known fields, the same function with the right derivative at a logit of exactly zero, where every fresh network starts (today clamp and abs give 1 - label instead of 0.5 - label). The output layer stays zero at the start, so a fresh network keeps nothing. For binary labels this is the same function up to rounding. The floored log probabilities of the drawn values alone stay as they are for the label's tie rule (H169). Model identity v26; convert_bundle migrate from v25 replaces every denoiser.keep_network tensor, those whose name and shape are unchanged included, with fresh IDs and empty Adam state, and its check requires a zero output weight and bias and byte-identical payloads of every other tensor (the generic copier keeps same-name same-shape tensors, and the v24 check assumed disjoint names).",
   "retired_mechanisms": [
     "The per-row RMS normalisation of the keep network's scalar block and its single widening layer",
     "The RMS normalisation of the span product and difference blocks, and those two blocks as precomputed input columns",
@@ -14,10 +14,10 @@
     "crates/dre-relations/src/triplet_head.rs:302-303,357: product_norm and difference_norm are RMS normalisations of the precomputed product and difference columns (built at lines 485-486 in keep_inputs).",
     "crates/dre-relations/src/triplet_head.rs:119: KEEP_SCALARS = 6 * CHAIN_FIELDS + 7 = 37; keep_inputs concatenates next level, held flags, offered flags, drawn log probabilities, previous decisions, offered count, two span lengths and their distance, then five entropies, five largest log probabilities, the EMPTY log probability and the duplicate count; no scalar says the drawn relation is EMPTY.",
     "crates/dre-relations/src/triplet_head.rs:523: offered_log_probability floors a log probability at ln(f32::MIN_POSITIVE).",
-    "crates/dre-relations/src/triplet_head.rs:527: keep_loss uses clamp_min(0) and abs().",
-    "src/extract/coupled.rs:458-460: the log probability of each drawn value alone comes from law.alone_log_probabilities(&events); src/extract/coupled.rs:123: a pass can give joint_log_probabilities of alternatives. Whether one query per call gives the joint log probability of every slot's offered draw, and its seconds and memory, is the first thing the cost test establishes.",
-    "src/config.rs:18: TRIPLET_MODEL ..._v25; the v24 to v25 migration in convert_bundle replaces the keep network's tensors and their optimizer entries only.",
-    "src/train/keep_fit.rs fit(): pass 0 draws under the starting network, whose output layer is zero, so the fit and stopping trajectories of pass 1 do not depend on the network's input layer and are the same calls for any two builds with the same draw keys, apart from the new input columns."
+    "crates/dre-relations/src/triplet_head.rs:527-530: keep_loss uses clamp_min(0) and abs(); in the vendored autodiff the clamp passes the gradient at equality and abs gives a zero derivative at zero (vendor/burn-autodiff/src/ops/tensor.rs:2435, 3370), so at a logit of exactly zero the derivative is 1 - label.",
+    "src/extract/coupled.rs:458-460: the log probability of each drawn value alone comes from law.alone_log_probabilities(&events) on the draw's condition pass; one more event per slot holding all its offered drawn values gives their joint log probability (crates/dre-relations/src/coupled_revision.rs:195). joint_log_probabilities (coupled.rs:123) combines events across slots of a document and is not the quantity wanted. Seconds and memory of the added events are the first thing the cost test measures.",
+    "src/config.rs:18: TRIPLET_MODEL ..._v25; src/train/checkpoint_conversion/migrate.rs:610 copies same-name same-shape tensors, and migrate_revision.rs:125, 195-274 hold the v24 to v25 checks.",
+    "src/train/keep_fit.rs:156-169: pass 0 records the stopping part at `step` under the starting network; pass 1 draws the fit part at step + KEY_SET_STRIDE before any update. The output layer is zero, so these trajectories do not depend on the input layer and are the same calls for two builds with the same shared weights, packing and draw keys; the builder checks this by hashes of the calls, draws, offered masks and labels."
   ],
   "prior_evidence": "H169 fit (same network, same bundle, same 64 fit and 16 stopping documents): pass 1 takes the loss on the recorded stopping trajectories from 0.693 to 0.477 (per-field label entropy there 0.629) and gives a redrawn stopping loss of 0.594 against 0.673; pass 2 0.475 recorded, 0.604 redrawn against 0.672. Three documents (12 trajectories): 778 kept sets, 384 right together (49.4%), 94 five-field sets of an empty slot; H167 (memory-less network, raw scalars): 737, 446 (60.5%), 20. 47 documents: kept sets right together 45.4% against H167 71.4% and H165 66.7%; F1 25.9% against H165 with waiting 26.9%. Attribution of the H168 network (old label): of the input groups only the scalars helped when left intact; shuffling the span states, slot state or relation lowered the held-out loss. Two independent readings of the code (codex exec, rounds 1 and 2, .agents/h169-codex-round-*.md) rank the scalar normalisation and the missing EMPTY flag first among what limits the classifier, and name the missing joint evidence. In H168's five-field sets 43% are wrong together with every field right alone: what the network lacks there is evidence about the fields together.",
   "signature": [
@@ -32,8 +32,8 @@
   "confounders": [
     "Several input changes are made together; which of them carries an effect is read afterwards from the attribution tool on held-out trajectories (groups: flags, drawn log probabilities, marginal summaries, lengths and counts, joint evidence, each vector block, the GRU state), not from this entry's verdict.",
     "Pass-1 losses on recorded calls compare the two builds on the same calls; the redrawn losses and the three-document counts are under each network's own decisions and are not paired.",
-    "The loss rewrite changes the first optimizer step of every fit; its effect is not separated from the inputs'.",
-    "Three documents give counts with no interval from documents; the standard error used is the binomial one of the kept sets, which ignores that sets of one trajectory are not independent.",
+    "The loss rewrite changes the first optimizer step of every fit. It is separated: the control of test 1 is H169's build with the loss rewrite alone.",
+    "Three documents give counts with no interval from documents; the interval used is a bootstrap over the 12 trajectories of each run, unpaired.",
     "The main weights were trained under waiting and under the old keep rule; the verdict on the design as a whole comes from training."
   ],
   "tests": [
@@ -41,7 +41,7 @@
       "tier": 1,
       "kind": "offline",
       "cost_minutes": 15,
-      "cost_basis": "Cost before build, random tensors of the real shapes on the GPU host: the new input layer forward at 11 x 256 slots and at 188 rows x 256 slots, and the loss with gradient through 21 and 43 calls, beside H168's measured keep call (0.025 s, 0.39 s) and loss (1.44 s, 2.96 s). The joint log probability of every slot's offered draw: first establish from the code whether one circuit query per call gives it, then time it at 11 x 256 and 188 x 256 slots with five offered fields beside the per-mark score pass of the same call (0.333 s at five marks per slot). Admission, the rule of H168 test 0: the keep side of an extraction call does not exceed the grouped dependence pass H165 admitted at 11 x 256; the keep loss adds no more to an update than the spread of the hardest batches (14.05 s); peaks stay under 80 GB. If the joint query alone fails admission the entry proceeds without input (5) and says so.",
+      "cost_basis": "Cost before build, random tensors of the real shapes on the GPU host: the new input layer forward at 11 x 256 slots and at 188 rows x 256 slots, and the loss with gradient through 21 and 43 calls, beside H168's measured keep call (0.025 s, 0.39 s) and loss (1.44 s, 2.96 s). The joint log probability of every slot's offered draw: first establish from the code whether one circuit query per call gives it, then time it at 11 x 256 and 188 x 256 slots with five offered fields beside the per-mark score pass of the same call (0.333 s at five marks per slot). Admission, the rule of H168 test 0: the keep side of an extraction call does not exceed the grouped dependence pass H165 admitted at 11 x 256; the keep loss adds no more to an update than the spread of the hardest batches (14.05 s); peaks stay under 80 GB. Also timed on the same shapes: the log probabilities alone plus the added joint events, and one widening layer for all scalars against one per kind. If the joint query alone fails admission the entry proceeds without input (5) and says so.",
       "purpose": "Cost admission.",
       "control": {
         "kind": "report",
@@ -71,15 +71,46 @@
         0
       ],
       "cost_minutes": 20,
-      "cost_basis": "keep_fit from fresh keep-network weights on the step-12080 bundle migrated to v26, the same 64 fit and 16 stopping documents and arguments as H169 test 1, 20-minute wall limit; then the three-document extraction run of H169 test 1 (the same cohort file, sha256 ad111f00...) on the saved copy and the kept sets scored with experiments/tools/kept-fields.mjs and its reference builder.",
-      "purpose": "The inputs' own signal. The stage metric is 0 only when all three hold, else 1; the control report holds 0. (a) After the fit of pass 1 the loss on the recorded stopping trajectories is below H169's 0.4768 on the same calls. (b) On the three documents the share of kept sets right together exceeds H169's 49.4% (384 of 778) by more than twice the binomial standard error of the difference of the two shares. (c) The number of right-together kept sets there is not below 384. Decided before the run: a count of 1 means these inputs did not make the network better at what it is for, and the idea is dropped. Reported beside it: every pass's recorded and redrawn stopping loss with the label entropy, kept share, kept sets by size, five-field sets and how many are right, share revealed on the last call, calls per trajectory, all beside H169 and H167; then the attribution table on held-out trajectories.",
+      "cost_basis": "Two builds: H169's build with the loss rewrite alone (control), and this entry (treatment). For each, keep_fit from fresh keep-network weights on the step-12080 bundle (migrated to v26 for the treatment), the same 64 fit and 16 stopping documents and arguments as H169 test 1; the control runs pass 1 only (about 3 minutes), the treatment the full 20-minute fit. Hashes of the pass-0 and pass-1 calls, draws, offered masks and labels are compared between the two builds before the losses are.",
+      "purpose": "The inputs' own signal on identical calls: for each of the 16 stopping documents, the binary cross-entropy per labelled field on its recorded pass-0 trajectory after the fit of pass 1 (stage keep_bce: loss sum with the labelled-field count as the denominator). Paired document bootstrap of treatment minus control; the signature is real when the interval lies below zero. No signal means the idea is dropped.",
       "control": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/inputs/test-1/fixed.json"
+        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-1/loss-rewrite-alone.json"
       },
       "treatment": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-1/fit-and-three-documents.json"
+        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-1/inputs.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [
+        {
+          "metric": "stage:keep_bce",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0,
+        1
+      ],
+      "cost_minutes": 5,
+      "cost_basis": "The three-document extraction run of H169 test 1 (the same cohort file) on the copy the treatment fit saved, scored with experiments/tools/kept-fields.mjs and its reference builder.",
+      "purpose": "The decisions. The stage metric is 0 only when both hold, else 1; the control report holds 0. (b) The share of kept sets right together is above H169's 49.4% (384 of 778) with the 95% interval of the difference, from a bootstrap over the 12 trajectories of each run, above zero. (c) The number of right-together kept sets is not below H169's 384 beyond the same kind of interval. Reported beside it: every pass's recorded and redrawn stopping loss with the label entropy, kept share, right and wrong kept sets by document and by size, five-field sets and how many are right, share revealed on the last call, calls per trajectory, beside H169 and H167; then the attribution table on held-out trajectories.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/inputs/test-2/fixed.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-2/three-documents-verdict.json"
       },
       "differs": [
         "model",
@@ -88,7 +119,7 @@
       "signature": [],
       "guardrails": [
         {
-          "metric": "stage:inputs_did_not_improve_the_keep_network",
+          "metric": "stage:kept_sets_not_more_often_right_together",
           "direction": "not_up",
           "tolerance": 0
         }
@@ -99,10 +130,11 @@
       "kind": "fixed_checkpoint",
       "requires_survival": [
         0,
-        1
+        1,
+        2
       ],
       "cost_minutes": 15,
-      "cost_basis": "One 47-document run on the copy fitted in test 1 and its scoring. Run only if, on the three documents of test 1, the share of kept sets right together is at or above H167's 60.5% (owner, 2026-12-09: each fix is judged on the three documents; the 47 documents run once a version matches the older network there).",
+      "cost_basis": "One 47-document run on the copy fitted in test 1 and its scoring. Run only if, on the three documents of test 2, the share of kept sets right together is at or above H167's 60.5% (owner, 2026-12-09: each fix is judged on the three documents; the 47 documents run once a version matches the older network there).",
       "purpose": "Quality on saved weights against H169's saved run, beside H167 and H165 with waiting: TP, FP, precision, recall, F1 first / growth-free / last, gold log probability, facts per document, calls per trajectory, seconds, kept sets right together.",
       "control": {
         "kind": "report",
@@ -110,7 +142,7 @@
       },
       "treatment": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-2/inputs.json"
+        "path": "/home/christos/dre-scratch/experiments/H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw/test-3/inputs.json"
       },
       "differs": [
         "model",
@@ -120,7 +152,7 @@
     }
   ],
   "review": {
-    "status": "pending",
-    "notes": ""
+    "status": "approved",
+    "notes": "One independent critic pass (codex exec, a different vendor; .agents/h170-codex-critic.md); verdict revise; it agreed that the inputs come before the stopping rule after the measured 3.3% of fields kept by the forced last call. Adopted: the transform on every log probability with zeros where a field is not offered; the joint evidence through one event per slot on the draw's condition pass with unfloored logs for the difference; timing of the joint events and of one against four widening layers; the hash check that the pass-0 and pass-1 calls are the same in both builds; the loss rewrite separated by a control build so that the comparison on identical calls cannot pass through the gradient fix alone; a paired per-document loss as the signature of test 1; the migration that replaces same-name tensors and checks it. Replaced: the critic's request to carry both input layouts in one build, by two builds on the same calls (the repository keeps one implementation); the binomial standard error on the three documents, by a bootstrap over trajectories. Not adopted: a noise-level transform, unless the reported distribution shows bunching; changing the cost test's tier (it follows H168 and H169)."
   }
 }
