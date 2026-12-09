@@ -1,8 +1,8 @@
-//! Circuit-scored revision followed by ordinary fresh-field draws, whose due fields the keep
-//! network keeps or defers.
+//! Circuit-scored revision followed by ordinary fresh-field draws: the keep network chooses which
+//! due fields an ordinary call reveals, from the state and the circuit's marginals alone.
 use super::*;
-use crate::reverse::{CoupledMark, CoupledMarks, CoupledRelease};
-use dre_relations::chain_circuit::{ChainCall, ChainSample, ConditionPass, HeldScope};
+use crate::reverse::{CoupledMarks, CoupledRelease};
+use dre_relations::chain_circuit::{CanonicalFieldMarginals, ChainCall, ChainSample, ConditionPass, HeldScope};
 use dre_relations::coupled_revision::{CoupledAction, UnitEvent, UnitKind};
 use dre_relations::triplet_head::{KeepSlotInput, SoftMask};
 pub(crate) fn revision_seed(key: u64, call: usize) -> u64 {
@@ -220,39 +220,6 @@ fn value_evidence(
     }
 }
 
-fn proposal(
-    mark: &CoupledMark,
-    value: &[[usize; CHAIN_FIELDS]],
-    owners: &[usize],
-    reference: &FieldReference,
-    step: &TripletStep,
-) -> UnitEvent {
-    UnitEvent {
-        slot: mark.slot,
-        unit: mark.unit,
-        fields: std::array::from_fn(|field| {
-            if mark.members[field] {
-                value_evidence(
-                    field,
-                    drawn_value(
-                        value,
-                        step.no_relation,
-                        FieldRef {
-                            slot: mark.slot,
-                            field,
-                        },
-                    ),
-                    owners[mark.slot],
-                    reference,
-                    step,
-                )
-            } else {
-                FieldEvidence::Hidden
-            }
-        }),
-    }
-}
-
 pub(super) fn draw_scores(
     pass: &ConditionPass,
     documents: &[usize],
@@ -348,15 +315,18 @@ pub(crate) struct KeepSlot {
     pub row: usize,
     pub slot: usize,
     pub owner: usize,
-    /// Per field: the keep logit of a due field with a proposal.
+    /// Per field: the keep logit of a due field.
     pub logits: [Option<f32>; CHAIN_FIELDS],
 }
 
-/// The keep network's reading of one call: one input row per slot with a scored proposal.
+/// The keep network's reading of one call: one input row per slot with a due field, built from
+/// the stored state and the call's canonical marginals before the joint draw.
 pub(crate) struct KeepCall {
     /// `[N, hidden + KEEP_SCALARS]` off the graph, in the order of `slots`.
     pub inputs: Tensor<2>,
     pub slots: Vec<KeepSlot>,
+    /// The canonical marginals the readings come from, for the examples' labels.
+    pub marginals: CanonicalFieldMarginals,
 }
 
 pub(crate) struct Draws {
@@ -411,9 +381,10 @@ pub(crate) fn content_law(
     Ok(ContentLaw { law, owners, call, evidence })
 }
 
-/// One reverse call of the listed rows: the joint draw, the keep network's decision on every
-/// due field with a proposal, and the commits. `keep` gives the deciding network's logits for
-/// its input rows; training reads the inputs and logits from the returned `KeepCall`.
+/// One reverse call of the listed rows. The keep network chooses the fields to reveal from the
+/// stored state and the call's canonical marginals alone, before the joint draw; the draw then
+/// supplies the values of the chosen fields. `keep` gives the deciding network's logits for its
+/// input rows; training reads the inputs, logits and marginals from the returned `KeepCall`.
 pub(crate) fn refine(
     step: &TripletStep,
     state: &mut MaskedState,
@@ -430,11 +401,47 @@ pub(crate) fn refine(
     let documents = content.call.documents();
     let owners = &content.owners;
     let law = &content.law;
-    let mut uniforms = ChainUniforms { documents: Vec::with_capacity(rows.len()) };
-    for (row, document) in rows.iter_mut().zip(documents) {
+    for (row, document) in rows.iter().zip(documents) {
         if document.slots.len() != row.host.slots {
             return Err("coupled content differs from materialized slots".into());
         }
+    }
+    // The canonical marginals of the call's law once: the keep network's readings and the soft
+    // feedback of the rows that advance read them.
+    let recorded = rows.iter().zip(documents)
+        .filter(|(row, _)| row.host.slots > 0 && row.births.next_level != 0.0)
+        .map(|(_, document)| document.row).collect::<Vec<_>>();
+    let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
+    let mask = marginals.as_ref().map(|marginals| step.soft_mask(marginals, reference));
+    // One keep input row per slot with a due field on an ordinary call, in row then slot order.
+    let mut keep_inputs = Vec::new();
+    let mut keep_slots = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.births.next_level == 0.0 { continue; }
+        for (slot, due) in row.host.due_fields(row.births).into_iter().enumerate() {
+            if due.iter().any(|&due| due) {
+                let owner = owners[index][slot];
+                keep_inputs.push(KeepSlotInput { owner, next_level: row.births.next_level, held: row.host.held(slot), due });
+                keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS] });
+            }
+        }
+    }
+    let keep_call = match (&mask, &marginals) {
+        (Some(mask), Some(marginals)) if !keep_inputs.is_empty() => {
+            let _phase = dre_core::profile::component("extract_call_keep", || step.hidden.device());
+            let readings = dre_relations::triplet_head::keep_readings(mask, marginals, step.no_relation);
+            let inputs = dre_relations::triplet_head::keep_inputs(step, &readings, &keep_inputs);
+            let logits = keep(inputs.clone()).into_data().try_to_vec_as::<f32>()
+                .map_err(|error| format!("cannot read keep logits: {error}"))?;
+            for ((slot, input), logits) in keep_slots.iter_mut().zip(&keep_inputs).zip(logits.chunks_exact(CHAIN_FIELDS)) {
+                slot.logits = std::array::from_fn(|field| input.due[field].then_some(logits[field]));
+            }
+            Some(KeepCall { inputs, slots: keep_slots, marginals: marginals.clone() })
+        }
+        _ => None,
+    };
+    let mut uniforms = ChainUniforms { documents: Vec::with_capacity(rows.len()) };
+    for (row, document) in rows.iter_mut().zip(documents) {
         uniforms.documents.push((0..ChainUniforms::per_document(document.slots.len()))
             .map(|_| row.rng.random()).collect());
     }
@@ -448,43 +455,7 @@ pub(crate) fn refine(
         CoupledMarks::new(row.host, sample, row.births, std::mem::take(&mut row.revisions),
             |field| drawn_value(values, step.no_relation, field))
     }).collect::<Result<Vec<_>, _>>()?;
-    let events = marks.iter().enumerate().map(|(row, marks)| marks.score_marks().iter()
-        .map(|mark| proposal(mark, &drawn[row], &owners[row], reference, step)).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let alone = if events.iter().all(Vec::is_empty) { vec![Vec::new(); rows.len()] } else {
-        let _phase = dre_core::profile::component("extract_call_scores", || step.hidden.device());
-        law.alone_log_probabilities(&events)
-    };
-    if alone.iter().flatten().any(|log| log.is_nan()) {
-        return Err("invalid proposal log probabilities".into());
-    }
-    // One keep input row per slot with a scored mark, in row then slot order.
-    let mut keep_inputs = Vec::new();
-    let mut keep_slots = Vec::new();
-    for (index, ((row, marks), alone)) in rows.iter().zip(&marks).zip(&alone).enumerate() {
-        let mut due = BTreeMap::<usize, [Option<f64>; CHAIN_FIELDS]>::new();
-        for (mark, &log) in marks.score_marks().iter().zip(alone) {
-            for (field, member) in mark.members.iter().enumerate() {
-                if *member { due.entry(mark.slot).or_insert([None; CHAIN_FIELDS])[field] = Some(log); }
-            }
-        }
-        for (slot, due) in due {
-            let owner = owners[index][slot];
-            keep_inputs.push(KeepSlotInput { owner, next_level: row.births.next_level, held: row.host.held(slot), due,
-                drawn_empty: drawn[index][slot][RELATION] == step.no_relation });
-            keep_slots.push(KeepSlot { row: index, slot, owner, logits: [None; CHAIN_FIELDS] });
-        }
-    }
-    let keep_call = if keep_inputs.is_empty() { None } else {
-        let _phase = dre_core::profile::component("extract_call_keep", || step.hidden.device());
-        let inputs = dre_relations::triplet_head::keep_inputs(step, &keep_inputs);
-        let logits = keep(inputs.clone()).into_data().try_to_vec_as::<f32>()
-            .map_err(|error| format!("cannot read keep logits: {error}"))?;
-        for ((slot, input), logits) in keep_slots.iter_mut().zip(&keep_inputs).zip(logits.chunks_exact(CHAIN_FIELDS)) {
-            slot.logits = std::array::from_fn(|field| input.due[field].map(|_| logits[field]));
-        }
-        Some(KeepCall { inputs, slots: keep_slots })
-    };
-    // The keep logit of every scored mark, in the order of its row's marks.
+    // The keep logit of every ordinary mark, in the order of its row's marks.
     let mut mark_logits = vec![Vec::new(); rows.len()];
     if let Some(call) = &keep_call {
         let mut at = 0;
@@ -492,25 +463,21 @@ pub(crate) fn refine(
             let first = at;
             while at < call.slots.len() && call.slots[at].row == index { at += 1; }
             let slots = &call.slots[first..at];
-            for mark in marks.score_marks() {
-                let slot = &slots[slots.binary_search_by_key(&mark.slot, |slot| slot.slot).map_err(|_| "a scored mark has no keep input")?];
+            for mark in marks.ordinary_marks() {
+                let slot = &slots[slots.binary_search_by_key(&mark.slot, |slot| slot.slot).map_err(|_| "a due field has no keep input")?];
                 let field = mark.members.iter().position(|&member| member).ok_or("a mark names no field")?;
-                mark_logits[index].push(slot.logits[field].ok_or("a scored mark has no keep logit")?);
+                mark_logits[index].push(slot.logits[field].ok_or("a due field has no keep logit")?);
             }
         }
     }
-    let recorded = rows.iter().zip(documents)
-        .filter(|(row, _)| row.host.slots > 0 && row.births.next_level != 0.0)
-        .map(|(_, document)| document.row).collect::<Vec<_>>();
-    let marginals = (!recorded.is_empty()).then(|| law.canonical_marginals(reference)).transpose()?;
 
     let mut outcomes = Vec::with_capacity(rows.len());
     let mut hosts = Vec::with_capacity(rows.len());
     let mut next = state.clone();
-    for ((((((row, values), marks), confidence), logits), scores), owners) in rows.iter().zip(drawn)
-        .zip(marks).zip(alone).zip(mark_logits).zip(scores).zip(owners)
+    for (((((row, values), marks), logits), scores), owners) in rows.iter().zip(drawn)
+        .zip(marks).zip(mark_logits).zip(scores).zip(owners)
     {
-        let report = marks.plan_commit(&confidence, &logits, |field| {
+        let report = marks.plan_commit(&logits, |field| {
             drawn_value(&values, step.no_relation, field)
         })?;
         let mut host = row.host.clone();
@@ -522,8 +489,8 @@ pub(crate) fn refine(
         hosts.push(host);
         outcomes.push((report, values, scores));
     }
-    if let Some(marginals) = marginals {
-        next.record_call(step, &marginals, &recorded);
+    if let Some(mask) = mask {
+        next.set_soft_mask_rows(mask, &recorded);
     }
     for (row, host) in rows.iter_mut().zip(hosts) {
         *row.host = host;

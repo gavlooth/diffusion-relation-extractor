@@ -1776,16 +1776,20 @@ fn detached_natural_stop_parks_for_one_attached_terminal_draw_cpu(){
     assert!(transitions[0].1.level>0.0);
 }
 
-/// H165 labels. Within a slot the fields the keep network keeps on a call are right only if they
-/// and the held values agree together with one labelled fact, and a deferred field only if it
-/// agrees together with them: a field right alone is wrong beside a kept field of another fact.
-/// A due relation drawn EMPTY takes the objective's target (right where the placement gives the
-/// slot no fact). A partly labelled document gives no example.
+/// H166 labels. A due field's label is the call's canonical marginal's probability mass on the
+/// distinct values that, with the slot's held values, agree with one labelled fact, taken over the
+/// facts one at a time and over each fact's legal mention pairs: a value shared by two facts or two
+/// aliases counts once, and an end that belongs to another mention than the held start does not
+/// count. For a slot the placement gives no fact the label is the mass on EMPTY (relation) or on
+/// inactive (endpoint). A partly labelled document gives no example.
 #[test]
-fn keep_labels_are_joint_within_a_slot_and_unknown_on_partial_documents_cpu(){
+fn keep_labels_are_the_marginal_mass_on_values_that_agree_with_a_fact_cpu(){
+    use dre_relations::chain_circuit::CanonicalFieldMarginals;
     let device=Device::cpu();
     let no_relation=2;
-    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]),
+    // Fact 0 has two subject mentions, (b0,b1) and (b1,b2); fact 1 one mention of each role.
+    let gold=vec![test_gold([0,1,0], vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]},
+            RawAlternative{tokens:[0,1,1,1,1],bytes:[0,1,0,1]}]),
         test_gold([1,0,1], vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}])];
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![3]]).unwrap();
@@ -1794,42 +1798,75 @@ fn keep_labels_are_joint_within_a_slot_and_unknown_on_partial_documents_cpu(){
         row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],Tensor::<1>::from_floats([0.0,0.0],&device)).unwrap();
     let domains=RelationDomains::all(&plan,3,no_relation,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let state=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
-    let first=state.canonical_assignment(0,&gold[0].assignment(0)).unwrap();
-    let second=state.canonical_assignment(0,&gold[1].assignment(0)).unwrap();
-    let empty=[no_relation,reference.inactive_index(2),reference.inactive_index(2),reference.inactive_index(2),reference.inactive_index(2)];
-    // Slot 0 draws the first fact's relation and subject beside the second fact's object.
-    let drawn=vec![[first[0],first[1],first[2],second[3],second[4]],first,empty];
+    let mut state=MaskedState::hidden(&plan,&domains,&reference,3,no_relation).unwrap();
+    let at=|token:usize,byte_offset:usize|reference.canonical_index(0,PointerEndpoint{token,byte_offset}).unwrap();
+    // Slot 1 already holds the start of the first mention of fact 0.
+    state.reveal(1,1,at(0,0)).unwrap();
     let (seed,key)=(5,11);
     let occurrence=|complete:bool|Occurrence{key,sampled_level:0.5,soft:false,own:true,gold:gold.clone(),complete,
         order:creation_order(gold.len(),seed,key),survivors:Vec::new(),overflow:false};
+    // The canonical marginals: a law per slot and field, none of them uniform.
+    let width=reference.maximum_support();
+    let laws=(0..CHAIN_FIELDS).map(|field|{
+        let columns=if field==0 {3} else {width};
+        (0..3).map(|owner|{
+            let weights=(0..columns).map(|column|1.0+((owner*5+field*3+column*2)%7) as f32).collect::<Vec<_>>();
+            let total=weights.iter().sum::<f32>();
+            weights.into_iter().map(|weight|weight/total).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    let log=|field:usize|Tensor::<3>::from_data(TensorData::new(
+        laws[field].iter().flatten().map(|p|p.ln()).collect::<Vec<f32>>(),[1,3,laws[field][0].len()]),&device);
+    let marginals=||CanonicalFieldMarginals{log_relation:log(0),log_endpoints:[log(1),log(2),log(3),log(4)],
+        log_aliases:std::array::from_fn(|_|Tensor::<4>::zeros([1,3,1,1],&device))};
     let slot=|slot:usize,logits:[Option<f32>;CHAIN_FIELDS]|coupled::KeepSlot{row:0,slot,owner:slot,logits};
-    let call=|slots:Vec<coupled::KeepSlot>|KeepCall{inputs:Tensor::<2>::zeros([slots.len(),4],&device),slots};
+    let slots=||vec![
+        slot(0,[Some(1.0),Some(-1.0),Some(0.5),Some(-0.5),Some(2.0)]),
+        slot(1,[Some(-1.0),None,Some(1.0),Some(1.0),Some(-1.0)]),
+        slot(2,[Some(-1.0);CHAIN_FIELDS]),
+    ];
+    let call=||{let slots=slots();coupled::KeepCall{inputs:Tensor::<2>::zeros([slots.len(),4],&device),slots,marginals:marginals()}};
+    let mass=|field:usize,owner:usize,values:&[usize]|values.iter().copied().collect::<BTreeSet<_>>().into_iter()
+        .map(|value|laws[field][owner][value]).sum::<f32>();
     let mut examples=KeepExamples::default();
     let trusted=occurrence(true);
-    examples.record(&state,call(vec![
-        // Relation and object start are kept, each right alone; the subject start is deferred.
-        slot(0,[Some(1.0),Some(-1.0),None,Some(1.0),None]),
-        // Relation and subject start of one fact are kept; its other fields are deferred.
-        slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)]),
-        // Three hidden slots and two facts: the placement gives the third slot none.
-        slot(2,[Some(-1.0),None,None,None,None]),
-    ]),&[(&trusted,0..3)],&[drawn.as_slice()],seed);
-    assert_eq!(examples.labels,[0.0,0.0,0.0,0.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
-    assert_eq!(examples.known,[1.0,1.0,0.0,1.0,0.0, 1.0,1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0,0.0]);
-    assert_eq!(examples.counts,KeepCounts{marked:9,kept:4,kept_labelled:4,kept_right:2});
-    assert_eq!((examples.labelled(),examples.inputs.len()),(9,1));
-    // EMPTY at a slot the placement gives a fact is wrong.
-    let closed=vec![empty,first,first];
-    examples.record(&state,call(vec![slot(0,[Some(1.0),None,None,None,None])]),&[(&trusted,0..3)],&[closed.as_slice()],seed);
-    assert_eq!((examples.labels[15],examples.known[15]),(0.0,1.0));
-    assert_eq!(examples.counts,KeepCounts{marked:10,kept:5,kept_labelled:5,kept_right:2});
+    let first=state.canonical_assignment(0,&gold[0].assignment(0)).unwrap();
+    examples.record(&state,call(),&[(&trusted,0..3)],&[&[]],seed);
+    let inactive=reference.inactive_index(2);
+    let expected=[
+        // Slot 0 is hidden: values of either fact, shared values once.
+        [mass(0,0,&[0,1]),mass(1,0,&[at(0,0),at(1,0)]),mass(2,0,&[at(0,1),at(1,1)]),mass(3,0,&[at(1,0),at(0,0)]),mass(4,0,&[at(1,1),at(0,1)])],
+        // Slot 1 holds the start of mention (b0,b1): only fact 0 agrees, and the end that goes with that start is b1 alone.
+        [mass(0,1,&[0]),0.0,mass(2,1,&[at(0,1)]),mass(3,1,&[at(1,0)]),mass(4,1,&[at(1,1)])],
+        // Slot 2 has no fact placed.
+        [mass(0,2,&[no_relation]),mass(1,2,&[inactive]),mass(2,2,&[inactive]),mass(3,2,&[inactive]),mass(4,2,&[inactive])],
+    ];
+    assert_eq!(examples.labels.len(),15);
+    for (cell,(label,expected)) in examples.labels.iter().zip(expected.iter().flatten()).enumerate() {
+        if cell==CHAIN_FIELDS+1 {continue;}
+        assert!((label-expected).abs()<1e-6,"cell {cell}: {label} against {expected}");
+    }
+    assert!(examples.labels.iter().all(|label|(0.0..=1.0).contains(label)));
+    assert_eq!(examples.known,[1.0,1.0,1.0,1.0,1.0, 1.0,0.0,1.0,1.0,1.0, 1.0,1.0,1.0,1.0,1.0]);
+    assert_eq!((examples.counts.due,examples.counts.chosen,examples.labelled(),examples.inputs.len()),(14,5,14,1));
+    // The old joint label, for the report: fact 0's relation and start agree (right, two fields); slot 1's
+    // object start belongs to fact 1 and its start to fact 0 (wrong); EMPTY where no fact is placed is right.
+    let revealed=[vec![
+        (FieldRef{slot:0,field:0},FieldValue::Value(first[0])),(FieldRef{slot:0,field:1},FieldValue::Value(first[1])),
+        (FieldRef{slot:1,field:3},FieldValue::Value(at(0,0))),
+        (FieldRef{slot:2,field:0},FieldValue::Empty),
+    ]];
+    let mut joint=KeepExamples::default();
+    joint.record(&state,call(),&[(&trusted,0..3)],&[revealed[0].as_slice()],seed);
+    assert_eq!((joint.counts.revealed_labelled,joint.counts.revealed_right),(4,3));
+    let readiness=[1.0f64,-1.0,0.5,-0.5,2.0,-1.0,1.0,1.0,-1.0,-1.0,-1.0,-1.0,-1.0,-1.0].map(|logit|1.0/(1.0+(-logit).exp())).iter().sum::<f64>();
+    assert!((joint.counts.readiness-readiness).abs()<1e-6);
     // The same call on a partly labelled document: counted, never labelled.
     let mut unknown=KeepExamples::default();
     let partial=occurrence(false);
-    unknown.record(&state,call(vec![slot(1,[Some(1.0),Some(1.0),Some(-1.0),Some(-1.0),Some(-1.0)])]),&[(&partial,0..3)],&[drawn.as_slice()],seed);
-    assert_eq!(unknown.counts,KeepCounts{marked:5,kept:2,kept_labelled:0,kept_right:0});
-    assert_eq!((unknown.labelled(),unknown.inputs.len()),(0,0));
+    unknown.record(&state,call(),&[(&partial,0..3)],&[&[]],seed);
+    assert_eq!((unknown.counts.due,unknown.counts.chosen,unknown.labelled(),unknown.inputs.len()),(14,5,0,0));
+    assert_eq!((unknown.counts.revealed_labelled,unknown.counts.revealed_right),(0,0));
 }
 
 /// H165: the keep network's examples come from own-trajectory exposure calls. A partly labelled
@@ -1861,14 +1898,15 @@ fn keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu(){
         rollout(&model,&config,&examples,&plan,8,6,1.0,0,7,0,encoded,relations.clone(),tokens,ObjectivePart::KeepExamples).unwrap()
     };
     let unknown=read(copy("partial",None));
-    assert!(unknown.keep_examples.counts.marked>0,"the keep network read the partly labelled document's calls");
+    assert!(unknown.keep_examples.counts.due>0,"the keep network read the partly labelled document's calls");
     assert_eq!(unknown.keep_examples.labelled(),0);
     assert!(unknown.keep_examples.loss(&model.denoiser).is_none(),"unknown labels give no loss");
     let known=read(copy("trusted",Some(trusted)));
     assert!(known.gradients.is_none(),"a keep read ends with the exposure calls");
     let examples=&known.keep_examples;
     assert!(examples.labelled()>0);
-    assert_eq!(examples.labelled(),examples.counts.marked,"every marked field of a fully labelled document has a label");
+    assert_eq!(examples.labelled(),examples.counts.due,"every due field of a fully labelled document has a label");
+    assert!(examples.labels.iter().all(|label|(0.0..=1.0).contains(label)),"a label is a probability mass");
     let loss=examples.loss(&model.denoiser).expect("labelled fields give a loss");
     let gradients=GradientsParams::from_grads(loss.backward(),&model);
     let reached=parameter_gradients(&model,&[&gradients]).into_iter()

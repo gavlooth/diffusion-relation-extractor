@@ -249,6 +249,32 @@ pub struct CanonicalFieldMarginals {
     pub log_aliases: [Tensor<4>; 4],
 }
 
+impl CanonicalFieldMarginals {
+    /// The probability mass each cell takes over its listed values, summed on the device and read
+    /// back once: `wanted[field]` lists the (slot row of the call, canonical value, cell) of the
+    /// field, where a slot row is `row * queries + query` and a value indexes the field's canonical
+    /// law (relation label, or canonical boundary, NONE or inactive). A value listed twice for a
+    /// cell counts twice; a cell with no value is 0. One mass per cell in `0..cells`.
+    pub fn masses(&self, wanted: &[Vec<(usize, usize, usize)>; CHAIN_FIELDS], cells: usize) -> Vec<f32> {
+        let mut sources = Vec::new();
+        let mut targets = Vec::new();
+        for (log, wanted) in std::iter::once(&self.log_relation).chain(&self.log_endpoints).zip(wanted) {
+            if wanted.is_empty() { continue; }
+            let [batch, queries, columns] = log.dims();
+            let device = log.device();
+            let at = wanted.iter().map(|&(owner, value, _)| (owner * columns + value) as i32).collect::<Vec<_>>();
+            sources.push(log.clone().inner().reshape([batch * queries * columns]).select(0, int(at, [wanted.len()], &device)).exp());
+            targets.extend(wanted.iter().map(|&(_, _, cell)| cell as i32));
+        }
+        if sources.is_empty() { return vec![0.0; cells]; }
+        let device = sources[0].device();
+        let count = targets.len();
+        Tensor::<1>::zeros([cells], &device)
+            .select_assign(0, int(targets, [count], &device), Tensor::cat(sources, 0), IndexingUpdateOp::Add)
+            .into_data().try_to_vec_as::<f32>().expect("canonical mass readback")
+    }
+}
+
 /// Event log probabilities in chain document, slot and field order.
 pub type FieldLogProbabilities = Vec<Vec<[Option<f64>; CHAIN_FIELDS]>>;
 

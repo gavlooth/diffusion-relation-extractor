@@ -6,8 +6,9 @@ use super::*;
 use burn::tensor::{DType, IndexingUpdateOp, activation::log_softmax};
 use std::collections::{BTreeMap, BTreeSet};
 use crate::extract::coupled::{self,KeepCall};
-use dre_relations::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,HeadOutputs,TupleSet,CHAIN_FIELDS};
+use dre_relations::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,FieldRef,HeadOutputs,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
+use crate::reverse::FieldValue;
 use dre_relations::slot_born::{augment,pre_opening_missing_target,SlotTargetState,TargetSlot};
 use crate::train::production_circuit_optimizer::{UpdateFlows,sum_microbatch_flows};
 
@@ -610,74 +611,108 @@ fn placed_facts(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTrip
     placed
 }
 
-/// Field counts over the exposure calls an objective read: due fields with a proposal, those the
-/// keep network kept, and of the kept ones with a known label how many were right.
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub(crate) struct KeepCounts {pub marked:usize,pub kept:usize,pub kept_labelled:usize,pub kept_right:usize}
+/// The distinct values `field` of a slot can take so that, with the values `shown` the slot holds,
+/// they agree with one labelled fact: a fact at a time, a start and an end of one legal mention
+/// pair, so an alias is never counted twice and two mentions are never combined. `field` is hidden
+/// in `shown`.
+fn agreeing_values(state:&MaskedState,owner:usize,gold:&[GoldTriplet],shown:&[Option<usize>;CHAIN_FIELDS],field:usize)->BTreeSet<usize> {
+    let mut values=BTreeSet::new();
+    for fact in gold.iter().filter(|fact|agrees_with_fact(state,owner,fact,shown)) {
+        if field==0 {values.insert(fact.label);continue;}
+        let role=usize::from(field>=ROLE_FIELDS[1][0]);
+        let at=field-ROLE_FIELDS[role][0];
+        let held=ROLE_FIELDS[role].map(|field|shown[field]);
+        for (_,canonical) in canonical_role_aliases(state,owner,fact.roles()[role]) {
+            if canonical.iter().zip(held).all(|(value,held)|held.is_none_or(|held|held==*value)) {values.insert(canonical[at]);}
+        }
+    }
+    values
+}
 
-/// The keep network's examples of one objective call (H165): its inputs on the own-trajectory
-/// exposure calls of fully labelled documents and, per field, the label and whether it is known.
-/// A partly labelled document gives no example. There a right draw could be labelled and a wrong
-/// one could not, and only judgements where both labels are possible keep a positive logit
-/// meaning more likely right than wrong.
+/// Field counts over the exposure calls an objective read: due fields, those the keep network
+/// chose (positive logit), the sum of their readiness (the logistic of the logit) over the due
+/// fields, and, for reporting only, of the fields an ordinary call revealed on a fully labelled
+/// document how many were right by the joint label: they and the slot's held values agree
+/// together with one labelled fact (the label H165 trained on).
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+pub(crate) struct KeepCounts {pub due:usize,pub chosen:usize,pub readiness:f64,pub revealed_labelled:usize,pub revealed_right:usize}
+
+/// The keep network's examples of one objective call (H166): its inputs on the own-trajectory
+/// exposure calls of fully labelled documents and, per due field, the soft label and whether it is
+/// known. The label is the call's canonical marginal's probability mass on the values that, with the
+/// slot's held values, agree with one labelled fact; for a slot the placement gives no fact, the
+/// mass on EMPTY (the relation) or on inactive (an endpoint). A partly labelled document gives no
+/// example: a value the labels do not list could still be right, so no mass is a right answer there.
 #[derive(Default)]
 pub(crate) struct KeepExamples {
     /// `[N, hidden + KEEP_SCALARS]` blocks off the graph, one row per slot the network read.
     inputs:Vec<Tensor<2>>,
-    /// Row-major `[N,5]`: 1 where the field's drawn value is right; 1 where the label is known.
+    /// Row-major `[N,5]`: the soft label in [0,1]; 1 where the label is known.
     labels:Vec<f32>,
     known:Vec<f32>,
     pub counts:KeepCounts,
 }
 
 impl KeepExamples {
-    /// Labels one exposure call. `state` is the state the call drew from, `rows[i]` the document
-    /// of the call's row `i` with its real slots' owners there, and `drawn[i]` its drawn values.
-    ///
-    /// Labels are joint within a slot: the fields the network keeps on the call are right only if
-    /// they and the slot's held values agree together with one labelled fact, and a deferred field
-    /// is right only if it agrees together with them. A due relation drawn EMPTY takes the
-    /// objective's own target at this state: right when the placement gives the slot no fact.
+    /// Labels one exposure call. `state` is the state the call chose from, `rows[i]` the document
+    /// of the call's row `i` with its real slots' owners there, and `committed[i]` the fields the
+    /// call revealed there (counted against the joint label, never trained on).
     fn record(&mut self,state:&MaskedState,call:KeepCall,rows:&[(&Occurrence,std::ops::Range<usize>)],
-        drawn:&[&[[usize;CHAIN_FIELDS]]],seed:u64) {
+        committed:&[&[(FieldRef,FieldValue)]],seed:u64) {
         let mut placements:Vec<Option<Vec<Option<(usize,usize)>>>>=vec![None;rows.len()];
+        let placed=|placements:&mut Vec<Option<Vec<Option<(usize,usize)>>>>,row:usize,owner:usize|{
+            let (doc,owners)=&rows[row];
+            placements[row].get_or_insert_with(||placed_facts(state,owners.clone(),&doc.gold,&doc.order,None,seed,doc.key))[owner-owners.start]
+        };
+        let mut wanted:[Vec<(usize,usize,usize)>;CHAIN_FIELDS]=Default::default();
         let mut taken=Vec::new();
         for (index,slot) in call.slots.iter().enumerate() {
-            let (doc,owners)=&rows[slot.row];
-            self.counts.marked+=slot.logits.iter().flatten().count();
-            self.counts.kept+=slot.logits.iter().flatten().filter(|&&logit|logit>0.0).count();
+            let due=slot.logits.iter().flatten().count();
+            self.counts.due+=due;
+            self.counts.chosen+=slot.logits.iter().flatten().filter(|&&logit|logit>0.0).count();
+            self.counts.readiness+=slot.logits.iter().flatten().map(|&logit|1.0/(1.0+(-f64::from(logit)).exp())).sum::<f64>();
+            let (doc,_)=&rows[slot.row];
             if !doc.complete {continue;}
-            let values=&drawn[slot.row][slot.slot];
-            let labels:[Option<bool>;CHAIN_FIELDS]=if values[0]==state.no_relation {
-                let placed=placements[slot.row].get_or_insert_with(||
-                    placed_facts(state,owners.clone(),&doc.gold,&doc.order,None,seed,doc.key));
-                let empty=placed[slot.owner-owners.start].is_none();
-                slot.logits.map(|logit|logit.map(|_|empty))
-            } else {
-                let mut together=state.owner_conditioning(slot.owner);
-                for field in 0..CHAIN_FIELDS {
-                    if slot.logits[field].is_some_and(|logit|logit>0.0) {together[field]=Some(values[field]);}
-                }
-                let agreeing=doc.gold.iter().filter(|fact|agrees_with_fact(state,slot.owner,fact,&together)).collect::<Vec<_>>();
-                std::array::from_fn(|field|slot.logits[field].map(|logit|{
-                    if logit>0.0 {return !agreeing.is_empty();}
-                    let mut shown=together;
-                    shown[field]=Some(values[field]);
-                    agreeing.iter().any(|fact|agrees_with_fact(state,slot.owner,fact,&shown))
-                }))
-            };
+            let none=placed(&mut placements,slot.row,slot.owner).is_none();
+            let held=state.owner_conditioning(slot.owner);
+            let cell=taken.len();
+            for field in 0..CHAIN_FIELDS {
+                self.known.push(if slot.logits[field].is_some() {1.0} else {0.0});
+                if slot.logits[field].is_none() {continue;}
+                let values=if none {
+                    BTreeSet::from([if field==0 {state.no_relation} else {state.reference().inactive_index(slot.owner)}])
+                } else {
+                    agreeing_values(state,slot.owner,&doc.gold,&held,field)
+                };
+                wanted[field].extend(values.into_iter().map(|value|(slot.owner,value,cell*CHAIN_FIELDS+field)));
+            }
             taken.push(index as i32);
-            for (label,logit) in labels.into_iter().zip(slot.logits) {
-                self.labels.push(if label==Some(true) {1.0} else {0.0});
-                self.known.push(if label.is_some() {1.0} else {0.0});
-                if let (Some(right),Some(logit))=(label,logit) && logit>0.0 {
-                    self.counts.kept_labelled+=1;
-                    self.counts.kept_right+=usize::from(right);
-                }
+        }
+        // The old joint label, for the report: the revealed fields of a slot are right if they and the
+        // held values agree together with one labelled fact; a revealed EMPTY is right where the
+        // placement gives the slot no fact.
+        let ordinary=call.slots.iter().map(|slot|slot.row).collect::<BTreeSet<_>>();
+        for (row,committed) in committed.iter().enumerate().filter(|(row,_)|ordinary.contains(row)&&rows[*row].0.complete) {
+            let (doc,owners)=&rows[row];
+            let mut by_slot=BTreeMap::<usize,Vec<(usize,FieldValue)>>::new();
+            for &(field,value) in *committed {by_slot.entry(field.slot).or_default().push((field.field,value));}
+            for (slot,fields) in by_slot {
+                let owner=owners.start+slot;
+                let right=if fields.contains(&(0,FieldValue::Empty)) {
+                    placed(&mut placements,row,owner).is_none()
+                } else {
+                    let mut together=state.owner_conditioning(owner);
+                    for &(field,value) in &fields {if let FieldValue::Value(value)=value {together[field]=Some(value);}}
+                    doc.gold.iter().any(|fact|agrees_with_fact(state,owner,fact,&together))
+                };
+                self.counts.revealed_labelled+=fields.len();
+                self.counts.revealed_right+=usize::from(right)*fields.len();
             }
         }
         if taken.is_empty() {return;}
         let kept=taken.len();
+        // A sum of probabilities can exceed one by rounding.
+        self.labels.extend(call.marginals.masses(&wanted,kept*CHAIN_FIELDS).into_iter().map(|mass|mass.min(1.0)));
         self.inputs.push(if kept==call.slots.len() {call.inputs} else {
             let device=call.inputs.device();
             call.inputs.select(0,Tensor::<1,Int>::from_data(TensorData::new(taken,[kept]),&device))
@@ -706,10 +741,11 @@ impl KeepExamples {
         self.inputs.extend(other.inputs);
         self.labels.extend(other.labels);
         self.known.extend(other.known);
-        self.counts.marked+=other.counts.marked;
-        self.counts.kept+=other.counts.kept;
-        self.counts.kept_labelled+=other.counts.kept_labelled;
-        self.counts.kept_right+=other.counts.kept_right;
+        self.counts.due+=other.counts.due;
+        self.counts.chosen+=other.counts.chosen;
+        self.counts.readiness+=other.counts.readiness;
+        self.counts.revealed_labelled+=other.counts.revealed_labelled;
+        self.counts.revealed_right+=other.counts.revealed_right;
     }
 
     /// Holds the inputs as one block, so a selection of rows does not concatenate them again.
@@ -1391,7 +1427,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
                     (program,aliases)
                 });
-                // The state the call draws from, for the keep network's labels.
+                // The state the call chooses from, for the keep network's labels.
                 let drawn_from=advancing.iter().any(|&row|docs[row].complete).then(||state.clone());
                 let draws=coupled::refine(&post,&mut state,&current.reference,&mut row_calls,
                     |inputs|detached.keep_logits(inputs),&BTreeSet::new())?;
@@ -1401,8 +1437,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         let first=scope.originals.binary_search(&row).expect("advancing row in exposure scope")*queries;
                         (&docs[row],first..first+counts[row])
                     }).collect::<Vec<_>>();
-                    let drawn=draws.outcomes.iter().map(|outcome|outcome.1.as_slice()).collect::<Vec<_>>();
-                    keep_examples.record(drawn_from.as_ref().unwrap_or(&state),call,&call_rows,&drawn,rng_seed);
+                    let committed=draws.outcomes.iter().map(|outcome|outcome.0.committed.as_slice()).collect::<Vec<_>>();
+                    keep_examples.record(drawn_from.as_ref().unwrap_or(&state),call,&call_rows,&committed,rng_seed);
                 }
                 if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
                     device.sync().expect("exposure call synchronization");
@@ -1785,10 +1821,11 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     result.total=loss.clone().detach();
     // The keep network's own loss. Its inputs are detached, so it reaches no other parameter.
     let keep=keep_examples.counts;
-    for (field,count) in [(M::KeepMarkedFields,keep.marked),(M::KeepKeptFields,keep.kept),(M::KeepKeptLabelledFields,keep.kept_labelled),
-        (M::KeepKeptRightFields,keep.kept_right),(M::KeepLabelledFields,keep_examples.labelled())] {
+    for (field,count) in [(M::KeepDueFields,keep.due),(M::KeepChosenFields,keep.chosen),(M::KeepRevealedLabelledFields,keep.revealed_labelled),
+        (M::KeepRevealedRightFields,keep.revealed_right),(M::KeepLabelledFields,keep_examples.labelled())] {
         metric[field as usize]=count as f32;
     }
+    metric[M::KeepReadiness as usize]=keep.readiness as f32;
     if let Some(keep)=keep_examples.loss(&model.denoiser) {
         metric[M::KeepLoss as usize]=host(keep.clone().inner())[0];
         loss=loss+keep/normalizer;

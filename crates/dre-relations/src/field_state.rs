@@ -648,10 +648,6 @@ impl MaskedState {
         }).collect()
     }
 
-    /// Store this call's canonical soft feedback for the physical rows that advanced.
-    pub fn record_call(&mut self, step: &TripletStep, marginals: &CanonicalFieldMarginals, rows: &[usize]) {
-        self.set_soft_mask_rows(step.soft_mask(marginals, &self.reference), rows);
-    }
     fn device(&self)->Device { self.reference.positions.device() }
     /// `[B,Q,5]`: true where a field is revealed or supplied.
     pub fn revealed_mask(&self)->Tensor<3,Bool> {

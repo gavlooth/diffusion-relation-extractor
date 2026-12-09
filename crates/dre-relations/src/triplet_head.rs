@@ -102,10 +102,12 @@ pub struct CountLawInput {
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
 /// Units of each hidden layer of the keep network (generous per AGENTS.md "Faithful first").
 pub const KEEP_WIDTH:usize=512;
-/// The keep network's inputs beside a slot's hidden state: the call's next noise level; per field
-/// its held flag, its due flag and the circuit's log probability of its drawn value alone (0 where
-/// the field is not due); the slot's count of due fields; whether the slot's drawn relation is EMPTY.
-pub const KEEP_SCALARS:usize=3*CHAIN_FIELDS+3;
+/// The keep network's inputs beside a slot's hidden state, in this order: the call's next noise
+/// level; per field its held flag and its due flag; per field the entropy of the circuit's
+/// canonical marginal of that field under this call's condition and the log of that marginal's
+/// largest probability; the slot's count of due fields; the log probability that the slot is EMPTY
+/// (from the relation marginal). None of them reads a drawn value.
+pub const KEEP_SCALARS:usize=4*CHAIN_FIELDS+3;
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
     #[config(default = "Precision::Fp32")] pub precision:Precision,
@@ -249,11 +251,15 @@ pub struct GateHead {
 
 // ARCHITECTURAL DEVIATION (extra adaptation; owner 2026-12-08: "you have to mark the mlp as an
 // architectural derivation desicion"): S2 Algorithm 3 keeps the proposals whose dependence is
-// below a fixed threshold. This network replaces that threshold (H165).
+// below a fixed threshold. This network replaces that threshold (H165). Since H166 it decides from
+// the stored state and the circuit's marginals only and never reads the drawn value, so the kept
+// values of the chosen fields are draws from the circuit's joint conditional; timing, EMPTY, births,
+// revision and the last call are unchanged.
 /// The keep network: from one slot's detached final hidden state and `KEEP_SCALARS` call inputs,
-/// two hidden layers of `KEEP_WIDTH` units give one logit per field. A positive logit says the
-/// field's drawn value is more likely right than wrong. Its inputs carry no gradient, so its loss
-/// reaches no other parameter. Its own parameter group at the gate head's rate, outside the clip.
+/// two hidden layers of `KEEP_WIDTH` units give one logit per field: the field's readiness, the
+/// log odds that its marginal puts its mass on values that agree with a labelled fact. Its inputs
+/// carry no gradient, so its loss reaches no other parameter. Its own parameter group at the gate
+/// head's rate, outside the clip.
 #[derive(Module, Debug)]
 pub struct KeepNetwork {
     pub first:Linear,
@@ -280,42 +286,55 @@ impl KeepNetwork {
     }
 }
 
-/// One slot's call inputs of the keep network, in the order of `KEEP_SCALARS`.
+/// One slot's call inputs of the keep network that come from the stored state: they are fixed
+/// before the call's joint draw and no drawn value enters them.
 #[derive(Debug,Clone,Copy,PartialEq)]
 pub struct KeepSlotInput {
     /// The slot's row in the step's hidden states (`row * queries + query`).
     pub owner:usize,
     pub next_level:f64,
     pub held:[bool;CHAIN_FIELDS],
-    /// Log probability of the drawn value alone for each due field with a proposal.
-    pub due:[Option<f64>;CHAIN_FIELDS],
-    pub drawn_empty:bool,
+    /// The fields whose stored reveal level is at or above the call's next level.
+    pub due:[bool;CHAIN_FIELDS],
+}
+
+/// What the keep network reads of the circuit's canonical marginals under the call's condition,
+/// `[batch * queries, 2 * CHAIN_FIELDS + 1]` per slot row off the graph: per field the entropy
+/// (`mask.entropy`, the soft mask built from the same marginals) and the log of its largest
+/// probability, then the log probability of EMPTY.
+pub fn keep_readings(mask:&SoftMask,marginals:&crate::chain_circuit::CanonicalFieldMarginals,no_relation:usize)->Tensor<2> {
+    // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
+    let floor=f64::from(f32::MIN_POSITIVE).ln() as f32;
+    let largest=Tensor::cat(std::iter::once(&marginals.log_relation).chain(&marginals.log_endpoints)
+        .map(|log|log.clone().inner().max_dim(2).clamp_min(floor)).collect(),2);
+    let empty=marginals.log_relation.clone().inner().narrow(2,no_relation,1).clamp_min(floor);
+    let [batch,queries,_]=largest.dims();
+    Tensor::cat(vec![mask.entropy.clone().inner(),largest,empty],2).reshape([batch*queries,2*CHAIN_FIELDS+1])
 }
 
 /// The keep network's inputs `[N, hidden + KEEP_SCALARS]` for the listed slots of `step`, off the
-/// graph on the step's plain device.
-pub fn keep_inputs(step:&TripletStep,slots:&[KeepSlotInput])->Tensor<2> {
+/// graph on the step's plain device. `readings` is `keep_readings` of the call.
+pub fn keep_inputs(step:&TripletStep,readings:&Tensor<2>,slots:&[KeepSlotInput])->Tensor<2> {
     let [batch,queries,hidden]=step.hidden.dims();
     let device=step.hidden.device().without_autodiff();
     let rows=slots.len();
     let at=int(slots.iter().map(|slot|slot.owner as i32).collect(),[rows],&device);
-    let states=step.hidden.clone().inner().reshape([batch*queries,hidden]).select(0,at);
+    let states=step.hidden.clone().inner().reshape([batch*queries,hidden]).select(0,at.clone());
+    let readings=readings.clone().select(0,at);
     let flag=|value:bool|if value {1.0f32} else {0.0};
-    // No positive `f32` probability lies below this log; a rounded-off zero reads as it.
-    let floor=f64::from(f32::MIN_POSITIVE).ln();
-    let scalars=slots.iter().flat_map(|slot| {
-        let due=slot.due.iter().filter(|value|value.is_some()).count();
-        std::iter::once(slot.next_level as f32)
-            .chain(slot.held.map(flag))
-            .chain(slot.due.map(|value|flag(value.is_some())))
-            .chain(slot.due.map(|value|value.map_or(0.0,|log|log.max(floor) as f32)))
-            .chain([due as f32,flag(slot.drawn_empty)])
-    }).collect::<Vec<_>>();
-    Tensor::cat(vec![states,crate::plan::float(scalars,[rows,KEEP_SCALARS],&device)],1)
+    let state_scalars=slots.iter().flat_map(|slot|std::iter::once(slot.next_level as f32)
+        .chain(slot.held.map(flag)).chain(slot.due.map(flag))).collect::<Vec<_>>();
+    let counts=slots.iter().map(|slot|slot.due.iter().filter(|&&due|due).count() as f32).collect::<Vec<_>>();
+    Tensor::cat(vec![states,
+        crate::plan::float(state_scalars,[rows,1+2*CHAIN_FIELDS],&device),
+        readings.clone().narrow(1,0,2*CHAIN_FIELDS),
+        crate::plan::float(counts,[rows,1],&device),
+        readings.narrow(1,2*CHAIN_FIELDS,1)],1)
 }
 
-/// Binary cross-entropy of keep logits `[N,5]` against `labels` (1 right, 0 wrong), summed over
-/// the fields whose label is `known` (1 where known). Fields with an unknown label add no loss.
+/// Binary cross-entropy of keep logits `[N,5]` against `labels` in [0,1] (the marginal's mass on
+/// the values that agree with a labelled fact), summed over the fields whose label is `known`
+/// (1 where known). Fields with an unknown label add no loss.
 pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,known:Tensor<2>)->Tensor<1> {
     let positive=logits.clone().clamp_min(0.0);
     let tail=(logits.clone().abs().neg().exp()+1.0).log();

@@ -1230,3 +1230,113 @@ fn h155_init_fresh_flow_contribution_gradients_and_document_isolation_cpu() {
     println!("GRASSMANN_LAYER_CHECK ortho={:.2e} chord={:.4} cos2={:.4} contrib={:.4} doc0_leak={:.2e} skew_g={:.4}",
         inv.max_orthonormality_error,inv.mean_chordal_overlap,inv.mean_principal_cos2,contrib,doc0_leak,skew_g);
 }
+
+/// The CUDA backing peak since the last call, restarted (`None` without CUDA).
+fn restart_cuda_peak()->Option<u64> {
+    #[cfg(feature="cuda")]
+    {
+        let peak=burn::cubecl::cuda::cuda_memory_usage().peak_committed_bytes as u64;
+        burn::cubecl::cuda::reset_cuda_memory_peaks();
+        Some(peak)
+    }
+    #[cfg(not(feature="cuda"))]
+    None
+}
+
+/// H166 test 0 (AGENTS.md "Cost before build"), on random tensors of the production size (638
+/// relations, hidden 512, circuit 1,024 states, 32 gate groups, token width 300). For each case
+/// (documents x slots, endpoint support): the keep network's two marginal summaries per field (the
+/// entropy and the log of the largest probability of the canonical marginals, with the log
+/// probability of EMPTY), the soft-label gather (the marginal mass on `LABEL_VALUES` agreeing values
+/// per slot field, read back once), the keep decision with its host read, and the loss with
+/// gradient over every slot, beside the alone-probability pass the keep inputs no longer need on an
+/// ordinary call (one event per slot field of a fact slot, one for an EMPTY slot) on a random circuit
+/// of the same slots. One warm-up, then the median of five runs between device synchronizations and
+/// the CUDA backing peak of those runs. One line per case.
+#[test]
+#[ignore="CUDA timing; run with DRE_TEST_GPU=1"]
+fn keep_readiness_cost_beside_the_alone_pass_gpu() {
+    use burn::tensor::{Distribution,activation::log_softmax};
+    use crate::chain_circuit::{CanonicalFieldMarginals,ChainEvidence,ChainUniforms,FieldEvidence};
+    use crate::chain_oracle::Toy;
+    use crate::coupled_revision::{UnitEvent,UnitKind};
+    const UNITS:[UnitKind;CHAIN_FIELDS]=[UnitKind::Relation,UnitKind::SubjectStart,UnitKind::SubjectEnd,
+        UnitKind::ObjectStart,UnitKind::ObjectEnd];
+    const RELATIONS:usize=638;
+    const LABEL_VALUES:usize=8;
+    // The widest slot count is 256. The widest endpoint support the model allows: a document of
+    // `encoder.max_tokens` = 4,096 tokens at one boundary per token, then at four times that, and
+    // at the byte-class limit of 22 offsets per token (a bound, not a document).
+    let cases=[("11x256-support-4098",11,256,4098),("11x256-support-16386",11,256,16386),("2x256-support-90114",2,256,90114)];
+    let plain=dre_core::gpu_device();
+    let attached=plain.clone().autodiff();
+    let hidden=TripletDenoiserConfig::new().hidden;
+    let measure=|device:&Device,run:&mut dyn FnMut()|{
+        device.sync().unwrap();run();device.sync().unwrap();
+        restart_cuda_peak();
+        let mut seconds=(0..5).map(|_|{
+            let timer=std::time::Instant::now();run();device.sync().unwrap();timer.elapsed().as_secs_f64()
+        }).collect::<Vec<_>>();
+        seconds.sort_by(f64::total_cmp);
+        (seconds[2],restart_cuda_peak())
+    };
+    for (id,documents,slots,support) in cases {
+        let rows=documents*slots;
+        let law=|columns:usize|log_softmax(Tensor::<3>::random([documents,slots,columns],Distribution::Normal(0.0,2.0),&plain),2);
+        let marginals=CanonicalFieldMarginals{log_relation:law(RELATIONS),
+            log_endpoints:std::array::from_fn(|_|law(support)),
+            log_aliases:std::array::from_fn(|_|Tensor::<4>::zeros([documents,slots,1,1],&plain))};
+        // The entropies are the soft mask's, computed once for it; the keep readings reuse them.
+        let (entropies,entropy_peak)=measure(&plain,&mut ||{
+            let _=Tensor::cat(std::iter::once(&marginals.log_relation).chain(&marginals.log_endpoints)
+                .map(|log|entropy(log.clone())).collect(),2).into_data();
+        });
+        let mask=SoftMask{relation:Tensor::zeros([documents,slots,1],&plain),evidence_relation:Tensor::zeros([documents,slots,1],&plain),
+            evidence_canonical:std::array::from_fn(|_|Tensor::zeros([documents,slots,1],&plain)),
+            token:std::array::from_fn(|_|Tensor::zeros([documents,slots,1],&plain)),inactive:Tensor::zeros([documents,slots,4],&plain),
+            byte:Tensor::zeros([documents,slots,4,1],&plain),endpoint_interactions:Tensor::zeros([documents,slots,4,1],&plain),
+            entropy:Tensor::random([documents,slots,CHAIN_FIELDS],Distribution::Uniform(0.0,5.0),&plain),
+            present:Arc::new(vec![[true;CHAIN_FIELDS];rows]),input_closed:false};
+        let (readings,readings_peak)=measure(&plain,&mut ||{let _=keep_readings(&mask,&marginals,0).into_data();});
+        // The soft-label gather: LABEL_VALUES values per slot field, some repeated across slots.
+        let wanted:[Vec<(usize,usize,usize)>;CHAIN_FIELDS]=std::array::from_fn(|field|{
+            let columns=if field==0 {RELATIONS} else {support};
+            (0..rows).flat_map(|row|(0..LABEL_VALUES).map(move |k|(row,(row*31+k*977+field*7)%columns,row*CHAIN_FIELDS+field))).collect()
+        });
+        let (gather,gather_peak)=measure(&plain,&mut ||{let _=marginals.masses(&wanted,rows*CHAIN_FIELDS);});
+        let inputs=Tensor::<2>::random([rows,hidden+KEEP_SCALARS],Distribution::Normal(0.0,1.0),&plain);
+        let network=KeepNetwork::new(hidden,&plain);
+        let (decision,decision_peak)=measure(&plain,&mut ||{let _=network.logits(inputs.clone(),false).into_data();});
+        let trained=KeepNetwork::new(hidden,&attached);
+        let labels=Tensor::<2>::random([rows,CHAIN_FIELDS],Distribution::Uniform(0.0,1.0),&attached);
+        let known=Tensor::<2>::ones([rows,CHAIN_FIELDS],&attached);
+        let (gradient,gradient_peak)=measure(&attached,&mut ||{
+            let grads=keep_loss(trained.logits(inputs.clone(),false),labels.clone(),known.clone()).backward();
+            let _=trained.first.weight.grad(&grads).expect("keep network gradient").into_data();
+        });
+        // The pass removed: the alone probability of each due field's drawn value.
+        let call=Toy::random(7,slots,1024,32,RELATIONS,300,true).call_repeated(&plain,documents);
+        let pass=call.condition_pass(&vec![ChainEvidence::hidden(slots);documents]);
+        let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
+        let events=|per_slot:bool|sample.documents.iter().map(|draw|(0..slots).flat_map(|slot|{
+            let fields=if draw.facts[slot][RELATION]==call.no_relation||!per_slot {1} else {CHAIN_FIELDS};
+            (0..fields).map(move |field|UnitEvent{slot,unit:UNITS[field],fields:std::array::from_fn(|at|
+                if at==field {FieldEvidence::Values(vec![draw.facts[slot][at]])} else {FieldEvidence::Hidden})})
+        }).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let (every_field,every_field_events)=(events(true),events(true).iter().map(Vec::len).sum::<usize>());
+        let one_field=events(false);
+        let (alone_every,alone_every_peak)=measure(&plain,&mut ||{let _=pass.alone_log_probabilities(&every_field);});
+        let (alone_one,alone_one_peak)=measure(&plain,&mut ||{let _=pass.alone_log_probabilities(&one_field);});
+        println!("KEEP_COST {}",serde_json::json!({"case":id,"documents":documents,"slots":rows,"widest_slots":slots,"support":support,
+            "hidden":hidden,"keep_inputs":hidden+KEEP_SCALARS,"label_values_per_field":LABEL_VALUES,
+            "entropy_seconds":entropies,"entropy_peak_committed_bytes":entropy_peak,
+            "readings_seconds":readings,"readings_peak_committed_bytes":readings_peak,
+            "label_gather_seconds":gather,"label_gather_peak_committed_bytes":gather_peak,
+            "keep_decision_seconds":decision,"keep_decision_peak_committed_bytes":decision_peak,
+            "keep_loss_gradient_seconds":gradient,"keep_loss_gradient_peak_committed_bytes":gradient_peak,
+            "alone_pass_every_field_seconds":alone_every,"alone_pass_every_field_peak_committed_bytes":alone_every_peak,
+            "alone_pass_every_field_events":every_field_events,
+            "alone_pass_one_event_per_slot_seconds":alone_one,"alone_pass_one_event_per_slot_peak_committed_bytes":alone_one_peak,
+            "timed_runs":5}));
+    }
+}
