@@ -371,5 +371,174 @@
       "Test 2 (three documents) and the attribution table, and test 3 (47 documents): not run because test 1 was KILLED (Main: stop when test 1 is killed).",
       "keep_fit_redraws_every_pass_saves_and_returns_the_best_stopping_pass_cpu (over 20 minutes) and keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu (fails at its precondition on the entry commit as well) were skipped."
     ]
+  },
+  {
+    "id": "H170-keep-inputs-each-at-their-own-scale-and-the-joint-probability-of-the-draw",
+    "kind": "numbers_taken_after_the_test_1_verdict",
+    "recorded": "2026-12-09",
+    "note": "Reported numbers only, outside the verdict: decide's verdict for test 1 stays KILLED; decide was not run for test 2 and the ledger is unchanged. Asked for by the lead because test 1 compared the builds on pass-0 calls, where nothing is held.",
+    "three_documents": {
+      "run": "eval_modes (this build) on the treatment's saved copy (pass 2, test-1/fitted, model.bpk sha256 10b983262a8d34b37b8e5cba38a3731baa00d5dbef2bf9581a27b0cb58b74422), the 3-record cohort file of H169 test 1, 12 trajectories, 64 s; scored by experiments/tools/kept-fields.mjs on ordinary calls (kept EMPTY relations excluded); H169 and H167 traces scored by the same scorer.",
+      "columns": [
+        "kept_sets",
+        "right_together",
+        "right_together_share",
+        "set_sizes_1_to_5",
+        "right_together_by_size_1_to_5",
+        "five_field_sets",
+        "five_field_right",
+        "revealed_on_last_call_share",
+        "calls_per_trajectory",
+        "kept_share_of_offered"
+      ],
+      "h170": [
+        663,
+        349,
+        0.526,
+        [
+          118,
+          287,
+          126,
+          44,
+          88
+        ],
+        [
+          59,
+          178,
+          57,
+          24,
+          31
+        ],
+        88,
+        31,
+        0.174,
+        14.75,
+        0.280
+      ],
+      "h169": [
+        778,
+        384,
+        0.494,
+        [
+          70,
+          399,
+          184,
+          31,
+          94
+        ],
+        [
+          28,
+          230,
+          86,
+          17,
+          23
+        ],
+        94,
+        23,
+        0.056,
+        18.75,
+        0.352
+      ],
+      "h167": [
+        737,
+        446,
+        0.605,
+        [
+          305,
+          278,
+          133,
+          10,
+          20
+        ],
+        [
+          187,
+          146,
+          92,
+          7,
+          14
+        ],
+        20,
+        14,
+        0.261,
+        17.75,
+        0.151
+      ],
+      "right_and_wrong_by_document": {
+        "h170": {
+          "Çağlar Söyüncü": [
+            144,
+            68
+          ],
+          "Robert K. Huntington": [
+            69,
+            131
+          ],
+          "Ali Akbar Moradi": [
+            136,
+            115
+          ]
+        },
+        "h169": {
+          "Çağlar Söyüncü": [
+            163,
+            100
+          ],
+          "Robert K. Huntington": [
+            106,
+            150
+          ],
+          "Ali Akbar Moradi": [
+            115,
+            144
+          ]
+        },
+        "h167": {
+          "Çağlar Söyüncü": [
+            187,
+            85
+          ],
+          "Robert K. Huntington": [
+            55,
+            112
+          ],
+          "Ali Akbar Moradi": [
+            204,
+            94
+          ]
+        }
+      },
+      "trajectory_bootstrap": {
+        "method": "12 trajectories of each run resampled independently, 10,000 resamples, 95% percentile interval of this run minus the other",
+        "against_h169": {
+          "share_difference": 0.033,
+          "share_interval": [
+            -0.071,
+            0.138
+          ],
+          "right_together_difference": -35,
+          "right_together_interval": [
+            -121,
+            52
+          ]
+        },
+        "against_h167": {
+          "share_difference": -0.079,
+          "share_interval": [
+            -0.190,
+            0.053
+          ],
+          "right_together_difference": -97,
+          "right_together_interval": [
+            -245,
+            50
+          ]
+        }
+      },
+      "extraction_counts": {
+        "tp": 21,
+        "fp": 29
+      }
+    },
+    "dropped": "The attribution table (stopped after about six minutes without a result, over the three-minute allowance) and the control build's pass 2 (stopped at start), on the owner's instruction of 2026-12-09 to cut all but the necessary."
   }
 ]
