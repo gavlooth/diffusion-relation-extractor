@@ -10,9 +10,11 @@
 // before H167 writes `due` where this one writes `offered`.
 //
 // Beside the shares: kept sets by number of fields and how many of each size are right together,
-// the sets of an empty slot that keep all five fields on one call and how many of them are right
-// together, calls per trajectory, and the kept sets right and wrong together per document and per
-// trajectory (for a bootstrap over trajectories).
+// the kept sets of two or more fields that are not right together but have a right part (the held
+// values before the call with a nonempty proper subset of the kept fields agree with one labelled
+// fact), the sets of an empty slot that keep all five fields on one call and how many of them are
+// right together, calls per trajectory, and the kept sets right and wrong together per document
+// and per trajectory (for a bootstrap over trajectories).
 //
 // The reference must hold labelled relations as the canonical relation names the trace's labels
 // map to: build it with kept-fields-reference.mjs. A reference that names relations by their raw
@@ -41,7 +43,7 @@ const agrees = (document, relation, bytes, held) => document.gold.some(([subject
   sideAgrees(document.names[object], bytes[2], bytes[3], held[3], held[4]));
 
 const ordinary = { calls: 0, offered: 0, deferred: 0, kept: 0, calls_keeping_nothing: 0, calls_adding_nothing: 0,
-  sets: 0, sets_right: 0, sets_wrong: 0, sets_empty: 0, fields_right: 0, fields_wrong: 0, fields_empty: 0 };
+  sets: 0, sets_right: 0, sets_wrong: 0, sets_wrong_with_a_right_part: 0, sets_empty: 0, fields_right: 0, fields_wrong: 0, fields_empty: 0 };
 const setSizes = {};
 const setSizesRight = {};
 const fiveFields = { sets: 0, right: 0 };
@@ -65,10 +67,10 @@ for await (const line of createInterface({ input: createReadStream(trace), crlfD
   ordinary.calls_adding_nothing += Number(call.added_nothing);
   if (call.kept === 0) ordinary.calls_keeping_nothing++;
   const keptIn = new Map();
-  for (const [slot] of call.selected) keptIn.set(slot, (keptIn.get(slot) ?? 0) + 1);
+  for (const [slot, field] of call.selected) keptIn.set(slot, [...keptIn.get(slot) ?? [], field]);
   let counted = 0;
   for (const slot of call.kept_slots) {
-    const kept = keptIn.get(slot.slot) ?? 0;
+    const fields = keptIn.get(slot.slot) ?? [], kept = fields.length;
     counted += kept;
     if (kept === 0) continue;
     setSizes[kept] = (setSizes[kept] ?? 0) + 1;
@@ -77,7 +79,14 @@ for await (const line of createInterface({ input: createReadStream(trace), crlfD
     if (name === 'NO_RELATION') { ordinary.sets_empty++; ordinary.fields_empty += kept; continue; }
     const right = agrees(document, canonical[name] ?? name, slot.bytes, slot.held);
     if (right) { ordinary.sets_right++; ordinary.fields_right += kept; setSizesRight[kept] = (setSizesRight[kept] ?? 0) + 1; }
-    else { ordinary.sets_wrong++; ordinary.fields_wrong += kept; }
+    else {
+      ordinary.sets_wrong++; ordinary.fields_wrong += kept;
+      const before = slot.held.map((held, field) => held && !fields.includes(field));
+      const partRight = Array.from({ length: (1 << kept) - 2 }, (_, index) => index + 1).some(mask =>
+        agrees(document, canonical[name] ?? name, slot.bytes, before.map((held, field) =>
+          held || fields.some((keptField, at) => keptField === field && mask >> at & 1))));
+      ordinary.sets_wrong_with_a_right_part += Number(partRight);
+    }
     for (const counts of [tally(byTrajectory, `${call.document}\u0000${call.trajectory}`), tally(byDocument, call.document)]) counts[right ? 'right' : 'wrong']++;
     // Five fields kept on one call: the slot held nothing before it.
     if (kept === 5) { fiveFields.sets++; fiveFields.right += Number(right); }
