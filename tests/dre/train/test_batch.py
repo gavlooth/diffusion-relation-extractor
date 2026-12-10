@@ -197,6 +197,11 @@ def test_gold_log_probability_is_the_facts_alias_union_at_the_slot_training_plac
     assert later["fixed"][0][1] == first["fixed"][0][1] and later["fixed"][0][0] != first["fixed"][0][0]
     # A fixed slot the frame does not have gives no number.
     assert gold_log_probabilities(frame, [own], fixed=[[5, None]])["fixed"][0].tolist() == [-math.inf, -math.inf]
+    # A fact without a first-call slot must not enter the later mean or the moved count.
+    grown = gold_log_probabilities(frame, [own], fixed=[[None, 2]])
+    assert grown["positions"] == [[None, 1]] and grown["moved"] == 1
+    assert grown["rematched"][0][0] == -math.inf
+    torch.testing.assert_close(grown["rematched"][0][1], first["fixed"][0][1])
 
 
 def trainer(found, own, step=12):

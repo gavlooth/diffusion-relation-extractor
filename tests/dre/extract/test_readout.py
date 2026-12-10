@@ -170,7 +170,7 @@ def test_supplied_entities_fix_the_groups_and_identities():
 
 def test_labelled_facts_log_probability_counts_only_facts_with_a_slot():
     measured = dict(fixed=[torch.tensor([-1., -torch.inf])], fixed_positions=[[0, None]],
-                    rematched=[torch.tensor([-.5, -2.])], positions=[[1, 0]], moved=2)
-    assert gold_call(measured, 4) == dict(gold_call=4, labelled_log_p_sum=-1., labelled_facts=1, rematched_log_p_sum=-2.5,
-                                          rematched_assigned=2, rematched_moved_targets=2)
+                    rematched=[torch.tensor([-.5, -torch.inf])], positions=[[1, None]], moved=1)
+    assert gold_call(measured, 4) == dict(gold_call=4, labelled_log_p_sum=-1., labelled_facts=1, rematched_log_p_sum=-.5,
+                                          rematched_assigned=1, rematched_moved_targets=1)
     assert gold_call(None, 4) == dict(gold_likelihood_unavailable_documents=1)

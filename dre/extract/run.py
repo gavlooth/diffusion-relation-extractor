@@ -547,9 +547,10 @@ def diffusion_report(documents: list[dict], samples: int, seed: int) -> dict:
         semantics="Per-step rows describe observed calls only. First/terminal comparisons retain every document. The "
                   "settled/terminal pair compares the first call from which trajectory zero opened no more slots with the "
                   "terminal call; documents whose trajectory zero still opened slots at its last call are left out and "
-                  "counted. Missing legal readout counts all references as missed. Fixed and rematched likelihoods are per "
-                  "assigned fact of trajectory zero only, not joint final-list probabilities; `trajectories` holds every "
-                  "trajectory's own first and last call.")
+                  "counted. Missing legal readout counts all references as missed. Fixed and rematched likelihoods score "
+                  "the same first-call assigned facts of trajectory zero only, at their first-call slots and current "
+                  "placement respectively; later births do not add targets or count as moved targets. These are not joint "
+                  "final-list probabilities; `trajectories` holds every trajectory's own first and last call.")
 
 
 def aggregate(documents: list[dict], samples: int, seed: int, wall: float | None = None) -> dict:
