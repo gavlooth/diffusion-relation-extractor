@@ -45,9 +45,11 @@ def revision_target(held, supplied, facts, no_relation, *, fully_labelled, facts
     if held[0] == no_relation:
         action = 0 if facts_fit else 3
         return [i == action for i in range(4)] if masks[action] >= 0 else None
+    if any(fact.agrees(held) for fact in facts):
+        return [True, False, False, False]
     right = []
     for action, mask in enumerate(masks):
-        if mask < 0:
+        if mask <= 0:
             continue
         shown = [None if mask >> f & 1 else value for f, value in enumerate(held)]
         if any(fact.agrees(shown) for fact in facts):
@@ -128,14 +130,14 @@ def chosen_scopes(logits, masks, slots, rows):
     return result
 
 
-def revision_inputs(process, frame, held, supplied, document_memory, retry_rows=None):
+def revision_inputs(process, frame, held, supplied, document_memory):
     """Explicit held/returned text, boundary tokens, slot history and document memory.
 
     Missing endpoints use zero vectors and explicit presence flags; no sampled value
     is substituted for a missing member. Input graphs stop at the policy, as for keep.
     """
     addresses = [(row, slot) for row, own in enumerate(held)
-                 if not process.done[row] and (retry_rows is None or retry_rows[row])
+                 if not process.done[row]
                  for slot, values in enumerate(own)
                  if any(value is not None and not fixed for value, fixed in zip(values, supplied[row][slot], strict=True))]
     if not addresses:

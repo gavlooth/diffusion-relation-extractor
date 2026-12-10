@@ -6,7 +6,7 @@ import math
 import torch
 
 from dre.circuit.draws import sample
-from dre.circuit.evidence import HIDDEN, Hidden, Points, Values, field_conjunction
+from dre.circuit.evidence import HIDDEN, Values
 from dre.circuit.queries import SlotQuery, condition_pass, proposal_event, slot_queries
 
 
@@ -84,22 +84,6 @@ class HeldScope:
     fields: tuple[bool, ...]
 
 
-def held_scopes(*, held, supplied, no_relation: int):
-    """Subject pair, object pair, whole fact; only held unsupplied members, duplicates removed."""
-    result = []
-    for slot, (values, fixed) in enumerate(zip(held, supplied)):
-        seen = set()
-        for members in ((1, 2), (3, 4), (0, 1, 2, 3, 4)):
-            if len(members) == 2 and (values[0] is None or values[0] == no_relation):
-                continue
-            fields = tuple(f in members and values[f] is not None and not fixed[f] for f in range(5))
-            if any(fields) and fields not in seen:
-                result.append(HeldScope(slot, fields))
-                seen.add(fields)
-    return result
-
-
-
 def accepts_retry(*, old_log_probability: float, proposed_log_probability: float,
                   same_event: bool, log_normaliser: float, slots: int, selected: bool = True) -> bool:
     # Hand-made rule to be replaced later: strict joint improvement above FP32 partition resolution (H163).
@@ -107,39 +91,6 @@ def accepts_retry(*, old_log_probability: float, proposed_log_probability: float
     resolution = torch.finfo(torch.float32).eps * (1 + scale) * (1 + slots * 5)
     return (selected and not same_event and math.isfinite(proposed_log_probability)
             and (old_log_probability == -math.inf or proposed_log_probability - old_log_probability > resolution))
-
-
-@torch.no_grad()
-def held_scope_log_probabilities(call, evidence, scopes):
-    """Each held event's conditional log p with just its scope released; other slots stay pinned."""
-    pinned = condition_pass(call, evidence)
-    result = []
-    for document, events in enumerate(scopes):
-        queries = []
-        for scope in events:
-            fields = evidence[document].fields[scope.slot]
-            released = [HIDDEN if free else value for free, value in zip(scope.fields, fields)]
-            queries.append(SlotQuery(scope.slot, released, list(fields)))
-        # Held fields' soft factors stay disabled in the original condition, just as
-        # Rust's replaced_inputs keeps the pinned pass's leaf banks.
-        released = slot_queries(pinned, document, queries, [])
-        log_z = float(pinned.forward.log_evidence[document])
-        result.append([min(log_z - den, 0.) for den in released.log_evidence])
-    return result
-
-
-@torch.no_grad()
-def joint_log_probabilities(pass_, alternatives):
-    """Joint event alternatives `[alternative][document][(slot, five field events)]`."""
-    result = []
-    for alternative in alternatives:
-        evidence = [own.copy() for own in pass_.condition]
-        for own, events in zip(evidence, alternative):
-            for slot, fields in events:
-                own.fields[slot] = [field_conjunction(old, new) for old, new in zip(own.fields[slot], fields)]
-        joint = condition_pass(pass_.call, pass_.condition, evidence)
-        result.append(joint.forward.log_evidence - pass_.forward.log_evidence)
-    return torch.stack(result)
 
 
 @dataclass
@@ -199,3 +150,55 @@ def retry_held_values(call, evidence, selected, uniforms):
         new_p.append(after)
         accepted.append(decisions)
     return RetryResult(selected, samples, old_p, new_p, accepted, updated)
+
+
+class RetryInteractions:
+    """Evaluator-only exact joint queries; observing an attempt never changes its outcome."""
+
+    def __init__(self):
+        self.report = dict(attempted_groups=0, accepted_groups=0, multi_accepted_document_calls=0,
+                           union_below_product=0, union_gain_below_sum=0,
+                           finite_union_gains=0, nonfinite_union_gains=0,
+                           joint_log_gain_sum=0., individual_log_gain_sum=0.)
+
+    @torch.no_grad()
+    def __call__(self, call, evidence, result):
+        self.report["attempted_groups"] += sum(map(len, result.selected))
+        self.report["accepted_groups"] += sum(sum(row) for row in result.accepted)
+        multi = [d for d, decisions in enumerate(result.accepted) if sum(decisions) > 1]
+        self.report["multi_accepted_document_calls"] += len(multi)
+        if not multi:
+            return
+        reduced = [own.copy() for own in evidence]
+        for own, choices in zip(reduced, result.selected, strict=True):
+            for choice in choices:
+                own.fields[choice.slot] = [HIDDEN if free else value for free, value in zip(choice.fields, own.fields[choice.slot])]
+        old, new = [own.copy() for own in reduced], [own.copy() for own in reduced]
+        for d in multi:
+            for choice, accepted in zip(result.selected[d], result.accepted[d], strict=True):
+                if not accepted:
+                    continue
+                is_empty = isinstance(evidence[d].fields[choice.slot][0], Values) and evidence[d].fields[choice.slot][0].values == (call.no_relation,)
+                for field, free in enumerate(choice.fields):
+                    if free:
+                        old[d].fields[choice.slot][field] = evidence[d].fields[choice.slot][field] if field == 0 or not is_empty else HIDDEN
+                        new[d].fields[choice.slot][field] = result.evidence[d].fields[choice.slot][field]
+        base = condition_pass(call, reduced).forward.log_evidence
+        before = condition_pass(call, reduced, old).forward.log_evidence - base
+        after = condition_pass(call, reduced, new).forward.log_evidence - base
+        for d in multi:
+            old_log, new_log = float(before[d]), float(after[d])
+            own = [(a, b) for a, b, yes in zip(result.old_log_probabilities[d], result.proposed_log_probabilities[d],
+                                              result.accepted[d], strict=True) if yes]
+            old_sum, new_sum = sum(a for a, _ in own), sum(b for _, b in own)
+            scale = max([abs(float(base[d]))] + [abs(float(base[d]) + value) for value in (old_log, new_log) if math.isfinite(value)])
+            resolution = torch.finfo(torch.float32).eps * (1 + scale) * (1 + call.counts[d] * 5)
+            self.report["union_below_product"] += int(new_log < new_sum - resolution)
+            joint_gain, individual_gain = new_log - old_log, new_sum - old_sum
+            if math.isfinite(joint_gain) and math.isfinite(individual_gain):
+                self.report["finite_union_gains"] += 1
+                self.report["union_gain_below_sum"] += int(joint_gain < individual_gain - resolution)
+                self.report["joint_log_gain_sum"] += joint_gain
+                self.report["individual_log_gain_sum"] += individual_gain
+            else:
+                self.report["nonfinite_union_gains"] += 1

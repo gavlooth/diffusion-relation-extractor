@@ -680,6 +680,29 @@ def mode_report(documents: list[dict], losses: list[dict], samples: int, seed: i
 # The command
 
 
+def load_overlays(model, paths, initialized):
+    """Load new parameter tensors only; retain the frozen snapshot's trained parameters."""
+    import torch
+    parameters = dict(model.named_parameters())
+    allowed = set(initialized)
+    loaded = []
+    for path in paths:
+        value = torch.load(path, map_location="cpu", weights_only=True)
+        state = value["state"] if isinstance(value, dict) and "state" in value else value
+        if not isinstance(state, dict):
+            raise ValueError(f"overlay is not a parameter dictionary: {path}")
+        for name, tensor in state.items():
+            if name not in allowed:
+                raise ValueError(f"overlay parameter is not initialized: {name}")
+            if not isinstance(tensor, torch.Tensor) or tensor.shape != parameters[name].shape:
+                raise ValueError(f"overlay parameter shape differs: {name}")
+        with torch.no_grad():
+            for name, tensor in state.items():
+                parameters[name].copy_(tensor)
+        loaded.append(dict(path=str(path), sha256=_file_sha256(path), parameters=sorted(state)))
+    return loaded
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m dre.extract.run", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -703,6 +726,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--bootstrap", type=int, default=2000)
     p.add_argument("--bootstrap-seed", type=int, default=20261124)
     p.add_argument("--weights", type=Path, help="tensors by Rust parameter path (default BUNDLE/weights.safetensors)")
+    p.add_argument("--overlay", nargs="+", type=Path, default=[], help="new initialized parameter tensors over a frozen Rust snapshot")
     p.add_argument("--tokenizer", type=Path, help="default BUNDLE/tokenizer.json")
     p.add_argument("--device", default="cuda")
     p.add_argument("--memory-fraction", type=float, help="share of the GPU this process may hold")
@@ -740,6 +764,9 @@ def run(options) -> tuple[dict, dict]:
     if options.bootstrap < LEAST_BOOTSTRAP_SAMPLES:
         raise ValueError(f"--bootstrap must be at least {LEAST_BOOTSTRAP_SAMPLES}")
     started = time.perf_counter()
+    if options.overlay and (options.checkpoint or options.recorded_input):
+        raise ValueError("--overlay requires a frozen Rust snapshot")
+    overlays, interactions = [], None
     if options.checkpoint:
         if options.weights or options.recorded_input or not options.tokenizer:
             raise ValueError("--checkpoint needs --tokenizer and cannot be combined with --weights or --recorded-input")
@@ -808,17 +835,20 @@ def run(options) -> tuple[dict, dict]:
         from dre.head.linker import LinkMention, LinkProbabilityCache
         from dre.model import RelationExtractor
         from dre.train.diagnostics import gold_log_probabilities
+        from dre.head.rules import RetryInteractions
 
         torch.set_num_threads(options.threads)
         if torch.device(options.device).type == "cuda" and options.memory_fraction is not None:
             torch.cuda.set_per_process_memory_fraction(options.memory_fraction, torch.device(options.device).index)
         weights = options.checkpoint or options.weights or options.bundle / "weights.safetensors"
+        torch.manual_seed(config["train"]["sampling_seed"])
         model = RelationExtractor(config)
         if options.checkpoint:
             model.load_state_dict(checkpoint["model"])
             del checkpoint
         else:
-            model.load_rust(weights)
+            load_report = model.load_rust(weights)
+            overlays = load_overlays(model, options.overlay, load_report.initialized)
         model.to(options.device).eval()
         model_sha256 = _file_sha256(weights)
         if options.silence:
@@ -834,7 +864,8 @@ def run(options) -> tuple[dict, dict]:
                 raise ValueError(f"frozen cohort record exceeds encoder capacity: {record['id']}; no replacement permitted")
             prepared.append(document)
         engine_options = dict(max_slots=options.max_slots, max_calls=options.max_calls, seed=config["train"]["sampling_seed"])
-        engine = Extractor(model, tokenizer, engine_options)
+        interactions = RetryInteractions()
+        engine = Extractor(model, tokenizer, engine_options, retry_observer=interactions)
         cuda = torch.device(options.device).type == "cuda"
         for mode in ("proposed_entities",) if options.modes == "proposed" else ("provided_entities", "proposed_entities"):
             mode_started, documents, losses, failures = time.perf_counter(), [], [], []
@@ -904,6 +935,7 @@ def run(options) -> tuple[dict, dict]:
     evaluator = evaluator_sha256()
     report = dict(
         version=3, bundle=str(options.bundle or options.checkpoint), manifest=manifest, evaluator_sha256=evaluator, model_sha256=model_sha256,
+        overlays=overlays, retry_interactions=None if interactions is None else interactions.report,
         posterior_policy_sha256=None,
         candidate_selection_policy="final_committed_documents_pooled_over_trajectories_exact_expected_f1_maximiser_v9"
                                    "_representative_spans_earliest_in_source",
@@ -931,6 +963,7 @@ def run(options) -> tuple[dict, dict]:
     sidecar = dict(version=1, kind="proposed_entity_relation_tuples",
                    manifest=dict(bundle_manifest_sha256=_file_sha256(manifest_path) if manifest is not None else None,
                                  model_sha256=model_sha256, evaluator_sha256=evaluator,
+                                 overlays=overlays,
                                  cohort={name: cohort[name] for name in ("name", "seed", "sha256", "split", "record_rows")}),
                    documents=tuple_documents)
     return report, sidecar

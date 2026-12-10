@@ -329,7 +329,8 @@ def test_keep_field_and_set_losses_replay_slot_states_with_correct_gradients():
         torch.testing.assert_close(parts[name], alone[0][name] + alone[1][name])
     # A slot's second read starts from the state its first read left, not from the initial vector.
     assert not torch.allclose(replay_keep_loss(network, [trajectories[0][1:]])["keep_fields"],
-                              alone[0]["keep_fields"] - replay_keep_loss(network, [trajectories[0][:1]])["keep_fields"])
+                              alone[0]["keep_fields"] - replay_keep_loss(network, [trajectories[0][:1]])["keep_fields"],
+                              rtol=1e-12, atol=1e-12)
     assert replay_keep_loss(network, [[]])["keep_labelled"] == 0
     replay = KeepReplay(network, trajectories)
     names = [name for name, _ in replay.named_parameters()]

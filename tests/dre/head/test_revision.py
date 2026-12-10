@@ -1,13 +1,16 @@
 """Pre-draw repair choices, joint alias labels and isolated policy gradients."""
 
 import math
+from types import MethodType, SimpleNamespace
 
 import torch
 from torch.func import functional_call
 
 from dre.head.keep import GoldFact
-from dre.head.revision import (RevisionNetwork, RevisionRecord, chosen_scopes, group_masks,
-                               revision_loss, revision_target)
+from dre.circuit.evidence import Point
+from dre.extract.reverse import ReverseProcess
+from dre.head.revision import (RevisionExamples, RevisionNetwork, RevisionRecord, chosen_scopes, group_masks,
+                               revision_inputs, revision_loss, revision_target)
 
 
 def test_legal_groups_preserve_pairs_supplied_values_and_empty():
@@ -97,3 +100,49 @@ def test_role_specific_content_and_held_flags_distinguish_subject_and_object_gro
     flags = inputs.clone()
     flags[:, sum(network.vector_widths) + 1:sum(network.vector_widths) + 5] = torch.tensor([0., 0., 1., 1.])
     assert not torch.allclose(logits, network(flags, masks))
+
+
+def test_inputs_read_lone_held_endpoints_and_prior_returns_without_a_source_gradient():
+    torch.manual_seed(19)
+    source = torch.randn(2, 3, 3, requires_grad=True)
+    keep = SimpleNamespace(width=2, initial=torch.zeros(2),
+                           previous_states=lambda states, fresh: torch.where(fresh[:, None], 0., states))
+    process = SimpleNamespace(
+        done=[False, False], rows=2, model=SimpleNamespace(no_relation=0, keep=keep),
+        encoded=SimpleNamespace(h_final=source, relations=torch.randn(2, 3),
+                                boundary_points=[{i: [Point(i, 0)] for i in range(3)} for _ in range(2)]),
+        boundaries=[[0, 1, 2, 3]] * 2, token_offsets=[[(0, 1), (1, 2), (2, 3)]] * 2,
+        keep_memory=torch.ones(2, 1, 2), keep_fresh=torch.zeros(2, 1, dtype=torch.bool),
+        keep_decisions=torch.zeros(2, 1, 5), retry_values=torch.tensor([[[1, 0, 2, 1, 3]]] * 2),
+        retry_fields=torch.tensor([[[False, True, True, False, False]]] * 2),
+        retry_accepted=torch.tensor([[0.], [1.]]), levels=[.5, .25], calls=[1, 2])
+    process._span = MethodType(ReverseProcess._span, process)
+    held = [[[1, 1, None, None, None]], [[1, 2, None, None, None]]]
+    supplied = [[[False] * 5]] * 2
+    frame = SimpleNamespace(hidden=torch.randn(2, 1, 3))
+    document = torch.randn(2, 2, requires_grad=True)
+    examples = revision_inputs(process, frame, held, supplied, document)
+    blocks = examples.inputs[:, :33].reshape(2, 11, 3)
+    torch.testing.assert_close(blocks[0, 2], torch.zeros(3))  # no invented full subject span
+    torch.testing.assert_close(blocks[0, 4], source[0, 1])  # the held start's own token
+    torch.testing.assert_close(blocks[0, 9], source[0, :2].mean(0))  # actual previous returned subject
+    assert not examples.inputs.requires_grad
+    network = RevisionNetwork(3, 2, 2)
+    network(examples.inputs, examples.masks).logsumexp(-1).sum().backward()
+    assert source.grad is None and document.grad is None
+
+
+def test_training_records_omit_partial_inventories_and_keep_every_tied_repair():
+    from dre.train.objective import _record_revision
+    first = GoldFact(1, ((2, 3),), ((6, 7),))
+    second = GoldFact(1, ((2, 9),), ((6, 8),))
+    held = [[[1, 2, 9, 6, 7]], [[8, 2, 3, 6, 7]]]
+    examples = RevisionExamples(torch.randn(2, 7), torch.tensor([[0, 6, 24, 31]] * 2),
+                                [(0, 0), (1, 0)], held, [[[False] * 5]] * 2)
+    documents = [SimpleNamespace(fully_labelled=True), SimpleNamespace(fully_labelled=False)]
+    facts = [[SimpleNamespace(canonical=first), SimpleNamespace(canonical=second)], [SimpleNamespace(canonical=first)]]
+    records = []
+    _record_revision(examples, documents, facts, records, 0)
+    assert len(records) == 1
+    assert records[0].right.tolist() == [[False, True, True, False]]
+    torch.testing.assert_close(records[0].inputs, examples.inputs[:1])

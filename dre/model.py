@@ -139,7 +139,7 @@ class RelationExtractor(nn.Module):
         self.same_entity_linker = SameEntityLinker(hidden)
         self.keep = KeepNetwork(hidden)
         self.count = CountNetwork(hidden)
-        self.revision = RevisionNetwork(hidden, self.keep.width, hidden)
+        self.revision = RevisionNetwork(hidden, self.keep.width, self.document_memory.width)
 
     @property
     def device(self):

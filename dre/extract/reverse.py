@@ -92,7 +92,7 @@ class ReverseProcess:
     """One independent document/trajectory per row, with its own generator and stop."""
 
     def __init__(self, model, encoded, keys, seeds, allowed_relations, max_slots, max_calls,
-                 token_offsets, boundaries, supplied_mentions=None):
+                 token_offsets, boundaries, supplied_mentions=None, *, retry_observer=None):
         if any(len(row) != 1 for row in encoded.layout.documents_per_row):
             raise ValueError('reverse rows hold one document each')
         if max_slots <= 0 or max_calls <= 0:
@@ -103,6 +103,7 @@ class ReverseProcess:
         self.max_slots, self.max_calls = max_slots, max_calls
         self.token_offsets, self.boundaries = token_offsets, boundaries
         self.supplied_mentions = supplied_mentions
+        self.retry_observer = retry_observer
         self.rows = encoded.layout.batch
         self.generators = [torch.Generator().manual_seed(seed) for seed in seeds]
         self.contexts = [CountContext() for _ in seeds]
@@ -201,18 +202,23 @@ class ReverseProcess:
         held = [[[None if x < 0 else x for x in slot] for slot in row[:count]]
                 for row, count in zip(self.state.values.tolist(), self.counts, strict=True)]
         fixed = self.state.supplied.tolist()
-        examples = revision_inputs(self, frame, held, fixed, prepared.document_memory, retry_rows)
+        examples = revision_inputs(self, frame, held, fixed, prepared.document_memory)
         self.revision_examples = examples
         if examples is not None:
             logits = self.model.revision(examples.inputs, examples.masks)
             scopes = chosen_scopes(logits, examples.masks, examples.slots, self.rows)
+            if retry_rows is not None:
+                scopes = [choices if enabled else [] for choices, enabled in zip(scopes, retry_rows, strict=True)]
         else:
             scopes = [[] for _ in range(self.rows)]
         if any(scopes):
             streams = [torch.rand(per_document(count), generator=torch.Generator().manual_seed(
                 random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
                 for count, seed, call in zip(self.counts, self.seeds, self.calls, strict=True)]
-            retried = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams)
+            retry_evidence = self._evidence(frame)
+            retried = retry_held_values(frame.circuit, retry_evidence, scopes, streams)
+            if self.retry_observer is not None:
+                self.retry_observer(frame.circuit, retry_evidence, retried)
             returned = self._canonical_draws(frame, retried.samples)
             alias = self.encoded.boundary_alias_host
             for row, choices in enumerate(retried.selected):

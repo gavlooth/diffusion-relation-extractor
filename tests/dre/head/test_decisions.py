@@ -12,18 +12,13 @@ import pytest
 import torch
 from torch.func import functional_call
 
-from dre.circuit.evidence import ChainEvidence, HIDDEN, Values
-from dre.circuit.oracle import Toy
-from dre.circuit.queries import condition_pass
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey, StateMeasures,
                             count_scalars, missing_count_prior_logits, state_measures)
 from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, keep_input_width,
                            keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
                            keep_target, marginal_summaries, others_mean,
                            right_together, set_loss, slots_that_can_close)
-from dre.head.rules import (HeldScope, accepts_retry, added_nothing, held_scope_log_probabilities,
-                            held_scopes, joint_log_probabilities, opening_decision,
-                            retry_held_values, slot_birth_plan, stops)
+from dre.head.rules import (accepts_retry, added_nothing, opening_decision, slot_birth_plan, stops)
 from dre.testing.gradients import assert_gradients
 
 
@@ -232,32 +227,6 @@ def test_feature_transforms_and_carried_count_context():
     assert second.opened == 1 and second.opened_expected == pytest.approx(.9)
     scalars = count_scalars(second, second.minus(first), context)
     assert len(scalars) == 21 and scalars[11] == .5
-
-
-def test_circuit_retry_queries_use_the_same_joint_and_do_not_change_supplied_values():
-    toy = Toy.random(73, soft=True)
-    call = toy.call()
-    own = ChainEvidence.hidden(2)
-    own.fields[0][0] = Values((1,))
-    own.fields[1][0] = Values((1,))
-    scopes = [[HeldScope(0, (True, False, False, False, False)), HeldScope(1, (True, False, False, False, False))]]
-    scores = held_scope_log_probabilities(call, [own], scopes)[0]
-    for scope, score in zip(scopes[0], scores):
-        reduced = own.copy()
-        reduced.fields[scope.slot][0] = HIDDEN
-        expected = toy.log_mass(own, own) - toy.log_mass(reduced, own)
-        assert score == pytest.approx(min(expected, 0.), abs=1e-10)
-    released = own.copy()
-    released.fields[0][0] = HIDDEN
-    pass_ = condition_pass(call, [released])
-    scores = joint_log_probabilities(pass_, [[[(0, [Values((1,)), HIDDEN, HIDDEN, HIDDEN, HIDDEN])]], [[]]])
-    assert scores[0, 0] == pytest.approx(toy.log_mass(own, released) - toy.log_mass(released, released), abs=1e-10)
-    assert scores[1, 0] == 0
-    result = retry_held_values(call, [own], scopes, [[.3] * 49])
-    for selected, accepted in zip(result.selected[0], result.accepted[0], strict=True):
-        if not accepted:
-            assert result.evidence[0].fields[selected.slot] == own.fields[selected.slot]
-    assert held_scopes(held=[[1, 2, None, None, None]], supplied=[[True, False, False, False, False]], no_relation=0) == [HeldScope(0, (False, True, False, False, False))]
 
 
 def test_last_call_and_ceiling_are_distinct_and_retry_requires_real_improvement():

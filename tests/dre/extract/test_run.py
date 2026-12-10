@@ -12,7 +12,7 @@ import torch
 from dre.data.record import record_sha256
 from dre.extract.ontology import Ontology
 from dre.extract.readout import SolverLimits
-from dre.extract.run import _json_value, evaluate_document, load_cohort, main, mode_report, omit_gold_likelihood
+from dre.extract.run import _json_value, evaluate_document, load_cohort, load_overlays, main, mode_report, omit_gold_likelihood
 
 
 def _record(identity="tiny"):
@@ -203,3 +203,26 @@ def test_recorded_run_of_three_documents_scores_23_right_35_wrong(tmp_path):
     sidecar = json.loads(output.with_name("recorded.proposed-tuples.json").read_text())
     recorded = json.loads((REFERENCE / "final-facts.json").read_text())
     assert sidecar["documents"] == recorded["documents"] and sidecar["manifest"]["cohort"] == recorded["manifest"]["cohort"]
+
+
+def test_overlay_loads_only_new_parameter_tensors_in_order_and_records_file_hashes(tmp_path):
+    model = torch.nn.Module()
+    model.retained = torch.nn.Linear(2, 2)
+    model.fresh = torch.nn.Linear(2, 2)
+    retained = model.retained.weight.detach().clone()
+    flat, wrapped = tmp_path / "flat.pt", tmp_path / "wrapped.pt"
+    torch.save({"fresh.weight": torch.ones_like(model.fresh.weight)}, flat)
+    torch.save({"state": {"fresh.bias": torch.arange(2.)}}, wrapped)
+    reports = load_overlays(model, [flat, wrapped], ["fresh.weight", "fresh.bias"])
+    torch.testing.assert_close(model.retained.weight, retained)
+    torch.testing.assert_close(model.fresh.weight, torch.ones_like(model.fresh.weight))
+    torch.testing.assert_close(model.fresh.bias, torch.arange(2.))
+    assert [row["sha256"] for row in reports] == [hashlib.sha256(path.read_bytes()).hexdigest() for path in (flat, wrapped)]
+    bad = tmp_path / "retained.pt"
+    torch.save({"retained.weight": torch.zeros_like(model.retained.weight)}, bad)
+    with pytest.raises(ValueError, match="not initialized"):
+        load_overlays(model, [bad], ["fresh.weight", "fresh.bias"])
+    torch.testing.assert_close(model.retained.weight, retained)
+    torch.save({"fresh.weight": torch.zeros(1)}, bad)
+    with pytest.raises(ValueError, match="shape differs"):
+        load_overlays(model, [bad], ["fresh.weight", "fresh.bias"])

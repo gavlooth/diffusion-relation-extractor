@@ -73,9 +73,10 @@ def provided_pairs(record, support, width, boundaries):
 
 
 class Extractor:
-    def __init__(self, model, tokenizer, options: dict, relations=None):
+    def __init__(self, model, tokenizer, options: dict, relations=None, retry_observer=None):
         self.model, self.tokenizer, self.options = model, tokenizer, options
         self.relations = relations
+        self.retry_observer = retry_observer
 
     @torch.no_grad()
     def extract_document(self, record, allowed_relations=None, mode='proposed_entities'):
@@ -118,7 +119,8 @@ class Extractor:
                 raise TimeoutError('extraction deadline before the first readout')
             process = ReverseProcess(self.model, encoded, [key],
                 [random_key(seed, record['id'], record['text'], tuple(allowed_relations), trajectory)],
-                [allowed_relations], self.options['max_slots'], self.options['max_calls'], [covers], [boundaries], supplied)
+                [allowed_relations], self.options['max_slots'], self.options['max_calls'], [covers], [boundaries], supplied,
+                retry_observer=self.retry_observer)
             steps = []
             while not process.done[0]:
                 if deadline is not None and time.monotonic() >= deadline:

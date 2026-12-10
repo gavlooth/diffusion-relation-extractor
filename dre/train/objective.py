@@ -208,16 +208,20 @@ def _record_keep(results, documents, facts, trajectories):
 def _record_revision(examples, documents, facts, records, no_relation):
     if examples is None:
         return
-    coverage = {}
+    coverage, gold = {}, {}
     indices, targets = [], []
     for index, (row, slot) in enumerate(examples.slots):
         if not documents[row].fully_labelled:
             continue
-        gold = [fact.canonical for fact in facts[row]]
-        if row not in coverage:
-            coverage[row] = slots_that_can_close(examples.held[row], gold, no_relation)[1]
-        target = revision_target(examples.held[row][slot], examples.supplied[row][slot], gold, no_relation,
-                                 fully_labelled=True, facts_fit=coverage[row])
+        if row not in gold:
+            gold[row] = [fact.canonical for fact in facts[row]]
+        fits = True
+        if examples.held[row][slot][0] == no_relation:
+            if row not in coverage:
+                coverage[row] = slots_that_can_close(examples.held[row], gold[row], no_relation)[1]
+            fits = coverage[row]
+        target = revision_target(examples.held[row][slot], examples.supplied[row][slot], gold[row], no_relation,
+                                 fully_labelled=True, facts_fit=fits)
         if target is not None:
             indices.append(index)
             targets.append(target)
