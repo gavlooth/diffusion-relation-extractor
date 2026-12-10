@@ -42,6 +42,6 @@ Legal exact zeros get `min_finite_log_mass - log(2)` so they remain revisable. I
 - Rust's modules called sparse/global attention are ordinary document-masked cross-attention here. Both document-local slot attention mixers and their gated feedforward updates remain. There is no neighbor truncation.
 - The slot Grassmann layer is deliberately absent. The recorded reference has its output weights zero. No other trained core formula is intentionally changed; float64 is retained for gradient checks instead of Rust's unconditional float32 casts.
 
-`python -m dre.testing.head_report` prints each part on its recorded inputs and the chain from the call inputs, for calls 0, 12 and 25. The dump lacks unprojected early source and relay streams, so those projections cannot be replayed independently; their parameters still load with shape checks. It also lacks separate supplied flags and relation-domain masks: the reporter reads those input quantities from the recorded field input and masked relation potential.
+Before the relay-free encoder cutover, `python -m dre.testing.head_report` exercised recorded inputs for calls 0, 12 and 25. Those Rust dumps include relay keys and values and are historical comparisons, not references for the token-only second text read.
 
 `python -m dre.testing.head_timing` measures source preparation and one core forward/backward on growing shapes. It does not time the encoder, pointer heads, circuit, optimizer or extraction loop.
