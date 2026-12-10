@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -96,16 +98,23 @@ def test_grouping_uses_positive_summed_gains():
 
 
 def test_training_deduplicates_spans_skips_unknowns_and_detaches_encoder():
+    from dre.train.objective import linker_loss
+
     torch.manual_seed(7)
     linker = SameEntityLinker(source_hidden=2, hidden_width=4).double().train()
     source = torch.randn(1, 8, 2, dtype=torch.double, requires_grad=True)
-    mentions = [mention(0, 2, "one", byte_start=0, byte_end=3),
-                mention(0, 2, "one", byte_start=0, byte_end=3),
-                mention(3, 5, "two", byte_start=4, byte_end=7),
-                mention(5, 7, "unknown", byte_start=8, byte_end=15)]
-    loss, known, positive = linker.training_loss(source, mentions, [4, 4, 4, None])
-    assert (known, positive) == (1, 1)
-    loss.backward()
+    one = {"start": 0, "end": 3, "text": "one"}
+    two = {"start": 4, "end": 7, "text": "two"}
+    unknown = {"start": 8, "end": 15, "text": "unknown"}
+    record = {"source": "redocred", "text": "one two unknown", "entities": [
+        {"mentions": [one, one, two]}, {"mentions": [unknown]}, {"mentions": [unknown]}]}
+    offsets = [[(0, 1), (1, 3), (3, 4), (4, 5), (5, 7), (7, 8), (8, 11), (11, 15)]]
+    loss = linker_loss(SimpleNamespace(same_entity_linker=linker), SimpleNamespace(h_final=source),
+                       [SimpleNamespace(record=record)], offsets)
+    known = [mention(0, 2, "one", byte_start=0, byte_end=3), mention(3, 5, "two", byte_start=4, byte_end=7)]
+    expected = torch.nn.functional.softplus(-linker(source.detach(), known, [(0, 1)]))
+    torch.testing.assert_close(loss, expected)
+    loss.sum().backward()
     assert source.grad is None
 
 
