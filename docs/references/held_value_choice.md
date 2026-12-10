@@ -29,19 +29,47 @@ The circuit draws replacements and supplies every probability (D8). `accepts_ret
 
 ## Measured start-up fit and cost
 
-DGX CPU, two threads, 20 GB process memory limit: final network at 16 slots took 0.0132 s forward and 0.0827 s backward; at 256 slots, 0.0987 s and 0.2514 s. Peak process RSS was 0.652 GB. These component measurements overlapped a short CPU fit; they are not whole-update or hardest-batch GPU timings.
+DGX CPU, two threads, 20 GB process memory limit: final network at 16 slots took 0.0132 s forward and 0.0827 s backward; at 256 slots, 0.0987 s and 0.2514 s. Peak process RSS was 0.652 GB. These component measurements overlapped a short CPU fit.
 
-A 120.3 s fit on the three recorded reference documents at calls 12 and 25 gave 448/510 → 509/510 matching choices, including 1/13 → 13/13 of H163's selected groups. It made one extra proposal on those records. The historical H172 trace contained five late reopening decisions affecting six fields; a before-draw action cannot reproduce their timing. Historical slot-GRU/document-state snapshots were unavailable: this fit used their initial vectors and the saved content-pass slot vectors beside the exact logged pre-revision held values. It measures warm-start decision agreement, not current-checkpoint parity or held-out quality.
+A 120.3 s fit on the three recorded reference documents at calls 12 and 25 gave 448/510 → 509/510 matching choices, including 1/13 → 13/13 of H163's selected groups. It made one extra proposal on those records.
+
+The historical H172 trace contained five late reopening decisions affecting six fields; a before-draw action cannot reproduce their timing. Historical slot-GRU/document-state snapshots were unavailable: this fit used their initial vectors and the saved content-pass slot vectors beside the exact logged pre-revision held values. It measures warm-start decision agreement, not current-checkpoint parity or held-out quality.
 
 The fitted overlay is `~/dre-scratch/held-value-choice/revision-overlay.pt`. `dre.extract.run --overlay FILE [FILE ...]` accepts flat full-model parameter names or `{'state': ...}`, only for parameters reported initialized by the frozen Rust load, with exact shapes. Reports and tuple manifests include overlay file SHA256s.
+
+The current-window GPU component check passed at these shapes (seconds, decimal MB):
+
+| Slots | Forward | Backward | Peak allocated | Peak reserved |
+|---:|---:|---:|---:|---:|
+| 16 | 0.00204 | 0.04931 | 133.68 | 134.22 |
+| 256 | 0.00503 | 0.00860 | 154.41 | 169.87 |
+| 2816 (11 × 256) | 0.03128 | 0.03421 | 519.69 | 627.05 |
+
+This measures the selector, not a whole hardest-batch training update.
+
+## Current-window extraction
+
+One extraction used the frozen 30-block model, weights 12400, the fitted revision overlay, three reference documents and four trajectories per document. No old/new comparison was run.
+
+| Readout | Right / wrong / missed | F1 | Fixed-target gold log P |
+|---|---:|---:|---:|
+| First call | 1 / 1 / 85 | 0.022727 | −0.717861 |
+| Last call | 20 / 52 / 66 | 0.253165 | −4.595952 |
+| Growth-free earlier call | 19 / 54 / 67 | 0.238994 | not retained |
+
+First-to-last F1 gain was 0.230437, with document-bootstrap 95% interval [0.048718, 0.326531]. The growth-free F1 gain was 0.014171 [−0.006803, 0.024880], not separated from zero on these three documents. **The fixed-target likelihood decline is a refinement defect**, despite the higher final F1.
+
+The report's re-matched means were −0.717861 over three first-call facts and −11.737873 over 86 last-call facts; moved-target counts were 0 and 85. These are different target sets, not the same-target re-matching required by D9. The saved report does not retain the fact-level scores needed to repair that signature without new model calls.
+
+Calls per document were 18, 18 and 19; all stopped naturally. Total evaluator wall time, including gold and interaction diagnostics, was 142.10 s; peak GPU allocation/reservation was 1.107/6.189 GB.
+
+There were 23 proposed groups and 13 acceptances. One document-call accepted multiple groups: its union log-probability gain was 5.868927, below the sum of individual gains 5.985901 but still positive. Its new union probability was not below the product of its marginal event probabilities.
+
+Source: `~/dre-scratch/held-value-choice/held-value-choice-30.json`; overlay SHA256 `26aa54c638adfa28dbcc17a36e9b279598ffa37ad8d85f7fd2d7c5d484671552`. No further comparison, real-label adaptation fit, or whole hardest-batch training replay was run.
+
 
 ## Checkpoints and checks
 
 Retired Python parameters: `keep.reopen_output.weight`, `keep.reopen_output.bias`; their Rust names have prefix `denoiser.keep_network.`. Added parameters have prefix `revision.`; every retained parameter keeps its name and shape. A restart needs the fitted revision overlay and parameter-name optimizer migration, not positional optimizer loading.
 
-Focused DGX checks cover tied labels, supplied values, EMPTY coverage, paired aliases, partial inventories, lone-endpoint/returned inputs, small-case parameter gradients, document isolation, and exact simultaneous circuit-event probabilities. The cost command for the pause window is:
-
-```sh
-cd ~/dre-scratch/held-value-choice/src
-OMP_NUM_THREADS=2 DRE_REVISION_GPU=1 ~/dre-scratch/dre-venv/bin/python -m pytest -q -s tests/dre/head/test_revision_timing.py
-```
+DGX checks passed: 18 focused label/keep checks; 10 final revision/union-oracle checks; three overlay/report/circuit checks; caller document-isolation checks; the short recorded fit; and the GPU component check. They cover tied labels, supplied values, EMPTY coverage, paired aliases, partial inventories, lone-endpoint/returned inputs, small-case parameter gradients, document isolation, exact circuit events, and initialized-only overlay loading.
