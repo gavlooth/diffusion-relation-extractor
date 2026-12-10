@@ -15,7 +15,7 @@ from dre.circuit.call import ChainCall
 from dre.circuit.circuit import ChainCircuit, ChainDocument, HeadOutputs, endpoints_to_rows, to_rows
 from dre.circuit.evidence import HIDDEN, ChainEvidence, Point, Points, Values
 from dre.circuit.queries import canonical_marginals, condition_pass, posterior
-from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, RELAY_NORM_EPSILON
+from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
 from dre.encoder.rust_weights import tensors_under
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey, StateMeasures,
                             count_conditioning, count_scalars, state_measures)
@@ -34,13 +34,13 @@ class LoadReport:
     used: tuple[str, ...]
     ignored: tuple[str, ...]
     filled: tuple[str, ...]
+    initialized: tuple[str, ...]
 
 
 @dataclass
 class EncodedSource:
     h_early: torch.Tensor
     h_final: torch.Tensor
-    relays_final: torch.Tensor
     layout: BatchLayout
     support: SourceSupport
     relations: torch.Tensor
@@ -126,9 +126,9 @@ class RelationExtractor(nn.Module):
         hidden = head['hidden']
         self.no_relation = config['ontology']['labels'].index(config['ontology']['no_relation'])
         self.encoder = Encoder(settings)
-        self.encoder_bank_projection = EncoderBankProjection(settings.width, hidden, RELAY_NORM_EPSILON)
+        self.encoder_bank_projection = EncoderBankProjection(settings.width, hidden)
         self.relation_definitions = RelationDefinitionPool(hidden)
-        self.denoiser = Denoiser(hidden, head['heads'], head['head_dim'], head['graph_hidden'], settings.width)
+        self.denoiser = Denoiser(hidden, head['heads'], head['head_dim'], head['graph_hidden'])
         self.pointer = PointerHead(hidden)
         self.relation = RelationScores(hidden)
         self.gates = GateScores(hidden, head['gate_groups'])
@@ -144,10 +144,21 @@ class RelationExtractor(nn.Module):
         return self.pointer.none.device
 
     def load_rust(self, tensors: dict[str, torch.Tensor] | str | Path) -> LoadReport:
-        """Load every trained tensor by name and check that every model parameter was filled."""
+        """Load retained Rust weights; only the five new Grassmann operators start from initialization."""
         if isinstance(tensors, (str, Path)):
             from safetensors.torch import load_file
             tensors = load_file(str(tensors), device='cpu')
+        retired = retired_rust_encoder_tensors(self.config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
+        retired.update("denoiser.grassmann_flow." + name for name in (
+            "delta_ridge", "init_skew", "norm.gamma", "retract_step", "subspace_bias", "subspace_temp",
+            *(f"{layer}.{part}" for layer in ("key_proj", "output", "query_proj", "value_proj", "write_gate")
+              for part in ("weight", "bias")),
+        ))
+        ignored = retired.intersection(tensors)
+        if empty := sorted(name for name, value in tensors.items() if not value.numel() and name not in ignored):
+            raise ValueError(f'empty retained snapshot tensors: {empty}')
+        tensors = {name: value for name, value in tensors.items() if name not in ignored}
+        initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 
@@ -162,7 +173,7 @@ class RelationExtractor(nn.Module):
         # FieldQuery's original tensor names are flat; take its exact declared names through its loader.
         score_roots = ('pointer_head.', 'relation_head.', 'gate_head.', 'chain_circuit.', 'keep_network.', 'count_', 'span_pair_')
         core = {name[len('denoiser.'):]: value for name, value in tensors.items()
-                if name.startswith('denoiser.') and not name.startswith('denoiser.grassmann_flow.')
+                if name.startswith('denoiser.')
                 and not name[len('denoiser.'):].startswith(score_roots)}
         self.denoiser.load_rust(core)
         used.update('denoiser.' + name for name in core)
@@ -178,14 +189,15 @@ class RelationExtractor(nn.Module):
         used.update(name for name in tensors if name.startswith('denoiser.keep_network.'))
         self.count.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.count_'))
-        ignored = {name for name in tensors if name.startswith('denoiser.grassmann_flow.')}
-        extra = set(tensors) - used - ignored
-        missing = [name for name, p in self.named_parameters() if p._version == before[name]]
-        if extra or missing:
-            raise ValueError(f'weight coverage differs: unused={sorted(extra)}, unfilled={missing}')
-        if sum(tensors[name].numel() for name in used) != sum(p.numel() for p in self.parameters()):
-            raise ValueError('snapshot and model parameter counts differ')
-        return LoadReport(tuple(sorted(used)), tuple(sorted(ignored)), tuple(before))
+        extra = set(tensors) - used
+        missing = {name for name, p in self.named_parameters() if p._version == before[name]}
+        if extra or missing != initialized:
+            raise ValueError(f'weight coverage differs: unused={sorted(extra)}, unfilled={sorted(missing - initialized)}, '
+                             f'unexpectedly filled={sorted(initialized - missing)}')
+        filled = dict((name, p) for name, p in self.named_parameters() if name not in initialized)
+        if sum(tensors[name].numel() for name in used) != sum(p.numel() for p in filled.values()):
+            raise ValueError('snapshot and retained model parameter counts differ')
+        return LoadReport(tuple(sorted(used)), tuple(sorted(ignored)), tuple(filled), tuple(sorted(initialized)))
 
     def encode_relations(self, definitions, tokenizer):
         return encode_relation_definitions(self.encoder, self.encoder_bank_projection, self.relation_definitions,
@@ -193,17 +205,17 @@ class RelationExtractor(nn.Module):
 
     def encode(self, input_ids, layout, support, relations):
         raw = self.encoder_bank_projection(self.encoder(input_ids, layout))
-        return self.prepare_encoded(raw.h_early, raw.h_final, raw.relays_final, layout, support, relations)
+        return self.prepare_encoded(raw.h_early, raw.h_final, layout, support, relations)
 
-    def prepare_encoded(self, h_early, h_final, relays_final, layout, support, relations):
+    def prepare_encoded(self, h_early, h_final, layout, support, relations):
         """Prepare projected banks, including rows unpacked by the training batch reader."""
-        banks = self.denoiser.prepare(h_early, h_final, relays_final, layout)
+        banks = self.denoiser.prepare(h_early, h_final, layout)
         values = self.pointer.source_values(h_final, layout)
         priors = self.mention_head(h_final, layout)
         offset = position_features(support.byte_classes, h_final.shape[-1], h_final.dtype, self.device)
         pooled = []
-        for d, (row, first, last) in enumerate(zip(layout.document_rows.tolist(), layout.document_start.tolist(), layout.document_end.tolist())):
-            items = torch.cat((h_final[row, first:last + 1], banks.projected_relays[d]), 0).unsqueeze(0)
+        for row, first, last in zip(layout.document_rows.tolist(), layout.document_start.tolist(), layout.document_end.tolist(), strict=True):
+            items = h_final[row, first:last + 1].unsqueeze(0)
             pooled.append(self.count.pool(items, torch.ones(items.shape[:2], dtype=torch.bool, device=self.device)))
         width = max((last - first + 2 for first, last in zip(layout.document_start.tolist(), layout.document_end.tolist())), default=1)
         alias = support.boundary_alias(width)
@@ -216,7 +228,7 @@ class RelationExtractor(nn.Module):
                     if boundary >= 0:
                         points.setdefault(boundary, []).append(Point(token, byte))
             boundary_points.append({boundary: tuple(values) for boundary, values in points.items()})
-        return EncodedSource(h_early, h_final, relays_final, layout, support, relations, banks,
+        return EncodedSource(h_early, h_final, layout, support, relations, banks,
                              values, priors, support.byte_outside(layout), offset, torch.cat(pooled),
                              alias, alias_host, boundary_points)
 

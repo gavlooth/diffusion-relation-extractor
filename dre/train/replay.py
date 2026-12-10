@@ -158,7 +158,8 @@ def main(argv=None):
             result = trainer.update(documents)
             result.update(quantity=quantity, batch=None if path is None else str(path), batch_documents=batch_documents,
                           dropped_documents=batch_documents - len(documents), snapshot_written=False,
-                          loaded_parameters=len(loaded.filled), rust_tensors_without_a_parameter=len(loaded.ignored))
+                          loaded_parameters=len(loaded.filled), initialized_parameters=len(loaded.initialized),
+                          rust_tensors_without_a_parameter=len(loaded.ignored))
             if args.rust_phases is not None or args.rust_metrics is not None:
                 result["comparison"] = comparison(result, args.rust_phases, args.rust_metrics)
             print(json.dumps(result), flush=True)

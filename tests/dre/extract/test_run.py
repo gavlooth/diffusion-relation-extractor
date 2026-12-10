@@ -138,6 +138,8 @@ TRUSTED = SCRATCH / "experiments/slot-born-v25-h162/src/data/h070-trusted-facts.
 TRUSTED_SHA256 = "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1"
 #: Fields of the Rust report that this program does not fill, as patterns of their paths.
 NOT_FILLED = re.compile("|".join((
+    # Encoder attention was replaced by Grassmann in the Python model.
+    r"local_attention_(policy|radius)",
     # The Rust evaluator's per-call instrumentation: count law, soft masks, commit counters, timings.
     r".*/refinement/(candidate_selection|decision|fact_probability|semantics|steps\[\]/.*)",
     r".*/pressure(\[\])?/.*",

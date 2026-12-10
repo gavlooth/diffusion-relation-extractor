@@ -35,6 +35,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from dre.data.record import parse_record, record_sha256, value_json
+from dre.encoder.schedule import OperatorKind
 from dre.extract.ontology import EntityFacts, Ontology
 from dre.extract.readout import (COUNT_FIELDS, METRICS, SolverLimits, add_step, drawn_facts, f1, gold_call,
                                  lost_facts, make_output, matched_volume, metric_sums, metrics, metrics_of_sums,
@@ -702,8 +703,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--weights", type=Path, help="tensors by Rust parameter path (default BUNDLE/weights.safetensors)")
     p.add_argument("--tokenizer", type=Path, help="default BUNDLE/tokenizer.json")
     p.add_argument("--device", default="cuda")
-    p.add_argument("--silence", nargs="+",
-                   choices=("LocalAttention", "LocalGlobalRelaySparse", "Wavelet", "Lngram", "KronHola", "SwiGlu"),
+    p.add_argument("--silence", nargs="+", choices=tuple(kind.value for kind in OperatorKind),
                    help="switch the output of every encoder block of these kinds off")
     p.add_argument("--recorded-input", type=Path, help="score a recorded run (events.jsonl, final-facts.json) without the model")
     return p
@@ -806,7 +806,6 @@ def run(options) -> tuple[dict, dict]:
         model.to(options.device).eval()
         model_sha256 = _file_sha256(weights)
         if options.silence:
-            from dre.encoder.schedule import OperatorKind
             for kind in options.silence:
                 model.encoder.backbone.silence(OperatorKind(kind))
         tokenizer = Tokenizer(options.tokenizer or options.bundle / "tokenizer.json")
@@ -886,7 +885,6 @@ def run(options) -> tuple[dict, dict]:
                 omit_gold_likelihood(modes[mode])
                 modes[mode]["gold_likelihood"] = GOLD_NOT_MEASURED
         gold_text = "measured" if measure else GOLD_NOT_MEASURED
-    from dre.encoder.attention import LOCAL_ATTENTION_RADIUS
     evaluator = evaluator_sha256()
     report = dict(
         version=3, bundle=str(options.bundle), manifest=manifest, evaluator_sha256=evaluator, model_sha256=model_sha256,
@@ -897,8 +895,7 @@ def run(options) -> tuple[dict, dict]:
         trusted_inventory_sha256=options.trusted_inventory_sha256,
         deadlines=str(options.deadlines) if options.deadlines else None, gold_likelihood=gold_text,
         deadline_ns_by_record={key: round(value * 1e6) for key, value in sorted(deadlines.items())} if deadlines else None,
-        max_calls=options.max_calls, memory=_memory(**peaks), local_attention_radius=LOCAL_ATTENTION_RADIUS,
-        local_attention_policy=f"all_local_attention_fixed_radius{LOCAL_ATTENTION_RADIUS}_v1",
+        max_calls=options.max_calls, memory=_memory(**peaks),
         query_policy=dict(canvas="adaptive slot births from zero; local EMPTY", max_slots=options.max_slots,
                           max_calls=options.max_calls),
         cohort=cohort, modes=modes,

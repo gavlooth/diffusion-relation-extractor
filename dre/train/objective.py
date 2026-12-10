@@ -97,8 +97,7 @@ def encode_microbatch(model, documents, physical, relations, pad_id, profile):
 
     own_layout, support, offsets, boundaries = document_support(selected, width, model.device)
     with profile("source_banks"):
-        encoded = model.prepare_encoded(unpacked(raw.h_early), unpacked(raw.h_final), raw.relays_final,
-                                        own_layout, support, relations)
+        encoded = model.prepare_encoded(unpacked(raw.h_early), unpacked(raw.h_final), own_layout, support, relations)
     return encoded, order, selected, offsets, boundaries
 
 

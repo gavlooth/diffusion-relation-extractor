@@ -2,7 +2,7 @@
 
 Owner, 2026-12-10: "we cannot avoid python ... i think we switch to pytorch to help ourselves"; "you can use the current repo but you have to move rust on the side"; "write the plan, but fold the changes, like the newest things we wanted to the encoder then we can speak about the grassman and the sparse layers"; "i meant about the networks too thta are going to replace parts of the head".
 
-The baseline Python model, extraction and one training update are implemented. The architecture changes below are not. Sizes and times marked "guess" are not measured.
+The baseline Python model, extraction, one training update, and the relay-free Grassmann encoder cutover are implemented. Sizes and times marked "guess" are not measured.
 
 ## Why the move
 
@@ -45,8 +45,7 @@ Owner, 2026-12-10: "dont over work yourself with exactness on the rust code, it 
 | n-gram memory blocks (3) | A | reads the gram centred on each token, as the trained model does. The paper (arXiv:2605.24869v1 §2.3) reads the gram ending at each token; that form is change 8.2 |
 | KronLSTM with HOLA blocks (5) | A | |
 | MLP blocks (4) | A | |
-| local-window attention (1) and local window with 16 summary positions (4) | A | needed to read snapshot 12400; whether they stay is open point 1 |
-| Grassmann blocks | C | the paper's layer (Zhang, arXiv:2512.19428) with the fetched kernels (`github.com/Infatoshi/grassmann-flows` at `67efbc1`, MIT). Necessary adaptation: the paper's layer reads one direction for a language model, the encoder reads both. Open point 1 |
+| Grassmann blocks (5) | C | Zhang, arXiv:2512.19428v1, bidirectional and document-local. PyTorch compiles the pair mean; see [Grassmann operator](references/grassmann.md) for the comparison with the fetched kernels (`github.com/Infatoshi/grassmann-flows` at `67efbc1`, MIT). |
 
 ### Relation head
 
@@ -142,8 +141,8 @@ GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv
 ## Open points for the owner
 
 1. **Grassmann. Decided.** Owner, 2026-12-10: "i think if the contribution of longofrmer is not very big we should just replace it". Measured with the Python model on the three documents, weights of 12400, each kind of encoder block switched off in turn (right / wrong / F1 at the last call; baseline 26 / 39 / 0.344): local attention (1 block) 26 / 33 / 0.359; attention with summary positions (4 blocks) 19 / 39 / 0.264; n-gram memory (3) 24 / 44 / 0.312; feedforward (4) 2 / 10 / 0.041.
-   - In the encoder: the paper's layer (Zhang, arXiv:2512.19428v1) takes the place of the five attention blocks and starts at zero output. Recovery of the old score is not yet measured.
-   - The 16 summary positions leave with the attention blocks. Both the head's second text read and the count pool then read tokens only. With both attention outputs zeroed, F1 was 0.023 first call and 0.264 last with the summary positions retained, and 0.023 and 0.276 without them (20 right, 39 wrong). The latter is the baseline for the replacement; neither run changed the encoder schedule.
+   - The five Grassmann operators start at zero output and reuse the trained source stream mixers. The former one local and four local-with-summary encoder attention blocks are retired. Snapshot 12400 loads the retained weights; only the new operator parameters initialize afresh.
+   - The 16 summary positions are removed from both the encoder and the two head consumers: the second text read and the count pool. With both attention outputs zeroed, F1 was 0.023 first call and 0.264 last with the summary positions retained, and 0.023 and 0.276 without them. The integrated cutover matches the latter row: 20 right, 39 wrong, 66 missed; fixed-target gold log probability falls from −0.718 to −1.756 despite rising F1. No adaptation training or recovery result yet.
    - In the head: not ported (see the head table).
    - Owner, 2026-12-10: "remove the attention in favor of the grassman also the summary positions keep of course kronlstm+hola". Keep all five KronLSTM+HOLA blocks unchanged. At snapshot 12400, switching those blocks off lowered final-call F1 from 0.344 to 0.067 on the same three documents.
 2. **The head's text-reading layers and mixers.** The head is two decoder blocks: read the text by cross-attention, attention among the slots of the document, feedforward. They stay. An earlier proposal here to delete the two graph mixers is withdrawn: they hold the head's only feedforward layers and the only way one slot reads one specific other slot.

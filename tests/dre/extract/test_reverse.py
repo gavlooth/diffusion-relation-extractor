@@ -90,7 +90,7 @@ def test_last_draw_never_changes_a_held_or_supplied_field_and_completes_hidden_f
 def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unchanged():
     model, process = small_process()
     process.max_calls = 3
-    frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final, process.encoded.relays_final)]
+    frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final)]
     with torch.no_grad():
         first = process.step()[0]
         soft = process.state.soft
@@ -100,7 +100,7 @@ def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unc
         second = process.step()[0]
     assert second.frame.state.soft is not None
     assert (second.frame.core.soft_mask_strength > 0).any()
-    for actual, expected in zip((process.encoded.h_early, process.encoded.h_final, process.encoded.relays_final), frozen):
+    for actual, expected in zip((process.encoded.h_early, process.encoded.h_final), frozen, strict=True):
         assert torch.equal(actual, expected)
     assert first.frame.encoded is second.frame.encoded
 
@@ -224,12 +224,18 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
 
 
 @pytest.mark.reference
-def test_snapshot_load_uses_every_tensor_except_the_removed_head_grassmann_and_fills_every_parameter():
+def test_snapshot_load_keeps_the_stream_mixers_and_initializes_only_the_replacement_operators():
     root = reference_dir()
     model = RelationExtractor(json.loads((root / 'config.json').read_text()))
     from safetensors.torch import load_file
     tensors = load_file(root / 'weights.safetensors')
     report = model.load_rust(tensors)
-    assert set(report.used) == {name for name in tensors if not name.startswith('denoiser.grassmann_flow.')}
-    assert set(report.ignored) == {name for name in tensors if name.startswith('denoiser.grassmann_flow.')}
-    assert set(report.filled) == set(dict(model.named_parameters()))
+    assert set(report.used).isdisjoint(report.ignored)
+    assert set(report.used) | set(report.ignored) == set(tensors)
+    assert {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"} <= set(report.ignored)
+    assert not any(".ohc." in name for name in report.ignored)
+    parameters = dict(model.named_parameters())
+    assert set(report.filled).isdisjoint(report.initialized)
+    assert set(report.filled) | set(report.initialized) == set(parameters)
+    gates = [parameters[name] for name in report.initialized if name.endswith(".output_gate")]
+    assert len(gates) == 5 and all(not gate.count_nonzero() for gate in gates)

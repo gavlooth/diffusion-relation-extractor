@@ -17,6 +17,7 @@ import torch
 from dre.circuit.evidence import ChainEvidence
 from dre.data.documents import Document, GoldRelation
 from dre.data.packing import Microbatch, PackingLimits
+from dre.encoder.encoder import retired_rust_encoder_tensors
 from dre.head.count import CountNetwork
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
@@ -359,19 +360,24 @@ _RUST_GROUPS = (
 
 
 @pytest.mark.skipif(not (REFERENCE / "weights.safetensors").exists(), reason="snapshot 12400 is on the remote machine")
-def test_every_group_holds_as_many_weights_as_the_rust_groups_of_snapshot_12400():
+def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     from safetensors import safe_open
+    config = json.loads((REFERENCE / "config.json").read_text())
+    retired = retired_rust_encoder_tensors(config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
     rust = {}
     with safe_open(str(REFERENCE / "weights.safetensors"), "pt") as file:
         for name in file.keys():
-            if name.startswith("denoiser.grassmann_flow."):
-                continue  # the slot Grassmann layer is not ported
+            if name in retired or name.startswith("denoiser.grassmann_flow."):
+                continue
             kind = next((kind for kind, pattern in _RUST_GROUPS if re.search(pattern, name)), "network")
             rust[kind] = rust.get(kind, 0) + math.prod(file.get_slice(name).get_shape())
-    found = RelationExtractor(json.loads((REFERENCE / "config.json").read_text()))
+    found = RelationExtractor(config)
+    initialized = {"encoder." + name for name in found.encoder.new_parameter_names()}
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():
+        if name in initialized:
+            continue
         python[kinds[name]] = python.get(kinds[name], 0) + parameter.numel()
     assert python == rust
 

@@ -16,7 +16,7 @@ from dre.layout import BatchLayout
 from dre.testing.reference import reference_dir, weights
 
 
-def measure(model, snapshot, batch, tokens, queries, relay_width, relay_streams):
+def measure(model, snapshot, batch, tokens, queries):
     hidden = model.hidden
     device = torch.device("cuda")
     layout = BatchLayout.one_document_per_row([tokens] * batch, tokens, device=device)
@@ -25,7 +25,6 @@ def measure(model, snapshot, batch, tokens, queries, relay_width, relay_streams)
                                         byte_classes=32)
     early = torch.randn(batch, tokens, hidden, device=device, requires_grad=True)
     final = torch.randn(batch, tokens, hidden, device=device, requires_grad=True)
-    relays = torch.randn(batch, 16, relay_streams, relay_width, device=device, requires_grad=True)
     values = torch.randn(batch, tokens + 1, hidden, device=device, requires_grad=True)
     offsets = torch.randn(32, hidden, device=device, requires_grad=True)
     relations = torch.randn(638, hidden, device=device, requires_grad=True)
@@ -54,7 +53,7 @@ def measure(model, snapshot, batch, tokens, queries, relay_width, relay_streams)
     event_start, event_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     event_start.record()
     start = time.perf_counter()
-    banks = model.prepare(early, final, relays, layout)
+    banks = model.prepare(early, final, layout)
     torch.cuda.synchronize()
     prepared = time.perf_counter()
     call = model(state, slots, banks, support, relations, values, offsets, masks)
@@ -82,17 +81,16 @@ def main():
     torch.cuda.set_per_process_memory_fraction(0.3)
     config = json.loads((reference_dir() / "config.json").read_text())
     settings = config["denoiser"]
-    relay_width = config["encoder"]["backbone"]["d_model"]
     snapshot = weights("denoiser.")
     model = Denoiser(settings["hidden"], settings["heads"], settings["head_dim"],
-                     settings["graph_hidden"], relay_width)
+                     settings["graph_hidden"])
     model.load_rust(snapshot)
     model.cuda().train()
     print("device", torch.cuda.get_device_name(), flush=True)
     print("parameters", sum(parameter.numel() for parameter in model.parameters()), flush=True)
     for batch, tokens, queries in ((1, 32, 8), (1, 512, 256), (8, 512, 256), (1, 4096, 256)):
         try:
-            print(json.dumps(measure(model, snapshot, batch, tokens, queries, relay_width, 4)), flush=True)
+            print(json.dumps(measure(model, snapshot, batch, tokens, queries)), flush=True)
         except torch.OutOfMemoryError as error:
             print(json.dumps({"documents": batch, "tokens": tokens, "slots_per_document": queries,
                               "error": str(error)}), flush=True)
