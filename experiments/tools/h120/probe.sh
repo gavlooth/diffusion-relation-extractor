@@ -98,7 +98,7 @@ flock -x 9
 RUNNER_LOCKED=1
 status "runner lock acquired for the build; $LIMIT s limit"
 (
-  cd "$WORKTREE"
+  cd "$WORKTREE/rust"
   timeout --signal=TERM --kill-after=30 "$LIMIT" cargo build -j 6 --release --offline --features cuda --bin prod_train --bin convert_bundle
 ) > "$OUT/build.log" 2>&1 || { status 'build failed or passed its limit (build.log)'; exit 3; }
 cp "$TARGET/release/prod_train" "$OUT/bin/prod_train"
@@ -116,7 +116,7 @@ status "runner lock acquired; saved run is paused"
 settings=$RUN_DIR/run.json
 options_path=$(jq -er .options "$settings")
 source_dir=$(jq -er .source "$settings")
-[[ -f $options_path && -f $source_dir/burn.toml && -f $source_dir/cubecl.toml ]] || { status 'run options or backend files missing'; exit 3; }
+[[ -f $options_path && -f $source_dir/rust/burn.toml && -f $source_dir/rust/cubecl.toml ]] || { status 'run options or backend files missing'; exit 3; }
 STEP=$(H120_RUN_DIR="$RUN_DIR" "$(command -v bun)" -e '
   import { readFileSync, readdirSync, statSync } from "node:fs";
   import { join } from "node:path";
@@ -172,9 +172,9 @@ jq --arg output "$TRAIN_DIR" '.output=$output' "$options_path" > "$OPTIONS"
 # CubeCL keeps its store in the outermost directory above the working directory that holds a
 # Cargo.toml; the empty one keeps it here.
 mkdir -p "$KERNELS/target"
-cp "$source_dir/burn.toml" "$source_dir/cubecl.toml" "$KERNELS/"
+cp "$source_dir/rust/burn.toml" "$source_dir/rust/cubecl.toml" "$KERNELS/"
 : > "$KERNELS/Cargo.toml"
-cp -a --reflink=auto "$source_dir/target/environment" "$KERNELS/target/environment" || { status 'kernel store copy failed'; exit 3; }
+cp -a --reflink=auto "$source_dir/rust/target/environment" "$KERNELS/target/environment" || { status 'kernel store copy failed'; exit 3; }
 
 
 status "waiting for GPU lock; bundle copy and conversion completed outside GPU hold"

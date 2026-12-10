@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {registeredSourceName,registeredSourcePath} from './registered-source-path.mjs';
 async function hash(path){const h=createHash('sha256');for await(const bytes of createReadStream(path))h.update(bytes);return h.digest('hex');}
 const priorHashes=new Map();
 function priorHash(path){if(!priorHashes.has(path))priorHashes.set(path,hash(path));return priorHashes.get(path);}
@@ -34,7 +35,7 @@ export async function verifyH037Attempt(attempt,{root,artifactRoot,plan,verified
  if(attempt?.status!=='PASS'||attempt.counts?.passed!==1||attempt.counts.failed!==0||attempt.counts.ignored!==0)throw Error('Missing executed1/0/0 result '+attempt?.name);
  const planSha=await hash(resolve(root,'experiments/results/H037-check-plan.json'));
  if(attempt.buildReceiptSha256===verifiedBuild.sha256&&attempt.planSha256===planSha){
-  for(const source of sources)if(attempt.sources?.[source]!==await hash(resolve(root,source)))throw Error('Current prerequisite source changed '+source);
+  for(const source of sources)if(attempt.sources?.[source]!==await hash(registeredSourcePath(root,source)))throw Error('Current prerequisite source changed '+source);
   return{mode:'current_exact_build',execution_commit:attempt.buildCommit};
  }
  const reuse=[plan.cpu_prior_reuse,plan.cpu_recent_reuse,plan.gpu_prior_reuse,plan.gpu_recent_reuse].find(x=>x&&x.names.includes(attempt.name)&&x.commit===attempt.buildCommit);
@@ -45,9 +46,9 @@ export async function verifyH037Attempt(attempt,{root,artifactRoot,plan,verified
  if(prior.source.commit!==reuse.commit||prior.source.tree!==reuse.tree||!evidence.attempts.some(x=>JSON.stringify(x)===JSON.stringify(attempt)))throw Error('Prior execution row is not preserved verbatim');
  const executable=prior.test_executables[attempt.package];
  if(!executable||executable.sha256!==attempt.executableSha256||await priorHash(resolve(artifactRoot,`prior-${reuse.commit.slice(0,7)}-${attempt.package}-tests`))!==executable.sha256)throw Error('Preserved original test executable changed');
- const oldMembers=new Map(prior.source.members.map(x=>[x.file,x.sha256])),newMembers=new Map(verifiedBuild.receipt.source.members.map(x=>[x.file,x.sha256]));
+ const oldMembers=new Map(prior.source.members.map(x=>[x.file,x.sha256])),newMembers=new Map(verifiedBuild.receipt.source.members.map(x=>[registeredSourceName(x.file),x.sha256]));
  for(const file of new Set([...oldMembers.keys(),...newMembers.keys()]))if(oldMembers.get(file)!==newMembers.get(file)&&!(reuse.changed_members??plan.cpu_prior_reuse.changed_members).includes(file))throw Error('Compiled production input changed '+file);
- const path='src/train/checkpoint_conversion_tests.rs',old=await committed(root,reuse.commit,path),now=await readFile(resolve(root,path),'utf8');
+ const path='src/train/checkpoint_conversion_tests.rs',old=await committed(root,reuse.commit,path),now=await readFile(registeredSourcePath(root,path),'utf8');
  if(old!==now){
  const oldBody=between(old,'    for maximum in [false,true] {\n','\n    }\n}\n\n#[test]\nfn conversion_rejects_wrong_pin_identity');
  const newBody=between(now,'fn conversion_preserves_payloads_case(maximum:bool) {\n','\n}\n\n#[test]\nfn conversion_preserves_payloads_all_adam_moments');
@@ -56,13 +57,13 @@ export async function verifyH037Attempt(attempt,{root,artifactRoot,plan,verified
  const newSection=`fn conversion_preserves_payloads_case(maximum:bool) {\n${oldBody}\n}\n\n#[test]\nfn conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress() {\n    conversion_preserves_payloads_case(false);\n}\n\n#[test]\nfn conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress() {\n    conversion_preserves_payloads_case(true);\n}\n`;
  if(!old.includes(oldSection)||old.replace(oldSection,newSection)!==now)throw Error('Migration test file differs beyond the exact reviewed harness split');
  }
- const gpuPath='crates/dre-relations/src/circuit_logflow.rs',oldGpu=await committed(root,reuse.commit,gpuPath),nowGpu=await readFile(resolve(root,gpuPath),'utf8');
+ const gpuPath='crates/dre-relations/src/circuit_logflow.rs',oldGpu=await committed(root,reuse.commit,gpuPath),nowGpu=await readFile(registeredSourcePath(root,gpuPath),'utf8');
  if(attempt.tier==='cpu'?withoutCudaWriters(oldGpu)!==withoutCudaWriters(nowGpu):oldGpu!==nowGpu)throw Error('Required kernel/CPU implementation changed outside reviewed scope');
- const testsPath='crates/dre-relations/src/circuit_logflow_tests.rs',oldTests=await committed(root,reuse.commit,testsPath),nowTests=await readFile(resolve(root,testsPath),'utf8');
+ const testsPath='crates/dre-relations/src/circuit_logflow_tests.rs',oldTests=await committed(root,reuse.commit,testsPath),nowTests=await readFile(registeredSourcePath(root,testsPath),'utf8');
  const rootLine='    let mut f=fixture(&device);let root=f.prepared.root.clone().weighted(&[None,None,None,None,None],0);\n';
  const expectedTests=oldTests.replace(rootLine,'').replace('    for supplied in [false,true] {\n','    for supplied in [false,true] {\n    '+rootLine);
  if(oldTests!==nowTests&&expectedTests!==nowTests)throw Error('GPU fixture/oracle differs beyond fresh-forward graph lifetime repair');
- const jointPath='crates/dre-relations/src/joint_circuit.rs',oldJoint=await committed(root,reuse.commit,jointPath),nowJoint=await readFile(resolve(root,jointPath),'utf8');
+ const jointPath='crates/dre-relations/src/joint_circuit.rs',oldJoint=await committed(root,reuse.commit,jointPath),nowJoint=await readFile(registeredSourcePath(root,jointPath),'utf8');
  if(oldJoint!==nowJoint&&leafFixtureParameters(oldJoint)!==nowJoint)throw Error('Circuit implementation/oracle differs beyond numeric fixture parameter leaves');
  return{mode:attempt.tier==='cpu'?'reused_unchanged_cpu_execution':'reused_identical_cuda_kernel_execution',execution_commit:reuse.commit,execution_build_receipt_sha256:reuse.build_receipt_sha256,execution_evidence_sha256:reuse.evidence_sha256,execution_executable_sha256:attempt.executableSha256,current_admission_commit:verifiedBuild.receipt.source.commit,note:'Original execution identity retained. Complete source proof restricts changes to reviewed test graph/granularity repair and metadata; reused CUDA evidence additionally requires byte-identical production kernels. No oracle change or current-binary execution inferred.'};
 }

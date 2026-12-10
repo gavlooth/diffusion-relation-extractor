@@ -12,7 +12,7 @@
 //
 // Pieces. Piece k ends at step first_step + k·updates_per_piece (the grid): a piece trains from the
 // trainer's latest bundle to the next grid step, so a piece cut short by a STOP or a crash resumes to
-// the same grid step. The trainer (pinned prod_train, from the source directory for burn.toml and
+// the same grid step. The trainer (pinned prod_train, from the source's rust/ directory for burn.toml and
 // cubecl.toml, on the fast cores) runs under `flock -F runner.lock`, which execs it: the trainer
 // process itself holds the lock and passes it to its own child. A piece's last bundle on the grid is
 // kept as RUN_DIR/snapshots/STEP (hard links into a temporary name, then renamed; the trainer replaces
@@ -65,7 +65,7 @@ import { GPU_ENV } from '../experiments/tools/runner.mjs';
 
 type Settings = {
   lock: string;                 // runner.lock
-  source: string;               // source directory (burn.toml, cubecl.toml)
+  source: string;               // source copy; its rust/ holds burn.toml and cubecl.toml and is the children's working directory
   binaries: string;             // sha256sum file pinning prod_train and library-tests
   prod_train: string; library_tests: string;
   options: string;              // prod_train options; output = the trainer's run directory
@@ -106,6 +106,7 @@ const [command, runArgument, ...rest] = process.argv.slice(2);
 if (!command || !runArgument) throw new Error('usage: joint_run.ts run|piece|validate|summary RUN_DIR ...');
 const runDir = resolve(runArgument);
 const settings: Settings = JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8'));
+const rustDirectory = join(settings.source, 'rust');
 const maximumUpdateSeconds = settings.maximum_update_seconds;
 if (maximumUpdateSeconds !== undefined && (!Number.isFinite(maximumUpdateSeconds) || maximumUpdateSeconds <= 0)) {
   throw new Error('maximum_update_seconds must be finite and positive');
@@ -189,7 +190,7 @@ async function sha256(path: string) {
 }
 async function checkBinaries() {
   for (const file of ['burn.toml', 'cubecl.toml']) {
-    if (!existsSync(join(settings.source, file))) throw new Error(`${file} missing from the source directory ${settings.source}`);
+    if (!existsSync(join(rustDirectory, file))) throw new Error(`${file} missing from the Rust directory ${rustDirectory}`);
   }
   const pinned = new Map(readFileSync(settings.binaries, 'utf8').split('\n').filter(line => /^[0-9a-f]{64} /.test(line))
     .map(line => [line.slice(66).trim(), line.slice(0, 64)]));
@@ -239,7 +240,7 @@ async function underLock(argv: string[], env: Record<string, string>, logPath: s
   const started = `${logPath}.started`;
   rmSync(started, { force: true });
   const child = Bun.spawn(['flock', '-F', settings.lock, 'sh', '-c', ': > "$0"; exec "$@"', started, ...argv],
-    { cwd: settings.source, env: { ...process.env, ...env }, stdout: out, stderr: out });
+    { cwd: rustDirectory, env: { ...process.env, ...env }, stdout: out, stderr: out });
   const began = Date.now();
   let stopped = false; let timedOut = false; let grantedAt: number | undefined; let reportAt = settings.lock_wait_report_seconds;
   const stop = () => { if (!stopped) { stopped = true; child.kill('SIGTERM'); } };

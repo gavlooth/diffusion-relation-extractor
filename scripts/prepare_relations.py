@@ -40,7 +40,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, default=Path('data/relations_sources.json'))
-    parser.add_argument('--binary', type=Path, default=Path('target/release/prepare_relations'))
+    parser.add_argument('--binary', type=Path, default=Path('rust/target/release/prepare_relations'))
     parser.add_argument('--heldout-only', action='store_true')
     parser.add_argument('--family-links', type=Path, help='Pinned/cached WebRED Wikipedia QID + translated URL JSONL')
     args = parser.parse_args()

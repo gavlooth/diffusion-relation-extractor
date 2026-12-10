@@ -45,7 +45,7 @@ const findStep = (rows, number) => {
 const saved = targetSteps.map(number => findStep(runMetrics, number));
 const changed = targetSteps.map(number => findStep(changedMetrics, number));
 const firstSaved = saved[0]; const firstChanged = changed[0];
-// The trainer writes an update's sums under denoising.denoising_pass (denoising_report, src/train/production_query.rs).
+// The trainer writes an update's sums under denoising.denoising_pass (denoising_report, rust/src/train/production_query.rs).
 const denoise = row => row?.denoising?.denoising_pass;
 // A value read for the verdict; null when the field is absent or not a finite number.
 const numeric = (row, key) => {

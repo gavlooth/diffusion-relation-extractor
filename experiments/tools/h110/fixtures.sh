@@ -1,5 +1,5 @@
 #!/bin/bash
-# H110 tests[0] on dgx-christos: the reverse-order fixtures (src/reverse_order_tests.rs) on the change commit and,
+# H110 tests[0] on dgx-christos: the reverse-order fixtures (rust/src/reverse_order_tests.rs) on the change commit and,
 # copied onto the implementation parent with DRE_REVERSE_ARM=parent, on the parent; then compare-fixtures.mjs over
 # both arms' fixture lines. CPU only, under runner.lock at -j 6; release test builds with the cuda feature so the
 # dependencies are the ones tests[1]'s eval_modes builds reuse. One wall limit from the moment the lock is held.
@@ -15,7 +15,7 @@ LIMIT=1200
 mkdir -p "$OUT"
 status() { echo "$(date -Is) $*" >> "$OUT/status.txt"; }
 source "$ENV_FILE"
-cd "$SRC"
+cd "$SRC/rust"
 [ -z "$(git status --porcelain)" ] || { status "$SRC is not clean; not run"; exit 3; }
 git rev-parse --verify -q "$T^{commit}" > /dev/null && git rev-parse --verify -q "$P^{commit}" > /dev/null
 [ "$(git rev-parse "$T^")" = "$(git rev-parse "$P")" ] || { status "$P is not the parent of $T; not run"; exit 3; }
@@ -36,7 +36,7 @@ run() { # NAME FILTERS...
 git checkout -q --detach "$T"
 trc=0; run treatment reverse:: extract::live_tests::live_extraction || trc=$?
 git checkout -q --detach "$P"
-git show "$T:src/reverse_order_tests.rs" > src/reverse_order_tests.rs
+git show "$T:rust/src/reverse_order_tests.rs" > src/reverse_order_tests.rs
 printf '\n#[cfg(test)]\n#[path="reverse_order_tests.rs"]\nmod order_tests;\n' >> src/reverse.rs
 export DRE_REVERSE_ARM=parent
 prc=0; run parent reverse::order_tests || prc=$?

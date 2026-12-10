@@ -124,7 +124,7 @@ if (command === 'hold') {
     const child = Bun.spawnSync(['sh', '-c', 'exec "$@" > "$0" 2>&1', documentLog(dir, index),
       'timeout', '--verbose', '-k', String(KILL_AFTER_SECONDS), String(left), 'taskset', '-c', FAST_CORES,
       settings.library_tests, '--ignored', '--exact', '--nocapture', NATIVE54_TEST],
-      { cwd: settings.source, env: { ...base, DRE_INTEGRATION_BUNDLE: bundle, DRE_NATIVE54_DOCUMENTS: String(index) } });
+      { cwd: join(settings.source, 'rust'), env: { ...base, DRE_INTEGRATION_BUNDLE: bundle, DRE_NATIVE54_DOCUMENTS: String(index) } });
     journal.push({ bundle, index, code: child.exitCode, seconds: (Date.now() - started) / 1000 });
     return true;
   };

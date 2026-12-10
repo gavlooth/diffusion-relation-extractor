@@ -18,7 +18,7 @@ mkdir -p "$U/tests"
 free "the CPU tests"
 (
   exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
-  cd "$U/src" || exit 1
+  cd "$U/src/rust" || exit 1
   timeout 3600 cargo test -j 6 --release --offline --features cuda --lib -- source_training::triplet::tests:: count_fit \
     --skip _gpu --skip _cuda > "$U/tests/rank1-cpu.log" 2>&1
   st "rank1: root cpu exit $? $(grep '^test result' "$U/tests/rank1-cpu.log" | tail -1)"
@@ -27,7 +27,7 @@ free "the GPU test"
 (
   exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
   exec 8<>/tmp/dre-gpu.lock; flock -x 8
-  cd "$U/src" || exit 1
+  cd "$U/src/rust" || exit 1
   export DRE_TEST_GPU=1 CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1
   timeout 1800 cargo test -j 6 --release --offline --features cuda --lib -- relations_once_per_update_equal_a_pass_per_microbatch_gpu \
     --test-threads 1 > "$U/tests/rank1-gpu.log" 2>&1

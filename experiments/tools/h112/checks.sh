@@ -28,7 +28,7 @@ source "$ENV_FILE"
 BUNDLE=$(pin .bundles.final_a.dir) SEED=$(pin .bundles.final_a.sampling_seed)
 [ "$(sha "$BUNDLE/model.bpk")" = "$(pin .bundles.final_a.model_sha256)" ] && [ "$(sha "$BUNDLE/config.json")" = "$(pin .bundles.final_a.config_sha256)" ] \
   || { status "final-A differs from its pin; not run"; exit 3; }
-cd "$SRC"
+cd "$SRC/rust"
 [ -z "$(git status --porcelain)" ] || { status "$SRC is not clean; not run"; exit 3; }
 git rev-parse --verify -q "$COMMIT^{commit}" > /dev/null || { status "$SRC lacks $COMMIT; not run"; exit 3; }
 status "waiting for $(pin .locks.runner) as pid $$; commit $COMMIT"

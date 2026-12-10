@@ -5,12 +5,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// The Rust directory: burn.toml and cubecl.toml are read from the binaries' working directory.
+const rustRoot = join(root, "rust");
 const { values } = parseArgs({ options: {
   bundle: { type: "string" },
   "compare-bundle": { type: "string" },
   options: { type: "string" },
   "test-binary": { type: "string" }, trainer: { type: "string" }, evaluator: { type: "string" },
-  "trainer-cwd": { type: "string", default: root }, "evaluator-cwd": { type: "string", default: root },
+  "trainer-cwd": { type: "string", default: rustRoot }, "evaluator-cwd": { type: "string", default: rustRoot },
   updates: { type: "string", default: "5" },
   "lr-scale": { type: "string", default: "1" }, output: { type: "string", default: `${root}/.agents/integration-${Date.now()}` },
   "gpu-lock": { type: "string", default: "/tmp/dre-gpu.lock" },
@@ -52,8 +54,8 @@ async function killedExperiments() {
       }
     }
   }
-  for (const directory of ["src", "crates", "tests", "scripts"]) await scan(join(root, directory));
-  await scan(join(root, "examples")).catch(error => { if (error.code !== "ENOENT") throw error; });
+  for (const directory of ["rust/src", "rust/crates", "rust/tests", "tests", "scripts"]) await scan(join(root, directory));
+  await scan(join(rustRoot, "examples")).catch(error => { if (error.code !== "ENOENT") throw error; });
   if (hits.length) throw Error(hits.join("\n"));
   return { entries: entries.map(entry => entry.id), hits };
 }

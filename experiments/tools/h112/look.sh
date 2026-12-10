@@ -63,7 +63,7 @@ check "$RESET/config.json" "$(jq -er .reset.config_sha256 "$TIER1/summary.json")
 (cd "$KERNEL_BASE" && find . -type f | sed 's#^\./##' | sort) | cmp -s - <(jq -r '.kernel_environment.files | keys[]' "$PINS" | sort) \
   && jq -r '.kernel_environment.files | to_entries[] | "\(.value)  \(.key)"' "$PINS" | (cd "$KERNEL_BASE" && sha256sum -c --quiet - > /dev/null 2>&1) \
   || { status "kernel environment base differs from its pin; not run"; exit 3; }
-cd "$SRC"
+cd "$SRC/rust"
 [ -z "$(git status --porcelain)" ] || { status "$SRC is not clean; not run"; exit 3; }
 [ "$(git rev-parse "$TREATMENT")" = "$(jq -er .commit "$TIER1/summary.json")" ] || { status "$TREATMENT is not tests[0]'s commit; not run"; exit 3; }
 shard() { # ID -> "FILE SHA256 RECORD_SHA256" of its singleton cohort shard

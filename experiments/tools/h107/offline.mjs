@@ -15,8 +15,8 @@
 //   to the f32 logging. Beside it: the eligible slot count, sum(1 - P_gamma), sum(1 - P_1), the archived non-EMPTY
 //   draws on those slots, and the slots whose relation was already revealed.
 // Reading 2, per document: the last extract_readout line's pooled legal facts and emitted facts, scored strictly
-//   (H105's accounting, src/eval/diffusion.rs:239-275): a fact's subject and object byte spans map to the entities
-//   with that exact mention span (src/eval/modes.rs:320-325); a triple (A, B, predicate) is right when it is a
+//   (H105's accounting, rust/src/eval/diffusion.rs:239-275): a fact's subject and object byte spans map to the entities
+//   with that exact mention span (rust/src/eval/modes.rs:320-325); a triple (A, B, predicate) is right when it is a
 //   trusted fact of the record; a fact is unjudged when either span maps to no entity, right when it has right
 //   triples only, wrong when it has wrong triples only, mixed otherwise. Distinct gold covered = union of right
 //   triples.

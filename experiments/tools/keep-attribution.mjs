@@ -3,7 +3,7 @@
 //     runs `keep_fit attribute ... --out OUT.json` under the GPU wrapper (the locks) and prints the tables;
 //   bun experiments/tools/keep-attribution.mjs table OUT.json
 //     prints the tables of a finished run.
-// The measurement itself is `keep_fit attribute` (src/train/keep_attribution.rs): the stopping documents' own
+// The measurement itself is `keep_fit attribute` (rust/src/train/keep_attribution.rs): the stopping documents' own
 // trajectories under the fitted network, replayed with one input group shuffled across whole trajectories,
 // exact Shapley shares over the groups with the shuffled background, and the recurrent state reset.
 import { readFileSync } from "node:fs";

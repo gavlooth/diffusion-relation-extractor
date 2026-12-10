@@ -37,7 +37,7 @@ status() { echo "$(date +%H:%M:%S) $*" >> "$OUT/status.txt"; }
 [ "$(sha256sum "$BUNDLE/model.bpk" | cut -d' ' -f1)" = "$MODEL_SHA256" ] || { status "final-A differs; not run"; exit 3; }
 [ "$(sha256sum "$COHORT" | cut -d' ' -f1)" = "$COHORT_SHA256" ] || { status "cohort differs; not run"; exit 3; }
 jq --argjson ms $((DEADLINE * 1000)) '[.records[]|{key:.line_sha256,value:$ms}]|from_entries' "$COHORT" > "$OUT/deadlines.json"
-jq -n --arg command "bash experiments/tools/h105/chunks.sh $*" --arg cwd "$SRC" --arg eval_modes "$BIN" --arg eval_modes_sha256 "$(sha256sum "$BIN" | cut -d' ' -f1)" \
+jq -n --arg command "bash experiments/tools/h105/chunks.sh $*" --arg cwd "$SRC/rust" --arg eval_modes "$BIN" --arg eval_modes_sha256 "$(sha256sum "$BIN" | cut -d' ' -f1)" \
   --arg bundle "$BUNDLE" --arg model_sha256 "$(sha256sum "$BUNDLE/model.bpk" | cut -d' ' -f1)" --arg cohort "$COHORT" --arg cohort_sha256 "$(sha256sum "$COHORT" | cut -d' ' -f1)" \
   --arg inventory "$INVENTORY" --arg inventory_sha256 "$(sha256sum "$INVENTORY" | cut -d' ' -f1)" --arg source_commit "${DRE_SOURCE_COMMIT:-unknown}" \
   --arg flags "--max-slots 256 --max-calls 320 --max-padded-tokens 1 --gold-likelihood on --modes proposed --threads 1 --deadlines (600 s each)" \
@@ -49,7 +49,7 @@ exec 8<>/tmp/dre-gpu.lock; flock -x 8
 status "both locks held by pid $$ $(whoami)@$(hostname) until this run ends"
 jq -n --arg at "$(date -Is)" --argjson pid $$ --arg holder "$(whoami)@$(hostname)" \
   '{locks:["/home/christos/dre-scratch/experiments/runner.lock","/tmp/dre-gpu.lock"],acquired_at:$at,pid:$pid,holder:$holder}' > "$OUT/locks.json"
-cd "$SRC"
+cd "$SRC/rust"
 export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1
 began=$(date +%s.%N)
 since() { echo "$(date +%s.%N) - $began" | bc; }

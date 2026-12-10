@@ -31,7 +31,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { paired } from '../h107/report.mjs';
 
-// crates/dre-relations/src/slot_born.rs:92: a row whose answer has not improved for this many passes stops.
+// rust/crates/dre-relations/src/slot_born.rs:92: a row whose answer has not improved for this many passes stops.
 const FUTILITY_PATIENCE = 2;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = path => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;

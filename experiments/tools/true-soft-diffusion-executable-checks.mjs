@@ -102,7 +102,7 @@ async function run(name, args, suffix = name) {
   results.attempts.push(record);
   try {
     console.log(`$ ${record.command.join(' ')}`);
-    const child = Bun.spawn(record.command, { cwd: root, env: process.env, stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn(record.command, { cwd: resolve(root, 'rust'), env: process.env, stdout: 'pipe', stderr: 'pipe' });
     const timer = setTimeout(() => child.kill('SIGKILL'), 900_000);
     const collect = async (stream, output) => {
       let text = ''; const decoder = new TextDecoder();

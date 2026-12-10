@@ -24,7 +24,7 @@ R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 B=$R5/h096/build
 HOST=dgx-christos
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
-[ -z "$(git -C "$REPO" status --porcelain -- src crates Cargo.toml Cargo.lock)" ] || { echo "uncommitted source changes" >&2; exit 2; }
+[ -z "$(git -C "$REPO" status --porcelain -- rust)" ] || { echo "uncommitted source changes" >&2; exit 2; }
 TRACKED=$(mktemp)
 git -C "$REPO" ls-files > "$TRACKED"
 timeout 120 ssh -o ConnectTimeout=30 "$HOST" "mkdir -p $B/src"
@@ -35,7 +35,7 @@ rm -f "$TRACKED"
 LOG=$(mktemp)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
-  cd $B/src && timeout 2400 cargo test --release --offline --features cuda --lib -- source_training::triplet::tests:: count_fit::tests:: \
+  cd $B/src/rust && timeout 2400 cargo test --release --offline --features cuda --lib -- source_training::triplet::tests:: count_fit::tests:: \
     extraction_count_context_follows_the_trainer_rule_cpu count_state_features_cost_at_256_slots_cpu v15_bundle_converts_to_the_count_inputs_form_and_resumes \
     --show-output 2>&1; echo \"cargo exit \$?\"" > "$LOG" || true
 timeout 120 rsync -a -e 'ssh -o ConnectTimeout=30' "$LOG" "$HOST:$B/tier1-tests.log" >&2 || true

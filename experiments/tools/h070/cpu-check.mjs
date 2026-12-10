@@ -215,7 +215,7 @@ console.log(`H070 CPU checks: ${checks} passed`);
 const root = resolve(import.meta.dir, "../../..");
 function rustCases(pkg, names) {
   const run = spawnSync("cargo", ["test", "-p", pkg, "--lib", "--", "--test-threads=1", ...names],
-    { cwd: root, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+    { cwd: resolve(root, "rust"), stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
   process.stdout.write(run.stdout ?? "");
   if (run.error) throw run.error;
   if (run.status !== 0) throw new Error(`${pkg} CPU checks failed (${run.signal ?? run.status})`);

@@ -14,7 +14,7 @@ R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 B=$R5/h100/build
 HOST=dgx-christos
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
-[ -z "$(git -C "$REPO" status --porcelain -- src crates Cargo.toml Cargo.lock)" ] || { echo "uncommitted source changes" >&2; exit 2; }
+[ -z "$(git -C "$REPO" status --porcelain -- rust)" ] || { echo "uncommitted source changes" >&2; exit 2; }
 TRACKED=$(mktemp)
 git -C "$REPO" ls-files > "$TRACKED"
 timeout 120 ssh -o ConnectTimeout=30 "$HOST" "mkdir -p $B/src"
@@ -25,7 +25,7 @@ rm -f "$TRACKED"
 LOG=$(mktemp)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
-  cd $B/src && timeout 2400 cargo test --release --offline --features cuda --lib -- gold_likelihood_off_changes_only_the_gold_block_cpu \
+  cd $B/src/rust && timeout 2400 cargo test --release --offline --features cuda --lib -- gold_likelihood_off_changes_only_the_gold_block_cpu \
     batched_documents_equal_each_document_alone_cpu futility_stop_is_reported_apart_from_the_count_law_stop_cpu \
     extraction_count_context_follows_the_trainer_rule_cpu eval::diffusion::tests:: eval::loss_stages::tests:: eval::modes::tests:: \
     --show-output 2>&1; echo \"cargo exit \$?\"" > "$LOG" || true

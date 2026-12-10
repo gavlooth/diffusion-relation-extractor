@@ -122,7 +122,7 @@ settings=$RUN_DIR/run.json
 options_path=$(jq -er .options "$settings")
 source_dir=$(jq -er .source "$settings")
 max_slots=$(jq -er .validation.max_slots "$settings")
-[[ -f $options_path && -f $source_dir/burn.toml && -f $source_dir/cubecl.toml ]] || { status 'run options or backend files missing'; exit 3; }
+[[ -f $options_path && -f $source_dir/rust/burn.toml && -f $source_dir/rust/cubecl.toml ]] || { status 'run options or backend files missing'; exit 3; }
 status "commit=$COMMIT conversion step=$CONVERSION_STEP; source run is read-only"
 
 # The documents still to be measured, of the named steps or of the whole before-window.
@@ -148,7 +148,7 @@ if [[ ${#PENDING[@]} -gt 0 ]]; then
     RUNNER_LOCKED=1
     status "runner lock acquired for the build; $LIMIT s limit"
     (
-      cd "$WORKTREE"
+      cd "$WORKTREE/rust"
       timeout --signal=TERM --kill-after=30 "$LIMIT" sh -c 'cargo build -j 6 --release --offline --features cuda --bin convert_bundle \
         && cargo test -j 6 --release --offline --features cuda -p diffusion-relation-extractor --lib --no-run --message-format=json > "$0"' "$WORK/build-artifacts.json"
     ) > "$WORK/build.log" 2>&1 || { status 'build failed or passed its limit (build.log)'; exit 3; }
@@ -220,9 +220,9 @@ if [[ ${#PENDING[@]} -gt 0 ]]; then
   # holds a Cargo.toml; the empty one keeps it here.
   rm -rf "$KERNELS/target"
   mkdir -p "$KERNELS/target"
-  cp "$source_dir/burn.toml" "$source_dir/cubecl.toml" "$KERNELS/"
+  cp "$source_dir/rust/burn.toml" "$source_dir/rust/cubecl.toml" "$KERNELS/"
   : > "$KERNELS/Cargo.toml"
-  cp -a --reflink=auto "$source_dir/target/environment" "$KERNELS/target/environment" || { status 'kernel store copy failed'; exit 3; }
+  cp -a --reflink=auto "$source_dir/rust/target/environment" "$KERNELS/target/environment" || { status 'kernel store copy failed'; exit 3; }
   status 'waiting for GPU lock'
   exec 8> "$GPU_LOCK"
   flock -x 8

@@ -8,7 +8,7 @@
 #     H110's order fixtures), extract::live_tests (exit labels, decision agreement on identical clocks, live extraction),
 #     extract::tests::extraction_count_context (the count context extraction carries),
 #     train::production_loop::source_training::triplet::tests::{forward_rows, count_reader, opening_trace, slot_born_trusted,
-#     objective_runs} (src/train/production_triplet.rs is module `triplet` of `source_training` in production_loop.rs)
+#     objective_runs} (rust/src/train/production_triplet.rs is module `triplet` of `source_training` in production_loop.rs)
 #     (forward-row reconstruction, exposure and the attached decision on mixed own/forward rows), train::count_fit::tests.
 # (The first run of 40af0e82 filtered on train::production_triplet::, a path that does not exist: those tests did not run.)
 # OUT/summary.json by summary.mjs: every outcome; pass = all ran and passed and every required test is among them.
@@ -25,7 +25,7 @@ mkdir -p "$OUT"
 status() { echo "$(date -Is) $*" >> "$OUT/status.txt"; }
 pin() { jq -er "$1" "$PINS"; }
 source "$ENV_FILE"
-cd "$SRC"
+cd "$SRC/rust"
 [ -z "$(git status --porcelain)" ] || { status "$SRC is not clean; not run"; exit 3; }
 git rev-parse --verify -q "$COMMIT^{commit}" > /dev/null || { status "$SRC lacks $COMMIT; not run"; exit 3; }
 status "waiting for $(pin .locks.runner) as pid $$; commit $COMMIT"

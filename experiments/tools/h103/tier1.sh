@@ -15,7 +15,7 @@ R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 B=$R5/h103/build
 HOST=dgx-christos
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
-[ -z "$(git -C "$REPO" status --porcelain -- src crates Cargo.toml Cargo.lock)" ] || { echo "uncommitted source changes" >&2; exit 2; }
+[ -z "$(git -C "$REPO" status --porcelain -- rust)" ] || { echo "uncommitted source changes" >&2; exit 2; }
 TRACKED=$(mktemp)
 git -C "$REPO" ls-files > "$TRACKED"
 timeout 120 ssh -o ConnectTimeout=30 "$HOST" "mkdir -p $B/src"
@@ -26,7 +26,7 @@ rm -f "$TRACKED"
 LOG=$(mktemp)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
-  cd $B/src && timeout 900 cargo test --release --offline -p dre-relations --lib -- chain_partial chain_queries chain_likelihood chain_oracle \
+  cd $B/src/rust && timeout 900 cargo test --release --offline -p dre-relations --lib -- chain_partial chain_queries chain_likelihood chain_oracle \
     --show-output 2>&1; echo \"relations exit \$?\"; \
   timeout 2400 cargo test --release --offline --features cuda --lib -- source_training::triplet::tests:: batched_documents_equal_each_document_alone_cpu \
     --show-output 2>&1; echo \"cargo exit \$?\"" > "$LOG" || true

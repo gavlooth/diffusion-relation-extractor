@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, dirname } from 'node:path';
 import { verifyCudaBuildReceipt } from './cuda-build-receipt.mjs';
 import { verifyH037Attempt } from './h037-prior-evidence.mjs';
+import { registeredSourcePath } from './registered-source-path.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
@@ -136,7 +137,7 @@ async function requirePriorAdmission() {
   if (prior.overall !== 'PASS' || !admission || admission.planSha256 !== await hash(priorPlanPath))
     throw new Error('H035 requires complete, compatible H034 admission before compilation or device execution');
   for (const source of sources) {
-    if (admission.sources?.[source] !== await hash(resolve(root, source)))
+    if (admission.sources?.[source] !== await hash(registeredSourcePath(root, source)))
       throw new Error(`H034 admission does not cover current source: ${source}`);
   }
   for (const requiredTier of ['cpu', 'device', 'native']) {
@@ -170,7 +171,7 @@ async function requirePriorAdmission() {
 await requirePriorAdmission();
 async function run(command, environment, deadlineSeconds) {
   console.log(`$ ${command.join(' ')}`);
-  const child = Bun.spawn(command, { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: target, ...environment }, stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn(command, { cwd: resolve(root, 'rust'), env: { ...process.env, CARGO_TARGET_DIR: target, ...environment }, stdout: 'pipe', stderr: 'pipe' });
   let timedOut = false;
   const timer = deadlineSeconds === undefined ? undefined : setTimeout(() => {
     timedOut = true; child.kill('SIGKILL');
@@ -209,7 +210,7 @@ for (const [pkg, name] of checks) {
   const record = { tier, package: pkg, name, backend, cudaCoreFeature: null, status: 'FAIL', timestamp: new Date().toISOString(), sources: {},
     ...(verifiedBuild ? { buildReceiptPath, buildReceiptSha256: verifiedBuild.sha256,
       buildCommit: verifiedBuild.receipt.source.commit, buildTree: verifiedBuild.receipt.source.tree } : {}) };
-  for (const source of sources) record.sources[source] = await hash(resolve(root, source));
+  for (const source of sources) record.sources[source] = await hash(registeredSourcePath(root, source));
   record.planSha256 = await hash(planPath);
   try {
     if (!prepared.has(pkg)) {

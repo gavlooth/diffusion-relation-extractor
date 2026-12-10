@@ -13,7 +13,7 @@ async function fixture(run) {
   try {
     const source = join(root, 'source'), output = join(root, 'new-run'), original = join(root, 'original-run/latest');
     await mkdir(join(output, 'latest'), { recursive: true }); await mkdir(original, { recursive: true });
-    const names = ['Cargo.lock', 'Cargo.toml', 'src/config.rs', 'crates/dre-relations/src/diffusion_process.rs',
+    const names = ['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/src/config.rs', 'rust/crates/dre-relations/src/diffusion_process.rs',
       'experiments/tools/diffusion-production-guard.mjs', 'experiments/tools/scheduled-diffusion.mjs'];
     const members = [];
     for (const file of names) {
@@ -37,7 +37,7 @@ async function fixture(run) {
     const commit = '1'.repeat(40), tree = '2'.repeat(40);
     const receipt = { format: 'gaussian-soft-diffusion-deployment-v1', commit, tree, rollback_base: base, rollback_tip: commit,
       source, members, build: { command: ['cargo', 'build', '--locked', '--release', '--features', 'cuda'],
-        code: 0, commit, tree, cwd: source, seconds: 1 }, binaries,
+        code: 0, commit, tree, cwd: join(source, 'rust'), seconds: 1 }, binaries,
       options: { path: optionsPath, sha256: sha(await readFile(optionsPath)) }, output, bundle: join(output, 'latest'),
       original_checkpoint: { path: original, manifest_sha256: sha(originalManifest) }, previous_executables: [] };
     const save = async () => { const bytes = JSON.stringify(receipt); const path = join(root, 'receipt.json');
@@ -54,7 +54,7 @@ test('receipt hash and exact commit differential cannot silently change', async 
   receipt.rollback_tip = base; await expect(verifyReceipt(...await save())).rejects.toThrow('commit-differential');
 }));
 test('changed committed source or current executable fails', async () => fixture(async ({ receipt, save }) => {
-  const args = await save(), source = join(receipt.source, 'src/config.rs'), original = await readFile(source);
+  const args = await save(), source = join(receipt.source, 'rust/src/config.rs'), original = await readFile(source);
   await writeFile(source, 'changed'); await expect(verifyReceipt(...args)).rejects.toThrow('Source member changed');
   await writeFile(source, original); await writeFile(receipt.binaries.prod_train.path, 'changed');
   await expect(verifyReceipt(...args)).rejects.toThrow('Current executable changed');

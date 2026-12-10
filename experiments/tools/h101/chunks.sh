@@ -37,7 +37,7 @@ jq --argjson ms $((DEADLINE * 1000)) '[.records[]|{key:.line_sha256,value:$ms}]|
 source /home/christos/dre-scratch/experiments/slot-born-batched-1750e32b36/env.sh
 exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
 exec 8<>/tmp/dre-gpu.lock; flock -x 8
-cd "$SRC"
+cd "$SRC/rust"
 export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1
 began=$(date +%s.%N)
 since() { echo "$(date +%s.%N) - $began" | bc; }

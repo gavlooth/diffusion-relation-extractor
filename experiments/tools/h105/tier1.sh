@@ -16,7 +16,7 @@ R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 B=$R5/gold/build
 HOST=dgx-christos
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
-[ -z "$(git -C "$REPO" status --porcelain -- src crates Cargo.toml Cargo.lock)" ] || { echo "uncommitted source changes" >&2; exit 2; }
+[ -z "$(git -C "$REPO" status --porcelain -- rust)" ] || { echo "uncommitted source changes" >&2; exit 2; }
 TRACKED=$(mktemp)
 git -C "$REPO" ls-files > "$TRACKED"
 timeout 600 rsync -rlp --checksum -e 'ssh -o ConnectTimeout=30' --files-from="$TRACKED" "$REPO/" "$HOST:$B/src/" >&2
@@ -25,7 +25,7 @@ LOG=$(mktemp) WORK=$(mktemp -d)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
   exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9; echo \"runner.lock held from \$(date -Is)\"; \
-  cd $B/src && timeout 2400 cargo test -j 6 --release --offline --features cuda --lib -- gold_measurement_equals_one_query_at_a_time_cpu \
+  cd $B/src/rust && timeout 2400 cargo test -j 6 --release --offline --features cuda --lib -- gold_measurement_equals_one_query_at_a_time_cpu \
     --nocapture 2>&1; echo \"cargo exit \$?\"" > "$LOG" || true
 timeout 120 rsync -a -e 'ssh -o ConnectTimeout=30' "$LOG" "$HOST:$R5/gold/h105-tier1-tests.log" >&2 || true
 timeout 300 scp -q "$HOST:$R5/h100/first3/report.json" "$WORK/h100.json"

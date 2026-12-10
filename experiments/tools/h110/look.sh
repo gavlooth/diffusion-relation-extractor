@@ -46,7 +46,7 @@ check "$ENV_FILE" "$(pin .environment_file.sha256)"
 (cd "$KERNEL_BASE" && find . -type f | sed 's#^\./##' | sort) | cmp -s - <(jq -r '.kernel_environment.files | keys[]' "$PINS" | sort) \
   && jq -r '.kernel_environment.files | to_entries[] | "\(.value)  \(.key)"' "$PINS" | (cd "$KERNEL_BASE" && sha256sum -c --quiet - > /dev/null 2>&1) \
   || { status "kernel environment base differs from its pin; not run"; exit 3; }
-cd "$SRC"
+cd "$SRC/rust"
 [ -z "$(git status --porcelain)" ] || { status "$SRC is not clean; not run"; exit 3; }
 [ "$(git rev-parse "$TREATMENT^")" = "$(git rev-parse "$CONTROL")" ] || { status "$CONTROL is not the parent of $TREATMENT; not run"; exit 3; }
 # The registered documents' singleton shards, in registered order.

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-// Identities serialized by src/config.rs and checkpoint_bundle::ablation_switches.
+// Identities serialized by rust/src/config.rs and checkpoint_bundle::ablation_switches.
 // A twelve-row historical report is not evidence of the current mechanism.
 const currentMechanism = {
   model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12",

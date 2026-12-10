@@ -93,9 +93,9 @@ if (!own.standalone) console.log('test result: ok. 1 passed; 0 failed');
 
 function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'joint-run-'));
-  const bin = join(dir, 'bin'); const source = join(dir, 'src');
-  mkdirSync(bin); mkdirSync(source); mkdirSync(join(dir, 'run', 'latest'), { recursive: true });
-  writeFileSync(join(source, 'burn.toml'), ''); writeFileSync(join(source, 'cubecl.toml'), '');
+  const bin = join(dir, 'bin'); const source = join(dir, 'src'); const rust = join(source, 'rust');
+  mkdirSync(bin); mkdirSync(rust, { recursive: true }); mkdirSync(join(dir, 'run', 'latest'), { recursive: true });
+  writeFileSync(join(rust, 'burn.toml'), ''); writeFileSync(join(rust, 'cubecl.toml'), '');
   writeFileSync(join(bin, 'prod_train'), TRAINER); writeFileSync(join(bin, 'library-tests'), TESTS);
   chmodSync(join(bin, 'prod_train'), 0o755); chmodSync(join(bin, 'library-tests'), 0o755);
   const pins = ['prod_train', 'library-tests'].map(name =>

@@ -44,12 +44,12 @@ export async function verifyReceipt(receiptPath, expectedSha256) {
     names.add(row.file);
     if (await fileHash(await member(sourceRoot, row.file)) !== row.sha256) fail(`Source member changed: ${row.file}`);
   }
-  for (const required of ['Cargo.lock', 'Cargo.toml', 'src/config.rs', 'crates/dre-relations/src/diffusion_process.rs',
+  for (const required of ['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/src/config.rs', 'rust/crates/dre-relations/src/diffusion_process.rs',
     'experiments/tools/diffusion-production-guard.mjs', 'experiments/tools/scheduled-diffusion.mjs'])
     if (!names.has(required)) fail(`Missing current source member: ${required}`);
   if (!Array.isArray(receipt.build?.command) || !['--locked','--release','cuda'].every(value => receipt.build.command.includes(value))
       || receipt.build.code !== 0 || receipt.build.commit !== receipt.commit || receipt.build.tree !== receipt.tree
-      || receipt.build.cwd !== sourceRoot || !Number.isFinite(receipt.build.seconds) || receipt.build.seconds < 0)
+      || receipt.build.cwd !== join(sourceRoot, 'rust') || !Number.isFinite(receipt.build.seconds) || receipt.build.seconds < 0)
     fail('Missing successful exact-source CUDA release build receipt');
   const binaries = receipt.binaries;
   for (const name of ['prod_train', 'migrate_soft_diffusion', 'eval_modes']) {

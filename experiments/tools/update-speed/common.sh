@@ -26,7 +26,7 @@ build() {
   local src=$1 bin=$2
   (
     exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
-    cd "$src" || exit 1
+    cd "$src/rust" || exit 1
     timeout 2400 cargo build -j 6 --release --offline --features cuda --bin prod_train > "$bin.build.log" 2>&1
     rc=$?
     echo "build exit $rc" >> "$bin.build.log"

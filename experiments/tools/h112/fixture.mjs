@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // H112 tests[0], H108 (a2) check 1: writes the grid and the verified reference's values that the Rust test
-// level_conditioned_baseline_equals_the_reference (crates/dre-relations/src/slot_born.rs) compares against.
+// level_conditioned_baseline_equals_the_reference (rust/crates/dre-relations/src/slot_born.rs) compares against.
 // The reference is experiments/tools/h108/reference.mjs (tests[0] (a1) of H108 passed 7/7): (k, q) read from the
 // H070 total-count masses (nbFromMasses), the log weights by levelPosteriorLogits and the mass beyond capacity by
 // levelMassBeyondCapacity. Grid: every source's prior at two byte lengths; levels 0, 0.001, 0.03, 0.5, 1; real n

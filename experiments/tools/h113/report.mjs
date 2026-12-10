@@ -6,7 +6,7 @@
 // Per arm, document and trajectory (extract_opening and terminal_slot lines grouped as H112's report groups them;
 // reveal_call lines carry their document):
 //   terminal burden: the terminal_slot lines are the slots at the terminal call with each field's evidence just before
-//     the terminal draw. Extraction supplies no field (src/extract.rs: TrajectoryState::new with nothing supplied), so
+//     the terminal draw. Extraction supplies no field (rust/src/extract.rs: TrajectoryState::new with nothing supplied), so
 //     every field is unsupplied and a field not hidden there was committed earlier. Realized fields: the relation alone
 //     for a slot drawn EMPTY (relation 0), all five for a fact. terminal_realized_field_share = hidden realized fields
 //     / realized fields, per trajectory; fact and EMPTY strata beside it. A trajectory with no realized field (no slot)

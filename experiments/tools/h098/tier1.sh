@@ -15,7 +15,7 @@ R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 B=$R5/h098/build
 HOST=dgx-christos
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
-[ -z "$(git -C "$REPO" status --porcelain -- src crates Cargo.toml Cargo.lock)" ] || { echo "uncommitted source changes" >&2; exit 2; }
+[ -z "$(git -C "$REPO" status --porcelain -- rust)" ] || { echo "uncommitted source changes" >&2; exit 2; }
 TRACKED=$(mktemp)
 git -C "$REPO" ls-files > "$TRACKED"
 timeout 120 ssh -o ConnectTimeout=30 "$HOST" "mkdir -p $B/src"
@@ -26,7 +26,7 @@ rm -f "$TRACKED"
 LOG=$(mktemp)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
-  cd $B/src && timeout 900 cargo test --release --offline -p dre-relations --lib -- futility_stops_after_patience_passes_and_not_before \
+  cd $B/src/rust && timeout 900 cargo test --release --offline -p dre-relations --lib -- futility_stops_after_patience_passes_and_not_before \
     answer_progress_counts_consecutive_passes_without_a_new_best 2>&1; echo \"relations exit \$?\"; \
   timeout 2400 cargo test --release --offline --features cuda --lib -- source_training::triplet::tests:: count_fit::tests:: \
     extraction_count_context_follows_the_trainer_rule_cpu batched_documents_equal_each_document_alone_cpu count_state_features_cost_at_256_slots_cpu futility_stop_is_reported_apart_from_the_count_law_stop_cpu \

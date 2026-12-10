@@ -6,6 +6,7 @@ set -euo pipefail
 [[ "$DRE_GPU_WINDOW" == 1 ]] || { echo 'GPU window is not open' >&2; exit 2; }
 export DRE_TEST_GPU=1 BURN_DEVICE=cuda
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/home/christos/build-targets/diffusion-relation-extractor}"
+cd "$(dirname -- "${BASH_SOURCE[0]}")/../rust"
 # One compilation batch, then serialized exact-name test invocations. No full suites.
 cargo test --features cuda -p dre-relations --lib --no-run
 cargo test --features cuda -p dre-relations --lib shared_root_fp64_oracle_gpu -- --ignored --nocapture --test-threads=1

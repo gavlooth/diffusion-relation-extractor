@@ -58,7 +58,7 @@ exec 8<>/tmp/dre-gpu.lock; flock -x 8
 jq -n --arg at "$(date -Is)" --argjson pid $$ --arg holder "$(whoami)@$(hostname)" \
   '{locks:["/home/christos/dre-scratch/experiments/runner.lock","/tmp/dre-gpu.lock"],acquired_at:$at,pid:$pid,holder:$holder}' > "$OUT/locks.json"
 status "both locks held; setting $SETTING; environment ${ENVIRONMENT[*]:-none}"
-cd "$SRC"
+cd "$SRC/rust"
 export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1 DRE_COMPONENT_PROFILE=1
 began=$(date +%s.%N) from=$(date -Is)
 set +e

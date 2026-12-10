@@ -28,7 +28,7 @@ h077_run() {
     exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
     exec 8<>/tmp/dre-gpu.lock; flock -x 8
   fi
-  cd "$SRC"
+  cd "$SRC/rust"
   if [ -n "${H077_BUNDLE_FROM:-}" ]; then
     cp -a "$H077_BUNDLE_FROM" "$out/latest"
     echo "bundle copied from $H077_BUNDLE_FROM; model.bpk sha256 $(sha256sum "$out/latest/model.bpk" | cut -d' ' -f1)" > "$out/convert.log"

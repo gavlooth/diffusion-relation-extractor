@@ -29,7 +29,7 @@ declare -A PARENT_SECONDS=(["Tartu"]=98.0 ["Glandularia"]=19.1 ["Ocean Waves (fi
 pinned_inputs
 for f in PARENT_REPORT PARENT_LOG H112_REPORT H112_LOG; do sum=${f}_SHA256; check "${!f}" "${!sum}"; done
 jq -e .pass "$TIER1/summary.json" > /dev/null || { status "tests[0] did not pass; not run"; exit 3; }
-cd "$SRC"
+cd "$SRC/rust"
 [ -z "$(git status --porcelain)" ] || { status "$SRC is not clean; not run"; exit 3; }
 [ "$(git rev-parse "$PACKAGE")" = "$(jq -er .commit "$TIER1/summary.json")" ] || { status "$PACKAGE is not tests[0]'s commit; not run"; exit 3; }
 source "$ENV_FILE"

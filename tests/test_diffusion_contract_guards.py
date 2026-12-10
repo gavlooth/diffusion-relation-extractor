@@ -10,10 +10,11 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+RUST = ROOT / "rust"
 
 
 def rust_source_files():
-    roots = [ROOT / "src"] + sorted((ROOT / "crates").glob("*/src"))
+    roots = [RUST / "src"] + sorted((RUST / "crates").glob("*/src"))
     return sorted(p for root in roots for p in root.rglob("*.rs"))
 
 
@@ -23,7 +24,7 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         corpus = "\n".join(p.read_text(errors="ignore") for p in files)
         orphans = []
         for path in files:
-            rel = path.relative_to(ROOT).as_posix()
+            rel = path.relative_to(RUST).as_posix()
             if path.name in ("lib.rs", "main.rs", "mod.rs") or rel.startswith("src/bin/") or "/src/bin/" in rel:
                 continue
             pattern = rf"\bmod\s+{re.escape(path.stem)}\b|\"{re.escape(path.name)}\""
@@ -33,14 +34,14 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
 
     def test_retired_dead_code_stays_deleted(self):
         retired = [
-            "crates/dre-encoder/src/growth.rs",
-            "crates/dre-relations/src/gpu_scorer_replay.rs",
-            "crates/dre-relations/src/gpu_pool.rs",
+            "rust/crates/dre-encoder/src/growth.rs",
+            "rust/crates/dre-relations/src/gpu_scorer_replay.rs",
+            "rust/crates/dre-relations/src/gpu_pool.rs",
             "scripts/prod_service.py",
             "scripts/prod_autoresume.py",
-            "src/bin/migrate_conditional_spans.rs",
-            "src/bin/gpu_probe.rs",
-            "src/bin/compare_modes.rs",
+            "rust/src/bin/migrate_conditional_spans.rs",
+            "rust/src/bin/gpu_probe.rs",
+            "rust/src/bin/compare_modes.rs",
             "tests/test_exp004_profile.py",
             "tests/test_prod_gpu_guards.py",
         ]
@@ -82,7 +83,7 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertIn("allocation-recovery.json", text)
 
     def test_graph_attention_guards_zero_edge_division(self):
-        text = (ROOT / "crates/dre-relations/src/graph_attention.rs").read_text()
+        text = (RUST / "crates/dre-relations/src/graph_attention.rs").read_text()
         self.assertGreaterEqual(
             text.count("> 0.0_f32"),
             3,
@@ -90,45 +91,45 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         )
 
     def test_local_attention_rope_has_no_per_call_host_upload(self):
-        text = (ROOT / "crates/dre-attention/src/layer.rs").read_text()
+        text = (RUST / "crates/dre-attention/src/layer.rs").read_text()
         fn_start = text.index("fn rotate_document_sources")
         fn_body = text[fn_start : text.index("\n#[cfg(test)]", fn_start)]
         self.assertNotIn("from_floats", fn_body, "rotate_document_sources must stay device-only")
 
     def test_count_head_guards_empty_batch_and_permuted_slots(self):
-        text = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        text = (RUST / "crates/dre-relations/src/triplet_head.rs").read_text()
         self.assertIn("if inputs.is_empty() { return Tensor::zeros([0,0],device); }", text)
         self.assertNotIn("count law reads a document's slots as one contiguous run", text)
 
     def test_field_query_mlp_preserves_unaveraged_endpoints(self):
-        text = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        text = (RUST / "crates/dre-relations/src/triplet_head.rs").read_text()
         self.assertIn("field_query_in:LinearConfig::new(5*h+10,2*h)", text)
         self.assertNotIn("subject_field", text)
         self.assertNotIn("object_field", text)
 
     def test_relays_final_mixer_and_softplus_soft_evidence(self):
-        text = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        text = (RUST / "crates/dre-relations/src/triplet_head.rs").read_text()
         self.assertIn("pub relay_readout:Linear", text)
         self.assertIn("pub graph_final:GraphMixer", text)
         self.assertIn("softplus(raw,1.0)", text)
         self.assertNotIn("SOFT_EVIDENCE_CAP", text)
 
     def test_pointer_head_has_start_conditioned_end_mlps(self):
-        text = (ROOT / "crates/dre-relations/src/pointer.rs").read_text()
+        text = (RUST / "crates/dre-relations/src/pointer.rs").read_text()
         self.assertIn("LinearConfig::new(2 * hidden + 1, 2 * hidden)", text)
         self.assertIn("effective_subject_start", text)
         self.assertIn("effective_object_start", text)
 
     def test_anti_collapse_slot_contrast_and_per_head_graph_gates(self):
-        graph = (ROOT / "crates/dre-relations/src/graph.rs").read_text()
-        head = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        graph = (RUST / "crates/dre-relations/src/graph.rs").read_text()
+        head = (RUST / "crates/dre-relations/src/triplet_head.rs").read_text()
         self.assertIn("pub gate: Linear", graph)
         self.assertNotIn("forward_with_interaction", graph)
         self.assertIn("pub slot_contrast:Linear", head)
         self.assertNotIn("graph_interaction", head)
 
     def test_count_head_uses_learned_attention_pooling_and_value_mlp(self):
-        head = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
+        head = (RUST / "crates/dre-relations/src/triplet_head.rs").read_text()
         self.assertIn("pub count_doc_pool:Linear", head)
         self.assertIn("pub count_slot_pool:Linear", head)
         self.assertIn("pub count_value_in:Linear", head)
@@ -137,9 +138,9 @@ class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
         self.assertNotIn("COUNT_BASIS", head)
 
     def test_banded_span_prior_and_learned_relation_definition_pooling(self):
-        prior = (ROOT / "crates/dre-relations/src/span_prior.rs").read_text()
-        head = (ROOT / "crates/dre-relations/src/triplet_head.rs").read_text()
-        model = (ROOT / "src/model.rs").read_text()
+        prior = (RUST / "crates/dre-relations/src/span_prior.rs").read_text()
+        head = (RUST / "crates/dre-relations/src/triplet_head.rs").read_text()
+        model = (RUST / "src/model.rs").read_text()
         self.assertIn("pub fn banded_scores(", prior)
         self.assertIn("pub span_pair_strength:Param<Tensor<1>>", head)
         self.assertIn("pub relation_definition_pool:Linear", model)

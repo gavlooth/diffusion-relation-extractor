@@ -41,7 +41,7 @@ build() {
   (
     locks 0
     st "build $name locks held"
-    cd "$M/build/src" || exit 1
+    cd "$M/build/src/rust" || exit 1
     local t0; t0=$(date +%s)
     timeout 1150 cargo build -j 6 --release --offline --features cuda "${bins[@]}" > "$M/build-$name.log" 2>&1
     local rc=$?
@@ -59,7 +59,7 @@ suite() {
     locks "$gpu"
     if [ "$gpu" = 1 ]; then export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda; fi
     st "suite $name locks held"
-    cd "$M/build/src" || exit 1
+    cd "$M/build/src/rust" || exit 1
     local t0; t0=$(date +%s)
     RUST_BACKTRACE=1 timeout -s TERM -k 30 "$limit" cargo test -j 6 --release --offline --features cuda "$@" > "$M/tests/$name.log" 2>&1
     local rc=$?
@@ -99,7 +99,7 @@ split() {
 # sync_source STAGE: the staged source (rsync'd from a local checkout's tracked files) into ms/build/src; only changed
 # files are rewritten and get new times. No --delete: the copy also holds untracked inputs the tests read.
 sync_source() {
-  rsync -rlp --checksum --exclude /target --exclude /.git "$1/" "$M/build/src/"
+  rsync -rlp --checksum --exclude /rust/target --exclude /.git "$1/" "$M/build/src/"
 }
 # The suites this line runs on a merged change: dre-relations CPU, the root CPU selection (eval::, extract::, then
 # production_gold, batched_, count_fit, the triplet objective, reverse::, slot_born, train::checkpoint, config::), the

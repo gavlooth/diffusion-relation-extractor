@@ -56,7 +56,7 @@ log "tests[2] verdict $VERDICT"
 
 # Pin the H126 build; the earlier pin stays beside it under its commit's name.
 pin(){
-  cp -a --reflink=auto "$R/src/target" "$H/src/target" \
+  cp -a --reflink=auto "$R/src/rust/target" "$H/src/rust/target" \
     && mv "$R/src" "$R/src-$OLD" && mv "$R/bin" "$R/bin-$OLD" && mv "$R/binaries.sha256" "$R/binaries-$OLD.sha256" \
     && mv "$H/src" "$R/src" && mkdir "$R/bin" && cp -a "$H/bin/prod_train" "$H/bin/eval_modes" "$H/bin/library-tests" "$R/bin/" \
     && (cd "$R/bin" && sha256sum prod_train eval_modes library-tests) > "$R/binaries.sha256" && echo "source $COMMIT" >> "$R/binaries.sha256" \
