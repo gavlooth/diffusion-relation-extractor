@@ -61,7 +61,7 @@ class Chunks:
     """Each document cut into chunks of `length` positions counted from the document's first position.
 
     Chunks are ordered by their index inside the document, then by the document's chunk count,
-    longest first, so the chunks with index `j` are rows `offsets[j]:offsets[j+1]` and belong to the
+    longest first, so the chunks with index `j` are the next `counts[j]` rows and belong to the
     first `counts[j]` documents of that order.
     """
 
@@ -181,19 +181,20 @@ def kron_scan(q, k, v, log_alpha, erase, write, chunks: Chunks):
     keys_start, keys_end = k * g.exp(), k * to_end.exp()
     decay_end = g[:, :, -1].exp()
 
+    # One split instead of a slice per step: the backward of each slice would write a gradient as
+    # large as the whole tensor, once per step.
+    steps = zip(*(t.split(chunks.counts) for t in (keys_start, keys_end, v, erase, write, system, decay_end)))
     state = q.new_zeros(chunks.counts[0] if chunks.counts else 0, q.shape[1], keys, v.shape[-1])
     starts, corrections = [], []
-    offset = 0
-    for ordinal, count in enumerate(chunks.counts):
-        rows = slice(offset, offset + count)
+    for count, (start_keys, end_keys, values, forget, written, solve, end_decay) in zip(chunks.counts, steps):
         state = state[:count]
-        predicted = ((keys_start[rows] @ state) * v[rows]).sum(-1)
-        right = write[rows] - erase[rows] * predicted
-        z = torch.linalg.solve_triangular(system[rows], right[..., None], upper=False, unitriangular=True)
+        predicted = ((start_keys @ state) * values).sum(-1)
+        z = torch.linalg.solve_triangular(
+            solve, (written - forget * predicted)[..., None], upper=False, unitriangular=True
+        )
         starts.append(state)
         corrections.append(z[..., 0])
-        state = decay_end[rows][..., None] * state + (keys_end[rows] * z).transpose(-1, -2) @ v[rows]
-        offset += count
+        state = end_decay[..., None] * state + (end_keys * z).transpose(-1, -2) @ values
     start = torch.cat(starts)
     z = torch.cat(corrections)
     hidden = ((q * g.exp()) @ start + query_key @ (z[..., None] * v)) / math.sqrt(keys)
