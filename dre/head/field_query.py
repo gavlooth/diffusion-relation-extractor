@@ -88,7 +88,10 @@ class FieldQuery(nn.Module):
         return relation, endpoints, relation_strength
 
     def bind_pointer_embeddings(self, masks: torch.Tensor):
-        self._pointer_masks = masks
+        # The masks are the pointer head's parameter. A plain attribute keeps them under that one
+        # name: registered here too, a call would rename the parameter and add a state-dict key
+        # that a model which has not been called yet does not have.
+        object.__setattr__(self, "_pointer_masks", masks)
 
     def forward(self, relations, relation_values, token_values, byte_values, inactive_values, revealed_interactions,
                 revealed, supplied, soft, source_values, offsets, positions, slot_document, slot_valid, closed):
