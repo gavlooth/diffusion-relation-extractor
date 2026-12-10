@@ -1,6 +1,6 @@
 # Production multilingual data sources
 
-Research date: 14 October 2026. Scope: decisions **D2 (RE data), D3 (tokenizer corpus), and D4 (teacher)** in [PLAN.md §3](../PLAN.md), and [SPEC.md §1.1 and §8.2](SPEC.md). This is a sourcing and training recommendation, not a change to the specification or an implementation of a data pipeline.
+Research date: 14 October 2026. Scope: decisions **D2 (RE data), D3 (tokenizer corpus), and D4 (teacher)** in [historical PLAN.md §3](references/soft_diffusion.md#history-plan-md), and [historical SPEC.md §1.1 and §8.2](references/soft_diffusion.md#history-docs-spec-md). This is a sourcing and training recommendation, not a change to the specification or an implementation of a data pipeline.
 
 ## Executive recommendation
 

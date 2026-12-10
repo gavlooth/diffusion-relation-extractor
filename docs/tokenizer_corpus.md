@@ -57,7 +57,7 @@ not regenerate or change the already published tokenizer, corpus manifest, or hi
 
 ## Spark commands
 
-Use `~/data/dre/venv` with `huggingface_hub`, `pyarrow`, `pycountry`, `regex`, and `scipy`. The system curl is used for resumable metadata downloads. The Python SentencePiece package does not supply the production trainer.
+Use `~/data/dre/venv` with `huggingface_hub`, `pyarrow`, `pycountry`, `regex`, and `scipy` for the retained data builders. The system curl is used for resumable metadata downloads. The trained tokenizer artifact is retained; the current model uses SentencePiece 0.2.1 through `dre/data/tokenizer.py`.
 
 ```sh
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 taskset -c 0-11 nice -n 10 \
@@ -78,16 +78,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 taskset -c 0-11 nice -n 10 \
 
 Add any additionally acquired evaluation source documents as another `--heldout` before training. Starting a downloader is not completion.
 
-Deploy/build from the local repository with the required helper:
-
-```sh
-./scripts/remote.sh env CARGO_BUILD_JOBS=12 taskset -c 0-11 nice -n 10 \
-  cargo build --release -p dre-text --bins
-```
-
-On the Spark, use vendored `sentencepiece-sys` `out/bin/spm_train`, with its `out/lib` in `LD_LIBRARY_PATH`, and run `taskset -c 0-11 nice -n 10 target/release/train_tokenizer --spm-train <vendored-out>/bin/spm_train --input ~/data/dre/tokenizer/tokenizer-nfc-10m.txt --output-dir ~/data/dre/tokenizer/model --name tokenizer --vocab-size 131072 --threads 12`. The binary streams NFC, uses all ten million lines without internal re-sampling/shuffle, all normative flags, a hard vocabulary limit, 4,000,000 seed pieces, and maximum line length 16,384. It retains `.vocab`, loads through actual `dre-text` contract checks, checks the requested piece count, and writes the runtime checksum config. Trainer/runtime sources are vendored **SentencePiece 0.2.1** from Rust `sentencepiece` **0.14.0**; `spm_train --version` was exercised remotely and reported 0.2.1.
-
-Run `target/release/check_tokenizer <model-config.json> ~/data/dre/tokenizer/tokenizer-heldout.jsonl <report.json>`. It uses the real Rust tokenizer/offset implementation, requires exactly 131,072 IDs and 256 byte pieces, checks checksum/special-ID ordering, all Unicode/whitespace/control-string probes and raw-offset coverage, and reports per-language/script bytes/token, characters/token, byte-fallback share, and token/character inflation relative to English. Inflation is a text-fragmentation statistic, not a matched-translation semantic-length comparison. Literal U+2581 decodes as a space through SentencePiece serialization, while raw offsets preserve it; no literal decode round-trip is claimed for that case.
+The retired Rust trainer/checker, exact training flags and original build commands are preserved in [history](references/soft_diffusion.md#history-docs-tokenizer-corpus-md). The tokenizer model, checksum configuration, data manifests and measured diagnostics below remain unchanged. Current tokenization and raw-offset behavior are checked by `tests/dre/data/test_tokenizer.py`; they do not need a Rust build.
 
 ## Produced artifact and exercised checks
 

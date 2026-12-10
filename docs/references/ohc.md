@@ -1,5 +1,7 @@
 # Four residual streams with oHC
 
+Current implementation: `dre/encoder/streams.py`. Rust paths, build commands and test names in this source note are historical at their recorded commits (or `78e1624` when unpinned); they are not current build instructions. The source mathematics, pinned references and requirements remain applicable unless a later adaptation is recorded.
+
 Implemented in [`dre/encoder/streams.py`](../../dre/encoder/streams.py) and [`backbone.py`](../../dre/encoder/backbone.py) (spec §1.2 stream init, §2.1 read/write wrapper, §4 bank readout). The current 30-block encoder adds [GHC grouped reads and writes](ghc.md) while retaining the oHC rotation, sigmoid gates and trained mixer weights.
 
 ## Sources read

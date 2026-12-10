@@ -1,5 +1,7 @@
 # Native v10 source mixer: bidirectional KronLSTM + HOLA
 
+Current implementation: `dre/encoder/kron_hola.py`. Rust paths, build commands and test names in this source note are historical at their recorded commits (or `78e1624` when unpinned); they are not current build instructions. The source mathematics, pinned references and requirements remain applicable unless a later adaptation is recorded.
+
 **Prepared, not launched.** Native schedules use `K`
 (`OperatorKind::KronHola`, `StageOperator::KronHolaBidir`). The running native-v9
 trainer pinned to `ba30ca3e337f28f8a5f2ad5eefebafffa434d240` remains untouched:
@@ -167,7 +169,7 @@ selected-label inputs; append no rows. New IDs are disjoint from every source ID
 and Adam starts lazy zero/time0. Preserve loader/data/RNG/history, step/token
 clocks, effective retained LR and saved Lngram optimizer profile; clear invalid
 calibration/selection/quality state. See the
-[complete circuit/import contract](joint_circuit.md#extended-explicit-v9-to-v10-import-contract).
+[complete circuit/import contract](soft_diffusion.md#history-docs-references-joint-circuit-md).
 There is no intermediate import, shape-based conversion, function-preservation
 promise or equivalent-F1 claim. Ordinary v9 native resume is rejected.
 

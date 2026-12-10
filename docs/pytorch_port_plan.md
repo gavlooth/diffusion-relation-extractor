@@ -2,7 +2,7 @@
 
 Owner, 2026-12-10: "we cannot avoid python ... i think we switch to pytorch to help ourselves"; "you can use the current repo but you have to move rust on the side"; "write the plan, but fold the changes, like the newest things we wanted to the encoder then we can speak about the grassman and the sparse layers"; "i meant about the networks too thta are going to replace parts of the head".
 
-The Python model, extraction and training update are implemented, including the relay-free 30-block encoder, GHC, H174/H176, learned parts 1–5 and recovery from failed allocations. N-gram memory in the paper's form, width 768, end-to-end speed work and Rust deletion remain open. Component checks and startup fits do not establish healthy refinement.
+The Python model, extraction and training update are implemented, including the relay-free 30-block encoder, GHC, H174/H176, learned parts 1–5 and recovery from failed allocations. Rust-only sources, build/deployment tools and their documents are removed; the documents are preserved in [mechanism history](references/soft_diffusion.md#history-rust-build-retirement). N-gram memory in the paper's form, width 768 and end-to-end speed work remain open. Component checks and startup fits do not establish healthy refinement.
 
 ## Why the move
 
@@ -20,7 +20,7 @@ The Python model, extraction and training update are implemented, including the 
 | training data | 126 JSONL files, 33 GB, `~/data/dre/relations/prepared` | unchanged |
 | tokenizer | SentencePiece model file beside the snapshot | unchanged |
 | hardest batches | definitions kept in `slot-born-v28-h172/hardest-batches` | weights deleted, lists kept |
-| Rust reference | builds from `rust/`; forward pass identical on every run | `ec0c8248` |
+| Rust reference | archived source at the pinned commit; recorded outputs and snapshots stay | `ec0c8248`; final pre-deletion tree `78e1624` |
 
 ## Three kinds of part
 
@@ -99,7 +99,7 @@ The [30-block map](references/encoder_depth.md) keeps the early bank after block
 | 7. Training update | Done; memory recovery done | Likelihood, own-state training, auxiliary labels, optimizer migration and allocation retries are implemented. Pre-optimizer OOM retries discard the full attempt and split physical microbatches; [update](../dre/train/update.py), [recovery checks](../tests/dre/train/test_oom_recovery.py). Largest-batch timing of earlier builds is not timing of all merged changes. |
 | 8. Architecture changes | Mostly done | Detailed status below. N-gram paper form and width 768 remain open; grouped-interface and full-update speed work remains open. |
 | 9. Training | Resumed | A Python run is live on dgx. Its measured validation, refinement and cost determine health; startup fits alone do not. |
-| 10. Rust deletion | Open | `rust/` and tools/documents that serve only that build remain to be removed after the Python replacement no longer needs them. Kept snapshots stay. Superseded diffusion-property text goes to the history section of [soft diffusion](references/soft_diffusion.md), never away with its sources or requirements. |
+| 10. Rust deletion | Done | The Rust build and its exclusive tools/documents are removed. Python-needed tokenizer fixtures live in `tests/dre/data/fixtures/`; the Rust-format weight loader, recorded outputs and snapshots stay. Superseded documents, sources and requirements are preserved in [soft-diffusion history](references/soft_diffusion.md#history-rust-build-retirement). Bun protocol and trace-scoring tools remain. |
 
 SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one tie differently).
 
@@ -167,8 +167,8 @@ The trained oHC rotation, sigmoid gates and trainable first read remain. The pap
 | Python tests of the model | `tests/dre/` |
 | recorded Rust outputs, on dgx | `~/dre-scratch/reference/12400/` (`weights.safetensors`, `cases/<part>/<case>.safetensors` and `.json`) |
 | Python environment, on dgx | `~/dre-scratch/dre-venv` |
-| Rust reference build | `rust/` |
+| Historical Rust source | Git commits `ec0c8248` (reference) and `78e1624` (last tree before deletion); Rust paths in provenance comments refer to those trees, not a runtime dependency |
 
 ## Remaining work
 
-N-gram paper form, width 768, combined-build speed and largest-batch memory work, and Rust-only code/document deletion remain open. Training quality still needs measured first/last and growth-free refinement evidence under D9; an implemented reverse process or a successful component fit is not that evidence.
+N-gram paper form, width 768, combined-build speed and largest-batch memory work remain open. Training quality still needs measured first/last and growth-free refinement evidence under D9; an implemented reverse process or a successful component fit is not that evidence.

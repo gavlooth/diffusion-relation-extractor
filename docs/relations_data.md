@@ -2,26 +2,22 @@
 
 The source inventory is [`data/relations_sources.json`](../data/relations_sources.json). It pins SREDFM and REDFM to Hugging Face Git commits, Re-DocRED and WebRED to publisher Git commits, and KLUE-RE to the publisher's v1.1 files at a pinned Git commit. Downloaded source files stay at `/home/christos/data/dre/relations/raw/` on the Spark, separated by source and licence. CrossRE is excluded because its GPL-3.0 licence was not approved. MultiTACRED is excluded because there is no LDC licence. The mREBEL checkpoint is not used.
 
-## Reproduce
+## Prepared corpus and retained utilities
 
-Run CPU work with `nice -n 10`, at most 12 build jobs, and no GPU:
+The Python loader reads the existing prepared corpus; it does not invoke a Rust converter. The recorded conversion rules and requirements below describe that corpus. The retired converter, its path-safety requirements and its original reproduction commands are preserved in [history](references/soft_diffusion.md#history-docs-relations-data-md).
+
+The source downloader and heldout-page-family builder are independent of the model build. Run them on the data host, from a synced checkout, with CPU resources bounded:
 
 ```sh
-./scripts/remote.sh nice -n 10 python3 scripts/download_relations.py --root /home/christos/data/dre/relations
-./scripts/remote.sh nice -n 10 cargo build --release -p diffusion-relation-extractor --bin prepare_relations
-./scripts/remote.sh nice -n 10 python3 scripts/prepare_relations.py --root /home/christos/data/dre/relations --heldout-only
-./scripts/remote.sh nice -n 10 python3 scripts/expand_eval_wikipedia_links.py --heldout /home/christos/data/dre/relations/heldout_texts.jsonl --root /home/christos/data/dre/tokenizer --source-manifest data/relations_manifest.json
-./scripts/remote.sh nice -n 10 python3 scripts/prepare_relations.py --root /home/christos/data/dre/relations --family-links /home/christos/data/dre/tokenizer/eval-web-wikipedia-links.jsonl
-./scripts/remote.sh nice -n 10 cargo test --release -p diffusion-relation-extractor --test integration relation_conversion::
+OMP_NUM_THREADS=2 nice -n 10 python3 scripts/download_relations.py --root /home/christos/data/dre/relations
+OMP_NUM_THREADS=2 nice -n 10 python3 scripts/expand_eval_wikipedia_links.py --heldout /home/christos/data/dre/relations/heldout_texts.jsonl --root /home/christos/data/dre/tokenizer --source-manifest data/relations_manifest.json
 ```
 
-The download driver records the resolved source URL, immutable revision, licence, size and SHA-256 for every source shard. It checks all pinned publisher file sizes and, for the 57 LFS-backed assets, verifies the publisher's pinned SHA-256 before admitting the file. Interrupted large transfers resume only with a matching HTTP range; incomplete responses are not published as complete files. GitHub LFS files use the pinned media endpoint, not the small Git LFS pointer. Publisher Python loaders are separately labelled Apache-2.0 rather than inheriting the dataset's CC BY-SA licence. Preparation writes `/prepared/SOURCE/LANGUAGE/SPLIT.jsonl`, per-shard `/reports/SOURCE/LANGUAGE/SPLIT.json`, `/conversion_manifest.json`, and `/heldout_texts.jsonl` under the same data root. No large source or prepared shard belongs in the repository.
-
-Before creating directories or files, the Rust preparation CLI checks every input and output path, including the `.jsonl.part` temporary output, optional heldout index, predicate inventory, and exclusion indices. Write destinations must not alias any input or another output; checks resolve lexical/parent-symlink aliases and existing Unix hard links. Dangling symlinks are refused rather than followed into an unchecked destination.
+The source inventory, prepared records, conversion manifests, exclusion indices and checked diagnostics are retained unchanged. Regenerating the prepared corpus requires the archived converter at its recorded commit; it is not a second supported model implementation.
 
 ## Common format and offset contract
 
-`src/data/` exports the serializable `Record`, `Entity`, `Relation` and `Span` types. A record contains immutable UTF-8 `text`; sequential entity IDs with one or more half-open byte-offset mentions and their exact `text` slices; directed relations with subject/object entity IDs, namespaced native labels, optional evidence spans; language, source, original split, licence, annotation quality, source identity/title, text origin and converter version.
+`dre/data/record.py` reads the common record representation. A record contains immutable UTF-8 `text`; sequential entity IDs with one or more half-open byte-offset mentions and their exact `text` slices; directed relations with subject/object entity IDs, namespaced native labels, optional evidence spans; language, source, original split, licence, annotation quality, source identity/title, text origin and converter version.
 
 Offsets are always `[start,end)` **bytes in this record's text**, before NFC/tokenizer normalization. `Record::validate` verifies every mention and evidence span, UTF-8 boundaries, entity IDs and relation endpoints. Conversion rejects and counts a whole document if any annotation is ungrounded: it does not search for a nearby occurrence, silently relocate a repeated name, trim a mention, or repair text. Reports distinguish rejected records from records with no relations after the publisher's silver filtering; the latter are **not negatives**.
 
@@ -77,7 +73,7 @@ Full small statistics/provenance report: [`data/llm_eval/report.json`](../data/l
 
 ## Production training loader
 
-`src/train/production_data.rs` reads prepared JSONL without loading a corpus into memory. `LoaderConfig.prepared_root` points to `prepared/`, `checked_root` to `llm_eval/checked/`, and `tokenizer_config` to the production tokenizer JSON configuration (the CPU fixture configuration is `crates/dre-text/tests/fixtures/fixture_unigram_4099.json`). `Loader::discover` scans train, native validation and checked shards to establish a stable namespaced ontology before model initialization; native tests are not read. `ProductionExample` keeps the entire original `Record`, including licence and WebRED vote/candidate metadata, token IDs/raw offsets/NFC alignment, all entity mentions, document-local gold annotations, and unique directed candidate pairs.
+`dre/data/loader.py` reads prepared JSONL without loading the corpus into memory. Snapshot loader settings retain `prepared_root`, `checked_root` and `tokenizer_config`; the CPU fixture is `tests/dre/data/fixtures/fixture_unigram_4099.json`. The original Rust discovery and example-construction details are preserved in [history](references/soft_diffusion.md#history-docs-relations-data-md); source-specific annotation and offset requirements below still describe the prepared records.
 
 Candidate semantics are deliberately source-specific:
 
@@ -107,7 +103,7 @@ Ontology and counts are cached under `$XDG_CACHE_HOME/dre/production-data/` (oth
 
 The returned collection contains two reporting strata, not a combined checkpoint-selection score: the training loop uses only native `split: validation` records to select checkpoints. When enabled, the whole-triplet loop evaluates TEST-derived LLM-checked records separately at each validation interval through `extraction_diagnostics`, which accepts their original provenance but disables selection eligibility and per-round gold curves. These records do not influence stopping, thresholds, hyperparameters or model selection and are not described as an untouched independent test.
 
-The separate final-report evaluator can explicitly open native test shards through `eval_modes --split test`; this never changes `fixed_validation`, `fixed_native_validation`, ontology discovery, or training selection. Its canonical-hash sample, timing-only size rule, diagnostic overlap disclosure, once-only execution and the cap96 proposed-mode policy of that pre-EXP-004 run are recorded in [`benchmarks/final_test.md`](benchmarks/final_test.md); after EXP-004 the proposed mode uses the source-boundary pointers and has no candidate cap. CPU fixtures cover test-only path isolation, hash-order invariance, split metadata rejection, and overlength exclusions without replacements.
+The separate final-report evaluator can explicitly open native test shards through `eval_modes --split test`; this never changes `fixed_validation`, `fixed_native_validation`, ontology discovery, or training selection. Its canonical-hash sample, timing-only size rule, diagnostic overlap disclosure, once-only execution and the cap96 proposed-mode policy of that pre-EXP-004 run are recorded in [`benchmarks/final_test.md`](references/soft_diffusion.md#history-docs-benchmarks-final-test-md); after EXP-004 the proposed mode uses the source-boundary pointers and has no candidate cap. CPU fixtures cover test-only path isolation, hash-order invariance, split metadata rejection, and overlength exclusions without replacements.
 
 ### Physical token/candidate microbatches
 
@@ -192,7 +188,7 @@ Production metrics expose, for each phase/stage/source/language, `candidate_pair
 `multilabel_pairs / candidate_pairs`. No full production run fraction is reported before real consumption.
 The fixed validation subset retains native source/language/split slices and LLM-checked diagnostics; test
 splits are never loaded for training or checkpoint selection. See
-[`benchmarks/prod_training.md`](benchmarks/prod_training.md) for restart and long-document policy.
+[`benchmarks/prod_training.md`](references/soft_diffusion.md#history-docs-benchmarks-prod-training-md) for restart and long-document policy.
 
 Measured final-v4 throughput trial (`20261015T112047Z`, row512/docs64/accumulation2; four optimizer steps per
 phase, eight logical batches per phase): delivered multi-label directed-pair fractions were:

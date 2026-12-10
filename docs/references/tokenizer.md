@@ -1,5 +1,7 @@
 # Tokenizer and source offsets — reference note (gate G2; milestones M1, M2)
 
+Current implementation: `dre/data/tokenizer.py`. Rust paths, build commands and test names in this source note are historical at their recorded commits (or `78e1624` when unpinned); they are not current build instructions. The source mathematics, pinned references and requirements remain applicable unless a later adaptation is recorded.
+
 Crate: `rust/crates/dre-text` (no Burn dependency). Spec: §0.1, §1.1, §6.1, §6.6, §9, §15.1 items 1–2, §15.2.
 
 ## Sources read

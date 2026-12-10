@@ -13,11 +13,10 @@ Start with [soft diffusion](references/soft_diffusion.md): sources, D1–D10, ow
 | Learned parts 3–4 | [Level clock and last-call choice](references/level_clock_and_stop.md) |
 | Learned part 5 | [Held-value choice](references/held_value_choice.md) |
 | Mention groups | [Same-entity linker H176](references/linker_inputs.md) |
-| Exact circuit | [Circuit in Python](references/circuit_in_python.md), [joint-circuit source note](references/joint_circuit.md) |
+| Exact circuit | [Circuit in Python](references/circuit_in_python.md); the superseded document-root circuit note is in [history](references/soft_diffusion.md#history-docs-references-joint-circuit-md) |
 
 ## Additional source notes
 
 - [Tokenizer](references/tokenizer.md)
-- [Numerical precision](references/precision.md)
-- [Custom operator pattern](references/custom_op_pattern.md)
-- Retired encoder attention: [local attention](references/local_attention.md), [relay attention](references/relay_attention.md). Neither is part of the current encoder.
+- Historical Rust numerical precision and custom-operator notes: [precision](references/soft_diffusion.md#history-docs-references-precision-md), [custom operators](references/soft_diffusion.md#history-docs-references-custom-op-pattern-md).
+- Retired encoder attention: [local attention](references/soft_diffusion.md#history-docs-references-local-attention-md), [relay attention](references/soft_diffusion.md#history-docs-references-relay-attention-md). Neither is part of the current encoder.

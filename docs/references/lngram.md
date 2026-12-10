@@ -1,5 +1,7 @@
 # Lngram reference (gate G5)
 
+Current implementation: `dre/encoder/ngram_memory.py`. Rust paths, build commands and test names in this source note are historical at their recorded commits (or `78e1624` when unpinned); they are not current build instructions. The source mathematics, pinned references and requirements remain applicable unless a later adaptation is recorded.
+
 ## Sources
 
 - Paper: Zheng, Xia, Wang & Ren, *Lngram: N-gram Conditional Memory in Latent Space*, arXiv:2605.24869v1

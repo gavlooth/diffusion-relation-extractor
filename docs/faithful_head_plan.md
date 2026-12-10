@@ -1,5 +1,7 @@
 # A paper-faithful relation head: target, work packages, owner decisions
 
+This source-based design and its slot/span measurements remain as requirements and provenance for the Python port. Rust file names and implementation-status statements below are historical at their recorded commits (or `78e1624` when unpinned), not another supported build. See the [current Python plan](pytorch_port_plan.md) and [implementation notes](README.md) for what runs now. Superseded companion documents are preserved in [soft-diffusion history](references/soft_diffusion.md#history-rust-build-retirement).
+
 Written 2026-11-20 on branch `faithful-head-plan` from `codpula-audit` at `3918fb5`; the audit it builds on is `docs/codpula_paper_audit.md` in this tree. Documents only: no code was changed, nothing was built or run.
 
 **The rule.** Faithful to S1 and S2 first. A departure is allowed only as a **NECESSARY ADAPTATION** (fields per fact instead of tokens, pointers into the source text, a set of facts, EMPTY, partial labels, supplied entities or ontology at run time) or as an **OWNER REQUIREMENT** (quoted), each named with its reason. Cost is not a reason to stay unfaithful (owner, 2026-11-20: "I am not interested in cheap, i am interested to stabilize the architecture. The rule is that it should be first faithfull and then we should make nessesary adaptations").

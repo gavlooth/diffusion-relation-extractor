@@ -1,5 +1,7 @@
 # Wavelet mixer (WNet-Dyn) — reference gate G4
 
+Current implementation: `dre/encoder/wavelet.py`. Rust paths, build commands and test names in this source note are historical at their recorded commits (or `78e1624` when unpinned); they are not current build instructions. The source mathematics, pinned references and requirements remain applicable unless a later adaptation is recorded.
+
 Component: `rust/crates/dre-wavelet` (`WaveletDynConfig`, `WaveletDyn`), spec §3.2, §11.6, §15.2; PLAN M4, test `wavelet`.
 
 ## Sources read
