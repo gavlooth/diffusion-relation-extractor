@@ -208,8 +208,9 @@ class StreamMixer(nn.Module):
         # Xavier-uniform limit of Megatron's projection [4d → n² + 2n = 24] (ohc.md, "Initialization").
         limit = math.sqrt(6.0 / (STREAMS * self.width + STREAMS * STREAMS + 2 * STREAMS))
         nn.init.uniform_(self.gate_projection.weight, -limit, limit)
-        # The four read weights start at σ(−ln 3) = 1/4.
-        nn.init.constant_(self.read_bias, -math.log(STREAMS - 1))
+        # Megatron starts every gate bias at 0 (ohc.md, "Initialization"). The Rust build started the read bias
+        # at −ln 3, a choice the note records without a reason; this port follows Megatron.
+        nn.init.zeros_(self.read_bias)
         nn.init.zeros_(self.write_bias)
         nn.init.zeros_(self.mix_bias)
         nn.init.constant_(self.read_scale, self.gate_scale_init)
