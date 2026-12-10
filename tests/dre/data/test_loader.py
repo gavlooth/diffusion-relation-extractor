@@ -1,4 +1,4 @@
-"""The loader's draw on a small prepared corpus written here, with the Rust build's fixture tokenizer."""
+"""The loader's draw on a small prepared corpus written here, with the fixture tokenizer."""
 
 import json
 import random
@@ -10,7 +10,7 @@ from dre.data.documents import DocumentPreparer, raw_to_tokens
 from dre.data.loader import Loader, initial_state, mix64, temperature_weights, training_shards
 from dre.data.tokenizer import Tokenizer
 
-FIXTURES = Path(__file__).resolve().parents[3] / "rust/crates/dre-text/tests/fixtures"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 LABELS = {"NO_RELATION": 0, "redfm:residence": 1, "redfm:employer": 2, "klue:per:origin": 3}
 WORDS = ["Anna", "lives", "in", "Bilbo", "and", "works", "for", "Acme", "near", "the", "river", "Nervión"]
 

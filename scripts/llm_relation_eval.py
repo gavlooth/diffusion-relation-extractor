@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from prepare_relations import LLM_LANGUAGES as LANGUAGES
+LANGUAGES = ['ca', 'el', 'hi', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'sv', 'vi']
 
 
 def lines(path):

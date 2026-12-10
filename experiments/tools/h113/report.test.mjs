@@ -1,11 +1,10 @@
-// Synthetic checks of report.mjs and summary.mjs (no real look output is read).
+// Synthetic checks of the trace report reader (no real look output is read).
 import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { stopReading, terminalBurden, tier2, tier3, trajectoryReading } from './report.mjs';
-import { REQUIRED, summary } from './summary.mjs';
 
 const opening = (call, trajectory, o = {}) => ({ kind: 'extract_opening', call, trajectory, slots: 2, empty_mass: 1, n_hat: 1, mu: 1, c_star: 1, u: 3,
   decision: 'Open', newborns: 1, level: 1, terminal: false, cap_terminal: false, capacity_reached: false, p_zero: 0.1, lowest_hidden: 0.5, ...o });
@@ -116,12 +115,4 @@ test('tier 3: gain against cost', () => {
   expect(ok.intervals.growth_free_f1.difference).toBeCloseTo(0);
   expect(tier3(look3({ packageLast: () => [0, 1, 5] })).verdict).toBe('EFFECT_WITH_F1_HARM');
   expect(tier3(look3({ packageShare: () => 5 })).verdict).toBe('UNRESOLVED');
-});
-
-test('tier-1 summary: every required test must pass; libtest counts must agree', () => {
-  const ok = REQUIRED.map(n => `test ${n} ... ok`).concat(['test reverse::order_tests::x ... ok', `test result: ok. ${REQUIRED.length + 1} passed; 0 failed; 0 ignored`]).join('\n');
-  expect(summary(ok, { commit: 'c', testsExit: 0, seconds: 1 }).pass).toBe(true);
-  const short = ok.replace(`test ${REQUIRED[0]} ... ok\n`, '').replace(`${REQUIRED.length + 1} passed`, `${REQUIRED.length} passed`);
-  expect(summary(short, { commit: 'c', testsExit: 0, seconds: 1 }).pass).toBe(false);
-  expect(summary(ok.replace(`${REQUIRED[1]} ... ok`, `${REQUIRED[1]} ... FAILED`), { commit: 'c', testsExit: 101, seconds: 1 }).pass).toBe(false);
 });

@@ -1,6 +1,6 @@
-"""Tokenizer offsets, on the Rust build's fixture model (`rust/crates/dre-text/tests/fixtures`).
+"""Tokenizer offsets, on the retained SentencePiece fixture model.
 
-Same expectations as the Rust test `tokenizer_contract`.
+Same expectations as the historical Rust test `tokenizer_contract` at 78e1624.
 """
 
 import json
@@ -12,7 +12,7 @@ import pytest
 
 from dre.data.tokenizer import Tokenizer, _pieces_from_proto
 
-FIXTURES = Path(__file__).resolve().parents[3] / "rust/crates/dre-text/tests/fixtures"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 @pytest.fixture(scope="module")
