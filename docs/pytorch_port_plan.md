@@ -119,6 +119,27 @@ Steps 2, 3 and 4 do not depend on each other and are given to separate workers. 
 - The rules of `.agents/learned-parts/PLAN.md` for parts 1 to 5: a part deletes the rule it replaces in the same change; labels are fixed functions of the state and the labelled facts; no hidden layer is narrower than what it reads.
 - The parts that plan keeps: the last call's forced completion, facts and scores from the circuit, hard ontology rules, slot count 256 and span width 28.
 
+## The encoder as the owner reads it
+
+Owner, 2026-12-10: "the encoder, the way i read it needs the kronlstm+hola + grassman (complementary) and maybe some suitable sparse attention + the wavelet, ohc (hyperconections) and we are going to add ghc from the paper Grouped Hyper-Connections".
+
+| part | today | in the owner's reading |
+|---|---|---|
+| KronLSTM with HOLA | 5 blocks | yes |
+| Grassmann | none | yes, complementary to KronLSTM |
+| wavelet | 3 blocks | yes |
+| attention | 1 local and 4 local with summary positions | "maybe some suitable sparse attention" |
+| stream mixer (oHC) | around every block | yes |
+| grouped read and write (GHC) | none | to be added |
+| n-gram memory | 3 blocks | not named; kept until the owner says otherwise |
+| MLP | 4 blocks | not named; kept until the owner says otherwise |
+
+GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv:2611.31350v1 (23 Nov 2026), §4.1 Eq. (5) to (8), §4.4 Eq. (9) and (11).
+- Today every block reads one mixture of the four streams and writes one output, scaled per stream. With GHC a block is split into `r` groups along its heads or channels; each group reads its own mixture of the streams, and each stream combines the group outputs with its own weights. The block's inner width and its work stay the same.
+- The paper's form keeps the streams unmixed between blocks. Ours mixes them by a rotation (oHC). The paper's Eq. (8) allows any such mixing, but it tested only the unmixed form; rotation with grouped reads and writes is our combination, not a tested one.
+- The paper's gates are signed (Eq. 9) and the first block's read is fixed. Ours are sigmoid gates. With our gates kept and every group's weights tied, GHC equals today's mixer exactly, so trained weights load unchanged (kind B). With the paper's signed gates it does not, and that part starts new (kind C). Not decided.
+- Groups already present in our blocks: attention heads (10), KronLSTM with HOLA heads per direction, wavelet groups (10), MLP channels. Whether the n-gram memory and the Grassmann layer split cleanly into groups is not confirmed from the code.
+
 ## Open points for the owner
 
 1. **Grassmann.**
