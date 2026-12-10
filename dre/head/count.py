@@ -14,6 +14,7 @@ import torch.nn.functional as F
 
 from dre.encoder.rust_weights import copy_tensor
 from dre.head.keep import load_linear
+from dre.head.memory import DocumentMemory
 
 COUNT_SCALAR_GROUPS = (0, 0, 0, 1, 1, 1, 2, 3, 3, 3, 3, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5)
 LANGUAGES = ("ar", "ca", "de", "el", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pl", "pt", "ru", "sv", "vi", "zh")
@@ -163,6 +164,7 @@ class CountNetwork(nn.Module):
     def __init__(self, hidden: int, pool_heads: int = 4, pooled_width: int = 256,
                  width: int = 512, value_dim: int = 64, latent: int = 64, value_width: int = 256):
         super().__init__()
+        self.document_memory = DocumentMemory(pooled_width, hidden)
         self.hidden, self.pool_heads, self.value_dim = hidden, pool_heads, value_dim
         self.count_doc_pool = nn.Linear(hidden, pool_heads)
         self.count_slot_pool = nn.Linear(hidden, pool_heads)
@@ -197,6 +199,16 @@ class CountNetwork(nn.Module):
         log_bytes = source.new_tensor([k.log_bytes for k in keys])
         log_mean = source[:, 0] + language + (log_bytes - length[0]) / length[1] * length[2] + source[:, 2]
         return torch.stack((log_mean.exp(), source[:, 1].exp()), -1)
+
+    def advance_memory(self, inputs, state):
+        pooled = torch.cat([x.pooled for x in inputs])
+        p = self.pool_heads * self.hidden
+        document = self.count_document(pooled[:, :p])
+        slots = self.count_slot(pooled[:, p:2*p])
+        scalars = pooled.new_tensor([x.scalars[:13] + [math.log1p(x.filled)] for x in inputs])
+        scalars = torch.cat((scalars, pooled[:, 2*p:]), -1)
+        return self.document_memory.advance(state, document, slots, scalars)
+
 
     def forward(self, inputs: list[CountLawInput]):
         if not inputs:
