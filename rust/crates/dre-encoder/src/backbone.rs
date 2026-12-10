@@ -306,7 +306,7 @@ impl StageOperator {
         }
     }
 
-    pub(crate) fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
+    pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         match self {
             StageOperator::LocalAttention(operator) => operator.forward(u, layout),
             StageOperator::LocalGlobalRelaySparse(_) => panic!("hybrid attention requires the relay sidecar"),

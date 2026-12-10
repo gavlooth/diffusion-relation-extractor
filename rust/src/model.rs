@@ -55,7 +55,7 @@ impl EncoderBankProjection {
         dre_core::project(map, bank, self.mixed)
     }
 
-    fn forward(&self, raw: EncoderOutput) -> EncoderOutput {
+    pub fn forward(&self, raw: EncoderOutput) -> EncoderOutput {
         let shape = raw.relays_final.dims();
         let [documents, relays, streams, width] = shape;
         let flat = raw.relays_final.cast(DType::F32).reshape([documents, relays, streams * width]);
