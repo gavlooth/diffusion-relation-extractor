@@ -49,17 +49,26 @@ def assert_matches(actual: torch.Tensor, recorded: dict[str, torch.Tensor], name
 
     With a 64-bit recording, `actual` (computed in 64-bit) may differ from it by at most the largest
     difference between the Rust build's own 32-bit and 64-bit outputs. Otherwise `actual` may differ
-    from the 32-bit recording by at most the recorded `name.allowed`.
+    from the 32-bit recording by at most the recorded `name.allowed`. Equal values differ by zero, so
+    an infinity matches the same infinity (masked log potentials hold -inf).
     """
     expected = recorded[name]
     if actual.shape != expected.shape:
         raise AssertionError(f"{name}: shape {tuple(actual.shape)}, recorded {tuple(expected.shape)}")
     precise = recorded.get(f"{name}.f64")
     if precise is not None:
-        allowed = (expected.double() - precise).abs().max().item()
-        difference = (actual.double() - precise).abs().max().item()
+        allowed = _largest_difference(expected.double(), precise)
+        difference = _largest_difference(actual.double(), precise)
     else:
         allowed = recorded[f"{name}.allowed"].item()
-        difference = (actual.float() - expected).abs().max().item()
+        difference = _largest_difference(actual.float(), expected)
     if not difference <= allowed:
         raise AssertionError(f"{name}: largest difference {difference:.3e}, allowed {allowed:.3e}")
+
+
+def _largest_difference(a: torch.Tensor, b: torch.Tensor) -> float:
+    """Largest |a - b|, counting equal entries (equal infinities included) as zero; NaN if either has NaN."""
+    if a.numel() == 0:
+        return 0.0
+    difference = torch.where(a == b, torch.zeros_like(a), (a - b).abs())
+    return difference.max().item()
