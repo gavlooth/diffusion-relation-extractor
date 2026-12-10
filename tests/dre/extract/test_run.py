@@ -186,7 +186,7 @@ def test_recorded_run_of_three_documents_scores_23_right_35_wrong(tmp_path):
             assert mine["step"] == recorded["step"]
             for a, b in zip(mine["pressure"], recorded["pressure"], strict=True):
                 assert {name: a[name] for name in a if name in b} == {name: b[name] for name in a if name in b}
-                assert {"trajectory", "n_hat", "expected_missing", "openings", "executed_openings", "existing_slots"} <= a.keys() & b.keys()
+                assert {"trajectory", "expected_missing", "openings", "executed_openings", "existing_slots"} <= a.keys() & b.keys()
         ours, theirs = ours["diffusion"], theirs["diffusion"]
         for name in ("calls", "termination", "opening_calls", "single_opening_calls", "trusted_count", "exhaustive"):
             assert ours[name] == theirs[name], name

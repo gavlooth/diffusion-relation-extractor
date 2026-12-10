@@ -19,7 +19,7 @@ from torch.nn import functional
 
 from dre.data.packing import shape_bucket
 from dre.extract.reverse import ReverseProcess
-from dre.head.count import CountContext, DocumentCountKey
+from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
 from dre.head.linker import LinkBatch, LinkMention
 from dre.head.keep import slots_that_can_close
 from dre.head.revision import RevisionRecord, revision_loss, revision_target
@@ -28,6 +28,7 @@ from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.layout import BatchLayout
 from dre.train.corruption import draw_corruption, forward_extra_weight, own_probability
 from dre.train.keep import label_call, replay_keep_loss
+from dre.train.labels_clock import clock_stop_loss, clock_stop_targets
 from dre.train.loss import LossTerms, count_loss, event_loss, flow_update, role_pointer_loss
 from dre.train.targets import absent_sets, content_target, forward_target, gold_facts, placed_facts
 
@@ -164,12 +165,19 @@ def own_rollout(process, draws, documents, facts, max_calls):
         if not any(exposed):
             break
         before = process.state
-        previous = [context.previous for context in process.contexts]
         prepared = process.prepare_call()
         for row in rows:
             if exposed[row] and prepared.births[row].last:
                 exposed[row] = False
         process.done = [not flag for flag in exposed]
+        held = process.state.values.tolist()
+        for row in rows:
+            if exposed[row]:
+                own = [[None if value < 0 else value for value in slot]
+                       for slot in held[row][:process.counts[row]]]
+                missing = len(facts[row]) - covered_facts(own, facts[row], process.model.no_relation)
+                target = count_target(missing, documents[row].fully_labelled, prepared.count_inputs[row].support())
+                process.count_history[row].append(CountRecord.capture(prepared.count_inputs[row], target))
         if not any(exposed):
             break
         content = process.apply_openings(prepared)
@@ -178,8 +186,6 @@ def own_rollout(process, draws, documents, facts, max_calls):
         _record_keep(results, documents, facts, trajectories)
         stopped = [row for row in rows if not exposed[row]]
         _keep_soft_rows(process, before, stopped)
-        for row in stopped:
-            process.contexts[row].previous = previous[row]
     return trajectories
 
 
@@ -371,7 +377,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         draw = draws[row]
         process.contexts[row] = CountContext()
         process.document_memory[row] = model.document_memory.initial(1, model.device)[0].detach()
-        process.levels[row], process.calls[row], process.after_nothing[row] = draw.level, 0, False
+        process.levels[row], process.calls[row] = draw.level, 0
+        process.previous_actions[row] = [0, 0, 0]
         for slot, survivor in enumerate(draw.survivors):
             relation, *points = facts[row][survivor.fact].assignment(survivor.alias)
             clean = [relation] + [alias[row][point.token][point.byte] for point in points]
@@ -385,6 +392,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     # The pre-opening call: the count law, the opening decision and the soft feedback (S1 Algorithm 1).
     # Only a complete inventory supervises the count, so without one the call needs no graph.
     counted = any(document.fully_labelled for document in selected)
+    process.document_memory, historical_count, historical_labels = model.count.replay(process.count_history)
     with profile("denoiser_prepass"), nullcontext() if counted else torch.no_grad():
         pre = process.prepare_call()
     count_targets, beyond_capacity = [], []
@@ -394,9 +402,15 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         covered = covered_facts(own, facts[row], model.no_relation) if draw.own else len(draw.survivors)
         missing = len(facts[row]) - covered
         beyond = missing >= pre.count_inputs[row].support()
-        count_targets.append(missing if document.fully_labelled and not beyond else None)
+        count_targets.append(count_target(missing, document.fully_labelled, pre.count_inputs[row].support()))
         beyond_capacity.append(draw.overflow or document.fully_labelled and beyond)
-    count = count_loss(pre.count_log_probabilities, count_targets)
+    count = count_loss(pre.count_log_probabilities, count_targets) + historical_count
+    labels = count.new_tensor([previous + int(target is not None)
+                               for previous, target in zip(historical_labels, count_targets, strict=True)])
+    count = count / labels.clamp_min(1)
+    with profile("clock_stop_labels"):
+        clock_labels, stop_labels = clock_stop_targets(process, pre, facts, draws, selected)
+    decision_losses = clock_stop_loss(pre, levels, clock_labels, stop_labels)
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
         _record_revision(process.revision_examples, selected, facts, process.revision_records, model.no_relation)
@@ -452,8 +466,9 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         keep["revision"] = retry_sum / max(retry_count, 1)
         keep["revision_sum"], keep["revision_labelled"] = retry_sum, retry_count
     terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role)
-    # The keep loss is a mean over its own labels and stays outside the reported objective.
-    loss = terms.total(len(documents)) + keep["keep"] + keep["revision"]
+    # Auxiliary decisions use means over their own fixed labels, separate from the denoising report.
+    loss = (terms.total(len(documents)) + keep["keep"] + keep["revision"]
+            + decision_losses["level_clock"] + decision_losses["trajectory_stop"])
     if not torch.isfinite(loss):
         raise FloatingPointError(f"non-finite objective: {terms.report()}")
     partial = [row for row in rows if not selected[row].fully_labelled]
@@ -477,5 +492,12 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "keep_loss_sum": float((keep["keep_fields"] + keep["keep_sets"]).detach()),
         "revision_loss_sum": float(retry_sum.detach()), "revision_labelled": retry_count,
         "keep_labelled": keep["keep_labelled"],
+        "level_clock_loss": float(decision_losses["level_clock"].detach()),
+        "trajectory_stop_loss": float(decision_losses["trajectory_stop"].detach()),
+        "clock_labelled": decision_losses["clock_labelled"], "stop_labelled": decision_losses["stop_labelled"],
+        "stop_right_added": sum(len(label.added) for label in stop_labels if label is not None),
+        "stop_right_lost": sum(len(label.lost) for label in stop_labels if label is not None),
+        "stop_false_added": sum(len(label.false_added) for label in stop_labels if label is not None),
+        "stop_false_removed": sum(len(label.false_removed) for label in stop_labels if label is not None),
     }
     return BatchObjective(loss, terms, keep, event, frame.circuit, scored, metrics)

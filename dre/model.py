@@ -17,8 +17,9 @@ from dre.circuit.evidence import HIDDEN, ChainEvidence, Point, Points, Values
 from dre.circuit.queries import canonical_marginals, condition_pass, posterior
 from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
 from dre.encoder.rust_weights import tensors_under
-from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey, StateMeasures,
-                            count_conditioning, count_scalars, state_measures)
+from dre.head.clock import LevelClock
+from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
+                            count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
 from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
@@ -27,6 +28,7 @@ from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores
 from dre.head.revision import RevisionNetwork
 from dre.head.span import SpanBand, SpanPrior, SpanPriorOutput
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
+from dre.head.stop import TrajectoryStop
 from dre.layout import BatchLayout
 
 
@@ -140,6 +142,8 @@ class RelationExtractor(nn.Module):
         self.keep = KeepNetwork(hidden)
         self.count = CountNetwork(hidden)
         self.revision = RevisionNetwork(hidden, self.keep.width, self.document_memory.width)
+        self.level_clock = LevelClock(self.document_memory.width)
+        self.trajectory_stop = TrajectoryStop(self.document_memory.width)
 
     @property
     def device(self):
@@ -156,6 +160,7 @@ class RelationExtractor(nn.Module):
             tensors = load_file(str(tensors), device='cpu')
         retired = retired_rust_encoder_tensors(self.config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
         retired.update({"denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"})
+        retired.update(retired_rust_count_tensors())
         retired.update("denoiser.grassmann_flow." + name for name in (
             "delta_ridge", "init_skew", "norm.gamma", "retract_step", "subspace_bias", "subspace_temp",
             *(f"{layer}.{part}" for layer in ("key_proj", "output", "query_proj", "value_proj", "write_gate")
@@ -167,7 +172,10 @@ class RelationExtractor(nn.Module):
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
         initialized.update("revision." + name for name, _ in self.revision.named_parameters())
-        initialized.update("count.document_memory." + name for name, _ in self.document_memory.named_parameters())
+        linker_initialized = {"same_entity_linker." + name for name in self.same_entity_linker.new_parameter_names()}
+        initialized.update(linker_initialized)
+        initialized.update("count." + name for name in self.count.new_parameter_names())
+        initialized.update(name for name, _ in self.named_parameters() if name.startswith(('level_clock.', 'trajectory_stop.')))
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 
@@ -179,6 +187,9 @@ class RelationExtractor(nn.Module):
         load(self.encoder, 'encoder.')
         load(self.encoder_bank_projection, 'encoder_bank_projection.')
         load(self.relation_definitions, 'relation_definition_')
+        field_initialized = {"denoiser.field_query." + name
+                             for name in self.denoiser.field_query.new_parameter_names()}
+        initialized.update(field_initialized)
         # FieldQuery's original tensor names are flat; take its exact declared names through its loader.
         score_roots = ('pointer_head.', 'relation_head.', 'gate_head.', 'chain_circuit.', 'keep_network.', 'count_', 'span_pair_')
         core = {name[len('denoiser.'):]: value for name, value in tensors.items()
@@ -199,12 +210,15 @@ class RelationExtractor(nn.Module):
         self.count.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.count_'))
         extra = set(tensors) - used
-        missing = {name for name, p in self.named_parameters() if p._version == before[name]}
-        if extra or missing != initialized:
+        # The linker's new connections and exponents are initialized by its loader, not copied.
+        missing = {name for name, p in self.named_parameters() if p._version == before[name]} | linker_initialized
+        unexpectedly_filled = initialized - missing - field_initialized
+        if extra or missing - initialized or unexpectedly_filled:
             raise ValueError(f'weight coverage differs: unused={sorted(extra)}, unfilled={sorted(missing - initialized)}, '
-                             f'unexpectedly filled={sorted(initialized - missing)}')
+                             f'unexpectedly filled={sorted(unexpectedly_filled)}')
         filled = dict((name, p) for name, p in self.named_parameters() if name not in initialized)
-        if sum(tensors[name].numel() for name in used) != sum(p.numel() for p in filled.values()):
+        if (sum(tensors[name].numel() for name in used) + self.denoiser.field_query.embedded_parameter_growth()
+                != sum(p.numel() for p in filled.values())):
             raise ValueError('snapshot and retained model parameter counts differ')
         return LoadReport(tuple(sorted(used)), tuple(sorted(ignored)), tuple(filled), tuple(sorted(initialized)))
 
@@ -298,8 +312,7 @@ class RelationExtractor(nn.Module):
             held = [[None if v < 0 else v for v in values[document.row][q]] for q in document.slots]
             own = relation[d, :len(held)]
             empty = own[:, self.no_relation].tolist()
-            measured = state_measures(held, empty, context.previous)
-            change = measured.minus(context.previous) if context.previous is not None else StateMeasures()
+            measured = state_measures(held, empty, context.newborn)
             positive = own.clone()
             positive[:, self.no_relation] = 0
             collisions = float(((positive.sum(0).square().sum() - positive.square().sum()) * .5).clamp_min(0))
@@ -307,7 +320,7 @@ class RelationExtractor(nn.Module):
             hidden = frame.hidden[document.row, list(document.slots)].unsqueeze(0)
             pooled = self.count.pool(hidden, torch.ones(hidden.shape[:2], dtype=torch.bool, device=self.device), slots=True)
             pooled = torch.cat((frame.encoded.count_pool[d:d + 1], pooled, hidden.new_tensor([extra])), -1)
-            inputs.append(CountLawInput(pooled, count_scalars(measured, change, context), measured.answer_expected,
+            inputs.append(CountLawInput(pooled, count_scalars(measured, context), measured.answer_expected,
                                        context.level, key, len(held), max_slots))
             measures.append(measured)
         return inputs, measures

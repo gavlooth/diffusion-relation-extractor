@@ -320,11 +320,11 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
     calls: dict[int, list[dict]] = {}
     for index, trajectory in enumerate(trajectories):
         for step in trajectory.steps:
-            # The count decision of the call, under the Rust report's names (`refinement.steps[].pressure[]`).
+            # The document count network's ordinary choice and its executed birth count.
             calls.setdefault(step.call, []).append(dict(
-                trajectory=index, level=step.level, existing_slots=step.births.first_newborn_id, n_hat=step.n_hat,
-                expected_missing=step.decision.expected_missing, expected_f1=step.decision.expected_f1,
-                tail_cut=step.decision.tail_cut, openings=step.decision.openings, next_level=step.decision.next_level,
+                trajectory=index, level=step.level, existing_slots=step.births.first_newborn_id,
+                expected_missing=step.decision.expected_missing,
+                openings=step.decision.openings, next_level=step.decision.next_level,
                 executed_openings=step.births.newborn_count, executed_next_level=step.births.next_level,
                 last=step.births.last, slots=len(step.drawn), committed=step.committed,
                 accepted_revisions=step.accepted_revisions))

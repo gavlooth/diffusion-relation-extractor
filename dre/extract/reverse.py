@@ -19,9 +19,9 @@ from dre.circuit.queries import (SlotQuery, condition_pass, proposal_event,
 from dre.head.count import CountContext
 from dre.head.keep import keep_inputs, keep_slot_scalars, marginal_summaries, pool_spans
 from dre.head.revision import chosen_scopes, revision_inputs
-from dre.head.rules import (added_nothing, opening_decision, retry_held_values,
-                            slot_birth_plan, stops)
+from dre.head.rules import opening_decision, retry_held_values, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
+from dre.head.trajectory import decision_scalars
 
 
 def random_key(seed, *parts):
@@ -42,10 +42,12 @@ class PreparedCall:
     count_log_probabilities: torch.Tensor
     laws: object
     births: list
-    #: per row, the count law's opening decision and the rounded expected occupancy it read.
+    #: The count network's own integer opening decision for each row.
     decisions: list
-    n_hats: list
     document_memory: torch.Tensor
+    decision_scalars: torch.Tensor
+    next_levels: torch.Tensor
+    stop_logits: torch.Tensor
 
 
 @dataclass
@@ -82,10 +84,7 @@ class StepResult:
     keep: KeepExamples | None
     committed: int
     accepted_revisions: int
-    #: the call's count decision (`OpeningDecision`) and rounded expected occupancy; the slots
-    #: before opening are `births.first_newborn_id`.
     decision: object
-    n_hat: int
 
 
 class ReverseProcess:
@@ -108,7 +107,8 @@ class ReverseProcess:
         self.generators = [torch.Generator().manual_seed(seed) for seed in seeds]
         self.contexts = [CountContext() for _ in seeds]
         self.levels, self.calls = [1.] * self.rows, [0] * self.rows
-        self.done, self.after_nothing = [False] * self.rows, [False] * self.rows
+        self.done = [False] * self.rows
+        self.previous_actions = [[0, 0, 0] for _ in seeds]
         self.exits = [None] * self.rows
         # A row that began a call with no slot left ends for capacity, whichever rule then stops it.
         self.capacity_reached = [False] * self.rows
@@ -126,6 +126,7 @@ class ReverseProcess:
         self.revision_examples = None
         # Host trajectory memory never enters FieldState, the denoiser, or the circuit.
         self.document_memory = model.document_memory.initial(self.rows, model.device).detach().clone()
+        self.count_history = [[] for _ in seeds]
 
     def _legal(self):
         legal = torch.zeros(*self.slots.slot_valid.shape, self.encoded.relations.shape[0],
@@ -155,27 +156,32 @@ class ReverseProcess:
             context.at_call(level, call)
         inputs, measures = self.model.count_inputs(frame, self.keys, self.contexts, self.max_slots,
                                                     [len(x) for x in self.allowed_relations], laws)
-        logs = self.model.count(inputs)
-        memory = self.model.count.advance_memory(inputs, self.document_memory)
+        logs, memory = self.model.count.read(inputs, self.document_memory)
         probabilities = logs.detach().double().softmax(-1).cpu().tolist()
         values = self.state.values.tolist()
-        births, decisions, n_hats = [], [], []
-        for row, (own, measured) in enumerate(zip(probabilities, measures, strict=True)):
+        scalar_values = decision_scalars(values=values, supplied=self.state.supplied.tolist(), counts=self.counts,
+            levels=self.levels, calls=self.calls, probabilities=probabilities, previous=self.previous_actions,
+            max_slots=self.max_slots, no_relation=self.model.no_relation)
+        scalars = memory.new_tensor(scalar_values)
+        next_levels = self.model.level_clock(memory, self.levels, scalars,
+                                             [self.max_calls - call for call in self.calls])
+        stop_logits = self.model.trajectory_stop(memory, scalars)
+        readouts = torch.stack((next_levels, stop_logits.double()), -1).detach().cpu().tolist()
+        births, decisions = [], []
+        for row, own in enumerate(probabilities):
             self.capacity_reached[row] |= self.counts[row] == self.max_slots
-            n_hat = min(self.counts[row], math.floor(measured.answer_expected + .5))
             probability = own[:self.max_slots - self.counts[row] + 1]
             total = sum(probability)
             probability = [p / total for p in probability]
-            decision = opening_decision(probabilities=probability, n_hat=n_hat, existing_slots=self.counts[row],
-                                        max_slots=self.max_slots, level=self.levels[row])
+            next_level, last_logit = readouts[row]
+            decision = opening_decision(probabilities=probability, existing_slots=self.counts[row],
+                                        max_slots=self.max_slots, level=self.levels[row], next_level=next_level)
             decisions.append(decision)
-            n_hats.append(n_hat)
-            has_hidden = any(value < 0 and not (field and slot[0] == self.model.no_relation)
-                             for slot in values[row][:self.counts[row]] for field, value in enumerate(slot))
-            last = stops(after_nothing_added=self.after_nothing[row], openings=decision.openings, has_hidden=has_hidden)
+            last = last_logit > 0
             births.append(slot_birth_plan(existing_slots=self.counts[row], decision=decision, last=last,
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
-        return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, n_hats, memory)
+        return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, memory,
+                            scalars, next_levels, stop_logits)
 
     def _grow_decision_memory(self, width):
         memory_width = self.keep_memory.shape[1]
@@ -250,8 +256,9 @@ class ReverseProcess:
                 fill = -torch.inf if item.name.startswith('evidence_') else 0
                 setattr(soft, item.name, value.masked_fill(~mask, fill))
         self.state = FieldState(next_values, self.state.supplied, soft)
-        for context, measures in zip(self.contexts, prepared.measures, strict=True):
-            context.carry(measures)
+        for row, (context, birth) in enumerate(zip(self.contexts, prepared.births, strict=True)):
+            if not self.done[row] and not birth.last:
+                context.newborn = (birth.first_newborn_id, birth.first_newborn_id + birth.newborn_count)
         old_width = self.slots.slot_valid.shape[1]
         self.counts = [count + (0 if self.done[row] else birth.newborn_count)
                        for row, (count, birth) in enumerate(zip(self.counts, prepared.births, strict=True))]
@@ -412,9 +419,8 @@ class ReverseProcess:
             if not self.done[row]:
                 results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn[row], scores[row], frame,
                     evidence, birth, examples, committed, self.accepted_revisions[row],
-                    prepared.decisions[row], prepared.n_hats[row]))
-                self.after_nothing[row] = added_nothing(openings=birth.newborn_count, committed_fields=committed,
-                                                        accepted_revisions=self.accepted_revisions[row])
+                    prepared.decisions[row]))
+                self.previous_actions[row] = [birth.newborn_count, committed, self.accepted_revisions[row]]
                 self.levels[row] = birth.next_level
                 self.calls[row] += 1
                 self.done[row] = birth.last

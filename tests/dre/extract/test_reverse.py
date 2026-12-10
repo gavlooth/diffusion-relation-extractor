@@ -93,6 +93,8 @@ def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unc
     process.max_calls = 3
     frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final)]
     with torch.no_grad():
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(-1)
         first = process.step()[0]
         soft = process.state.soft
         assert soft is not None
@@ -152,6 +154,10 @@ def test_joint_document_extraction_uses_the_same_keys_and_encodes_each_source_on
 def test_two_documents_as_rows_of_one_call_give_what_each_gives_alone_under_the_same_keys():
     torch.manual_seed(12)
     model = RelationExtractor(tiny_config()).double().eval()
+    with torch.no_grad():
+        # This checks ordinary draws, not a random untrained stop readout.
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(-1)
     relations = torch.randn(3, 4, dtype=torch.float64)
     texts, seeds = ['abcd', 'bcdefg'], [31, 47]
     tokens = [FakeTokens(text) for text in texts]
@@ -214,6 +220,8 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
     model, process = small_process(9)
     process.max_calls = 3
     with torch.no_grad():
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(-1)
         process.step()
         prepared = process.prepare_call()
         content = process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
@@ -247,7 +255,10 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
         for name, _ in block.named_parameters()
         if number in inserted or (number in replaced and name.startswith("operator."))
     }
-    expected.update(name for name in parameters if name.startswith(("revision.", "count.document_memory.")))
+    expected.update(name for name in parameters if name.startswith(('level_clock.', 'trajectory_stop.', 'revision.')))
+    expected.update("denoiser.field_query." + name for name in model.denoiser.field_query.new_parameter_names())
+    expected.update("same_entity_linker." + name for name in model.same_entity_linker.new_parameter_names())
+    expected.update("count." + name for name in model.count.new_parameter_names())
     assert set(report.initialized) == expected
     assert all(not parameters[name].count_nonzero() for name in expected if name.endswith(".output_gate"))
     assert "".join(kind.letter for kind in model.encoder.backbone.schedule) == "GWNKFKFGWFKFGWNKFKGGWNKFKGFGWF"
