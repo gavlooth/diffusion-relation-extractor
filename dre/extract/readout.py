@@ -759,13 +759,13 @@ def gold_call(measured: dict | None, call: int) -> dict:
 
 #: Byte-length bins 1, 2-3, 4-7, ..., >= 1024 of the report's width tables (report format).
 WIDTH_BINS = 11
-_LOSS_STAGES = ("output", "pair_not_in_pool", "relation_not_in_pool", "only_illegal_in_pool", "outside_top_k",
+_LOST_AT = ("output", "pair_not_in_pool", "relation_not_in_pool", "only_illegal_in_pool", "outside_top_k",
                 "removed_by_document_selection", "lost_after_selection")
 
 
-def loss_stages(record: dict, result: Readout, counts_slots: Sequence[dict], ontology: Ontology,
+def lost_facts(record: dict, result: Readout, counts_slots: Sequence[dict], ontology: Ontology,
                 trusted_facts: Sequence[tuple[int, int, str]] | None = None, provided: bool = False) -> dict:
-    """Each labelled fact in exactly one stage: answered, or the first step of the readout that lost it."""
+    """Each labelled fact counted once (`stages` of the report): answered, or at the first step of the readout that lost it."""
     dataset = record["source"]
     gold, native = reference_facts(record, trusted_facts), _native_mentions(record)
     rated = {(r["subject"], r["object"]) for r in record["relations"]}
@@ -785,16 +785,16 @@ def loss_stages(record: dict, result: Readout, counts_slots: Sequence[dict], ont
     labels = [ontology.native_label(dataset, fact.relation) if fact.relation in allowed else None for fact in facts]
     endpoints = [(native.get(fact.subject, set()), native.get(fact.object, set())) for fact in facts]
     chosen, decided = set(result.selection.chosen), set(result.selection.decision.chosen)
-    stages = dict.fromkeys(_LOSS_STAGES, 0)
+    stages = dict.fromkeys(_LOST_AT, 0)
     for s, o, label in gold:
         pair = [i for i, (subjects, objects) in enumerate(endpoints) if s in subjects and o in objects]
         holders = [i for i in pair if labels[i] == label]
-        stage = ("output" if (s, o, label) in predicted else
-                 ("relation_not_in_pool" if pair else "pair_not_in_pool") if not holders else
-                 "only_illegal_in_pool" if not any(result.legal[i] for i in holders) else
-                 "outside_top_k" if not decided.intersection(holders) else
-                 "lost_after_selection" if chosen.intersection(holders) else "removed_by_document_selection")
-        stages[stage] += 1
+        lost_at = ("output" if (s, o, label) in predicted else
+                   ("relation_not_in_pool" if pair else "pair_not_in_pool") if not holders else
+                   "only_illegal_in_pool" if not any(result.legal[i] for i in holders) else
+                   "outside_top_k" if not decided.intersection(holders) else
+                   "lost_after_selection" if chosen.intersection(holders) else "removed_by_document_selection")
+        stages[lost_at] += 1
 
     def widths(spans):
         bins = [0] * WIDTH_BINS

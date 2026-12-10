@@ -37,7 +37,7 @@ from types import SimpleNamespace
 from dre.data.record import parse_record, record_sha256, value_json
 from dre.extract.ontology import EntityFacts, Ontology
 from dre.extract.readout import (COUNT_FIELDS, METRICS, SolverLimits, add_step, drawn_facts, f1, gold_call,
-                                 loss_stages, make_output, matched_volume, metric_sums, metrics, metrics_of_sums,
+                                 lost_facts, make_output, matched_volume, metric_sums, metrics, metrics_of_sums,
                                  new_step, output_tuples, readout, recorded_output, reference_facts, score,
                                  step_metrics, step_report, step_summary)
 
@@ -186,14 +186,14 @@ def recorded_extractions(root: Path, records: list[dict], ontology: Ontology) ->
     """
     answers = {row["id"]: row for row in json.loads((root / "final-facts.json").read_text())["documents"]}
     outcomes: dict[tuple[str, int], list[dict]] = {}
-    opened: dict[tuple[str, int, int], int] = {}
+    openings: dict[tuple[str, int, int], dict] = {}
     with (root / "events.jsonl").open() as stream:
         for line in stream:
             event = json.loads(line)
             if event["kind"] == "call_outcome":
                 outcomes.setdefault((event["document"], event["trajectory"]), []).append(event)
             elif event["kind"] == "opening":
-                opened[event["document"], event["trajectory"], event["call"]] = event["plan"]["newborn_count"]
+                openings[event["document"], event["trajectory"], event["call"]] = event
     exits = {"Some(NaturalStop)": "natural_stop", "Some(CallCap)": "call_cap", "Some(Capacity)": "capacity",
              "Some(Deadline)": "deadline"}
     extractions, checks = [], {}
@@ -209,9 +209,11 @@ def recorded_extractions(root: Path, records: list[dict], ontology: Ontology) ->
                 for relation, *endpoints in event["drawn"]:
                     if relation == ontology.no_relation:
                         confirmed = confirmed is not False and all(point == len(boundaries) + 1 for point in endpoints)
+                opening = openings[record["id"], index, event["call"]]
                 steps.append(SimpleNamespace(
-                    call=event["call"] + 1, level=None, drawn=event["drawn"], scores=[1.0] * len(event["drawn"]),
-                    births=SimpleNamespace(newborn_count=opened.get((record["id"], index, event["call"]), 0)),
+                    call=event["call"] + 1, level=opening["inputs"]["level"], drawn=event["drawn"],
+                    scores=[1.0] * len(event["drawn"]), n_hat=opening["inputs"]["n_hat"],
+                    decision=SimpleNamespace(**opening["decision"]), births=SimpleNamespace(**opening["plan"]),
                     committed=len(event["committed"]), reopened=len(event["reopened"]), accepted_revisions=None))
             trajectories.append(SimpleNamespace(first=steps[0], last=steps[-1], steps=steps,
                                                 exit=exits[sorted(outcomes[record["id"], index], key=lambda e: e["call"])[-1]["exit"]]))
@@ -234,7 +236,7 @@ def _identity(record: dict) -> dict:
 
 def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trusted_facts, mode: str,
                       prepare_grouping, measure_gold, tokens: int, answer: dict | None = None):
-    """The report row of one extracted document, its answer as tuples, and its loss-stage row.
+    """The report row of one extracted document, its answer as tuples, and its row of lost facts.
 
     `prepare_grouping(spans)` returns the grouping of mentions into entities that may be asked about
     any subset of `spans`. `measure_gold(step, fixed)` returns the labelled facts' log-probabilities
@@ -317,9 +319,14 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
     calls: dict[int, list[dict]] = {}
     for index, trajectory in enumerate(trajectories):
         for step in trajectory.steps:
+            # The count decision of the call, under the Rust report's names (`refinement.steps[].pressure[]`).
             calls.setdefault(step.call, []).append(dict(
-                trajectory=index, level=step.level, slots=len(step.drawn), opened=step.births.newborn_count,
-                committed=step.committed, reopened=step.reopened, accepted_revisions=step.accepted_revisions))
+                trajectory=index, level=step.level, existing_slots=step.births.first_newborn_id, n_hat=step.n_hat,
+                expected_missing=step.decision.expected_missing, expected_f1=step.decision.expected_f1,
+                tail_cut=step.decision.tail_cut, openings=step.decision.openings, next_level=step.decision.next_level,
+                executed_openings=step.births.newborn_count, executed_next_level=step.births.next_level,
+                last=step.births.last, slots=len(step.drawn), committed=step.committed, reopened=step.reopened,
+                accepted_revisions=step.accepted_revisions))
     opening = [step.births.newborn_count for trajectory in trajectories for step in trajectory.steps]
     diffusion = dict(
         id=identity["id"], record_sha256=identity["record_sha256"], source=dataset, exhaustive=trusted_facts is not None,
@@ -330,9 +337,9 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
         single_opening_calls=sum(count == 1 for count in opening), trajectories=per_trajectory)
     document = dict(**identity, counts=counts, seconds=seconds, boundary_variants={}, missed_spans=[],
                     step_counts=[[row["step"], row["counts"]] for row in steps],
-                    refinement=dict(documents=1, steps=[dict(step=call, trajectories=rows) for call, rows in sorted(calls.items())]),
+                    refinement=dict(documents=1, steps=[dict(step=call, pressure=rows) for call, rows in sorted(calls.items())]),
                     proposed_selected_candidate_diagnostics=None, diffusion=diffusion)
-    loss = dict(loss_stages(record, result, answer_slots, ontology, trusted_facts, provided is not None),
+    loss = dict(lost_facts(record, result, answer_slots, ontology, trusted_facts, provided is not None),
                 record_sha256=identity["record_sha256"])
     return document, tuples, loss
 
@@ -648,16 +655,22 @@ def omit_gold_likelihood(value):
             omit_gold_likelihood(item)
 
 
-def mode_report(documents: list[dict], losses: list[dict], samples: int, seed: int, wall: float) -> dict:
+def mode_report(documents: list[dict], losses: list[dict], samples: int, seed: int, wall: float, failures=()) -> dict:
+    """The report of one mode. `failures`: documents the mode cannot take, each with its reason."""
     slices = lambda field: {key: aggregate([d for d in documents if d[field] == key], samples, seed)
                             for key in sorted({d[field] for d in documents})}
+    overall = aggregate(documents, samples, seed, wall)
+    if failures and not documents:
+        overall["metrics"] = None
     return dict(
-        overall=aggregate(documents, samples, seed, wall), recall_and_exhaustive_precision=_coverage(documents),
+        overall=overall, recall_and_exhaustive_precision=_coverage(documents),
         loss_stages=_loss_report(losses, documents),
         diagnostics=dict(boundary_variants={}, missing_span_categories={},
                          warning="relaxed span matching is not computed; every count uses exact byte spans"),
         by_source=slices("source"), by_language=slices("language"), documents=documents,
-        status="complete", documents_total=len(documents), documents_evaluated=len(documents), documents_skipped=0, failures=[],
+        status="complete" if not failures else "partial" if documents else "failed",
+        documents_total=len(documents) + len(failures), documents_evaluated=len(documents), documents_skipped=len(failures),
+        failures=list(failures),
         metric_scope="all evaluated documents, including forced exits without a legal readout; skipped diagnostic inputs "
                      "listed separately")
 
@@ -735,8 +748,10 @@ def run(options) -> tuple[dict, dict]:
     measure = options.gold_likelihood == "on" and options.recorded_input is None
     unavailable = {
         "boundary_variants, missed_spans, diagnostics": "relaxed span matching of the Rust evaluator is not ported; exact byte spans only",
-        "refinement (per-call count law, soft-mask and pressure statistics), pressure, proposed_selected_candidate_diagnostics":
-            "the engine reports per call only level, slots, births, committed, reopened and accepted revisions",
+        "refinement (count law probabilities, soft-mask, commit and timing statistics per call; the aggregate), pressure scores, "
+        "proposed_selected_candidate_diagnostics":
+            "refinement.steps[].pressure[] holds each call's count decision, slots, committed, reopened and accepted revisions; "
+            "the engine reports nothing else per call",
         "cost_matched_*, reveal_*, wrong_soft_relation_inputs, recovered_soft_relation_inputs, fixed_hidden_relation_probe":
             "the cost-matched placement and the relation reveal probe are not ported; their counters are zero and their metrics null",
         "settled_steps gold likelihood": "the engine keeps the circuit call of the first and of the last call only",
@@ -778,7 +793,7 @@ def run(options) -> tuple[dict, dict]:
         import torch
         from dre.data.documents import DocumentPreparer
         from dre.data.tokenizer import Tokenizer
-        from dre.extract.engine import Extractor
+        from dre.extract.engine import Extractor, provided_pairs
         from dre.head.linker import LinkMention, LinkProbabilityCache
         from dre.model import RelationExtractor
         from dre.train.diagnostics import gold_log_probabilities
@@ -805,20 +820,32 @@ def run(options) -> tuple[dict, dict]:
         engine = Extractor(model, tokenizer, engine_options)
         cuda = torch.device(options.device).type == "cuda"
         for mode in ("proposed_entities",) if options.modes == "proposed" else ("provided_entities", "proposed_entities"):
-            mode_started, documents, losses = time.perf_counter(), [], []
+            mode_started, documents, losses, failures = time.perf_counter(), [], [], []
             for record, document, facts in zip(records, prepared, scoring_facts):
+                supplied: dict[tuple[int, int], int] = {}
+                shared = [(m["start"], m["end"]) for index, entity in enumerate(record["entities"]) for m in entity["mentions"]
+                          if supplied.setdefault((m["start"], m["end"]), index) != index]
+                if mode == "provided_entities" and shared:
+                    # Rust `validate_provided`: a mention of two supplied entities cannot fix one identity.
+                    failures.append(dict(mode=mode, id=record["id"], source=record["source"], language=record["language"],
+                                         split=record["split"],
+                                         error=f"provided mention belongs to multiple clusters: {shared[0][0]}..{shared[0][1]}; "
+                                               "shared-span provided diagnostics are skipped"))
+                    continue
                 if deadlines is not None:
                     engine_options["deadline"] = time.monotonic() + deadlines[record_sha256(record)] / 1000
                 began = time.perf_counter()
                 try:
                     extraction = engine.extract_document(document, ontology.allowed_relations(record["source"]), mode=mode)
                 except TimeoutError:
-                    documents.append(document_without_readout(record, facts, len(document.tokens), "deadline",
-                                                              time.perf_counter() - began))
+                    row = document_without_readout(record, facts, len(document.tokens), "deadline", time.perf_counter() - began)
+                    documents.append(row)
+                    if mode == "proposed_entities":
+                        tuple_documents.append(dict(source=row["source"], language=row["language"], id=row["id"],
+                                                    record_sha256=row["record_sha256"], tuples=[]))
                     continue
                 cache = LinkProbabilityCache()
                 covers = list(zip(extraction.tokenized.raw_start.tolist(), extraction.tokenized.raw_end.tolist()))
-                supplied = {(m["start"], m["end"]): index for index, entity in enumerate(record["entities"]) for m in entity["mentions"]}
 
                 def prepare_grouping(spans, extraction=extraction, cache=cache, covers=covers, supplied=supplied, mode=mode):
                     if mode == "provided_entities":
@@ -830,8 +857,14 @@ def run(options) -> tuple[dict, dict]:
                         cache.prepare(model.same_entity_linker, extraction.encoded.h_final, mentions)
                     return cache.groups
 
-                def measure_gold(step, fixed, document=document):
-                    return gold_log_probabilities(step.frame, [document], fixed=fixed) if measure else None
+                # With supplied entities, the probe's circuit holds the same endpoint pairs as the extraction's.
+                mention_pairs = None if mode == "proposed_entities" else [provided_pairs(
+                    record, extraction.encoded.support, len(extraction.tokenized) + 1, extraction.boundaries)]
+
+                def measure_gold(step, fixed, document=document, mention_pairs=mention_pairs):
+                    if not measure:
+                        return None
+                    return gold_log_probabilities(step.frame, [document], fixed=fixed, supplied_mentions=mention_pairs)
 
                 row, tuples, loss = evaluate_document(extraction, ontology, limits, facts, mode, prepare_grouping,
                                                       measure_gold, len(extraction.tokenized))
@@ -846,7 +879,7 @@ def run(options) -> tuple[dict, dict]:
                     tuple_documents.append(dict(source=row["source"], language=row["language"], id=row["id"],
                                                 record_sha256=row["record_sha256"], tuples=tuples))
             modes[mode] = mode_report(documents, losses, options.bootstrap, options.bootstrap_seed,
-                                      time.perf_counter() - mode_started)
+                                      time.perf_counter() - mode_started, failures)
             if not measure:
                 omit_gold_likelihood(modes[mode])
                 modes[mode]["gold_likelihood"] = GOLD_NOT_MEASURED

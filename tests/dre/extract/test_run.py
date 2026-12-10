@@ -35,7 +35,9 @@ def _extraction(record, ontology):
     none = len(record["text"]) + 1
     empty = [ontology.no_relation, none, none, none, none]
     step = lambda call, drawn, scores, opened: SimpleNamespace(
-        call=call, level=1 / call, drawn=drawn, scores=scores, births=SimpleNamespace(newborn_count=opened),
+        call=call, level=1 / call, drawn=drawn, scores=scores, n_hat=len(drawn) - opened,
+        decision=SimpleNamespace(expected_missing=float(opened), expected_f1=1., tail_cut=opened, openings=opened, next_level=.5 / call),
+        births=SimpleNamespace(first_newborn_id=len(drawn) - opened, newborn_count=opened, next_level=.5 / call, last=opened == 0),
         committed=0, reopened=0, accepted_revisions=0)
     a = [step(1, [[p27, 0, 3, 15, 19]], [.9], 1), step(2, [[p27, 0, 3, 15, 19], [p27, 8, 11, 15, 19]], [.9, .6], 1),
          step(3, [[p27, 0, 3, 15, 19], [p27, 8, 11, 15, 19]], [.9, .6], 0)]
@@ -177,7 +179,12 @@ def test_recorded_run_of_three_documents_scores_23_right_35_wrong(tmp_path):
     for ours, theirs in zip(mode["documents"], rust_mode["documents"], strict=True):
         assert ours["id"] == theirs["id"] and ours["record_sha256"] == theirs["record_sha256"]
         assert {**ours["counts"], "tokens": theirs["counts"]["tokens"]} == theirs["counts"]
-        # Draws of the recording: calls, slots and the growth-free call are the recorded ones.
+        # Draws of the recording: calls, slots, count decisions and the growth-free call are the recorded ones.
+        for mine, recorded in zip(ours["refinement"]["steps"], theirs["refinement"]["steps"], strict=True):
+            assert mine["step"] == recorded["step"]
+            for a, b in zip(mine["pressure"], recorded["pressure"], strict=True):
+                assert {name: a[name] for name in a if name in b} == {name: b[name] for name in a if name in b}
+                assert {"trajectory", "n_hat", "expected_missing", "openings", "executed_openings", "existing_slots"} <= a.keys() & b.keys()
         ours, theirs = ours["diffusion"], theirs["diffusion"]
         for name in ("calls", "termination", "opening_calls", "single_opening_calls", "trusted_count", "exhaustive"):
             assert ours[name] == theirs[name], name

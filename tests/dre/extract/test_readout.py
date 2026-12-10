@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from dre.extract.ontology import EntityFacts, Ontology
-from dre.extract.readout import (Fact, SizeJoint, SolverLimits, decide, drawn_facts, gold_call, loss_stages, matched_volume,
+from dre.extract.readout import (Fact, SizeJoint, SolverLimits, decide, drawn_facts, gold_call, lost_facts, matched_volume,
                                  metrics, pool_trajectories, readout, recorded_output, score, select, step_metrics,
                                  step_summary, METRICS)
 
@@ -123,7 +123,7 @@ def test_scoring_of_a_hand_case():
     assert score(klue, reverse)["unscored_positive_slots"] == 1
 
 
-def test_first_and_last_call_rows_and_loss_stages_of_a_hand_case():
+def test_first_and_last_call_rows_and_lost_facts_of_a_hand_case():
     ontology = Ontology()
     p17, p27 = (ontology.relation_index("redocred", f"redocred:{name}") for name in ("P17", "P27"))
     record = _record()
@@ -147,7 +147,7 @@ def test_first_and_last_call_rows_and_loss_stages_of_a_hand_case():
     assert row["trusted_absolute_error_sum"] == 1 and row["step"] == 7
     matched_volume([row], [ranked])
     assert (row["matched_volume_facts"], row["matched_volume_true_positives"]) == (3, 1)
-    stages = loss_stages(record, result, result.slots, ontology, complete)["stages"]
+    stages = lost_facts(record, result, result.slots, ontology, complete)["stages"]
     assert (stages["gold"], stages["output"], stages["pair_not_in_pool"]) == (2, 1, 1)
     values = dict(zip(METRICS, step_metrics(row)))
     assert values["f1"] == pytest.approx(.4) and values["fixed_target_gold_log_p"] is None
