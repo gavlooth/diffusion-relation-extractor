@@ -21,6 +21,7 @@ from dre.data.hardest import read_batch_file, read_documents
 from dre.data.loader import Loader, read_state
 from dre.data.packing import PackingLimits, plan_training_batch
 from dre.data.tokenizer import Tokenizer
+from dre.testing.reference import case, reference_dir
 
 EXPERIMENTS = Path.home() / "dre-scratch/experiments"
 RUN = Path(os.environ.get("DRE_RUN", EXPERIMENTS / "slot-born-v28-h172"))
@@ -130,3 +131,29 @@ def test_document_sizes_equal_the_rust_scan_of_every_shard(preparer):
                     (size["tokens"], size["facts"], size["candidate_pairs"], size["partial"]), (path, offset)
                 checked += 1
     assert checked > 0
+
+
+TOKENS_CASE = reference_dir() / "cases/data/tokens.safetensors"
+
+
+@pytest.mark.skipif(not TOKENS_CASE.exists(), reason=f"recorded case not present at {TOKENS_CASE}")
+def test_token_ids_equal_the_rust_tokenizer_on_every_recorded_document():
+    """`cases/data/tokens`: the Rust `TokenizedSource` ids of the first lines of every prepared training file."""
+    tensors, settings = case("data", "tokens")
+    tokenizer = Tokenizer(settings["tokenizer"]["config"])
+    ids, starts = tensors["ids"].tolist(), tensors["starts"].tolist()
+    root = Path(settings["prepared"])
+    lines_of = {}
+    differing = []
+    for index, document in enumerate(settings["documents"]):
+        if document["file"] not in lines_of:
+            with open(root / document["file"], "rb") as file:
+                lines_of[document["file"]] = [file.readline() for _ in range(max(
+                    entry["line"] for entry in settings["documents"] if entry["file"] == document["file"]))]
+        record = json.loads(lines_of[document["file"]][document["line"] - 1])
+        assert record["id"] == document["id"]
+        expected = ids[starts[index]:starts[index + 1]]
+        if tokenizer.encode(record["text"]).ids.tolist() != expected:
+            differing.append((document["file"], document["line"]))
+    assert len(settings["documents"]) == settings["documents_total"]
+    assert differing == []
