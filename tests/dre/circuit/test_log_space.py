@@ -67,6 +67,19 @@ def test_float32_document_slot_shapes_keep_values_and_gradients(monkeypatch):
         torch.testing.assert_close(actual_gradient, expected_gradient, atol=2e-5, rtol=2e-5)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("shared", [False, True])
+def test_fixed_product_table_preserves_underflow_repairs_and_absent_columns(dtype, shared):
+    a, b = operands(2, 5, 7, 4, dtype, shared)
+    with torch.no_grad():
+        for values in (b, b.clamp_min(-11)):
+            table = log_space.ProductTable(values)
+            for offset in (0., -13., 7.):
+                expected = log_space.log_product(a + offset, values)
+                actual = log_space.log_product(a + offset, table)
+                torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
 def test_cuda_tile_memory_respects_the_process_share(monkeypatch):
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (200, 1000))
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 650)
@@ -89,6 +102,11 @@ def test_cuda_repaired_product_keeps_values_and_gradients(monkeypatch):
         monkeypatch.setattr(log_space, "_free_memory", lambda device: 128 * 1024)
         actual = log_space.log_product(a, b)
         actual_gradients = torch.autograd.grad(actual, (a, b), torch.ones_like(actual))
+        with torch.no_grad():
+            for values in (b, b.clamp_min(-11)):
+                expected_cached = log_space.log_product(a, values)
+                cached = log_space.log_product(a, log_space.ProductTable(values))
+                torch.testing.assert_close(cached, expected_cached, atol=0, rtol=0)
         torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-6)
         for actual_gradient, expected_gradient in zip(actual_gradients, expected_gradients, strict=True):
             torch.testing.assert_close(actual_gradient, expected_gradient, atol=2e-5, rtol=2e-5)

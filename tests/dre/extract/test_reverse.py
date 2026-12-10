@@ -108,6 +108,56 @@ def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unc
     assert first.frame.encoded is second.frame.encoded
 
 
+@pytest.mark.parametrize("seed", [3, 7, 9])
+@torch.no_grad()
+def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monkeypatch, seed):
+    from dataclasses import fields
+    from types import SimpleNamespace
+
+    from dre.circuit.transfer import Transfer
+    from dre.train.labels_clock import frozen_process
+    from dre.train.objective import _resized, own_rollout
+
+    model, process = small_process(seed)
+    process.max_calls = 3
+    _resized(process, [2])
+    process._grow_decision_memory(2)
+    process.state.values[0] = torch.tensor([[1, 0, 1, 2, 3], [0, -1, -1, -1, -1]])
+    process.state.supplied[0, 0, 1] = True
+    model.trajectory_stop.readout.output.weight.zero_()
+    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.revision.output.weight.zero_()
+    model.revision.output.bias.copy_(torch.tensor([-2., -1., -1., 2.]))
+    reference = frozen_process(process)
+    draws = [SimpleNamespace(own=True, level=0.)]
+    documents = [SimpleNamespace(fully_labelled=False)]
+
+    def raw_table(self, edge, backward):
+        # The former transition path, retained only as an equality oracle.
+        if backward:
+            return self.weights[edge].reshape(self.states, self.groups, self.width).permute(1, 2, 0)
+        return self.weights[edge].reshape(self.groups, self.width, self.states)
+
+    with monkeypatch.context() as original:
+        original.setattr(Transfer, "_table", raw_table)
+        own_rollout(reference, draws, documents, [[]], process.max_calls)
+        reference.done = [False]
+        expected = reference.step()[0]
+    own_rollout(process, draws, documents, [[]], process.max_calls)
+    process.done = [False]
+    actual = process.step()[0]
+    assert process.calls == reference.calls == [3]
+    assert actual.drawn == expected.drawn
+    assert actual.scores == expected.scores
+    assert actual.accepted_revisions == expected.accepted_revisions
+    for name in ("keep_memory", "keep_decisions", "retry_values", "retry_fields", "retry_accepted", "document_memory"):
+        torch.testing.assert_close(getattr(process, name), getattr(reference, name), atol=0, rtol=0)
+    torch.testing.assert_close(process.state.values, reference.state.values, atol=0, rtol=0)
+    for item in fields(process.state.soft):
+        torch.testing.assert_close(getattr(process.state.soft, item.name),
+                                   getattr(reference.state.soft, item.name), atol=0, rtol=0)
+
+
 def test_each_output_score_is_the_same_circuits_exact_fact_probability():
     model, process = small_process(7)
     process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)

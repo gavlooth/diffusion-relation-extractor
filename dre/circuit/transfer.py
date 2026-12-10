@@ -11,7 +11,7 @@ normalised weights of edge `e` and `g_e` one `[G, G]` gate matrix per slot and e
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from dre.circuit.log_space import NEG_INF, finite, log_product, log_sum
+from dre.circuit.log_space import NEG_INF, ProductTable, finite, log_product, log_sum
 
 # Elements of one `[G, rows, S]` partial product (`chain_gated.rs:20`, 256 MiB in 32-bit).
 GATED_ELEMENTS = 1 << 26
@@ -30,6 +30,23 @@ class Transfer:
         self.weights = log_transition if flow is None else log_transition + flow
         # log Σ_{z' in h} W_e(z, z')  `[5, S, G]`.
         self.row_groups = log_sum(log_transition.reshape(edges, states, groups, self.width), -1)
+        self._tables = {}
+
+    def _table(self, edge: int, backward: bool):
+        """Only detached sweeps reuse masses; attached products retain their ordinary graph."""
+        key = edge, backward
+        attached = torch.is_grad_enabled()
+        if not attached and key in self._tables:
+            return self._tables[key]
+        if backward:
+            values = self.weights[edge].reshape(self.states, self.groups, self.width).permute(1, 2, 0)
+        else:
+            values = self.weights[edge].reshape(self.groups, self.width, self.states)
+        if attached:
+            return values
+        table = ProductTable(values)
+        self._tables[key] = table
+        return table
 
     def normalisers(self, gates: torch.Tensor) -> torch.Tensor:
         """log n_e(z) `[N, 5, S]` for gates `[N, 5, G, G]` (`chain_gated::normalisers`)."""
@@ -42,18 +59,16 @@ class Transfer:
         return out.reshape(self.edges, g, rows, b).permute(2, 0, 1, 3).reshape(rows, self.edges, self.states)
 
     def _backward_block(self, edge: int, y: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
-        rows, g, b, s = y.shape[0], self.groups, self.width, self.states
+        rows, g, b = y.shape[0], self.groups, self.width
         grouped = y.reshape(rows, g, b).transpose(0, 1)  # [h, N, k]
-        weights = self.weights[edge].reshape(s, g, b).permute(1, 2, 0)  # [h, k, z] = log W[z, (h, k)]
-        partial = log_product(grouped, weights)  # [h, N, z]
+        partial = log_product(grouped, self._table(edge, backward=True))  # [h, N, z]
         gate = gates.repeat_interleave(b, dim=1)  # [N, z, h] = gate[n, a(z), h]
         return log_sum(partial.permute(1, 2, 0) + gate, -1)
 
     def _forward_block(self, edge: int, x: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
-        rows, g, b, s = x.shape[0], self.groups, self.width, self.states
+        rows, g, b = x.shape[0], self.groups, self.width
         grouped = x.reshape(rows, g, b).transpose(0, 1)  # [a, N, i]
-        weights = self.weights[edge].reshape(g, b, s)  # [a, i, z'] = log W[(a, i), z']
-        partial = log_product(grouped, weights)  # [a, N, z']
+        partial = log_product(grouped, self._table(edge, backward=False))  # [a, N, z']
         gate = gates.repeat_interleave(b, dim=2).transpose(0, 1)  # [a, N, z'] = gate[n, a, h(z')]
         return log_sum(partial + gate, 0)
 

@@ -98,21 +98,47 @@ class _ExactProducts(torch.autograd.Function):
         return left, right, None, None, None
 
 
-def log_product(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+class ProductTable:
+    """A fixed right operand's shifted masses, reused across log-space products."""
+
+    def __init__(self, values: torch.Tensor):
+        self.values = values
+        top = values.detach().amax(-2, keepdim=True)
+        self.shift = finite(top)
+        self.absent = top.isneginf()
+        self.mass = torch.exp(values - self.shift)
+        # A finite left row has an exp(0)=1 pivot. A full binary rounding margin
+        # above the existing repair limit also covers reduced-precision matmul.
+        limit = 2 * product_limit(values.shape[-2], values.dtype)
+        self.needs_repair = bool((self.mass.amin(-2) <= limit).any())
+
+
+def log_product(a: torch.Tensor, b: torch.Tensor | ProductTable) -> torch.Tensor:
     """log Σ_v exp(a[..., q, v] + b[..., v, s]) over the whole floating range (`chain_log_product.rs:442`).
 
     One shifted matrix product; outputs at or below the range limit (where an underflowed term
     could matter) are recomputed by exact log-sums in tiles sized from the current free memory.
     Backward recomputes those tiles rather than retaining their quadratic gathered tables.
-    `a` is `[B, Q, V]`, `b` is `[B, V, S]` or `[1, V, S]`.
+    `a` is `[B, Q, V]`, `b` is `[B, V, S]` or `[1, V, S]`, optionally a fixed ProductTable.
     """
     left_top = a.detach().amax(-1, keepdim=True)
-    right_top = b.detach().amax(-2, keepdim=True)
-    left, right = finite(left_top), finite(right_top)
-    mass = torch.exp(a - left) @ torch.exp(b - right)
+    if isinstance(b, ProductTable):
+        right, right_mass, right_absent = b.shift, b.mass, b.absent
+        skip_repair = not b.needs_repair and not torch.is_grad_enabled()
+        b = b.values
+    else:
+        right_top = b.detach().amax(-2, keepdim=True)
+        right = finite(right_top)
+        right_mass = torch.exp(b - right)
+        right_absent = right_top.isneginf()
+        skip_repair = False
+    left = finite(left_top)
+    mass = torch.exp(a - left) @ right_mass
+    absent = left_top.isneginf() | right_absent
+    if skip_repair:
+        return (torch.log(mass) + left + right).masked_fill(absent, NEG_INF)
     unsafe = mass.detach() <= product_limit(a.shape[-1], a.dtype)
     out = torch.log(torch.where(unsafe, torch.ones_like(mass), mass)) + left + right
-    absent = left_top.isneginf() | right_top.isneginf()
     out = out.masked_fill(absent, NEG_INF)
     repair = unsafe & ~absent
     if bool(repair.any()):

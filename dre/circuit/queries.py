@@ -440,11 +440,11 @@ def slot_queries(pass_: ConditionPass, document: int, log_evidence: list[SlotQue
                     if role_pairs is not None:
                         evidence[i].set_slot_endpoint_pairs(0, role, role_pairs)
         conditioned = picked.conditioned(condition)
-        transfer = picked.transfer()
-        normalisers = picked.normalisers(transfer)
+        transfer = pass_.transfer
+        at = torch.tensor(slots, device=call.device)
+        normalisers = pass_.normalisers[document, at].unsqueeze(1)
         inputs = picked.inputs(evidence, conditioned, transfer, normalisers)
         emission = log_add(inputs.positive, inputs.empty)[:, 0]
-        at = torch.tensor(slots, device=call.device)
         answers = log_sum(pass_.entry[document, at] + emission + pass_.after[document, at], -1).tolist()
     relation = []
     if laws:
