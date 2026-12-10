@@ -1,0 +1,24 @@
+[project]
+name = "dre"
+version = "0.1.0"
+description = "Diffusion relation extractor: the model in Python with PyTorch"
+requires-python = ">=3.12"
+dependencies = [
+    "torch>=2.14",
+    "numpy>=2",
+    "safetensors>=0.8",
+    "sentencepiece>=0.2",
+]
+
+[dependency-groups]
+dev = ["pytest>=9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/dre"]
+markers = [
+    "reference: compares a part with outputs recorded from the Rust build (needs DRE_REFERENCE)",
+    "gpu: needs the CUDA device",
+]
+
+[tool.setuptools.packages.find]
+include = ["dre*"]

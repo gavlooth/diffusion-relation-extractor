@@ -150,6 +150,19 @@ GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv
    - Whether the 16 summary positions stay when attention leaves. The head's second text-reading layer reads them today.
 2. **The head's text-reading layers and mixers.** Today: read text, mix slots, read text, mix slots, Grassmann. Proposed and not decided: one block used twice, "read the text by cross-attention, then mix the slots by Grassmann", which deletes both graph mixers.
 3. **Starting weights.** This plan starts training from 12400. The alternative is the pretrained encoder with a new head; it gives up what the head learned and removes any effect of the wrong gradients. Not measured.
+4. **Widths.** Owner, 2026-12-10: "we might opt for widening / aligning the dimentions between the layers"; "how about something modest like 768"; on whether the head goes to 768 too: "i am not sure". The width is one setting of the encoder and one of the head. After the port equals Rust at 640 and 512, snapshot 12400 is loaded into each of three settings and each is timed on the hardest batches, seconds per update and peak memory: 640 and 512 (today), 768 and 640, 768 and 768. The owner chooses with those numbers.
+
+## Where things live
+
+| what | where |
+|---|---|
+| Python model | `dre/` (`encoder/`, `head/`, `circuit/`, `data/`, `train/`, `extract/`) |
+| batch layout shared by every block | `dre/layout.py` |
+| comparison with recorded Rust outputs, gradient checks | `dre/testing/` |
+| Python tests of the model | `tests/dre/` |
+| recorded Rust outputs, on dgx | `~/dre-scratch/reference/12400/` (`weights.safetensors`, `cases/<part>/<case>.safetensors` and `.json`) |
+| Python environment, on dgx | `~/dre-scratch/dre-venv` |
+| Rust reference build | `rust/` |
 
 ## Size
 
