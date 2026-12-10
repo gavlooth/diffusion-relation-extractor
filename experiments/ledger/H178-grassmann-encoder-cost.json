@@ -2,6 +2,20 @@
   "id": "H178-grassmann-encoder-cost",
   "created": "2026-12-10T00:00:00Z",
   "status": "registered",
+  "oracle_amendment": {
+    "base_registration_commit": "a707c922f90c2a9131aaeff930e10a1d35249b4b",
+    "original_probe_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
+    "failed_attempt_preserved": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/preparation",
+    "failure": "No GPU timing/report/verdict was produced. CPU oracle failed at valid_sub_epsilon_pair, reduce.weight[2,0]: double implementations differed by2.3283064365386963e-10 under an unchanged strict1e-11 scaled-error test.",
+    "diagnosis_path": "/home/christos/dre-scratch/port/H178-oracle-diagnosis.log",
+    "diagnosis_sha256": "81e07311907e508dd6137915dc4de47d87d8712a38d263070d1b3c81ba5c607c",
+    "diagnostic_source_sha256": "b1a450c30b067f8dd219a087ad1d30b0b56ee479b646c5bcce39bb4e13edfad6",
+    "cause": "Nearly parallel order-one vectors force +1551054.851351038 and -1551054.9344278628 to cancel in the shared reduction gradient (condition ratio3.734e7). Independent100-digit derivative and central difference h1e-40 agree at -0.08307682470330937309. Plain error3.638e-11; double-oracle error1.965e-10. This is floating-point cancellation, not a different formula.",
+    "only_change": "Replace the sub-epsilon fixture by z0=sqrt(epsilon/2)*e0, z1=sqrt(epsilon/2)*e1, still with identity reduction and nonzero projection bias. Its valid wedge norm is epsilon/2; the same clamp branch is exercised without cancelling huge terms. All strict1e-11 comparisons, mechanism, workload shapes, modes, samples, memory/time guards and preparer bytes stay unchanged.",
+    "corrected_cpu_evidence": "At the captured weights/upstream: forward difference0; every input/parameter VJP scaled discrepancy at most3.474e-16. Every VJP component independently checked against100-digit reference; maximum absolute error5.18e-12 on order1e4 input gradients. Preserve the near-parallel high-precision diagnostic rather than reinterpret the failed attempt as a pass.",
+    "new_output_root": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/oracle-amendment",
+    "execution": "No amended measurement before the separate amended ledger commit."
+  },
   "claim": "The paper's Grassmann mixing operator with the required bidirectional, packed-document and stream-residual adaptations can complete ordinary-PyTorch forward and backward at the two requested encoder workload shapes within the owner's memory and twenty-minute measurement limits. This entry admits cost and numerical completion only; it does not establish a quality gain or authorise training.",
   "future_hypothesis_not_registered": "After adaptation training, Grassmann blocks in place of all five encoder attention blocks recover and then exceed the trained snapshot-12400 model's quality on the same three-document check. The 16 summary positions are removed, and all five KronLSTM+HOLA blocks remain unchanged. A three-document check alone cannot establish a quality gain; a paired continued baseline and multiple-checkpoint adaptation window must be registered separately before any quality verdict.",
   "mechanism": "Zhang Chong, Attention Is Not What You Need: Grassmann Flows as an Attention-Free Alternative for Sequence Modeling, arXiv:2512.19428v1, 2025-12-22, sections 3.2 and 4.1. Reduce h to r=32; form upper-triangle wedge coordinates for each partner at offsets {1,2,4,8,12,16}; normalise each pair separately with p/max(norm(p),eps); project and average over the partners that exist; alpha=sigmoid(W_gate[h;g]+b_gate); y=Dropout(LayerNorm(alpha*h+(1-alpha)*g)). Necessary encoder adaptations: signed offsets +/-delta with one shared projection and self-first wedge orientation; partners restricted to the same real document; return y-h rather than y because the stream frame adds the operator's change; multiply that change by a per-channel output gate initialised to exactly zero so the same preserved stream mixer starts at its silenced QX, not at the trained attention output. All preceding linears use the standalone reproduction layer's Xavier-uniform weights and zero biases, LayerNorm gain one and bias zero. Paper epsilon is unspecified: the reproduction supplies Plucker epsilon=1e-8, LayerNorm epsilon=1e-5 and dropout=0.1. No feedforward is duplicated inside this mixing-only operator; encoder feedforward blocks stay in the schedule. The zero-start gate is set to one for the cost measurement, so the complete backward is measured. The production operator and encoder integration do not exist yet.",
@@ -98,8 +112,8 @@
     }
   ],
   "cost_probe": {
-    "probe_path": ".agents/grassmann-cost-probe.py",
-    "probe_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
+    "probe_path": ".agents/grassmann-cost-probe-corrected.py",
+    "probe_sha256": "042c397329834dce2e3c1e7ae05e7f55d1f047f539bf1a2566b11249739d65df",
     "preparer_path": ".agents/prepare-grassmann-cost.mjs",
     "preparer_sha256": "8fcef0033bca88b2c7dc6fe1b7b241239299f5ce3bc25703940cf951af612225",
     "source_sha256": {
@@ -148,8 +162,8 @@
     "protocol_gap": "validate-entry.mjs:30-45 accepts only report/fixed_checkpoint/train_probe actions; runner.mjs:147-173 likewise has no arbitrary random-tensor GPU action. The dedicated command path runner.mjs:14-18,205-210 is documented as CPU-only and would bypass GPU accounting, so this probe must not masquerade as dedicated offline GPU work. Assigned scratch rsync excludes .git, while validateEntryFile:208-227 and runner resolveRegistration require committed registration history. No shared tool change is needed: use a verified remote registration checkout for existing validation and report-only runner; measure under the explicit owner lock/memory/deadline guard in the source scratch; then ingest the real reports with existing report actions, as H161 and H165 cost tests do.",
     "preparation_sequence": [
       "Registration owner copies this draft to experiments/ledger/H178-grassmann-encoder-cost.json, applies the independent critic's fixes, sets review approved, commits the final entry locally, and makes that commit available in the remote registration checkout /home/christos/dre-scratch/experiments/repo (existing sync-to-host.mjs default). Both scratch scripts are frozen by the committed entry's hashes. Neither this ignored draft nor a copied JSON with no git history is a registration.",
-      "Sync source worktree with assigned rsync excludes; separately scp .agents/grassmann-cost-probe.py to dgx-christos:dre-scratch/port/grassmann-cost-probe.py and .agents/prepare-grassmann-cost.mjs to dgx-christos:dre-scratch/port/prepare-grassmann-cost.mjs. No GPU work before registration and approval.",
-      "Resolved invocation after registration: ssh dgx-christos 'bun /home/christos/dre-scratch/port/prepare-grassmann-cost.mjs /home/christos/dre-scratch/experiments/repo/experiments/ledger/H178-grassmann-encoder-cost.json /home/christos/dre-scratch/experiments/repo /home/christos/dre-scratch/port/dre-port-grassmannblock /home/christos/dre-scratch/port/grassmann-cost-probe.py'. The preparer puts its own validation, lock wait, GPU measurement and readable runner decision inside one1195s timeout plus5s termination grace. Under the acquired GPU lock it recomputes the remaining deadline before entering systemd's MemoryMax40G/MemorySwapMax0 scope, so a long lock wait cannot start another full-duration job. It records actual GPU reservation and ingestion separately.",
+      "Sync source worktree with assigned rsync excludes; separately scp .agents/grassmann-cost-probe-corrected.py to dgx-christos:dre-scratch/port/grassmann-cost-probe-corrected.py. Preserve original grassmann-cost-probe.py and failed evidence. The unchanged preparer and isolated Bun1.4.5 runtime are already present on DGX; nothing is installed into dre-venv. No amended GPU work before the separate approved registration commit.",
+      "Resolved invocation after amended registration is mirrored to the dedicated checkout: ssh dgx-christos '/home/christos/dre-scratch/port/grassmann-bun-runtime/bun-linux-aarch64/bun /home/christos/dre-scratch/port/prepare-grassmann-cost.mjs /home/christos/dre-scratch/experiments/grassmann-cost-registration/experiments/ledger/H178-grassmann-encoder-cost.json /home/christos/dre-scratch/experiments/grassmann-cost-registration /home/christos/dre-scratch/port/dre-port-grassmannblock /home/christos/dre-scratch/port/grassmann-cost-probe-corrected.py'. The unchanged preparer enforces its original1195s deadline plus5s termination grace and recomputes remaining child time after the lock wait. The new output root gives fresh preparation/raw/decision-input artifacts without touching the first failure.",
       "The preparer verifies the entry against its validated commit blob, pins both scripts and sources, and the Python process independently verifies the same committed bytes and the resolved imported source files. The probe checks three float64 value/VJP oracles including valid zero and sub-epsilon pairs, then validates exactly12 target measurement rows plus separate warmup before publishing measurements.json and actual baseline.json/candidate.json. The preparer revalidates the registration and checks both reports against the fresh raw artifact and distinct registered model identities before bun experiments/tools/runner.mjs --batch BATCH.",
       "Only ordinary-PyTorch completion is registered. Stock kernel disposition is already resolved as rejected by source inspection. No passing result here approves an implementation or discharges a later optimized-kernel comparison; any equivalent optimized probe warranted by measured plain cost requires its own separate registration. No training, service change or production edit is authorised."
     ]
@@ -167,30 +181,30 @@
       "title": "Matched operator-only numerical and cost admission",
       "purpose": "Admit only completion and numerical validity at the registered workloads. No implementation approval, speed superiority, trained-checkpoint parity, extraction quality, full-encoder fit, or training authorisation is decided.",
       "cost_basis": "One20-minute deadline from preparation start through readable runner decision. Include setup and GPU-lock wait; pass remaining deadline to child work, enforce MemoryMax40G, MemorySwapMax0 and CUDA allocation fraction0.3. Record actual elapsed time and GPU reservation separately from report ingestion. Stock kernel rejected; no kernel build belongs to this plain-only entry. No service changes or training.",
-      "oracle_contract": "Before GPU measurement compare ordinary implementation against projection before averaging on packed float64 fixture with nonzero projection bias, plus valid exactly collinear and nonzero sub-epsilon pairs. Check forward values, input VJP and every parameter VJP. Singleton/padding cannot substitute for a valid zero wedge.",
+      "oracle_contract": "Before GPU measurement compare ordinary implementation against projection before averaging on packed float64 fixture with nonzero projection bias, a valid exactly collinear pair, and a valid nonzero sub-epsilon wedge from perpendicular vectors z0=sqrt(epsilon/2)*e0 and z1=sqrt(epsilon/2)*e1. Check forward values, input VJP and every parameter VJP at the unchanged strict1e-11 scaled-error tolerance. Preserve the original near-parallel100-digit diagnostic and failed attempt separately. Singleton/padding cannot substitute for a valid zero wedge.",
       "measurement_contract": "Exactly one local, summary and plain Grassmann row per two target shapes crossed with both packing modes:12 target rows excluding warmup. Each row has eval forward and train forward+backward, each five finite positive synchronised samples with allocated/reserved peaks at timing stop before validation. Validate every source output, source input gradient and parameter gradient; for summary also relay update and relay-input gradient. Relay-only allocations only in summary arm. Identical source inputs/incoming gradients, actual dtype recorded, arm order rotated, Grassmann/control ratios separately by control/shape/packing/mode.",
       "publication_contract": "Validate complete raw roster/settings/arm identities/input hashes/oracle/finite checks/resources/deadline before publishing either decision input. One synthetic unit, gold1; zero failure count is derived only after valid controls and candidate. Missing controls, unavailable evidence and interrupted attempts yield no positive admission; preserve measurements and failure reason. Never substitute fused success for failed ordinary operations.",
       "kernel_contract": "This registration certifies ordinary-PyTorch completion only, not implementation approval. Pinned stock kernel is rejected by source inspection (aggregate normalisation and missing derivative); no stock timing discharges equivalent-layer cost. An equivalent optimized probe, if warranted by measured plain cost, requires a separate registration. Do not invent a speed cutoff.",
       "registration_contract": "Check approved entry bytes against the validated commit blob; both script digests; hashes of resolved imported source files. Pin common evaluator SHA256 and distinct ordered-control/candidate model SHA256 values. Before ingestion recheck entry commit/SHA256 and both report contents against the fresh raw artifact. Invoke bun experiments/tools/runner.mjs --batch BATCH with approved absolute entry path and test index0.",
       "control": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/inputs/test-0/baseline.json"
+        "path": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/oracle-amendment/inputs/test-0/baseline.json"
       },
       "treatment": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/inputs/test-0/candidate.json"
+        "path": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/oracle-amendment/inputs/test-0/candidate.json"
       },
       "differs": [
         "model"
       ],
       "report_identities": {
         "control": {
-          "evaluator_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
-          "model_sha256": "2bb4c3c0e834020e0c67c1eaebc48a54b6a11f4f3e8cb47a2a3ebaff7c5027ee"
+          "evaluator_sha256": "042c397329834dce2e3c1e7ae05e7f55d1f047f539bf1a2566b11249739d65df",
+          "model_sha256": "d0bd8d1c1a029143638505e1a3822a7183e9f88bde063ddfd0ef7b4ba272106c"
         },
         "treatment": {
-          "evaluator_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
-          "model_sha256": "c1134c39ec038015a2e5fdf5e884a9b149d3d6bc2ca358bab12de454d8b21254"
+          "evaluator_sha256": "042c397329834dce2e3c1e7ae05e7f55d1f047f539bf1a2566b11249739d65df",
+          "model_sha256": "b800837dc5c3bd50fa510646dded52222b54ec34641841b2020d33e08ccad8e4"
         }
       },
       "signature": [],
@@ -215,6 +229,6 @@
   ],
   "review": {
     "status": "approved",
-    "notes": "Independent review requested revisions; registered probe incorporates the required oracle, measurement, provenance and publication fixes. Admission is plain-PyTorch completion only; no fused-kernel or production approval."
+    "notes": "Prior independent review fixes retained. Oracle-only amendment: the high-precision diagnosis established cancellation; the corrected sub-epsilon fixture retains the strict tolerance. No mechanism or workload change."
   }
 }
