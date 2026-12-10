@@ -58,8 +58,13 @@ class ByteLaw:
         law = self.base_rows(d, q, t)
         if self.canonical is None:
             return law
-        factors = torch.gather(self.canonical[d, q], 1, self.alias[d, t])
-        return law + factors - finite(self.partition[d, q, t]).unsqueeze(-1)
+        return law + self.factors(d, q, t) - finite(self.partition[d, q, t]).unsqueeze(-1)
+
+    def factors(self, d, q, t) -> torch.Tensor:
+        """Canonical factor of each byte's boundary `[E, C]`, read by flat index."""
+        slots, boundaries = self.canonical.shape[1:]
+        at = (d * slots + q).unsqueeze(-1) * boundaries + self.alias[d, t]
+        return self.canonical.reshape(-1)[at]
 
     def _grid(self):
         documents, slots, _ = self.query.shape
@@ -255,8 +260,8 @@ class ChainCall:
                             self.canonical_alias)
         law.canonical, law.alias = canonical, alias
         base = law.dense_base()
-        factors = torch.gather(canonical.unsqueeze(2).expand(-1, -1, alias.shape[1], -1), 3,
-                               alias.unsqueeze(1).expand(-1, slots, -1, -1))
+        shape, d, q, t = law._grid()
+        factors = law.factors(d, q, t).reshape(*shape, -1)
         # log Σ_b p(b|t) e^{u(b)}; −∞ for a token without a legal byte.
         partition = log_sum(base + factors, -1).masked_fill(fixed.unsqueeze(-1), 0.0)
         law.partition = partition
