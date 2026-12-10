@@ -28,8 +28,8 @@ from dre.layout import BatchLayout
 #: Largest distance in positions between a query and a source key (`LOCAL_ATTENTION_RADIUS`,
 #: `rust/crates/dre-attention/src/lib.rs`).
 LOCAL_ATTENTION_RADIUS = 24
-#: Base of the rotary frequencies: Burn's `RotaryEncodingConfig` default (burn-nn 0.22.1, `rope_encoding.rs`),
-#: which `layer.rs` uses.
+#: Base of the rotary frequencies: RoFormer (arXiv:2104.09864, §3.2.2), also Burn's `RotaryEncodingConfig`
+#: default, which `layer.rs` uses.
 ROTARY_BASE = 10000.0
 
 
@@ -68,11 +68,10 @@ def _rotate(q: torch.Tensor, k: torch.Tensor, layout: BatchLayout) -> tuple[torc
     """Adjacent-pair rotary transform at document-local positions; zero at padding.
 
     `rotate_document_sources` (`layer.rs`) and `rotary.rs`: channel pair `(2i, 2i + 1)` at position `p` turns by
-    `p * θ_i`, `θ_i = 1 / exp(ln(base) * 2i / width)` as Burn computes it (the logarithm taken in 32-bit).
+    `p * θ_i`, `θ_i = base^(-2i / width)` (RoFormer, arXiv:2104.09864, Eq. 15).
     """
     width = q.shape[-1]
-    exponent = torch.arange(0, width, 2, dtype=q.dtype, device=q.device) / width
-    theta = torch.exp(exponent * torch.tensor(ROTARY_BASE, dtype=torch.float32).log().item()).reciprocal()
+    theta = ROTARY_BASE ** (-torch.arange(0, width, 2, dtype=q.dtype, device=q.device) / width)
     angle = layout.position_ids.to(q.dtype)[:, None, :, None] * theta
     cosine, sine = angle.cos(), angle.sin()
     real = layout.valid[:, None, :, :] > 0
