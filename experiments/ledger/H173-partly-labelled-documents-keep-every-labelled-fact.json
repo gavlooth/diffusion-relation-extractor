@@ -1,7 +1,7 @@
 {
   "id": "H173-partly-labelled-documents-keep-every-labelled-fact",
   "created": "2026-12-09T23:30:00Z",
-  "status": "approved",
+  "status": "running",
   "claim": "On a partly labelled document the placement of labelled facts onto slots can run out of slots, or find no compatible slot, and the fact then gets no content target for that update; nothing is skipped or reported per document. Giving the scoring frame of such a row at least as many real slots as it has labelled facts means every labelled fact is placed on every update, while unlabelled slots stay unknown.",
   "mechanism": "TRAINING OBJECTIVE ON PARTLY LABELLED DOCUMENTS ONLY (a necessary adaptation: a set of facts of unknown size with partial labels; AGENTS.md lists the exact form of this draw as owed). No property D1-D10 is weakened: the forward corruption, the model's own reverse calls and births, the soft feedback and the circuit are unchanged; unknown slots get no target toward EMPTY or toward any fact. In production_triplet.rs rollout, the attached scoring frame of each partly labelled row has max(slots after the rollout, number of labelled facts) real slots: the deficit is appended as ordinary all-hidden slots (TrainingSlots::new, MaskedState::expanded), and that range is given to placed_facts and the attached circuit. Survivor identities and aliases, own-trajectory matching, keyed draws and the sampled corruption are kept. The appended slots exist only in the scoring frame; the pre-opening state and the count law see the original slot count. In content_target the per-slot repeat exclusions of partial rows are removed and unmatched slots are marginalised over their legal values; document-wide checked negatives stay. The count target of such a row stays unknown and it gives no keep or reopen example. A partial row whose labelled facts exceed max_slots gets a scoring frame of max_slots slots and is trained as before (as many facts placed as fit, by the existing keyed order); the facts beyond capacity are counted per row. (Amended 2026-12-10 after test 0: the first form refused such rows, and on the hardest batch that removed all 11 rows, where the present build places 1,695 of 15,922 labelled facts.) Reported per update: labelled facts of partial rows, how many were placed, slots appended.",
   "retired_mechanisms": [
@@ -22,7 +22,13 @@
     }
   ],
   "guardrails": [],
-  "decision": null,
+  "decision": {
+    "verdict": "Test 0 SURVIVES on the amended mechanism (decide.mjs, 0 admission failures). The first form, which refused rows over the slot limit, was KILLED by the same test and is replaced.",
+    "effect": "Hardest partly labelled batch by facts (11 SREDFM documents, 15,922 labelled facts, 1,332 to 1,809 per document): present build places 1,695 and leaves 14,227 without a content target; amended build places 2,816 (every row full at 256 slots, 1,121 slots appended) and counts 13,106 beyond capacity. Hardest by tokens: 2 of 2 placed in both.",
+    "cost": "Facts batch 49.1 s against 48.1 s per update; peak 38.6 GB against 28.2 GB; tokens batch 23.3 s against 23.6 s.",
+    "not_done": "Effect on quality can only be seen in training; the run resumes on this build from step 12283. 13,106 of 15,922 labelled facts of that batch remain beyond the 256-slot limit, which is the owner's to set.",
+    "results": "experiments/results/H173-partly-labelled-documents-keep-every-labelled-fact.json"
+  },
   "confounders": [
     "If the measured shortfall on partial rows is already zero, the change alters nothing and is dropped as unneeded.",
     "Appended slots widen the attached tensors of partial rows; cost is measured on the hardest partly labelled batch from the corpus scan.",
@@ -61,5 +67,5 @@
     "status": "approved",
     "notes": "Design and reading by an independent model of another vendor (codex exec, .agents/partial-label-codex.md), which found that the present code drops such facts silently instead of skipping the batch; adopted as written. No further review round (owner, 2026-12-09: \"minimize testing from now on\")."
   },
-  "amended": "2026-12-10T01:36:56Z"
+  "amended": "2026-12-10T02:08:01Z"
 }
