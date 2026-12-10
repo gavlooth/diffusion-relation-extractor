@@ -29,14 +29,15 @@ def position_features(positions: int, hidden: int, dtype=torch.float32, device=N
 
 
 def pointer_masks(layout: BatchLayout, slot_document: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """`outside [B,Q,T+1]` and `query_missing [B,Q,1]`; only own-document tokens and NONE are legal."""
+    """`outside [B,Q,T+1]` and `query_missing [B,Q,1]`; `slot_document` counts documents within each row."""
     if slot_document.ndim != 2 or slot_document.shape[0] != layout.batch:
         raise ValueError("slot_document must be [B,Q]")
     batch, queries = slot_document.shape
-    tokens = layout.tokens
+    row_offsets = torch.tensor([0] + [len(row) for row in layout.documents_per_row[:-1]],
+                               dtype=slot_document.dtype, device=slot_document.device).cumsum(0)
     valid_slot = slot_document >= 0
     documents = layout.document_id[:, None, :]
-    allowed = valid_slot[:, :, None] & (documents == slot_document[:, :, None])
+    allowed = valid_slot[:, :, None] & (documents == (slot_document + row_offsets[:, None])[:, :, None])
     outside = torch.cat([~allowed, torch.zeros(batch, queries, 1, dtype=torch.bool, device=slot_document.device)], -1)
     return outside, ~valid_slot.unsqueeze(-1)
 
@@ -49,17 +50,21 @@ def source_values(h_final: torch.Tensor, source_missing: torch.Tensor, none: tor
 
 def _expected_start_bytes(token_weights: torch.Tensor, byte_query: torch.Tensor, byte_source: torch.Tensor,
                           byte_outside: torch.Tensor, offset_features: torch.Tensor) -> torch.Tensor:
-    """Expected byte-offset features, accumulated a token at a time (no `[B,Q,T,C]` temporary)."""
+    """Expected offset features, tiled like `pointer.rs:542-584`, without a full `[B,Q,T,C]` temporary."""
     batch, slots, tokens = token_weights.shape
-    result = token_weights.new_zeros(batch, slots, offset_features.shape[-1])
-    for token in range(tokens):
-        logits = byte_query + byte_source[:, token, :].unsqueeze(1)
-        legal = ~byte_outside[:, token, :].unsqueeze(1)
+    classes = byte_query.shape[-1]
+    # Rust's 32 MiB execution tile limits each probability array, not the model's legal support.
+    tile = max(1, (32 * 1024 * 1024) // max(1, batch * slots * classes * token_weights.element_size()))
+    offset_mass = token_weights.new_zeros(batch, slots, classes)
+    for first in range(0, tokens, tile):
+        last = min(first + tile, tokens)
+        logits = byte_query.unsqueeze(2) + byte_source[:, None, first:last, :]
+        legal = ~byte_outside[:, None, first:last, :]
         any_legal = legal.any(-1, keepdim=True)
         probability = torch.softmax(logits.masked_fill(~legal & any_legal, float("-inf")), -1)
         probability = probability.masked_fill(~any_legal, 0.0)
-        result = result + (probability @ offset_features) * token_weights[:, :, token:token + 1]
-    return result
+        offset_mass = offset_mass + (probability * token_weights[:, :, first:last, None]).sum(2)
+    return offset_mass @ offset_features
 
 
 class PointerHead(nn.Module):

@@ -24,6 +24,23 @@ def test_pointer_positions_are_confined_to_each_document_and_padding():
     assert not missing.any()
 
 
+def test_pointer_owners_count_documents_within_each_row():
+    layout = BatchLayout.packed([[2], [1, 2]], 4)
+    outside, missing = pointer_masks(layout, torch.tensor([[0, -1], [0, 1]]))
+    assert torch.equal(outside[0, 0], torch.tensor([False, False, True, True, False]))
+    assert torch.equal(outside[1, 0], torch.tensor([False, True, True, True, False]))
+    assert torch.equal(outside[1, 1], torch.tensor([True, False, False, True, False]))
+    assert missing[0, 1, 0] and outside[0, 1, :-1].all() and not outside[0, 1, -1]
+
+
+def test_difference_report_separates_masks_from_finite_errors():
+    from dre.testing.head_scores_report import _difference
+
+    actual = torch.tensor([float("-inf"), float("-inf"), 3.0, 5.0])
+    expected = torch.tensor([float("-inf"), 2.0, float("-inf"), 4.0])
+    assert _difference(actual, expected) == (1.0, 0.25, 2)
+
+
 def test_pointer_scores_never_assign_mass_to_other_documents_or_padding():
     torch.manual_seed(11)
     layout = BatchLayout.packed([[2, 1]], 4)
@@ -54,11 +71,11 @@ def test_pointer_score_gradients():
     starts = (torch.zeros(1, 1, 2, dtype=torch.float64),) * 2
     revealed = (torch.zeros(1, 1, 1, dtype=torch.float64),) * 2
     token_revealed = (torch.zeros(1, 1, 3, dtype=torch.float64),) * 2
-    byte_outside = torch.tensor([[[False, True], [False, True], [False, True]]])
+    byte_outside = torch.tensor([[[False, False], [False, False], [False, True]]])
 
     def score(hidden, source):
-        potentials, *_ = head(hidden, source, layout, slots, starts, revealed, token_revealed, byte_outside)
-        return torch.cat([value.flatten() for value in potentials])
+        potentials, queries, byte_source, *_ = head(hidden, source, layout, slots, starts, revealed, token_revealed, byte_outside)
+        return torch.cat([value.flatten() for value in potentials] + [queries.flatten(), byte_source.flatten()])
 
     assert_gradients(score, torch.randn(1, 1, 2, dtype=torch.float64), torch.randn(1, 2, 2, dtype=torch.float64))
 
@@ -127,6 +144,29 @@ def test_definition_pool_gradient_and_shape():
     output = pool(tokens, owners, 2)
     assert output.shape == (2, 4)
     assert_gradients(lambda values: pool(values, owners, 2), tokens)
+
+
+def test_relation_and_gate_gradients():
+    torch.manual_seed(23)
+    relation, gates = RelationScores(2).double(), GateScores(2, 2).double()
+    legal = torch.ones(1, 2, 3, dtype=torch.bool)
+    hidden = torch.randn(1, 2, 2, dtype=torch.float64)
+    definitions = torch.randn(3, 2, dtype=torch.float64)
+    assert_gradients(lambda h, r: relation(h, r, legal), hidden, definitions)
+    assert_gradients(lambda h: torch.cat([value.flatten() for value in gates(h)]), hidden)
+
+
+def test_span_prior_gradients_with_document_and_padding_edges():
+    torch.manual_seed(29)
+    layout = BatchLayout.packed([[2, 1]], 4)
+    prior = SpanPrior(hidden=2, heads=1, head_dim=2, feedforward_hidden=3,
+                      scorer_width=3, width_embedding=2, max_width=2, attention_radius=1).double()
+
+    def scores(source):
+        output = prior(source, layout)
+        return torch.cat([output.band.flatten()] + [value.flatten() for value in output.token_priors])
+
+    assert_gradients(scores, torch.randn(1, 4, 2, dtype=torch.float64))
 
 
 def test_snapshot_12400_weights_load_into_every_score_part():
