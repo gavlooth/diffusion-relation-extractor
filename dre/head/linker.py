@@ -60,6 +60,29 @@ class LinkMention:
         if self.byte_start < 0 or self.byte_end <= self.byte_start:
             raise ValueError("mention byte span must be nonempty")
 
+    @classmethod
+    def from_raw_span(cls, row: int, document: int, first_token: int, source_text: str,
+                      covers: Iterable[tuple[int, int]], span: tuple[int, int]) -> "LinkMention | None":
+        """Map a half-open UTF-8 byte span to all overlapping source tokens, as Rust does."""
+        start, end = span
+        encoded = source_text.encode("utf-8")
+        if start < 0 or start >= end or end > len(encoded):
+            return None
+        try:
+            surface = encoded[start:end].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        # Nonempty token covers overlap the mention strictly; empty byte-fallback covers
+        # at a character start are included when that byte lies inside the mention.
+        covered = []
+        for index, (left, right) in enumerate(covers):
+            if (start <= left < end) if left == right else (left < end and right > start):
+                covered.append(index)
+        if not covered:
+            return None
+        return cls(row, document, first_token + covered[0], first_token + covered[-1] + 1,
+                   start, end, surface)
+
 
 @dataclass(frozen=True)
 class LinkBatch:

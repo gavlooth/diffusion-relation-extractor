@@ -29,6 +29,12 @@ def test_mention_vectors_start_end_and_strict_interior():
     torch.testing.assert_close(source.grad.flatten(), torch.tensor([0, .5, .5, 0, 0, 0]))
 
 
+def test_raw_byte_span_maps_to_all_overlapping_tokens():
+    actual = LinkMention.from_raw_span(2, 1, 4, "a🙂b", [(0, 1), (1, 1), (1, 5), (5, 6)], (1, 5))
+    assert actual == LinkMention(2, 1, 5, 7, 1, 5, "🙂")
+    assert LinkMention.from_raw_span(0, 0, 0, "a🙂b", [(0, 1), (1, 5), (5, 6)], (2, 3)) is None
+
+
 def test_text_features_match_written_out_latin_korean_and_mixed_examples():
     ibm_mentions = (mention(0, 3, "International Business Machines"), mention(8, 9, "IBM"))
     ibm = pair_text_features(*ibm_mentions)
