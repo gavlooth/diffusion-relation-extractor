@@ -35,3 +35,10 @@ def test_a_wrong_hand_written_gradient_is_refused():
     assert_gradients(lambda x: x * x, torch.tensor([0.5, -1.5]))
     with pytest.raises(Exception):
         assert_gradients(WrongSquare.apply, torch.tensor([0.5, -1.5]))
+
+
+def test_a_masked_log_potential_matches_the_same_infinity_and_not_a_finite_value():
+    values = {"out": torch.tensor([float("-inf"), 0.5]), "out.allowed": torch.tensor(1e-6)}
+    assert_matches(torch.tensor([float("-inf"), 0.5]), values, "out")
+    with pytest.raises(AssertionError, match="largest difference"):
+        assert_matches(torch.tensor([-1e30, 0.5]), values, "out")
