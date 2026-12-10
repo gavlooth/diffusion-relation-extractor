@@ -141,11 +141,10 @@ GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv
 
 ## Open points for the owner
 
-1. **Grassmann.**
-   - In the encoder: the paper's layer, or ours.
+1. **Grassmann. Decided.** Owner, 2026-12-10: "i think if the contribution of longofrmer is not very big we should just replace it". Measured with the Python model on the three documents, weights of 12400, each kind of encoder block switched off in turn (right / wrong / F1 at the last call; baseline 26 / 39 / 0.344): local attention (1 block) 26 / 33 / 0.359; attention with summary positions (4 blocks) 19 / 39 / 0.264; n-gram memory (3) 24 / 44 / 0.312; feedforward (4) 2 / 10 / 0.041.
+   - In the encoder: the paper's layer (Zhang, arXiv:2512.19428v1) takes the place of the five attention blocks. It starts at zero output, so the model starts from the quality measured with those blocks off and recovers by training.
+   - The 16 summary positions leave with the attention blocks. The head's second text-reading layer then reads tokens only.
    - In the head: not ported (see the head table).
-   - Whether attention leaves the encoder at once, or stays beside Grassmann with a switch for each until a validation row shows what each carries.
-   - Whether the 16 summary positions stay when attention leaves. The head's second text-reading layer reads them today.
 2. **The head's text-reading layers and mixers.** The head is two decoder blocks: read the text by cross-attention, attention among the slots of the document, feedforward. They stay. An earlier proposal here to delete the two graph mixers is withdrawn: they hold the head's only feedforward layers and the only way one slot reads one specific other slot.
 3. **Starting weights.** This plan starts training from 12400. The alternative is the pretrained encoder with a new head; it gives up what the head learned and removes any effect of the wrong gradients. Not measured.
 4. **Widths.** Owner, 2026-12-10: "we might opt for widening / aligning the dimentions between the layers"; "how about something modest like 768"; on whether the head goes to 768 too: "i am not sure". The width is one setting of the encoder and one of the head. After the port equals Rust at 640 and 512, snapshot 12400 is loaded into each of three settings and each is timed on the hardest batches, seconds per update and peak memory: 640 and 512 (today), 768 and 640, 768 and 768. The owner chooses with those numbers.
