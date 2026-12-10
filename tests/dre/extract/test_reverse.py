@@ -1,7 +1,6 @@
 """Consumer-visible diffusion properties of the joined model and reverse process."""
 
 import json
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,8 +11,8 @@ from dre.circuit.evidence import Values
 from dre.extract.engine import Extractor, source_support
 from dre.extract.reverse import ReverseProcess
 from dre.head.count import DocumentCountKey
-from dre.head.rules import OpeningDecision, slot_birth_plan
-from dre.head.state import FieldState, SlotLayout
+from dre.head.state import FieldState, SlotLayout, SourceSupport
+from dre.layout import BatchLayout
 from dre.model import RelationExtractor
 from dre.testing.gradients import assert_gradients
 from dre.testing.reference import reference_dir
@@ -147,6 +146,48 @@ def test_joint_document_extraction_uses_the_same_keys_and_encodes_each_source_on
             assert a.first.drawn == b.first.drawn
             assert a.last.drawn == b.last.drawn
             assert a.last.scores == b.last.scores
+
+
+def test_two_documents_as_rows_of_one_call_give_what_each_gives_alone_under_the_same_keys():
+    torch.manual_seed(12)
+    model = RelationExtractor(tiny_config()).double().eval()
+    relations = torch.randn(3, 4, dtype=torch.float64)
+    texts, seeds = ['abcd', 'bcdefg'], [31, 47]
+    tokens = [FakeTokens(text) for text in texts]
+    keys = [DocumentCountKey.from_document('redocred', 'en', len(text)) for text in texts]
+
+    def run(process, rows):
+        steps = [[] for _ in range(rows)]
+        while not all(process.done):
+            for row, step in enumerate(process.step()):
+                if step is not None:
+                    steps[row].append((step.call, step.drawn, step.scores, step.births.newborn_count))
+        return steps
+
+    alone = []
+    with torch.no_grad():
+        for own, text, key, seed in zip(tokens, texts, keys, seeds):
+            layout, support, covers, boundaries = source_support(own, text, model.device)
+            encoded = model.encode(torch.tensor(own.ids).unsqueeze(0), layout, support, relations)
+            alone.append(run(ReverseProcess(model, encoded, [key], [seed], [[0, 1, 2]], 3, 3, [covers], [boundaries]), 1)[0])
+        width = max(map(len, tokens))
+        layout = BatchLayout.one_document_per_row([len(own) for own in tokens], width, model.device)
+        covers = [list(zip(own.raw_start.tolist(), own.raw_end.tolist())) for own in tokens]
+        support = SourceSupport.from_layout(layout, covers, 32, model.device, [[[0, 1]] * len(own) for own in tokens])
+        ids = torch.zeros(2, width, dtype=torch.long)
+        for row, own in enumerate(tokens):
+            ids[row, :len(own)] = torch.tensor(own.ids)
+        encoded = model.encode(ids, layout, support, relations)
+        boundaries = [list(range(len(own) + 1)) for own in tokens]
+        together = run(ReverseProcess(model, encoded, keys, seeds, [[0, 1, 2]] * 2, 3, 3, covers, boundaries), 2)
+    # The comparison must cover real draws: both rows open slots, and they differ.
+    assert all(any(drawn for _, drawn, _, _ in steps) for steps in together)
+    assert together[0] != together[1]
+    for batched, single in zip(together, alone, strict=True):
+        assert [(call, drawn, births) for call, drawn, _, births in batched] == \
+            [(call, drawn, births) for call, drawn, _, births in single]
+        for (_, _, scores, _), (_, _, expected, _) in zip(batched, single, strict=True):
+            assert scores == pytest.approx(expected, rel=1e-9, abs=1e-12)
 
 
 def test_held_circuit_inputs_have_gradients_through_the_joined_model():
