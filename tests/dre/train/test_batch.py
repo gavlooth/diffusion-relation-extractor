@@ -367,16 +367,21 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     config = json.loads((REFERENCE / "config.json").read_text())
     retired = retired_rust_encoder_tensors(config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
     retired.update(retired_rust_count_tensors())
+    # The field query's three layers are replaced by wider ones that embed them exactly; its own tests check that load.
+    field_layers = ("denoiser.field_query_in.", "denoiser.field_query_mid.", "denoiser.field_query_out.")
     rust = {}
     with safe_open(str(REFERENCE / "weights.safetensors"), "pt") as file:
         for name in file.keys():
-            if name in retired or name.startswith("denoiser.grassmann_flow."):
+            if name in retired or name.startswith("denoiser.grassmann_flow.") or name.startswith(field_layers):
                 continue
             kind = next((kind for kind, pattern in _RUST_GROUPS if re.search(pattern, name)), "network")
             rust[kind] = rust.get(kind, 0) + math.prod(file.get_slice(name).get_shape())
     found = RelationExtractor(config)
     initialized = {"encoder." + name for name in found.encoder.new_parameter_names()}
     initialized.update("count." + name for name in found.count.new_parameter_names())
+    initialized.update("same_entity_linker." + name for name in found.same_entity_linker.new_parameter_names())
+    initialized.update("denoiser.field_query." + name for name in found.denoiser.field_query.new_parameter_names())
+    initialized.update(f"denoiser.field_query.{layer}.{part}" for layer in ("first", "second", "output") for part in ("weight", "bias"))
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():
