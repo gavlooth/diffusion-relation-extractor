@@ -10,6 +10,7 @@ non-finite gradient. A non-finite loss or gradient raises and nothing is stepped
 """
 
 from contextlib import contextmanager, nullcontext
+from dataclasses import asdict, replace
 import time
 
 import torch
@@ -78,6 +79,7 @@ class Trainer:
     def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True):
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
         self.step, self.seed, self.negatives, self.profile = step, seed, negatives, profile
+        self.total_steps = total_steps
         train = model.config["train"]
         self.schedule = Schedule(train["optimizer"], schedule_end(train["optimizer"], total_steps, options), train["phase"])
         self.neural = neural_optimizer(model, self.schedule)
@@ -166,6 +168,7 @@ class Trainer:
         return {"version": 1, "config": self.model.config, "options": self.options, "model": self.model.state_dict(),
                 "neural_optimizer": self.neural.state_dict(), "circuit_optimizer": self.circuit.state_dict(),
                 "loader": loader_state, "next_step": self.step, "seed": self.seed, "schedule_end": self.schedule.end,
+                "total_steps": self.total_steps, "packing": asdict(self.limits),
                 "torch_rng": torch.get_rng_state(),
                 "cuda_rng": torch.cuda.get_rng_state_all() if device.type == "cuda" else None}
 
@@ -178,9 +181,18 @@ class Trainer:
             raise ValueError("the training snapshot was written under another schedule or seed")
         self.model.load_state_dict(snapshot["model"])
         self.neural.load_state_dict(snapshot["neural_optimizer"])
-        self.circuit.load_state_dict(snapshot["circuit_optimizer"])
+        # A checkpoint can be read on the CPU without duplicating all model weights on the GPU.
+        # Unlike AdamW, the circuit optimiser does not move its tensors when loading a state.
+        circuit = snapshot["circuit_optimizer"].copy()
+        move = lambda values: tuple(value.to(self.model.device) for value in values)
+        if (pending := circuit["pending"]) is not None:
+            circuit["pending"] = replace(pending, positive=move(pending.positive), negative=move(pending.negative),
+                                         reach=move(pending.reach))
+        if circuit["momentum"] is not None:
+            circuit["momentum"] = {name: move(values) for name, values in circuit["momentum"].items()}
+        self.circuit.load_state_dict(circuit)
         self.step = snapshot["next_step"]
         torch.set_rng_state(snapshot["torch_rng"])
-        if snapshot["cuda_rng"] is not None:
+        if self.model.device.type == "cuda" and snapshot["cuda_rng"] is not None:
             torch.cuda.set_rng_state_all(snapshot["cuda_rng"])
         return snapshot["loader"]
