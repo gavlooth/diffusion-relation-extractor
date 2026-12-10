@@ -93,7 +93,7 @@ def test_readout_parameters_and_memory_have_correct_gradients(kind):
         for name, value in parameters.items():
             own[name] = values[first:first + value.numel()].reshape(value.shape)
             first += value.numel()
-        args = (memory, [.7, .4], scalars) if kind is LevelClock else (memory, scalars)
+        args = (memory, [.7, .4], scalars, [3, 3]) if kind is LevelClock else (memory, scalars)
         return functional_call(head, own, args)
 
     assert_gradients(run, flat, torch.randn(2, 3, dtype=torch.double))
@@ -107,7 +107,7 @@ def test_learned_levels_are_strict_even_at_saturated_outputs_and_after_many_call
             clock.readout.output.weight.zero_()
             clock.readout.output.bias.fill_(bias)
         levels = torch.tensor([1., math.ldexp(1., -320)], dtype=torch.double)
-        next_levels = clock(memory, levels, torch.zeros(2, len(DECISION_SCALARS)))
+        next_levels = clock(memory, levels, torch.zeros(2, len(DECISION_SCALARS)), [320, 320])
         assert ((next_levels > 0) & (next_levels < levels)).all()
 
 
@@ -118,7 +118,8 @@ def test_readouts_do_not_mix_documents_or_trajectories():
     changed = memory.clone()
     changed[0] += torch.arange(7)
     scalars = torch.randn(3, len(DECISION_SCALARS))
-    torch.testing.assert_close(clock(memory, [.8, .6, .4], scalars)[1:], clock(changed, [.8, .6, .4], scalars)[1:])
+    torch.testing.assert_close(clock(memory, [.8, .6, .4], scalars, [3]*3)[1:],
+                               clock(changed, [.8, .6, .4], scalars, [3]*3)[1:])
     torch.testing.assert_close(stop(memory, scalars)[1:], stop(changed, scalars)[1:])
     torch.testing.assert_close(stop(memory, scalars)[2:], stop(memory[2:], scalars[2:]))
 
@@ -148,7 +149,7 @@ def test_unknown_documents_have_no_decision_loss_and_memory_keeps_its_gradient()
     memory = torch.randn(2, 4, requires_grad=True)
     scalars = torch.randn(2, len(DECISION_SCALARS))
     clock, stop = LevelClock(4), TrajectoryStop(4)
-    prepared = SimpleNamespace(next_levels=clock(memory, [.8, .6], scalars),
+    prepared = SimpleNamespace(next_levels=clock(memory, [.8, .6], scalars, [3, 3]),
                                stop_logits=stop(memory, scalars))
     labels = [ClockLabel(.3, 2, 5, (5,)), None]
     stops = [stop_label(finish=[], continued=[], facts=[fact()], no_relation=0, fully_labelled=True), None]
@@ -159,3 +160,34 @@ def test_unknown_documents_have_no_decision_loss_and_memory_keeps_its_gradient()
     assert clock.readout.output.weight.grad.abs().sum() > 0
     assert stop.readout.output.weight.grad.abs().sum() > 0
     assert loss['clock_labelled'] == loss['stop_labelled'] == 1
+
+
+def test_shared_reverse_call_reads_the_learned_clock_and_last_call_choice():
+    model, process = small_process(23)
+    process.max_calls = 3
+    with torch.no_grad():
+        model.level_clock.readout.output.weight.zero_()
+        model.level_clock.readout.output.bias.fill_(math.log(3))
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(1)
+        finish = process.prepare_call()
+        assert finish.births[0].last and finish.births[0].newborn_count == 0
+        assert finish.decisions[0].next_level == pytest.approx(.25)
+        model.trajectory_stop.readout.output.bias.fill_(-1)
+        ordinary = process.prepare_call()
+        assert not ordinary.births[0].last
+        assert ordinary.decisions[0].next_level == pytest.approx(.25)
+    assert process.calls == [0] and process.levels == [1.]
+
+
+def test_saturated_clock_keeps_a_strict_grid_through_the_machine_call_allowance():
+    clock = LevelClock(3)
+    with torch.no_grad():
+        clock.readout.output.weight.zero_()
+        clock.readout.output.bias.fill_(1e6)
+        memory, scalars = torch.zeros(1, 3), torch.zeros(1, len(DECISION_SCALARS))
+        current = torch.ones(1, dtype=torch.double)
+        for remaining in range(320, 0, -1):
+            successor = clock(memory, current, scalars, [remaining])
+            assert 0 < float(successor) < float(current)
+            current = successor

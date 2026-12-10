@@ -21,8 +21,11 @@ class LevelClock(nn.Module):
         # The operational call allowance can take the grid below FP32's range.
         return torch.sigmoid(-logits.double())
 
-    def forward(self, memory, levels, scalars):
+    def forward(self, memory, levels, scalars, remaining_calls):
         current = torch.as_tensor(levels, dtype=torch.float64, device=memory.device)
         zero = torch.zeros_like(current)
-        return (current * self.ratio(memory, scalars)).clamp(min=torch.nextafter(zero, current),
-                                                            max=torch.nextafter(current, zero))
+        remaining = torch.as_tensor(remaining_calls, dtype=torch.float64, device=memory.device)
+        # Reserve one representable decrement for every remaining machine call,
+        # plus a positive successor for terminal rows read beside active rows.
+        least = torch.nextafter(zero, current) * (remaining + 1).clamp_min(1)
+        return (current * self.ratio(memory, scalars)).clamp(min=least, max=torch.nextafter(current, zero))

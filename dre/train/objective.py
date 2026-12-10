@@ -26,6 +26,7 @@ from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.layout import BatchLayout
 from dre.train.corruption import draw_corruption, forward_extra_weight, own_probability
 from dre.train.keep import label_call, replay_keep_loss
+from dre.train.labels_clock import clock_stop_loss, clock_stop_targets
 from dre.train.loss import LossTerms, count_loss, event_loss, flow_update, role_pointer_loss
 from dre.train.targets import absent_sets, content_target, forward_target, gold_facts, placed_facts
 
@@ -347,7 +348,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         draw = draws[row]
         process.contexts[row] = CountContext()
         process.document_memory[row] = model.document_memory.initial(1, model.device)[0].detach()
-        process.levels[row], process.calls[row], process.after_nothing[row] = draw.level, 0, False
+        process.levels[row], process.calls[row] = draw.level, 0
+        process.previous_actions[row] = [0, 0, 0]
         for slot, survivor in enumerate(draw.survivors):
             relation, *points = facts[row][survivor.fact].assignment(survivor.alias)
             clean = [relation] + [alias[row][point.token][point.byte] for point in points]
@@ -377,6 +379,9 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     labels = count.new_tensor([previous + int(target is not None)
                                for previous, target in zip(historical_labels, count_targets, strict=True)])
     count = count / labels.clamp_min(1)
+    with profile("clock_stop_labels"):
+        clock_labels, stop_labels = clock_stop_targets(process, pre, facts, draws, selected)
+    decision_losses = clock_stop_loss(pre, levels, clock_labels, stop_labels)
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
     openings = [after - start for after, start in zip(process.counts, before, strict=True)]
@@ -428,8 +433,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     with profile("keep_replay"):
         keep = replay_keep_loss(model.keep, trajectories)
     terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role)
-    # The keep loss is a mean over its own labels and stays outside the reported objective.
-    loss = terms.total(len(documents)) + keep["keep"]
+    # Auxiliary decisions use means over their own fixed labels, separate from the denoising report.
+    loss = terms.total(len(documents)) + keep["keep"] + decision_losses["level_clock"] + decision_losses["trajectory_stop"]
     if not torch.isfinite(loss):
         raise FloatingPointError(f"non-finite objective: {terms.report()}")
     partial = [row for row in rows if not selected[row].fully_labelled]
@@ -452,5 +457,12 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "role_targets": 2 * sum(fact is not None for placed in placements for fact in placed),
         "keep_loss_sum": float((keep["keep_fields"] + keep["keep_sets"] + keep["keep_reopen"]).detach()),
         "keep_labelled": keep["keep_labelled"],
+        "level_clock_loss": float(decision_losses["level_clock"].detach()),
+        "trajectory_stop_loss": float(decision_losses["trajectory_stop"].detach()),
+        "clock_labelled": decision_losses["clock_labelled"], "stop_labelled": decision_losses["stop_labelled"],
+        "stop_right_added": sum(len(label.added) for label in stop_labels if label is not None),
+        "stop_right_lost": sum(len(label.lost) for label in stop_labels if label is not None),
+        "stop_false_added": sum(len(label.false_added) for label in stop_labels if label is not None),
+        "stop_false_removed": sum(len(label.false_removed) for label in stop_labels if label is not None),
     }
     return BatchObjective(loss, terms, keep, event, frame.circuit, scored, metrics)

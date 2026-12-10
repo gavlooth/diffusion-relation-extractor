@@ -17,13 +17,6 @@ class OpeningDecision:
     next_level: float
 
 
-def next_noise_level(*, level: float, openings: int, expected_missing: float, n_hat: int) -> float:
-    # Hand-made rule to be replaced later: halving or the larger count-derived step (R26).
-    if openings > 0 and expected_missing > n_hat + 1:
-        return max(level * (1 - openings / expected_missing), level / 2)
-    return level / 2
-
-
 def opening_decision(*, probabilities, existing_slots: int, max_slots: int,
                      level: float, next_level: float) -> OpeningDecision:
     """The count network's legal integer mode, with smallest-count tie breaking.
@@ -41,16 +34,6 @@ def opening_decision(*, probabilities, existing_slots: int, max_slots: int,
     expected_missing = sum(m * p for m, p in enumerate(probabilities))
     openings = max(range(len(probabilities)), key=probabilities.__getitem__)
     return OpeningDecision(expected_missing, openings, next_level)
-
-
-def stops(*, after_nothing_added: bool, openings: int, has_hidden: bool) -> bool:
-    # Hand-made rule to be replaced later: an unproductive call is followed by the last call (H167).
-    return after_nothing_added or (openings == 0 and not has_hidden)
-
-
-def added_nothing(*, openings: int, committed_fields: int, accepted_revisions: int) -> bool:
-    # Hand-made rule to be replaced later: reopening alone is not progress in the trained stop (H167).
-    return openings == 0 and committed_fields == 0 and accepted_revisions == 0
 
 
 @dataclass(frozen=True)

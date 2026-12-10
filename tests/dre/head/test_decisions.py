@@ -21,9 +21,9 @@ from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, k
                            keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
                            keep_target, marginal_summaries, others_mean, reopen_target,
                            right_together, set_loss, slots_that_can_close)
-from dre.head.rules import (HeldScope, accepts_retry, added_nothing, held_scope_log_probabilities,
+from dre.head.rules import (HeldScope, accepts_retry, held_scope_log_probabilities,
                             held_scopes, joint_log_probabilities, opening_decision, reopened_fields,
-                            retry_held_values, select_held_scope, slot_birth_plan, stops)
+                            retry_held_values, select_held_scope, slot_birth_plan)
 from dre.testing.gradients import assert_gradients
 
 
@@ -256,7 +256,6 @@ def test_last_call_and_ceiling_are_distinct_and_retry_requires_real_improvement(
     assert decision.next_level == .5
     assert slot_birth_plan(existing_slots=0, decision=decision, last=False, at_call_cap=True).newborn_count == 3
     assert slot_birth_plan(existing_slots=0, decision=decision, last=True, at_call_cap=True).newborn_count == 0
-    assert stops(after_nothing_added=True, openings=1, has_hidden=True)
     assert accepts_retry(old_log_probability=-math.inf, proposed_log_probability=-2, same_event=False, log_normaliser=-3, slots=2)
     assert not accepts_retry(old_log_probability=-2, proposed_log_probability=-2+1e-8, same_event=False, log_normaliser=-3, slots=2)
     assert reopened_fields(logits=[1]*5, reopenable=[True]*5, last=True) == [False]*5
