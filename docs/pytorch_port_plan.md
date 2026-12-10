@@ -92,7 +92,7 @@ Each step ends with a check that is written down before the step starts.
    - where it comes cheaply: inputs and outputs of the encoder blocks and of one denoiser call on the three documents, in 32-bit, for the sanity checks; the hand-made rules' decisions per call, as labels for the first fits of parts 1 to 5.
 1. **Skeleton.** Package layout, environment (`uv`), the harness that compares a part with its reference, the gradient-check harness. A first real tensor job on the dgx GPU.
 2. **Data.** Reader, tokenizer, batches. Check: equal tokens and equal batches on the hardest-batch lists. Done 2026-12-10: token ids equal on 1,960 documents of all 49 training files; the first 20 batches after 12400, 316 logged updates of the run and the hardest batches hold the same documents in the same rows. SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one tie differently).
-3. **Encoder, kind A.** One part at a time. Check at the end: with the weights of 12400 loaded, the three encoder outputs the head reads are close to Rust's on the three documents; the difference is reported. Done 2026-12-10: every block and the three outputs agree with the Rust recording to about one part in a million (32-bit rounding), on three documents one per row and on two documents packed in one row (`python -m dre.testing.encoder_report`).
+3. **Encoder, kind A.** One part at a time. Check at the end: with the weights of 12400 loaded, the three encoder outputs the head reads are close to Rust's on the three documents; the difference is reported. Done 2026-12-10: every block and the three outputs agree with the Rust recording to about one part in a million (32-bit rounding), on three documents one per row and on two documents packed in one row (`python -m dre.testing.encoder_report`). Whole encoder on the GPU, 84,665,520 parameters, forward and backward: 2.7 s at 16 rows of 512 tokens and 4.6 s at 2 rows of 4,096, peak 13.4 GiB.
 4. **Circuit.** In parallel with step 3. Cost timing comes first.
 5. **Head, kind A.** Check: its own tests; one denoiser call on a recorded state is close to Rust's.
 6. **Extraction.** Check: the three documents give a result in the region of Rust's, with first-call and last-call numbers side by side. Then, on the same three documents, one extraction per kind of encoder block with that kind's output switched off, to show how much the trained model leans on each kind (owner, 2026-12-10, on the MLP blocks: "you have to evaluate that").
@@ -100,13 +100,13 @@ Each step ends with a check that is written down before the step starts.
 8. **The changes, one at a time.** Each is its own ledger entry with one critic pass and its cost timed first:
    1. Grassmann in the encoder (after open point 1 is settled).
    2. N-gram memory in the paper's form: the gram ending at each token, and a position without a complete gram still reads the biases. Built and tested (commit `1d635a94`, reverted by `5985ed43` to keep the warm start); with the weights of 12400 it moves the encoder's final output by up to 47% of its largest value, so it is a change to measure, not a detail of the port.
-   2. Field query (H174).
-   3. Linker inputs (H176).
-   4. Part 1: a memory per document and trajectory that the count is read from (draft H177). Deletes the carried measures of the previous call and the eight change inputs.
-   5. Part 2: how many slots to open, as an output of that memory. Deletes the cut at half the best expected F1 and the plus-one cap.
-   6. Part 3: the next noise level, as an output of that memory. Deletes the fixed halving.
-   7. Part 4: when the last call comes. Deletes the rule "a call that added nothing is followed by the last call".
-   8. Part 5: one learned choice of which held value to try again. Deletes the fixed ranking and the reopen output of 2026-12-09.
+   3. Field query (H174).
+   4. Linker inputs (H176).
+   5. Part 1: a memory per document and trajectory that the count is read from (draft H177). Deletes the carried measures of the previous call and the eight change inputs.
+   6. Part 2: how many slots to open, as an output of that memory. Deletes the cut at half the best expected F1 and the plus-one cap.
+   7. Part 3: the next noise level, as an output of that memory. Deletes the fixed halving.
+   8. Part 4: when the last call comes. Deletes the rule "a call that added nothing is followed by the last call".
+   9. Part 5: one learned choice of which held value to try again. Deletes the fixed ranking and the reopen output of 2026-12-09.
 9. **Training resumes**, from the weights of 12400, after a launch note.
 10. **Deletion.** `rust/`, the scripts and tools that serve only the Rust build, and the documents that describe it. Superseded text moves to the history section of `docs/references/soft_diffusion.md`. The kept snapshots stay.
 
