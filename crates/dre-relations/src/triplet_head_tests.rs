@@ -1504,6 +1504,30 @@ fn keep_scalars_read_each_kind_at_its_own_scale_cpu() {
     assert!(groups.windows(2).all(|pair|pair[0].1.end==pair[1].1.start));
 }
 
+/// The packed keep inputs follow the one layout (`keep_input_groups`): the host-packed scalar runs
+/// and the device's marginal summaries fill the scalar kinds in order, the level column is where
+/// `keep_slot_scalars` puts the call's next noise level, and the hidden width is recovered from
+/// the input width.
+#[test]
+fn packed_keep_columns_follow_the_input_layout_cpu() {
+    for hidden in [2,8,512] {
+        let groups=keep_input_groups(hidden);
+        let vectors=KEEP_VECTORS.len()*hidden;
+        let width=|range:&std::ops::Range<usize>|range.end-range.start;
+        let kinds=&groups[KEEP_VECTORS.len()..];
+        assert_eq!(groups[KEEP_VECTORS.len()].1.start,vectors);
+        assert_eq!(width(&kinds[0].1)+width(&kinds[1].1),KEEP_HOST_BEFORE,"flags and drawn log probabilities are packed on the host first");
+        assert_eq!(width(&kinds[2].1),KEEP_MARGINALS,"then the marginal summaries");
+        assert_eq!(width(&kinds[3].1)+width(&kinds[4].1),KEEP_HOST_AFTER,"then counts and joint evidence");
+        assert_eq!(keep_level_column(hidden),vectors+KEEP_HOST_BEFORE+KEEP_MARGINALS,"the level is the first host-packed column after the marginals");
+        assert_eq!(keep_input_hidden(keep_input_width(hidden)),hidden);
+    }
+    let slot=KeepSlotInput{owner:0,drawn:[3,0,1,2,4],next_level:0.125,held:[false;CHAIN_FIELDS],
+        offered:[None;CHAIN_FIELDS],previous:[0.0;CHAIN_FIELDS],duplicates:0,joint:None};
+    let (_,after)=keep_slot_scalars(&slot,false,[None,None],0);
+    assert_eq!(after[0],3.0f64.ln_1p() as f32,"the level column holds ln(1 + halvings)");
+}
+
 /// H170: the spans' product and absolute difference come from the normalised spans and are not
 /// normalised again; a row without both spans gives zeros.
 #[test]

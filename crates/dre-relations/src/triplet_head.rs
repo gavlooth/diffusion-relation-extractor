@@ -168,6 +168,12 @@ pub const KEEP_JOINT:usize=5;
 pub const KEEP_KINDS:[(&str,usize);5]=[("flags",KEEP_FLAGS),("drawn_log_probabilities",KEEP_DRAWN),
     ("marginal_summaries",KEEP_MARGINALS),("lengths_counts_level",KEEP_COUNTS),("joint_evidence",KEEP_JOINT)];
 pub const KEEP_SCALARS:usize=KEEP_FLAGS+KEEP_DRAWN+KEEP_MARGINALS+KEEP_COUNTS+KEEP_JOINT;
+/// The scalar kinds `keep_slot_scalars` packs on the host, before and after the marginal summaries
+/// read on the device: the flags and drawn log probabilities, then the counts and the joint evidence.
+pub const KEEP_HOST_BEFORE:usize=KEEP_FLAGS+KEEP_DRAWN;
+pub const KEEP_HOST_AFTER:usize=KEEP_COUNTS+KEEP_JOINT;
+/// The kind of `KEEP_KINDS` whose first column is the call's next noise level.
+const KEEP_LEVEL_KIND:usize=3;
 /// The column of the both-spans flag among the scalars.
 pub const KEEP_BOTH_SPANS:usize=3*CHAIN_FIELDS+1;
 /// The `hidden`-wide vector blocks of the keep inputs: the slot's final hidden state, the drawn
@@ -184,6 +190,13 @@ pub fn keep_input_groups(hidden:usize)->Vec<(&'static str,std::ops::Range<usize>
         (name,start-width..start)
     }).collect()
 }
+/// The hidden width of keep inputs `width` columns wide (the inverse of `keep_input_width`).
+pub fn keep_input_hidden(width:usize)->usize {
+    assert_eq!((width-KEEP_SCALARS)%KEEP_VECTORS.len(),0,"keep inputs of {width} columns");
+    (width-KEEP_SCALARS)/KEEP_VECTORS.len()
+}
+/// The column of the call's next noise level among keep inputs of hidden width `hidden`.
+pub fn keep_level_column(hidden:usize)->usize {keep_input_groups(hidden)[KEEP_VECTORS.len()+KEEP_LEVEL_KIND].1.start}
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
     #[config(default = "Precision::Fp32")] pub precision:Precision,
@@ -699,15 +712,15 @@ pub fn log_probability_pair(log:f64)->[f32;2] {
 }
 
 /// One slot's scalar inputs read on the host, through their fixed transforms: the flags and the
-/// drawn log probabilities (`KEEP_FLAGS + KEEP_DRAWN`), then the counts and the joint evidence
-/// (`KEEP_COUNTS + KEEP_JOINT`); the marginal summaries, between them in column order, are read on
-/// the device. `spans` are the drawn subject and object span lengths in tokens where drawn, and
-/// `distance` the tokens between them.
+/// drawn log probabilities (`KEEP_HOST_BEFORE`), then the counts and the joint evidence
+/// (`KEEP_HOST_AFTER`, the call's next noise level first: `keep_level_column`); the marginal
+/// summaries, between them in column order, are read on the device. `spans` are the drawn subject
+/// and object span lengths in tokens where drawn, and `distance` the tokens between them.
 pub fn keep_slot_scalars(slot:&KeepSlotInput,empty:bool,spans:[Option<usize>;2],distance:usize)
-    ->([f32;KEEP_FLAGS+KEEP_DRAWN],[f32;KEEP_COUNTS+KEEP_JOINT]) {
+    ->([f32;KEEP_HOST_BEFORE],[f32;KEEP_HOST_AFTER]) {
     let flag=|value:bool|if value {1.0f32} else {0.0};
     let ln_1p=|count:usize|(count as f32).ln_1p();
-    let mut first=[0.0f32;KEEP_FLAGS+KEEP_DRAWN];
+    let mut first=[0.0f32;KEEP_HOST_BEFORE];
     for field in 0..CHAIN_FIELDS {
         first[field]=flag(slot.held[field]);
         first[CHAIN_FIELDS+field]=flag(slot.offered[field].is_some());
@@ -807,7 +820,7 @@ pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor
     let size=|log:Tensor<2>|(log.abs()+1.0).log();
     let marginal=Tensor::cat(vec![(entropies+1.0).log(),largest.clone().exp(),size(largest),empty.clone().exp(),size(empty)],1);
     let tokens=|span:Option<(usize,TokenSpan)>|span.map(|(_,span)|span.len());
-    let (mut first,mut second)=(Vec::with_capacity(rows*(KEEP_FLAGS+KEEP_DRAWN)),Vec::with_capacity(rows*(KEEP_COUNTS+KEEP_JOINT)));
+    let (mut first,mut second)=(Vec::with_capacity(rows*KEEP_HOST_BEFORE),Vec::with_capacity(rows*KEEP_HOST_AFTER));
     for (slot,spans) in slots.iter().zip(&spans) {
         let distance=match (spans[0],spans[1]) {
             (Some((_,subject)),Some((_,object)))=>object.start.saturating_sub(subject.end).max(subject.start.saturating_sub(object.end)),
@@ -817,8 +830,9 @@ pub fn keep_inputs(step:&TripletStep,reference:&FieldReference,relations:&Tensor
         first.extend(flags);
         second.extend(counts);
     }
-    Ok(Tensor::cat(vec![states,relation,subject,object,float(first,[rows,KEEP_FLAGS+KEEP_DRAWN],&device),marginal,
-        float(second,[rows,KEEP_COUNTS+KEEP_JOINT],&device)],1))
+    // Column order: `KEEP_VECTORS`, then the scalar kinds of `KEEP_KINDS` (`keep_input_groups`).
+    Ok(Tensor::cat(vec![states,relation,subject,object,float(first,[rows,KEEP_HOST_BEFORE],&device),marginal,
+        float(second,[rows,KEEP_HOST_AFTER],&device)],1))
 }
 
 /// The log of the smallest positive `f32`: no positive `f32` probability lies below it.

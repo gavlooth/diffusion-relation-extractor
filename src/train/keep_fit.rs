@@ -24,7 +24,7 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
-use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KeepNetwork, keep_input_groups};
+use dre_relations::triplet_head::{KeepNetwork, keep_input_hidden, keep_level_column};
 use crate::RelationExtractor;
 use super::fit_documents::{append, fresh, load_examples, part_hashes, read_json, select, training_rows};
 use super::production_data::ProductionExample;
@@ -113,8 +113,7 @@ fn part_report(loss: Option<[f64; 3]>, states: &KeepExamples) -> Value {
         .map(|field| counts.labelled[field] as f64 / labelled as f64 * entropy(counts.right[field], counts.labelled[field]).unwrap_or(0.0)).sum::<f64>());
     let levels = (states.trajectories() > 0).then(|| {
         let width = states.calls(0)[0].inputs.dims()[1];
-        let level = keep_input_groups((width - KEEP_SCALARS) / KEEP_VECTORS.len()).into_iter()
-            .find(|(name, _)| *name == "lengths_counts_level").expect("the counts group").1.start;
+        let level = keep_level_column(keep_input_hidden(width));
         let mut levels = states.column(level);
         levels.sort_by(f32::total_cmp);
         (0..=10).map(|decile| levels[(decile * (levels.len() - 1)) / 10]).collect::<Vec<_>>()

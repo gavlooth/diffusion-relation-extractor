@@ -15,7 +15,7 @@ use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use dre_relations::chain_circuit::CHAIN_FIELDS;
-use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KEEP_WIDTH, KeepNetwork, keep_input_groups, keep_loss_term, others_mean};
+use dre_relations::triplet_head::{KEEP_WIDTH, KeepNetwork, keep_input_groups, keep_input_hidden, keep_loss_term, others_mean};
 use super::keep_fit::{Inputs, drawn, flag, inputs, microbatch_examples};
 use super::production_loop::KeepExamples;
 
@@ -57,7 +57,7 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
     let device = initial.device();
     let count = examples.trajectories();
     let width = examples.calls(0)[0].inputs.dims()[1];
-    let columns = keep_input_groups((width - KEEP_SCALARS) / KEEP_VECTORS.len());
+    let columns = keep_input_groups(keep_input_hidden(width));
     let state = columns.len();
     let (mut first, mut total) = (Vec::with_capacity(count), 0);
     for trajectory in 0..count {
@@ -218,7 +218,7 @@ fn attribution(examples: &KeepExamples, network: &KeepNetwork) -> Result<Value, 
     let count = examples.trajectories();
     if count < 2 { return Err("attribution needs at least two trajectories".into()); }
     let width = examples.calls(0)[0].inputs.dims()[1];
-    let names = groups((width - KEEP_SCALARS) / KEEP_VECTORS.len());
+    let names = groups(keep_input_hidden(width));
     let (size, all) = (names.len(), (1usize << names.len()) - 1);
     let everything = |_: usize, _: usize| true;
     let none = (0..count).collect::<Vec<_>>();
