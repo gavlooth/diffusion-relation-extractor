@@ -41,6 +41,9 @@ class PreparedCall:
     count_log_probabilities: torch.Tensor
     laws: object
     births: list
+    #: per row, the count law's opening decision and the rounded expected occupancy it read.
+    decisions: list
+    n_hats: list
 
 
 @dataclass
@@ -79,6 +82,10 @@ class StepResult:
     committed: int
     reopened: int
     accepted_revisions: int
+    #: the call's count decision (`OpeningDecision`) and rounded expected occupancy; the slots
+    #: before opening are `births.first_newborn_id`.
+    decision: object
+    n_hat: int
 
 
 class ReverseProcess:
@@ -144,7 +151,7 @@ class ReverseProcess:
         logs = self.model.count(inputs)
         probabilities = logs.detach().double().softmax(-1).cpu().tolist()
         values = self.state.values.tolist()
-        births = []
+        births, decisions, n_hats = [], [], []
         for row, (own, measured) in enumerate(zip(probabilities, measures, strict=True)):
             self.capacity_reached[row] |= self.counts[row] == self.max_slots
             n_hat = min(self.counts[row], math.floor(measured.answer_expected + .5))
@@ -153,12 +160,14 @@ class ReverseProcess:
             probability = [p / total for p in probability]
             decision = opening_decision(probabilities=probability, n_hat=n_hat, existing_slots=self.counts[row],
                                         max_slots=self.max_slots, level=self.levels[row])
+            decisions.append(decision)
+            n_hats.append(n_hat)
             has_hidden = any(value < 0 and not (field and slot[0] == self.model.no_relation)
                              for slot in values[row][:self.counts[row]] for field, value in enumerate(slot))
             last = stops(after_nothing_added=self.after_nothing[row], openings=decision.openings, has_hidden=has_hidden)
             births.append(slot_birth_plan(existing_slots=self.counts[row], decision=decision, last=last,
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
-        return PreparedCall(frame, inputs, measures, logs, laws, births)
+        return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, n_hats)
 
     @torch.no_grad()
     def apply_openings(self, prepared, *, soft_feedback=True, retry_rows=None):
@@ -374,7 +383,8 @@ class ReverseProcess:
             values[row].masked_fill_(reopened[row], -1)
             if not self.done[row]:
                 results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn[row], scores[row], frame,
-                    evidence, birth, examples, committed, int(reopened[row].sum()), self.accepted_revisions[row]))
+                    evidence, birth, examples, committed, int(reopened[row].sum()), self.accepted_revisions[row],
+                    prepared.decisions[row], prepared.n_hats[row]))
                 self.after_nothing[row] = added_nothing(openings=birth.newborn_count, committed_fields=committed,
                                                         accepted_revisions=self.accepted_revisions[row])
                 self.levels[row] = birth.next_level
