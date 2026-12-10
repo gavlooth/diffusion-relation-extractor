@@ -16,9 +16,11 @@ document with a half-sample symmetric extension, instead of the paper's circular
 a document edge and documents shorter than the filter work.
 """
 
+import functools
 import math
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from dre.layout import BatchLayout
@@ -60,46 +62,68 @@ def level_reach(dilation: int) -> tuple[int, int]:
     return left, span - left
 
 
-def tap_sources(layout: BatchLayout, levels: int) -> torch.Tensor:
-    """`[levels, taps, B * T]` row of the flat `[B * T, d]` batch that tap `k` of level `j` (dilation `2^j`)
-    reads for each output position.
+@functools.cache
+def reversed_smoothing_filter(dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    """`s` in reverse order, rounded once from the 64-bit values to `dtype`, as a convolution weight `[20]`."""
+    return torch.tensor(SMOOTHING_FILTER[::-1], dtype=torch.float64).to(device=device, dtype=dtype)
 
-    Inside a document of length `n` the offset `i` from its first position maps to `m = i mod 2n`, then
-    `m if m < n else 2n - 1 - m` (half-sample symmetric extension, repeated as often as a tap reaches).
-    A padding position is a document of length one and reads itself.
+
+def document_extensions(layout: BatchLayout, levels: int) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """Per level `j` (dilation `2^j`), the documents of the batch laid end to end, each extended by `left`
+    positions before and `right` after, and the way back to the batch.
+
+    Returns `[(extended, placed)]`:
+    - `extended [E]`: flat position `b * T + t` read at each position of the extended sequence. Inside a document
+      of length `n`, the offset `i` from its first position maps to `m = i mod 2n`, then `m if m < n else
+      2n - 1 - m` (half-sample symmetric extension, repeated as often as the reach needs).
+    - `placed [B * T]`: column of the smoothed sequence (length `E - left - right`) holding each position;
+      padding takes the zero column appended after it.
     """
-    batch, tokens = layout.doc_start.shape
-    start = layout.doc_start
-    # Padding has `doc_end = t - 1`, length 0, and becomes a length-one interval starting at itself.
-    length = (layout.doc_end - start + 1).clamp(min=1)
-    period = 2 * length
-    positions = torch.arange(tokens, device=start.device)
-    within = positions - start
-    first_row = torch.arange(batch, device=start.device).unsqueeze(1) * tokens + start
-    taps = torch.arange(len(SMOOTHING_FILTER), device=start.device).view(-1, 1, 1)
-    sources = []
+    lengths_on_host = [length for row in layout.documents_per_row for length in row]
+    device = layout.document_start.device
+    lengths = layout.document_end - layout.document_start + 1
+    first = layout.document_rows * layout.tokens + layout.document_start
+    document = layout.document_id.reshape(-1)
+    real = document >= 0
+    document = document.clamp(min=0)
+    position = layout.position_ids.reshape(-1)
+    documents = torch.arange(len(lengths_on_host), device=device)
+    extensions = []
     for level in range(levels):
-        dilation = 1 << level
-        _, right = level_reach(dilation)
-        folded = torch.remainder(within + right - taps * dilation, period)
-        reflected = torch.where(folded < length, folded, period - 1 - folded)
-        sources.append((first_row + reflected).reshape(len(SMOOTHING_FILTER), batch * tokens))
-    return torch.stack(sources)
+        left, right = level_reach(1 << level)
+        span = left + right
+        segment = lengths + span
+        segment_start = torch.cumsum(segment, 0) - segment
+        total = sum(lengths_on_host) + span * len(lengths_on_host)
+        owner = torch.repeat_interleave(documents, segment, output_size=total)
+        length = lengths[owner]
+        folded = torch.remainder(torch.arange(total, device=device) - segment_start[owner] - left, 2 * length)
+        extended = first[owner] + torch.where(folded < length, folded, 2 * length - 1 - folded)
+        placed = torch.where(real, segment_start[document] + position, total - span)
+        extensions.append((extended, placed))
+    return extensions
 
 
-def undecimated_bands(v: torch.Tensor, sources: torch.Tensor) -> list[torch.Tensor]:
-    """À trous decomposition of `v: [B, T, d]` into the `levels + 1` full-length bands `[A_J, D_J, …, D_1]`,
-    each `[B, T, d]`, with the tap rows of `tap_sources`. The bands add up to `v`."""
-    shape = v.shape
-    approximation = v.reshape(-1, shape[-1])
+def undecimated_bands(columns: torch.Tensor, layout: BatchLayout, levels: int) -> list[torch.Tensor]:
+    """À trous decomposition of `columns: [d, B * T]` (one column per position of the flat batch) into the
+    `levels + 1` full-length bands `[A_J, D_J, …, D_1]`, each `[d, B * T]`, smoothed inside each document.
+
+    Level `j` is `A_j[t] = Σ_k s[k] · A_{j-1}[t + right - k · 2^j]` over the symmetric extension, computed as a
+    cross-correlation with the reversed dilated filter (`docs/references/wavelet.md`, choice 2).
+    The bands add up to `columns`. At padding every `A_j` is 0 and `D_1` holds the input; Rust smooths a padding
+    position with itself instead, which differs only where the input at padding is not 0, never in the mixer.
+    """
+    channels = columns.shape[0]
+    weight = reversed_smoothing_filter(columns.dtype, columns.device).view(1, 1, -1).expand(channels, 1, -1)
+    approximation = columns
     details = []
-    for level_sources in sources:
-        smoothed = approximation.index_select(0, level_sources[0]) * SMOOTHING_FILTER[0]
-        for tap in range(1, len(SMOOTHING_FILTER)):
-            smoothed.add_(approximation.index_select(0, level_sources[tap]), alpha=SMOOTHING_FILTER[tap])
+    for level, (extended, placed) in enumerate(document_extensions(layout, levels)):
+        extended_columns = approximation.index_select(1, extended).unsqueeze(0)
+        smoothed = F.conv1d(extended_columns, weight, dilation=1 << level, groups=channels).squeeze(0)
+        smoothed = F.pad(smoothed, (0, 1)).index_select(1, placed)
         details.append(approximation - smoothed)
         approximation = smoothed
-    return [band.view(shape) for band in [approximation, *reversed(details)]]
+    return [approximation, *reversed(details)]
 
 
 class WaveletDyn(nn.Module):
@@ -162,8 +186,10 @@ class WaveletDyn(nn.Module):
     def forward(self, u: torch.Tensor, layout: BatchLayout) -> torch.Tensor:
         """Mixes `u: [B, T, width]` inside each document of `layout`; the output at padding is exactly 0."""
         batch, tokens, width = u.shape
+        positions = batch * tokens
         u = u.masked_fill(layout.invalid, 0.0)
-        bands = undecimated_bands(self.input(u), tap_sources(layout, self.levels))
-        gates = torch.sigmoid(self.gate(u)).view(batch, tokens, self.levels + 1, self.groups, 1)
-        mixed = sum(gates[:, :, band] * values.view(batch, tokens, self.groups, -1) for band, values in enumerate(bands))
-        return self.output(mixed.view(batch, tokens, width) * self.value(u))
+        bands = undecimated_bands(self.input(u).view(positions, width).t().contiguous(), layout, self.levels)
+        # [levels + 1, groups, 1, B * T]: one gate per band, group and position, over the group's channels.
+        gates = torch.sigmoid(self.gate(u)).view(positions, self.levels + 1, self.groups).permute(1, 2, 0).unsqueeze(2).contiguous()
+        mixed = sum(gates[band] * values.reshape(self.groups, -1, positions) for band, values in enumerate(bands))
+        return self.output(mixed.reshape(width, positions).t().reshape(batch, tokens, width) * self.value(u))

@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch.func import functional_call
 
-from dre.encoder.wavelet import SMOOTHING_FILTER, WaveletDyn, level_reach, tap_sources, undecimated_bands
+from dre.encoder.wavelet import SMOOTHING_FILTER, WaveletDyn, level_reach, undecimated_bands
 from dre.layout import BatchLayout
 from dre.testing.gradients import assert_gradients
 from dre.testing.reference import assert_matches, case, reference_dir, weights
@@ -22,14 +22,21 @@ def small_mixer(width=6, levels=3, groups=2, seed=0):
     return mixer
 
 
+def bands_of(v: torch.Tensor, layout: BatchLayout, levels: int) -> list[torch.Tensor]:
+    """`undecimated_bands` of `v: [B, T, d]`, each band back in `[B, T, d]`."""
+    columns = v.reshape(-1, v.shape[-1]).t()
+    return [band.t().reshape(v.shape) for band in undecimated_bands(columns, layout, levels)]
+
+
 def smoothed_by_extension(document: np.ndarray, dilation: int) -> np.ndarray:
-    """One level on one document `[n, d]`: numpy's symmetric padding, then a cross-correlation with the reversed
-    dilated filter (`docs/references/wavelet.md`, choices 1 and 2)."""
+    """One level on one document `[n, d]`: numpy's symmetric padding, then the taps as Rust's `tap_sources` places
+    them, tap `k` reading `t + right - k * dilation` (`docs/references/wavelet.md`, choices 1 and 2)."""
     left, right = level_reach(dilation)
     extended = np.pad(document, ((left, right), (0, 0)), mode="symmetric")
-    reversed_filter = SMOOTHING_FILTER[::-1]
     length = document.shape[0]
-    return sum(tap * extended[m * dilation : m * dilation + length] for m, tap in enumerate(reversed_filter))
+    # Position `p` of the document sits at `p + left` of `extended`.
+    reads = [left + right - k * dilation for k in range(len(SMOOTHING_FILTER))]
+    return sum(tap * extended[read : read + length] for tap, read in zip(SMOOTHING_FILTER, reads))
 
 
 def test_bands_equal_symmetric_extension_and_convolution_inside_each_document():
@@ -39,7 +46,7 @@ def test_bands_equal_symmetric_extension_and_convolution_inside_each_document():
     levels = 4
     torch.manual_seed(1)
     v = torch.randn(3, 45, 2, dtype=torch.float64)
-    bands = undecimated_bands(v, tap_sources(layout, levels))
+    bands = bands_of(v, layout, levels)
 
     for row, lengths in enumerate(documents):
         first = 0
@@ -60,7 +67,7 @@ def test_a_constant_document_has_only_the_coarse_band_and_the_bands_add_up_to_th
     layout = BatchLayout.packed([[5, 30], [12]], tokens=36)
     v = torch.randn(2, 36, 3, dtype=torch.float64)
     v[0, 5:35] = 2.5
-    bands = undecimated_bands(v, tap_sources(layout, 4))
+    bands = bands_of(v, layout, 4)
 
     torch.testing.assert_close(bands[0][0, 5:35], torch.full((30, 3), 2.5, dtype=torch.float64), rtol=0, atol=1e-13)
     for detail in bands[1:]:
@@ -73,7 +80,7 @@ def test_coarse_band_of_an_impulse_spans_the_four_level_support():
     layout = BatchLayout.packed([[700]], tokens=700)
     v = torch.zeros(1, 700, 1, dtype=torch.float64)
     v[0, 350] = 1.0
-    coarse = undecimated_bands(v, tap_sources(layout, 4))[0][0, :, 0]
+    coarse = bands_of(v, layout, 4)[0][0, :, 0]
     reached = (coarse != 0).nonzero().squeeze(1)
     assert reached.max().item() - reached.min().item() + 1 == 286
 
