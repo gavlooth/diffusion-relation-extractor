@@ -10,29 +10,22 @@
 // endpoints was completed on the last call.
 //
 // Usage: bun last-call-facts.mjs TRACE_LOG PROPOSED_TUPLES_JSON REFERENCE_JSON RELATIONS_JSON LABELS_JSON
-import { createReadStream, readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
+import { ALL_HELD, agrees, loadReference, revealCalls } from './trace-reference.mjs';
 
 const [trace, tuplesPath, referencePath, relationsPath, labelsPath] = process.argv.slice(2);
 if (!labelsPath) throw Error('usage: last-call-facts.mjs TRACE_LOG PROPOSED_TUPLES_JSON REFERENCE_JSON RELATIONS_JSON LABELS_JSON');
-const documents = new Map(JSON.parse(readFileSync(referencePath, 'utf8')).map(document => [document.id, document]));
-const canonical = JSON.parse(readFileSync(relationsPath, 'utf8'));
-const labels = JSON.parse(readFileSync(labelsPath, 'utf8'));
-const sideAgrees = (mentions, start, end) => mentions.some(([a, b]) => a === start && b === end);
-const right = (document, relation, bytes) => {
-  const name = labels[relation];
-  if (name === 'NO_RELATION') return false;
-  const label = canonical[name] ?? name;
-  return document.gold.some(([subject, object, predicate]) => predicate === label
-    && sideAgrees(document.names[subject], bytes[0], bytes[1]) && sideAgrees(document.names[object], bytes[2], bytes[3]));
-};
+const { documents, canonical, labels, relationName } = loadReference(referencePath, relationsPath, labelsPath);
+// A final fact is right when all its fields, both endpoints included, match one labelled fact.
+const right = (document, relation, bytes) =>
+  labels[relation] !== 'NO_RELATION' && agrees(document, relationName(relation), bytes, ALL_HELD);
 const trajectories = new Map();
-for await (const line of createInterface({ input: createReadStream(trace), crlfDelay: Infinity })) {
-  if (!line.includes('"kind":"reveal_call"')) continue;
-  const call = JSON.parse(line);
+for await (const call of revealCalls(trace)) {
   const key = `${call.document}\u0000${call.trajectory}`;
   if (!trajectories.has(key)) trajectories.set(key, { document: call.document, slots: new Map(), ended: false });
   const state = trajectories.get(key);
+  // Remasked and reopened fields leave before the call's keeps here (held-fit.mjs applies reopening
+  // after them); only the final values and the call that completed a slot are judged below.
   for (const [slot, field] of [...call.remasked ?? [], ...call.reopened ?? []]) state.slots.get(slot) && (state.slots.get(slot).held[field] = false);
   for (const kept of call.kept_slots) {
     // A slot kept on the last call was completed there; the last call is the trajectory's final call.
@@ -50,7 +43,7 @@ for (const state of trajectories.values()) {
     const group = slot.last ? groups.last_call : groups.ordinary_only;
     const isRight = right(document, slot.relation, slot.bytes);
     group.facts++; group.right += Number(isRight);
-    const key = `${canonical[labels[slot.relation]] ?? labels[slot.relation]}|${slot.bytes.join(',')}`;
+    const key = `${relationName(slot.relation)}|${slot.bytes.join(',')}`;
     if (!finalByDocument.has(state.document)) finalByDocument.set(state.document, new Map());
     const seen = finalByDocument.get(state.document);
     seen.set(key, { lastOnly: (seen.get(key)?.lastOnly ?? true) && slot.last, raw: labels[slot.relation] });

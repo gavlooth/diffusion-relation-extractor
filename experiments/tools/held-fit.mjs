@@ -13,34 +13,22 @@
 //
 // Usage: bun experiments/tools/held-fit.mjs TRACE_LOG REFERENCE_JSON RELATIONS_JSON LABELS_JSON
 //   (the reference files of kept-fields.mjs)
-import { createReadStream, readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { agrees, loadReference, revealCalls } from './trace-reference.mjs';
 
 const [trace, referencePath, relationsPath, labelsPath] = process.argv.slice(2);
 if (!labelsPath) throw Error('usage: held-fit.mjs TRACE_LOG REFERENCE_JSON RELATIONS_JSON LABELS_JSON');
-const documents = new Map(JSON.parse(readFileSync(referencePath, 'utf8')).map(document => [document.id, document]));
-const canonical = JSON.parse(readFileSync(relationsPath, 'utf8'));
-const labels = JSON.parse(readFileSync(labelsPath, 'utf8'));
+const { documents, labels, relationName } = loadReference(referencePath, relationsPath, labelsPath);
 
-const sideAgrees = (mentions, start, end, hasStart, hasEnd) => !hasStart && !hasEnd ||
-  mentions.some(([a, b]) => (!hasStart || a === start) && (!hasEnd || b === end));
-const agrees = (document, relation, bytes, held) => document.gold.some(([subject, object, predicate]) =>
-  (!held[0] || relation === predicate) &&
-  sideAgrees(document.names[subject], bytes[0], bytes[1], held[1], held[2]) &&
-  sideAgrees(document.names[object], bytes[2], bytes[3], held[3], held[4]));
 const fits = (document, slot) => {
-  const name = labels[slot.relation];
   // A held EMPTY relation fits no fact (a closed slot is not a fact).
-  if (slot.held[0] && name === 'NO_RELATION') return false;
-  return agrees(document, canonical[name] ?? name, slot.bytes, slot.held);
+  if (slot.held[0] && labels[slot.relation] === 'NO_RELATION') return false;
+  return agrees(document, relationName(slot.relation), slot.bytes, slot.held);
 };
 const value = (slot, field) => field === 0 ? slot.relation : slot.bytes[field - 1];
 
 const trajectories = new Map();
 const reopened = { fields: 0, on_values_fitting_no_fact: 0, came_back: 0, came_back_different: 0, came_back_different_and_right: 0 };
-for await (const line of createInterface({ input: createReadStream(trace), crlfDelay: Infinity })) {
-  if (!line.includes('"kind":"reveal_call"')) continue;
-  const call = JSON.parse(line);
+for await (const call of revealCalls(trace)) {
   const document = documents.get(call.document);
   if (!document) throw Error(`no reference for ${call.document}`);
   const key = `${call.document}\u0000${call.trajectory}`;
@@ -69,6 +57,9 @@ for await (const line of createInterface({ input: createReadStream(trace), crlfD
       state.pending.delete(at);
     }
   }
+  // A call's reopened fields leave at its end, after its keeps (H172), which is when this tool
+  // judges the values they sat on. last-call-facts.mjs drops them before the keeps: it judges only a
+  // slot's final values and the call that completed it, which the held flags do not change.
   const before = new Map((call.reopened_slots ?? []).map(slot => [slot.slot, slot]));
   for (const [slot, field] of call.reopened ?? []) {
     const values = before.get(slot);

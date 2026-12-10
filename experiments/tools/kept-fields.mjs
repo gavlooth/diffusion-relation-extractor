@@ -26,21 +26,11 @@
 //   REFERENCE_JSON  [{id, gold: [[subject, object, relation name]], names: {entity: [[start, end]]}}]
 //   RELATIONS_JSON  label name -> canonical relation name
 //   LABELS_JSON     label index -> label name
-import { createReadStream, readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { agrees, loadReference, revealCalls } from './trace-reference.mjs';
 
 const [trace, referencePath, relationsPath, labelsPath] = process.argv.slice(2);
 if (!labelsPath) throw Error('usage: kept-fields.mjs TRACE_LOG REFERENCE_JSON RELATIONS_JSON LABELS_JSON');
-const documents = new Map(JSON.parse(readFileSync(referencePath, 'utf8')).map(document => [document.id, document]));
-const canonical = JSON.parse(readFileSync(relationsPath, 'utf8'));
-const labels = JSON.parse(readFileSync(labelsPath, 'utf8'));
-
-const sideAgrees = (mentions, start, end, hasStart, hasEnd) => !hasStart && !hasEnd ||
-  mentions.some(([a, b]) => (!hasStart || a === start) && (!hasEnd || b === end));
-const agrees = (document, relation, bytes, held) => document.gold.some(([subject, object, predicate]) =>
-  (!held[0] || relation === predicate) &&
-  sideAgrees(document.names[subject], bytes[0], bytes[1], held[1], held[2]) &&
-  sideAgrees(document.names[object], bytes[2], bytes[3], held[3], held[4]));
+const { documents, labels, relationName } = loadReference(referencePath, relationsPath, labelsPath);
 
 const ordinary = { calls: 0, offered: 0, deferred: 0, kept: 0, calls_keeping_nothing: 0, calls_adding_nothing: 0,
   sets: 0, sets_right: 0, sets_wrong: 0, sets_wrong_with_a_right_part: 0, sets_empty: 0, fields_right: 0, fields_wrong: 0, fields_empty: 0 };
@@ -53,9 +43,7 @@ const trajectories = new Set();
 const byTrajectory = new Map();
 const byDocument = new Map();
 const tally = (map, key) => { if (!map.has(key)) map.set(key, { right: 0, wrong: 0 }); return map.get(key); };
-for await (const line of createInterface({ input: createReadStream(trace), crlfDelay: Infinity })) {
-  if (!line.includes('"kind":"reveal_call"')) continue;
-  const call = JSON.parse(line);
+for await (const call of revealCalls(trace)) {
   trajectories.add(`${call.document}\u0000${call.trajectory}`);
   if (call.last) {
     last.calls++; last.offered += call.offered; last.kept += call.kept;
@@ -75,15 +63,15 @@ for await (const line of createInterface({ input: createReadStream(trace), crlfD
     if (kept === 0) continue;
     setSizes[kept] = (setSizes[kept] ?? 0) + 1;
     ordinary.sets++;
-    const name = labels[slot.relation];
-    if (name === 'NO_RELATION') { ordinary.sets_empty++; ordinary.fields_empty += kept; continue; }
-    const right = agrees(document, canonical[name] ?? name, slot.bytes, slot.held);
+    if (labels[slot.relation] === 'NO_RELATION') { ordinary.sets_empty++; ordinary.fields_empty += kept; continue; }
+    const relation = relationName(slot.relation);
+    const right = agrees(document, relation, slot.bytes, slot.held);
     if (right) { ordinary.sets_right++; ordinary.fields_right += kept; setSizesRight[kept] = (setSizesRight[kept] ?? 0) + 1; }
     else {
       ordinary.sets_wrong++; ordinary.fields_wrong += kept;
       const before = slot.held.map((held, field) => held && !fields.includes(field));
       const partRight = Array.from({ length: (1 << kept) - 2 }, (_, index) => index + 1).some(mask =>
-        agrees(document, canonical[name] ?? name, slot.bytes, before.map((held, field) =>
+        agrees(document, relation, slot.bytes, before.map((held, field) =>
           held || fields.some((keptField, at) => keptField === field && mask >> at & 1))));
       ordinary.sets_wrong_with_a_right_part += Number(partRight);
     }
