@@ -1,4 +1,4 @@
-"""Learned field keeps and reopening, as trained in H168–H172.
+"""Learned field keeps, with one recurrent slot memory.
 
 Architectural deviation from S2 Algorithm 3: a recurrent network and a learned
 set check replace the paper's fixed dependence cut. Its state never enters the
@@ -58,7 +58,6 @@ def others_mean(states: torch.Tensor, groups: torch.Tensor) -> torch.Tensor:
 @dataclass
 class KeepStep:
     logits: torch.Tensor
-    reopen: torch.Tensor
     state: torch.Tensor
     decided: torch.Tensor
 
@@ -91,8 +90,7 @@ class KeepNetwork(nn.Module):
         self.set_check_first = nn.Linear(width + 5, width)
         self.set_check_second = nn.Linear(width, width)
         self.set_check_output = nn.Linear(width, 1)
-        self.reopen_output = nn.Linear(width, 5)
-        for layer in (self.decision_output, self.set_check_output, self.reopen_output):
+        for layer in (self.decision_output, self.set_check_output):
             nn.init.zeros_(layer.weight)
             nn.init.zeros_(layer.bias)
 
@@ -114,7 +112,7 @@ class KeepNetwork(nn.Module):
         state = self.memory(digest, previous)
         decision = torch.cat((state, others_mean(previous, groups), digest), -1)
         decided = F.gelu(self.decision_second(F.gelu(self.decision_first(decision))))
-        return KeepStep(self.decision_output(decided), self.reopen_output(decided), state, decided)
+        return KeepStep(self.decision_output(decided), state, decided)
 
     def check_sets(self, read: KeepStep, rows: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
         features = torch.cat((read.decided[rows], masks.to(read.decided.dtype)), -1)
@@ -248,26 +246,6 @@ def keep_target(right: int, alone) -> tuple[int, bool]:
     return target, len(legal) > 1
 
 
-def reopen_target(held, facts, reopenable: int, no_relation: int, facts_fit: bool):
-    """The smallest set of held fields, then the smaller mask, whose removal leaves values that
-    agree with one fact; None when no set within `reopenable` does (`reopen_target`).
-
-    Per fact and role, an alias needs exactly the held fields it disagrees with removed, so the
-    answer is the least union of a relation part, a subject alias's part and an object alias's part.
-    """
-    if held[0] == no_relation:
-        return 0 if facts_fit else reopenable
-    best = None
-    for fact in facts:
-        relation = 0 if held[0] in (None, fact.label) else 1
-        subjects, objects = ({sum(1 << f for f, value in zip(fields, pair) if held[f] is not None and held[f] != value)
-                              for pair in aliases} for fields, aliases in (((1, 2), fact.subjects), ((3, 4), fact.objects)))
-        for subject in subjects:
-            for object_ in objects:
-                mask = relation | subject | object_
-                if not mask & ~reopenable and (best is None or (mask.bit_count(), mask) < best):
-                    best = (mask.bit_count(), mask)
-    return None if best is None else best[1]
 
 
 def log_probability_pair(log):

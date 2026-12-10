@@ -1,8 +1,8 @@
 """The trained two-pass reverse call, shared by extraction and own-state training.
 
-Held predictions can be revised by the circuit's retry and the keep network's
-reopening. A draw itself never overwrites a held or supplied field. Hidden
-fields read the full previous circuit law through S1 soft masks (D2, D3, D5).
+Held predictions can be revised by one learned pre-draw choice. The circuit
+draws replacements and compares their probabilities. Hidden fields read the
+full previous circuit law through S1 soft masks (D2, D3, D5).
 """
 
 from collections import Counter
@@ -18,7 +18,8 @@ from dre.circuit.queries import (SlotQuery, condition_pass, proposal_event,
                                  proposal_log_probabilities, slot_queries)
 from dre.head.count import CountContext
 from dre.head.keep import keep_inputs, keep_slot_scalars, marginal_summaries, pool_spans
-from dre.head.rules import (added_nothing, held_scopes, opening_decision, retry_held_values,
+from dre.head.revision import chosen_scopes, revision_inputs
+from dre.head.rules import (added_nothing, opening_decision, retry_held_values,
                             slot_birth_plan, stops)
 from dre.head.state import FieldState, SlotLayout, SoftMask
 
@@ -57,7 +58,6 @@ class KeepExamples:
     drawn: list[list[int]]
     alone: list[list[float | None]]
     offered: torch.Tensor
-    reopenable: torch.Tensor
     supplied: list[list[bool]]
 
     @property
@@ -80,7 +80,6 @@ class StepResult:
     births: object
     keep: KeepExamples | None
     committed: int
-    reopened: int
     accepted_revisions: int
     #: the call's count decision (`OpeningDecision`) and rounded expected occupancy; the slots
     #: before opening are `births.first_newborn_id`.
@@ -119,6 +118,10 @@ class ReverseProcess:
         self.keep_memory = encoded.h_final.new_zeros(self.rows, 0, model.keep.width)
         self.keep_fresh = torch.ones(self.rows, 0, dtype=torch.bool, device=model.device)
         self.keep_decisions = encoded.h_final.new_zeros(self.rows, 0, 5)
+        self.retry_values = self.state.values.clone()
+        self.retry_fields = self.state.supplied.clone()
+        self.retry_accepted = encoded.h_final.new_zeros(self.rows, 0)
+        self.revision_examples = None
 
     def _legal(self):
         legal = torch.zeros(*self.slots.slot_valid.shape, self.encoded.relations.shape[0],
@@ -169,26 +172,50 @@ class ReverseProcess:
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
         return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, n_hats)
 
+    def _grow_decision_memory(self, width):
+        memory_width = self.keep_memory.shape[1]
+        if width <= memory_width:
+            return
+        def grow(value, fill):
+            out = value.new_full((self.rows, width, *value.shape[2:]), fill)
+            out[:, :memory_width] = value
+            return out
+        self.keep_memory, self.keep_fresh = grow(self.keep_memory, 0), grow(self.keep_fresh, True)
+        self.keep_decisions = grow(self.keep_decisions, 0)
+        self.retry_values, self.retry_fields = grow(self.retry_values, -1), grow(self.retry_fields, False)
+        self.retry_accepted = grow(self.retry_accepted, 0)
+
     @torch.no_grad()
     def apply_openings(self, prepared, *, soft_feedback=True, retry_rows=None):
         frame = prepared.frame
+        self._grow_decision_memory(self.slots.slot_valid.shape[1])
         next_values = self.state.values.clone()
         revisions = [0] * self.rows
         held = [[[None if x < 0 else x for x in slot] for slot in row[:count]]
                 for row, count in zip(self.state.values.tolist(), self.counts, strict=True)]
         fixed = self.state.supplied.tolist()
-        scopes = [held_scopes(held=own, supplied=fixed[row][:self.counts[row]], no_relation=self.model.no_relation)
-                  if not self.done[row] and (retry_rows is None or retry_rows[row]) else []
-                  for row, own in enumerate(held)]
+        examples = revision_inputs(self, frame, held, fixed, prepared.document_memory, retry_rows)
+        self.revision_examples = examples
+        if examples is not None:
+            logits = self.model.revision(examples.inputs, examples.masks)
+            scopes = chosen_scopes(logits, examples.masks, examples.slots, self.rows)
+        else:
+            scopes = [[] for _ in range(self.rows)]
         if any(scopes):
             streams = [torch.rand(per_document(count), generator=torch.Generator().manual_seed(
                 random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
                 for count, seed, call in zip(self.counts, self.seeds, self.calls, strict=True)]
             retried = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams)
+            returned = self._canonical_draws(frame, retried.samples)
             alias = self.encoded.boundary_alias_host
-            for row, (selected, accepted) in enumerate(zip(retried.selected, retried.accepted, strict=True)):
-                if accepted:
-                    revisions[row] = 1
+            for row, choices in enumerate(retried.selected):
+                for selected, accepted in zip(choices, retried.accepted[row], strict=True):
+                    self.retry_values[row, selected.slot] = next_values.new_tensor(returned[row][selected.slot])
+                    self.retry_fields[row, selected.slot] = next_values.new_tensor(selected.fields, dtype=torch.bool)
+                    self.retry_accepted[row, selected.slot] = float(accepted)
+                    if not accepted:
+                        continue
+                    revisions[row] += 1
                     for field, free in enumerate(selected.fields):
                         if free:
                             event = retried.evidence[row].fields[selected.slot][field]
@@ -231,15 +258,8 @@ class ReverseProcess:
                     parts[item.name] = grown
                 soft = SoftMask(**parts)
             self.state = FieldState(values, supplied, soft)
-        # Forward-corrupted training rows may have installed more slots than memory held.
-        memory_width = self.keep_memory.shape[1]
-        if width > memory_width:
-            def grow(value, fill):
-                out = value.new_full((self.rows, width, *value.shape[2:]), fill)
-                out[:, :memory_width] = value
-                return out
-            self.keep_memory, self.keep_fresh = grow(self.keep_memory, 0), grow(self.keep_fresh, True)
-            self.keep_decisions = grow(self.keep_decisions, 0)
+        # Forward-corrupted rows and newborn slots share the same logical-slot memory.
+        self._grow_decision_memory(width)
         self.legal = self._legal()
         return self.model.denoise(self.encoded, self.state, self.slots, self.legal)
 
@@ -319,7 +339,7 @@ class ReverseProcess:
             scores.append(row_scores)
             joints.append(row_joint)
         addresses, spans, before, after = [], [[], []], [], []
-        prior, keep_held, keep_drawn, keep_alone, reopenable, keep_supplied = [], [], [], [], [], []
+        prior, keep_held, keep_drawn, keep_alone, keep_supplied = [], [], [], [], []
         fixed = self.state.supplied.tolist()
         for row, birth in enumerate(prepared.births):
             if self.done[row] or birth.last:
@@ -328,8 +348,7 @@ class ReverseProcess:
                                  if all(v >= 0 for v in slot) and slot[0] != self.model.no_relation)
             for slot, mask in enumerate(offered[row]):
                 held = [v >= 0 for v in held_values[row][slot]]
-                can_reopen = [h and not s for h, s in zip(held, fixed[row][slot], strict=True)]
-                if not any(mask) and not any(can_reopen):
+                if not any(mask) and not any(h and not s for h, s in zip(held, fixed[row][slot], strict=True)):
                     continue
                 addresses.append((row, slot))
                 fact = drawn[row][slot]
@@ -344,10 +363,9 @@ class ReverseProcess:
                 before.append(a); after.append(b)
                 prior.append(self.keep_decisions[row, slot].tolist())
                 keep_held.append([None if v < 0 else v for v in held_values[row][slot]])
-                keep_drawn.append(fact); keep_alone.append(logs); reopenable.append(can_reopen)
+                keep_drawn.append(fact); keep_alone.append(logs)
                 keep_supplied.append(fixed[row][slot])
         kept = torch.zeros_like(self.state.supplied)
-        reopened = torch.zeros_like(kept)
         examples = None
         if addresses:
             row_at = torch.tensor([r for r, _ in addresses], device=self.model.device)
@@ -361,16 +379,14 @@ class ReverseProcess:
             previous = self.model.keep.previous_states(self.keep_memory[row_at, slot_at], self.keep_fresh[row_at, slot_at])
             read = self.model.keep.read_call(self.model.keep(inputs, previous, row_at),
                 torch.tensor([[v is not None for v in own] for own in keep_alone], device=self.model.device))
-            keep_reopenable = torch.tensor(reopenable, dtype=torch.bool, device=self.model.device)
-            opened = (read.step.reopen > 0) & keep_reopenable
-            kept[row_at, slot_at], reopened[row_at, slot_at] = read.kept, opened
+            kept[row_at, slot_at] = read.kept
             self.keep_memory[row_at, slot_at] = read.step.state
             self.keep_fresh[row_at, slot_at] = False
             offered_tensor = torch.tensor([[v is not None for v in own] for own in keep_alone], device=self.model.device)
-            self.keep_decisions[row_at, slot_at] = torch.where(opened | (offered_tensor & ~read.kept), -1.,
+            self.keep_decisions[row_at, slot_at] = torch.where(offered_tensor & ~read.kept, -1.,
                 torch.where(offered_tensor, 1., 0.)).to(frame.hidden.dtype)
             examples = KeepExamples(inputs, previous, row_at, read, addresses, keep_held, keep_drawn, keep_alone,
-                                    offered_tensor, keep_reopenable, keep_supplied)
+                                    offered_tensor, keep_supplied)
         values = self.state.values.clone()
         results = []
         for row, birth in enumerate(prepared.births):
@@ -380,10 +396,9 @@ class ReverseProcess:
                     if eligible and (birth.last or bool(kept[row, slot, f])):
                         values[row, slot, f] = drawn[row][slot][f]
                         committed += 1
-            values[row].masked_fill_(reopened[row], -1)
             if not self.done[row]:
                 results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn[row], scores[row], frame,
-                    evidence, birth, examples, committed, int(reopened[row].sum()), self.accepted_revisions[row],
+                    evidence, birth, examples, committed, self.accepted_revisions[row],
                     prepared.decisions[row], prepared.n_hats[row]))
                 self.after_nothing[row] = added_nothing(openings=birth.newborn_count, committed_fields=committed,
                                                         accepted_revisions=self.accepted_revisions[row])

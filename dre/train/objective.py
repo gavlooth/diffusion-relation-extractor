@@ -21,6 +21,8 @@ from dre.data.packing import shape_bucket
 from dre.extract.reverse import ReverseProcess
 from dre.head.count import CountContext, DocumentCountKey
 from dre.head.linker import LinkBatch, LinkMention
+from dre.head.keep import slots_that_can_close
+from dre.head.revision import RevisionRecord, revision_loss, revision_target
 from dre.head.relation import schema_label_indices
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.layout import BatchLayout
@@ -153,6 +155,7 @@ def own_rollout(process, draws, documents, facts, max_calls):
     rows = range(process.rows)
     exposed = [draw.own for draw in draws]
     trajectories = [[] for _ in rows]
+    process.revision_records = []
     while True:
         for row in rows:
             exposed[row] = (exposed[row] and process.calls[row] + 1 < max_calls
@@ -170,6 +173,7 @@ def own_rollout(process, draws, documents, facts, max_calls):
         if not any(exposed):
             break
         content = process.apply_openings(prepared)
+        _record_revision(process.revision_examples, documents, facts, process.revision_records, process.model.no_relation)
         results = process.refine(content, prepared)
         _record_keep(results, documents, facts, trajectories)
         stopped = [row for row in rows if not exposed[row]]
@@ -198,8 +202,29 @@ def _record_keep(results, documents, facts, trajectories):
             slots=torch.tensor([examples.slots[i][1] for i in at], device=device), inputs=examples.inputs[index],
             held=held, drawn=[examples.drawn[i] for i in at], alone=[examples.alone[i] for i in at],
             prefixes=examples.prefixes[index], checked=examples.checked[index],
-            reopenable=examples.reopenable[index].tolist(), facts=[fact.canonical for fact in facts[row]],
-            no_relation=result.frame.circuit.no_relation))
+            facts=[fact.canonical for fact in facts[row]], no_relation=result.frame.circuit.no_relation))
+
+
+def _record_revision(examples, documents, facts, records, no_relation):
+    if examples is None:
+        return
+    coverage = {}
+    indices, targets = [], []
+    for index, (row, slot) in enumerate(examples.slots):
+        if not documents[row].fully_labelled:
+            continue
+        gold = [fact.canonical for fact in facts[row]]
+        if row not in coverage:
+            coverage[row] = slots_that_can_close(examples.held[row], gold, no_relation)[1]
+        target = revision_target(examples.held[row][slot], examples.supplied[row][slot], gold, no_relation,
+                                 fully_labelled=True, facts_fit=coverage[row])
+        if target is not None:
+            indices.append(index)
+            targets.append(target)
+    if indices:
+        index = torch.tensor(indices, device=examples.inputs.device)
+        records.append(RevisionRecord(examples.inputs[index], examples.masks[index],
+                                      torch.tensor(targets, dtype=torch.bool, device=index.device)))
 
 
 def covered_facts(held, facts, no_relation):
@@ -369,6 +394,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     count = count_loss(pre.count_log_probabilities, count_targets)
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
+        _record_revision(process.revision_examples, selected, facts, process.revision_records, model.no_relation)
     openings = [after - start for after, start in zip(process.counts, before, strict=True)]
     # H173: a partly labelled row gets a slot for each labelled fact, as far as the slot limit reaches.
     scoring = [slots if document.fully_labelled else max(slots, min(len(gold), max_slots))
@@ -417,9 +443,12 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):
         keep = replay_keep_loss(model.keep, trajectories)
+        retry_sum, retry_count = revision_loss(model.revision, process.revision_records)
+        keep["revision"] = retry_sum / max(retry_count, 1)
+        keep["revision_sum"], keep["revision_labelled"] = retry_sum, retry_count
     terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role)
     # The keep loss is a mean over its own labels and stays outside the reported objective.
-    loss = terms.total(len(documents)) + keep["keep"]
+    loss = terms.total(len(documents)) + keep["keep"] + keep["revision"]
     if not torch.isfinite(loss):
         raise FloatingPointError(f"non-finite objective: {terms.report()}")
     partial = [row for row in rows if not selected[row].fully_labelled]
@@ -440,7 +469,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "forward_hidden_fields": sum(forward_hidden),
         # Without supplied values every placed fact has a subject and an object pointer target.
         "role_targets": 2 * sum(fact is not None for placed in placements for fact in placed),
-        "keep_loss_sum": float((keep["keep_fields"] + keep["keep_sets"] + keep["keep_reopen"]).detach()),
+        "keep_loss_sum": float((keep["keep_fields"] + keep["keep_sets"]).detach()),
+        "revision_loss_sum": float(retry_sum.detach()), "revision_labelled": retry_count,
         "keep_labelled": keep["keep_labelled"],
     }
     return BatchObjective(loss, terms, keep, event, frame.circuit, scored, metrics)

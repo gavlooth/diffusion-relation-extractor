@@ -24,6 +24,7 @@ from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
 from dre.head.pointer import PointerHead, position_features
 from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, encode_relation_definitions
+from dre.head.revision import RevisionNetwork
 from dre.head.span import SpanBand, SpanPrior, SpanPriorOutput
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.layout import BatchLayout
@@ -138,6 +139,7 @@ class RelationExtractor(nn.Module):
         self.same_entity_linker = SameEntityLinker(hidden)
         self.keep = KeepNetwork(hidden)
         self.count = CountNetwork(hidden)
+        self.revision = RevisionNetwork(hidden, self.keep.width, hidden)
 
     @property
     def device(self):
@@ -149,6 +151,7 @@ class RelationExtractor(nn.Module):
             from safetensors.torch import load_file
             tensors = load_file(str(tensors), device='cpu')
         retired = retired_rust_encoder_tensors(self.config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
+        retired.update({"denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"})
         retired.update("denoiser.grassmann_flow." + name for name in (
             "delta_ridge", "init_skew", "norm.gamma", "retract_step", "subspace_bias", "subspace_temp",
             *(f"{layer}.{part}" for layer in ("key_proj", "output", "query_proj", "value_proj", "write_gate")
@@ -159,6 +162,7 @@ class RelationExtractor(nn.Module):
             raise ValueError(f'empty retained snapshot tensors: {empty}')
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
+        initialized.update("revision." + name for name, _ in self.revision.named_parameters())
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 

@@ -247,6 +247,7 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
         for name, _ in block.named_parameters()
         if number in inserted or (number in replaced and name.startswith("operator."))
     }
+    expected.update(name for name in parameters if name.startswith(("revision.", "count.document_memory.")))
     assert set(report.initialized) == expected
     assert all(not parameters[name].count_nonzero() for name in expected if name.endswith(".output_gate"))
     assert "".join(kind.letter for kind in model.encoder.backbone.schedule) == "GWNKFKFGWFKFGWNKFKGGWNKFKGFGWF"

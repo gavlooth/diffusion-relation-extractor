@@ -99,18 +99,6 @@ def held_scopes(*, held, supplied, no_relation: int):
     return result
 
 
-def select_held_scope(*, scopes, log_probabilities, empty):
-    # Hand-made rule to be replaced later: greatest per-meaningful-field surprise, ties by slot/action.
-    best, largest = None, -math.inf
-    for scope, log_p, is_empty in sorted(zip(scopes, log_probabilities, empty), key=lambda x: x[0].slot):
-        if math.isnan(log_p) or log_p == math.inf:
-            raise ValueError("invalid held-scope conditional probability")
-        meaningful = 1 if is_empty else sum(scope.fields)
-        surprise = -min(log_p, 0.) / meaningful
-        if surprise > largest:
-            largest, best = surprise, scope
-    return best
-
 
 def accepts_retry(*, old_log_probability: float, proposed_log_probability: float,
                   same_event: bool, log_normaliser: float, slots: int, selected: bool = True) -> bool:
@@ -119,11 +107,6 @@ def accepts_retry(*, old_log_probability: float, proposed_log_probability: float
     resolution = torch.finfo(torch.float32).eps * (1 + scale) * (1 + slots * 5)
     return (selected and not same_event and math.isfinite(proposed_log_probability)
             and (old_log_probability == -math.inf or proposed_log_probability - old_log_probability > resolution))
-
-
-def reopened_fields(*, logits, reopenable, last: bool):
-    # Hand-made rule to be replaced later: H172 reopens positive held-unsupplied outputs, never on last.
-    return [not last and bool(held) and logit > 0 for logit, held in zip(logits, reopenable)]
 
 
 @torch.no_grad()
@@ -163,57 +146,56 @@ def joint_log_probabilities(pass_, alternatives):
 class RetryResult:
     selected: list
     samples: list
-    old_log_probabilities: torch.Tensor
-    proposed_log_probabilities: torch.Tensor
-    accepted: list[bool]
+    old_log_probabilities: list
+    proposed_log_probabilities: list
+    accepted: list[list[bool]]
     evidence: list
 
 
 @torch.no_grad()
-def retry_held_values(call, evidence, scopes, uniforms):
-    """Select per document, draw from the released circuit, compare two canonical joint events.
+def retry_held_values(call, evidence, selected, uniforms):
+    """Draw all selected slot groups together; compare each canonical event under that law.
 
-    Callers build canonical endpoint evidence using `Points` containing every byte alias;
-    supplied fields never appear in `scopes`. The returned evidence changes only accepted
-    scope members, retaining every unrelated held field and every supplied constraint.
+    Every slot chooses before the draw. Each comparison uses the same released
+    condition and normalizer for its old and proposed values. Supplied fields
+    never appear in a selected group. Acceptance remains a hand-made rule.
     """
-    scores = held_scope_log_probabilities(call, evidence, scopes)
-    selected = []
     reduced = [own.copy() for own in evidence]
-    for d, (events, logs) in enumerate(zip(scopes, scores)):
-        empty = [isinstance(evidence[d].fields[s.slot][0], Values)
-                 and evidence[d].fields[s.slot][0].values == (call.no_relation,) for s in events]
-        chosen = select_held_scope(scopes=events, log_probabilities=logs, empty=empty)
-        selected.append(chosen)
-        if chosen is not None:
-            reduced[d].fields[chosen.slot] = [HIDDEN if free else old for free, old in zip(chosen.fields, reduced[d].fields[chosen.slot])]
+    for own, choices in zip(reduced, selected, strict=True):
+        for chosen in choices:
+            own.fields[chosen.slot] = [HIDDEN if free else old for free, old in zip(chosen.fields, own.fields[chosen.slot])]
     pass_ = condition_pass(call, reduced)
     samples = sample(pass_, uniforms)
-    old_events, proposed_events = [], []
-    for d, chosen in enumerate(selected):
-        old, proposed = [], []
-        if chosen is not None:
+    updated = [own.copy() for own in evidence]
+    old_p, new_p, accepted = [], [], []
+    for d, choices in enumerate(selected):
+        queries, events = [], []
+        for chosen in choices:
             old_empty = isinstance(evidence[d].fields[chosen.slot][0], Values) and evidence[d].fields[chosen.slot][0].values == (call.no_relation,)
             new_empty = samples[d].facts[chosen.slot][0] == call.no_relation
-            old_fields, new_fields = [HIDDEN] * 5, [HIDDEN] * 5
-            for f, free in enumerate(chosen.fields):
-                if free and (f == 0 or not old_empty):
-                    old_fields[f] = evidence[d].fields[chosen.slot][f]
-                    if f == 0 or not new_empty:
-                        new_fields[f] = proposal_event(pass_, d, chosen.slot, f, samples[d])
-            old, proposed = [(chosen.slot, old_fields)], [(chosen.slot, new_fields)]
-        old_events.append(old)
-        proposed_events.append(proposed)
-    old_p, new_p = joint_log_probabilities(pass_, [old_events, proposed_events])
-    accepted = [accepts_retry(old_log_probability=float(old_p[d]), proposed_log_probability=float(new_p[d]),
-                              same_event=old_events[d] == proposed_events[d], log_normaliser=float(pass_.forward.log_evidence[d]),
-                              slots=call.counts[d], selected=chosen is not None) for d, chosen in enumerate(selected)]
-    updated = [own.copy() for own in evidence]
-    for d, chosen in enumerate(selected):
-        if accepted[d]:
-            # Canonical EMPTY has no active endpoints; an EMPTY -> positive retry does not
-            # immediately pin endpoints that had only been inactive markers before the retry.
+            old_fields, new_fields = list(reduced[d].fields[chosen.slot]), list(reduced[d].fields[chosen.slot])
             for f, free in enumerate(chosen.fields):
                 if free:
-                    updated[d].fields[chosen.slot][f] = proposed_events[d][0][1][f]
+                    old_fields[f] = evidence[d].fields[chosen.slot][f] if f == 0 or not old_empty else HIDDEN
+                    new_fields[f] = proposal_event(pass_, d, chosen.slot, f, samples[d]) if f == 0 or not new_empty else HIDDEN
+            queries.extend((SlotQuery(chosen.slot, old_fields, reduced[d].fields[chosen.slot]),
+                            SlotQuery(chosen.slot, new_fields, reduced[d].fields[chosen.slot])))
+            events.append((old_fields, new_fields))
+        logs = slot_queries(pass_, d, queries, []).log_evidence if queries else []
+        normalizer = float(pass_.forward.log_evidence[d])
+        before = [min(value - normalizer, 0.) for value in logs[::2]]
+        after = [min(value - normalizer, 0.) for value in logs[1::2]]
+        decisions = []
+        for chosen, old, new, (old_fields, new_fields) in zip(choices, before, after, events, strict=True):
+            decision = accepts_retry(old_log_probability=old, proposed_log_probability=new,
+                                     same_event=old_fields == new_fields, log_normaliser=normalizer,
+                                     slots=call.counts[d])
+            decisions.append(decision)
+            if decision:
+                for f, free in enumerate(chosen.fields):
+                    if free:
+                        updated[d].fields[chosen.slot][f] = new_fields[f]
+        old_p.append(before)
+        new_p.append(after)
+        accepted.append(decisions)
     return RetryResult(selected, samples, old_p, new_p, accepted, updated)

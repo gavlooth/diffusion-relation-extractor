@@ -21,6 +21,7 @@ from dre.encoder.encoder import retired_rust_encoder_tensors
 from dre.head.count import CountNetwork
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
+from dre.head.revision import RevisionNetwork
 from dre.head.state import FieldState, SlotLayout
 from dre.model import RelationExtractor
 from dre.train.diagnostics import gold_log_probabilities
@@ -105,8 +106,9 @@ def model():
     found.keep = KeepNetwork(4, width=3, digest=4, scalar_width=2)
     found.count = CountNetwork(4, pool_heads=1, pooled_width=3, width=4, value_dim=4, latent=3, value_width=3)
     found.same_entity_linker = SameEntityLinker(4, hidden_width=3)
+    found.revision = RevisionNetwork(4, found.keep.width, found.document_memory.width)
     with torch.no_grad():
-        for layer in (found.keep.decision_output, found.keep.set_check_output, found.keep.reopen_output,
+        for layer in (found.keep.decision_output, found.keep.set_check_output,
                       found.count.count_output):
             layer.weight.normal_(0, 0.5)
         found.keep.decision_output.bias.fill_(1.0)
@@ -364,6 +366,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     from safetensors import safe_open
     config = json.loads((REFERENCE / "config.json").read_text())
     retired = retired_rust_encoder_tensors(config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
+    retired.update({"denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"})
     rust = {}
     with safe_open(str(REFERENCE / "weights.safetensors"), "pt") as file:
         for name in file.keys():
@@ -373,6 +376,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
             rust[kind] = rust.get(kind, 0) + math.prod(file.get_slice(name).get_shape())
     found = RelationExtractor(config)
     initialized = {"encoder." + name for name in found.encoder.new_parameter_names()}
+    initialized.update(name for name, _ in found.named_parameters() if name.startswith(("revision.", "count.document_memory.")))
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():

@@ -38,7 +38,7 @@ def _extraction(record, ontology):
         call=call, level=1 / call, drawn=drawn, scores=scores, n_hat=len(drawn) - opened,
         decision=SimpleNamespace(expected_missing=float(opened), expected_f1=1., tail_cut=opened, openings=opened, next_level=.5 / call),
         births=SimpleNamespace(first_newborn_id=len(drawn) - opened, newborn_count=opened, next_level=.5 / call, last=opened == 0),
-        committed=0, reopened=0, accepted_revisions=0)
+        committed=0, accepted_revisions=0)
     a = [step(1, [[p27, 0, 3, 15, 19]], [.9], 1), step(2, [[p27, 0, 3, 15, 19], [p27, 8, 11, 15, 19]], [.9, .6], 1),
          step(3, [[p27, 0, 3, 15, 19], [p27, 8, 11, 15, 19]], [.9, .6], 0)]
     b = [step(1, [empty], [.5], 1), step(2, [[p27, 0, 3, 15, 19], [p17, 15, 19, 0, 3]], [.8, .5], 1)]

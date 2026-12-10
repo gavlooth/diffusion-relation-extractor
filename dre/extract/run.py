@@ -326,7 +326,7 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
                 expected_missing=step.decision.expected_missing, expected_f1=step.decision.expected_f1,
                 tail_cut=step.decision.tail_cut, openings=step.decision.openings, next_level=step.decision.next_level,
                 executed_openings=step.births.newborn_count, executed_next_level=step.births.next_level,
-                last=step.births.last, slots=len(step.drawn), committed=step.committed, reopened=step.reopened,
+                last=step.births.last, slots=len(step.drawn), committed=step.committed,
                 accepted_revisions=step.accepted_revisions))
     opening = [step.births.newborn_count for trajectory in trajectories for step in trajectory.steps]
     diffusion = dict(
@@ -761,7 +761,7 @@ def run(options) -> tuple[dict, dict]:
         "boundary_variants, missed_spans, diagnostics": "relaxed span matching of the Rust evaluator is not ported; exact byte spans only",
         "refinement (count law probabilities, soft-mask, commit and timing statistics per call; the aggregate), pressure scores, "
         "proposed_selected_candidate_diagnostics":
-            "refinement.steps[].pressure[] holds each call's count decision, slots, committed, reopened and accepted revisions; "
+            "refinement.steps[].pressure[] holds each call's count decision, slots, committed and accepted revisions; "
             "the engine reports nothing else per call",
         "cost_matched_*, reveal_*, wrong_soft_relation_inputs, recovered_soft_relation_inputs, fixed_hidden_relation_probe":
             "the cost-matched placement and the relation reveal probe are not ported; their counters are zero and their metrics null",

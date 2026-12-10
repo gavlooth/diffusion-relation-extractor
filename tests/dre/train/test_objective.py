@@ -292,7 +292,7 @@ class KeepReplay(nn.Module):
 
     def forward(self):
         parts = replay_keep_loss(self.network, self.trajectories)
-        return torch.stack([parts["keep_fields"], parts["keep_sets"], parts["keep_reopen"], parts["keep"]])
+        return torch.stack([parts["keep_fields"], parts["keep_sets"], parts["keep"]])
 
 
 def keep_record(slots, seed):
@@ -308,11 +308,10 @@ def keep_record(slots, seed):
     return KeepRecord(
         torch.tensor(slots), torch.randn(count, keep_input_width(1), generator=generator, dtype=torch.double),
         torch.tensor([[0.0, 1, 0, 0, 0]] * count, dtype=torch.double), torch.tensor([[1.0, 1, 0, 0, 0]] * count, dtype=torch.double),
-        right, prefixes, checked, torch.tensor([[0.0, 0, 1, 0, 0]] * count, dtype=torch.double),
-        torch.tensor([[0.0, 0, 1, 1, 0]] * count, dtype=torch.double))
+        right, prefixes, checked)
 
 
-def test_keep_field_set_and_reopen_losses_replay_slot_states_with_correct_gradients():
+def test_keep_field_and_set_losses_replay_slot_states_with_correct_gradients():
     torch.manual_seed(2)
     network = KeepNetwork(1, width=2, digest=2, scalar_width=2).double()
     with torch.no_grad():
@@ -322,11 +321,11 @@ def test_keep_field_set_and_reopen_losses_replay_slot_states_with_correct_gradie
     trajectories = [[keep_record([0], 1), keep_record([0], 2), keep_record([0], 3)],
                     [keep_record([0, 1], 4), keep_record([1], 5)], []]
     parts = replay_keep_loss(network, trajectories)
-    assert parts["keep_labelled"] == 6 * (2 + 2)
-    torch.testing.assert_close(parts["keep"], (parts["keep_fields"] + parts["keep_sets"] + parts["keep_reopen"]) / 24)
+    assert parts["keep_labelled"] == 6 * 2
+    torch.testing.assert_close(parts["keep"], (parts["keep_fields"] + parts["keep_sets"]) / 12)
     # Trajectories never share a state: each alone gives its own part of the sums.
     alone = [replay_keep_loss(network, [calls]) for calls in trajectories[:2]]
-    for name in ("keep_fields", "keep_sets", "keep_reopen"):
+    for name in ("keep_fields", "keep_sets"):
         torch.testing.assert_close(parts[name], alone[0][name] + alone[1][name])
     # A slot's second read starts from the state its first read left, not from the initial vector.
     assert not torch.allclose(replay_keep_loss(network, [trajectories[0][1:]])["keep_fields"],
@@ -354,14 +353,12 @@ def test_keep_labels_read_the_state_and_the_facts_not_the_decision():
         slots=torch.tensor([0, 1, 2]), inputs=inputs, held=held,
         drawn=[[1, 2, 5, 6, 7], [1, 2, 3, 6, 9], [0, 9, 9, 9, 9]],
         alone=[[-1.0, -2.0, -3.0, -4.0, -5.0], [None, None, None, -1.0, -1.0], [-0.5, None, None, None, None]],
-        prefixes=prefixes, checked=checked, reopenable=[[False] * 5, [True, True, True, False, False], [False] * 5],
+        prefixes=prefixes, checked=checked,
         facts=[gold], no_relation=0)
     # Slot 0: start and end come from different aliases, so the largest right set leaves one of them out.
     assert record.labels[0].tolist() == [1, 1, 0, 1, 1] and record.known[0].tolist() == [1] * 5
     assert record.right[0, 0b11011] == 1 and record.right[0, 0b11111] == 0
     # Slot 1: the drawn object start is right, the drawn object end is not.
     assert record.labels[1].tolist() == [0, 0, 0, 1, 0] and record.known[1].tolist() == [0, 0, 0, 1, 1]
-    # Its held values agree with the fact, so nothing is to be reopened.
-    assert record.reopen_known[1].tolist() == [1, 1, 1, 0, 0] and record.reopen_labels[1].sum() == 0
     # Slot 2 drew EMPTY: right, because the fact still fits on another open slot.
     assert record.labels[2].tolist() == [1, 0, 0, 0, 0] and record.right[2].all()

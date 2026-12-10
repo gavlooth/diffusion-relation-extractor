@@ -19,11 +19,11 @@ from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentC
                             count_scalars, missing_count_prior_logits, state_measures)
 from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, keep_input_width,
                            keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
-                           keep_target, marginal_summaries, others_mean, reopen_target,
+                           keep_target, marginal_summaries, others_mean,
                            right_together, set_loss, slots_that_can_close)
 from dre.head.rules import (HeldScope, accepts_retry, added_nothing, held_scope_log_probabilities,
-                            held_scopes, joint_log_probabilities, opening_decision, reopened_fields,
-                            retry_held_values, select_held_scope, slot_birth_plan, stops)
+                            held_scopes, joint_log_probabilities, opening_decision,
+                            retry_held_values, slot_birth_plan, stops)
 from dre.testing.gradients import assert_gradients
 
 
@@ -47,7 +47,7 @@ def test_keep_network_and_all_its_parameters_have_correct_gradients():
     torch.manual_seed(4)
     model = KeepNetwork(2, width=2, digest=3, scalar_width=2).double()
     with torch.no_grad():
-        for layer in (model.decision_output, model.reopen_output, model.set_check_output):
+        for layer in (model.decision_output, model.set_check_output):
             layer.weight.normal_(0, .2)
     inputs = torch.randn(2, keep_input_width(2), dtype=torch.double)
     groups = torch.zeros(2, dtype=torch.long)
@@ -62,7 +62,7 @@ def test_keep_network_and_all_its_parameters_have_correct_gradients():
         for name in ("set_check_first", "set_check_second"):
             features = f.gelu(f.linear(features, params[name + ".weight"], params[name + ".bias"]))
         checked = f.linear(features, params["set_check_output.weight"], params["set_check_output.bias"])
-        return torch.cat((step.logits.flatten(), step.state.flatten(), step.reopen.flatten(), checked.flatten()))
+        return torch.cat((step.logits.flatten(), step.state.flatten(), checked.flatten()))
     assert_gradients(run, flat, torch.randn(2, 2))
     inputs.requires_grad_()
     model(inputs, model.initial.expand(2, -1), groups).logits.sum().backward()
@@ -97,7 +97,7 @@ def test_keep_search_equals_exhaustive_ranked_group_search():
     logits[31] = torch.tensor([2., 2., -0., 1., 1.])
     logits[30, 1] = -torch.inf
     offered = torch.tensor([[bool(mask >> f & 1) for f in range(5)] for mask in range(32)])
-    step = KeepStep(logits, torch.zeros_like(logits), torch.zeros(32, 3), torch.randn(32, 3))
+    step = KeepStep(logits, torch.zeros(32, 3), torch.randn(32, 3))
     with torch.no_grad():
         model.set_check_output.weight.normal_(0, 1)
     all_masks = torch.tensor([[bool(mask >> f & 1) for f in range(5)] for mask in range(32)])
@@ -170,12 +170,9 @@ def test_keep_labels_preserve_joint_aliases_and_distinct_fact_coverage():
     assert not right >> 31 & 1  # start and end from different aliases are not a pair
     mask, tied = keep_target(right, [-1., -2., -3., -4., -5.])
     assert mask == 27 and tied
-    assert reopen_target([1, 2, 5, 6, 7], [fact], 31, 0, True) == 2
     held = [[None] * 5, [1, 2, 3, 6, 7], [0, None, None, None, None]]
     can_close, fits = slots_that_can_close(held, [fact], 0)
     assert fits and can_close == [True, True, False]
-    assert reopen_target(held[2], [fact], 1, 0, False) == 1
-    assert reopen_target([8, None, None, None, None], [fact], 0, 0, True) is None
 
 
 def test_keep_labels_equal_exhaustive_search_on_random_states():
@@ -204,12 +201,6 @@ def test_keep_labels_equal_exhaustive_search_on_random_states():
             if not mask & ~hidden:
                 shown = [drawn[f] if mask >> f & 1 else values[f] for f in range(5)]
                 assert bool(right >> mask & 1) == any(fact.agrees(shown) for fact in facts)
-        if values[0] != 0:
-            reopenable = rng.randrange(32) & ~hidden
-            removals = [mask for mask in sorted(range(32), key=lambda mask: (mask.bit_count(), mask))
-                        if not mask & ~reopenable
-                        and any(fact.agrees([None if mask >> f & 1 else value for f, value in enumerate(values)]) for fact in facts)]
-            assert reopen_target(values, facts, reopenable, 0, True) == (removals[0] if removals else None)
 
 
 def test_keep_loss_derivative_at_zero_and_weighted_set_loss():
@@ -263,9 +254,9 @@ def test_circuit_retry_queries_use_the_same_joint_and_do_not_change_supplied_val
     assert scores[0, 0] == pytest.approx(toy.log_mass(own, released) - toy.log_mass(released, released), abs=1e-10)
     assert scores[1, 0] == 0
     result = retry_held_values(call, [own], scopes, [[.3] * 49])
-    for q in range(2):
-        if q != result.selected[0].slot or not result.accepted[0]:
-            assert result.evidence[0].fields[q] == own.fields[q]
+    for selected, accepted in zip(result.selected[0], result.accepted[0], strict=True):
+        if not accepted:
+            assert result.evidence[0].fields[selected.slot] == own.fields[selected.slot]
     assert held_scopes(held=[[1, 2, None, None, None]], supplied=[[True, False, False, False, False]], no_relation=0) == [HeldScope(0, (False, True, False, False, False))]
 
 
@@ -278,7 +269,6 @@ def test_last_call_and_ceiling_are_distinct_and_retry_requires_real_improvement(
     assert stops(after_nothing_added=True, openings=1, has_hidden=True)
     assert accepts_retry(old_log_probability=-math.inf, proposed_log_probability=-2, same_event=False, log_normaliser=-3, slots=2)
     assert not accepts_retry(old_log_probability=-2, proposed_log_probability=-2+1e-8, same_event=False, log_normaliser=-3, slots=2)
-    assert reopened_fields(logits=[1]*5, reopenable=[True]*5, last=True) == [False]*5
 
 
 REFERENCE = Path(os.environ.get("DRE_REFERENCE", str(Path.home() / "dre-scratch/reference/12400")))
@@ -327,22 +317,12 @@ def test_recorded_extraction_rules(capsys):
             last = stops(after_nothing_added=i["after_nothing_added"], openings=decision.openings, has_hidden=i["has_hidden"])
             plan = slot_birth_plan(existing_slots=i["existing_slots"], decision=decision, last=last, at_call_cap=i["at_call_cap"])
             record("stop", plan.last == p["last"] and plan.cap_terminal == p["cap_terminal"] and plan.newborn_count == p["newborn_count"], e)
-        elif e["kind"] == "revision_draw":
-            candidates = e["candidates"]
-            scopes = [HeldScope(c["slot"], tuple(x is not None for x in c["fields"])) for c in candidates]
-            selected = select_held_scope(scopes=scopes, log_probabilities=[c["log_probability"] if c["log_probability"] is not None else -math.inf for c in candidates],
-                                         empty=[c["fields"][0] == "Empty" for c in candidates])
-            actual = None if selected is None else {"slot": selected.slot, "fields": list(selected.fields)}
-            record("retry_scope", actual == e["selected"], e)
         elif e["kind"] == "revision_decision":
             old = e["old_log_probability"] if e["old_log_probability"] is not None else -math.inf
             new = e["proposed_log_probability"] if e["proposed_log_probability"] is not None else -math.inf
             accepted = accepts_retry(old_log_probability=old, proposed_log_probability=new, same_event=e["same_event"],
                                      log_normaliser=e["log_normaliser"], slots=row_slots[e["row"]])
             record("retry_accept", accepted == e["accepted"], e)
-        elif e["kind"] == "keep_decision":
-            reopened = reopened_fields(logits=e["reopen_logits"], reopenable=[e["reopenable_mask"] >> f & 1 for f in range(5)], last=False)
-            record("reopen", sum(1 << f for f in range(5) if reopened[f]) == e["reopened_mask"], e)
     with capsys.disabled():
         print("RULE_REPORT", json.dumps({k: {"agreements": agreements[k], "total": totals[k], "first_disagreement": first.get(k)} for k in totals}))
         print("DIFFERENCE_REPORT", json.dumps(differences))
