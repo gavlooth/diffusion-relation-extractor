@@ -1,9 +1,11 @@
 """Clean alias events, partial labels and source-ordered one-to-one placement."""
 
 from dataclasses import dataclass
-from itertools import product
+from itertools import groupby, product
 
-from dre.circuit.evidence import ChainEvidence, Hidden, Point, Points, TupleSet, Values
+import numpy as np
+
+from dre.circuit.evidence import Hidden, Point, Points, TupleSet, Values
 from dre.head.keep import GoldFact
 
 
@@ -21,7 +23,6 @@ class Fact:
 
     def assignment(self, alias):
         # Compare tokens before bytes, without materialising the role product.
-        from itertools import groupby
         token_key = lambda pair: (pair[0].token, pair[1].token)
         for _, subject_group in groupby(self.subjects, key=token_key):
             subjects = tuple(subject_group)
@@ -39,13 +40,17 @@ class Fact:
         raise IndexError('gold alias outside the role product')
 
 
+def boundary_points(tokens, raw_byte, first=0):
+    """Every (token, byte offset) alias of one raw source position (`SourcePointerContext::endpoints`)."""
+    at = np.nonzero((tokens.raw_start <= raw_byte) & (raw_byte <= tokens.raw_end))[0]
+    return [Point(int(token) + first, raw_byte - int(tokens.raw_start[token])) for token in at]
+
+
 def span_pairs(tokens, start, end, first=0):
-    """Every exact token/byte representation, with endpoint tokens enclosing the span."""
-    starts = [Point(i + first, start - int(a)) for i, (a, b) in enumerate(zip(tokens.raw_start, tokens.raw_end))
-              if a <= start <= b]
-    ends = [Point(i + first, end - int(a)) for i, (a, b) in enumerate(zip(tokens.raw_start, tokens.raw_end))
-            if a <= end <= b]
-    return tuple(sorted({(a, b) for a, b in product(starts, ends) if a.token <= b.token}))
+    """Every exact token/byte representation of an increasing raw span (`span_endpoints`)."""
+    if start >= end:
+        return ()
+    return tuple(sorted(product(boundary_points(tokens, start, first), boundary_points(tokens, end, first))))
 
 
 def gold_facts(document, support, document_index, first=0, no_relation=0):
@@ -61,7 +66,8 @@ def gold_facts(document, support, document_index, first=0, no_relation=0):
             pairs.update(span_pairs(document.tokens, mention['start'], mention['end'], first))
         if not pairs:
             raise ValueError(f"{record['id']}: labelled fact has no exact source representation")
-        return tuple(sorted(pairs))
+        # Tokens before bytes: the keyed alias rank walks token-pair groups (`GoldTriplet::new`).
+        return tuple(sorted(pairs, key=lambda pair: (pair[0].token, pair[1].token, pair[0].byte, pair[1].byte)))
     facts = []
     for subject, object_, label in set(map(tuple, triples)):
         subjects, objects = entity_pairs(subject), entity_pairs(object_)
@@ -72,52 +78,87 @@ def gold_facts(document, support, document_index, first=0, no_relation=0):
 
 
 def placed_facts(held, facts, survivors=None, supplied=None):
-    """Keep maximum matching of showing slots, then fill hidden/newborn slots first."""
-    supplied = supplied if supplied is not None else [[None] * 5 for _ in held]
+    """Which fact each slot is taught (`placed_facts`): the forward draw and the shown values decide,
+    never a model probability.
+
+    `held[slot]` are the slot's five shown canonical values (None: hidden), `facts` the labelled
+    facts in source order, `supplied[slot]` the values a caller supplied there.
+
+    - Forward row (`survivors`): slot i holds survivor i; the slots after them take the deleted
+      facts in source order.
+    - Own-trajectory row: a slot that shows a value and agrees with a fact keeps one (a maximum
+      one-to-one assignment, slots in order, each trying its facts in source order). Then the fully
+      hidden slots take the uncovered facts in source order; a slot that shows values and keeps no
+      fact comes after them.
+    - A free slot can hold only a fact that agrees with what was supplied there; a fact that finds
+      no free slot may move facts placed before it, and a fact that has a slot never loses one.
+
+    The chain reads its slots in order, so the likelihood of the clean event depends on this
+    placement; it is not summed over the orders of the slots.
+    """
+    slots = range(len(held))
+    nothing = [None] * 5
     holders = [None] * len(held)
+    memo = {}
+
+    def agrees(fact, values):
+        key = (fact, tuple(values))
+        if key not in memo:
+            memo[key] = facts[fact].canonical.agrees(values)
+        return memo[key]
+
     if survivors is not None:
         for slot, survivor in enumerate(survivors):
             holders[slot] = survivor.fact
         ranked = list(range(len(survivors), len(held)))
-        constraints = {slot: supplied[slot] for slot in ranked}
+        kept = set()
     else:
-        showing = [slot for slot, values in enumerate(held) if any(v is not None for v in values)]
-        def retain(slot, seen):
-            for fact, value in enumerate(facts):
-                if fact in seen or not value.canonical.agrees(held[slot]):
+        showing = [slot for slot in slots if any(value is not None for value in held[slot])]
+        keeper = {}  # fact → the showing slot that keeps it
+
+        def keep(slot, seen):
+            for fact in range(len(facts)):
+                if fact in seen or not agrees(fact, held[slot]):
                     continue
                 seen.add(fact)
-                previous = next((s for s in showing if holders[s] == fact), None)
-                if previous is None or retain(previous, seen):
-                    holders[slot] = fact
+                if fact not in keeper or keep(keeper[fact], seen):
+                    keeper[fact] = slot
                     return True
             return False
+
         for slot in showing:
-            retain(slot, set())
-        free = [slot for slot in range(len(held)) if holders[slot] is None]
-        ranked = sorted(free, key=lambda slot: any(v is not None for v in held[slot]))
-        ranked += [slot for slot in range(len(held)) if holders[slot] is not None]
-        constraints = {slot: held[slot] if holders[slot] is not None else supplied[slot] for slot in ranked}
-    used = {value for value in holders if value is not None}
-    def augment(fact, seen):
+            keep(slot, set())
+        for fact, slot in keeper.items():
+            holders[slot] = fact
+        kept = set(keeper.values())
+        shown = set(showing)
+        ranked = ([slot for slot in slots if slot not in shown] + [slot for slot in showing if slot not in kept]
+                  + [slot for slot in slots if slot in kept])
+    constraint = {slot: held[slot] if slot in kept else nothing if supplied is None else supplied[slot] for slot in ranked}
+
+    def move(fact, seen):
         for slot in ranked:
-            if slot in seen or not facts[fact].canonical.agrees(constraints[slot]):
+            if slot in seen or not agrees(fact, constraint[slot]):
                 continue
             seen.add(slot)
-            if holders[slot] is None or augment(holders[slot], seen):
+            if holders[slot] is None or move(holders[slot], seen):
                 holders[slot] = fact
                 return True
         return False
+
+    placed = {fact for fact in holders if fact is not None}
+    empty = sum(holders[slot] is None for slot in ranked)
     for fact in range(len(facts)):
-        if fact in used:
+        if empty == 0:
+            break
+        if fact in placed:
             continue
-        direct = next((slot for slot in ranked if holders[slot] is None
-                       and facts[fact].canonical.agrees(constraints[slot])), None)
+        direct = next((slot for slot in ranked if holders[slot] is None and agrees(fact, constraint[slot])), None)
         if direct is not None:
             holders[direct] = fact
-            used.add(fact)
-        elif augment(fact, set()):
-            used.add(fact)
+        elif not move(fact, set()):
+            continue
+        empty -= 1
     return holders
 
 
@@ -186,8 +227,15 @@ def forward_target(condition, target, survivors):
 
 
 def absent_sets(document, config, facts, first=0, checked=()):
-    """Known-false sets never include a labelled positive; unlabelled is not false."""
+    """Facts known to be false, as tuple sets that hold no labelled fact (`absent_sets`).
+
+    Only KLUE and WebRED judge other predicates of an annotated pair (KLUE: every other label of
+    the pair; WebRED: the predicate of an explicit NO_RELATION vote), on unambiguous mentions; and
+    checked negatives name exact spans. Anything else unlabelled is unknown, not false.
+    """
     record = document.record
+    if not checked and record['source'] not in ('klue', 'webred'):
+        return []
     owners = {}
     for entity, value in enumerate(record['entities']):
         for mention in value['mentions']:

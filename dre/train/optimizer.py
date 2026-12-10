@@ -1,25 +1,64 @@
-"""Neural AdamW groups and Codpula's separate, unclipped Eq. (27) update."""
+"""The network's AdamW with its parameter groups and schedule, and the circuit's own update.
+
+Ports `OptimizerConfig` of `rust/src/config.rs` (the rates), `production_optimizer_with_rates` and
+`unclipped_parameters` of `rust/src/train/production_loop.rs` (the groups),
+`clip_neural_gradients` of `production_gradient.rs` and `production_circuit_optimizer.rs` (Codpula
+Eq. (9) in the S2 F.2 Eq. (27) form, with Anemone momentum).
+
+Every rate, count and threshold is read from the snapshot's `config.json` (`train.optimizer`) or is
+a constant of the ported code, named where it is used with its Rust constant and source.
+"""
 
 from dataclasses import dataclass
 import math
 import re
 
 import torch
+from torch import nn
+
+#: `config::GATE_LEARNING_RATE`: S2 Table 5 "Router LR 10⁻³".
+GATE_LEARNING_RATE = 1e-3
+#: `config::LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER` (the Lngram reference rule).
+LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER = 5.0
+#: `config::CIRCUIT_FLOW_MOMENTUM`: S2 A.1 "Anemone EM with momentum 0.9".
+CIRCUIT_FLOW_MOMENTUM = 0.9
+#: `config::CIRCUIT_STEP`: Eq. (9) step α, first and last, per phase (S2 Table 5).
+CIRCUIT_STEP = {"CircuitFirst": (0.3, 0.03), "Joint": (0.2, 0.1)}
+#: `config::CIRCUIT_STEP_FLAT_FRACTION`.
+CIRCUIT_STEP_FLAT_FRACTION = 0.1
+#: `config::CIRCUIT_ACCUMULATION`: target variables before one Eq. (9) step (S2 Table 5 block
+#: thresholds 64 and 400, times 32 positions).
+CIRCUIT_ACCUMULATION = {"CircuitFirst": 64 * 32, "Joint": 400 * 32}
+#: ln 2⁻¹⁴⁹, the log of the smallest positive 32-bit float (`least_log_weight`).
+LEAST_LOG_WEIGHT = -149 * math.log(2)
+
+
+def schedule_end(settings: dict, stored_end: int, options: dict) -> int:
+    """The step the schedule ends at (`schedule_end`): an indefinite run whose stored end leaves no
+    more than the warm-up gets a schedule of `options.steps` from its start."""
+    remaining = max(stored_end - settings["schedule_start"], 0)
+    if options["train_indefinitely"] and remaining <= settings["warmup_steps"]:
+        return settings["schedule_start"] + max(options["steps"], settings["warmup_steps"] + 1)
+    return stored_end
 
 
 @dataclass(frozen=True)
 class Schedule:
+    """`train.optimizer` of a snapshot's `config.json`, the schedule's end and the training phase."""
+
     settings: dict
     end: int
     phase: str
 
     def progress(self, step, end=None):
-        start = self.settings['schedule_start']
+        """The step inside `[schedule_start, end)` and that schedule's length."""
+        start = self.settings["schedule_start"]
         length = max(1, (self.end if end is None else end) - start)
         return min(max(step - start, 0), length), length
 
     def cosine_progress(self, step):
-        continuation = self.settings.get('schedule_continuation')
+        """As `progress`, with the remaining cosine stretched from a recorded continuation point."""
+        continuation = self.settings.get("schedule_continuation")
         if continuation is None:
             return self.progress(step)
         at, former_end = continuation
@@ -28,168 +67,252 @@ class Schedule:
         return offset + elapsed / max(self.end - at, 1) * (length - offset), length
 
     def network_rate(self, step):
+        """Linear warm-up, then cosine to `final_learning_rate_fraction` (`learning_rate_at`)."""
         value, length = self.cosine_progress(step)
-        warmup = min(self.settings['warmup_steps'], length)
-        rate = self.settings['learning_rate']
+        warmup = min(self.settings["warmup_steps"], length)
+        rate = self.settings["learning_rate"]
         if value < warmup:
             return rate * (value + 1) / warmup
-        progress = min((value - warmup) / max(length - warmup, 1), 1.)
-        final = self.settings['final_learning_rate_fraction']
-        return rate * (final + (1 - final) * .5 * (1 + math.cos(math.pi * progress)))
+        progress = min((value - warmup) / max(length - warmup, 1), 1.0)
+        final = self.settings["final_learning_rate_fraction"]
+        return rate * (final + (1 - final) * 0.5 * (1 + math.cos(math.pi * progress)))
 
     def constant_rate(self, rate, step):
+        """Warm-up, then constant (`constant_rate_at`): the soft-mask scalars, gates and keep network."""
         value, length = self.progress(step)
-        warmup = min(self.settings['warmup_steps'], length)
+        warmup = min(self.settings["warmup_steps"], length)
         return rate * (value + 1) / warmup if value < warmup else rate
 
     def circuit_step(self, step):
-        first, last = (.3, .03) if self.phase == 'CircuitFirst' else (.2, .1)  # S2 Table 5
+        """Eq. (9) step α: flat for the first tenth, then cosine to the last (`circuit_step_at`)."""
+        first, last = CIRCUIT_STEP[self.phase]
         value, length = self.cosine_progress(step)
-        flat = math.ceil(.1 * length)
+        flat = math.ceil(CIRCUIT_STEP_FLAT_FRACTION * length)
         if value < flat:
             return first
-        progress = min((value - flat) / max(length - flat, 1), 1.)
-        return last + (first - last) * .5 * (1 + math.cos(math.pi * progress))
+        progress = min((value - flat) / max(length - flat, 1), 1.0)
+        return last + (first - last) * 0.5 * (1 + math.cos(math.pi * progress))
 
     @property
     def accumulation_targets(self):
-        return 64 * 32 if self.phase == 'CircuitFirst' else 400 * 32  # S2 Table 5
+        return CIRCUIT_ACCUMULATION[self.phase]
 
 
-def parameter_kind(name):
-    if name.endswith(('circuit.initial', 'circuit.transition')):
-        return 'intrinsic'
-    if '.soft_mask_' in name or name.endswith('.soft_evidence'):
-        return 'soft_mask'
-    if name.startswith('keep.'):
-        return 'keep'
-    if name.startswith(('count.', 'same_entity_linker.')):
-        return 'auxiliary'
-    if 'gate_head.' in name or 'transition_gate_delta.' in name or name.startswith('gates.'):
-        return 'gate'
-    if re.search(r'(\.bias$|\.gamma$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$|\.embedding\.table\.weight$|\.span_pair_[^.]+$)', name):
-        return 'no_decay'
-    # Python RMSNorm calls its scale `weight`, unlike Burn's `gamma`.
-    if re.search(r'(?:^|\.)(?:[^.]*norm)\.weight$', name):
-        return 'no_decay'
-    return 'network'
+_NO_DECAY_NAME = re.compile(
+    r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
+    r"|\.embedding\.table\.weight$)")
 
 
-def neural_optimizer(model, schedule):
+def parameter_kinds(model) -> dict[str, str]:
+    """The group of every parameter, by the Rust build's rules on the Rust build's names.
+
+    - `intrinsic`: the circuit's log ρ and log W; Eq. (9), no gradient step.
+    - `soft_mask`: S1's six Eq. (3) scalars and the soft-evidence strengths.
+    - `gate`: the gate head and the per-edge gate residual.
+    - `keep`: the keep network.
+    - `auxiliary`: the count network and the same-entity linker.
+    - `no_decay`: norm scales, biases, scale and offset scalars, the token embedding table, the
+      span-band scalars, the span prior strengths.
+    - `network`: everything else.
+
+    Where a Python parameter is named differently from its Rust tensor, the Rust name decides: a norm
+    scale (`<norm>.weight`, `..norm_gain`) is `gamma` in Rust (no decay); a `LayerNorm` shift is
+    `beta` in Rust, which the Rust rule does not list, so it is decayed like a weight. The test
+    against snapshot 12400 compares the number of weights of every group with the Rust rule's.
+    """
+    scales, shifts = set(), set()
+    for name, module in model.named_modules():
+        if isinstance(module, (nn.LayerNorm, nn.RMSNorm)):
+            scales.add(f"{name}.weight")
+            shifts.add(f"{name}.bias")
+    kinds = {}
+    for name, _ in model.named_parameters():
+        if name in ("chain_circuit.initial", "chain_circuit.transition"):
+            kind = "intrinsic"
+        elif ".soft_mask_relation." in name or ".soft_mask_endpoint." in name or name == "denoiser.soft_evidence":
+            kind = "soft_mask"
+        elif name.startswith("gates.") or name.startswith("chain_circuit.transition_gate_delta."):
+            kind = "gate"
+        elif name.startswith("keep."):
+            kind = "keep"
+        elif name.startswith(("count.", "same_entity_linker.")):
+            kind = "auxiliary"
+        elif name in shifts:
+            kind = "network"
+        elif (name in scales or _NO_DECAY_NAME.search(name) or name.endswith("norm_gain")
+              or name.startswith("span_band.") or name == "mention_head.prior_strengths"):
+            kind = "no_decay"
+        else:
+            kind = "network"
+        kinds[name] = kind
+    return kinds
+
+
+def neural_optimizer(model, schedule: Schedule) -> torch.optim.AdamW:
+    """One AdamW with a group per kind; each group records whether the global clip covers it.
+
+    The joint phase only: the circuit-first phase of the Rust trainer (leaf projections and count
+    network trained, gates held at zero) is not ported.
+    """
+    if schedule.phase != "Joint":
+        raise ValueError(f"training phase {schedule.phase} is not ported; snapshot 12400 trains in the joint phase")
     settings = schedule.settings
+    lngram = settings["lngram_tables_reference_rule"]
+    kinds = parameter_kinds(model)
     grouped = {}
     for name, parameter in model.named_parameters():
-        kind = parameter_kind(name)
-        if kind == 'intrinsic' or not parameter.requires_grad:
+        kind = kinds[name]
+        if kind == "intrinsic":
             continue
-        if schedule.phase == 'CircuitFirst' and not (
-                'circuit.relation_projection' in name or 'circuit.endpoint_projection' in name
-                or name.startswith(('relation.', 'pointer.'))):
-            parameter.requires_grad_(False)
-            continue
-        if settings['lngram_tables_reference_rule'] and '.tables.' in name:
-            kind = 'lngram'
+        if lngram and re.search(r"\.tables\.[0-9]+\.weight$", name):
+            kind = "lngram"
         grouped.setdefault(kind, []).append(parameter)
-    groups = [{'params': parameters, 'kind': kind,
-               'weight_decay': settings['weight_decay'] if kind == 'network' else 0.,
-               'clipped': kind in ('network', 'no_decay', 'lngram')}
+    groups = [{"params": parameters, "kind": kind,
+               "weight_decay": settings["weight_decay"] if kind == "network" else 0.0,
+               "clipped": kind in ("network", "no_decay", "lngram")}
               for kind, parameters in grouped.items()]
-    return torch.optim.AdamW(groups, lr=settings['learning_rate'], betas=(settings['beta_1'], settings['beta_2']),
-                             eps=settings['epsilon'])
+    return torch.optim.AdamW(groups, lr=settings["learning_rate"], betas=(settings["beta_1"], settings["beta_2"]),
+                             eps=settings["epsilon"])
 
 
-def set_learning_rates(optimizer, schedule, step):
+def set_learning_rates(optimizer, schedule: Schedule, step: int) -> None:
     rate = schedule.network_rate(step)
     for group in optimizer.param_groups:
-        kind = group['kind']
-        if kind == 'soft_mask':
-            group['lr'] = schedule.constant_rate(schedule.settings['soft_mask_learning_rate'], step)
-        elif kind in ('gate', 'keep'):
-            group['lr'] = schedule.constant_rate(1e-3, step)  # S2 Table 5 Router LR
+        kind = group["kind"]
+        if kind == "soft_mask":
+            group["lr"] = schedule.constant_rate(schedule.settings["soft_mask_learning_rate"], step)
+        elif kind in ("gate", "keep"):
+            group["lr"] = schedule.constant_rate(GATE_LEARNING_RATE, step)
+        elif kind == "lngram":
+            group["lr"] = rate * LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER
         else:
-            group['lr'] = rate * (5 if kind == 'lngram' else 1)  # Lngram reference rule
+            group["lr"] = rate
 
 
-def clip_gradients(optimizer, maximum):
-    parameters = [p for g in optimizer.param_groups if g['clipped'] for p in g['params'] if p.grad is not None]
-    others = [p for g in optimizer.param_groups if not g['clipped'] for p in g['params'] if p.grad is not None]
-    if others and not torch.isfinite(torch.stack([p.grad.norm() for p in others])).all():
-        raise FloatingPointError('non-finite auxiliary gradient')
-    return torch.nn.utils.clip_grad_norm_(parameters, maximum, error_if_nonfinite=True)
+def clip_gradients(optimizer, maximum: float) -> tuple[float, float]:
+    """The global clip over the network groups; the others keep their gradient (T14).
+
+    Returns the network's norm before the clip and the norm of the unclipped gradients. Both must be
+    finite: a non-finite gradient never reaches AdamW.
+    """
+    def norm(clipped):
+        squares = [parameter.grad.double().square().sum() for group in optimizer.param_groups
+                   if group["clipped"] == clipped for parameter in group["params"] if parameter.grad is not None]
+        return float(torch.stack(squares).sum().sqrt()) if squares else 0.0
+
+    network, others = norm(True), norm(False)
+    if not math.isfinite(network) or not math.isfinite(others):
+        raise FloatingPointError(f"non-finite gradient: network norm {network}, unclipped norm {others}")
+    if network > maximum:
+        scale = maximum / network
+        for group in optimizer.param_groups:
+            if group["clipped"]:
+                for parameter in group["params"]:
+                    if parameter.grad is not None:
+                        parameter.grad.mul_(scale)
+    return network, others
 
 
 @dataclass
 class FlowUpdate:
+    """Flows Σ_d w(t_d)·F_d of both channels, reach Σ_d ρ_d, and the documents and target variables
+    they come from (`UpdateFlows`). Each family is `(initial [S], transition [5, S, S])`."""
+
     positive: tuple[torch.Tensor, torch.Tensor]
     negative: tuple[torch.Tensor, torch.Tensor]
     reach: tuple[torch.Tensor, torch.Tensor]
     documents: int
     targets: int
 
-    def add(self, other):
-        for name in ('positive', 'negative', 'reach'):
-            setattr(self, name, tuple(a + b for a, b in zip(getattr(self, name), getattr(other, name))))
+    def add(self, other: "FlowUpdate") -> None:
+        for name in ("positive", "negative", "reach"):
+            setattr(self, name, tuple(a + b for a, b in zip(getattr(self, name), getattr(other, name), strict=True)))
         self.documents += other.documents
         self.targets += other.targets
 
+    def check(self) -> None:
+        for name in ("positive", "negative", "reach"):
+            for flow in getattr(self, name):
+                if not torch.isfinite(flow).all() or (flow < 0).any():
+                    raise FloatingPointError(f"non-finite or negative {name} circuit flow")
+
 
 def update_rows(weights, positive, negative, reach, alpha):
-    """Eq. (27) in log space, including Rust's least-positive-f32 floor."""
+    """One Eq. (27) step on normalised log rows `[..., n, c]` with flows `[..., n, c]` and reach `[..., n, 1]`.
+
+    ω′ ∝ ω·(ωρ + αF⁺)/(ωρ + αF⁻), in log space. A row without flow or without reach keeps its
+    weights; an updated child keeps at least `LEAST_LOG_WEIGHT`, or its own log weight below it; a
+    child of zero weight stays absent (`update_rows`).
+    """
     if alpha == 0:
         return weights
     base = weights + reach.log()
     numerator = torch.logaddexp(base, positive.log() + math.log(alpha))
     denominator = torch.logaddexp(base, negative.log() + math.log(alpha))
-    absent = weights.isneginf()
-    proposal = weights + (numerator - denominator).masked_fill(absent, 0)
-    normalized = proposal - proposal.logsumexp(-1, keepdim=True)
-    floor = math.log(2 ** -149)
-    normalized = normalized.maximum(weights.clamp_max(floor))
-    unchanged = ((positive + negative).sum(-1, keepdim=True) == 0) | (reach == 0)
-    return torch.where(unchanged, weights, normalized)
+    proposal = weights + (numerator - denominator).masked_fill(weights.isneginf(), 0)
+    normalised = proposal - proposal.logsumexp(-1, keepdim=True)
+    floored = normalised.maximum(weights.clamp_max(LEAST_LOG_WEIGHT))
+    unchanged = ~((positive > 0) | (negative > 0)).any(-1, keepdim=True) | (reach == 0)
+    return torch.where(unchanged, weights, floored)
 
 
 class CircuitOptimizer:
-    """Pending flows and bias-corrected Anemone momentum are ordinary torch-save state."""
-    def __init__(self, circuit, schedule):
+    """The circuit's intrinsic parameters take Eq. (9) steps, never a gradient step and never a clip.
+
+    Updates add their flows to pending sums. Once the pending target variables reach the phase's
+    threshold, the per-document averages F_B = ΣF/D and ρ̄ = Σρ/D are folded into the momentum, and
+    one step uses the bias-corrected momentum at the step α of that update (`CircuitMomentum`).
+    """
+
+    def __init__(self, circuit, schedule: Schedule):
         self.circuit, self.schedule = circuit, schedule
         self.steps = 0
         self.pending = None
         self.momentum = None
 
     @torch.no_grad()
-    def accumulate(self, update, step):
-        for family in (update.positive, update.negative, update.reach):
-            if any(not torch.isfinite(t).all() or (t < 0).any() for t in family):
-                raise FloatingPointError('non-finite or negative circuit flow')
+    def accumulate(self, update: FlowUpdate, step: int) -> dict:
+        update.check()
+        reach = (update.reach[0], update.reach[1].sum(-1))  # source-state occupancy `[S]`, `[5, S]`
+        update = FlowUpdate(update.positive, update.negative, reach, update.documents, update.targets)
         if self.pending is None:
             self.pending = update
         else:
             self.pending.add(update)
+        report = {"documents": update.documents, "targets": update.targets, "pending_targets": self.pending.targets,
+                  "threshold": self.schedule.accumulation_targets, "step_taken": False}
         if self.pending.targets < self.schedule.accumulation_targets:
-            return False
+            return report
         pending, self.pending = self.pending, None
-        values = {name: tuple(t / pending.documents for t in getattr(pending, name))
-                  for name in ('positive', 'negative', 'reach')}
-        beta = .9  # S2 A.1 Anemone momentum
+        beta = CIRCUIT_FLOW_MOMENTUM
+        average = {name: tuple(flow / pending.documents for flow in getattr(pending, name))
+                   for name in ("positive", "negative", "reach")}
         if self.momentum is None:
-            self.momentum = {name: tuple(t * (1 - beta) for t in pair) for name, pair in values.items()}
-        else:
-            self.momentum = {name: tuple(old * beta + value * (1 - beta)
-                                        for old, value in zip(self.momentum[name], pair)) for name, pair in values.items()}
+            self.momentum = {name: tuple(torch.zeros_like(flow) for flow in flows) for name, flows in average.items()}
+        self.momentum = {name: tuple(old * beta + new * (1 - beta) for old, new in zip(self.momentum[name], flows, strict=True))
+                         for name, flows in average.items()}
         self.steps += 1
-        corrected = {name: tuple(t / (1 - beta ** self.steps) for t in pair)
-                     for name, pair in self.momentum.items()}
-        p, n, r = (corrected[name] for name in ('positive', 'negative', 'reach'))
+        scale = 1 - beta ** self.steps
+        positive, negative, reach = (tuple(flow / scale for flow in self.momentum[name])
+                                     for name in ("positive", "negative", "reach"))
         alpha = self.schedule.circuit_step(step)
-        self.circuit.initial.copy_(update_rows(self.circuit.initial.unsqueeze(0), p[0].unsqueeze(0),
-                                              n[0].unsqueeze(0), r[0].sum().reshape(1, 1), alpha).squeeze(0))
-        self.circuit.transition.copy_(update_rows(self.circuit.transition, p[1], n[1],
-                                                 r[1].sum(-1, keepdim=True), alpha))
-        return True
+        circuit = self.circuit
+        if not torch.isfinite(circuit.initial).logical_or(circuit.initial.isneginf()).all() \
+                or not torch.isfinite(circuit.transition).logical_or(circuit.transition.isneginf()).all():
+            raise FloatingPointError("non-finite intrinsic circuit weights")
+        initial = update_rows(circuit.initial.unsqueeze(0), positive[0].unsqueeze(0), negative[0].unsqueeze(0),
+                              reach[0].sum().reshape(1, 1), alpha).squeeze(0)
+        transition = update_rows(circuit.transition, positive[1], negative[1], reach[1].unsqueeze(-1), alpha)
+        if torch.isnan(initial).any() or torch.isnan(transition).any() or (initial == torch.inf).any() \
+                or (transition == torch.inf).any():
+            raise FloatingPointError("non-finite circuit Eq. (9) update")
+        circuit.initial.copy_(initial)
+        circuit.transition.copy_(transition)
+        report.update(step_taken=True, alpha=alpha)
+        return report
 
-    def state_dict(self):
-        return {'steps': self.steps, 'pending': self.pending, 'momentum': self.momentum}
+    def state_dict(self) -> dict:
+        return {"steps": self.steps, "pending": self.pending, "momentum": self.momentum}
 
-    def load_state_dict(self, state):
-        self.steps, self.pending, self.momentum = state['steps'], state['pending'], state['momentum']
+    def load_state_dict(self, state: dict) -> None:
+        self.steps, self.pending, self.momentum = state["steps"], state["pending"], state["momentum"]

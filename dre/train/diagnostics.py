@@ -1,60 +1,71 @@
-"""D9 fixed and re-placed clean gold likelihoods on an actual denoiser frame."""
+"""D9: the log probability of each labelled fact on an actual denoiser frame.
+
+Ports the unit reference of `rust/src/train/production_gold_likelihood.rs`: gold facts are placed on
+the frame's slots by training's own-trajectory placement (`placed_facts`: a slot whose shown values
+agree with a fact keeps one, the others take the uncovered facts in source order). The placement of
+the first frame is held for the fixed-target number; every frame is placed again for the re-matched
+one. The scored event is the union of the fact's exact aliases at one slot, with every other slot
+summed out, under supplied values only: a predicted value stays in the neural state but is not
+hard evidence of the probe.
+"""
 
 import torch
 
-from dre.circuit.circuit import compact_evidence
-from dre.circuit.evidence import ChainEvidence
+from dre.circuit.evidence import Point
 from dre.circuit.queries import SlotRoleQuery, condition_pass, role_slot_queries
+from dre.head.state import FieldState
 from dre.train.targets import gold_facts, placed_facts
 
 
 @torch.no_grad()
-def gold_log_probabilities(frame, documents, fixed=None):
-    """Return per-fact fixed/rematched logP and first-frame positions.
+def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None):
+    """Per document of `frame` (a `ModelCall`), with `documents` its prepared `Document`s in order:
 
-    This is the trained ordered-slot placement, not a sum over permutations.
-    Predicted holds remain neural inputs but only supplied truth conditions the
-    diagnostic reference likelihood (the Rust unit-reference report).
+    - `fixed[d]`, `rematched[d]`: `[facts]` log P of each labelled fact (in source order) at its
+      first-frame slot and at this frame's slot; −inf where the fact has no slot on this frame;
+    - `positions[d]`: this frame's slot of each fact, or None;
+    - `fixed_positions[d]`: the positions the fixed number used (`fixed`, or this frame's when None);
+    - `moved`: the facts whose slot differs between the two.
+
+    `supplied_mentions[d]` are the endpoint pairs a caller supplied (compact coordinates), or None.
     """
     state = frame.state
     values, supplied = state.values.tolist(), state.supplied.tolist()
-    only_supplied = type(state)(state.values.masked_fill(~state.supplied, -1), state.supplied, state.soft)
-    condition = frame.evidence(only_supplied)
-    pass_ = condition_pass(frame.circuit, condition)
-    facts, positions, placements = [], [], []
+    condition = frame.evidence(FieldState(state.values.masked_fill(~state.supplied, -1), state.supplied))
+    if supplied_mentions is not None:
+        for own, pairs in zip(condition, supplied_mentions, strict=True):
+            own.supplied_endpoint_mentions = pairs
+    pass_ = condition_pass(frame.circuit, condition) if any(frame.circuit.counts) else None
+    result = {"fixed": [], "rematched": [], "positions": [], "fixed_positions": [], "moved": 0}
     for d, (chain, document) in enumerate(zip(frame.documents, documents, strict=True)):
-        own = gold_facts(document, frame.encoded.support, d, chain.first, frame.circuit.no_relation)
-        facts.append(own)
-        held = [[None if v < 0 else v for v in values[chain.row][q]] for q in chain.slots]
-        exact = [[values[chain.row][q][f] if supplied[chain.row][q][f] else None for f in range(5)] for q in chain.slots]
-        placed = placed_facts(held, own, supplied=exact)
-        placements.append(placed)
-        positions.append([next((slot for slot, fact in enumerate(placed) if fact == f), None) for f in range(len(own))])
-    fixed = positions if fixed is None else fixed
-    result = {'fixed': [], 'rematched': [], 'positions': positions, 'fixed_positions': fixed, 'moved': 0}
-    for d, (chain, own) in enumerate(zip(frame.documents, facts, strict=True)):
+        facts = gold_facts(document, frame.encoded.support, d, chain.first, frame.circuit.no_relation)
+        held = [[None if value < 0 else value for value in values[chain.row][slot]] for slot in chain.slots]
+        exact = [[value if fixed_field else None for value, fixed_field in zip(values[chain.row][slot], supplied[chain.row][slot])]
+                 for slot in chain.slots]
+        placed = placed_facts(held, facts, supplied=exact)
+        positions = [next((slot for slot, fact in enumerate(placed) if fact == index), None) for index in range(len(facts))]
+        held_positions = positions if fixed is None else fixed[d]
+        if len(held_positions) != len(facts):
+            raise ValueError("the fixed positions were taken from another document")
         queries, addresses = [], []
-        physical = frame.encoded.layout.tokens + 1
-        for name, slots in (('fixed', fixed[d]), ('rematched', positions[d])):
-            for f, slot in enumerate(slots):
+        for name, slots in (("fixed", held_positions), ("rematched", positions)):
+            for index, slot in enumerate(slots):
                 if slot is None or slot >= len(chain.slots):
                     continue
-                fact = own[f]
-                # Compact all exact aliases with the circuit's public coordinate map.
-                event = ChainEvidence.hidden(len(chain.slots))
-                for role, pairs in enumerate((fact.subjects, fact.objects)):
-                    event.set_slot_endpoint_pairs(slot, role, pairs)
-                event = compact_evidence([event], [chain], physical)[0]
-                queries.append(SlotRoleQuery(slot, fact.label,
-                    (list(event.endpoint_pairs(slot, 0)), list(event.endpoint_pairs(slot, 1)))))
-                addresses.append((name, f))
-        answers = role_slot_queries(pass_, d, queries, []) if queries else None
-        values_out = {name: torch.full((len(own),), -torch.inf, dtype=frame.circuit.dtype, device=frame.circuit.device)
-                      for name in ('fixed', 'rematched')}
-        if answers is not None:
-            for (name, f), log_z in zip(addresses, answers.log_evidence, strict=True):
-                values_out[name][f] = min(log_z - answers.log_condition, 0.)
-        for name in values_out:
-            result[name].append(values_out[name])
-        result['moved'] += sum(a != b for a, b in zip(fixed[d], positions[d], strict=True))
+                # The circuit's coordinates are the document's own tokens.
+                pairs = tuple([(Point(start.token - chain.first, start.byte), Point(end.token - chain.first, end.byte))
+                               for start, end in role] for role in (facts[index].subjects, facts[index].objects))
+                queries.append(SlotRoleQuery(slot, facts[index].label, pairs))
+                addresses.append((name, index))
+        scores = {name: torch.full((len(facts),), -torch.inf, dtype=frame.circuit.dtype, device=frame.circuit.device)
+                  for name in ("fixed", "rematched")}
+        if queries:
+            answers = role_slot_queries(pass_, d, queries, [])
+            for (name, index), log_z in zip(addresses, answers.log_evidence, strict=True):
+                scores[name][index] = min(log_z - answers.log_condition[d], 0.0)
+        result["fixed"].append(scores["fixed"])
+        result["rematched"].append(scores["rematched"])
+        result["positions"].append(positions)
+        result["fixed_positions"].append(list(held_positions))
+        result["moved"] += sum(a != b for a, b in zip(held_positions, positions, strict=True))
     return result
