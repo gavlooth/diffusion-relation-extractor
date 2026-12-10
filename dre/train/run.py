@@ -4,6 +4,11 @@ Once OUTPUT/latest.pt exists, both optimisers, the random generators and the loa
 that trusted Python checkpoint, not from the Rust files. OUTPUT/STOP or SIGTERM requests a
 checkpoint after the current update. Remove STOP before restarting. Training metrics use the
 step passed to the objective and schedule; validation labels the checkpoint by its next step.
+
+`--migrate-from CHECKPOINT` starts a new output directory from a Python checkpoint of an older
+architecture: the Rust warm start provides every parameter, `--overlay` files seed the new parts,
+then each parameter with the same name and shape in the checkpoint's model is copied over them
+(initialized parameters stay as seeded). The step and loader come from the checkpoint; moments are fresh.
 """
 
 import argparse
@@ -109,6 +114,28 @@ def validate(args, options, checkpoint, step):
     append_row(args.output / "validation.jsonl", row)
 
 
+def migrate(model, old, overlays, initialized, resume_state):
+    """Seed the new parts from overlays, copy every other parameter the checkpoint has at the same shape; return the continuation state."""
+    from dre.extract.run import load_overlays
+    loaded = load_overlays(model, overlays, initialized)
+    seeded = {name for item in loaded for name in item["parameters"]}
+    old_parameters = old["model"]
+    copied, reshaped = 0, []
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name in seeded or name not in old_parameters:
+                continue
+            if old_parameters[name].shape != parameter.shape:
+                reshaped.append(name)
+                continue
+            parameter.copy_(old_parameters[name])
+            copied += 1
+    print(json.dumps(dict(kind="migration", copied=copied, seeded=len(seeded), reshaped=reshaped,
+                          overlays=[{key: item[key] for key in ("path", "sha256")} for item in loaded],
+                          next_step=old["next_step"]), separators=(",", ":")), flush=True)
+    return {**resume_state, "next_step": old["next_step"], "rng_seed": old["seed"], "loader": old["loader"]}
+
+
 def train(args, stopped):
     latest = args.output / "latest.pt"
     options = json.loads(args.options.read_text())
@@ -124,7 +151,11 @@ def train(args, stopped):
     tokenizer = Tokenizer(args.tokenizer)
     model = RelationExtractor(config).to(device)
     if not resuming:
-        model.load_rust(args.weights)
+        report = model.load_rust(args.weights)
+        if args.migrate_from is not None:
+            old = torch.load(args.migrate_from, weights_only=False, mmap=True, map_location="cpu")
+            state = migrate(model, old, args.overlay, report.initialized, state)
+            seed = state["rng_seed"]
     labels = native_label_indices(config)
     trusted = TrustedFacts(options["trusted_inventory"], labels) if options.get("trusted_inventory") else None
     if trusted is not None and trusted.sha256 != options["trusted_inventory_sha256"]:
@@ -172,6 +203,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("config", "weights", "resume-state", "options", "tokenizer", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--migrate-from", type=Path, help="Python checkpoint of an older architecture to continue from")
+    parser.add_argument("--overlay", nargs="+", type=Path, default=[], help="fitted tensors for the new parts (with --migrate-from)")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--memory-fraction", type=float, default=0.4, help="share of the GPU this process may hold")
     parser.add_argument("--stop-at-step", type=int, help="checkpoint and exit before this absolute update step")

@@ -117,6 +117,7 @@ def main(argv=None):
     parser.add_argument("--no-profile", action="store_true", help="do not synchronise the device to time each part")
     parser.add_argument("--rust-phases", type=Path, help="the Rust run's phases.jsonl, for the per-microbatch terms")
     parser.add_argument("--rust-metrics", type=Path, help="the Rust run's metrics.jsonl, for the update's line")
+    parser.add_argument("--overlay", nargs="+", type=Path, default=[], help="fitted tensors for the new parts, over the Rust warm start")
     args = parser.parse_args(argv)
     if not args.batch and args.next_batches <= 0:
         parser.error("give --batch or --next-batches")
@@ -133,6 +134,9 @@ def main(argv=None):
     torch.manual_seed(resume["rng_seed"])
     model = RelationExtractor(config).to(device)
     loaded = model.load_rust(args.reference / "weights.safetensors")
+    if args.overlay:
+        from dre.extract.run import load_overlays
+        load_overlays(model, args.overlay, loaded.initialized)
     labels = native_label_indices(config)
     trusted = TrustedFacts(options["trusted_inventory"], labels) if options.get("trusted_inventory") else None
     if trusted is not None and trusted.sha256 != options["trusted_inventory_sha256"]:
