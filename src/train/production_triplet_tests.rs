@@ -53,40 +53,43 @@ fn own_state_coverage_matches_forward_branch_cpu(){
     let fact0_only=state(2,&[Some(fact0.clone()),Some(fact0)],&[[true,false,false,false,false];2]);
     assert_eq!(covered(&fact0_only,false),1);
 }
-/// H102: on a partly labelled record every unmatched slot with a hidden relation excludes the facts
-/// placed in other slots (all their aliases), and nothing else: it stays any unlabelled fact or
-/// EMPTY. A complete record's event is unchanged (EMPTY on unmatched slots, no exclusion); a record
-/// with nothing placed, a placed slot and an unmatched slot with a revealed relation are untouched.
+/// H173: on a partly labelled record a slot with no placed fact stays hidden in every field with no
+/// per-slot exclusion and no EMPTY: the event marginalises it over its legal values. Only the
+/// placed fact and the document's checked negatives are targets, and the count target is unknown.
+/// A complete record's event is unchanged (EMPTY on unmatched slots).
 #[test]
-fn repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu(){
-    let point=|token:usize,byte:usize|PointerEndpoint{token,byte_offset:byte};
+fn partial_spares_are_marginalized_cpu(){
     let gold=vec![test_gold([0,1,1], vec![RawAlternative{tokens:[1,0,1,3,4],bytes:[0,0,0,0]},RawAlternative{tokens:[1,2,2,3,4],bytes:[0,1,0,0]}]),
         test_gold([2,3,2], vec![RawAlternative{tokens:[2,5,5,6,6],bytes:[0,0,0,0]}])];
     let (no_relation,none)=(0,9);
     let condition=ChainEvidence::hidden(4);
     let placed=vec![Some((0,0)),None,None,None];
-    let partial=content_target(&condition,&placed,&gold,Vec::new(),false,no_relation,none).unwrap();
-    let repeat=TupleSet{relations:vec![1],subjects:vec![[point(0,0),point(1,0)],[point(2,0),point(2,1)]],objects:vec![[point(3,0),point(4,0)]]};
-    assert_eq!(partial.excluded_slots,3);
+    let negative=TupleSet{relations:vec![2],subjects:placed_tuples(&gold[0]).subjects,objects:placed_tuples(&gold[0]).objects};
+    let partial=content_target(&condition,&placed,&gold,vec![negative.clone()],false,no_relation,none).unwrap();
     assert_eq!(partial.empties,0,"partial records keep unknown slots unlabelled");
-    assert!(partial.joint.slot_absent(0).is_empty(),"the placed slot keeps its fact");
+    assert!(partial.joint.slot_absent.is_empty(),"no slot is told it may not repeat a placed fact");
+    assert_eq!(partial.joint.absent,vec![negative],"the document's checked negatives stay");
     for slot in 1..4 {
-        assert_eq!(partial.joint.slot_absent(slot),std::slice::from_ref(&repeat),"slot {slot}");
-        assert!(partial.joint.fields[slot].iter().all(|field|matches!(field,FieldEvidence::Hidden)),"slot {slot} stays any fact or EMPTY");
+        assert_eq!(partial.joint.fields[slot],condition.fields[slot],"slot {slot} is marginalised");
     }
-    // The unplaced labelled fact (and any unlabelled tuple) is not excluded anywhere.
-    let other=[2,5,5,6,6];
-    assert!(!(1..4).any(|slot|partial.joint.absent_at(slot).any(|set|set.relations.contains(&other[0]))));
-    // Complete record: exactly the earlier event (EMPTY on unmatched slots, no exclusion).
+    assert_eq!(partial.variables(),partial.positive_fields+1,"the placed fact's fields and the checked negatives only");
+    let log_q=Tensor::<1>::from_floats([-0.1f32,-2.5],&Device::cpu());
+    assert!(matches!(supervised_count(false,2,1,&log_q).unwrap(),CountTarget::Unknown),"a partial row has no count target");
     let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,none).unwrap();
-    assert!(trusted.joint.slot_absent.is_empty());assert_eq!((trusted.empties,trusted.excluded_slots),(3,0));
+    assert!(trusted.joint.slot_absent.is_empty());assert_eq!(trusted.empties,3);
     for slot in 1..4 {assert_eq!(trusted.joint.fields[slot][0],FieldEvidence::Values(vec![no_relation]));}
-    // Nothing placed: no exclusion; an unmatched slot with a revealed relation is left as it is.
-    let none_placed=content_target(&condition,&[None,None,None,None],&gold,Vec::new(),false,no_relation,none).unwrap();
-    assert_eq!((none_placed.excluded_slots,none_placed.joint.clone()),(0,condition.clone()));
-    let mut revealed=condition.clone();revealed.fields[2][0]=FieldEvidence::Values(vec![1]);
-    let kept=content_target(&revealed,&placed,&gold,Vec::new(),false,no_relation,none).unwrap();
-    assert_eq!(kept.excluded_slots,2);assert!(kept.joint.slot_absent(2).is_empty());
+}
+
+/// H173: a fully labelled row's scoring frame is the frame after the call's births, whatever its
+/// fact count; a partly labelled row gets a slot per labelled fact up to `max_slots`, beyond which
+/// it is reported and keeps its frame.
+#[test]
+fn fully_labelled_rows_keep_their_scoring_frame_cpu(){
+    for after in 0..6 { for facts in 0..9 {
+        assert_eq!(scoring_slots(true,facts,after,6),(after,false),"complete, {facts} facts on {after} slots");
+        let expected=if facts>6 {(after,true)} else {(after.max(facts),false)};
+        assert_eq!(scoring_slots(false,facts,after,6),expected,"partial, {facts} facts on {after} slots");
+    }}
 }
 #[test]
 fn h152_target_role_pair_projection_and_singleton_cpu() {
@@ -1252,10 +1255,10 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
 }
 
 /// A forward row whose surviving facts outnumber `max_slots`: two facts survive the sampled
-/// level and one slot is allowed. The row keeps the first survivor in lifetime order; the other
-/// is a missing fact beyond the remaining slots, so the document has no count term and is
-/// counted under `missing_beyond_capacity`, whether its labels are trusted or partial, and the
-/// batch trains instead of failing.
+/// level and one slot is allowed. The trusted row keeps the first survivor in lifetime order; the
+/// other is a missing fact beyond the remaining slots, so the document has no count term and is
+/// counted under `missing_beyond_capacity`, and the batch trains instead of failing. The partly
+/// labelled row cannot have a slot per labelled fact (H173): it is reported and not trained on.
 #[test]
 fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
     use DenoisingMetric as M;
@@ -1295,11 +1298,86 @@ fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(2.0,0.0));
-    assert_eq!((metrics[M::LabelledFacts as usize],metrics[M::PreBirthSlots as usize],metrics[M::AssignedFacts as usize]),(4.0,2.0,2.0),
-        "each row holds its first survivor in its one slot");
+    assert_eq!((metrics[M::LabelledFacts as usize],metrics[M::PreBirthSlots as usize],metrics[M::AssignedFacts as usize]),(4.0,2.0,1.0),
+        "the trusted row holds its first survivor in its one slot; the partial row is not trained on");
+    assert_eq!((metrics[M::PartialRowsOverCapacity as usize],metrics[M::PartialPlacedFacts as usize],metrics[M::PartialAppendedSlots as usize]),(1.0,0.0,0.0));
     assert_eq!((metrics[M::CountOverflows as usize],metrics[M::CountTargets as usize]),(2.0,0.0),
         "both documents are counted beyond capacity, none scored");
     assert_eq!(denoising_values_report(&metrics)["missing_beyond_capacity"].as_f64(),Some(2.0));
+}
+
+/// A partly labelled document with two labelled facts.
+fn partial_two_facts()->(ProductionExample,RelationExtractorConfig){
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    let one=gold_identities(&partial,&config).unwrap();
+    let mut labelled=partial;
+    labelled.record.id="partial-two".into();
+    let mut second=labelled.record.relations.iter().find(|fact|fact.subject==one[0][0]&&fact.object==one[0][1]).unwrap().clone();
+    second.subject=2;labelled.record.relations.push(second);
+    assert_eq!(gold_identities(&labelled,&config).unwrap().len(),2);
+    (labelled,config)
+}
+
+/// The metrics of one update of `rollout` on `partial_two_facts` with `own_probability` and
+/// `max_calls`; `seed` picks the draws.
+fn partial_two_fact_metrics(own_probability:f64,max_calls:usize,seed:u64)->Vec<f32>{
+    let (labelled,config)=partial_two_facts();
+    let examples=vec![labelled];
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let labels=config.ontology.labels.len();
+    let limits=crate::train::production_loop::ProductionOptions::default().packing_limits(&config);
+    let max_slots=8;
+    let mut metrics=vec![0.0f32;JOINT_METRIC_WIDTH];
+    for plan in triplet_plans(&examples,&limits,max_slots).unwrap() {
+        let rows=plan.placement.len();
+        let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:fixture_relays(&config,&plan.placement,&device)};
+        let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,max_calls,own_probability,0,seed,0,encoded,relations,plan.tokens,ObjectivePart::All).unwrap();
+        assert!(host(objective.total.clone().inner())[0].is_finite());
+        for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
+    }
+    metrics
+}
+
+/// H173: a forward row whose labelled facts were all deleted at the sampled level, so it starts
+/// with no slot, places both facts: the slots the model opens take them, and the deficit is
+/// appended. Placed facts equal labelled facts, and the appended slots are exactly the deficit.
+#[test]
+fn partial_forward_places_deleted_facts_without_model_births_cpu(){
+    use DenoisingMetric as M;
+    let (partial,_)=partial_two_facts();
+    let both_deleted=|seed:u64|{
+        let key=source_key(&partial,0,0,seed);
+        let level=f64::from(indexed_uniform(seed,key,0,0,0,TIME_PURPOSE))+0.5/16_777_216.0;
+        creation_order(2,seed,key).iter().all(|&(_,lifetime)|lifetime<level)
+    };
+    let seed=(0..100_000u64).find(|&seed|both_deleted(seed)).unwrap();
+    let metrics=partial_two_fact_metrics(0.0,2,seed);
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize],metrics[M::PreBirthSlots as usize]),(1.0,0.0,0.0));
+    assert_eq!((metrics[M::PartialLabelledFacts as usize],metrics[M::PartialPlacedFacts as usize],metrics[M::AssignedFacts as usize]),(2.0,2.0,2.0),
+        "both deleted facts are placed");
+    let opened=metrics[M::Openings as usize];
+    assert_eq!(metrics[M::PartialAppendedSlots as usize],(2.0-opened).max(0.0),"the deficit after the model's {opened} births is appended");
+    assert_eq!(metrics[M::PartialRowsOverCapacity as usize],0.0);
+}
+
+/// H173: an own-trajectory row that stops after its first ordinary call places both labelled facts
+/// on distinct slots, whatever its slots show; the reverse calls and births are the model's own.
+#[test]
+fn partial_own_places_all_facts_after_early_stop_cpu(){
+    use DenoisingMetric as M;
+    let metrics=partial_two_fact_metrics(1.0,1,11);
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(1.0,1.0));
+    assert_eq!((metrics[M::PartialLabelledFacts as usize],metrics[M::PartialPlacedFacts as usize],metrics[M::AssignedFacts as usize]),(2.0,2.0,2.0),
+        "each labelled fact has its own slot");
+    let frame=metrics[M::PreBirthSlots as usize]+metrics[M::Openings as usize];
+    assert_eq!(metrics[M::PartialAppendedSlots as usize],(2.0-frame).max(0.0));
+    assert_eq!(metrics[M::QueryRows as usize],frame.max(2.0),"the scoring frame has a slot per labelled fact");
 }
 
 /// The batched objective equals the sum of each document's objective alone (a microbatch of one):

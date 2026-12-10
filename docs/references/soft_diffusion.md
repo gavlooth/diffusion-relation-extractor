@@ -176,6 +176,14 @@ The network has its own parameter group at the gate head's rate (S2 Table 5, 10�
 
 **Cost (H165 test 0, DGX Spark).** At 11 documents of 256 slots the decision pass takes 0.003 s and the loss with gradient 0.007 s, with a backing peak of 74 MB in a fresh process. The grouped dependence pass it removes takes 0.54 s there with a peak of 1.5 GB. On the hardest batches' shapes the two keep passes together take 1.3% to 36% of the removed pass.
 
+## Necessary adaptation — every labelled fact of a partly labelled document has a slot (H173, 2026-12-10)
+
+**Necessary adaptation of the training objective, partly labelled documents only** (a set of facts of unknown size with partial labels). Registration: [H173](../../experiments/ledger/H173-partly-labelled-documents-keep-every-labelled-fact.json). The forward corruption, the model's own reverse calls and births, the soft feedback and the circuit are unchanged; no property D1–D10 is weakened.
+
+**Rule.** The attached scoring frame of a partly labelled row has max(slots after the call's births, labelled facts) real slots. The deficit is appended as all-hidden slots in that frame only; the pre-opening state and the count law see the slots the model has. Placement is the H120 rule (`placed_facts`), so every labelled fact gets a slot and a content target on every update. A slot that holds no placed fact stays hidden in every field and is marginalised over its legal values: no EMPTY target and no exclusion of the placed facts. The document's checked negatives stay. The row's count target stays unknown and it gives no keep or reopen example. A partly labelled row with more labelled facts than `max_slots` cannot have a slot per fact; it is reported per document and not trained on. Each update reports the labelled facts of partly labelled rows, how many were placed, the slots appended and the rows over capacity.
+
+**Why.** Placement stopped when a row ran out of slots, and a fact with no slot had no content target for that update; nothing was skipped or reported per document. The rule it replaces is in History below.
+
 ## Extra adaptation — the keep network reopens held fields that no longer fit (H172, 2026-12-09)
 
 **Extra adaptation of the keep network.** S2 Algorithm 3 commits or defers hidden positions and does not remask; D2 and D5 require predicted fields to stay revisable, and the owner listed learned remasking as owed. Registration: [H172](../../experiments/ledger/H172-keep-network-reopens-held-fields-that-no-longer-fit.json).
@@ -436,6 +444,10 @@ The H107 split described above replaced this rule on branch `empty-versus-fact-a
 ## History — gold facts placed by cost matching in training (superseded on `slots-born`, 2026-11-29, H120)
 
 Retained for provenance. Until H120 the training objective placed the gold facts not held by forward survivors on the opened slots by a one-to-one Hungarian assignment of detached marginal-product costs, each fact-slot pair at its cheapest legal alias (`matched_aliases`, `src/train/production_triplet.rs:256-304` at fcf9f53e); own-trajectory rows were placed by that cost alone. With fewer free slots than uncovered facts it kept the facts the model already found likely: over updates 8986–9157, 39,858 of 49,194 labelled fact occurrences got a slot. The rule that replaces it: the forward draw places facts (`placed_facts`; `../slots_born_design.md` §1 "Training"; ledger `../../experiments/ledger/H120-forward-draw-places-facts.json`). No property D1–D10 is changed. D9's 2026-11-18 addition names "training's one-to-one matching" for the re-matched number: the report now runs training's current placement on each frame, and the cost matching survives only in the report code (`src/train/production_gold_likelihood.rs`) for `cost_matched_gold_log_p` (D9, addition of 2026-11-29).
+
+## History — partly labelled rows scored on the slots the model had (superseded by H173, 2026-12-10)
+
+Retained for provenance. Until H173 the attached scoring frame of a partly labelled row had only the slots after the call's births, so `placed_facts` stopped when they ran out and a labelled fact without a slot had no content target for that update, unreported per row. An unmatched slot of such a row stayed unknown "and may not repeat a placed fact (H102)": its event excluded every placed fact at that slot (`content_target`, `slot_absent`, counted as `repeat_excluded_slots`). The rule that replaces it gives the row a slot per labelled fact and marginalises unmatched slots (section "every labelled fact of a partly labelled document has a slot" above).
 
 ## History — independent keep decisions and raw keep noise input (superseded by H171, 2026-12-09)
 

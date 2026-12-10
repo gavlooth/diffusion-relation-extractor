@@ -1178,14 +1178,12 @@ struct ContentTarget {
     joint:ChainEvidence,
     positive_fields:usize,
     empties:usize,
-    /// Unmatched slots of a partly labelled record whose event excludes the placed facts.
-    excluded_slots:usize,
 }
 
 impl ContentTarget {
     fn variables(&self) -> usize {
         // With no slots, checked absence is a certain event and contributes zero NLL.
-        self.positive_fields+self.empties+self.excluded_slots
+        self.positive_fields+self.empties
             +usize::from(!self.joint.fields.is_empty()&&!self.joint.absent.is_empty())
     }
 }
@@ -1284,6 +1282,7 @@ fn role_pointer_losses(heads:&HeadOutputs,outside:&Tensor<3,Bool>,targets:&[Role
 
 /// A placed fact as one tuple set: its relation × every alias's subject pair × every alias's object
 /// pair (all of them name the same entity pair, so the product holds only that fact).
+#[cfg(test)]
 fn placed_tuples(fact: &GoldTriplet) -> TupleSet {
     let [mut subjects,mut objects]=fact.roles().map(<[EndpointPair]>::to_vec);
     subjects.sort_unstable();
@@ -1311,19 +1310,15 @@ fn role_hidden(condition: &ChainEvidence, slot: usize, role: usize) -> [bool; 2]
 }
 
 /// The clean event of one row. A placed slot takes its fact. An unmatched slot is EMPTY on a
-/// complete record; on a partly labelled one it stays unknown (it may be an unlabelled true fact
-/// or EMPTY) but may not repeat a fact already placed in another slot (H102): the placed facts
-/// are excluded at that slot only.
-// Simplification T06 (design choice): partial records supervise placed known facts and exclusions only; gold facts that never receive a slot have no direct content-field loss (count supervision is trusted-only).
+/// complete record; on a partly labelled one it stays unknown and is marginalised over its legal
+/// values (it may be an unlabelled true fact or EMPTY). Since H173 every labelled fact of a partly
+/// labelled row has a slot (`scoring_slots`), so no slot is told it may not repeat one.
+// Simplification T06 (design choice): partial records supervise placed known facts and the document's checked negatives only; unmatched slots are marginalised (count supervision is trusted-only).
 fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:&[GoldTriplet],
     absent:Vec<TupleSet>,complete:bool,no_relation:usize,none:usize)->Result<ContentTarget,String>{
     let mut joint=condition.clone();
-    let (mut positive_fields,mut empties,mut excluded_slots)=(0,0,0);
+    let (mut positive_fields,mut empties)=(0,0);
     joint.absent=absent;
-    let repeats = if complete { Vec::new() } else {
-        placed.iter().flatten().map(|&(fact, _)| fact).collect::<BTreeSet<_>>().into_iter()
-            .map(|fact| placed_tuples(&gold[fact])).collect::<Vec<_>>()
-    };
     let supplied = condition.supplied_endpoint_mentions.as_ref().map(|pairs| pairs.iter().copied().collect::<BTreeSet<_>>());
     for (slot,&placement) in placed.iter().enumerate() {
         if let Some((fact,_))=placement {
@@ -1358,12 +1353,9 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
             }
         } else if complete {
             joint.fields[slot][0]=FieldEvidence::Values(vec![no_relation]);empties+=1;
-        } else if !repeats.is_empty() && matches!(condition.fields[slot][0],FieldEvidence::Hidden) {
-            if joint.slot_absent.is_empty() {joint.slot_absent=vec![Vec::new();placed.len()];}
-            joint.slot_absent[slot]=repeats.clone();excluded_slots+=1;
         }
     }
-    Ok(ContentTarget{joint,positive_fields,empties,excluded_slots})
+    Ok(ContentTarget{joint,positive_fields,empties})
 }
 
 fn added_role_pairs<'a>(condition: &ChainEvidence, target: &'a ChainEvidence, slot: usize, role: usize) -> Option<&'a [EndpointPair]> {
@@ -1477,6 +1469,15 @@ struct Occurrence { key:u64, sampled_level:f64, soft:bool, own:bool, gold:Vec<Go
 /// probability (0 during a warm-up). At probability 0.5 it is exactly the draw `< 0.5` of the mix.
 pub(super) fn own_trajectory(own_probability:f64,rng_seed:u64,key:u64)->bool {
     f64::from(indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE))<own_probability
+}
+
+/// H173: the real slots of a row's scoring frame after the call's births (`after`). A partly
+/// labelled row gets at least one slot per labelled fact, so `placed_facts` places every fact; the
+/// deficit is appended as all-hidden slots. A fully labelled row keeps `after`. A partly labelled
+/// row with more labelled facts than `max_slots` cannot have a slot per fact: it keeps `after`,
+/// is reported (second value true) and is not trained on.
+fn scoring_slots(complete:bool,facts:usize,after:usize,max_slots:usize)->(usize,bool) {
+    if complete {(after,false)} else if facts>max_slots {(after,true)} else {(after.max(facts),false)}
 }
 
 /// The branch of one opening decision: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1),
@@ -1970,20 +1971,33 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         drop(pre);
         drop(plain_denoiser);
         if plain_pre {state=state.detached_for(true);}
+        // H173: the attached scoring frame; the pre-opening state and the count law saw `after`.
+        let (scoring,over_capacity):(Vec<usize>,Vec<bool>)=docs.iter().zip(&after)
+            .map(|(doc,&slots)|scoring_slots(doc.complete,doc.gold.len(),slots,max_slots)).unzip();
+        for row in (0..rows).filter(|&row|over_capacity[row]) {
+            eprintln!("{}",serde_json::json!({"kind":"partial_row_over_capacity","step":step,"document":examples[batch[row].index].record.id,
+                "labelled_facts":docs[row].gold.len(),"max_slots":max_slots}));
+        }
+        for row in 0..rows {
+            if docs[row].complete {continue;}
+            metric[M::PartialLabelledFacts as usize]+=docs[row].gold.len() as f32;
+            metric[M::PartialAppendedSlots as usize]+=(scoring[row]-after[row]) as f32;
+            metric[M::PartialRowsOverCapacity as usize]+=f32::from(u8::from(over_capacity[row]));
+        }
+        let after=scoring;
         if after!=before {
             slots=TrainingSlots::new(&layout.host,&source,&allowed,&after,labels,no_relation)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
         }
         drop(mask_profile);
         let absent_count=absent.iter().map(Vec::len).collect::<Vec<_>>();
         let queries=slots.plan.slots_per_row();
-        let placements=docs.iter().enumerate().map(|(row,doc)|
+        let placements=docs.iter().enumerate().map(|(row,doc)|if over_capacity[row] {vec![None;after[row]]} else {
             placed_facts(&state,row*queries..row*queries+after[row],&doc.gold,&doc.order,
-                (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key))
+                (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key)})
             .collect::<Vec<_>>();
         role_diagnostics[2]=docs.iter().zip(&after).zip(&absent_count)
             .filter(|&((doc,&slots),&sets)|doc.gold.is_empty()&&slots==0&&sets>0).count() as f32;
         let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
-        let mut repeat_excluded=vec![0;rows];
         let mut forward_fields=vec![0;rows];
         let extra_weights=docs.iter().zip(&levels).map(|(doc,&level)|forward_hidden_extra_weight(doc.own,level)).collect::<Vec<_>>();
         let mut forward_nll=Tensor::<1>::zeros([rows],device);
@@ -2017,9 +2031,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let first_owner=row*queries;
                 let placed=&placements[row];
                 matched[row]=placed.iter().flatten().count();
-                let target=content_target(&conditions[row],placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none)
+                if !doc.complete {metric[M::PartialPlacedFacts as usize]+=matched[row] as f32;}
+                // An over-capacity partial row keeps no target, its checked negatives included.
+                let absent_sets=std::mem::take(&mut absent[row]);
+                let absent_sets=if over_capacity[row] {Vec::new()} else {absent_sets};
+                let target=content_target(&conditions[row],placed,&doc.gold,absent_sets,doc.complete,no_relation,source.none)
                     .map_err(|error|format!("{error} in {}",examples[batch[row].index].record.id))?;
-                positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;
+                positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;
                 variables[row]=target.variables();
                 for (slot,placement) in placed.iter().enumerate() {
                     if let Some((fact,_))=placement {
@@ -2174,7 +2192,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 (M::Documents,1.0),(M::ExhaustiveDocuments,u8::from(doc.complete) as f32),(M::LabelledFacts,doc.gold.len() as f32),
                 (M::AssignedFacts,matched[row] as f32),(M::PreBirthSlots,before[row] as f32),(M::Openings,openings[row] as f32),
                 (M::OwnDocuments,u8::from(doc.own) as f32),(M::DuplicateSlots,duplicates as f32),(M::SpareSlots,(after[row]-matched[row]) as f32),
-                (M::EmptyTargets,empty_labels[row] as f32),(M::RepeatExcludedSlots,repeat_excluded[row] as f32),(M::AbsentSets,absent_count[row] as f32),(M::NoiseTime,level as f32),
+                (M::EmptyTargets,empty_labels[row] as f32),(M::AbsentSets,absent_count[row] as f32),(M::NoiseTime,level as f32),
                 (M::SoftMaskedDocuments,u8::from(soft) as f32),
                 (M::TargetFields,positive_fields[row] as f32),(M::QueryRows,after[row] as f32)]{metric[field as usize]+=value;}
             if doc.complete{

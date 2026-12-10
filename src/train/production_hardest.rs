@@ -8,7 +8,9 @@
 //! left of `batch_tokens` (the first always), or the first `batch_documents` when the budget is
 //! token-free. A document's candidate spans are every start-end pair over its tokens (the pair
 //! blocks span all values, `chain_pair_mass.rs` `PairInputs` φ `[documents, values, values]`), so
-//! their order is the token order and the token batch is also the span batch.
+//! their order is the token order and the token batch is also the span batch. The same three lists
+//! are kept again over the partly labelled documents only (H173), whose batches are named
+//! `partial-` and the quantity.
 //!
 //! Each shard's lists are written as the shard finishes, so a scan stopped by a time limit resumes
 //! where it stopped. `DRE_REPLAY_BATCH=FILE` makes the trainer train every update on FILE's documents
@@ -27,13 +29,17 @@ use super::production_loop::ProductionOptions;
 /// The trainer's replay switch: a batch file written by the scan.
 pub const REPLAY_BATCH:&str="DRE_REPLAY_BATCH";
 
-const QUANTITIES:[&str;3]=["tokens","facts","candidate_pairs"];
+/// The kept lists: each quantity over all documents, then over the partly labelled ones.
+const LISTS:[(&str,bool);6]=[("tokens",false),("facts",false),("candidate_pairs",false),
+    ("tokens",true),("facts",true),("candidate_pairs",true)];
+
+fn list_label((name,partial):(&str,bool))->String {if partial {format!("partial-{name}")} else {name.to_string()}}
 
 fn quantity(document:&DocumentSize,name:&str)->usize {
     match name {"tokens"=>document.tokens,"facts"=>document.facts,"candidate_pairs"=>document.candidate_pairs,_=>unreachable!("unknown quantity {name}")}
 }
 
-/// One shard's result: its skips and, per quantity, its largest documents, largest first.
+/// One shard's result: its skips and, per entry of `LISTS`, its largest documents, largest first.
 #[derive(Debug,Serialize,Deserialize)]
 struct ShardScan {
     path:PathBuf,
@@ -95,13 +101,15 @@ pub fn scan_hardest(options:&ProductionOptions,out:&Path)->Result<Value,String> 
         if let Ok(bytes)=std::fs::read(&file) {
             let scan:ShardScan=serde_json::from_slice(&bytes).map_err(|error|format!("{}: {error}",file.display()))?;
             if scan.path!=shard.path {return Err(format!("{} scanned {}, not {}",file.display(),scan.path.display(),shard.path.display()));}
+            if scan.largest.len()!=LISTS.len() {return Err(format!("{} holds {} lists, not {}; scan into a new directory",file.display(),scan.largest.len(),LISTS.len()));}
             scans.push(scan);continue;
         }
         let started=Instant::now();
         let mut documents=Vec::new();
         let skips=scan_shard(&config,&ontology,&shard.path,|document|documents.push(document))?;
         let count=documents.len() as u64;
-        let lists=QUANTITIES.iter().map(|name|largest(documents.clone(),name,keep)).collect::<Vec<_>>();
+        let lists=LISTS.iter().map(|&(name,partial)|largest(documents.iter().filter(|document|!partial||document.partial).cloned().collect(),name,keep))
+            .collect::<Vec<_>>();
         let scan=ShardScan{path:shard.path.clone(),documents:count,skips,seconds:started.elapsed().as_secs_f64(),largest:lists};
         let partial=file.with_extension("json.partial");
         std::fs::write(&partial,serde_json::to_vec(&scan).map_err(|error|error.to_string())?).map_err(|error|format!("{}: {error}",partial.display()))?;
@@ -109,13 +117,14 @@ pub fn scan_hardest(options:&ProductionOptions,out:&Path)->Result<Value,String> 
         eprintln!("{}",json!({"kind":"scan_shard","path":shard.path,"documents":count,"skips":scan.skips,"seconds":scan.seconds}));
         scans.push(scan);
     }
-    let mut batches=Vec::<(Vec<&str>,Vec<DocumentSize>)>::new();
-    for (index,&name) in QUANTITIES.iter().enumerate() {
-        let list=largest(scans.iter().flat_map(|scan|scan.largest[index].iter().cloned()).collect(),name,keep);
-        let batch=pack(&list,&config);
+    let mut batches=Vec::<(Vec<String>,Vec<DocumentSize>)>::new();
+    for (index,&list) in LISTS.iter().enumerate() {
+        let documents=largest(scans.iter().flat_map(|scan|scan.largest[index].iter().cloned()).collect(),list.0,keep);
+        let batch=pack(&documents,&config);
+        if batch.is_empty() {continue;}
         match batches.iter_mut().find(|(_,documents)|documents==&batch) {
-            Some((names,_))=>names.push(name),
-            None=>batches.push((vec![name],batch)),
+            Some((names,_))=>names.push(list_label(list)),
+            None=>batches.push((vec![list_label(list)],batch)),
         }
     }
     let mut report=Vec::with_capacity(batches.len());
@@ -130,8 +139,8 @@ pub fn scan_hardest(options:&ProductionOptions,out:&Path)->Result<Value,String> 
             "members":documents}));
     }
     let skipped=|field:fn(&ScanSkips)->u64|scans.iter().map(|scan|field(&scan.skips)).sum::<u64>();
-    let maxima=QUANTITIES.iter().enumerate().map(|(index,name)|(name.to_string(),
-        json!(scans.iter().filter_map(|scan|scan.largest[index].first()).map(|document|quantity(document,name)).max().unwrap_or(0)))).collect::<serde_json::Map<_,_>>();
+    let maxima=LISTS.iter().enumerate().map(|(index,&list)|(list_label(list),
+        json!(scans.iter().filter_map(|scan|scan.largest[index].first()).map(|document|quantity(document,list.0)).max().unwrap_or(0)))).collect::<serde_json::Map<_,_>>();
     let result=json!({"kind":"hardest_batches","shards":scans.len(),"documents":scans.iter().map(|scan|scan.documents).sum::<u64>(),
         "skipped":{"over_encoder_max_tokens":skipped(|skips|skips.over_encoder_max_tokens),
             "held_out_trusted_scoring_text":skipped(|skips|skips.held_out_trusted_scoring_text),
@@ -157,7 +166,7 @@ mod tests {
     use super::*;
 
     fn document(offset:u64,tokens:usize,facts:usize)->DocumentSize {
-        DocumentSize{place:DocumentPlace{path:"shard".into(),byte_offset:offset,id:offset.to_string()},tokens,facts,candidate_pairs:facts}
+        DocumentSize{place:DocumentPlace{path:"shard".into(),byte_offset:offset,id:offset.to_string()},tokens,facts,candidate_pairs:facts,partial:true}
     }
 
     /// Kept lists are the largest in the quantity; packing keeps each document that fits what is left

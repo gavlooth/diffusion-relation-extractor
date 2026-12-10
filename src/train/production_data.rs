@@ -1019,6 +1019,8 @@ pub struct DocumentSize {
     /// Distinct labelled (subject, object, label) triples.
     pub facts: usize,
     pub candidate_pairs: usize,
+    /// No trusted complete inventory: the document is partly labelled (H173).
+    pub partial: bool,
 }
 
 /// Documents of one shard the loader never draws, by reason.
@@ -1057,7 +1059,7 @@ pub fn scan_shard(config: &LoaderConfig, ontology: &OntologyConfig, path: &Path,
         } else {
             let facts = positive_fact_count(&example.gold,no_relation);
             visit(DocumentSize { place: DocumentPlace { path: path.to_owned(), byte_offset, id: example.record.id },
-                tokens: example.tokenized.len(), facts, candidate_pairs: example.candidate_pairs.len() });
+                tokens: example.tokenized.len(), facts, candidate_pairs: example.candidate_pairs.len(), partial: example.trusted_facts.is_none() });
         }
         Ok(())
     };
