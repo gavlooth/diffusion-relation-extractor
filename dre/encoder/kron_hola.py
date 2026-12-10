@@ -119,14 +119,18 @@ class Chunks:
             counts=counts,
         )
 
+    # `index_select`, not `x[index]`: every slot past a document's end and every padding position
+    # points at index 0, and the backward of `x[index]` sorts the indices and adds each run of equal
+    # indices one element at a time. With many short documents in a batch (the relation definitions:
+    # 299 in 16 rows of 512 tokens) that took 4.3 of the 7.1 seconds of the encoder's backward.
     def gather(self, x: torch.Tensor) -> torch.Tensor:
         """`[B, T, ...]` to `[N, length, ...]`."""
-        return x.flatten(0, 1)[self.index]
+        return x.flatten(0, 1).index_select(0, self.index.flatten()).unflatten(0, self.index.shape)
 
     def scatter(self, x: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
         """`[N, length, ...]` back to `[B, T, ...]`, zero at padding (`valid` `[B, T]`)."""
         batch, tokens = valid.shape
-        out = x.flatten(0, 1)[self.inverse].unflatten(0, (batch, tokens))
+        out = x.flatten(0, 1).index_select(0, self.inverse).unflatten(0, (batch, tokens))
         return torch.where(valid.reshape(batch, tokens, *([1] * (out.dim() - 2))) > 0, out, 0.0)
 
 
@@ -237,8 +241,9 @@ def hola_read(q, k, v, scores, sink, spans: Chunks, capacity: int):
     cached, selected = select_cache(scores, spans, capacity)
     flat = (spans.row[:, None, None] * tokens + cached).flatten(0, 1)  # [M * H, capacity] per head
     head = torch.arange(heads, device=q.device)[None, :, None].expand(len(spans.row), heads, capacity).flatten(0, 1)
-    cache_k = k.flatten(0, 1)[flat, head].unflatten(0, (-1, heads))  # [M, H, capacity, K]
-    cache_v = v.flatten(0, 1)[flat, head].unflatten(0, (-1, heads))
+    at = (flat * heads + head).flatten()  # position and head of every cache entry, in `[B * T * H]`
+    cache_k = k.flatten(0, 2).index_select(0, at).unflatten(0, (-1, heads, capacity))  # [M, H, capacity, K]
+    cache_v = v.flatten(0, 2).index_select(0, at).unflatten(0, (-1, heads, capacity))
     span_q = spans.gather(q).transpose(1, 2)  # [M, H, L, K]
     span_k = spans.gather(k).transpose(1, 2)
     span_v = spans.gather(v).transpose(1, 2)

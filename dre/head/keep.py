@@ -203,13 +203,37 @@ class GoldFact:
 
 
 def right_together(held, drawn, facts, offered: int) -> int:
-    """All right-together masks, preserving each role's paired aliases."""
+    """All right-together masks, preserving each role's paired aliases (`right_together`).
+
+    Bit `mask` is set when the drawn values of the fields in `mask`, beside the held values, agree
+    with one fact; a role agrees through one alias for both of its fields. Masks are meaningful
+    over the hidden fields. One pass over each fact's aliases; once the whole set `offered` is
+    right every subset of it is, and the pass stops.
+    """
     right = 0
-    for mask in range(32):
-        shown = [drawn[f] if mask >> f & 1 else held[f] for f in range(5)]
-        if any(fact.agrees(held) and fact.agrees(shown) for fact in facts):
-            right |= 1 << mask
+    for fact in facts:
+        if held[0] is not None and held[0] != fact.label:
+            continue
+        roles = []
+        for fields, aliases in (((1, 2), fact.subjects), ((3, 4), fact.objects)):
+            agree = [False] * 4  # indexed by (start drawn) | (end drawn) << 1
+            for pair in aliases:
+                if any(held[f] is not None and held[f] != value for f, value in zip(fields, pair)):
+                    continue
+                start, end = pair[0] == drawn[fields[0]], pair[1] == drawn[fields[1]]
+                agree[0] = True
+                agree[1] |= start
+                agree[2] |= end
+                agree[3] |= start and end
+            roles.append(agree)
+        relation = drawn[0] == fact.label
+        for mask in range(32):
+            if (not mask & 1 or relation) and roles[0][mask >> 1 & 3] and roles[1][mask >> 3 & 3]:
+                right |= 1 << mask
+        if right >> offered & 1:
+            break
     return right
+
 
 def keep_target(right: int, alone) -> tuple[int, bool]:
     offered = sum(1 << f for f, value in enumerate(alone) if value is not None)
@@ -225,15 +249,25 @@ def keep_target(right: int, alone) -> tuple[int, bool]:
 
 
 def reopen_target(held, facts, reopenable: int, no_relation: int, facts_fit: bool):
+    """The smallest set of held fields, then the smaller mask, whose removal leaves values that
+    agree with one fact; None when no set within `reopenable` does (`reopen_target`).
+
+    Per fact and role, an alias needs exactly the held fields it disagrees with removed, so the
+    answer is the least union of a relation part, a subject alias's part and an object alias's part.
+    """
     if held[0] == no_relation:
         return 0 if facts_fit else reopenable
-    for mask in sorted(range(32), key=lambda mask: (mask.bit_count(), mask)):
-        if mask & ~reopenable:
-            continue
-        shown = [None if mask >> f & 1 else value for f, value in enumerate(held)]
-        if any(fact.agrees(shown) for fact in facts):
-            return mask
-    return None
+    best = None
+    for fact in facts:
+        relation = 0 if held[0] in (None, fact.label) else 1
+        subjects, objects = ({sum(1 << f for f, value in zip(fields, pair) if held[f] is not None and held[f] != value)
+                              for pair in aliases} for fields, aliases in (((1, 2), fact.subjects), ((3, 4), fact.objects)))
+        for subject in subjects:
+            for object_ in objects:
+                mask = relation | subject | object_
+                if not mask & ~reopenable and (best is None or (mask.bit_count(), mask) < best):
+                    best = (mask.bit_count(), mask)
+    return None if best is None else best[1]
 
 
 def log_probability_pair(log):
@@ -276,30 +310,49 @@ def keep_inputs(slot_states, relations, subject, object_, before, marginals, aft
     return torch.cat((slot_states, relations, subject, object_, before, marginals, after), -1).detach()
 
 def slots_that_can_close(held, facts, no_relation: int, allowed_relations=None):
-    """Whether all distinct gold facts still fit one-to-one without each open slot."""
-    compatible = [[i for i, fact in enumerate(facts)
-                   if (allowed_relations is None or fact.label in allowed_relations[slot])
-                   and fact.agrees(values)]
-                  if values[0] != no_relation else [] for slot, values in enumerate(held)]
-    open_slots = [i for i, values in enumerate(held) if values[0] != no_relation]
+    """Per slot whether it can close while every distinct fact still fits, one to one, on the other
+    open slots; and whether every fact fits on the open slots (`slots_that_can_close`).
 
-    def fits(without):
-        holders = {}
+    One maximum matching. A slot it leaves out can close, and so can every slot whose fact such a
+    slot can take in its place, step after step.
+    """
+    open_slots = [slot for slot, values in enumerate(held) if values[0] != no_relation]
+    agreeing = {}
+    compatible = []
+    for slot in open_slots:
+        allowed = None if allowed_relations is None else tuple(allowed_relations[slot])
+        key = (tuple(held[slot]), allowed)
+        if key not in agreeing:
+            agreeing[key] = [index for index, fact in enumerate(facts)
+                             if (allowed is None or fact.label in allowed) and fact.agrees(held[slot])]
+        compatible.append(agreeing[key])
+    slot_for_fact = [None] * len(facts)
 
-        def place(slot, seen):
-            for fact in compatible[slot]:
-                if fact in seen:
-                    continue
-                seen.add(fact)
-                if fact not in holders or place(holders[fact], seen):
-                    holders[fact] = slot
-                    return True
-            return False
+    def place(taker, seen):
+        for fact in compatible[taker]:
+            if seen[fact]:
+                continue
+            seen[fact] = True
+            if slot_for_fact[fact] is None or place(slot_for_fact[fact], seen):
+                slot_for_fact[fact] = taker
+                return True
+        return False
 
-        for slot in open_slots:
-            if slot != without:
-                place(slot, set())
-        return len(holders) == len(facts)
-
-    facts_fit = fits(None)
-    return [facts_fit and slot in open_slots and fits(slot) for slot in range(len(held))], facts_fit
+    unused, matched = [], 0
+    for taker in range(len(open_slots)):
+        if matched < len(facts) and place(taker, [False] * len(facts)):
+            matched += 1
+        else:
+            unused.append(taker)
+    can_close = [False] * len(held)
+    if matched != len(facts):
+        return can_close, False
+    for taker in unused:
+        can_close[open_slots[taker]] = True
+    while unused:
+        for fact in compatible[unused.pop()]:
+            other = slot_for_fact[fact]
+            if not can_close[open_slots[other]]:
+                can_close[open_slots[other]] = True
+                unused.append(other)
+    return can_close, True

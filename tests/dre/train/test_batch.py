@@ -1,0 +1,395 @@
+"""The objective of whole documents on a tiny joined model, one optimiser update, and the optimiser's
+groups and schedule beside the Rust run's own records."""
+
+from contextlib import nullcontext
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from dre.circuit.evidence import ChainEvidence
+from dre.data.documents import Document, GoldRelation
+from dre.data.packing import Microbatch, PackingLimits
+from dre.head.count import CountNetwork
+from dre.head.keep import KeepNetwork
+from dre.head.linker import SameEntityLinker
+from dre.head.state import FieldState, SlotLayout
+from dre.model import RelationExtractor
+from dre.train.diagnostics import gold_log_probabilities
+from dre.train.objective import batch_objective, encode_microbatch
+from dre.train.targets import content_target, gold_facts
+from dre.train.optimizer import (GATE_LEARNING_RATE, CircuitOptimizer, FlowUpdate, Schedule, neural_optimizer,
+                                 parameter_kinds, schedule_end, set_learning_rates, update_rows)
+from dre.train.update import Trainer
+
+
+def config():
+    width = 4
+    labels = ["EMPTY", "related", "other"]
+    return {
+        "ontology": {"labels": labels, "no_relation": "EMPTY",
+                     "relations": [{"name": name, "description": "d"} for name in labels]},
+        "encoder": {"max_tokens": 16, "embedding": {"vocab_size": 16, "embedding_dim": 3, "d_model": width},
+                    "stream_init": {"d_model": width, "perturbation_std": 0.02},
+                    "backbone": {"d_model": width, "schedule": ["SwiGlu"] * 5,
+                                 "block_configs": [{"SwiGlu": {"d_model": width, "d_ff": 8}} for _ in range(5)],
+                                 "ohc": {"d_model": width, "gate_scale_init": 0.01, "write_scale_init": 0.1,
+                                         "gate_norm_epsilon": 1e-6, "norm_epsilon": 8e-6},
+                                 "readout": {"d_model": width, "epsilon": 1e-5, "norm_epsilon": 8e-6},
+                                 "relay_init": {"d_model": width, "relay_slots": 2, "perturbation_std": 0.02}}},
+        "denoiser": {"hidden": width, "heads": 1, "head_dim": width, "graph_hidden": 8,
+                     "circuit_states": 2, "gate_groups": 1},
+        "span_prior": {"source_hidden": width, "heads": 1, "head_dim": width, "feedforward_hidden": 8,
+                       "scorer_width": 4, "width_embedding": 2, "max_width": 2},
+        "local_attention_radius": 1, "guidance": {"readout_trajectories": 2},
+        "train": {"sampling_seed": 19, "freeze_encoder": False, "soft_mask_probability": 0.8, "phase": "Joint",
+                  "optimizer": optimizer_settings()},
+        "output_schemas": [{"id": "redocred", "labels": labels, "label_mapping": {label: label for label in labels}}],
+    }
+
+
+def optimizer_settings():
+    return {"schedule_start": 10, "schedule_continuation": None, "warmup_steps": 2, "learning_rate": 0.001,
+            "final_learning_rate_fraction": 0.1, "soft_mask_learning_rate": 0.01, "weight_decay": 0.05,
+            "beta_1": 0.9, "beta_2": 0.999, "epsilon": 1e-8, "lngram_tables_reference_rule": False,
+            "gradient_clip_norm": 1.0}
+
+
+class Tokens:
+    def __init__(self, text):
+        self.ids = np.array([ord(character) % 12 + 1 for character in text], dtype=np.int64)
+        self.raw_start = np.arange(len(text), dtype=np.int64)
+        self.raw_end = self.raw_start + 1
+
+    def __len__(self):
+        return len(self.ids)
+
+
+class Tokenizer:
+    pad_id = 0
+
+    def encode(self, text):
+        return Tokens(text)
+
+
+def document(text="abcd", complete=True, facts=((0, 1, 1),)):
+    """Entities are the characters at 0, 2 and (in a longer text) 4; `facts` are (subject, object, label)."""
+    entities = [{"id": index, "mentions": [{"start": start, "end": start + 1, "text": text[start]}]}
+                for index, start in enumerate(range(0, len(text) - 1, 2))]
+    record = {"source": "redocred", "language": "en", "split": "train", "id": text, "text": text,
+              "entities": entities, "relations": []}
+    gold = [GoldRelation(subject, object_, label, None) for subject, object_, label in facts]
+    return Document(record, Tokens(text), [[(mention["start"], mention["end"])] for mention in
+                                           (entity["mentions"][0] for entity in entities)],
+                    gold, sorted({(subject, object_) for subject, object_, _ in facts}),
+                    [tuple(fact) for fact in facts] if complete else None)
+
+
+def options(own=0.0):
+    return {"max_slots": 3, "max_calls": 4, "max_padded_tokens": 16, "seed": 19, "train_indefinitely": False,
+            "steps": 30, "exposure_warmup_start_step": 0, "exposure_warmup_updates": 0, "exposure_own_probability": own}
+
+
+def model():
+    torch.manual_seed(7)
+    found = RelationExtractor(config())
+    # The same networks at small widths, and trained-like nonzero outputs for the decisions.
+    found.keep = KeepNetwork(4, width=3, digest=4, scalar_width=2)
+    found.count = CountNetwork(4, pool_heads=1, pooled_width=3, width=4, value_dim=4, latent=3, value_width=3)
+    found.same_entity_linker = SameEntityLinker(4, hidden_width=3)
+    with torch.no_grad():
+        for layer in (found.keep.decision_output, found.keep.set_check_output, found.keep.reopen_output,
+                      found.count.count_output):
+            layer.weight.normal_(0, 0.5)
+        found.keep.decision_output.bias.fill_(1.0)
+    return found
+
+
+def terms(objective):
+    return {name: getattr(objective.terms, name).detach() for name in
+            ("content", "forward_hidden", "forward_extra", "count", "linker", "role_argument")}
+
+
+@pytest.mark.parametrize("own", [0.0, 1.0])
+def test_a_document_contributes_the_same_loss_alone_as_packed_with_another(own):
+    found = model().eval()
+    first = document("abcdef", facts=((0, 1, 1), (1, 2, 2)))
+    second = document("ghij", complete=False)
+    relations = torch.randn(3, 4)
+    together = batch_objective(found, [first, second], Microbatch(((0, 1),), 16, 3, False), relations, options(own),
+                               step=3, seed=19, pad_id=0)
+    reversed_rows = batch_objective(found, [first, second], Microbatch(((1,), (0,)), 8, 3, False), relations,
+                                    options(own), step=3, seed=19, pad_id=0)
+    alone = [batch_objective(found, [first, second], Microbatch(((index,),), 8, 3, False), relations, options(own),
+                             step=3, seed=19, pad_id=0) for index in range(2)]
+    assert together.metrics["order"] == [0, 1] and reversed_rows.metrics["order"] == [1, 0]
+    assert together.metrics["own"] == [bool(own)] * 2
+    for name, values in terms(together).items():
+        for index in range(2):
+            expected = terms(alone[index])[name][0]
+            torch.testing.assert_close(values[index], expected, atol=2e-5, rtol=2e-4)
+            torch.testing.assert_close(terms(reversed_rows)[name][1 - index], expected, atol=2e-5, rtol=2e-4)
+    # The update's document mean adds the microbatches' parts.
+    torch.testing.assert_close(together.terms.total(2), alone[0].terms.total(2) + alone[1].terms.total(2), atol=2e-5, rtol=2e-4)
+    # The partly labelled document has no count term and no EMPTY target; the complete one has both kinds.
+    assert together.metrics["count_targets"][1] is None and together.metrics["empty_targets"][1] == 0
+    assert together.metrics["count_targets"][0] is not None
+    assert together.metrics["placed_facts"] == [min(2, together.metrics["slots"][0]), 1]
+
+
+def test_an_unlabelled_fact_of_a_partly_labelled_document_adds_no_loss_and_no_slot_target():
+    found = model().eval()
+    relations = torch.randn(3, 4)
+    physical = Microbatch(((0,),), 8, 3, False)
+    one = batch_objective(found, [document("abcdef", complete=False)], physical, relations, options(), step=5, seed=19, pad_id=0)
+    assert one.metrics["placed_facts"] == [1] and one.metrics["empty_targets"] == [0]
+    assert 1 <= one.metrics["target_fields"][0] <= 5
+    assert one.metrics["count_targets"] == [None] and float(one.terms.count) == 0
+    # The same text labelled completely: its other slots are told EMPTY and the count is supervised.
+    complete = batch_objective(found, [document("abcdef")], physical, relations, options(), step=5, seed=19, pad_id=0)
+    assert complete.metrics["empty_targets"][0] == complete.metrics["slots"][0] - complete.metrics["placed_facts"][0]
+    assert complete.metrics["count_targets"][0] is not None
+    # A document that labels nothing has no content, role or count loss at all.
+    empty = batch_objective(found, [document("abcdef", complete=False, facts=())], physical, relations, options(),
+                            step=5, seed=19, pad_id=0)
+    for name in ("content", "forward_hidden", "forward_extra", "count", "role_argument"):
+        assert float(getattr(empty.terms, name)) == 0
+    assert empty.flows() is None
+
+
+def test_gold_log_probability_is_the_facts_alias_union_at_the_slot_training_places_it_on():
+    found = model().eval()
+    own = document("abcdef", facts=((0, 1, 1), (1, 2, 2)))
+    encoded, *_ = encode_microbatch(found, [own], Microbatch(((0,),), 8, 3, False), torch.randn(3, 4), 0,
+                                    lambda name: nullcontext())
+    slots = SlotLayout.from_rows([[(0, 0), (0, 1), (0, 2)]], encoded.layout)
+    values = torch.full((1, 3, 5), -1)
+    values[0, 1, 0] = 2  # slot 1 shows the second fact's relation
+    with torch.no_grad():
+        frame = found.denoise(encoded, FieldState(values, torch.zeros_like(values, dtype=torch.bool)), slots,
+                              torch.ones(1, 3, 3, dtype=torch.bool))
+    first = gold_log_probabilities(frame, [own])
+    assert first["positions"] == first["fixed_positions"] == [[0, 1]] and first["moved"] == 0
+    torch.testing.assert_close(first["fixed"][0], first["rematched"][0])
+    facts = gold_facts(own, encoded.support, 0)
+    assert [len(fact.subjects) for fact in facts] == [2, 4]  # every exact token and byte alias
+    condition = [ChainEvidence.hidden(3)]
+    for index, slot in enumerate(first["positions"][0]):
+        placement = [None] * 3
+        placement[slot] = index
+        target, _, _ = content_target(condition[0], placement, facts, [], False, 0)
+        expected = -frame.circuit.event_nll([target], condition)[0]
+        torch.testing.assert_close(first["fixed"][0][index], expected, atol=1e-4, rtol=1e-4)
+    # A later frame scores the fixed slots of the first frame beside its own placement.
+    later = gold_log_probabilities(frame, [own], fixed=[[2, 1]])
+    assert later["fixed_positions"] == [[2, 1]] and later["positions"] == [[0, 1]] and later["moved"] == 1
+    torch.testing.assert_close(later["rematched"][0], first["fixed"][0])
+    assert later["fixed"][0][1] == first["fixed"][0][1] and later["fixed"][0][0] != first["fixed"][0][0]
+    # A fixed slot the frame does not have gives no number.
+    assert gold_log_probabilities(frame, [own], fixed=[[5, None]])["fixed"][0].tolist() == [-math.inf, -math.inf]
+
+
+def trainer(found, own, step=12):
+    return Trainer(found, Tokenizer(), options(own), PackingLimits(8, 4, 16, 8, 4, 16), 30, step, 19, profile=False)
+
+
+@pytest.mark.parametrize("own", [0.0, 1.0])
+def test_one_update_steps_every_group_from_both_kinds_of_row_and_keeps_no_gradient(own):
+    found = model()
+    documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2))), document("ghij", complete=False)]
+    before = {name: parameter.detach().clone() for name, parameter in found.named_parameters()}
+    own_trainer = trainer(found, own)
+    result = own_trainer.update(documents)
+    assert result["documents"] == 2 and sum(len(batch["order"]) for batch in result["microbatches"]) == 2
+    assert all(batch["own"] == [bool(own)] * len(batch["own"]) for batch in result["microbatches"])
+    assert math.isfinite(result["objective"]) and result["gradient_norm"] > 0 and own_trainer.step == 13
+    changed = {name for name, parameter in found.named_parameters() if not torch.equal(parameter, before[name])}
+    assert all(torch.isfinite(parameter).all() for parameter in found.parameters())
+    # The encoder, the definitions, the head, the scores and the linker all moved; the circuit's
+    # intrinsic weights wait for the accumulation threshold.
+    for name in ("encoder.embedding.table.weight", "relation_definitions.projection.weight",
+                 "relation.projection.weight", "pointer.none", "chain_circuit.relation_projection.weight",
+                 "same_entity_linker.mlp.first.weight", "count.count_first.weight"):
+        assert name in changed, name
+    assert ("keep.decision_first.weight" in changed) == bool(own)
+    assert "chain_circuit.initial" not in changed and "chain_circuit.transition" not in changed
+    assert result["circuit_accumulation"]["step_taken"] is False
+    assert own_trainer.circuit.pending.documents == result["circuit_accumulation"]["documents"] > 0
+    assert all(parameter.grad is None for parameter in found.parameters())
+
+
+def test_a_saved_snapshot_restores_the_model_both_optimisers_and_the_step():
+    documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
+    first = trainer(model(), 0.0)
+    first.update(documents)
+    saved = io.BytesIO()
+    torch.save(first.snapshot({"loader": "state"}), saved)
+    expected = first.update(documents)
+    second = trainer(model(), 0.0)
+    saved.seek(0)
+    assert second.restore(torch.load(saved, weights_only=False)) == {"loader": "state"}
+    assert second.step == 13 and second.circuit.pending.documents == 1
+    actual = second.update(documents)
+    assert actual["objective"] == pytest.approx(expected["objective"], rel=1e-6)
+    assert actual["learning_rates"] == expected["learning_rates"] and second.step == first.step == 14
+    for (name, left), (_, right) in zip(first.model.named_parameters(), second.model.named_parameters(), strict=True):
+        torch.testing.assert_close(left, right, atol=1e-7, rtol=1e-5, msg=name)
+
+
+def test_parameter_groups_follow_the_rust_rules():
+    found = model()
+    kinds = parameter_kinds(found)
+    expected = {
+        "chain_circuit.initial": "intrinsic", "chain_circuit.transition": "intrinsic",
+        "denoiser.field_query.soft_mask_relation.0": "soft_mask", "denoiser.field_query.soft_mask_endpoint.2": "soft_mask",
+        "denoiser.soft_evidence": "soft_mask", "gates.initial.weight": "gate", "gates.transition.bias": "gate",
+        "chain_circuit.transition_gate_delta.weight": "gate", "keep.initial": "keep",
+        "count.count_prior_length": "auxiliary", "same_entity_linker.mlp.first.weight": "auxiliary",
+        "encoder.embedding.table.weight": "no_decay", "relation_definitions.norm_gain": "no_decay",
+        "span_band.before": "no_decay", "mention_head.prior_strengths": "no_decay", "denoiser.head_norm.weight": "no_decay",
+        "pointer.hidden_start_byte_scale": "no_decay", "relation.projection.bias": "no_decay",
+        "mention_head.first_norm.weight": "no_decay", "mention_head.first_norm.bias": "network",
+        "relation.projection.weight": "network", "chain_circuit.relation_projection.weight": "network",
+        "encoder.embedding.projection.weight": "network",
+    }
+    assert {name: kinds[name] for name in expected} == expected
+    schedule = Schedule(optimizer_settings(), 30, "Joint")
+    optimizer = neural_optimizer(found, schedule)
+    groups = {group["kind"]: group for group in optimizer.param_groups}
+    assert "intrinsic" not in groups
+    assert {kind: (group["weight_decay"], group["clipped"]) for kind, group in groups.items()} == {
+        "network": (0.05, True), "no_decay": (0.0, True), "soft_mask": (0.0, False), "gate": (0.0, False),
+        "keep": (0.0, False), "auxiliary": (0.0, False)}
+    assert sum(len(group["params"]) for group in groups.values()) == len(kinds) - 2
+    set_learning_rates(optimizer, schedule, 10)  # the first of two warm-up steps
+    assert {kind: group["lr"] for kind, group in groups.items()} == pytest.approx(
+        {"network": 0.0005, "no_decay": 0.0005, "auxiliary": 0.0005, "soft_mask": 0.005, "gate": 0.0005, "keep": 0.0005})
+    set_learning_rates(optimizer, schedule, 20)
+    assert groups["soft_mask"]["lr"] == 0.01 and groups["gate"]["lr"] == groups["keep"]["lr"] == 0.001
+    assert groups["network"]["lr"] == pytest.approx(schedule.network_rate(20)) and groups["network"]["lr"] < 0.001
+
+
+def test_schedule_warm_up_cosine_and_continuation():
+    schedule = Schedule(optimizer_settings(), 30, "Joint")
+    assert schedule.network_rate(10) == 0.0005 and schedule.network_rate(11) == 0.001 and schedule.network_rate(12) == 0.001
+    assert schedule.network_rate(21) == pytest.approx(0.001 * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * 9 / 18))))
+    assert schedule.network_rate(30) == pytest.approx(0.0001) and schedule.network_rate(99) == pytest.approx(0.0001)
+    assert schedule.constant_rate(0.01, 10) == 0.005 and schedule.constant_rate(0.01, 12) == 0.01
+    # Flat for the first tenth (2 of 20 steps), then cosine from 0.2 to 0.1 (S2 Table 5, joint phase).
+    assert schedule.circuit_step(11) == 0.2 and schedule.circuit_step(30) == pytest.approx(0.1)
+    assert schedule.circuit_step(21) == pytest.approx(0.1 + 0.1 * 0.5 * (1 + math.cos(math.pi * 9 / 18)))
+    # A continuation stretches what was left of the old curve over the new end.
+    extended = Schedule({**optimizer_settings(), "schedule_continuation": [20, 30]}, 50, "Joint")
+    assert extended.network_rate(20) == pytest.approx(schedule.network_rate(20))
+    assert extended.network_rate(35) == pytest.approx(schedule.network_rate(25))
+    assert extended.network_rate(50) == pytest.approx(schedule.network_rate(30))
+    assert schedule_end(optimizer_settings(), 30, {"train_indefinitely": False, "steps": 100}) == 30
+    assert schedule_end(optimizer_settings(), 12, {"train_indefinitely": True, "steps": 100}) == 110
+
+
+def test_intrinsic_update_is_equation_27_and_keeps_rows_without_flow_or_reach():
+    weights = torch.tensor([[0.2, 0.8], [0.4, 0.6], [0.5, 0.5], [1.0, 0.0]], dtype=torch.double).log()
+    positive = torch.tensor([[0.8, 0.2], [1.0, 0.0], [0.0, 0.0], [0.3, 0.3]], dtype=torch.double)
+    negative = torch.tensor([[0.3, 0.7], [0.0, 1.0], [0.0, 0.0], [0.1, 0.5]], dtype=torch.double)
+    reach = torch.tensor([[0.5], [0.0], [0.7], [0.9]], dtype=torch.double)
+    actual = update_rows(weights, positive, negative, reach, 0.2)
+    omega = weights[0].exp()
+    proposal = omega * (omega * 0.5 + 0.2 * positive[0]) / (omega * 0.5 + 0.2 * negative[0])
+    torch.testing.assert_close(actual[0].exp(), proposal / proposal.sum())
+    assert torch.equal(actual[1], weights[1])  # no reach
+    assert torch.equal(actual[2], weights[2])  # no flow
+    assert actual[3, 1] == -torch.inf and actual[3, 0] == 0  # an absent child stays absent
+    assert torch.equal(update_rows(weights, positive, negative, reach, 0.0), weights)
+    # A child driven towards zero keeps the smallest positive 32-bit weight.
+    floored = update_rows(torch.tensor([[1e-30, 1.0]], dtype=torch.double).log(), torch.tensor([[0.0, 1.0]], dtype=torch.double),
+                          torch.tensor([[1.0, 0.0]], dtype=torch.double), torch.tensor([[1e-30]], dtype=torch.double), 0.2)
+    assert floored[0, 0].item() == pytest.approx(-149 * math.log(2))
+
+
+def test_circuit_steps_at_the_target_threshold_on_per_document_flows_with_momentum():
+    circuit = SimpleNamespace(initial=torch.full((2,), -math.log(2)), transition=torch.full((5, 2, 2), -math.log(2)))
+    schedule = Schedule(optimizer_settings(), 30, "Joint")
+    optimizer = CircuitOptimizer(circuit, schedule)
+
+    def update(documents, targets):
+        edges = torch.ones(5, 2, 2) * documents
+        return FlowUpdate((torch.tensor([0.8, 0.2]) * documents, edges), (torch.tensor([0.3, 0.7]) * documents, edges),
+                          (torch.ones(2) * documents, edges), documents, targets)
+
+    assert optimizer.accumulate(update(1, 100), 12)["step_taken"] is False
+    assert torch.equal(circuit.initial, torch.full((2,), -math.log(2)))
+    restored = CircuitOptimizer(circuit, schedule)
+    restored.load_state_dict(optimizer.state_dict())
+    report = restored.accumulate(update(3, 12700), 12)
+    assert report["step_taken"] and report["pending_targets"] == 12800 and restored.steps == 1 and restored.pending is None
+    # F_B = ΣF / D; the first bias-corrected momentum is F_B itself.
+    torch.testing.assert_close(restored.momentum["positive"][0] / 0.1, torch.tensor([0.8, 0.2]))
+    alpha = schedule.circuit_step(12)
+    proposal = 0.5 * (0.5 * 2.0 + alpha * torch.tensor([0.8, 0.2])) / (0.5 * 2.0 + alpha * torch.tensor([0.3, 0.7]))
+    torch.testing.assert_close(circuit.initial.exp(), proposal / proposal.sum())
+    # Equal positive and negative edge flows leave the transitions as they were.
+    torch.testing.assert_close(circuit.transition, torch.full((5, 2, 2), -math.log(2)))
+    # The second step folds with momentum 0.9 and corrects by 1 − 0.9².
+    restored.accumulate(update(2, 12800), 13)
+    torch.testing.assert_close(restored.momentum["positive"][0] / (1 - 0.81), torch.tensor([0.8, 0.2]))
+    with pytest.raises(FloatingPointError):
+        restored.accumulate(FlowUpdate((torch.tensor([-1.0, 0.0]), torch.zeros(5, 2, 2)), (torch.zeros(2), torch.zeros(5, 2, 2)),
+                                       (torch.zeros(2), torch.zeros(5, 2, 2)), 1, 1), 14)
+
+
+REFERENCE = Path(os.environ.get("DRE_REFERENCE", str(Path.home() / "dre-scratch/reference/12400")))
+RUN = Path(os.environ.get("DRE_RUN", str(Path.home() / "dre-scratch/experiments/slot-born-v28-h172")))
+
+_RUST_GROUPS = (
+    ("intrinsic", r"^denoiser\.chain_circuit\.(initial|transition)$"),
+    ("soft_mask", r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"),
+    ("gate", r"^denoiser\.(gate_head\.|chain_circuit\.transition_gate_delta\.(weight|bias)$)"),
+    ("keep", r"^denoiser\.keep_network\."),
+    ("auxiliary", r"^(denoiser\.count_|same_entity_linker\.)"),
+    ("no_decay", r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
+                 r"|\.embedding\.table\.weight$|^denoiser\.span_pair_[^.]+$)"),
+)
+
+
+@pytest.mark.skipif(not (REFERENCE / "weights.safetensors").exists(), reason="snapshot 12400 is on the remote machine")
+def test_every_group_holds_as_many_weights_as_the_rust_groups_of_snapshot_12400():
+    from safetensors import safe_open
+    rust = {}
+    with safe_open(str(REFERENCE / "weights.safetensors"), "pt") as file:
+        for name in file.keys():
+            if name.startswith("denoiser.grassmann_flow."):
+                continue  # the slot Grassmann layer is not ported
+            kind = next((kind for kind, pattern in _RUST_GROUPS if re.search(pattern, name)), "network")
+            rust[kind] = rust.get(kind, 0) + math.prod(file.get_slice(name).get_shape())
+    found = RelationExtractor(json.loads((REFERENCE / "config.json").read_text()))
+    kinds = parameter_kinds(found)
+    python = {}
+    for name, parameter in found.named_parameters():
+        python[kinds[name]] = python.get(kinds[name], 0) + parameter.numel()
+    assert python == rust
+
+
+@pytest.mark.skipif(not (RUN / "run/metrics.jsonl").exists(), reason="the Rust run's records are on the remote machine")
+def test_rates_equal_the_rust_runs_logged_rates():
+    config = json.loads((REFERENCE / "config.json").read_text())["train"]
+    run_options = json.loads((RUN / "options.json").read_text())
+    resume = json.loads((RUN / "run/latest/resume.json").read_text())
+    schedule = Schedule(config["optimizer"], schedule_end(config["optimizer"], resume["total_steps"], run_options), config["phase"])
+    rows = [json.loads(line) for line in (RUN / "run/metrics.jsonl").read_text().splitlines()[-40:]]
+    rows = [row for row in rows if row.get("kind") == "step"]
+    assert rows
+    for row in rows:
+        step = row["step"] - 1  # the Rust trainer logs an update under the step after it
+        assert schedule.network_rate(step) == pytest.approx(row["learning_rate"], rel=1e-9)
+        assert schedule.constant_rate(config["optimizer"]["soft_mask_learning_rate"], step) == pytest.approx(row["soft_mask_learning_rate"], rel=1e-9)
+        assert schedule.constant_rate(GATE_LEARNING_RATE, step) == pytest.approx(row["gate_learning_rate"], rel=1e-9)
+        assert schedule.circuit_step(step) == pytest.approx(row["circuit_step"], rel=1e-9)
+        if row["circuit_accumulation"]:
+            assert row["circuit_accumulation"]["threshold"] == schedule.accumulation_targets
