@@ -1,0 +1,134 @@
+# Plan: the model moves to Python with PyTorch
+
+Owner, 2026-12-10: "we cannot avoid python ... i think we switch to pytorch to help ourselves"; "you can use the current repo but you have to move rust on the side"; "write the plan, but fold the changes, like the newest things we wanted to the encoder then we can speak about the grassman and the sparse layers"; "i meant about the networks too thta are going to replace parts of the head".
+
+Nothing in this plan is built. Sizes and times marked "guess" are not measured.
+
+## Why the move
+
+- The gradient fault of the Rust build is in the GPU library: a merged kernel writes its output over an input that is still needed. With that in-place writing off, 0 of 160 recomputed gradients were wrong; with it on, 139 of 150 (branch `fault-hunt`, `380022b`). Even the gradients that looked right differed by 0.2 to 0.4%. Training up to update 12436 very likely used slightly wrong gradients throughout.
+- The Rust build has 81 hand-written GPU kernels and 17 files with hand-written backward passes. Most exist for speed and memory. In PyTorch they start as ordinary operations with automatic gradients, each checked by PyTorch's gradient checker.
+- The architecture is still changing. A change that takes a 1 to 15 minute build in Rust runs at once in Python.
+
+## Starting facts
+
+| fact | value | source |
+|---|---|---|
+| last trained state | `slot-born-v28-h172`, snapshot 12400, resume state 12436 | kept on dgx |
+| quality of 12400, three documents | 26 right, 40 wrong; F1 6.7% first call, 34.2% last call; 418 s | run's own row, repeated on 2026-12-10 |
+| PyTorch on dgx | 2.14.1 with CUDA 13.0 imports and sees the GB10 | scratch install, no tensor work run yet |
+| training data | 126 JSONL files, 33 GB, `~/data/dre/relations/prepared` | unchanged |
+| tokenizer | SentencePiece model file beside the snapshot | unchanged |
+| hardest batches | definitions kept in `slot-born-v28-h172/hardest-batches` | weights deleted, lists kept |
+| Rust reference | builds from `rust/`; forward pass identical on every run | `ec0c8248` |
+
+## Three kinds of part
+
+Every part of the model falls into one kind. The kind decides how it is checked and whether its trained weights come along.
+
+| kind | what it is | how it is checked | trained weights |
+|---|---|---|---|
+| A | same mathematics as the Rust part | same weights and same inputs give the Rust output; gradient checker on small shapes | carried over |
+| B | new form that contains the old one exactly at load | as A at load, plus its own tests | carried over, new paths start at zero |
+| C | new part with no old counterpart | its own tests; where it replaces a hand-made rule, a first fit to that rule's recorded decisions | none |
+
+The comparison is made in 64-bit on both sides where the Rust part can run in 64-bit. Elsewhere the allowed difference is the measured difference between the Rust part's own 32-bit and 64-bit outputs.
+
+## The model that gets written
+
+### Encoder
+
+| part | kind | note |
+|---|---|---|
+| embedding, four streams, stream mixer | A | |
+| wavelet blocks (3) | A | |
+| n-gram memory blocks (3) | A | |
+| KronLSTM with HOLA blocks (5) | A | |
+| MLP blocks (4) | A | |
+| local-window attention (1) and local window with 16 summary positions (4) | A | needed to read snapshot 12400; whether they stay is open point 1 |
+| Grassmann blocks | C | the paper's layer (Zhang, arXiv:2512.19428) with the fetched kernels (`github.com/Infatoshi/grassmann-flows` at `67efbc1`, MIT). Necessary adaptation: the paper's layer reads one direction for a language model, the encoder reads both. Open point 1 |
+
+### Relation head
+
+| part | kind | note |
+|---|---|---|
+| slot state and field embeddings | A | |
+| field query | A, then B | design H174 (branch `field-query`): each field vector read at its own scale, plain numbers widened by kind; old layers embedded exactly |
+| two text-reading layers | A | plain cross-attention; the names "sparse" and "Longformer" are dropped. Open point 2 |
+| two graph mixers among slots | A | open point 2 |
+| Grassmann layer among slots | A | ours today; the paper's form (H161) is open point 1 |
+| pointer head, span prior, span band | A | |
+| circuit: the exact normalised joint over the five fields | A | the largest risk; see "Circuit" |
+| soft-mask strength, circuit gates, forward exposure weight, feedback from earlier calls | A | protected by the source papers and D3, D4 |
+| keep network | A | built in H165 to H173 |
+| count network | A, then C | part 1 below |
+| opening rule, level clock, stop rule, retry of a held value | A, then C | parts 2 to 5 below; each hand-made rule is ported once as a plain function so that the whole extraction can be compared with Rust, then replaced |
+| same-entity linker | A, then B | design H176 (branch `linker-inputs`) |
+
+### Training and extraction
+
+| part | kind | note |
+|---|---|---|
+| forward corruption, likelihood objective, own-trajectory rollouts, keep fit | A | |
+| optimiser groups, the circuit's separate momentum, learning-rate schedule | A | |
+| reverse process, coupled trajectories, final selection of facts | A | random draws are read from a file recorded by the Rust run, so the two extractions can be compared draw for draw |
+| data reading, tokenising, batch building | A | tokens compared with the Rust tokenizer on a sample of every dataset |
+| microbatch splitting, memory recovery after a failed allocation | not ported | they exist because of the Rust library's allocator. Rewritten only if the timing on the hardest batches shows the need |
+| scoring and experiment tools | stay in Bun | the Python extraction writes the same trace files, so the tools keep working |
+
+## Circuit
+
+- It is written first with ordinary log-space operations and automatic gradients, and checked three ways: against the Rust output, against exact enumeration on small cases, and with the gradient checker.
+- Its cost is timed on the hardest batches before anything is built on it, forward and with gradient, seconds and peak memory beside the Rust build's.
+- A custom kernel is written only for an operation that the timing shows does not fit. Each kernel keeps its ordinary-operation version as its test.
+
+## Order
+
+Each step ends with a check that is written down before the step starts.
+
+0. **Reference material from Rust.** The last Rust work. From the build in `rust/`, on CPU:
+   - the weights of 12400 written out by name;
+   - for every kind A part, its inputs and outputs on three documents and on the hardest shapes;
+   - one full extraction of the three documents with every random draw recorded;
+   - the recorded states and the hand-made rules' decisions that the first fits of parts 1 to 5 need;
+   - one training update from 12436 with in-place writing off: loss and gradient size per parameter group.
+1. **Skeleton.** Package layout, environment (`uv`), the harness that compares a part with its reference, the gradient-check harness. A first real tensor job on the dgx GPU.
+2. **Data.** Reader, tokenizer, batches. Check: equal tokens and equal batches on the hardest-batch lists.
+3. **Encoder, kind A.** One part at a time, smallest first. Check at the end: the three encoder outputs the head reads equal Rust's on 12400.
+4. **Circuit.** In parallel with step 3. Cost timing comes first.
+5. **Head, kind A.** Check: one denoiser call on recorded states equals Rust's.
+6. **Extraction.** Check: the three documents give Rust's facts, with first-call and last-call numbers side by side.
+7. **Training update.** Check: the loss of the 12436 update equals Rust's, the gradient sizes equal those of the Rust run with in-place writing off, and updates complete on a replay of the hardest batches. Seconds per update and peak memory are written beside the Rust build's 55 to 60 s.
+8. **The changes, one at a time.** Each is its own ledger entry with one critic pass and its cost timed first:
+   1. Grassmann in the encoder (after open point 1 is settled).
+   2. Field query (H174).
+   3. Linker inputs (H176).
+   4. Part 1: a memory per document and trajectory that the count is read from (draft H177). Deletes the carried measures of the previous call and the eight change inputs.
+   5. Part 2: how many slots to open, as an output of that memory. Deletes the cut at half the best expected F1 and the plus-one cap.
+   6. Part 3: the next noise level, as an output of that memory. Deletes the fixed halving.
+   7. Part 4: when the last call comes. Deletes the rule "a call that added nothing is followed by the last call".
+   8. Part 5: one learned choice of which held value to try again. Deletes the fixed ranking and the reopen output of 2026-12-09.
+9. **Training resumes**, from the weights of 12400, after a launch note.
+10. **Deletion.** `rust/`, the scripts and tools that serve only the Rust build, and the documents that describe it. Superseded text moves to the history section of `docs/references/soft_diffusion.md`. The kept snapshots stay.
+
+Steps 2, 3 and 4 do not depend on each other and are given to separate workers. Step 0 comes before all of them.
+
+## What stays as it is
+
+- Properties D1 to D10 of `docs/references/soft_diffusion.md`. Each is checked separately in the Python build: training on corrupted states, soft inputs that can be revised, communication between slots, output only through the circuit.
+- The rules of `.agents/learned-parts/PLAN.md` for parts 1 to 5: a part deletes the rule it replaces in the same change; labels are fixed functions of the state and the labelled facts; no hidden layer is narrower than what it reads.
+- The parts that plan keeps: the last call's forced completion, facts and scores from the circuit, hard ontology rules, slot count 256 and span width 28.
+
+## Open points for the owner
+
+1. **Grassmann.**
+   - In the encoder: the paper's layer, or ours.
+   - In the head: ours stays, or the paper's form replaces it (H161).
+   - Whether attention leaves the encoder at once, or stays beside Grassmann with a switch for each until a validation row shows what each carries.
+   - Whether the 16 summary positions stay when attention leaves. The head's second text-reading layer reads them today.
+2. **The head's text-reading layers and mixers.** Today: read text, mix slots, read text, mix slots, Grassmann. Proposed and not decided: one block used twice, "read the text by cross-attention, then mix the slots by Grassmann", which deletes both graph mixers.
+3. **Starting weights.** This plan starts training from 12400. The alternative is the pretrained encoder with a new head; it gives up what the head learned and removes any effect of the wrong gradients. Not measured.
+
+## Size
+
+Guess: the Rust model is about 50,000 lines without tests. The Python model should be a third of that or less, because most kernels and all hand-written backward passes go. Steps 0 to 7 are the long part; the time is set by the checks, not by the writing.
