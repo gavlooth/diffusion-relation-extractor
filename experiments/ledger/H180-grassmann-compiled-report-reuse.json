@@ -1,0 +1,388 @@
+{
+  "id": "H180-grassmann-compiled-report-reuse",
+  "created": "2026-12-10T15:59:57.132Z",
+  "status": "registered",
+  "claim": "Admit only the already successful default-donation torch.compile Grassmann arm by an offline integrity/completion audit of immutable H179 evidence. H179 remains KILLED because its separate custom kernel failed. This is post hoc component selection from an originally preregistered candidate, not a new experiment, independent replication, statistical speed discovery, quality verdict, full-encoder fit or training admission.",
+  "mechanism": "No model execution or change. Verify the approved historical H179 commit, its atomic KILLED admission, native decision, original reports/raw bytes, completed/deadline/cleanup receipts, explicitly limited-scope selected-arm numerical certificates and every matched target/warmup sample. Derive new report-only inputs containing all ordinary_pytorch rows versus all compiled_pairs rows verbatim. Keep original cohort/settings, per-row source model grouping hashes, source evaluator identity and the rejected-kernel witness in shared provenance. The two new top-level operator model identities are SHA256(original probe SHA + newline + single arm name + newline); the common evaluator is the CPU harvester hash. Failure rates are derived solely from each verified selected arm, not by zeroing the old joint report. No original file is modified. Keep one warmup row per selected arm separate from its four target rows and retain all ten original first calls. Process-wide compiler events/counters and joint setup belong only to shared H179 provenance. Run native tools and their entry in a fresh private checkout of the exact approved H180 commit, so both native experiments/results append and runner output remain private until atomic admission.",
+  "sources": [
+    "H179 original registration d2176a8e5b084fa58c69d7bd9db5c4493e8c165c: INCOMPLETE due to retained-graph/default donated-buffer incompatibility; original 8.788s attempt and source bytes remain preserved.",
+    "H179 oracle-only amendment ae5778295ce8c3ca979783a46877f44ed5fc7b48: atomic KILLED decision; ordinary_pytorch and compiled_pairs SUCCEEDED, recomputed_kernel FAILED kink_radial. The compiler arm was preregistered and all its required checks completed before this component-selection request.",
+    "Zhang Chong, Attention Is Not What You Need, arXiv:2512.19428v1, https://arxiv.org/html/2512.19428v1, sections3.2 and4.1; Infatoshi/grassmann-flows MIT reproduction 67efbc158ad823f7196f0696415f6e32b5e2e2fa. The operator math/settings are unchanged; this entry adds only offline evidence reuse."
+  ],
+  "code_facts": [
+    "experiments/tools/runner.mjs:153,175-176,241-250: report actions consume existing absolute report paths, have no execution commands and gpu=false. runner.mjs:552-554 supports an optional report-byte pin; runner.mjs:669-676 invokes the real decide tool and publishes its actual verdict.",
+    "experiments/tools/validate-entry.mjs:19-20 accepts stage:<field>; :136-147 pins report evaluator/model/cohort identities and allows test-specific empty signature with a nonempty guardrail. No shared tool change is needed.",
+    "experiments/tools/decide.mjs:96-145 requires evaluator/model/cohort identities, registered model differences and identical other recorded settings; :269-325 computes the real paired synthetic-unit guardrail. It does NOT directly judge operator latency or bootstrap timing repetitions. Costs remain descriptive. decide.mjs:341-362 also appends its result under the entry checkout experiments/results; redirecting DRE_EXPERIMENTS_ROOT alone does not isolate publication. Both the tools and entry therefore run from the private exact-commit checkout.",
+    "Pinned H179 check_pair_arm and independent_graph_gradcheck: seven primitive fixtures, including rank32 float32 packed/nonaxial witnesses, with direct single-use default-donation VJPs and three smooth fresh-graph gradchecks. check_layer_arm:325-344 compares values and input/every-parameter VJPs only at width4, rank3, float64, eval, input[1,6,4]. Width640 float32 target measurements establish completion and finite outputs/gradients, not numerical equality.",
+    "Pinned H179 measure/main: the same source/incoming tensor bytes are hashed and reused across arms; seed is reset before identical Mixer initialisation; actual float32 rows preserve all five synchronized samples, peak allocated/reserved memory, finite output/input/all-parameter checks and per-mode first calls. Parameter counts match. Per-weight byte hashes were not recorded; weight/dropout matching relies on the executed pinned seed-reset code, not a fabricated checksum. measurements.json:warmup has one[1,32,640] row per selected arm with five samples in both modes; these stay separate from the four target rows. Global compile events/counters are process-wide H179 metadata, not eager-arm compile costs."
+  ],
+  "alternatives_considered": [
+    {
+      "option": "Audit the raw per-arm certificate and reuse every compiled/control workload",
+      "decision": "chosen",
+      "evidence": "Both selected arms succeeded and have four matched target rows each, with all compiler numerical obligations complete.",
+      "cost": "CPU JSON/hash checks and native report-only runner; no GPU or model execution."
+    },
+    {
+      "option": "Point the new treatment at the unchanged H179 aggregate candidate report",
+      "decision": "rejected",
+      "evidence": "That report truthfully has one kernel failure and a two-candidate grouping identity. Relabelling it as compiled-only would be false."
+    },
+    {
+      "option": "Repeat the compiler or repair/retest the custom kernel",
+      "decision": "rejected",
+      "evidence": "The compiler already has complete registered evidence; the owner explicitly requested no repeat GPU and dropped custom CUDA."
+    }
+  ],
+  "prior_evidence": {
+    "source_joint_verdict": "KILLED",
+    "source_selected_arm_states": {
+      "ordinary_pytorch": "SUCCEEDED",
+      "compiled_pairs": "SUCCEEDED"
+    },
+    "source_kernel_failure": {
+      "obligation": "numerical_parity",
+      "type": "ParityFailure",
+      "reason": "value/VJP parity differs",
+      "witness": {
+        "scaled_error": 1,
+        "tolerance": 1e-11,
+        "exact": false,
+        "flat_component": 4,
+        "actual": 0,
+        "reference": 100000000,
+        "scale": 100000000
+      },
+      "context": {
+        "phase": "fixture_ready",
+        "time_ms": 1796917618163,
+        "arm": "recomputed_kernel",
+        "case": "kink_radial"
+      }
+    },
+    "source_total_seconds": 131.687,
+    "source_guarded_seconds": 131.449,
+    "actual_rows": [
+      {
+        "shape": [
+          16,
+          512
+        ],
+        "packed": false,
+        "arms": {
+          "compiled_pairs": {
+            "forward_seconds": 0.02578740999888396,
+            "forward_backward_seconds": 0.06340263200036134,
+            "training_allocated_gib": 0.39788246154785156,
+            "training_reserved_gib": 0.55078125
+          },
+          "ordinary_pytorch": {
+            "forward_seconds": 0.031184364001092035,
+            "forward_backward_seconds": 0.250072224996984,
+            "training_allocated_gib": 0.865509033203125,
+            "training_reserved_gib": 0.96875
+          }
+        }
+      },
+      {
+        "shape": [
+          16,
+          512
+        ],
+        "packed": true,
+        "arms": {
+          "ordinary_pytorch": {
+            "forward_seconds": 0.031106123999052215,
+            "forward_backward_seconds": 0.25066379100098857,
+            "training_allocated_gib": 0.865509033203125,
+            "training_reserved_gib": 0.96875
+          },
+          "compiled_pairs": {
+            "forward_seconds": 0.018416394999803742,
+            "forward_backward_seconds": 0.06338080700152204,
+            "training_allocated_gib": 0.39788246154785156,
+            "training_reserved_gib": 0.55078125
+          }
+        }
+      },
+      {
+        "shape": [
+          2,
+          4096
+        ],
+        "packed": false,
+        "arms": {
+          "ordinary_pytorch": {
+            "forward_seconds": 0.031337804000941105,
+            "forward_backward_seconds": 0.253577512998163,
+            "training_allocated_gib": 0.8655128479003906,
+            "training_reserved_gib": 0.96875
+          },
+          "compiled_pairs": {
+            "forward_seconds": 0.018477466997865122,
+            "forward_backward_seconds": 0.06331277400022373,
+            "training_allocated_gib": 0.3978843688964844,
+            "training_reserved_gib": 0.55078125
+          }
+        }
+      },
+      {
+        "shape": [
+          2,
+          4096
+        ],
+        "packed": true,
+        "arms": {
+          "compiled_pairs": {
+            "forward_seconds": 0.018466074001480592,
+            "forward_backward_seconds": 0.06345261299793492,
+            "training_allocated_gib": 0.3978843688964844,
+            "training_reserved_gib": 0.55078125
+          },
+          "ordinary_pytorch": {
+            "forward_seconds": 0.03131962699990254,
+            "forward_backward_seconds": 0.2536587399990822,
+            "training_allocated_gib": 0.8655128479003906,
+            "training_reserved_gib": 0.96875
+          }
+        }
+      }
+    ],
+    "metadata_verification": {
+      "source_raw_matches_atomic_admission": true,
+      "source_decision_matches_atomic_admission": true,
+      "source_reports_match_admission_inventory": true,
+      "source_reports_match_native_decision_inventory": true,
+      "source_reports_same_settings": true,
+      "source_reports_same_cohort": true,
+      "selected_arms_both_succeeded": true,
+      "original_joint_kill_preserved": true,
+      "four_target_rows_each": true,
+      "matched_input_shape_docs_and_parameter_counts": true,
+      "old_control_model_identity_reproduced": true,
+      "source_deadline_and_cleanup_confirmed": true
+    },
+    "note": "These outcomes were known before H180 registration. The new result can only audit and admit this saved component evidence, not claim independent confirmation."
+  },
+  "signature": [
+    {
+      "metric": "stage:cost_admission_failures",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision": null,
+  "report_reuse": {
+    "harvester_path": ".agents/harvest-compiled-grassmann-report.mjs",
+    "harvester_sha256": "365099e3f7c664d40e8311160dd90f85e80cb699f2960cec3a7384ece6863e69",
+    "source_id": "H179-grassmann-optimized-backward-cost",
+    "source_root": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/donation-oracle-amendment",
+    "source_entry_commit": "ae5778295ce8c3ca979783a46877f44ed5fc7b48",
+    "source_entry_path": "experiments/ledger/H179-grassmann-optimized-backward-cost.json",
+    "source_entry_sha256": "8fe1d9afe4b6878879c215778552bfdf2ff8c096005895f257e3d9b62b907077",
+    "source_probe": "/home/christos/dre-scratch/port/grassmann-optimized-probe-donation-amendment.py",
+    "source_files": {
+      "raw": {
+        "path": "inputs/test-0/measurements.json",
+        "sha256": "433989b3a940a7a22725207b6ab3d4d823fde3af4239a317b9c275bd7ed49cb1"
+      },
+      "admission": {
+        "path": "admission.json",
+        "sha256": "303b456167fb49ae0ed14050a0e536e5399163dff2d7184d80ec77e557ad81fd"
+      },
+      "decision": {
+        "path": ".staged-runner/H179-grassmann-optimized-backward-cost/test-0/decision.json",
+        "sha256": "516f1c7255353bbfe752e9d54a45de63addf65d0ed0f374a1b93a697f2746ede"
+      },
+      "baseline": {
+        "path": "inputs/test-0/baseline.json",
+        "sha256": "53637a991f4962022e9daa6e89d2a667781af5bc44385f073180a48267567368"
+      },
+      "candidate": {
+        "path": "inputs/test-0/candidate.json",
+        "sha256": "e96db03217a5d0f458eae76dcac7956c9c6bb389ceb9b3dbb6ac26ef0dafa4da"
+      },
+      "attempt": {
+        "path": "preparation/attempt.json",
+        "sha256": "70c8e3abf1650af3b039a2a0e244e896a707126cfd4954e46899d6e7ac6357b7"
+      },
+      "reservation": {
+        "path": "preparation/gpu-reservation.json",
+        "sha256": "368d5a4a71f4114278d6039d155d1e2fdcdccadf460c61f0b5b379077419476b"
+      }
+    },
+    "tool_sha256": {
+      "experiments/tools/validate-entry.mjs": "1bbbe6f4528a9e5686e25fa042c4525530d0a89f70d0620eba6deab8db0d8c52",
+      "experiments/tools/runner.mjs": "7ac475726963fc4d3652bbf0e2659030e422e27f6652b410d574f2a05b067791",
+      "experiments/tools/decide.mjs": "50579f9104189f906a1f9b5787ed1e9c609412a7a875ce862306f6ab0348832d"
+    },
+    "settings": {
+      "width": 640,
+      "rank": 32,
+      "offsets": [
+        1,
+        2,
+        4,
+        8,
+        12,
+        16
+      ],
+      "plucker_epsilon": 1e-8,
+      "layer_norm_epsilon": 0.00001,
+      "dropout": 0.1,
+      "heads": 10,
+      "head_dim": 64,
+      "radius": 24,
+      "relay_slots": 16,
+      "seed": 0,
+      "samples": 5,
+      "warmup_shape": [
+        1,
+        32
+      ],
+      "shapes": [
+        [
+          16,
+          512
+        ],
+        [
+          2,
+          4096
+        ]
+      ],
+      "dtype": "float32"
+    },
+    "cohort_sha256": "1f0bfd2eb5a5c32fc74018cf0e09b09e236f28ec4cc6b0b0bf2112aabe007ef5",
+    "model_identity_rule": "SHA256(source_probe_sha256 + \"\\n\" + original_single_arm_name + \"\\n\"); source rows retain their historical grouping hashes unchanged. This identifies a synthetic operator implementation, not a trained checkpoint.",
+    "source_arms": {
+      "control": "ordinary_pytorch",
+      "treatment": "compiled_pairs"
+    },
+    "output_root": "/home/christos/dre-scratch/experiments/H180-grassmann-compiled-report-reuse",
+    "preparation": "After independent approval and a committed H180 ledger entry, mirror that commit into the dedicated grassmann-cost-registration checkout and transfer the pinned Bun harvester to dre-scratch/port/. Original H179 evidence/probe stays unchanged. Run the exact command below once. The harvester creates a fresh private clone with checkout hooks disabled and git clone --shared --no-checkout, detaches it at the exact approved registration commit, verifies the copied entry/tool hashes and runs the unchanged native runner against that private entry/check-out. DRE_EXPERIMENTS_ROOT is private too: both native experiments/results append and runner decisions remain under H180, never the shared registration checkout. Keep four target rows, one separate warmup row and ten first-call records per arm; shared provenance holds joint compiler/setup telemetry and the exact limited parity scope. No Python, Torch, compiler, extension build, GPU lock, systemd GPU scope, training pause or model command is used. Only atomically verified admission.json admits the private result after original-registration, source-byte, inventory and native-result revalidation. A58s command plus2s termination grace keeps the complete CPU workflow within1minute.",
+    "resolved_command_after_registration": "ssh dgx-christos 'timeout --kill-after=2s 58s /home/christos/dre-scratch/port/grassmann-bun-runtime/bun-linux-aarch64/bun /home/christos/dre-scratch/port/harvest-compiled-grassmann-report.mjs /home/christos/dre-scratch/experiments/grassmann-cost-registration/experiments/ledger/H180-grassmann-compiled-report-reuse.json /home/christos/dre-scratch/experiments/grassmann-cost-registration'",
+    "runner_tool_limitation": "Native report reuse can admit this explicit numerical/workload completion guardrail with registered evaluator/model/cohort identities. It cannot directly interpret operator timing samples as a statistical speed result or certify full-encoder/training/quality behavior. No such result is requested or fabricated.",
+    "source_parity_scope": {
+      "pair_primitive": {
+        "fixture_count": 7,
+        "scope": "Five float64 rank3 packed/clamp fixtures and two float32 rank32 packed/nonaxial witnesses; values, counts, input VJPs and same-grad-state isolation.",
+        "smooth_fresh_graph_gradchecks": 3
+      },
+      "full_layer": {
+        "width": 4,
+        "rank": 3,
+        "dtype": "float64",
+        "mode": "eval",
+        "input_shape": [
+          1,
+          6,
+          4
+        ],
+        "offsets": [
+          1,
+          2
+        ],
+        "documents_per_row": [
+          [
+            2,
+            3
+          ]
+        ],
+        "checks": [
+          "values",
+          "input_vjp",
+          "every_parameter_vjp"
+        ],
+        "source": "Pinned H179 check_layer_arm, lines325-344."
+      },
+      "target_measurements": {
+        "width": 640,
+        "rank": 32,
+        "dtype": "float32",
+        "shapes": [
+          [
+            16,
+            512
+          ],
+          [
+            2,
+            4096
+          ]
+        ],
+        "checks": [
+          "workload_completion",
+          "finite_outputs",
+          "finite_input_gradients",
+          "finite_all_parameter_gradients"
+        ],
+        "target_shape_numerical_equality_measured": false
+      },
+      "trained_checkpoint": null,
+      "optimizer_updates": 0,
+      "note": "Do not promote small float64 eval full-layer parity into width640 float32 target-shape equality. No checkpoint or update intervenes."
+    }
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 1,
+      "title": "Reuse only the completed H179 compiler arm without repeating GPU work",
+      "purpose": "A new explicitly post hoc component-admission audit, preserving the original joint KILLED verdict and every source byte. Not a new measurement or generalization claim.",
+      "cost_basis": "One1-minute CPU-only deadline includes committed-registration/hash checks, JSON verification/projection, the real report-only runner/decide and verified atomic publication. No model or GPU execution; source cold/steady costs are reused verbatim.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H180-grassmann-compiled-report-reuse/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H180-grassmann-compiled-report-reuse/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "365099e3f7c664d40e8311160dd90f85e80cb699f2960cec3a7384ece6863e69",
+          "model_sha256": "dbf0533d414a595527929922f5154d885a21e4a38099aa5a2637e59f5883ff6a",
+          "cohort_sha256": "1f0bfd2eb5a5c32fc74018cf0e09b09e236f28ec4cc6b0b0bf2112aabe007ef5"
+        },
+        "treatment": {
+          "evaluator_sha256": "365099e3f7c664d40e8311160dd90f85e80cb699f2960cec3a7384ece6863e69",
+          "model_sha256": "f9746714fc76bb379b6c8f542ff46752fb79401ae9326a825cb49c81fdfb9895",
+          "cohort_sha256": "1f0bfd2eb5a5c32fc74018cf0e09b09e236f28ec4cc6b0b0bf2112aabe007ef5"
+        }
+      },
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "admission_contract": "Require the successful original ordinary and compiled arm certificates, all seven compiler value/VJP/isolation/count fixtures, actual fresh-graph gradchecks on the three smooth fixtures, width4/rank3/float64/eval full-layer input/every-parameter VJPs, default donation/TF32/resource facts, all four paired target workloads, one separate warmup row and all ten first calls per selected arm, with all five original samples per mode. Width640 float32 rows prove completion/finiteness only, not target-shape equality. Derive each selected arm failure count from its verified own failure list. Use the existing single synthetic workload-summary unit, gold1 and empty extraction counts; never fabricate TP/FP/FN or claim document-level quality. Missing or contradictory evidence means INCOMPLETE without an admissible decision.",
+      "comparability_contract": "Retain source settings/cohort exactly. Reuse all four target workloads per selected arm without choosing by timing, and preserve measured rows/first-call evidence verbatim, including original row grouping model hashes. New top-level model identities explicitly name the single source implementation arms; one common harvester evaluator identifies the audit. Match input hashes, shapes, documents and parameter counts; verify every original median/min/max/peak from its saved samples without model execution. Source seed-reset code supplies weight/dropout matching; no unrecorded tensor checksum is asserted. Preserve one separate source warmup measurement row and all ten first calls per arm. Place global compiler events/counters and joint setup only in shared provenance, not under each arm latency.",
+      "publication_contract": "Pin source admission/native decision/reports/raw/attempt/cleanup bytes and historical registration. Check H179 remains KILLED, preserve its custom-kernel failure in common provenance and never rewrite its entry/results. Run existing approved committed native report actions with both tools and entry in a fresh private exact-commit checkout with differs=[model], identical other recorded settings and pinned evaluator/model/cohort identities. Verify actual decision.json, its matching private experiments/results entry and copied report byte hashes, then revalidate registration and source bytes. Only atomic H180 admission.json before the original deadline admits that decision. SURVIVES means this already measured compiler component passed its numerical/workload audit; it is not an independent speed, implementation, extraction-quality, full-encoder or training approval.",
+      "native_staging_contract": "Run the unchanged native runner with both the ledger entry and tools in a fresh private checkout of the approved registration commit under the H180 output root. Keep DRE_EXPERIMENTS_ROOT private there as well. The native experiments/results append and runner decision are staged evidence only. Revalidate the original registration, source bytes, copied report inventories and native decision before atomically publishing admission.json. No native result is appended to the shared registration checkout.",
+      "projection_contract": "For each selected arm retain exactly its four original target measurement rows, its one original warmup measurement row in a separate warmup field, and all ten original first-call records. Validate the warmup roster and saved samples as for target rows, without including warmup in target costs. Record original process-wide compile events and counters only as shared H179 telemetry, not per-arm latency. Keep the joint setup and rejected-kernel build labelled joint. Original first-call records remain verbatim; their counter snapshots describe the process immediately before/after that individual call, not exclusive arm-wide attribution.",
+      "parity_scope": "Distinguish the seven pair fixtures and the width-4 rank-3 float64 eval full-layer value/input/parameter VJP certificate from the width-640 float32 target rows, which establish workload completion and finite outputs/gradients, not target-shape numerical equality. There is no trained checkpoint or intervening optimizer update."
+    }
+  ],
+  "confounders": [
+    "This component was selected after observing H179 results. It is not independent confirmatory evidence, and H179 remains KILLED. The compiler itself was an originally preregistered H179 candidate and fulfilled its obligations.",
+    "One synthetic paired summary unit supports only a deterministic completion guardrail. A native SURVIVES cannot establish statistical speed superiority, confidence across timings, generalization or quality.",
+    "All five repetitions and all four requested workload configurations are retained; timings may reflect compiler cold work, device state and allocator behavior. Cold calls are reported separately and are not newly repeated.",
+    "The source setup includes28.231s spent building the rejected custom kernel; it remains labelled joint setup and must not be charged as future compiler-only setup. Compiler-specific events and source first calls remain available.",
+    "The model identities describe source-code/implementation-arm combinations, not trained weights. Original per-row aggregate grouping hashes remain unchanged and explained in provenance.",
+    "This is width640 operator-only random-tensor evidence, not full-encoder hardest-batch memory, trained-stream parity, summary-bank migration, extraction quality or training stability.",
+    "H180 cannot turn the custom kernel into a survivor, repair it, rerun GPU work or authorize production changes. The rejected kernel is excluded from further implementation, while its immutable H179 evidence stays.",
+    "Full-layer parity covers width4/rank3/float64/eval only; width640/rank32/float32 target rows check finite outputs/gradients and workload completion. No trained-checkpoint or update-parity claim is supported.",
+    "The unchanged native decide tool appends experiments/results inside its registration checkout. H180 runs both native tools and ledger from a fresh private exact-commit checkout and treats that append as private evidence until admission.json; the shared registration checkout receives no native result."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent provenance review fixes applied: private native staging, complete warmup inventory, shared compiler telemetry and bounded parity scope."
+  }
+}
