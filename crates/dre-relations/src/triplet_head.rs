@@ -838,6 +838,14 @@ pub fn keep_loss(logits:Tensor<2>,labels:Tensor<2>,weights:Tensor<2>)->Tensor<1>
     (burn::tensor::activation::log_sigmoid(logits*signs).neg()*weights).sum()
 }
 
+/// One term of `keep_loss` on the host, for diagnostics: the binary cross-entropy of a keep
+/// `logit` whose label is `right`, as `max(w, 0) + ln(1 + e^-|w|)` with `w` the logit signed
+/// towards the wrong label (finite for every finite logit).
+pub fn keep_loss_term(logit:f64,right:bool)->f64 {
+    let wrong=if right {-logit} else {logit};
+    wrong.max(0.0)+(-wrong.abs()).exp().ln_1p()
+}
+
 #[derive(Module, Debug)]
 pub struct TripletDenoiser {
     pub relation_mask:Param<Tensor<1>>,

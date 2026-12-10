@@ -35,7 +35,7 @@ struct TerminalSnapshot {
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::triplet::indexed_uniform;
-use dre_relations::triplet_head::{CountPriorInput,KEEP_WIDTH,KeepNetwork,KeepStep,TripletSourceCache,keep_loss,offered_field_mask};
+use dre_relations::triplet_head::{CountPriorInput,KEEP_WIDTH,KeepNetwork,KeepStep,TripletSourceCache,keep_loss,keep_loss_term,offered_field_mask};
 use dre_relations::{SlotPlan,SlotTensors};
 
 /// Indexed streams (`indexed_uniform` channels).
@@ -769,6 +769,12 @@ impl KeepSetLabels {
     }
 
     fn count(self)->usize { self.checked.count_ones() as usize }
+
+    /// The fields a kept mask credits as right: all of them when the kept set is right together,
+    /// none when it is not or nothing was kept.
+    pub(crate) fn right_kept_fields(self,kept:usize)->usize {
+        if kept!=0&&self.is_right(kept) {kept.count_ones() as usize} else {0}
+    }
 }
 
 /// Fit diagnostics. Each slot has equal weight in the subset label rate.
@@ -797,10 +803,9 @@ impl KeepSetCounts {
         }
         for &(mask,logit) in prefixes {
             let right=labels.is_right(mask);
-            let wrong_logit=if right {-f64::from(logit)} else {f64::from(logit)};
             self.prefixes+=1;
             self.right_prefixes+=usize::from(right);
-            self.prefix_loss_sum+=wrong_logit.max(0.0)+(-wrong_logit.abs()).exp().ln_1p();
+            self.prefix_loss_sum+=keep_loss_term(f64::from(logit),right);
         }
         if kept!=0 {
             let size=kept.count_ones() as usize-1;
@@ -981,7 +986,7 @@ impl KeepExamples {
                 }
             }
             self.counts.kept_labelled+=kept.count_ones() as usize;
-            if kept!=0&&sets.is_right(kept) {self.counts.kept_right+=kept.count_ones() as usize;}
+            self.counts.kept_right+=sets.right_kept_fields(kept);
         }
         {
             use sha2::Digest;

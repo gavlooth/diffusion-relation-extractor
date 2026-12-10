@@ -15,7 +15,7 @@ use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use dre_relations::chain_circuit::CHAIN_FIELDS;
-use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KEEP_WIDTH, KeepNetwork, keep_input_groups, others_mean};
+use dre_relations::triplet_head::{KEEP_SCALARS, KEEP_VECTORS, KEEP_WIDTH, KeepNetwork, keep_input_groups, keep_loss_term, others_mean};
 use super::keep_fit::{Inputs, drawn, flag, inputs, microbatch_examples};
 use super::production_loop::KeepExamples;
 
@@ -159,14 +159,13 @@ fn tally(examples: &KeepExamples, reads: &Reads, select: &dyn Fn(usize, usize) -
         for (call, record) in examples.calls(trajectory).iter().enumerate().filter(|(call, _)| select(trajectory, *call)) {
             let read = &reads.0[trajectory][call];
             for (at, &logit) in read.logits.iter().enumerate().filter(|(at, _)| record.known[*at] > 0.0) {
-                let (x, y) = (f64::from(logit), f64::from(record.labels[at]));
-                tally.loss += x.max(0.0) - x * y + (-x.abs()).exp().ln_1p();
+                // Labels are 1 (right) or 0 (wrong).
+                tally.loss += keep_loss_term(f64::from(logit), record.labels[at] == 1.0);
                 tally.known += 1;
             }
             for (&kept, &sets) in read.kept.iter().zip(&record.sets) {
-                let count = kept.count_ones() as usize;
-                tally.kept += count;
-                if kept != 0 && sets.is_right(kept) { tally.kept_right += count; }
+                tally.kept += kept.count_ones() as usize;
+                tally.kept_right += sets.right_kept_fields(kept);
             }
         }
     }
