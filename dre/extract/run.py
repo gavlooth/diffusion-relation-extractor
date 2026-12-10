@@ -683,7 +683,9 @@ def mode_report(documents: list[dict], losses: list[dict], samples: int, seed: i
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m dre.extract.run", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--bundle", type=Path, required=True, help="snapshot directory: config.json, tokenizer.json, manifest.json")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bundle", type=Path, help="snapshot directory: config.json, tokenizer.json, manifest.json")
+    source.add_argument("--checkpoint", type=Path, help="trusted Python training checkpoint; supply --tokenizer")
     p.add_argument("--output", type=Path, required=True, help="report file; the answers go beside it as *.proposed-tuples.json")
     p.add_argument("--cohort", type=Path, required=True, help="frozen cohort file")
     p.add_argument("--split", choices=("validation",), default="validation")
@@ -703,6 +705,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--weights", type=Path, help="tensors by Rust parameter path (default BUNDLE/weights.safetensors)")
     p.add_argument("--tokenizer", type=Path, help="default BUNDLE/tokenizer.json")
     p.add_argument("--device", default="cuda")
+    p.add_argument("--memory-fraction", type=float, help="share of the GPU this process may hold")
     p.add_argument("--silence", nargs="+", choices=tuple(kind.value for kind in OperatorKind),
                    help="switch the output of every encoder block of these kinds off")
     p.add_argument("--recorded-input", type=Path, help="score a recorded run (events.jsonl, final-facts.json) without the model")
@@ -737,9 +740,16 @@ def run(options) -> tuple[dict, dict]:
     if options.bootstrap < LEAST_BOOTSTRAP_SAMPLES:
         raise ValueError(f"--bootstrap must be at least {LEAST_BOOTSTRAP_SAMPLES}")
     started = time.perf_counter()
-    config = json.loads((options.bundle / "config.json").read_text())
-    manifest_path = options.bundle / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
+    if options.checkpoint:
+        if options.weights or options.recorded_input or not options.tokenizer:
+            raise ValueError("--checkpoint needs --tokenizer and cannot be combined with --weights or --recorded-input")
+        import torch
+        checkpoint = torch.load(options.checkpoint, weights_only=False, mmap=True, map_location="cpu")
+        config, manifest, manifest_path = checkpoint["config"], None, None
+    else:
+        config = json.loads((options.bundle / "config.json").read_text())
+        manifest_path = options.bundle / "manifest.json"
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
     ontology = Ontology(config)
     limits = _limits(config)
     records, lines, cohort = load_cohort(options.cohort, options.documents)
@@ -800,9 +810,15 @@ def run(options) -> tuple[dict, dict]:
         from dre.train.diagnostics import gold_log_probabilities
 
         torch.set_num_threads(options.threads)
-        weights = options.weights or options.bundle / "weights.safetensors"
+        if torch.device(options.device).type == "cuda" and options.memory_fraction is not None:
+            torch.cuda.set_per_process_memory_fraction(options.memory_fraction, torch.device(options.device).index)
+        weights = options.checkpoint or options.weights or options.bundle / "weights.safetensors"
         model = RelationExtractor(config)
-        model.load_rust(weights)
+        if options.checkpoint:
+            model.load_state_dict(checkpoint["model"])
+            del checkpoint
+        else:
+            model.load_rust(weights)
         model.to(options.device).eval()
         model_sha256 = _file_sha256(weights)
         if options.silence:
@@ -887,7 +903,7 @@ def run(options) -> tuple[dict, dict]:
         gold_text = "measured" if measure else GOLD_NOT_MEASURED
     evaluator = evaluator_sha256()
     report = dict(
-        version=3, bundle=str(options.bundle), manifest=manifest, evaluator_sha256=evaluator, model_sha256=model_sha256,
+        version=3, bundle=str(options.bundle or options.checkpoint), manifest=manifest, evaluator_sha256=evaluator, model_sha256=model_sha256,
         posterior_policy_sha256=None,
         candidate_selection_policy="final_committed_documents_pooled_over_trajectories_exact_expected_f1_maximiser_v9"
                                    "_representative_spans_earliest_in_source",

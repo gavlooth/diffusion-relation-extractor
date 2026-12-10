@@ -1,0 +1,122 @@
+"""Checkpoint and stop behaviour on a real joined tiny model and a real, cycling data shard."""
+
+import json
+from pathlib import Path
+import shutil
+import signal
+
+import pytest
+import torch
+
+from dre.data.loader import initial_state, training_shards
+from dre.train import run
+from test_batch import Tokenizer, document, model, trainer
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.fixture
+def training(tmp_path, monkeypatch):
+    # Use the same small heads and character vocabulary as the objective tests, with the
+    # production model, update, snapshot and shard loader. No Rust files exist on native resume.
+    def small_model(config):
+        found = model()
+        found.config = config
+        return found
+
+    monkeypatch.setattr(run, "RelationExtractor", small_model)
+    monkeypatch.setattr(run, "Tokenizer", lambda path: Tokenizer())
+    found = model()
+    found.config["train"]["max_document_tokens"] = found.encoder.max_tokens
+    found.config["output_schemas"][0]["label_mapping"]["redocred:related"] = "related"
+    training = trainer(found, own=0)
+    training.options.update(accumulation=2, checkpoint_steps=None, checkpoint_minutes=30, eval_interval=100,
+                            steps=training.step + 2, profile_phase_sync=False)
+    corpus = tmp_path / "prepared"
+    shard = corpus / "redocred/en/train.jsonl"
+    shard.parent.mkdir(parents=True)
+    records = []
+    for text in ("abcd", "efgh", "ijklmn", "opqrstuv", "wxyz"):
+        record = document(text).record
+        record.update(licence="test", annotation_quality="test", text_origin="test", converter_version="test",
+                      relations=[dict(subject=0, object=1, label="redocred:related", evidence=[])])
+        for entity in record["entities"]:
+            entity["entity_type"] = "ORG"
+        records.append(json.dumps(record))
+    shard.write_text("\n".join(records) + "\n")
+    loader = initial_state(dict(max_tokens=found.encoder.max_tokens, documents_per_batch=1, tokens_per_batch=0,
+                                seed=training.seed, train_indefinitely=True, workers=1),
+                           list(found.config["ontology"]["labels"]), training_shards(corpus))
+    config, options, start = [tmp_path / name for name in ("config.json", "options.json", "start.pt")]
+    config.write_text(json.dumps(found.config))
+    options.write_text(json.dumps(training.options))
+    torch.save(training.snapshot(loader), start)
+
+    def args(output, device="cpu"):
+        if not output.exists():
+            output.mkdir()
+            shutil.copyfile(start, output / "latest.pt")
+        return ["--config", str(config), "--options", str(options), "--weights", "unused", "--resume-state", "unused",
+                "--tokenizer", "characters", "--output", str(output), "--device", device]
+
+    return args
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.gpu, pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA")])])
+def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, device):
+    full, split = tmp_path / "full", tmp_path / "split"
+    run.main(training(full, device))
+    args = training(split, device)
+    run.main([*args, "--stop-at-step", "13"])
+    run.main(args)
+    continued = rows(split / "metrics.jsonl")
+    assert [(row["step"], row["documents"], row["dropped_documents"]) for row in continued] == [(12, 2, 0), (13, 2, 0)]
+    for left, right in zip(continued, rows(full / "metrics.jsonl"), strict=True):
+        assert left["tokens"] == right["tokens"]
+        assert left["objective"] == right["objective"]
+        assert left["learning_rates"] == right["learning_rates"]
+    snapshot = torch.load(split / "latest.pt", weights_only=False, map_location="cpu")
+    assert snapshot["next_step"] == 14 and snapshot["loader"]["emitted_documents"] == 4
+
+
+@pytest.mark.parametrize("stop", ["file", "signal"])
+def test_stop_during_update_saves_that_update_without_starting_another(training, tmp_path, monkeypatch, stop):
+    output = tmp_path / "stopped"
+    update = run.Trainer.update
+
+    def request_then_finish(self, documents):
+        if stop == "file":
+            (output / "STOP").touch()
+        else:
+            signal.raise_signal(signal.SIGTERM)
+        return update(self, documents)
+
+    monkeypatch.setattr(run.Trainer, "update", request_then_finish)
+    previous = signal.getsignal(signal.SIGTERM)
+    run.main(training(output))
+    assert signal.getsignal(signal.SIGTERM) == previous
+    assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
+    snapshot = torch.load(output / "latest.pt", weights_only=False)
+    assert snapshot["next_step"] == 13 and snapshot["loader"]["emitted_documents"] == 2
+
+
+def test_interrupted_checkpoint_write_preserves_previous_snapshot(training, tmp_path, monkeypatch):
+    output = tmp_path / "failed_save"
+    args = training(output)
+    latest = output / "latest.pt"
+    before = latest.read_bytes()
+
+    def broken_save(snapshot, stream):
+        stream.write(b"unfinished")
+        stream.flush()
+        assert latest.read_bytes() == before
+        raise OSError("disk write failed")
+
+    monkeypatch.setattr(torch, "save", broken_save)
+    with pytest.raises(OSError, match="disk write failed"):
+        run.main([*args, "--stop-at-step", "13"])
+    assert latest.read_bytes() == before
+    assert set(output.iterdir()) == {latest, output / "metrics.jsonl"}
