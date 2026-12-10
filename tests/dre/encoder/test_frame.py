@@ -155,6 +155,41 @@ def test_new_grassmann_delta_preserves_the_trained_source_rotation():
     torch.testing.assert_close(block(streams, layout), expected, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize(("kind", "settings", "exit_name", "inner_name"), [
+    (OperatorKind.GRASSMANN, {"width": 6, "rank": 3}, "output_gate", "project.weight"),
+    (OperatorKind.WAVELET, dict(d_model=6, levels=2, groups=2, coarse_gate_init=0.88, detail_gate_init=0.12),
+     "output.weight", "input.weight"),
+    (OperatorKind.KRON_HOLA, dict(d_model=6, heads=2, key_dim=4, value_dim=5, conv_width=3, numerical_tile=3,
+                                  cache_capacity=3, local_span=4, norm_epsilon=1e-5),
+     "output.weight", "forward_direction.v.weight"),
+    (OperatorKind.SWIGLU, {"d_model": 6, "d_ff": 8}, "output.weight", "value.weight"),
+])
+def test_inserted_block_is_identity_then_learns(kind, settings, exit_name, inner_name):
+    torch.manual_seed(14)
+    frame = EncoderSettings(vocabulary=11, embedding_width=4, width=6, max_tokens=8, stream_perturbation_std=0.02,
+                            mixer_gate_scale_init=0.01, mixer_write_scale_init=0.1,
+                            mixer_gate_norm_epsilon=GATE_NORM_EPSILON, mixer_norm_epsilon=MIXER_NORM_EPSILON,
+                            readout_epsilon=1e-5, readout_norm_epsilon=MIXER_NORM_EPSILON,
+                            blocks=((kind, settings),), early_bank_after_block=1, rust_indices=(None,))
+    block = Encoder(frame).backbone.blocks[0].double().eval()
+    layout = BatchLayout.packed(TWO_DOCUMENTS_IN_A_ROW, tokens=6)
+    streams = zero_padding(torch.randn(2, 6, 4, 6, dtype=torch.float64), layout)
+    upstream = torch.randn_like(streams)
+    optimizer = torch.optim.SGD(block.parameters(), lr=0.01)
+    result = block(streams, layout)
+    assert torch.equal(result, streams)
+    (result * upstream).sum().backward()
+    exit_gradient = block.operator.get_parameter(exit_name).grad
+    assert torch.isfinite(exit_gradient).all() and exit_gradient.count_nonzero()
+    rotation_gradient = block.mixer.gate_projection.weight.grad[-block.mixer.mix_bias.numel():]
+    assert torch.isfinite(rotation_gradient).all() and rotation_gradient.count_nonzero()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    (block(streams, layout) * upstream).sum().backward()
+    inner_gradient = block.operator.get_parameter(inner_name).grad
+    assert torch.isfinite(inner_gradient).all() and inner_gradient.count_nonzero()
+
+
 def test_feedforward_gradients_and_padding_that_holds_nan():
     generator = torch.Generator().manual_seed(5)
     layout = BatchLayout.packed(TWO_DOCUMENTS_IN_A_ROW, tokens=6)

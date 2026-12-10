@@ -144,7 +144,7 @@ class RelationExtractor(nn.Module):
         return self.pointer.none.device
 
     def load_rust(self, tensors: dict[str, torch.Tensor] | str | Path) -> LoadReport:
-        """Load retained Rust weights; only the five new Grassmann operators start from initialization."""
+        """Load retained Rust weights; report inserted blocks and replacement operators as initialized."""
         if isinstance(tensors, (str, Path)):
             from safetensors.torch import load_file
             tensors = load_file(str(tensors), device='cpu')

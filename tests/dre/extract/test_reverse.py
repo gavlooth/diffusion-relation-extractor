@@ -8,6 +8,7 @@ import torch
 
 from dre.circuit.queries import SlotQuery, slot_queries
 from dre.circuit.evidence import Values
+from dre.encoder.encoder import grown_config
 from dre.extract.engine import Extractor, source_support
 from dre.extract.reverse import ReverseProcess
 from dre.head.count import DocumentCountKey
@@ -224,9 +225,10 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
 
 
 @pytest.mark.reference
-def test_snapshot_load_keeps_the_stream_mixers_and_initializes_only_the_replacement_operators():
+def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added_parameters():
     root = reference_dir()
-    model = RelationExtractor(json.loads((root / 'config.json').read_text()))
+    config = json.loads((root / 'config.json').read_text())
+    model = RelationExtractor(grown_config(config))
     from safetensors.torch import load_file
     tensors = load_file(root / 'weights.safetensors')
     report = model.load_rust(tensors)
@@ -237,5 +239,52 @@ def test_snapshot_load_keeps_the_stream_mixers_and_initializes_only_the_replacem
     parameters = dict(model.named_parameters())
     assert set(report.filled).isdisjoint(report.initialized)
     assert set(report.filled) | set(report.initialized) == set(parameters)
-    gates = [parameters[name] for name in report.initialized if name.endswith(".output_gate")]
-    assert len(gates) == 5 and all(not gate.count_nonzero() for gate in gates)
+    inserted = {*range(6, 13), 27, 28, 29}
+    replaced = {1, 13, 19, 20, 26}
+    expected = {
+        f"encoder.backbone.blocks.{number - 1}.{name}"
+        for number, block in enumerate(model.encoder.backbone.blocks, 1)
+        for name, _ in block.named_parameters()
+        if number in inserted or (number in replaced and name.startswith("operator."))
+    }
+    assert set(report.initialized) == expected
+    assert all(not parameters[name].count_nonzero() for name in expected if name.endswith(".output_gate"))
+    assert "".join(kind.letter for kind in model.encoder.backbone.schedule) == "GWNKFKFGWFKFGWNKFKGGWNKFKGFGWF"
+
+
+@pytest.fixture
+def fresh_encoder_compilation():
+    # Production width, dtype and inference mode need their own compiled Grassmann
+    # graphs; do not share the limited graph cache with the small gradient tests.
+    torch.compiler.reset()
+    yield
+    torch.compiler.reset()
+
+
+@pytest.mark.reference
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+@torch.no_grad()
+def test_growing_the_warm_start_preserves_both_banks_on_three_real_documents(dtype, fresh_encoder_compilation):
+    from safetensors import safe_open
+    from safetensors.torch import load_file
+
+    root = reference_dir()
+    config = json.loads((root / "config.json").read_text())
+    recorded = root / "cases" / "encoder" / "three-documents"
+    info = json.loads(recorded.with_suffix(".json").read_text())
+    with safe_open(recorded.with_suffix(".safetensors"), "pt") as fixture:
+        ids = fixture.get_tensor("input_ids").long()
+    layout = BatchLayout.packed(info["documents_per_row"], info["tokens"])
+    weights = load_file(root / "weights.safetensors")
+
+    def banks(settings):
+        model = RelationExtractor(settings).eval()
+        model.load_rust(weights)
+        return model.encoder.to(dtype)(ids, layout)
+
+    old, grown = banks(config), banks(grown_config(config))
+    for before, after in zip(old, grown, strict=True):
+        if dtype == torch.float64:
+            assert torch.equal(before, after)
+        else:
+            torch.testing.assert_close(before, after)

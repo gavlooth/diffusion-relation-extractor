@@ -77,8 +77,9 @@ def zero_padding(values: torch.Tensor, layout: BatchLayout) -> torch.Tensor:
 class QuaternionRotation(nn.Module):
     """Rotations `[..., 4, 4]` from logits `[..., 8]` (oHC Eq. 8, 12, 15); zero logits give the identity."""
 
-    def __init__(self):
+    def __init__(self, *, identity_start: bool = False):
         super().__init__()
+        self.identity_start = identity_start
         self.register_buffer("pattern", _product_pattern(), persistent=False)
         self.register_buffer(
             "identity_offset", torch.tensor([1.0, 0, 0, 0, 1.0, 0, 0, 0]), persistent=False
@@ -88,14 +89,17 @@ class QuaternionRotation(nn.Module):
         if logits.shape[-1] != ROTATION_LOGITS:
             raise ValueError(f"a quaternion pair needs {ROTATION_LOGITS} logits, got {logits.shape[-1]}")
         raw = logits + self.identity_offset
-        q = _unit_quaternion(raw[..., :4])
-        r = _unit_quaternion(raw[..., 4:])
+        # New blocks need 1 + epsilon to round to 1 even in float64 (oHC Appendix 10).
+        # Preserve the snapshot's exact normalization in its retained mixers.
+        epsilon = min(QUATERNION_EPSILON, torch.finfo(raw.dtype).eps / 2) if self.identity_start else QUATERNION_EPSILON
+        q = _unit_quaternion(raw[..., :4], epsilon)
+        r = _unit_quaternion(raw[..., 4:], epsilon)
         products = q.unsqueeze(-1) * r.unsqueeze(-2)
         return (products.flatten(-2) @ self.pattern).unflatten(-1, (4, 4))
 
 
-def _unit_quaternion(raw: torch.Tensor) -> torch.Tensor:
-    return raw / (raw.square().sum(-1, keepdim=True) + QUATERNION_EPSILON).sqrt()
+def _unit_quaternion(raw: torch.Tensor, epsilon: float) -> torch.Tensor:
+    return raw / (raw.square().sum(-1, keepdim=True) + epsilon).sqrt()
 
 
 class StreamStart(nn.Module):
@@ -154,6 +158,8 @@ class StreamMixer(nn.Module):
         write_scale_init: float,
         gate_norm_epsilon: float,
         norm_epsilon: float,
+        *,
+        identity_start: bool = False,
     ):
         super().__init__()
         self.width = width
@@ -170,13 +176,15 @@ class StreamMixer(nn.Module):
         self.write_gate_scale = nn.Parameter(torch.empty(1))
         self.write_scale = nn.Parameter(torch.empty(1))
         self.stream_norm_gain = nn.Parameter(torch.empty(width))
-        self.rotation = QuaternionRotation()
+        self.rotation = QuaternionRotation(identity_start=identity_start)
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
         # Xavier-uniform limit of Megatron's projection [4d → n² + 2n = 24] (ohc.md, "Initialization").
         limit = math.sqrt(6.0 / (STREAMS * self.width + STREAMS * STREAMS + 2 * STREAMS))
         nn.init.uniform_(self.gate_projection.weight, -limit, limit)
+        if self.rotation.identity_start:
+            nn.init.zeros_(self.gate_projection.weight[2 * STREAMS :])
         # Megatron starts every gate bias at 0 (ohc.md, "Initialization"). The Rust build started the read bias
         # at −ln 3, a choice the note records without a reason; this port follows Megatron.
         nn.init.zeros_(self.read_bias)

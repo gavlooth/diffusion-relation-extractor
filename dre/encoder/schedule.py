@@ -1,4 +1,4 @@
-"""Operator kinds and order of the twenty source blocks after the Grassmann cutover."""
+"""Source block kinds, the Rust schedule and the two insertions in the native encoder."""
 
 from enum import Enum
 
@@ -41,3 +41,9 @@ A5_SCHEDULE = kinds_from_letters("GWNKFGWNKFKGGWNKFKGF")
 
 #: The early bank is read out after block 5, counted from 1 (spec §4, `EARLY_BANK_STAGE` in backbone.rs).
 EARLY_BANK_AFTER_BLOCK = 5
+
+# Insert after the early bank and immediately before the final (double-width) feedforward.
+INSERT_AFTER = {EARLY_BANK_AFTER_BLOCK: kinds_from_letters("KFGWFKF"), len(A5_SCHEDULE) - 1: kinds_from_letters("FGW")}
+GROWN_SCHEDULE = "".join(
+    kind.letter for number, old in enumerate(A5_SCHEDULE, 1) for kind in (old, *INSERT_AFTER.get(number, ()))
+)

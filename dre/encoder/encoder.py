@@ -16,12 +16,19 @@ from dre.encoder.backbone import Backbone, BackboneBlock, BackboneOutput
 from dre.encoder.embedding import FactorisedEmbedding
 from dre.encoder.mlp import SwiGlu
 from dre.encoder.rust_weights import copy_linear_weight, tensors_under
-from dre.encoder.schedule import EARLY_BANK_AFTER_BLOCK, OperatorKind
+from dre.encoder.schedule import A5_SCHEDULE, EARLY_BANK_AFTER_BLOCK, GROWN_SCHEDULE, INSERT_AFTER, OperatorKind
 from dre.encoder.streams import StreamMixer, StreamReadout, StreamStart
 
 
 _LOCAL = "LocalAttention"
 _HYBRID = "LocalGlobalRelaySparse"
+
+
+def grown_config(config: dict) -> dict:
+    """Keep the original Rust weight layout and record the 30-block schedule for native snapshots."""
+    encoder = config["encoder"]
+    backbone = encoder["backbone"]
+    return {**config, "encoder": {**encoder, "backbone": {**backbone, "native_schedule": GROWN_SCHEDULE}}}
 
 
 def retired_rust_encoder_tensors(config: dict) -> set[str]:
@@ -63,6 +70,8 @@ class EncoderSettings:
     #: Kind and constructor settings of each block, in source order.
     blocks: tuple[tuple[OperatorKind, dict], ...]
     early_bank_after_block: int = EARLY_BANK_AFTER_BLOCK
+    #: Zero-based snapshot block per native block; None means the whole block starts at identity.
+    rust_indices: tuple[int | None, ...] = ()
 
     @classmethod
     def from_rust(cls, config: dict) -> "EncoderSettings":
@@ -82,6 +91,22 @@ class EncoderSettings:
                     raise ValueError(f"block {index + 1}: inconsistent Rust attention width {width}")
                 settings = {"width": width}
             blocks.append((kind, settings))
+        rust_indices = []
+        if "native_schedule" in backbone:
+            if backbone["native_schedule"] != GROWN_SCHEDULE or tuple(kind for kind, _ in blocks) != A5_SCHEDULE:
+                raise ValueError(f"{GROWN_SCHEDULE} requires the 20-block A5 snapshot schedule")
+            # Use the first existing settings of each kind, not the wide terminal SwiGlu.
+            templates = {}
+            for kind, settings in blocks:
+                templates.setdefault(kind, settings)
+            grown = []
+            for index, block in enumerate(blocks):
+                grown.append(block)
+                rust_indices.append(index)
+                for kind in INSERT_AFTER.get(index + 1, ()):
+                    grown.append((kind, templates[kind]))
+                    rust_indices.append(None)
+            blocks = grown
         widths = {
             "embedding": encoder["embedding"]["d_model"],
             "stream_init": encoder["stream_init"]["d_model"],
@@ -103,15 +128,17 @@ class EncoderSettings:
             readout_epsilon=backbone["readout"]["epsilon"],
             readout_norm_epsilon=backbone["readout"]["norm_epsilon"],
             blocks=tuple(blocks),
+            rust_indices=tuple(rust_indices),
         )
 
-    def mixer(self) -> StreamMixer:
+    def mixer(self, identity_start: bool = False) -> StreamMixer:
         return StreamMixer(
             self.width,
             self.mixer_gate_scale_init,
             self.mixer_write_scale_init,
             self.mixer_gate_norm_epsilon,
             self.mixer_norm_epsilon,
+            identity_start=identity_start,
         )
 
 
@@ -165,14 +192,14 @@ class Encoder(nn.Module):
         self.max_tokens = settings.max_tokens
         self.embedding = FactorisedEmbedding(settings.vocabulary, settings.embedding_width, settings.width)
         self.stream_start = StreamStart(settings.width, settings.stream_perturbation_std)
-        blocks = [
-            BackboneBlock(
-                kind,
-                builders[kind](block_settings),
-                settings.mixer(),
-            )
-            for kind, block_settings in settings.blocks
-        ]
+        self.rust_indices = settings.rust_indices or tuple(range(len(settings.blocks)))
+        blocks = []
+        for (kind, block_settings), source in zip(settings.blocks, self.rust_indices, strict=True):
+            operator = builders[kind](block_settings)
+            if source is None and kind is not OperatorKind.GRASSMANN:
+                # Wavelet, bidirectional KronHola and SwiGlu all end with this bias-free linear.
+                nn.init.zeros_(operator.output.weight)
+            blocks.append(BackboneBlock(kind, operator, settings.mixer(identity_start=source is None)))
         self.backbone = Backbone(
             blocks,
             StreamReadout(settings.width, settings.readout_epsilon, settings.readout_norm_epsilon),
@@ -195,15 +222,18 @@ class Encoder(nn.Module):
         """From `weights("encoder.")`."""
         self.embedding.load_rust(tensors_under(tensors, "embedding."))
         self.stream_start.load_rust(tensors_under(tensors, "stream_init."))
-        self.backbone.load_rust(tensors_under(tensors, "backbone."))
+        self.backbone.load_rust(tensors_under(tensors, "backbone."), self.rust_indices)
 
     def new_parameter_names(self) -> set[str]:
-        """Encoder-relative parameters initialized by Grassmann rather than copied from Rust."""
-        return {
-            f"backbone.blocks.{index}.operator.{name}"
-            for index, block in enumerate(self.backbone.blocks) if block.kind is OperatorKind.GRASSMANN
-            for name, _ in block.operator.named_parameters()
-        }
+        """Parameters of inserted blocks and of operators replacing retired attention."""
+        names = set()
+        for index, (block, source) in enumerate(zip(self.backbone.blocks, self.rust_indices, strict=True)):
+            prefix = f"backbone.blocks.{index}."
+            if source is None:
+                names.update(prefix + name for name, _ in block.named_parameters())
+            elif block.kind is OperatorKind.GRASSMANN:
+                names.update(prefix + "operator." + name for name, _ in block.operator.named_parameters())
+        return names
 
 
 class EncoderBankProjection(nn.Module):

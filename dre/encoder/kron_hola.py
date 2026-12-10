@@ -271,9 +271,13 @@ class Direction(nn.Module):
         self.erase = nn.Linear(d_model, heads)
         self.write = nn.Linear(d_model, heads)
         self.output_gate = nn.Linear(d_model, values)
-        self.q_conv = nn.Parameter(torch.zeros(conv_width, keys))
-        self.k_conv = nn.Parameter(torch.zeros(conv_width, keys))
-        self.v_conv = nn.Parameter(torch.zeros(conv_width, values))
+        # Direction::init in dre-kron-hola/src/layer.rs. With all-zero taps, even
+        # the output projection of a newly inserted block would receive zero gradient.
+        self.q_conv = nn.Parameter(torch.empty(conv_width, keys))
+        self.k_conv = nn.Parameter(torch.empty(conv_width, keys))
+        self.v_conv = nn.Parameter(torch.empty(conv_width, values))
+        for taps in (self.q_conv, self.k_conv, self.v_conv):
+            nn.init.normal_(taps, std=0.02)
         self.decay_scale = nn.Parameter(torch.zeros(heads))
         self.decay_bias = nn.Parameter(torch.zeros(keys))
         self.norm = RmsNorm(value_dim, norm_epsilon)

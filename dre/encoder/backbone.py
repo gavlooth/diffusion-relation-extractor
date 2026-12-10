@@ -92,9 +92,11 @@ class Backbone(nn.Module):
         h_final = zero_padding(self.final_readout(streams), layout)
         return BackboneOutput(h_early, h_final)
 
-    def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
-        """Warm-start all source mixers, unchanged operators and readouts at their original indices."""
-        for index, block in enumerate(self.blocks):
+    def load_rust(self, tensors: dict[str, torch.Tensor], rust_indices: tuple[int | None, ...]) -> None:
+        """Load retained blocks by their original snapshot index, leaving inserted blocks untouched."""
+        for index, block in zip(rust_indices, self.blocks, strict=True):
+            if index is None:
+                continue
             if block.kind is not OperatorKind.GRASSMANN:
                 block.operator.load_rust(tensors_under(tensors, f"stages.{index}.operator.{block.kind.rust_name}."))
             block.mixer.load_rust(tensors_under(tensors, f"stages.{index}.ohc."))
