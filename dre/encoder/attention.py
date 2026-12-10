@@ -1,20 +1,7 @@
-"""The two attention operators of the encoder.
+"""Document-local attention used by the head's span prior, not by the encoder schedule.
 
-`LocalAttention`: each position reads the positions of its own document within `radius` positions
-(`rust/crates/dre-attention/src/layer.rs`, reference note `docs/references/local_attention.md`).
-
-`LocalGlobalRelaySparse`: the same window plus 16 summary positions (relays) per document
-(`rust/crates/dre-attention/src/relay.rs`, reference note `docs/references/relay_attention.md`). The relays
-first read their whole document and themselves; the caller writes that update to the relay streams; the
-source positions then read their window and the freshly written relays of their own document in one softmax.
-
-The mathematics is that of the Rust kernels (`attention_kernel.rs`, `relay_attention_kernel.rs`) and their
-oracles (`oracle.rs`); here it is ordinary PyTorch with automatic gradients. Attention and relay keys never
-leave the document, also when several documents share a row.
-
-Implementation: the window is computed in query blocks of `2 * radius` positions, each reading the
-`4 * radius` keys around it, so scores are linear in the row length. The relays of the documents of one
-row are laid side by side (`_Documents`), so every relay read is one masked matrix product per row.
+The window is computed in query blocks of `2 * radius` positions, each reading the `4 * radius`
+keys around it, so scores are linear in row length. See `docs/references/local_attention.md`.
 """
 
 import math
@@ -25,9 +12,6 @@ from torch import nn
 
 from dre.layout import BatchLayout
 
-#: Largest distance in positions between a query and a source key (`LOCAL_ATTENTION_RADIUS`,
-#: `rust/crates/dre-attention/src/lib.rs`).
-LOCAL_ATTENTION_RADIUS = 24
 #: Base of the rotary frequencies: RoFormer (arXiv:2104.09864, §3.2.2), also Burn's `RotaryEncodingConfig`
 #: default, which `layer.rs` uses.
 ROTARY_BASE = 10000.0
@@ -133,38 +117,6 @@ class _Window:
         return x.flatten(2, 3)[:, :, : self.tokens]
 
 
-class _Documents:
-    """The documents of each row laid side by side: document `n` of a row takes relay columns `n * R ..`."""
-
-    def __init__(self, layout: BatchLayout, relays: int):
-        rows = layout.documents_per_row
-        device = layout.document_rows.device
-        self.batch, self.relays = layout.batch, relays
-        self.per_row = max((len(row) for row in rows), default=0)
-        place = torch.tensor([n for row in rows for n in range(len(row))], dtype=torch.long, device=device)
-        #: `[D]` index of each document in the flattened `[B * per_row]` places.
-        self.index = layout.document_rows * self.per_row + place
-        #: `[B, T]` place of each position's document within its row; -1 at padding.
-        self.token_place = torch.where(layout.document_id >= 0, place[layout.document_id.clamp(min=0)], -1)
-        #: `[per_row * R]` place of each relay column.
-        self.column_place = torch.arange(self.per_row, device=device).repeat_interleave(relays)
-        start = torch.full((self.batch * self.per_row,), layout.tokens, dtype=torch.long, device=device)
-        end = torch.full_like(start, layout.tokens - 1)
-        start[self.index], end[self.index] = layout.document_start, layout.document_end
-        #: `[B, per_row * R, 1]` first and last source position of each relay column's document.
-        self.start = start.view(self.batch, self.per_row, 1).repeat_interleave(relays, dim=1)
-        self.end = end.view(self.batch, self.per_row, 1).repeat_interleave(relays, dim=1)
-
-    def to_rows(self, x: torch.Tensor) -> torch.Tensor:
-        """`[D, R, d]` to `[B, per_row * R, d]`; places without a document hold zeros."""
-        rows = x.new_zeros(self.batch * self.per_row, *x.shape[1:]).index_copy(0, self.index, x)
-        return rows.view(self.batch, self.per_row * self.relays, -1)
-
-    def from_rows(self, x: torch.Tensor) -> torch.Tensor:
-        """`[B, per_row * R, d]` to `[D, R, d]`."""
-        return x.reshape(self.batch * self.per_row, self.relays, -1).index_select(0, self.index)
-
-
 class LocalAttention(nn.Module):
     """Bidirectional attention of each position over its own document within `radius` positions (`layer.rs`).
 
@@ -172,23 +124,17 @@ class LocalAttention(nn.Module):
     with Q and K turned by rotary position within the document.
     """
 
-    def __init__(self, width: int, heads: int, head_dim: int, radius: int = LOCAL_ATTENTION_RADIUS,
-                 silenced: bool = False):
+    def __init__(self, width: int, heads: int, head_dim: int, radius: int):
         super().__init__()
         if width != heads * head_dim:
             raise ValueError(f"width {width} must equal heads {heads} times head width {head_dim}")
         self.heads, self.radius = heads, radius
-        # For measurement only: `silenced` makes the block's output exactly zero, to see what the trained
-        # model takes from it; it is not a model setting.
-        self.silenced = silenced
         self.query, self.key, self.value, self.output = (_linear(width) for _ in range(4))
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         _load_linears(self, ("query", "key", "value", "output"), tensors)
 
     def forward(self, u: torch.Tensor, layout: BatchLayout) -> torch.Tensor:
-        if self.silenced:
-            return u.new_zeros(u.shape)
         padding = layout.valid == 0
         u = u.masked_fill(padding, 0.0)
         q, k = _rotate(_heads(self.query(u), self.heads), _heads(self.key(u), self.heads), layout)
@@ -197,84 +143,3 @@ class LocalAttention(nn.Module):
         scores = window.queries(q) @ window.keys(k).transpose(-1, -2) / math.sqrt(q.shape[-1])
         attended = window.unblock(_softmax(scores, window.allowed) @ window.keys(v))
         return self.output(_merge(attended)).masked_fill(padding, 0.0)
-
-
-class LocalGlobalRelaySparse(nn.Module):
-    """Local window plus the relays of the position's document, and the relays' update (`relay.rs`).
-
-    1. Relay query `a` of document `n` reads every source position of `n` and the R relays of `n` (one
-       softmax; unrotated source keys). Its output, projected, is the relay update.
-    2. The caller writes the update to the relay streams and returns their fresh read.
-    3. Source query `t` reads, in one softmax, its window (rotary Q and K, as `LocalAttention`) and the R
-       fresh relays of its document (unrotated Q, relay K and V of the fresh read).
-    """
-
-    def __init__(self, width: int, heads: int, head_dim: int, radius: int = LOCAL_ATTENTION_RADIUS,
-                 silenced: bool = False):
-        super().__init__()
-        if width != heads * head_dim:
-            raise ValueError(f"width {width} must equal heads {heads} times head width {head_dim}")
-        self.heads, self.radius = heads, radius
-        # For measurement only: `silenced` makes the token output and the relay update exactly zero, to see
-        # what the trained model takes from this block; it is not a model setting.
-        self.silenced = silenced
-        names = self._names()
-        for name in names:
-            setattr(self, name, _linear(width))
-
-    @staticmethod
-    def _names() -> tuple[str, ...]:
-        return ("source_query", "source_key", "source_value", "source_output",
-                "relay_query", "relay_key", "relay_value", "relay_output")
-
-    def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
-        _load_linears(self, self._names(), tensors)
-
-    def forward(self, u: torch.Tensor, relays: torch.Tensor, layout: BatchLayout, write_relays):
-        """`u [B, T, d]`, `relays [D, R, d]` (the relay streams' read); `write_relays(update [D, R, d])` returns
-        `(fresh read [D, R, d], state)`. Returns `(source output [B, T, d], state)`."""
-        if self.silenced:
-            _, state = write_relays(relays.new_zeros(relays.shape))
-            return u.new_zeros(u.shape), state
-        heads, width = self.heads, u.shape[-1] // self.heads
-        scale = 1.0 / math.sqrt(width)
-        padding = layout.valid == 0
-        u = u.masked_fill(padding, 0.0)
-        documents = _Documents(layout, relays.shape[1])
-
-        source_q = _heads(self.source_query(u), heads)
-        source_k = _heads(self.source_key(u), heads)
-        source_v = _heads(self.source_value(u), heads)
-
-        # 1. Relay read: rows `[B, H, per_row * R, w]`.
-        relay_rows = documents.to_rows(relays)
-        relay_q = _heads(self.relay_query(relay_rows), heads)
-        relay_k = _heads(self.relay_key(relay_rows), heads)
-        relay_v = _heads(self.relay_value(relay_rows), heads)
-        positions = torch.arange(layout.tokens, device=u.device)
-        on_source = (positions >= documents.start) & (positions <= documents.end)
-        on_relay = (documents.column_place[:, None] == documents.column_place).expand(layout.batch, -1, -1)
-        weights = _softmax(
-            torch.cat((relay_q @ source_k.transpose(-1, -2), relay_q @ relay_k.transpose(-1, -2)), dim=-1) * scale,
-            torch.cat((on_source, on_relay), dim=-1).unsqueeze(1),
-        )
-        read = weights[..., : layout.tokens] @ source_v + weights[..., layout.tokens:] @ relay_v
-        update = self.relay_output(documents.from_rows(_merge(read)))
-
-        # 2. The caller's write.
-        fresh, state = write_relays(update)
-
-        # 3. Source attention over the window and the fresh relays of the position's document.
-        fresh_rows = documents.to_rows(fresh)
-        fresh_k = _heads(self.relay_key(fresh_rows), heads)
-        fresh_v = _heads(self.relay_value(fresh_rows), heads)
-        window = _Window(layout, self.radius)
-        window_q, window_k = _rotate(source_q, source_k, layout)
-        local_scores = window.queries(window_q) @ window.keys(window_k).transpose(-1, -2)
-        relay_scores = window.queries(source_q) @ fresh_k.transpose(-1, -2).unsqueeze(2)
-        own_relays = window.per_query(documents.token_place, -1) == documents.column_place
-        weights = _softmax(torch.cat((local_scores, relay_scores), dim=-1) * scale,
-                           torch.cat((window.allowed, own_relays), dim=-1))
-        local_weights, relay_weights = weights.split((window.span, fresh_k.shape[2]), dim=-1)
-        attended = window.unblock(local_weights @ window.keys(source_v) + relay_weights @ fresh_v.unsqueeze(2))
-        return self.source_output(_merge(attended)).masked_fill(padding, 0.0), state

@@ -11,7 +11,8 @@ from torch.func import functional_call
 
 from dre.encoder.backbone import BackboneBlock, BackboneOutput
 from dre.encoder.embedding import FactorisedEmbedding
-from dre.encoder.encoder import OPERATOR_BUILDERS, Encoder, EncoderBankProjection, EncoderSettings, RELAY_NORM_EPSILON
+from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
+from dre.encoder.grassmann import GrassmannMixer
 from dre.encoder.mlp import SwiGlu
 from dre.encoder.rust_weights import tensors_under
 from dre.encoder.schedule import A5_SCHEDULE, OperatorKind
@@ -111,44 +112,47 @@ def test_mixer_at_an_all_zero_position_reads_zero_and_writes_only_the_operator_o
     assert torch.isfinite(gradient).all()
 
 
-class DocumentMeanRelay(nn.Module):
-    """A relay operator for tests: each relay reads the mean of its own document, each position its own relays."""
-
-    def __init__(self, width: int):
-        super().__init__()
-        self.source = nn.Linear(width, width)
-        self.relay = nn.Linear(width, width)
-
-    def forward(self, u, relay_work, layout, write_relays):
-        valid = layout.valid.squeeze(-1) > 0
-        document = layout.document_id[valid]
-        sums = u.new_zeros(layout.document_count, u.shape[-1]).index_add(0, document, u[valid])
-        counts = torch.bincount(document, minlength=layout.document_count).to(u.dtype).unsqueeze(-1)
-        update = torch.tanh(self.relay(relay_work) + self.source(sums / counts).unsqueeze(1))
-        fresh_work, state = write_relays(update)
-        relay_summary = fresh_work.mean(1)[layout.document_id.clamp(min=0)]
-        return zero_padding(u * torch.sigmoid(relay_summary), layout), state
-
-    def load_rust(self, tensors):
-        raise AssertionError("a test operator has no snapshot weights")
-
-
 TWO_DOCUMENTS_IN_A_ROW = [[3, 2], [4]]
 
 
 def test_block_gradients_with_two_documents_in_a_row_and_padding():
     generator = torch.Generator().manual_seed(4)
-    width, slots = 3, 2
+    width = 3
     layout = BatchLayout.packed(TWO_DOCUMENTS_IN_A_ROW, tokens=6)
-    feedforward = BackboneBlock(OperatorKind.SWIGLU, SwiGlu(width, 5).double(), mixer(width), None)
-    relay = BackboneBlock(OperatorKind.RELAY_ATTENTION, DocumentMeanRelay(width).double(), mixer(width), mixer(width))
+    feedforward = BackboneBlock(OperatorKind.SWIGLU, SwiGlu(width, 5).double(), mixer(width))
     perturb(feedforward, generator)
-    perturb(relay, generator)
     streams = torch.randn(2, 6, 4, width, generator=generator)
-    relays = torch.randn(layout.document_count, slots, 4, width, generator=generator)
 
-    assert_gradients(lambda x, r: feedforward(x, r, layout), streams, relays)
-    assert_gradients(lambda x, r: relay(x, r, layout), streams, relays)
+    assert_gradients(lambda x: feedforward(x, layout), streams)
+
+
+def test_rust_import_skips_only_the_named_tensors_of_each_replaced_stage():
+    retired = retired_rust_encoder_tensors({"encoder": {"backbone": {
+        "schedule": ["LocalAttention", "KronHola", "LocalGlobalRelaySparse"], "relay_init": {},
+    }}})
+    first = "encoder.backbone.stages.0."
+    kron = "encoder.backbone.stages.1."
+    hybrid = "encoder.backbone.stages.2."
+    assert first + "operator.LocalAttention.query.weight" in retired
+    assert hybrid + "operator.LocalGlobalRelaySparse.relay_query.bias" in retired
+    assert hybrid + "relay_ohc.stream_norm.gamma" in retired
+    assert hybrid + "ohc.stream_norm.gamma" not in retired
+    assert hybrid + "operator.LocalGlobalRelaySparse.relay_query.other" not in retired
+    assert first + "relay_ohc.stream_norm.gamma" not in retired
+    assert kron + "operator.LocalAttention.query.weight" not in retired
+
+
+def test_new_grassmann_delta_preserves_the_trained_source_rotation():
+    generator = torch.Generator().manual_seed(14)
+    width = 4
+    layout = BatchLayout.packed(TWO_DOCUMENTS_IN_A_ROW, tokens=6)
+    source_mixer = perturb(mixer(width), generator)
+    block = BackboneBlock(OperatorKind.GRASSMANN, GrassmannMixer(width, rank=3).double(), source_mixer).eval()
+    streams = torch.randn(2, 6, 4, width, generator=generator, dtype=torch.float64)
+    read = source_mixer.read(streams)
+    expected = zero_padding(read.mix @ streams, layout)
+    assert not torch.equal(expected, zero_padding(streams, layout))
+    torch.testing.assert_close(block(streams, layout), expected, atol=0, rtol=0)
 
 
 def test_feedforward_gradients_and_padding_that_holds_nan():
@@ -188,30 +192,27 @@ def test_embedding_and_stream_start_gradients():
 
 
 def small_encoder(seed: int) -> Encoder:
-    """Every frame part at toy widths; relay attention is the document-mean test operator."""
+    """Every frame part at toy widths, with active Grassmann updates."""
     width = 6
     feedforward = (OperatorKind.SWIGLU, {"d_model": width, "d_ff": 8})
-    relay = (OperatorKind.RELAY_ATTENTION, {})
+    grassmann = (OperatorKind.GRASSMANN, {"width": width, "rank": 3})
     settings = EncoderSettings(
         vocabulary=11,
         embedding_width=4,
         width=width,
         max_tokens=8,
         stream_perturbation_std=0.02,
-        relay_slots=3,
-        relay_perturbation_std=0.02,
         mixer_gate_scale_init=0.01,
         mixer_write_scale_init=0.1,
         mixer_gate_norm_epsilon=GATE_NORM_EPSILON,
         mixer_norm_epsilon=MIXER_NORM_EPSILON,
         readout_epsilon=1e-5,
         readout_norm_epsilon=8e-6,
-        blocks=(feedforward, relay, feedforward, relay, feedforward),
+        blocks=(feedforward, grassmann, feedforward, grassmann, feedforward),
         early_bank_after_block=2,
     )
-    builders = {**OPERATOR_BUILDERS, OperatorKind.RELAY_ATTENTION: lambda _: DocumentMeanRelay(width)}
     torch.manual_seed(seed)
-    encoder = Encoder(settings, builders).double()
+    encoder = Encoder(settings).double().eval()
     return perturb(encoder, torch.Generator().manual_seed(seed))
 
 
@@ -232,7 +233,6 @@ def test_documents_packed_in_one_row_equal_the_same_documents_in_separate_rows()
     for name in ("h_early", "h_final"):
         torch.testing.assert_close(getattr(packed, name)[0, :3], getattr(separate, name)[0, :3])
         torch.testing.assert_close(getattr(packed, name)[0, 3:5], getattr(separate, name)[1, :2])
-    torch.testing.assert_close(packed.relays_final, separate.relays_final)
 
 
 def test_values_at_padding_do_not_change_real_positions():
@@ -259,19 +259,16 @@ def test_values_at_padding_do_not_change_real_positions():
     assert torch.equal(clean_gradient.masked_select(layout.invalid.unsqueeze(-1)), torch.zeros(3 * 4 * 6, dtype=torch.float64))
 
 
-def test_bank_projection_starts_as_the_identity_on_the_leading_channels_and_normalises_relays():
-    projection = EncoderBankProjection(5, 3, RELAY_NORM_EPSILON).double()
+def test_bank_projections_start_as_the_identity_on_the_leading_channels():
+    projection = EncoderBankProjection(5, 3).double()
     generator = torch.Generator().manual_seed(11)
     bank = torch.randn(2, 4, 5, generator=generator, dtype=torch.float64)
     bank[..., 3:] = 0.0
-    relays = torch.randn(2, 3, 4, 5, generator=generator, dtype=torch.float64)
-    projected = projection(BackboneOutput(bank, bank, relays))
+    projected = projection(BackboneOutput(bank, -bank))
 
     torch.testing.assert_close(projected.h_early, bank[..., :3])
-    flat = relays.flatten(-2)
-    expected = flat / (flat.square().mean(-1, keepdim=True) + RELAY_NORM_EPSILON).sqrt()
-    torch.testing.assert_close(projected.relays_final, expected.unflatten(-1, (4, 5)))
-    assert_gradients(lambda h, r: projection(BackboneOutput(h, h, r)), bank, relays)
+    torch.testing.assert_close(projected.h_final, -bank[..., :3])
+    assert_gradients(lambda h, f: projection(BackboneOutput(h, f)), bank, -bank)
 
 
 # Recorded cases of the Rust build on snapshot 12400.
@@ -282,65 +279,43 @@ def recorded_cases() -> list[str]:
     return sorted(path.stem for path in directory.glob("*.json")) if directory.exists() else []
 
 
-class RecordedOperator(nn.Module):
-    """Stands for a block's operator: returns the recorded output and relay update, keeps what it was given."""
-
-    def __init__(self, output: torch.Tensor, relay_update: torch.Tensor | None = None):
-        super().__init__()
-        self.output = output
-        self.relay_update = relay_update
-        self.seen: dict[str, torch.Tensor] = {}
-
-    def forward(self, u, *relay_arguments):
-        self.seen["read"] = u
-        if len(relay_arguments) == 1:
-            return self.output
-        relay_work, _, write_relays = relay_arguments
-        self.seen["relay_read"] = relay_work
-        fresh_work, state = write_relays(self.relay_update)
-        self.seen["relay_fresh_read"] = fresh_work
-        return self.output, state
-
-    def load_rust(self, tensors):
-        pass
-
-
-def snapshot_frame(tensors: dict[str, torch.Tensor], before_load=lambda module: None) -> tuple[Encoder, EncoderBankProjection]:
-    """The 12400 encoder frame with its snapshot weights; operators other than SwiGLU stand empty."""
+def snapshot_frame(tensors: dict[str, torch.Tensor]) -> tuple[Encoder, EncoderBankProjection]:
+    """Warm-start the actual production operators and their common source frame from snapshot 12400."""
     config = json.loads((reference_dir() / "config.json").read_text())
     settings = EncoderSettings.from_rust(config)
-    empty = lambda _: RecordedOperator(torch.empty(0))
-    builders = {kind: (OPERATOR_BUILDERS[kind] if kind is OperatorKind.SWIGLU else empty) for kind in OperatorKind}
-    encoder = Encoder(settings, builders)
-    projection = EncoderBankProjection(settings.width, config["denoiser"]["hidden"], RELAY_NORM_EPSILON)
-    before_load(encoder)
-    before_load(projection)
+    encoder = Encoder(settings)
+    projection = EncoderBankProjection(settings.width, config["denoiser"]["hidden"])
+    before = {name: p._version for name, p in encoder.named_parameters()}
     encoder.load_rust(tensors_under(tensors, "encoder."))
     projection.load_rust(tensors_under(tensors, "encoder_bank_projection."))
+    untouched = {name for name, p in encoder.named_parameters() if p._version == before[name]}
+    assert untouched == encoder.new_parameter_names()
     return encoder, projection
 
 
 @pytest.mark.reference
 def test_snapshot_weights_fill_every_frame_parameter_and_use_every_frame_tensor():
     config = json.loads((reference_dir() / "config.json").read_text())
-    assert tuple(OperatorKind(name) for name in config["encoder"]["backbone"]["schedule"]) == A5_SCHEDULE
+    assert tuple(kind for kind, _ in EncoderSettings.from_rust(config).blocks) == A5_SCHEDULE
     tensors = load_file(reference_dir() / "weights.safetensors")
 
-    def fill_with_nan(module):
-        with torch.no_grad():
-            for parameter in module.parameters():
-                parameter.fill_(float("nan"))
-
-    encoder, projection = snapshot_frame(tensors, fill_with_nan)
-    parameters = [parameter for module in (encoder, projection) for parameter in module.parameters()]
-    assert all(not parameter.isnan().any() for parameter in parameters)
+    encoder, projection = snapshot_frame(tensors)
+    # Check every source mixer at its own index, not just total coverage: swapping two
+    # equal-width mixers would fill every parameter and still change the encoder.
+    for index, block in enumerate(encoder.backbone.blocks):
+        source = tensors_under(tensors, f"encoder.backbone.stages.{index}.ohc.")
+        for name, parameter in block.mixer.named_parameters():
+            saved = source["stream_norm.gamma" if name == "stream_norm_gain" else name]
+            assert torch.equal(parameter, saved.T if name == "gate_projection.weight" else saved)
+    new = encoder.new_parameter_names()
+    parameters = [p for name, p in encoder.named_parameters() if name not in new] + list(projection.parameters())
+    retired = retired_rust_encoder_tensors(config)
     frame_tensors = [
         tensor
         for name, tensor in tensors.items()
         if name.startswith(("encoder.", "encoder_bank_projection."))
-        and (".operator." not in name or ".operator.SwiGlu." in name)
+        and name not in retired
     ]
-    assert len(parameters) == len(frame_tensors)
     assert sum(parameter.numel() for parameter in parameters) == sum(tensor.numel() for tensor in frame_tensors)
 
 
@@ -362,36 +337,33 @@ def difference(actual: torch.Tensor, recorded: dict[str, torch.Tensor], name: st
 def test_report_differences_from_the_recorded_rust_cases(name):
     """A sanity report, not an exactness test (owner, 2026-12-10): run with `-s` to read the differences."""
     encoder, projection = snapshot_frame(load_file(reference_dir() / "weights.safetensors"))
-    encoder, projection = encoder.double(), projection.double()
+    projection = projection.double()
+    encoder.embedding.double()
+    encoder.stream_start.double()
     recorded, settings = case("encoder", name)
     layout = BatchLayout.packed(settings["documents_per_row"], settings["tokens"])
     lines = []
-    width = encoder.backbone.relay_start.relay_vectors.shape[-1]
-    no_relays = torch.zeros(layout.document_count, 1, 4, width, dtype=torch.float64)
-    feedforwards = {index: block.operator for index, block in enumerate(encoder.backbone.blocks)}
+    backbone = encoder.backbone
     for index, block in enumerate(encoder.backbone.blocks):
         stage = f"stage{index}"
-        has_relays = block.kind is OperatorKind.RELAY_ATTENTION
-        block.operator = RecordedOperator(
-            as_double(recorded, f"{stage}.operator_out"),
-            as_double(recorded, f"{stage}.relay_update") if has_relays else None,
-        )
-        relays_in = as_double(recorded, f"{stage}.relays_in") if has_relays else no_relays
+        source_mixer = block.mixer.double()
         with torch.no_grad():
-            streams_out, relays_out = block(as_double(recorded, f"{stage}.streams_in"), relays_in, layout)
-        lines.append(difference(block.operator.seen["read"], recorded, f"{stage}.read"))
+            read = source_mixer.read(as_double(recorded, f"{stage}.streams_in"))
+            streams_out = zero_padding(source_mixer.write(read, as_double(recorded, f"{stage}.operator_out")), layout)
+        lines.append(difference(read.work, recorded, f"{stage}.read"))
         lines.append(difference(streams_out, recorded, f"{stage}.streams_out"))
-        if has_relays:
-            lines.append(difference(block.operator.seen["relay_read"], recorded, f"{stage}.relay_read"))
-            lines.append(difference(block.operator.seen["relay_fresh_read"], recorded, f"{stage}.relay_fresh_read"))
-            lines.append(difference(relays_out, recorded, f"{stage}.relays_out"))
         if block.kind is OperatorKind.SWIGLU:
             with torch.no_grad():
-                output = feedforwards[index](as_double(recorded, f"{stage}.read"), layout)
+                output = block.operator.double()(as_double(recorded, f"{stage}.read"), layout)
             lines.append(difference(output, recorded, f"{stage}.operator_out"))
     with torch.no_grad():
         streams = encoder.streams(recorded["input_ids"].long(), layout)
-        banks = encoder.backbone(streams, layout)
+        early_stage = backbone.early_bank_after_block - 1
+        last_stage = len(backbone.blocks) - 1
+        banks = BackboneOutput(
+            zero_padding(backbone.early_readout.double()(as_double(recorded, f"stage{early_stage}.streams_out")), layout),
+            zero_padding(backbone.final_readout.double()(as_double(recorded, f"stage{last_stage}.streams_out")), layout),
+        )
     lines.append(difference(streams, recorded, "streams_init"))
     lines += [difference(getattr(banks, field), recorded, field) for field in BackboneOutput._fields]
     if "projected.h_final" in recorded:

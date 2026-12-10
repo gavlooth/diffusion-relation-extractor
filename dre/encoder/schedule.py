@@ -1,22 +1,16 @@
-"""Operator kinds of the encoder's blocks and the A5 order of the twenty blocks.
-
-`rust/crates/dre-encoder/src/schedule.rs`. The snapshot's configuration (`encoder.backbone.schedule`) names each
-block's kind; A5 is the order snapshot 12400 was trained with.
-"""
+"""Operator kinds and order of the twenty source blocks after the Grassmann cutover."""
 
 from enum import Enum
 
 
 class OperatorKind(Enum):
-    """Kind of a block's operator. The value is the name in the snapshot's `schedule`."""
+    """Kind of a block's source operator."""
 
-    LOCAL_ATTENTION = "LocalAttention"
+    GRASSMANN = "Grassmann"
     WAVELET = "Wavelet"
     NGRAM_MEMORY = "Lngram"
     KRON_HOLA = "KronHola"
     SWIGLU = "SwiGlu"
-    #: Local attention plus 16 relay positions per document; the only kind that reads and writes relays.
-    RELAY_ATTENTION = "LocalGlobalRelaySparse"
 
     @property
     def letter(self) -> str:
@@ -29,12 +23,11 @@ class OperatorKind(Enum):
 
 
 _LETTERS = {
-    OperatorKind.LOCAL_ATTENTION: "L",
+    OperatorKind.GRASSMANN: "G",
     OperatorKind.WAVELET: "W",
     OperatorKind.NGRAM_MEMORY: "N",
     OperatorKind.KRON_HOLA: "K",
     OperatorKind.SWIGLU: "F",
-    OperatorKind.RELAY_ATTENTION: "H",
 }
 
 
@@ -43,8 +36,8 @@ def kinds_from_letters(letters: str) -> tuple[OperatorKind, ...]:
     return tuple(by_letter[letter] for letter in letters)
 
 
-#: A5: `L W N K F | H W N K F | K H | H W N K F | K H F`; the last feedforward block is twice as wide.
-A5_SCHEDULE = kinds_from_letters("LWNKFHWNKFKHHWNKFKHF")
+#: Original A5 block indices, replacing only L/H by G; the last feedforward block is twice as wide.
+A5_SCHEDULE = kinds_from_letters("GWNKFGWNKFKGGWNKFKGF")
 
 #: The early bank is read out after block 5, counted from 1 (spec §4, `EARLY_BANK_STAGE` in backbone.rs).
 EARLY_BANK_AFTER_BLOCK = 5

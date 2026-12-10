@@ -125,37 +125,6 @@ class StreamStart(nn.Module):
         copy_tensor(self.offsets, tensors, "offsets")
 
 
-class RelayStreamStart(nn.Module):
-    """Learned relay positions of every document, as four streams `[D, slots, 4, d]`.
-
-    `RelayStreamInit` in `dre-ohc/src/relay_streams.rs`: the same learned slots start every document.
-    """
-
-    def __init__(self, width: int, slots: int, perturbation_std: float):
-        super().__init__()
-        self.relay_vectors = nn.Parameter(torch.empty(slots, width))
-        self.scales = nn.Parameter(torch.empty(STREAMS, width))
-        self.offsets = nn.Parameter(torch.empty(STREAMS, width))
-        self.perturbation_std = perturbation_std
-        self.reset_parameters()
-
-    def reset_parameters(self) -> None:
-        # E ~ N(0, 1) and P ~ U(−1/√d_emb, 1/√d_emb) give the projected source features variance 1/3;
-        # the relays start at that variance (relay_streams.rs, `PROJECTED_SOURCE_VARIANCE`).
-        nn.init.normal_(self.relay_vectors, 0.0, math.sqrt(1.0 / 3.0))
-        nn.init.normal_(self.scales, 1.0, self.perturbation_std)
-        nn.init.normal_(self.offsets, 0.0, self.perturbation_std)
-
-    def forward(self, documents: int) -> torch.Tensor:
-        streams = self.relay_vectors.unsqueeze(1) * self.scales + self.offsets
-        return streams.expand(documents, *streams.shape)
-
-    def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
-        copy_tensor(self.relay_vectors, tensors, "relay_vectors")
-        copy_tensor(self.scales, tensors, "scales")
-        copy_tensor(self.offsets, tensors, "offsets")
-
-
 @dataclass
 class MixerRead:
     """What the mixer read from the streams, and what its write needs."""
@@ -173,7 +142,7 @@ class MixerRead:
 class StreamMixer(nn.Module):
     """oHC read and write around one block (`OhcStage` in `dre-ohc/src/stage.rs`).
 
-    Works on any leading shape: source streams `[B, T, 4, d]` and relay streams `[D, slots, 4, d]`.
+    Operates on each position's four source streams `[B, T, 4, d]`.
     `mix_scale` is α_mix, fixed at its initial value (oHC §5 "Implementation"); in the Rust build it equals
     the initial α_read and α_write (`ohc.gate_scale_init`).
     """
@@ -232,10 +201,6 @@ class StreamMixer(nn.Module):
         stream_rms = (streams.square().mean(-1) + self.norm_epsilon).sqrt()
         weighted = (read_weights / stream_rms).unsqueeze(-2)
         return (weighted @ streams).squeeze(-2) * self.stream_norm_gain
-
-    def read_work(self, streams: torch.Tensor) -> torch.Tensor:
-        """`u = Σ_s a_s RMSNorm(X_s)`, `[..., d]`."""
-        return self._read_work(streams, self.gates(streams))
 
     def read(self, streams: torch.Tensor) -> MixerRead:
         if streams.shape[-2:] != (STREAMS, self.width):

@@ -1,7 +1,7 @@
 """The whole encoder: embedding, stream start, the blocks, the banks; and the maps from its width to the head's.
 
 `Encoder` in `rust/crates/dre-encoder/src/encoder.rs` and `EncoderBankProjection` in `rust/src/model.rs`.
-Every width, count and epsilon comes from the snapshot's configuration (`EncoderSettings.from_rust`).
+Legacy Rust settings and tensor names are translated at the import boundary, never by the operator itself.
 """
 
 import math
@@ -15,13 +15,36 @@ from dre.layout import BatchLayout
 from dre.encoder.backbone import Backbone, BackboneBlock, BackboneOutput
 from dre.encoder.embedding import FactorisedEmbedding
 from dre.encoder.mlp import SwiGlu
-from dre.encoder.rust_weights import copy_linear_weight, copy_tensor, tensors_under
+from dre.encoder.rust_weights import copy_linear_weight, tensors_under
 from dre.encoder.schedule import EARLY_BANK_AFTER_BLOCK, OperatorKind
-from dre.encoder.streams import STREAMS, RelayStreamStart, StreamMixer, StreamReadout, StreamStart, rms_norm
+from dre.encoder.streams import StreamMixer, StreamReadout, StreamStart
 
-#: Epsilon of the relay norm of the bank maps: Burn's `RmsNormConfig` default, which `EncoderBankProjection`
-#: uses (the snapshot's configuration does not record it).
-RELAY_NORM_EPSILON = 1e-5
+
+_LOCAL = "LocalAttention"
+_HYBRID = "LocalGlobalRelaySparse"
+
+
+def retired_rust_encoder_tensors(config: dict) -> set[str]:
+    """Exact retired Rust paths, qualified as in the full model snapshot; no wildcard skips."""
+    backbone = config["encoder"]["backbone"]
+    retired = set()
+    if "relay_init" in backbone:
+        retired.add("encoder_bank_projection.relay_norm.gamma")
+        retired.update(f"encoder.backbone.relay_init.{name}" for name in ("relay_vectors", "scales", "offsets"))
+    linears = ("query", "key", "value", "output")
+    for index, kind in enumerate(backbone["schedule"]):
+        if kind not in (_LOCAL, _HYBRID):
+            continue
+        prefix = f"encoder.backbone.stages.{index}."
+        layers = linears
+        if kind == _HYBRID:
+            layers = tuple(f"{bank}_{name}" for bank in ("source", "relay") for name in linears)
+            retired.update(prefix + "relay_ohc." + name for name in (
+                "gate_projection.weight", "read_bias", "write_bias", "mix_bias", "read_scale",
+                "write_gate_scale", "write_scale", "stream_norm.gamma",
+            ))
+        retired.update(f"{prefix}operator.{kind}.{layer}.{part}" for layer in layers for part in ("weight", "bias"))
+    return retired
 
 
 @dataclass(frozen=True)
@@ -31,15 +54,13 @@ class EncoderSettings:
     width: int
     max_tokens: int
     stream_perturbation_std: float
-    relay_slots: int
-    relay_perturbation_std: float
     mixer_gate_scale_init: float
     mixer_write_scale_init: float
     mixer_gate_norm_epsilon: float
     mixer_norm_epsilon: float
     readout_epsilon: float
     readout_norm_epsilon: float
-    #: Kind and Rust settings (`block_configs[i].<kind>`) of every block, in order.
+    #: Kind and constructor settings of each block, in source order.
     blocks: tuple[tuple[OperatorKind, dict], ...]
     early_bank_after_block: int = EARLY_BANK_AFTER_BLOCK
 
@@ -48,19 +69,24 @@ class EncoderSettings:
         """From a snapshot's `config.json`."""
         encoder = config["encoder"]
         backbone = encoder["backbone"]
-        kinds = tuple(OperatorKind(name) for name in backbone["schedule"])
         blocks = []
-        for index, (kind, block) in enumerate(zip(kinds, backbone["block_configs"], strict=True)):
+        for index, (scheduled, block) in enumerate(zip(backbone["schedule"], backbone["block_configs"], strict=True)):
             (name, settings), = block.items()
-            if name != kind.rust_name:
-                raise ValueError(f"block {index + 1} is {kind.value} in the schedule but {name} in block_configs")
+            replaced = scheduled in (_LOCAL, _HYBRID)
+            kind = OperatorKind.GRASSMANN if replaced else OperatorKind(scheduled)
+            if name != (scheduled if replaced else kind.rust_name):
+                raise ValueError(f"block {index + 1} is {scheduled} in the schedule but {name} in block_configs")
+            if replaced:
+                width = settings["d"]
+                if width != backbone["d_model"] or width != settings["heads"] * settings["head_dim"]:
+                    raise ValueError(f"block {index + 1}: inconsistent Rust attention width {width}")
+                settings = {"width": width}
             blocks.append((kind, settings))
         widths = {
             "embedding": encoder["embedding"]["d_model"],
             "stream_init": encoder["stream_init"]["d_model"],
             "ohc": backbone["ohc"]["d_model"],
             "readout": backbone["readout"]["d_model"],
-            "relay_init": backbone["relay_init"]["d_model"],
         }
         if set(widths.values()) != {backbone["d_model"]}:
             raise ValueError(f"widths {widths} differ from backbone.d_model {backbone['d_model']}")
@@ -70,8 +96,6 @@ class EncoderSettings:
             width=backbone["d_model"],
             max_tokens=encoder["max_tokens"],
             stream_perturbation_std=encoder["stream_init"]["perturbation_std"],
-            relay_slots=backbone["relay_init"]["relay_slots"],
-            relay_perturbation_std=backbone["relay_init"]["perturbation_std"],
             mixer_gate_scale_init=backbone["ohc"]["gate_scale_init"],
             mixer_write_scale_init=backbone["ohc"]["write_scale_init"],
             mixer_gate_norm_epsilon=backbone["ohc"]["gate_norm_epsilon"],
@@ -91,16 +115,10 @@ class EncoderSettings:
         )
 
 
-def _local_attention(settings: dict) -> nn.Module:
-    from dre.encoder.attention import LocalAttention
+def _grassmann(settings: dict) -> nn.Module:
+    from dre.encoder.grassmann import GrassmannMixer
 
-    return LocalAttention(settings["d"], settings["heads"], settings["head_dim"])
-
-
-def _relay_attention(settings: dict) -> nn.Module:
-    from dre.encoder.attention import LocalGlobalRelaySparse
-
-    return LocalGlobalRelaySparse(settings["d"], settings["heads"], settings["head_dim"])
+    return GrassmannMixer(**settings)
 
 
 def _wavelet(settings: dict) -> nn.Module:
@@ -131,10 +149,9 @@ def _swiglu(settings: dict) -> nn.Module:
     return SwiGlu(settings["d_model"], settings["d_ff"])
 
 
-#: Builds a block's operator from its Rust settings. Pass a changed table to `Encoder` to replace a kind.
+#: Builds each source operator from its settings.
 OPERATOR_BUILDERS: dict[OperatorKind, Callable[[dict], nn.Module]] = {
-    OperatorKind.LOCAL_ATTENTION: _local_attention,
-    OperatorKind.RELAY_ATTENTION: _relay_attention,
+    OperatorKind.GRASSMANN: _grassmann,
     OperatorKind.WAVELET: _wavelet,
     OperatorKind.NGRAM_MEMORY: _ngram_memory,
     OperatorKind.KRON_HOLA: _kron_hola,
@@ -153,13 +170,11 @@ class Encoder(nn.Module):
                 kind,
                 builders[kind](block_settings),
                 settings.mixer(),
-                settings.mixer() if kind is OperatorKind.RELAY_ATTENTION else None,
             )
             for kind, block_settings in settings.blocks
         ]
         self.backbone = Backbone(
             blocks,
-            RelayStreamStart(settings.width, settings.relay_slots, settings.relay_perturbation_std),
             StreamReadout(settings.width, settings.readout_epsilon, settings.readout_norm_epsilon),
             StreamReadout(settings.width, settings.readout_epsilon, settings.readout_norm_epsilon),
             settings.early_bank_after_block,
@@ -173,7 +188,7 @@ class Encoder(nn.Module):
         return self.stream_start(self.embedding(input_ids, layout), layout)
 
     def forward(self, input_ids: torch.Tensor, layout: BatchLayout) -> BackboneOutput:
-        """Token ids `[B, T]` of the documents in `layout` to `h_early`, `h_final` and `relays_final`."""
+        """Token ids `[B, T]` of the documents in `layout` to the early and final token banks."""
         return self.backbone(self.streams(input_ids, layout), layout)
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
@@ -182,22 +197,24 @@ class Encoder(nn.Module):
         self.stream_start.load_rust(tensors_under(tensors, "stream_init."))
         self.backbone.load_rust(tensors_under(tensors, "backbone."))
 
+    def new_parameter_names(self) -> set[str]:
+        """Encoder-relative parameters initialized by Grassmann rather than copied from Rust."""
+        return {
+            f"backbone.blocks.{index}.operator.{name}"
+            for index, block in enumerate(self.backbone.blocks) if block.kind is OperatorKind.GRASSMANN
+            for name, _ in block.operator.named_parameters()
+        }
+
 
 class EncoderBankProjection(nn.Module):
-    """Maps the banks from the encoder width to the head width; normalises each relay over its four streams.
+    """Maps the early and final token banks from encoder width to head width without bias."""
 
-    `EncoderBankProjection` in `rust/src/model.rs`: `h · W_early`, `h · W_final` with `W: [d_enc, d_head]` and
-    no bias, and `RMSNorm` of each relay's flattened streams `[4 d_enc]`.
-    """
-
-    def __init__(self, encoder_width: int, head_width: int, relay_norm_epsilon: float):
+    def __init__(self, encoder_width: int, head_width: int):
         super().__init__()
         if not 0 < head_width <= encoder_width:
             raise ValueError(f"head width {head_width} must lie in 1..={encoder_width}")
         self.early = nn.Linear(encoder_width, head_width, bias=False)
         self.final_bank = nn.Linear(encoder_width, head_width, bias=False)
-        self.relay_norm_gain = nn.Parameter(torch.ones(STREAMS * encoder_width))
-        self.relay_norm_epsilon = relay_norm_epsilon
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
@@ -212,15 +229,11 @@ class EncoderBankProjection(nn.Module):
                 if added:
                     limit = 1.0 / math.sqrt(added)
                     linear.weight[:, head_width:].uniform_(-limit, limit)
-        nn.init.ones_(self.relay_norm_gain)
 
     def forward(self, banks: BackboneOutput) -> BackboneOutput:
-        relays = banks.relays_final
-        normalised = rms_norm(relays.flatten(-2), self.relay_norm_gain, self.relay_norm_epsilon)
-        return BackboneOutput(self.early(banks.h_early), self.final_bank(banks.h_final), normalised.unflatten(-1, relays.shape[-2:]))
+        return BackboneOutput(self.early(banks.h_early), self.final_bank(banks.h_final))
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         """From `weights("encoder_bank_projection.")`."""
         copy_linear_weight(self.early, tensors, "early.weight")
         copy_linear_weight(self.final_bank, tensors, "final_bank.weight")
-        copy_tensor(self.relay_norm_gain, tensors, "relay_norm.gamma")

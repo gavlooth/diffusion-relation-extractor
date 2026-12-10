@@ -2,9 +2,9 @@
 
     python -m dre.testing.encoder_report [case]
 
-Prints, for each block, the largest difference of the operator's output when it is given the recorded
-input, and for the whole encoder the difference of the three outputs the head reads. A report, not a
-test: the trained weights are a warm start and the Rust numbers are not a requirement (owner, 2026-12-10).
+Compares unchanged operators on their original Rust inputs. The two whole-bank rows instead measure
+intentional warm-start drift: the Grassmann blocks begin at zero delta, not at the trained attention
+outputs. This is a report, not a parity requirement.
 """
 
 import json
@@ -38,17 +38,13 @@ def report(case_name: str) -> list[str]:
     lines = []
     with torch.no_grad():
         for index, block in enumerate(encoder.backbone.blocks):
-            if block.kind is OperatorKind.RELAY_ATTENTION:
+            if block.kind is OperatorKind.GRASSMANN:
                 continue
             output = block.operator(recorded[f"stage{index}.read"].double(), layout)
             lines.append(line(f"block {index:2d} {block.kind.value}", output, recorded[f"stage{index}.operator_out"], layout.valid))
         banks = encoder(recorded["input_ids"].long(), layout)
-    lines.append(line("whole encoder: h_early", banks.h_early, recorded["h_early"], layout.valid))
-    lines.append(line("whole encoder: h_final", banks.h_final, recorded["h_final"], layout.valid))
-    relays = recorded["relays_final"].double()
-    difference = (banks.relays_final.double() - relays).abs().max().item()
-    lines.append(f"{'whole encoder: relays_final':28s} largest difference {difference:9.3e}   recorded up to {relays.abs().max().item():9.3e}"
-                 f"   relative {difference / relays.abs().max().item():9.3e}")
+    lines.append(line("warm-start drift: h_early", banks.h_early, recorded["h_early"], layout.valid))
+    lines.append(line("warm-start drift: h_final", banks.h_final, recorded["h_final"], layout.valid))
     return lines
 
 
