@@ -88,8 +88,7 @@ def test_text_read_and_slot_mixer_gradients():
 def test_snapshot_weights_load_into_every_core_part_with_shapes_checked():
     config = json.loads((reference_dir() / "config.json").read_text())
     settings = config["denoiser"]
-    model = Denoiser(settings["hidden"], settings["heads"], settings["head_dim"],
-                     settings["graph_hidden"], config["encoder"]["backbone"]["d_model"])
+    model = Denoiser(settings["hidden"], settings["heads"], settings["head_dim"], settings["graph_hidden"])
     model.load_rust(weights("denoiser."))
 
 
@@ -200,27 +199,26 @@ def test_complete_core_call_gradients_and_padding():
     layout = BatchLayout.one_document_per_row([2], 3)
     slots = SlotLayout.from_rows([[(0, 0), (0, 1)]], layout, slots_per_row=3)
     support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
-    model = Denoiser(2, 1, 2, 2, 2, relay_streams=2).double()
+    model = Denoiser(2, 1, 2, 2).double()
     values = torch.randn(1, 4, 2, dtype=torch.double)
     offsets = torch.randn(2, 2, dtype=torch.double)
     soft = _soft_state(layout, slots, support, values, offsets)
     state = FieldState(torch.full((1, 3, 5), -1), torch.zeros(1, 3, 5, dtype=torch.bool), soft)
 
-    def call(early, final, relays, source, relations, byte_offsets, masks):
-        banks = model.prepare(early, final, relays, layout)
+    def call(early, final, source, relations, byte_offsets, masks):
+        banks = model.prepare(early, final, layout)
         return model(state, slots, banks, support, relations, source, byte_offsets, masks).slot_vectors
 
     inputs = (torch.randn(1, 3, 2, dtype=torch.double), torch.randn(1, 3, 2, dtype=torch.double),
-              torch.randn(1, 1, 2, 2, dtype=torch.double), values,
-              torch.randn(3, 2, dtype=torch.double), offsets, torch.randn(4, 2, dtype=torch.double))
+              values, torch.randn(3, 2, dtype=torch.double), offsets, torch.randn(4, 2, dtype=torch.double))
     assert_gradients(call, *inputs)
     result = call(*inputs)
     assert result[0, 2].eq(0).all()
     changed = list(inputs)
     changed[0] = inputs[0].clone()
-    changed[0][:, 2] += 100
+    changed[0][:, 2] = torch.nan
     changed[1] = inputs[1].clone()
-    changed[1][:, 2] += 100
+    changed[1][:, 2] = torch.nan
     assert torch.allclose(result, call(*changed), atol=1e-12, rtol=0)
 
 
@@ -228,10 +226,13 @@ def test_cached_text_banks_support_empty_slots_and_later_births():
     torch.manual_seed(21)
     layout = BatchLayout.packed([[2, 1]], 3)
     support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2), (0, 1)]], 2)
-    model = Denoiser(4, 2, 2, 4, 4)
+    model = Denoiser(4, 2, 2, 4)
     early, final = torch.randn(1, 3, 4), torch.randn(1, 3, 4)
-    relays = torch.randn(2, 2, 4, 4)
-    banks = model.prepare(early, final, relays, layout)
+    banks = model.prepare(early, final, layout)
+    other_early, other_final = early.clone(), final.clone()
+    other_early[:, :2].neg_()
+    other_final[:, :2].neg_()
+    changed = model.prepare(other_early, other_final, layout)
     for owners in ([], [(1, 0)], [(0, 0), (1, 0), (0, 1)]):
         slots = SlotLayout.from_rows([owners], layout)
         q = len(owners)
@@ -241,12 +242,12 @@ def test_cached_text_banks_support_empty_slots_and_later_births():
         call = model(*args)
         assert call.slot_vectors.shape == (1, q, 4)
         if q:
-            fresh = model.prepare(early, final, relays, layout)
+            fresh = model.prepare(early, final, layout)
             assert torch.equal(call.slot_vectors, model(*args[:2], fresh, *args[3:]).slot_vectors)
-            early_outside, final_outside = banks.masks(slots)
-            for index, (doc, _) in enumerate(owners):
-                assert early_outside[0, index].tolist() == ([False, False, True] if doc == 0 else [True, True, False])
-                assert final_outside[0, index, 3:].tolist() == ([False, False, True, True] if doc == 0 else [True, True, False, False])
+            other = model(*args[:2], changed, *args[3:])
+            untouched = slots.slot_document == 1
+            torch.testing.assert_close(other.text_read_1[untouched], call.text_read_1[untouched])
+            torch.testing.assert_close(other.text_read_2[untouched], call.text_read_2[untouched])
 
 
 def test_state_factors_reach_circuit_canonical_bytes_and_empty_branch():

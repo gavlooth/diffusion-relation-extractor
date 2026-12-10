@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
+from dre.encoder.rust_weights import copy_tensor
 from dre.head.field_query import FieldQuery
 from dre.head.slot_mixer import SlotMixer
 from dre.head.state import FieldState, SlotLayout, SourceSupport, soft_evidence_factors
@@ -17,13 +17,6 @@ from dre.head.text_read import TextRead
 class TextBanks:
     early: tuple[torch.Tensor, torch.Tensor]
     final: tuple[torch.Tensor, torch.Tensor]
-    projected_relays: torch.Tensor  # [D,R,H]
-    relay_document: torch.Tensor  # [B, documents_per_row*R], row-local document IDs
-
-    def masks(self, slots):
-        early_outside = slots.token_outside(self.early[0].shape[2])
-        relay_outside = self.relay_document[:, None] != slots.slot_document.unsqueeze(-1)
-        return early_outside, torch.cat((early_outside, relay_outside), -1)
 
 
 @dataclass
@@ -45,16 +38,14 @@ class DenoiserCall:
 
 
 class Denoiser(nn.Module):
-    """The order is field query, early text read, slot mixer, final text/relay read, slot mixer, head norm."""
+    """Field query, early text read, slot mixer, final text read, slot mixer, head norm."""
 
-    def __init__(self, hidden: int, heads: int, head_dim: int, graph_hidden: int,
-                 relay_width: int, relay_streams: int = 4):
+    def __init__(self, hidden: int, heads: int, head_dim: int, graph_hidden: int):
         super().__init__()
         self.hidden = hidden
         self.field_query = FieldQuery(hidden)
         self.text_read_1 = TextRead(hidden, heads, head_dim)
         self.slot_mixer_1 = SlotMixer(hidden, heads, head_dim, graph_hidden)
-        self.relay_readout = nn.Linear(relay_width * relay_streams, hidden)
         self.text_read_2 = TextRead(hidden, heads, head_dim)
         self.slot_mixer_2 = SlotMixer(hidden, heads, head_dim, graph_hidden)
         self.head_norm = nn.RMSNorm(hidden, eps=1e-5)
@@ -64,8 +55,6 @@ class Denoiser(nn.Module):
         self.field_query.load_rust(tensors)
         self.text_read_1.load_rust(tensors, "sparse_global_attention_1")
         self.slot_mixer_1.load_rust(tensors, "graph")
-        copy_linear_weight(self.relay_readout, tensors, "relay_readout.weight")
-        copy_tensor(self.relay_readout.bias, tensors, "relay_readout.bias")
         self.text_read_2.load_rust(tensors, "sparse_global_attention_2")
         self.slot_mixer_2.load_rust(tensors, "graph_final")
         copy_tensor(self.head_norm.weight, tensors, "head_norm.gamma")
@@ -78,27 +67,13 @@ class Denoiser(nn.Module):
         return soft_evidence_factors(state.soft, call.soft_mask_strength, F.softplus(self.soft_evidence),
                                      relation_legal, endpoint_legal, call.revealed, no_relation)
 
-    def prepare(self, h_early: torch.Tensor, h_final: torch.Tensor, relays_final: torch.Tensor,
-                layout) -> TextBanks:
-        """Project both text banks and relay streams once; reuse the result across denoiser calls."""
-        h_early = h_early * layout.valid
-        h_final = h_final * layout.valid
-        early = self.text_read_1.project_bank(h_early)
-        projected = self.relay_readout(relays_final.flatten(-2))
-        batch, tokens, hidden = h_final.shape
-        doc_counts = [len(row) for row in layout.documents_per_row]
-        max_docs = max(doc_counts, default=0)
-        relays = projected.new_zeros(batch, max_docs, projected.shape[1], hidden)
-        cursor = 0
-        for row, count in enumerate(doc_counts):
-            if count:
-                relays[row, :count] = projected[cursor:cursor + count]
-            cursor += count
-        relay_tokens = relays.reshape(batch, max_docs * projected.shape[1], hidden)
-        final_source = torch.cat((h_final, relay_tokens), 1)
-        final_bank = self.text_read_2.project_bank(final_source)
-        relay_owner = torch.arange(max_docs, device=h_final.device).repeat_interleave(projected.shape[1])
-        return TextBanks(early, final_bank, projected, relay_owner.unsqueeze(0).expand(batch, -1))
+    def prepare(self, h_early: torch.Tensor, h_final: torch.Tensor, layout) -> TextBanks:
+        """Project the early and final source tokens once for all denoiser calls."""
+        invalid = layout.invalid
+        return TextBanks(
+            self.text_read_1.project_bank(h_early.masked_fill(invalid, 0)),
+            self.text_read_2.project_bank(h_final.masked_fill(invalid, 0)),
+        )
 
     def forward(self, state: FieldState, slots: SlotLayout, banks: TextBanks, support: SourceSupport,
                 relations: torch.Tensor, source_values: torch.Tensor, offset_features: torch.Tensor,
@@ -130,11 +105,11 @@ class Denoiser(nn.Module):
         if query.shape[1] == 0:
             return (query,) * 5
         invalid = ~slots.slot_valid.unsqueeze(-1)
-        early_outside, final_outside = banks.masks(slots)
-        text_1 = self.text_read_1(query, banks.early, early_outside)
+        outside = slots.token_outside(banks.early[0].shape[2])
+        text_1 = self.text_read_1(query, banks.early, outside)
         adjacency = slots.slot_adjacency()
         graph_1 = self.slot_mixer_1(text_1, adjacency).masked_fill(invalid, 0)
-        text_2 = self.text_read_2(graph_1, banks.final, final_outside).masked_fill(invalid, 0)
+        text_2 = self.text_read_2(graph_1, banks.final, outside).masked_fill(invalid, 0)
         graph_2 = self.slot_mixer_2(text_2, adjacency).masked_fill(invalid, 0)
         return text_1, graph_1, text_2, graph_2, self.head_norm(graph_2).masked_fill(invalid, 0)
 
