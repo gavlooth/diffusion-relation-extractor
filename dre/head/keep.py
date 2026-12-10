@@ -1,0 +1,305 @@
+"""Learned field keeps and reopening, as trained in H168–H172.
+
+Architectural deviation from S2 Algorithm 3: a recurrent network and a learned
+set check replace the paper's fixed dependence cut. Its state never enters the
+circuit, and its inputs are detached from the denoiser.
+"""
+
+from dataclasses import dataclass
+import math
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+from dre.encoder.kron_hola import RmsNorm
+from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
+
+KEEP_KINDS = (("flags", 17), ("drawn_log_probabilities", 10),
+              ("marginal_summaries", 17), ("lengths_counts_level", 6), ("joint_evidence", 5))
+KEEP_SCALARS = sum(width for _, width in KEEP_KINDS)
+KEEP_HOST_BEFORE = 27
+KEEP_HOST_AFTER = 11
+KEEP_WIDTH = 512
+KEEP_DIGEST = 1024
+KEEP_SCALAR_WIDTH = 256
+LOG_FLOOR = math.log(torch.finfo(torch.float32).tiny)
+
+
+def keep_input_width(hidden: int) -> int:
+    return 4 * hidden + KEEP_SCALARS
+
+
+def keep_input_hidden(width: int) -> int:
+    if width < KEEP_SCALARS or (width - KEEP_SCALARS) % 4:
+        raise ValueError(f"invalid keep input width {width}")
+    return (width - KEEP_SCALARS) // 4
+
+
+def keep_level_column(hidden: int) -> int:
+    return 4 * hidden + KEEP_HOST_BEFORE + 17
+
+
+def load_linear(layer, tensors, prefix):
+    copy_linear_weight(layer, tensors, prefix + ".weight")
+    if layer.bias is not None:
+        copy_tensor(layer.bias, tensors, prefix + ".bias")
+
+
+def others_mean(states: torch.Tensor, groups: torch.Tensor) -> torch.Tensor:
+    """Mean of other slots' previous states, separately in each document/trajectory."""
+    _, at = torch.unique(groups, return_inverse=True)
+    totals = states.new_zeros((int(at.max()) + 1 if at.numel() else 0, states.shape[-1]))
+    totals = totals.index_add(0, at, states)
+    sizes = torch.bincount(at, minlength=totals.shape[0])[at].unsqueeze(-1)
+    return (totals[at] - states) / (sizes - 1).clamp_min(1) * (sizes > 1)
+
+
+@dataclass
+class KeepStep:
+    logits: torch.Tensor
+    reopen: torch.Tensor
+    state: torch.Tensor
+    decided: torch.Tensor
+
+
+@dataclass
+class KeepRead:
+    step: KeepStep
+    kept: torch.Tensor
+    prefixes: torch.Tensor  # [N, 5, 5] boolean field masks, in ranked order
+    set_logits: torch.Tensor
+    checked: torch.Tensor  # prefixes used as training examples, including nonpositive fields
+
+
+class KeepNetwork(nn.Module):
+    def __init__(self, hidden: int, width: int = KEEP_WIDTH, digest: int = KEEP_DIGEST,
+                 scalar_width: int = KEEP_SCALAR_WIDTH):
+        super().__init__()
+        self.hidden, self.width = hidden, width
+        for name in ("slot_norm", "relation_norm", "subject_norm", "object_norm"):
+            setattr(self, name, RmsNorm(hidden, 1e-5))
+        self.widen_first = nn.ModuleList(nn.Linear(size, scalar_width) for _, size in KEEP_KINDS)
+        self.widen_second = nn.ModuleList(nn.Linear(scalar_width, scalar_width) for _ in KEEP_KINDS)
+        self.digest_first = nn.Linear(6 * hidden + len(KEEP_KINDS) * scalar_width, digest)
+        self.digest_second = nn.Linear(digest, width)
+        self.memory = nn.GRUCell(width, width)
+        self.initial = nn.Parameter(torch.zeros(width))
+        self.decision_first = nn.Linear(3 * width, width)
+        self.decision_second = nn.Linear(width, width)
+        self.decision_output = nn.Linear(width, 5)
+        self.set_check_first = nn.Linear(width + 5, width)
+        self.set_check_second = nn.Linear(width, width)
+        self.set_check_output = nn.Linear(width, 1)
+        self.reopen_output = nn.Linear(width, 5)
+        for layer in (self.decision_output, self.set_check_output, self.reopen_output):
+            nn.init.zeros_(layer.weight)
+            nn.init.zeros_(layer.bias)
+
+    def previous_states(self, states: torch.Tensor, fresh: torch.Tensor) -> torch.Tensor:
+        """Stored rows, replacing newborn rows with the learned initial vector."""
+        return torch.where(fresh.unsqueeze(-1), self.initial, states)
+
+    def forward(self, inputs: torch.Tensor, previous: torch.Tensor, groups: torch.Tensor) -> KeepStep:
+        inputs = inputs.detach()
+        norms = (self.slot_norm, self.relation_norm, self.subject_norm, self.object_norm)
+        blocks = [norm(block) for norm, block in zip(norms, inputs[:, :4 * self.hidden].split(self.hidden, -1))]
+        scalars = inputs[:, 4 * self.hidden:]
+        both = scalars[:, 16:17]
+        blocks.extend((blocks[2] * blocks[3] * both, (blocks[2] - blocks[3]).abs() * both))
+        kinds = scalars.split([size for _, size in KEEP_KINDS], -1)
+        blocks.extend(F.gelu(second(F.gelu(first(kind))))
+                      for first, second, kind in zip(self.widen_first, self.widen_second, kinds))
+        digest = F.gelu(self.digest_second(F.gelu(self.digest_first(torch.cat(blocks, -1)))))
+        state = self.memory(digest, previous)
+        decision = torch.cat((state, others_mean(previous, groups), digest), -1)
+        decided = F.gelu(self.decision_second(F.gelu(self.decision_first(decision))))
+        return KeepStep(self.decision_output(decided), self.reopen_output(decided), state, decided)
+
+    def check_sets(self, read: KeepStep, rows: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
+        features = torch.cat((read.decided[rows], masks.to(read.decided.dtype)), -1)
+        return self.set_check_output(F.gelu(self.set_check_second(F.gelu(self.set_check_first(features))))).squeeze(-1)
+
+    def read_call(self, read: KeepStep, offered: torch.Tensor) -> KeepRead:
+        """Rank all offered fields once; stop at the first nonpositive field or set."""
+        offered = offered.bool()
+        logits = read.logits
+        if torch.isnan(logits[offered]).any():
+            raise ValueError("invalid field keep logit")
+        order = logits.argsort(dim=-1, descending=True, stable=True)
+        # Offered -inf fields still precede unoffered fields with the same score.
+        offered_order = offered.gather(-1, order).to(torch.int64).argsort(dim=-1, descending=True, stable=True)
+        order = order.gather(-1, offered_order)
+        sorted_offered = offered.gather(-1, order)
+        prefixes = F.one_hot(order, 5).bool() & sorted_offered.unsqueeze(-1)
+        prefixes = prefixes.to(torch.int64).cumsum(1).bool()
+        rows = torch.arange(len(logits), device=logits.device).repeat_interleave(5)
+        set_logits = self.check_sets(read, rows, prefixes.flatten(0, 1)).reshape(-1, 5)
+        count = offered.sum(-1)
+        checked = torch.arange(5, device=logits.device) < count.unsqueeze(-1)
+        checked = checked & (count > 1).unsqueeze(-1)
+        valid = sorted_offered & (logits.gather(-1, order) > 0)
+        if torch.isnan(set_logits[valid & (count > 1).unsqueeze(-1)]).any():
+            raise ValueError("invalid set keep logit")
+        accepted = valid & ((set_logits > 0) | (count == 1).unsqueeze(-1))
+        accepted = accepted.to(torch.int64).cumprod(-1).bool()
+        kept = (prefixes & accepted.unsqueeze(-1)).any(1)
+        return KeepRead(read, kept, prefixes, set_logits, checked)
+
+    def load_rust_weights(self, tensors, prefix="denoiser.keep_network."):
+        for name, module in self.named_modules():
+            if isinstance(module, nn.Linear):
+                load_linear(module, tensors, prefix + name)
+            elif isinstance(module, RmsNorm):
+                copy_tensor(module.gamma, tensors, prefix + name + ".gamma")
+        copy_tensor(self.initial, tensors, prefix + "initial")
+        # Both libraries use reset-after, with packed PyTorch gate order reset, update, new.
+        for part, transform in (("ih", "input_transform"), ("hh", "hidden_transform")):
+            weights, biases = [], []
+            for gate in ("reset_gate", "update_gate", "new_gate"):
+                stem = prefix + "memory." + gate + "." + transform
+                w = tensors[stem + ".weight"]
+                b = tensors[stem + ".bias"]
+                if w.shape != (self.width, self.width) or b.shape != (self.width,):
+                    raise ValueError(f"{stem}: invalid GRU shape")
+                weights.append(w.t())
+                biases.append(b)
+            with torch.no_grad():
+                getattr(self.memory, "weight_" + part).copy_(torch.cat(weights))
+                getattr(self.memory, "bias_" + part).copy_(torch.cat(biases))
+
+
+def keep_loss(logits, labels, weights):
+    return (-F.logsigmoid(logits * (2 * labels - 1)) * weights).sum()
+
+
+def keep_loss_term(logit: float, right: bool) -> float:
+    wrong = -logit if right else logit
+    return max(wrong, 0.0) + math.log1p(math.exp(-abs(wrong)))
+
+
+def set_loss(read: KeepRead, right: torch.Tensor) -> torch.Tensor:
+    """`right[N,32]` labels every field mask; train only the ranked prefixes."""
+    bits = 1 << torch.arange(5, device=read.prefixes.device)
+    masks = (read.prefixes * bits).sum(-1)
+    labels = right.gather(-1, masks).to(read.set_logits.dtype)
+    offered = read.prefixes[:, -1].sum(-1)
+    weights = read.checked * (offered / read.checked.sum(-1).clamp_min(1)).unsqueeze(-1)
+    return keep_loss(read.set_logits, labels, weights)
+
+
+@dataclass(frozen=True)
+class GoldFact:
+    """One labelled identity with legal canonical endpoint-pair aliases for each role."""
+    label: int
+    subjects: tuple[tuple[int, int], ...]
+    objects: tuple[tuple[int, int], ...]
+
+    def agrees(self, shown):
+        return (shown[0] in (None, self.label)
+                and all(any(all(shown[f] is None or shown[f] == value for f, value in zip(fields, pair))
+                            for pair in aliases)
+                        for fields, aliases in (((1, 2), self.subjects), ((3, 4), self.objects))))
+
+
+def right_together(held, drawn, facts, offered: int) -> int:
+    """All right-together masks, preserving each role's paired aliases."""
+    right = 0
+    for mask in range(32):
+        shown = [drawn[f] if mask >> f & 1 else held[f] for f in range(5)]
+        if any(fact.agrees(held) and fact.agrees(shown) for fact in facts):
+            right |= 1 << mask
+    return right
+
+def keep_target(right: int, alone) -> tuple[int, bool]:
+    offered = sum(1 << f for f, value in enumerate(alone) if value is not None)
+    legal = [mask for mask in range(32) if not mask & ~offered and right >> mask & 1]
+    if not legal:
+        return 0, False
+    most = max(mask.bit_count() for mask in legal)
+    legal = [mask for mask in legal if mask.bit_count() == most]
+    # Match the f32 values read by the Rust label, accumulated in f64.
+    rounded = [None if x is None else torch.tensor(max(x, LOG_FLOOR), dtype=torch.float32).item() for x in alone]
+    target = max(legal, key=lambda mask: sum(rounded[f] for f in range(5) if mask >> f & 1))
+    return target, len(legal) > 1
+
+
+def reopen_target(held, facts, reopenable: int, no_relation: int, facts_fit: bool):
+    if held[0] == no_relation:
+        return 0 if facts_fit else reopenable
+    for mask in sorted(range(32), key=lambda mask: (mask.bit_count(), mask)):
+        if mask & ~reopenable:
+            continue
+        shown = [None if mask >> f & 1 else value for f, value in enumerate(held)]
+        if any(fact.agrees(shown) for fact in facts):
+            return mask
+    return None
+
+
+def log_probability_pair(log):
+    log = max(log, LOG_FLOOR)
+    return math.exp(log), math.log1p(abs(log))
+
+
+def keep_slot_scalars(*, held, offered, previous, empty, spans, distance, next_level, duplicates, joint):
+    """The two host blocks surrounding marginal summaries; offered contains log p or None."""
+    before = [float(x) for x in held] + [float(x is not None) for x in offered] + list(previous)
+    before += [float(empty), float(all(x is not None for x in spans))]
+    pairs = [log_probability_pair(float(torch.tensor(max(x, LOG_FLOOR), dtype=torch.float32)))
+             if x is not None else (0.0, 0.0) for x in offered]
+    before += [p[0] for p in pairs] + [p[1] for p in pairs]
+    after = [math.log1p(-math.log2(next_level)), math.log1p(sum(x is not None for x in offered)),
+             math.log1p(spans[0] or 0), math.log1p(spans[1] or 0), math.log1p(distance), math.log1p(duplicates)]
+    if joint is None:
+        after += [0.0] * 5
+    else:
+        difference = joint - sum(x for x in offered if x is not None)
+        after += [1.0, *log_probability_pair(joint), float((difference > 0) - (difference < 0)), math.log1p(abs(difference))]
+    return before, after
+
+
+def marginal_summaries(laws, no_relation: int):
+    entropy = torch.stack([-(law.exp() * law.masked_fill(~torch.isfinite(law), 0)).sum(-1) for law in laws], -1)
+    largest = torch.stack([law.max(-1).values.clamp_min(LOG_FLOOR) for law in laws], -1)
+    empty = laws[0][:, no_relation:no_relation + 1].clamp_min(LOG_FLOOR)
+    return torch.cat((entropy.log1p(), largest.exp(), largest.abs().log1p(), empty.exp(), empty.abs().log1p()), -1)
+
+
+def pool_spans(source: torch.Tensor, spans) -> torch.Tensor:
+    """Means over `(packed row, first token, exclusive end)`, zeros for absent spans."""
+    return torch.stack([source.new_zeros(source.shape[-1]) if span is None or span[1] == span[2]
+                        else source[span[0], span[1]:span[2]].mean(0) for span in spans]) if spans else source.new_zeros((0, source.shape[-1]))
+
+
+def keep_inputs(slot_states, relations, subject, object_, before, marginals, after):
+    """Four vectors and the fixed-order scalar blocks, detached from the head."""
+    return torch.cat((slot_states, relations, subject, object_, before, marginals, after), -1).detach()
+
+def slots_that_can_close(held, facts, no_relation: int, allowed_relations=None):
+    """Whether all distinct gold facts still fit one-to-one without each open slot."""
+    compatible = [[i for i, fact in enumerate(facts)
+                   if (allowed_relations is None or fact.label in allowed_relations[slot])
+                   and fact.agrees(values)]
+                  if values[0] != no_relation else [] for slot, values in enumerate(held)]
+    open_slots = [i for i, values in enumerate(held) if values[0] != no_relation]
+
+    def fits(without):
+        holders = {}
+
+        def place(slot, seen):
+            for fact in compatible[slot]:
+                if fact in seen:
+                    continue
+                seen.add(fact)
+                if fact not in holders or place(holders[fact], seen):
+                    holders[fact] = slot
+                    return True
+            return False
+
+        for slot in open_slots:
+            if slot != without:
+                place(slot, set())
+        return len(holders) == len(facts)
+
+    facts_fit = fits(None)
+    return [facts_fit and slot in open_slots and fits(slot) for slot in range(len(held))], facts_fit
