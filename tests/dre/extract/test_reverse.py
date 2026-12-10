@@ -93,6 +93,8 @@ def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unc
     process.max_calls = 3
     frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final)]
     with torch.no_grad():
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(-1)
         first = process.step()[0]
         soft = process.state.soft
         assert soft is not None

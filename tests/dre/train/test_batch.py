@@ -382,6 +382,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     initialized.update("same_entity_linker." + name for name in found.same_entity_linker.new_parameter_names())
     initialized.update("denoiser.field_query." + name for name in found.denoiser.field_query.new_parameter_names())
     initialized.update(f"denoiser.field_query.{layer}.{part}" for layer in ("first", "second", "output") for part in ("weight", "bias"))
+    initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "trajectory_stop.")))
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():
