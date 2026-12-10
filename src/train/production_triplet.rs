@@ -877,6 +877,38 @@ fn keep_set_loss(network:&KeepNetwork,read:&KeepStep,sets:&[KeepSetLabels])->Ten
     keep_loss(network.check_sets(read,&candidates),tensor(labels),tensor(weights))
 }
 
+/// The state rows of a replay of recorded trajectories (`KeepExamples::replay_layout`).
+pub(crate) struct ReplayLayout {
+    which:Vec<usize>,
+    first:Vec<usize>,
+    total:usize,
+    /// The calls of the longest listed trajectory.
+    pub(crate) rounds:usize,
+}
+
+impl ReplayLayout {
+    /// Every slot's state at the network's learned initial vector.
+    pub(crate) fn initial_states(&self,network:&KeepNetwork)->Tensor<2> {
+        let initial=network.initial.val();
+        Tensor::<2>::zeros([self.total,KEEP_WIDTH],&initial.device())+initial.reshape([1,KEEP_WIDTH])
+    }
+    /// The state rows of the listed trajectory at `position`.
+    pub(crate) fn rows(&self,position:usize)->std::ops::Range<usize> {
+        self.first[position]..self.first.get(position+1).copied().unwrap_or(self.total)
+    }
+    pub(crate) fn total(&self)->usize {self.total}
+}
+
+/// One recorded call of a replay (`KeepExamples::replay_call`): the listed trajectories that have
+/// it as (position in the list, trajectory), the state rows of their slots, each row's group and
+/// each trajectory's number of rows.
+pub(crate) struct ReplayCall {
+    pub(crate) present:Vec<(usize,usize)>,
+    pub(crate) at:Tensor<1,Int>,
+    pub(crate) groups:Vec<usize>,
+    pub(crate) sizes:Vec<usize>,
+}
+
 /// The keep network's examples of one objective call (H165): the ordered calls of each
 /// own-trajectory exposure trajectory of a fully labelled document, with their inputs, and per
 /// field the label and whether it is known. A trajectory is one document occurrence's own rollout
@@ -1081,25 +1113,16 @@ impl KeepExamples {
         let labelled=which.iter().flat_map(|&at|&self.trajectories[at])
             .map(|call|call.known.iter().chain(&call.reopen_known).filter(|&&known|known>0.0).count()).sum::<usize>();
         if labelled==0 {return None;}
-        let initial=network.initial.val();
-        let device=initial.device();
-        // One state row per slot of each trajectory.
-        let mut first=Vec::with_capacity(which.len());
-        let mut total=0;
-        for &at in which {
-            first.push(total);
-            total+=self.trajectories[at].iter().flat_map(|call|&call.slots).max().map_or(0,|slot|slot+1);
-        }
-        let mut states=Tensor::<2>::zeros([total,KEEP_WIDTH],&device)+initial.reshape([1,KEEP_WIDTH]);
+        let device=network.initial.val().device();
+        let layout=self.replay_layout(which);
+        let mut states=layout.initial_states(network);
         let mut loss=KeepLoss{fields:Tensor::zeros([1],&device),sets:Tensor::zeros([1],&device),reopen:Tensor::zeros([1],&device)};
-        for call in 0..which.iter().map(|&at|self.trajectories[at].len()).max().unwrap_or(0) {
-            let (mut at,mut groups,mut inputs,mut labels,mut known)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
+        for call in 0..layout.rounds {
+            let recorded=self.replay_call(&layout,call,&device);
+            let (mut inputs,mut labels,mut known)=(Vec::new(),Vec::new(),Vec::new());
             let (mut sets,mut reopen_labels,mut reopen_known)=(Vec::new(),Vec::new(),Vec::new());
-            for (position,&trajectory) in which.iter().enumerate() {
-                let Some(record)=self.trajectories[trajectory].get(call) else {continue;};
-                let group=inputs.len();
-                at.extend(record.slots.iter().map(|&slot|(first[position]+slot) as i32));
-                groups.extend(std::iter::repeat_n(group,record.slots.len()));
+            for &(_,trajectory) in &recorded.present {
+                let record=&self.trajectories[trajectory][call];
                 inputs.push(record.inputs.clone());
                 labels.extend_from_slice(&record.labels);
                 known.extend_from_slice(&record.known);
@@ -1107,10 +1130,10 @@ impl KeepExamples {
                 reopen_labels.extend_from_slice(&record.reopen_labels);
                 reopen_known.extend_from_slice(&record.reopen_known);
             }
-            let rows=at.len();
-            let at=Tensor::<1,Int>::from_data(TensorData::new(at,[rows]),&device);
+            let rows=recorded.groups.len();
+            let at=recorded.at;
             let previous=states.clone().select(0,at.clone());
-            let read=network.step(Tensor::cat(inputs,0),previous,&groups);
+            let read=network.step(Tensor::cat(inputs,0),previous,&recorded.groups);
             let fields=|values:Vec<f32>|Tensor::<2>::from_data(TensorData::new(values,[rows,CHAIN_FIELDS]),&device);
             loss.fields=loss.fields+keep_loss(read.logits.clone(),fields(labels),fields(known));
             loss.sets=loss.sets+keep_set_loss(network,&read,&sets);
@@ -1118,6 +1141,35 @@ impl KeepExamples {
             states=read.store_states(states,at);
         }
         Some((loss,labelled))
+    }
+
+    /// The state rows of a replay of the listed trajectories (`loss_of`, keep attribution): one row
+    /// per slot of each, the trajectories one after another.
+    pub(crate) fn replay_layout(&self,which:&[usize])->ReplayLayout {
+        let mut first=Vec::with_capacity(which.len());
+        let mut total=0;
+        for &at in which {
+            first.push(total);
+            total+=self.trajectories[at].iter().flat_map(|call|&call.slots).max().map_or(0,|slot|slot+1);
+        }
+        let rounds=which.iter().map(|&at|self.trajectories[at].len()).max().unwrap_or(0);
+        ReplayLayout{which:which.to_vec(),first,total,rounds}
+    }
+
+    /// Recorded call `call` of a replay: the listed trajectories that have it, the state rows of
+    /// their slots in order, and each row's group (its trajectory's place among them, so the
+    /// others' mean stays within a trajectory).
+    pub(crate) fn replay_call(&self,layout:&ReplayLayout,call:usize,device:&Device)->ReplayCall {
+        let (mut present,mut at,mut groups,mut sizes)=(Vec::new(),Vec::new(),Vec::new(),Vec::new());
+        for (position,&trajectory) in layout.which.iter().enumerate() {
+            let Some(record)=self.trajectories[trajectory].get(call) else {continue;};
+            at.extend(record.slots.iter().map(|&slot|(layout.first[position]+slot) as i32));
+            groups.extend(std::iter::repeat_n(present.len(),record.slots.len()));
+            sizes.push(record.slots.len());
+            present.push((position,trajectory));
+        }
+        let rows=at.len();
+        ReplayCall{present,at:Tensor::<1,Int>::from_data(TensorData::new(at,[rows]),device),groups,sizes}
     }
 
     /// Test fixture: the ranked prefixes are the known fields in field order (two or more), and a

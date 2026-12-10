@@ -15,7 +15,7 @@ use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use dre_relations::chain_circuit::CHAIN_FIELDS;
-use dre_relations::triplet_head::{KEEP_WIDTH, KeepNetwork, keep_input_groups, keep_input_hidden, keep_loss_term, others_mean};
+use dre_relations::triplet_head::{KeepNetwork, keep_input_groups, keep_input_hidden, keep_loss_term, others_mean};
 use super::keep_fit::{Inputs, drawn, flag, inputs, microbatch_examples};
 use super::production_loop::KeepExamples;
 
@@ -53,41 +53,30 @@ struct Read { logits: Vec<f32>, kept: Vec<usize> }
 struct Reads(Vec<Vec<Read>>);
 
 fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, capture: bool) -> (Reads, Option<Captured>) {
-    let initial = network.initial.val();
-    let device = initial.device();
+    let device = network.initial.val().device();
     let count = examples.trajectories();
     let width = examples.calls(0)[0].inputs.dims()[1];
     let columns = keep_input_groups(keep_input_hidden(width));
     let state = columns.len();
-    let (mut first, mut total) = (Vec::with_capacity(count), 0);
-    for trajectory in 0..count {
-        first.push(total);
-        total += examples.calls(trajectory).iter().flat_map(|call| &call.slots).max().map_or(0, |slot| slot + 1);
-    }
-    let fresh = || Tensor::<2>::zeros([total, KEEP_WIDTH], &device) + initial.clone().reshape([1, KEEP_WIDTH]);
+    let layout = examples.replay_layout(&(0..count).collect::<Vec<_>>());
+    let fresh = || layout.initial_states(network);
     let mut states = fresh();
-    let rounds = (0..count).map(|trajectory| examples.calls(trajectory).len()).max().unwrap_or(0);
     let mut reads = Reads((0..count).map(|trajectory| vec![Read::default(); examples.calls(trajectory).len()]).collect());
     let mut captured = capture.then(|| Captured { previous: vec![Vec::new(); count], others: vec![Vec::new(); count] });
-    for call in 0..rounds {
-        let present = (0..count).filter(|&trajectory| call < examples.calls(trajectory).len()).collect::<Vec<_>>();
+    for call in 0..layout.rounds {
+        let recorded = examples.replay_call(&layout, call, &device);
         if variant.reset == Some(call) {
-            let mut reset = vec![0.0f32; total];
-            for &trajectory in &present {
-                let end = first.get(trajectory + 1).copied().unwrap_or(total);
-                reset[first[trajectory]..end].fill(1.0);
-            }
-            let reset = Tensor::<2>::from_data(TensorData::new(reset, [total, 1]), &device);
+            let mut reset = vec![0.0f32; layout.total()];
+            for &(position, _) in &recorded.present { reset[layout.rows(position)].fill(1.0); }
+            let reset = Tensor::<2>::from_data(TensorData::new(reset, [layout.total(), 1]), &device);
             states = states * (reset.clone().neg() + 1.0) + fresh() * reset;
         }
-        let (mut at, mut groups, mut sizes, mut inputs, mut previous, mut others) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (group, &trajectory) in present.iter().enumerate() {
+        let present = recorded.present.iter().map(|&(_, trajectory)| trajectory).collect::<Vec<_>>();
+        let (groups, sizes) = (recorded.groups, recorded.sizes);
+        let (mut inputs, mut previous, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        for &trajectory in &present {
             let record = &examples.calls(trajectory)[call];
             let rows = record.slots.len();
-            at.extend(record.slots.iter().map(|&slot| (first[trajectory] + slot) as i32));
-            groups.extend(std::iter::repeat_n(group, rows));
-            sizes.push(rows);
             let donor = variant.donors[trajectory];
             let donated = examples.calls(donor).len().min(call + 1) - 1;
             let donor_record = &examples.calls(donor)[donated];
@@ -107,8 +96,7 @@ fn replay(examples: &KeepExamples, network: &KeepNetwork, variant: &Variant, cap
                 others.push(baseline.others[donor][donated].clone().select(0, matched));
             }
         }
-        let rows = at.len();
-        let at = Tensor::<1, Int>::from_data(TensorData::new(at, [rows]), &device);
+        let at = recorded.at;
         let own_previous = states.clone().select(0, at.clone());
         let (previous, others) = if variant.shuffled[state] {
             (Tensor::cat(previous, 0), Tensor::cat(others, 0))
