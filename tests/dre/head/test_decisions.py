@@ -178,6 +178,40 @@ def test_keep_labels_preserve_joint_aliases_and_distinct_fact_coverage():
     assert reopen_target([8, None, None, None, None], [fact], 0, 0, True) is None
 
 
+def test_keep_labels_equal_exhaustive_search_on_random_states():
+    import random
+    rng = random.Random(5)
+
+    def fits_without(held, facts, without):
+        open_slots = [slot for slot, values in enumerate(held) if values[0] != 0 and slot != without]
+        return any(all(fact.agrees(held[slot]) for fact, slot in zip(facts, chosen))
+                   for chosen in itertools.permutations(open_slots, len(facts)))
+
+    for _ in range(400):
+        pair = lambda: (rng.randrange(3), rng.randrange(3))  # noqa: E731
+        facts = [GoldFact(rng.choice((1, 2)), tuple(pair() for _ in range(rng.randint(1, 2))),
+                          tuple(pair() for _ in range(rng.randint(1, 2)))) for _ in range(rng.randint(0, 3))]
+        held = [[rng.choice((None, None, 0, 1, 2))] + [rng.choice((None, None, 0, 1, 2)) for _ in range(4)]
+                for _ in range(rng.randint(1, 4))]
+        can_close, facts_fit = slots_that_can_close(held, facts, 0)
+        assert facts_fit == fits_without(held, facts, None)
+        assert can_close == [facts_fit and values[0] != 0 and fits_without(held, facts, slot)
+                             for slot, values in enumerate(held)]
+        values, drawn = held[0], [rng.randrange(3) for _ in range(5)]
+        hidden = sum(1 << f for f in range(5) if values[f] is None)
+        right = right_together(values, drawn, facts, hidden)
+        for mask in range(32):
+            if not mask & ~hidden:
+                shown = [drawn[f] if mask >> f & 1 else values[f] for f in range(5)]
+                assert bool(right >> mask & 1) == any(fact.agrees(shown) for fact in facts)
+        if values[0] != 0:
+            reopenable = rng.randrange(32) & ~hidden
+            removals = [mask for mask in sorted(range(32), key=lambda mask: (mask.bit_count(), mask))
+                        if not mask & ~reopenable
+                        and any(fact.agrees([None if mask >> f & 1 else value for f, value in enumerate(values)]) for fact in facts)]
+            assert reopen_target(values, facts, reopenable, 0, True) == (removals[0] if removals else None)
+
+
 def test_keep_loss_derivative_at_zero_and_weighted_set_loss():
     logits = torch.zeros(2, requires_grad=True)
     labels, weights = torch.tensor([1., 0.]), torch.tensor([2., 3.])
