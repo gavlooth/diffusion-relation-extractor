@@ -1,0 +1,116 @@
+"""Count likelihood gradients, exact labels, actual births and trajectory replay."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import torch
+from torch.func import functional_call
+
+from dre.head.count import (CountContext, CountLawInput, CountNetwork, CountRecord, DocumentCountKey,
+                            count_scalars, count_target, state_measures)
+from dre.head.keep import GoldFact
+from dre.head.rules import opening_decision, slot_birth_plan
+from dre.train.objective import covered_facts
+
+
+def inputs(network, slots=1, level=.5):
+    p = network.pool_heads * network.hidden
+    return CountLawInput(torch.randn(1, 2 * p + 4, dtype=next(network.parameters()).dtype),
+                         [0.] * 11 + [level, 0.], .75, level,
+                         DocumentCountKey.from_document("redocred", "en", 400), slots, 4)
+
+
+def network():
+    model = CountNetwork(2, pool_heads=1, pooled_width=2, value_dim=4, latent=2, value_width=4).double()
+    with torch.no_grad():
+        model.count_readout_output.weight.normal_(0, .1)
+    return model
+
+
+def test_count_pools_and_all_parameters_have_correct_gradients():
+    torch.manual_seed(18)
+    model = network()
+    parameters = dict(model.named_parameters())
+    sizes = [p.numel() for p in parameters.values()]
+    flat = torch.cat([p.detach().flatten() for p in parameters.values()]).requires_grad_()
+    source = torch.randn(1, 2, 2, dtype=torch.double, requires_grad=True)
+    example = inputs(model)
+
+    def run(flat, source):
+        params = {name: part.reshape_as(p) for (name, p), part in zip(parameters.items(), flat.split(sizes), strict=True)}
+        pools = []
+        for name in ("count_doc_pool", "count_slot_pool"):
+            scores = torch.nn.functional.linear(source, params[name + ".weight"], params[name + ".bias"])
+            pools.append((scores.transpose(1, 2).softmax(-1) @ source).flatten(1))
+        example_ = replace(example, pooled=torch.cat((*pools, source.new_zeros(1, 4)), -1))
+        return functional_call(model, params, ([example_],))
+
+    assert torch.autograd.gradcheck(run, (flat, source), fast_mode=True, check_undefined_grad=False)
+    loss = -model([example])[0, 1]
+    gradients = torch.autograd.grad(loss, tuple(model.parameters()), allow_unused=True)
+    # The attention poolers are exercised by the numerical check above; prepooled
+    # inputs deliberately do not create an attention-pool graph here.
+    for (name, _), gradient in zip(model.named_parameters(), gradients, strict=True):
+        if name.startswith(("count_doc_pool.", "count_slot_pool.")):
+            continue
+        assert gradient is not None and torch.isfinite(gradient).all(), name
+
+
+def test_missing_label_counts_distinct_compatible_facts_and_skips_partial_or_overflow():
+    facts = [SimpleNamespace(canonical=GoldFact(label, ((2, 3),), ((4, 5),))) for label in (1, 2)]
+    held = [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [0, None, None, None, None]]
+    missing = len(facts) - covered_facts(held, facts, 0)
+    assert missing == 1 and count_target(missing, True, 2) == 1
+    assert count_target(missing, False, 2) is None
+    assert count_target(missing, True, 1) is None
+    held.append([None] * 5)
+    assert len(facts) - covered_facts(held, facts, 0) == 0
+
+
+def test_zero_birth_interval_does_not_infer_newborns_from_canvas_size():
+    held = [[None] * 5, [1] * 5, [2] * 5]
+    recent = state_measures(held, [.2, .4, .1], (1, 2))
+    assert recent.opened == 1 and abs(recent.opened_expected - .6) < 1e-12
+    empty = state_measures(held, [.2, .4, .1], (3, 3))
+    assert empty.opened == empty.opened_expected == 0
+    assert state_measures(held, [.2, .4, .1]).opened == 0
+    context = CountContext(level=.25, call=2, newborn=(3, 3))
+    assert count_scalars(empty, context)[3:6] == [0, 0, 0]
+
+
+def test_history_replay_matches_live_reads_and_is_independent_by_document():
+    torch.manual_seed(19)
+    model = network()
+    records = [[CountRecord.capture(inputs(model), 1), CountRecord.capture(inputs(model, slots=2), 0)],
+               [CountRecord.capture(inputs(model), None)]]
+    state, loss, labelled = model.replay(records)
+    current = model.document_memory.initial(1, "cpu")
+    expected_loss = current.sum() * 0
+    for record in records[0]:
+        logs, current = model.read([record.inputs], current)
+        expected_loss = expected_loss - logs[0, record.target]
+    torch.testing.assert_close(state[:1], current)
+    torch.testing.assert_close(loss[0], expected_loss)
+    assert labelled == [2, 0] and loss[1] == 0
+    records[1][0].inputs = replace(records[1][0].inputs, pooled=records[1][0].inputs.pooled + 100)
+    after, _, _ = model.replay(records)
+    torch.testing.assert_close(state[0], after[0])
+    attached = inputs(model, slots=2)
+    logs, _ = model.read([attached], state[:1])
+    (-logs[0, 1] + loss[0]).backward()
+    assert model.document_memory.initial_state.grad.abs().sum() > 0
+    assert model.document_memory.recurrent.weight_hh.grad.abs().sum() > 0
+    assert records[0][0].inputs.pooled.grad is None
+
+
+def test_opening_uses_count_mode_at_ceiling_and_smallest_tie():
+    decision = opening_decision(probabilities=[.1, .2, .35, .35], existing_slots=1, max_slots=4,
+                                level=.5, next_level=.25)
+    assert decision.openings == 2
+    ordinary = slot_birth_plan(existing_slots=1, decision=decision, last=False, at_call_cap=False)
+    ceiling = slot_birth_plan(existing_slots=1, decision=decision, last=False, at_call_cap=True)
+    terminal = slot_birth_plan(existing_slots=1, decision=decision, last=True, at_call_cap=True)
+    assert ordinary.newborn_count == ceiling.newborn_count == 2
+    assert ceiling.last and ceiling.cap_terminal and terminal.newborn_count == 0
+    full = opening_decision(probabilities=[1.], existing_slots=4, max_slots=4, level=.5, next_level=.25)
+    assert full.openings == 0
