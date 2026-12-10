@@ -87,6 +87,12 @@ _ADDED_CHARACTERS = sorted(
 )
 #: Matches a character whose normalization Python's Unicode 15.0 tables do not know.
 _ADDED_PATTERN = re.compile("[" + "".join(re.escape(chr(code)) for code in _ADDED_CHARACTERS) + "]")
+_FIRST_ADDED = chr(_ADDED_CHARACTERS[0])
+
+
+def _has_added_character(text: str) -> bool:
+    # `max` rules out most texts (Latin, Greek, Cyrillic...) before the slower character-class search.
+    return bool(text) and max(text) >= _FIRST_ADDED and _ADDED_PATTERN.search(text) is not None
 
 
 def combining_class(code: int) -> int:
@@ -162,7 +168,7 @@ def nfc_with_added_characters(text: str) -> str:
 
 def nfc(text: str) -> str:
     """NFC of `text` under the Rust build's Unicode 17.0 tables."""
-    if _ADDED_PATTERN.search(text) is None:
+    if not _has_added_character(text):
         return unicodedata.normalize("NFC", text)
     return nfc_with_added_characters(text)
 
@@ -222,7 +228,7 @@ def _map(segments, starts, ends, source, target, other_length):
 def normalize(raw: str) -> NormalizedText:
     """NFC of `raw` piece by piece with the raw ↔ NFC byte map (Rust `normalize_nfc`)."""
     raw_bytes = raw.encode("utf-8")
-    if _ADDED_PATTERN.search(raw) is None and unicodedata.is_normalized("NFC", raw):
+    if not _has_added_character(raw) and unicodedata.is_normalized("NFC", raw):
         # Every piece is unchanged, so the pieces form one run and the map is the identity.
         return NormalizedText(raw_bytes, raw, raw_bytes, None)
     segments = []

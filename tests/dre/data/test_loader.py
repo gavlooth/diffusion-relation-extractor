@@ -121,7 +121,10 @@ def test_mention_spans_map_to_the_tokens_that_cover_them(preparer):
         for (start, end), mention in zip(entity, record_entity["mentions"]):
             assert tokens.raw_start[start] <= mention["start"] < tokens.raw_end[start]
             assert tokens.raw_start[end - 1] < mention["end"] <= tokens.raw_end[end - 1]
-    assert raw_to_tokens(tokens, 3, 3) is None
+    # An empty span covers nothing; the first byte maps to the first token alone.
+    first, last, found = raw_to_tokens(tokens, [3, 0], [3, 1])
+    assert found.tolist() == [False, True]
+    assert (first[1], last[1]) == (0, 1)
 
 
 def test_language_weights_saturate_at_the_ceiling_and_share_the_rest_by_size():

@@ -99,16 +99,19 @@ def native_label_indices(config: dict) -> dict[str, int]:
     return labels
 
 
-def raw_to_tokens(tokens: TokenizedText, start: int, end: int) -> tuple[int, int] | None:
-    """Smallest token span covering every token whose raw bytes overlap `[start, end)` (Rust `raw_to_tokens`)."""
-    if start >= end:
-        return None
-    first, last = tokens.raw_start, tokens.raw_end
-    overlap = np.where(first == last, (start <= first) & (first < end), (first < end) & (last > start))
-    found = np.flatnonzero(overlap)
-    if found.size == 0:
-        return None
-    return int(found[0]), int(found[-1]) + 1
+def raw_to_tokens(tokens: TokenizedText, starts, ends) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per raw span `[start, end)`: the smallest token span `[first, last)` covering every token whose raw bytes
+    overlap it, and whether any token does (Rust `raw_to_tokens`; an empty span covers nothing)."""
+    starts = np.asarray(starts, dtype=np.int64)[:, None]
+    ends = np.asarray(ends, dtype=np.int64)[:, None]
+    first, last = tokens.raw_start[None, :], tokens.raw_end[None, :]
+    # A token with an empty span (a byte piece before the last of its character) overlaps a span holding its start.
+    overlap = np.where(first == last, (starts <= first) & (first < ends), (first < ends) & (last > starts))
+    found = overlap.any(axis=1) & (starts[:, 0] < ends[:, 0])
+    count = overlap.shape[1]
+    if count == 0:
+        return np.zeros(len(starts), dtype=np.int64), np.zeros(len(starts), dtype=np.int64), found
+    return overlap.argmax(axis=1), count - overlap[:, ::-1].argmax(axis=1), found
 
 
 class TrustedFacts:
@@ -218,15 +221,20 @@ class DocumentPreparer:
         if len(tokens) > self.max_tokens:
             return None
 
-        def token_span(span: dict) -> tuple[int, int]:
-            found = raw_to_tokens(tokens, span["start"], span["end"])
-            if found is None:
+        spans = [mention for entity in record["entities"] for mention in entity["mentions"]]
+        spans += [span for relation in record["relations"] for span in relation["evidence"]]
+        first, last, found = raw_to_tokens(tokens, [span["start"] for span in spans], [span["end"] for span in spans])
+        mapped = iter(zip(first.tolist(), last.tolist(), found.tolist(), spans))
+
+        def token_span() -> tuple[int, int]:
+            start, end, covered, span = next(mapped)
+            if not covered:
                 raise ValueError(
                     f"{record['id']}: annotation [{span['start']},{span['end']}) has no tokenizer coverage"
                 )
-            return found
+            return start, end
 
-        entities = [[token_span(mention) for mention in entity["mentions"]] for entity in record["entities"]]
+        entities = [[token_span() for _ in entity["mentions"]] for entity in record["entities"]]
         pairs = set()
         gold = set()
         for relation in record["relations"]:
@@ -238,8 +246,8 @@ class DocumentPreparer:
                 gold.add(GoldRelation(relation["subject"], relation["object"], label, None))
             else:
                 # Disjoint evidence spans stay separate rows; identical mapped rows are kept once.
-                for span in relation["evidence"]:
-                    gold.add(GoldRelation(relation["subject"], relation["object"], label, token_span(span)))
+                for _ in relation["evidence"]:
+                    gold.add(GoldRelation(relation["subject"], relation["object"], label, token_span()))
         document = Document(record, tokens, entities, sorted(gold, key=GoldRelation.sort_key), sorted(pairs))
         if self.trusted is not None:
             self.trusted.apply(document, self.split)
