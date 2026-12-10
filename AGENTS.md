@@ -6,6 +6,13 @@
 - Introduce an abstraction only for actual reuse, not hypothetical future flexibility.
 - Preserve correctness and essential validation. Debloating is a maintainability rule, not a net-line-count target.
 
+# Languages
+
+Set by the owner on 2026-12-10: "we cannot avoid python, so change the repo rules on that, but still prefer non python scripts, i think we switch to pytorch to help ourselves".
+
+- Model, training and extraction code may be written in Python with PyTorch. For this repository this replaces the shared preference that puts Julia before Python for numeric work.
+- Scripts, tools and glue code stay in Bun with JavaScript or TypeScript. Python is used for one only when it must call the model or PyTorch directly.
+
 # Experiments
 
 - Every model or training idea follows `experiments/README.md`: commit a pre-registered ledger entry, get an independent `falsification-critic` review, run the cheapest tier first with `experiments/tools/runner.mjs`, and accept only the verdict computed by `experiments/tools/decide.mjs`.
