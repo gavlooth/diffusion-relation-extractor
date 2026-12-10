@@ -293,7 +293,7 @@ class RecordedOperator(nn.Module):
 
     def forward(self, u, *relay_arguments):
         self.seen["read"] = u
-        if not relay_arguments:
+        if len(relay_arguments) == 1:
             return self.output
         relay_work, _, write_relays = relay_arguments
         self.seen["relay_read"] = relay_work
