@@ -255,6 +255,11 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
         for name, _ in block.named_parameters()
         if number in inserted or (number in replaced and name.startswith("operator."))
     }
+    expected.update(
+        f"encoder.backbone.blocks.{index}.mixer.{name}"
+        for index, block in enumerate(model.encoder.backbone.blocks)
+        for name in block.mixer.new_parameter_names()
+    )
     expected.update(name for name in parameters if name.startswith(('level_clock.', 'trajectory_stop.', 'revision.')))
     expected.update("denoiser.field_query." + name for name in model.denoiser.field_query.new_parameter_names())
     expected.update("same_entity_linker." + name for name in model.same_entity_linker.new_parameter_names())

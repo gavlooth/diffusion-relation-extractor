@@ -131,7 +131,7 @@ class EncoderSettings:
             rust_indices=tuple(rust_indices),
         )
 
-    def mixer(self, identity_start: bool = False) -> StreamMixer:
+    def mixer(self, identity_start: bool = False, groups: int = 1) -> StreamMixer:
         return StreamMixer(
             self.width,
             self.mixer_gate_scale_init,
@@ -139,6 +139,7 @@ class EncoderSettings:
             self.mixer_gate_norm_epsilon,
             self.mixer_norm_epsilon,
             identity_start=identity_start,
+            groups=groups,
         )
 
 
@@ -199,7 +200,8 @@ class Encoder(nn.Module):
             if source is None and kind is not OperatorKind.GRASSMANN:
                 # Wavelet, bidirectional KronHola and SwiGlu all end with this bias-free linear.
                 nn.init.zeros_(operator.output.weight)
-            blocks.append(BackboneBlock(kind, operator, settings.mixer(identity_start=source is None)))
+            groups = getattr(operator, "groups", 1)
+            blocks.append(BackboneBlock(kind, operator, settings.mixer(identity_start=source is None, groups=groups)))
         self.backbone = Backbone(
             blocks,
             StreamReadout(settings.width, settings.readout_epsilon, settings.readout_norm_epsilon),
@@ -225,7 +227,7 @@ class Encoder(nn.Module):
         self.backbone.load_rust(tensors_under(tensors, "backbone."), self.rust_indices)
 
     def new_parameter_names(self) -> set[str]:
-        """Parameters of inserted blocks and of operators replacing retired attention."""
+        """Inserted blocks, replacement operators, and new grouped mixer predictors."""
         names = set()
         for index, (block, source) in enumerate(zip(self.backbone.blocks, self.rust_indices, strict=True)):
             prefix = f"backbone.blocks.{index}."
@@ -233,6 +235,7 @@ class Encoder(nn.Module):
                 names.update(prefix + name for name, _ in block.named_parameters())
             elif block.kind is OperatorKind.GRASSMANN:
                 names.update(prefix + "operator." + name for name, _ in block.operator.named_parameters())
+            names.update(prefix + "mixer." + name for name in block.mixer.new_parameter_names())
         return names
 
 

@@ -263,6 +263,11 @@ def test_parameter_groups_follow_the_rust_rules():
         "mention_head.first_norm.weight": "no_decay", "mention_head.first_norm.bias": "network",
         "relation.projection.weight": "network", "chain_circuit.relation_projection.weight": "network",
         "encoder.embedding.projection.weight": "network",
+        "encoder.backbone.blocks.0.mixer.group_projection.weight": "network",
+        "encoder.backbone.blocks.0.mixer.group_read_bias": "no_decay",
+        "encoder.backbone.blocks.0.mixer.group_write_bias": "no_decay",
+        "encoder.backbone.blocks.0.mixer.group_read_scale": "no_decay",
+        "encoder.backbone.blocks.0.mixer.group_write_scale": "no_decay",
     }
     assert {name: kinds[name] for name in expected} == expected
     schedule = Schedule(optimizer_settings(), 30, "Joint")

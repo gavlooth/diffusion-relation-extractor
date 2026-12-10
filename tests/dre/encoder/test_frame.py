@@ -188,6 +188,10 @@ def test_inserted_block_is_identity_then_learns(kind, settings, exit_name, inner
     (block(streams, layout) * upstream).sum().backward()
     inner_gradient = block.operator.get_parameter(inner_name).grad
     assert torch.isfinite(inner_gradient).all() and inner_gradient.count_nonzero()
+    for name in block.mixer.new_parameter_names():
+        gradient = block.mixer.get_parameter(name).grad
+        assert gradient is not None, name
+        assert torch.isfinite(gradient).all() and gradient.count_nonzero(), name
 
 
 def test_feedforward_gradients_and_padding_that_holds_nan():
@@ -340,6 +344,8 @@ def test_snapshot_weights_fill_every_frame_parameter_and_use_every_frame_tensor(
     for index, block in enumerate(encoder.backbone.blocks):
         source = tensors_under(tensors, f"encoder.backbone.stages.{index}.ohc.")
         for name, parameter in block.mixer.named_parameters():
+            if name in block.mixer.new_parameter_names():
+                continue
             saved = source["stream_norm.gamma" if name == "stream_norm_gain" else name]
             assert torch.equal(parameter, saved.T if name == "gate_projection.weight" else saved)
     new = encoder.new_parameter_names()

@@ -1,6 +1,6 @@
-"""The four residual streams of the encoder and their mixer, oHC (Guo et al., arXiv:2609.02672v1).
+"""Four residual streams, oHC rotation and sigmoid gates, with grouped branch interfaces (GHC).
 
-Same mathematics as `rust/crates/dre-ohc/src`; equations, sources and adaptations in `docs/references/ohc.md`.
+Sources and departures: `docs/references/ohc.md` and `docs/references/ghc.md`.
 
 Per position `t`, streams `X_t` of shape `[4, d]` and `x_t = vec(X_t)` of width `4d`:
 
@@ -141,6 +141,73 @@ class MixerRead:
     mix: torch.Tensor
     #: `b`, `[..., 4]`.
     write_weights: torch.Tensor
+    #: Group inputs minus `work`, `[r, B, T, d]`; group zero is the shared reference.
+    differences: torch.Tensor | None = None
+    #: Group write weights minus `write_weights`, `[..., r-1, 4]`.
+    write_differences: torch.Tensor | None = None
+
+
+class BranchProjection:
+    """Partition existing projections without repeating an operator's nonlinear computation.
+
+    The common projection is evaluated in its original order, plus grouped corrections.
+    Zero corrections therefore preserve a loaded oHC block bit for bit, not just algebraically.
+    `bands` describes band-major output rows, as in the wavelet gate projection.
+    """
+
+    def __init__(self, read: MixerRead | None = None, write_scale: torch.Tensor | None = None):
+        self.read = read
+        self.write_scale = write_scale
+        self.write_delta = None
+
+    def corrections(
+        self, weights: list[torch.Tensor], *, groups: int, bands: tuple[int, ...],
+        start: int = 0, transform=None,
+    ) -> tuple[torch.Tensor, ...] | None:
+        if self.read is None or self.read.differences is None:
+            return None
+        # Group-major reads feed one batched matrix multiply for every input projection.
+        # The reference group's difference is identically zero, so do not project it.
+        first = int(start == 0)
+        differences = self.read.differences[start + first : start + groups]
+        if transform is not None:
+            differences = transform(differences)
+        rows = [
+            weight.reshape(band, groups, -1, weight.shape[-1]).transpose(0, 1).flatten(1, 2)[first:]
+            for weight, band in zip(weights, bands, strict=True)
+        ]
+        correction = torch.bmm(
+            differences.flatten(1, -2), torch.cat(rows, 1).transpose(-1, -2),
+        )
+        correction = nn.functional.pad(correction, (0, 0, 0, 0, first, 0))
+        shape = self.read.work.shape[:-1]
+        pieces = correction.split([row.shape[1] for row in rows], -1)
+        return tuple(
+            piece.reshape(groups, *shape, band, -1).movedim(0, -2).flatten(-3)
+            for piece, band in zip(pieces, bands, strict=True)
+        )
+
+    def inputs(
+        self, values: torch.Tensor, layers: tuple[nn.Linear, ...], *,
+        groups: int, bands: tuple[int, ...] | None = None,
+    ) -> tuple[torch.Tensor, ...]:
+        projected = tuple(layer(values) for layer in layers)
+        bands = bands if bands is not None else (1,) * len(layers)
+        corrections = self.corrections([layer.weight for layer in layers], groups=groups, bands=bands)
+        if corrections is None:
+            return projected
+        return tuple(value + correction for value, correction in zip(projected, corrections, strict=True))
+
+    def output(self, values: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
+        projected = layer(values)
+        if self.read is not None and self.read.write_differences is not None:
+            groups = self.read.write_differences.shape[-2] + 1
+            hidden = values.unflatten(-1, (groups, -1))[..., 1:, :]
+            columns = layer.weight.unflatten(-1, (groups, -1))[:, 1:, :].transpose(0, 1)
+            outputs = torch.einsum("...ri,rdi->...rd", hidden, columns)
+            weights = self.read.write_differences * self.write_scale
+            self.write_delta = weights.transpose(-1, -2) @ outputs
+        return projected
 
 
 class StreamMixer(nn.Module):
@@ -149,6 +216,10 @@ class StreamMixer(nn.Module):
     Operates on each position's four source streams `[B, T, 4, d]`.
     `mix_scale` is α_mix, fixed at its initial value (oHC §5 "Implementation"); in the Rust build it equals
     the initial α_read and α_write (`ohc.gate_scale_init`).
+
+    Departure from GHC: its Eq. (9) signed gates and fixed first read are not used; the
+    trained sigmoid gates are required for an exact warm start. GHC tested identity stream
+    propagation, not our retained oHC rotation. Eq. (11) calibrates only added predictors here.
     """
 
     def __init__(
@@ -160,9 +231,13 @@ class StreamMixer(nn.Module):
         norm_epsilon: float,
         *,
         identity_start: bool = False,
+        groups: int = 1,
     ):
         super().__init__()
         self.width = width
+        if groups < 1:
+            raise ValueError(f"a branch needs at least one group, got {groups}")
+        self.groups = groups
         self.gate_scale_init = gate_scale_init
         self.write_scale_init = write_scale_init
         self.mix_scale = gate_scale_init
@@ -177,6 +252,17 @@ class StreamMixer(nn.Module):
         self.write_scale = nn.Parameter(torch.empty(1))
         self.stream_norm_gain = nn.Parameter(torch.empty(width))
         self.rotation = QuaternionRotation(identity_start=identity_start)
+        if groups > 1:
+            # Group zero retains every trained name and shape. Other groups learn differences.
+            # A zero-initialized addition must not consume RNG and move later networks' initialization.
+            self.group_projection = nn.utils.skip_init(
+                nn.Linear, STREAMS * width, (groups - 1) * 2 * STREAMS, bias=False,
+                device=self.gate_projection.weight.device, dtype=self.gate_projection.weight.dtype,
+            )
+            self.group_read_bias = nn.Parameter(torch.empty(groups - 1, STREAMS))
+            self.group_write_bias = nn.Parameter(torch.empty(groups - 1, STREAMS))
+            self.group_read_scale = nn.Parameter(torch.empty(groups - 1, STREAMS))
+            self.group_write_scale = nn.Parameter(torch.empty(groups - 1, STREAMS))
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
@@ -194,38 +280,82 @@ class StreamMixer(nn.Module):
         nn.init.constant_(self.write_gate_scale, self.gate_scale_init)
         nn.init.constant_(self.write_scale, self.write_scale_init)
         nn.init.ones_(self.stream_norm_gain)
+        if self.groups > 1:
+            nn.init.zeros_(self.group_projection.weight)
+            nn.init.zeros_(self.group_read_bias)
+            nn.init.zeros_(self.group_write_bias)
+            nn.init.ones_(self.group_read_scale)
+            nn.init.ones_(self.group_write_scale)
 
     def gates(self, streams: torch.Tensor) -> torch.Tensor:
-        """`p = x' W`, `[..., 16]`: the flattened streams divided by their RMS plus ε_g, then projected."""
+        """Original 16 oHC predictors, with their trained arithmetic and parameter shape."""
+        return self.gate_projection(streams.flatten(-2)) / self._gate_divisor(streams)
+
+    def _gate_divisor(self, streams: torch.Tensor) -> torch.Tensor:
         mean_square = streams.square().mean((-2, -1)).unsqueeze(-1)
         zero = mean_square == 0
         # The square root is never differentiated at zero: there its branch is replaced by a constant, so
         # the derivative of the whole map at zero is W / ε_g, as the formula x / (RMS(x) + ε_g) has.
         rms = torch.where(zero, 1.0, mean_square).sqrt().masked_fill(zero, 0.0)
-        return self.gate_projection(streams.flatten(-2)) / (rms + self.gate_norm_epsilon)
-
-    def _read_work(self, streams: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
-        read_weights = torch.sigmoid(gates[..., :STREAMS] * self.read_scale + self.read_bias) + READ_WEIGHT_FLOOR
-        stream_rms = (streams.square().mean(-1) + self.norm_epsilon).sqrt()
-        weighted = (read_weights / stream_rms).unsqueeze(-2)
-        return (weighted @ streams).squeeze(-2) * self.stream_norm_gain
+        return rms + self.gate_norm_epsilon
 
     def read(self, streams: torch.Tensor) -> MixerRead:
         if streams.shape[-2:] != (STREAMS, self.width):
             raise ValueError(f"streams of shape {tuple(streams.shape)}; the mixer reads [..., {STREAMS}, {self.width}]")
-        gates = self.gates(streams)
-        write_weights = 2.0 * torch.sigmoid(
-            gates[..., STREAMS : 2 * STREAMS] * self.write_gate_scale + self.write_bias
-        )
+        divisor = self._gate_divisor(streams)
+        gates = self.gate_projection(streams.flatten(-2)) / divisor
+        read_dynamic = gates[..., :STREAMS] * self.read_scale
+        write_dynamic = gates[..., STREAMS : 2 * STREAMS] * self.write_gate_scale
+        read_logits = read_dynamic + self.read_bias
+        write_logits = write_dynamic + self.write_bias
+        write_weights = 2.0 * torch.sigmoid(write_logits)
         mix = self.rotation(gates[..., 2 * STREAMS :] * self.mix_scale + self.mix_bias)
-        return MixerRead(self._read_work(streams, gates), streams, mix, write_weights)
+        read_sigmoid = torch.sigmoid(read_logits)
+        read_weights = read_sigmoid + READ_WEIGHT_FLOOR
+        stream_rms = (streams.square().mean(-1) + self.norm_epsilon).sqrt()
+        weighted = (read_weights / stream_rms).unsqueeze(-2)
+        work = (weighted @ streams).squeeze(-2) * self.stream_norm_gain
+        differences = write_differences = None
+        if self.groups > 1:
+            # Eq. (11)'s entry-wise scales and 1/sqrt(d) apply to the added predictor directions.
+            # Departure: retained sigmoid predictors and their learned scales are not recalibrated.
+            added = self.group_projection(streams.flatten(-2)) / divisor / math.sqrt(self.width)
+            added = added.unflatten(-1, (self.groups - 1, 2 * STREAMS))
+            read_change = (
+                (self.group_read_scale - 1) * read_dynamic.unsqueeze(-2)
+                + self.group_read_scale * added[..., :STREAMS] + self.group_read_bias
+            )
+            write_change = (
+                (self.group_write_scale - 1) * write_dynamic.unsqueeze(-2)
+                + self.group_write_scale * added[..., STREAMS:] + self.group_write_bias
+            )
+            # Subtract identical sigmoid evaluations at load, rather than summing partitioned
+            # outputs in a different floating-point order. Both differences are exactly zero.
+            read_difference = (
+                torch.sigmoid(read_logits.unsqueeze(-2) + read_change)
+                - read_sigmoid.unsqueeze(-2)
+            )
+            differences = (read_difference / stream_rms.unsqueeze(-2)) @ streams * self.stream_norm_gain
+            differences = torch.cat((torch.zeros_like(work).unsqueeze(0), differences.movedim(-2, 0)), 0)
+            write_differences = (
+                2.0 * torch.sigmoid(write_logits.unsqueeze(-2) + write_change)
+                - write_weights.unsqueeze(-2)
+            )
+        return MixerRead(work, streams, mix, write_weights, differences, write_differences)
 
-    def write(self, read: MixerRead, output: torch.Tensor) -> torch.Tensor:
-        """`X' = Q X + γ b fᵀ`."""
+    def write(
+        self, read: MixerRead, output: torch.Tensor, write_delta: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """`X' = Q X + γ Σ_i b_i F_i(u_i)`, evaluated around the shared projection."""
         if output.shape != read.work.shape:
             raise ValueError(f"operator output {tuple(output.shape)} differs from its input {tuple(read.work.shape)}")
         rotated = read.mix @ read.streams
-        return rotated + (read.write_weights * self.write_scale).unsqueeze(-1) * output.unsqueeze(-2)
+        written = rotated + (read.write_weights * self.write_scale).unsqueeze(-1) * output.unsqueeze(-2)
+        return written if write_delta is None else written + write_delta
+
+    def new_parameter_names(self) -> set[str]:
+        """Only the grouped predictor parameters absent from existing checkpoints."""
+        return {name for name, _ in self.named_parameters() if name.startswith("group_")}
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         copy_linear_weight(self.gate_projection, tensors, "gate_projection.weight")

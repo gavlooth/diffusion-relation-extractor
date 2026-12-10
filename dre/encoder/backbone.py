@@ -3,9 +3,9 @@
 `Backbone15` and `BackboneStage` in `rust/crates/dre-encoder/src/backbone.rs`. Every block is one mixer read,
 one operator and one mixer write (`streams.py`):
 
-    u  = Σ_s a_s RMSNorm(X_s)      [B, T, d]
-    f  = F(u)                      [B, T, d]     the block's operator, documents kept apart
-    X' = Q X + γ b fᵀ              [B, T, 4, d]
+    u_i = Σ_s a_is RMSNorm(X_s)    [B, T, d], one read per structural group
+    f_i = F_i(u_i)                 [B, T, d], partitioned intermediate channels/heads
+    X'  = Q X + γ Σ_i b_i f_i      [B, T, 4, d]
 
 `h_early` is read out after block 5, `h_final` after the last block; both are exactly zero at padding.
 Padding is selected to zero before every read and before every write of an operator's output.
@@ -13,7 +13,7 @@ Padding is selected to zero before every read and before every write of an opera
 The operator of each block comes from a table by kind (`encoder.py`) and can be replaced afterwards
 (`blocks[i].operator = module`); `silence` switches a block's operator output off for measurement.
 
-Every operator implements `forward(u [B, T, d], layout) -> [B, T, d]`.
+Grouped operators share `BranchProjection`; unsplittable operators retain one group.
 """
 
 from typing import NamedTuple
@@ -24,7 +24,7 @@ from torch import nn
 from dre.layout import BatchLayout
 from dre.encoder.rust_weights import tensors_under
 from dre.encoder.schedule import OperatorKind
-from dre.encoder.streams import StreamMixer, StreamReadout, zero_padding
+from dre.encoder.streams import BranchProjection, StreamMixer, StreamReadout, zero_padding
 
 
 class BackboneOutput(NamedTuple):
@@ -47,11 +47,17 @@ class BackboneBlock(nn.Module):
 
     def forward(self, streams: torch.Tensor, layout: BatchLayout) -> torch.Tensor:
         read = self.mixer.read(streams)
+        projection = BranchProjection(read, self.mixer.write_scale)
         if self.silenced:
             output = torch.zeros_like(read.work)
+        elif self.mixer.groups > 1:
+            output = self.operator(read.work, layout, projection)
         else:
             output = self.operator(read.work, layout)
-        written = self.mixer.write(read, zero_padding(output, layout))
+        delta = projection.write_delta
+        if delta is not None:
+            delta = zero_padding(delta, layout)
+        written = self.mixer.write(read, zero_padding(output, layout), delta)
         return zero_padding(written, layout)
 
 

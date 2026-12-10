@@ -40,6 +40,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from dre.layout import BatchLayout
+from dre.encoder.streams import BranchProjection
 
 
 class RmsNorm(nn.Module):
@@ -287,11 +288,27 @@ class Direction(nn.Module):
         self.cache.gate = nn.Parameter(torch.zeros(heads))
         self.cache.sink = nn.Parameter(torch.zeros(heads))
 
-    def forward(self, x, layout, chunks: Chunks, spans: Chunks, capacity: int):
+    def forward(
+        self, x, layout, chunks: Chunks, spans: Chunks, capacity: int,
+        projection: BranchProjection | None = None, group_start: int = 0, reverse: bool = False,
+    ):
         batch, tokens, _ = x.shape
         heads, keys, values = self.heads, self.key_dim, self.value_dim
         projections = [self.q, self.k, self.v, self.decay, self.erase, self.write, self.output_gate]
-        projected = F.linear(x, torch.cat([p.weight for p in projections]))
+        projection = projection if projection is not None else BranchProjection()
+        # Keep the original fused projection and its order. Its slices have different widths
+        # (keys, values, scalar head gates), but all split on exactly the same heads.
+        weight = torch.cat([p.weight for p in projections])
+        projected = F.linear(x, weight)
+        transform = None
+        if reverse:
+            transform = lambda differences: reverse_documents(differences.movedim(0, -2), layout).movedim(-2, 0)
+        corrections = projection.corrections(
+            [p.weight for p in projections], groups=heads, bands=(1,) * len(projections),
+            start=group_start, transform=transform,
+        )
+        if corrections is not None:
+            projected = projected + torch.cat(corrections, -1)
         q, k, v, decay, erase, write, gate = projected.split([p.out_features for p in projections], -1)
         taps = torch.cat([self.q_conv, self.k_conv, self.v_conv], 1)
         features = F.silu(causal_depthwise(torch.cat([q, k, v], -1), taps, layout))
@@ -330,19 +347,26 @@ class BidirKronHola(nn.Module):
         self.forward_direction = direction()
         self.reverse_direction = direction()
         self.output = nn.Linear(2 * heads * value_dim, d_model, bias=False)
+        self.groups = 2 * heads
         self.numerical_tile = numerical_tile
         self.cache_capacity = cache_capacity
         self.local_span = local_span
 
-    def forward(self, u: torch.Tensor, layout: BatchLayout) -> torch.Tensor:
+    def forward(
+        self, u: torch.Tensor, layout: BatchLayout, projection: BranchProjection | None = None,
+    ) -> torch.Tensor:
         invalid = layout.invalid
         u = u.masked_fill(invalid, 0.0)
         chunks = Chunks.build(layout, self.numerical_tile, u.device)
         spans = Chunks.build(layout, self.local_span, u.device)
-        forward = self.forward_direction(u, layout, chunks, spans, self.cache_capacity)
-        reverse = self.reverse_direction(reverse_documents(u, layout), layout, chunks, spans, self.cache_capacity)
+        projection = projection if projection is not None else BranchProjection()
+        forward = self.forward_direction(u, layout, chunks, spans, self.cache_capacity, projection)
+        reverse = self.reverse_direction(
+            reverse_documents(u, layout), layout, chunks, spans, self.cache_capacity, projection,
+            self.forward_direction.heads, True,
+        )
         joined = torch.cat([forward, reverse_documents(reverse, layout)], -1)
-        return self.output(joined).masked_fill(invalid, 0.0)
+        return projection.output(joined, self.output).masked_fill(invalid, 0.0)
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         """Fill every parameter from the Rust paths under `...operator.KronHolaBidir.`.

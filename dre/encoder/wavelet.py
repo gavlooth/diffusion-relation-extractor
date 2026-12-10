@@ -24,6 +24,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from dre.layout import BatchLayout
+from dre.encoder.streams import BranchProjection
 
 #: Daubechies db10 low-pass filter `h[0..20]` (sum `√2`), copied from PyWavelets
 #: `pywt/_extensions/c/wavelets_coeffs.template.h` (`db10_`) at commit `c9b542b2d2c37d28ed1d9bd49d178d2769608905`.
@@ -183,13 +184,20 @@ class WaveletDyn(nn.Module):
                     raise ValueError(f"{name}: stored {tuple(tensors[name].shape)}, expected {tuple(parameter.shape)}")
                 parameter.copy_(stored)
 
-    def forward(self, u: torch.Tensor, layout: BatchLayout) -> torch.Tensor:
+    def forward(
+        self, u: torch.Tensor, layout: BatchLayout, projection: BranchProjection | None = None,
+    ) -> torch.Tensor:
         """Mixes `u: [B, T, width]` inside each document of `layout`; the output at padding is exactly 0."""
         batch, tokens, width = u.shape
         positions = batch * tokens
         u = u.masked_fill(layout.invalid, 0.0)
-        bands = undecimated_bands(self.input(u).view(positions, width).t().contiguous(), layout, self.levels)
+        projection = projection if projection is not None else BranchProjection()
+        features, logits, value = projection.inputs(
+            u, (self.input, self.gate, self.value), groups=self.groups, bands=(1, self.levels + 1, 1),
+        )
+        bands = undecimated_bands(features.view(positions, width).t().contiguous(), layout, self.levels)
         # [levels + 1, groups, 1, B * T]: one gate per band, group and position, over the group's channels.
-        gates = torch.sigmoid(self.gate(u)).view(positions, self.levels + 1, self.groups).permute(1, 2, 0).unsqueeze(2).contiguous()
+        gates = torch.sigmoid(logits).view(positions, self.levels + 1, self.groups).permute(1, 2, 0).unsqueeze(2).contiguous()
         mixed = sum(gates[band] * values.reshape(self.groups, -1, positions) for band, values in enumerate(bands))
-        return self.output(mixed.reshape(width, positions).t().reshape(batch, tokens, width) * self.value(u))
+        hidden = mixed.reshape(width, positions).t().reshape(batch, tokens, width) * value
+        return projection.output(hidden, self.output)
