@@ -160,3 +160,28 @@ def test_token_ids_equal_the_rust_tokenizer_on_every_recorded_document():
             differing.append((document["file"], document["line"]))
     assert len(settings["documents"]) == settings["documents_total"]
     assert differing == []
+
+
+BATCHES_CASE = reference_dir() / "cases/data/batches.json"
+
+
+@pytest.mark.skipif(not BATCHES_CASE.exists(), reason=f"recorded case not present at {BATCHES_CASE}")
+def test_the_first_twenty_batches_after_12400_equal_the_rust_loaders_record(preparer):
+    """`cases/data/batches.json`: documents, batch hash and microbatch placement of 20 Rust `next_batch` calls."""
+    record = json.loads(BATCHES_CASE.read_text())
+    limits = {key: value for key, value in record["limits"].items() if key != "max_slots"}
+    loader = Loader(read_state(Path(record["snapshot"]) / "resume.json"), preparer)
+    for recorded in record["batches"]:
+        batch = loader.next_batch()
+        assert [(document.record["id"], document.token_count) for document in batch] == \
+            [(document["id"], document["tokens"]) for document in recorded["documents"]], recorded["call"]
+        assert batch_identity(batch) == recorded["batch_identity"]
+        plans = plan_training_batch(batch, PackingLimits(**limits), record["limits"]["max_slots"])
+        assert [(plan.placement, plan.tokens, plan.slots_per_row, plan.oversized_document) for plan in plans] == \
+            [(tuple(tuple(row) for row in plan["placement"]), plan["tokens"], plan["slots_per_row"],
+              plan["oversized_document"]) for plan in recorded["triplet_plans"]], recorded["call"]
+    state = loader.snapshot()
+    recorded_state = record["loader_state_after"]
+    # The recorder pointed `config.tokenizer_config` at the snapshot's tokenizer; the rest of the state is the draw.
+    assert [key for key in recorded_state
+            if key not in ("allocation_recovery", "config") and state[key] != recorded_state[key]] == []
