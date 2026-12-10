@@ -1,6 +1,6 @@
-# Gate G3 — oHC (orthogonal hyper-connections on SO(4))
+# Four residual streams with oHC
 
-Implemented in `rust/crates/dre-ohc` (spec §1.2 stream init, §2.1 read/write wrapper, §4 bank readout).
+Implemented in [`dre/encoder/streams.py`](../../dre/encoder/streams.py) and [`backbone.py`](../../dre/encoder/backbone.py) (spec §1.2 stream init, §2.1 read/write wrapper, §4 bank readout). The current 30-block encoder adds [GHC grouped reads and writes](ghc.md) while retaining the oHC rotation, sigmoid gates and trained mixer weights.
 
 ## Sources read
 
@@ -11,6 +11,8 @@ Implemented in `rust/crates/dre-ohc` (spec §1.2 stream init, §2.1 read/write w
 | NVIDIA Megatron-LM, mHC implementation that the oHC paper says its mHC arm follows ([43], §7) and from which "everything else, `h_pre`, `h_post`, the gating and the optimizer, is identical" (§5) | https://github.com/NVIDIA/Megatron-LM — files `megatron/core/transformer/hyper_connection.py` at commit `4c3ff2a78fc3417088f289f61a2fe36809d6bb86` (last change before the paper, 2026-08-27) and `megatron/core/models/hybrid/hybrid_block.py` at `d7e06cffa6f37c845dfa35cbf0137191708d0a3c` (2026-08-30); both unchanged in what is used here at HEAD `3bb482c487cd447a2b40a3bf076ab14cad514e13` (2026-10-13). `transformer_config.py` at HEAD for defaults. | gate equations, epsilons, initialization (`mhc_init_gating_factor = 0.01`, zero bias, Xavier-uniform projection), stream expansion, final readout |
 
 ## Equations implemented
+
+The equations below describe the common read and write. GHC adds separate read/write weights for each independent operator group; [its reference note](ghc.md) gives the grouped equation, derived group counts and exact warm-start arithmetic.
 
 Per position `t`, streams `X_t ∈ R[4, d]` (row `s` = stream `s`), `x_t = vec(X_t) ∈ R[4d]`.
 
@@ -24,12 +26,12 @@ b_t   = 2 σ(α_write · p_t[4..8]  + β_write)              (h_post)
 ℓ_t   = α_mix · p_t[8..16] + β_mix                       (8 logits of oHC Eq. 12)
 ```
 
-The epsilon stays **outside** the controller root, as in pinned Megatron `native_proj_rms`.
+The epsilon stays **outside** the gate RMS root, as in pinned Megatron `native_proj_rms`.
 At zero the composite `g(x) = x/(RMS(x)+ε)` is differentiable with `Dg(0) = I/ε`, even though the
 standalone RMS is not differentiable there. The implementation replaces only exact-zero mean-square
 inputs by 1 before `sqrt`, then selects their RMS back to 0. Both the forward and backward avoid an
-undefined square-root intermediate; every nonzero controller input retains the linked formula.
-This tensor-only selection runs on CPU and GPU and is used directly by `OhcStage::read`.
+undefined square-root intermediate; every nonzero gate input retains the linked formula.
+This tensor-only selection runs on CPU and GPU in `StreamMixer._gate_divisor`.
 
 
 **Quaternion pair → `Q ∈ SO(4)`** (oHC Eq. 12, 8, 15):
@@ -57,8 +59,7 @@ X'_t  = Q_t X_t + γ_l b_t f_tᵀ
 initialized `N(1, 0.02²)` and `N(0, 0.02²)`. Padded input features are selected to zero before the
 trainable multiplication; initialized padded streams are then selected to zero again, removing the offsets.
 This keeps inactive NaN/Inf values out of scale gradients rather than relying on multiplication by zero.
-The CPU regression `exp004_ohc_stream_init_dirty_padding_preserves_parameter_gradients_cpu` compares clean
-and dirty padding through the actual initializer, including empty physical rows and all-inactive inputs.
+The stream-initialization checks in [`test_frame.py`](../../tests/dre/encoder/test_frame.py) cover padding and gradients.
 
 **Readout** for `H_early` / `H_final` (spec §4; Megatron hybrid stack `learned_output_contract` followed by the final norm):
 
@@ -67,19 +68,14 @@ c_t = σ(s · (x_t W_c) / sqrt(mean(x_t²) + ε_n) + β_c) + ε,   W_c ∈ R[4d,
 H_t = RMSNorm(Σ_s c_ts X_ts)                                (RMSNorm ε = ε_n)
 ```
 
-Both banks contain **source positions only**, not relays. A4 reads them after blocks **5 and 15**;
-the grown A5 schedule reads them after blocks **5 and 20**, retaining separate early/final readout
-parameters. H blocks are **6,11** in A4 and **6,12,13,19** in A5. Within an H block the source and
-relay reads share that block's `OhcStage` controller, stream norm, mixer, biases and write scale;
-relay initialization and attention projections are separate. The shared reads use pre-stage streams,
-not source results that have already been written during the same stage.
+Both banks contain **source positions only**. In the [30-block schedule](encoder_depth.md), they are read after blocks **5 and 30**, with separate early/final readout parameters. The encoder has no attention or relay branch. Every block reads its incoming four-stream frame before writing its result.
 
-The per-stream read norm, flattened controller norm and bank readout norms have different roles.
+The per-stream read norm, flattened gate norm and bank readout norms have different roles.
 There is **no blanket second wrapper norm** on the summed operator input. Lngram keeps its required
 internal discretizer/query/key/smoothing norms; Kron/HOLA keeps separate cache Q/K
-RMSNorms and sigmoid-gated value-head output RMSNorm; attention and wavelet acquire
-no extra wrapper pre-norm. The readout controller retains `sqrt(mean(x²)+ε)` and the
-output RMSNorm retains its existing epsilon convention: the controller correction above does not
+RMSNorms and sigmoid-gated value-head output RMSNorm; wavelet acquires no extra wrapper pre-norm.
+Grassmann retains its own output LayerNorm. The readout gate retains `sqrt(mean(x²)+ε)` and the
+output RMSNorm retains its existing epsilon convention: the gate-gradient correction above does not
 move any readout or per-stream-read epsilon.
 
 
@@ -89,16 +85,18 @@ move any readout or per-stream-read epsilon.
 |---|---|---|
 | `W` | `U(−k, k)`, `k = sqrt(6 / (4d + 24))` (Xavier limit of the reference `[4d → n²+2n = 24]` projection) | Megatron `nn.init.xavier_uniform_(mapping_proj.weight)` |
 | `β_write, β_mix` | 0 | Megatron `bias = zeros` |
-| `β_read` | `−ln 3` | the code's own choice, stated without a reason; the four read weights start at σ(−ln 3) = 1/4 |
+| `β_read` | 0 in a fresh Python block; trained value loaded for retained blocks | Megatron `bias = zeros`; the Rust warm-start bias is `−ln 3` |
 | `α_read, α_write` | 0.01, trainable | Megatron `mhc_init_gating_factor = 0.01` |
 | `α_mix` | 0.01, **fixed** | oHC §5 "Implementation": `α_res` frozen at its initial value for orthogonal mixers |
-| stream RMSNorm gain | 1 | Burn `RmsNorm` |
-| `γ_l` | 0.1, trainable scalar per stage | not in the paper (see adaptations) |
+| stream RMSNorm gain | 1 | RMSNorm |
+| `γ_l` | 0.1, trainable scalar per block | not in the paper (see adaptations) |
 | `W_c` | `U(−k, k)`, `k = sqrt(6 / (4 + 4d))` | Megatron `hc_head_fn`, Xavier uniform |
 | `β_c`, `s` | 0, 1 | Megatron `hc_head_base`, `hc_head_scale` |
 | stream scales / offsets | `N(1, 0.02²)` / `N(0, 0.02²)` | spec §1.2 (reference replicates the input with no offsets) |
 
-At init `a ≈ 0.25`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 · p ≠ 0`); measured `max |Q − I|` ≈ 0.05–0.07.
+Fresh ordinary blocks have `a ≈ 0.5`, `b ≈ 1`, and a near-identity rotation (`ℓ = 0.01 · p`, generally nonzero). Retained blocks load their trained gates and rotation.
+
+**Inserted blocks start at exactly identity**, not merely near it. Their rotation projection rows and rotation bias are zero, so `Q = I`; their operator's final projection or Grassmann output gate is zero, so the residual addition is zero. Read/write gates remain active and trainable. See [the block map](encoder_depth.md) for the ten inserted blocks and [GHC](ghc.md) for the tied group predictors, which add exactly zero at load.
 
 ## User-selected wrapper differences and other implementation choices
 
@@ -109,7 +107,7 @@ At init `a ≈ 0.25`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 
 2. **Write scale `γ_l`** (spec §2.1). The paper has none (its effective scale is 1, carried by `h_post ≈ 1`). The
    user asks for a conservative initialization; 0.1 is the local configurable initialization, originally
    motivated by the LayerScale value for depth ≤18 (Touvron et al., CaiT, arXiv:2103.17239 §2).
-   A4 has 15 blocks and A5 has 20; this is not a paper-prescribed depth-dependent tuning rule.
+   The current encoder has 30 blocks; this is not a paper-prescribed depth-dependent tuning rule. Inserted blocks start at zero residual output rather than relying on a small write scale.
 3. **16 gate channels instead of 24.** oHC reads its 8 logits from the 16 `H_res` channels of mHC Eq. (4); the
    other 8 are unused. The module keeps only the 16 used outputs (4 read, 4 write, 8 rotation). Same function,
    no dead parameters; the init limit still uses the reference fan-out of 24.
@@ -117,13 +115,13 @@ At init `a ≈ 0.25`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 
    Only its exact-zero autodiff decomposition is repaired, as described above. Moving epsilon under
    the root would change active small-input gates and is not required for a finite composite derivative.
 5. **`Q X` orientation.** The paper writes `X_{l+1} = H_res X_l`; Megatron applies `H_resᵀ X_l`. Both are in
-   `SO(4)` and the logit map covers the group either way; this crate follows the paper and the spec (`Q X`).
+   `SO(4)` and the logit map covers the group either way; Python follows the paper and the spec (`Q X`).
 6. **Stream initialization** with trainable perturbed scales/offsets (spec §1.2) instead of the reference's plain
    replication (`input_expand`).
 7. **Readout.** The paper does not state its final readout. Megatron has two: the transformer block averages
    the streams then applies the final norm; the hybrid stack (`HybridStack`) uses the learned sigmoid-gated
    contraction above, then the final norm. Our backbone is a hybrid stack of five operator kinds, so the
-   hybrid-stack readout is used, one independent `OhcReadout` per bank (early and final).
+   hybrid-stack readout is used, one independent `StreamReadout` per bank (early and final).
 8. **ε of Eq. (12)** is not given numerically in the paper; Appendix 10 only requires that `1 + ε` round to 1 in
    fp32 (bit-exact identity at `ℓ = 0`). `ε = 1e-12` satisfies this and keeps the gradient finite at `v = 0`.
 
@@ -134,13 +132,8 @@ At init `a ≈ 0.25`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 
   official routine; the tests compare against an independent `f64` Hamilton-product construction instead.
 - The Megatron hybrid-stack readout and transformer-block readout differ; the choice above is ours (item 7).
 
-## Behavior regressions
+## Behavior checks
 
-- `ohc_controller_linked_mhc_zero_and_nonzero_vjp_cpu` checks actual stage read/write gates and input
-  and projection-weight VJPs against the independent linked-mHC formula. Its mixed batch contains an
-  exact-zero controller position with nonzero upstream gradient plus nonzero scales from `1e-7` to 1.
-- `ohc_controller_linked_mhc_zero_and_nonzero_vjp_cuda` runs the same regression on the GPU (ignored,
-  opt in with `DRE_TEST_GPU=1` and `--ignored`).
-- Existing stage/readout forward and full-stage gradient oracles retain the user-selected stream
-  normalization, gamma and affine initialization, and leave all readout norms unchanged.
-
+- [`test_frame.py`](../../tests/dre/encoder/test_frame.py) checks quaternion rotation against independent Hamilton products, the linked gate gradient from zero to unit scale, stream initialization, mixer/readout gradients and the encoder frame.
+- [`test_ghc.py`](../../tests/dre/encoder/test_ghc.py) checks grouped updates against separate group functions, document separation and padding, exact tied-group equality for all 30 blocks and both banks, and learning after an update.
+- [GHC's reference note](ghc.md) records the focused CPU results and component costs. Those are not full GPU training timings.
