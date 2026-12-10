@@ -98,12 +98,11 @@ def test_keep_search_equals_exhaustive_ranked_group_search():
     logits[30, 1] = -torch.inf
     offered = torch.tensor([[bool(mask >> f & 1) for f in range(5)] for mask in range(32)])
     step = KeepStep(logits, torch.zeros_like(logits), torch.zeros(32, 3), torch.randn(32, 3))
-    # Nonmonotone arbitrary set scores expose the first-rejected-prefix condition.
-    table = torch.randn(32, 32)
-    table[:, 0] = -1
-    def check(read, rows, masks):
-        return table[rows, (masks * (1 << torch.arange(5))).sum(-1)]
-    model.check_sets = check
+    with torch.no_grad():
+        model.set_check_output.weight.normal_(0, 1)
+    all_masks = torch.tensor([[bool(mask >> f & 1) for f in range(5)] for mask in range(32)])
+    rows = torch.arange(32).repeat_interleave(32)
+    table = model.check_sets(step, rows, all_masks.repeat(32, 1)).reshape(32, 32).detach()
     read = model.read_call(step, offered)
     for mask in range(32):
         order = sorted((f for f in range(5) if mask >> f & 1), key=lambda f: (-float(logits[mask, f]), f))
