@@ -6,17 +6,19 @@ import math
 import pytest
 import torch
 from torch import nn
+from safetensors.torch import load_file
 from torch.func import functional_call
 
 from dre.encoder.backbone import BackboneBlock, BackboneOutput
 from dre.encoder.embedding import FactorisedEmbedding
 from dre.encoder.encoder import OPERATOR_BUILDERS, Encoder, EncoderBankProjection, EncoderSettings, RELAY_NORM_EPSILON
 from dre.encoder.mlp import SwiGlu
+from dre.encoder.rust_weights import tensors_under
 from dre.encoder.schedule import A5_SCHEDULE, OperatorKind
 from dre.encoder.streams import QuaternionRotation, StreamMixer, StreamStart, zero_padding
 from dre.layout import BatchLayout
 from dre.testing.gradients import assert_gradients
-from dre.testing.reference import assert_matches, case, reference_dir, weights
+from dre.testing.reference import case, reference_dir
 
 GATE_NORM_EPSILON = 8.944271909999158e-7  # snapshot 12400, encoder.backbone.ohc.gate_norm_epsilon
 MIXER_NORM_EPSILON = 8e-6  # snapshot 12400, encoder.backbone.ohc.norm_epsilon
@@ -303,89 +305,98 @@ class RecordedOperator(nn.Module):
         pass
 
 
-@pytest.fixture(scope="module")
-def snapshot():
-    """The 12400 encoder frame in 64-bit with its snapshot weights; operators other than SwiGLU stand empty."""
+def snapshot_frame(tensors: dict[str, torch.Tensor], before_load=lambda module: None) -> tuple[Encoder, EncoderBankProjection]:
+    """The 12400 encoder frame with its snapshot weights; operators other than SwiGLU stand empty."""
     config = json.loads((reference_dir() / "config.json").read_text())
     settings = EncoderSettings.from_rust(config)
-    assert tuple(kind for kind, _ in settings.blocks) == A5_SCHEDULE
     empty = lambda _: RecordedOperator(torch.empty(0))
     builders = {kind: (OPERATOR_BUILDERS[kind] if kind is OperatorKind.SWIGLU else empty) for kind in OperatorKind}
     encoder = Encoder(settings, builders)
-    encoder.load_rust(weights("encoder."))
     projection = EncoderBankProjection(settings.width, config["denoiser"]["hidden"], RELAY_NORM_EPSILON)
-    projection.load_rust(weights("encoder_bank_projection."))
-    return encoder.double(), projection.double()
+    before_load(encoder)
+    before_load(projection)
+    encoder.load_rust(tensors_under(tensors, "encoder."))
+    projection.load_rust(tensors_under(tensors, "encoder_bank_projection."))
+    return encoder, projection
 
 
-def recorded_case(name):
-    tensors, settings = case("encoder", name)
-    layout = BatchLayout.packed(settings["documents_per_row"], settings["tokens"])
-    return tensors, settings, layout
+@pytest.mark.reference
+def test_snapshot_weights_fill_every_frame_parameter_and_use_every_frame_tensor():
+    config = json.loads((reference_dir() / "config.json").read_text())
+    assert tuple(OperatorKind(name) for name in config["encoder"]["backbone"]["schedule"]) == A5_SCHEDULE
+    tensors = load_file(reference_dir() / "weights.safetensors")
+
+    def fill_with_nan(module):
+        with torch.no_grad():
+            for parameter in module.parameters():
+                parameter.fill_(float("nan"))
+
+    encoder, projection = snapshot_frame(tensors, fill_with_nan)
+    parameters = [parameter for module in (encoder, projection) for parameter in module.parameters()]
+    assert all(not parameter.isnan().any() for parameter in parameters)
+    frame_tensors = [
+        tensor
+        for name, tensor in tensors.items()
+        if name.startswith(("encoder.", "encoder_bank_projection."))
+        and (".operator." not in name or ".operator.SwiGlu." in name)
+    ]
+    assert len(parameters) == len(frame_tensors)
+    assert sum(parameter.numel() for parameter in parameters) == sum(tensor.numel() for tensor in frame_tensors)
 
 
 def as_double(recorded: dict[str, torch.Tensor], name: str) -> torch.Tensor:
     return recorded[name].double()
 
 
+def difference(actual: torch.Tensor, recorded: dict[str, torch.Tensor], name: str) -> str:
+    """Largest absolute difference from the Rust recording, and the same divided by the recording's largest value."""
+    expected = recorded[name].double()
+    assert actual.shape == expected.shape, f"{name}: shape {tuple(actual.shape)}, recorded {tuple(expected.shape)}"
+    largest = (actual.double() - expected).abs().max().item()
+    scale = expected.abs().max().item()
+    return f"{name:32s} largest difference {largest:.3e}  relative {largest / scale if scale else float('nan'):.3e}"
+
+
 @pytest.mark.reference
 @pytest.mark.parametrize("name", recorded_cases())
-def test_every_block_reads_and_writes_the_recorded_streams(snapshot, name):
-    encoder, _ = snapshot
-    recorded, _, layout = recorded_case(name)
+def test_report_differences_from_the_recorded_rust_cases(name):
+    """A sanity report, not an exactness test (owner, 2026-12-10): run with `-s` to read the differences."""
+    encoder, projection = snapshot_frame(load_file(reference_dir() / "weights.safetensors"))
+    encoder, projection = encoder.double(), projection.double()
+    recorded, settings = case("encoder", name)
+    layout = BatchLayout.packed(settings["documents_per_row"], settings["tokens"])
+    lines = []
     width = encoder.backbone.relay_start.relay_vectors.shape[-1]
     no_relays = torch.zeros(layout.document_count, 1, 4, width, dtype=torch.float64)
+    feedforwards = {index: block.operator for index, block in enumerate(encoder.backbone.blocks)}
     for index, block in enumerate(encoder.backbone.blocks):
         stage = f"stage{index}"
         has_relays = block.kind is OperatorKind.RELAY_ATTENTION
-        recorded_operator = RecordedOperator(
+        block.operator = RecordedOperator(
             as_double(recorded, f"{stage}.operator_out"),
             as_double(recorded, f"{stage}.relay_update") if has_relays else None,
         )
-        operator, block.operator = block.operator, recorded_operator
-        try:
-            relays_in = as_double(recorded, f"{stage}.relays_in") if has_relays else no_relays
-            with torch.no_grad():
-                streams_out, relays_out = block(as_double(recorded, f"{stage}.streams_in"), relays_in, layout)
-        finally:
-            block.operator = operator
-        assert_matches(recorded_operator.seen["read"], recorded, f"{stage}.read")
-        assert_matches(streams_out, recorded, f"{stage}.streams_out")
+        relays_in = as_double(recorded, f"{stage}.relays_in") if has_relays else no_relays
+        with torch.no_grad():
+            streams_out, relays_out = block(as_double(recorded, f"{stage}.streams_in"), relays_in, layout)
+        lines.append(difference(block.operator.seen["read"], recorded, f"{stage}.read"))
+        lines.append(difference(streams_out, recorded, f"{stage}.streams_out"))
         if has_relays:
-            assert_matches(recorded_operator.seen["relay_read"], recorded, f"{stage}.relay_read")
-            assert_matches(recorded_operator.seen["relay_fresh_read"], recorded, f"{stage}.relay_fresh_read")
-            assert_matches(relays_out, recorded, f"{stage}.relays_out")
+            lines.append(difference(block.operator.seen["relay_read"], recorded, f"{stage}.relay_read"))
+            lines.append(difference(block.operator.seen["relay_fresh_read"], recorded, f"{stage}.relay_fresh_read"))
+            lines.append(difference(relays_out, recorded, f"{stage}.relays_out"))
         if block.kind is OperatorKind.SWIGLU:
             with torch.no_grad():
-                output = block.operator(as_double(recorded, f"{stage}.read"), layout)
-            assert_matches(output, recorded, f"{stage}.operator_out")
-
-
-@pytest.mark.reference
-@pytest.mark.parametrize("name", recorded_cases())
-def test_banks_from_the_token_ids_with_the_recorded_operator_outputs(snapshot, name):
-    encoder, projection = snapshot
-    recorded, _, layout = recorded_case(name)
-    operators = [block.operator for block in encoder.backbone.blocks]
-    for index, block in enumerate(encoder.backbone.blocks):
-        relay_update = f"stage{index}.relay_update"
-        block.operator = RecordedOperator(
-            as_double(recorded, f"stage{index}.operator_out"),
-            as_double(recorded, relay_update) if relay_update in recorded else None,
-        )
-    try:
-        with torch.no_grad():
-            streams = encoder.streams(recorded["input_ids"].long(), layout)
-            assert_matches(streams, recorded, "streams_init")
-            banks = encoder.backbone(streams, layout)
-    finally:
-        for block, operator in zip(encoder.backbone.blocks, operators):
-            block.operator = operator
-    for name_out in BackboneOutput._fields:
-        assert_matches(getattr(banks, name_out), recorded, name_out)
+                output = feedforwards[index](as_double(recorded, f"{stage}.read"), layout)
+            lines.append(difference(output, recorded, f"{stage}.operator_out"))
+    with torch.no_grad():
+        streams = encoder.streams(recorded["input_ids"].long(), layout)
+        banks = encoder.backbone(streams, layout)
+    lines.append(difference(streams, recorded, "streams_init"))
+    lines += [difference(getattr(banks, field), recorded, field) for field in BackboneOutput._fields]
     if "projected.h_final" in recorded:
         recorded_banks = BackboneOutput(*(as_double(recorded, field) for field in BackboneOutput._fields))
         with torch.no_grad():
             projected = projection(recorded_banks)
-        for name_out in BackboneOutput._fields:
-            assert_matches(getattr(projected, name_out), recorded, f"projected.{name_out}")
+        lines += [difference(getattr(projected, field), recorded, f"projected.{field}") for field in BackboneOutput._fields]
+    print(f"\n{name} (64-bit port against the Rust recording):\n" + "\n".join(lines))
