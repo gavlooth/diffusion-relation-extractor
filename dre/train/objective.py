@@ -366,6 +366,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     for row in forward_rows:
         draw = draws[row]
         process.contexts[row] = CountContext()
+        process.document_memory[row] = model.document_memory.initial(1, model.device)[0].detach()
         process.levels[row], process.calls[row], process.after_nothing[row] = draw.level, 0, False
         for slot, survivor in enumerate(draw.survivors):
             relation, *points = facts[row][survivor.fact].assignment(survivor.alias)

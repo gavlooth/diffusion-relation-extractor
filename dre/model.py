@@ -145,6 +145,10 @@ class RelationExtractor(nn.Module):
     def device(self):
         return self.pointer.none.device
 
+    @property
+    def document_memory(self):
+        return self.count.document_memory
+
     def load_rust(self, tensors: dict[str, torch.Tensor] | str | Path) -> LoadReport:
         """Load retained Rust weights; report inserted blocks and replacement operators as initialized."""
         if isinstance(tensors, (str, Path)):
@@ -163,6 +167,7 @@ class RelationExtractor(nn.Module):
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
         initialized.update("revision." + name for name, _ in self.revision.named_parameters())
+        initialized.update("count.document_memory." + name for name, _ in self.document_memory.named_parameters())
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 

@@ -45,6 +45,7 @@ class PreparedCall:
     #: per row, the count law's opening decision and the rounded expected occupancy it read.
     decisions: list
     n_hats: list
+    document_memory: torch.Tensor
 
 
 @dataclass
@@ -122,6 +123,8 @@ class ReverseProcess:
         self.retry_fields = self.state.supplied.clone()
         self.retry_accepted = encoded.h_final.new_zeros(self.rows, 0)
         self.revision_examples = None
+        # Host trajectory memory never enters FieldState, the denoiser, or the circuit.
+        self.document_memory = model.document_memory.initial(self.rows, model.device).detach().clone()
 
     def _legal(self):
         legal = torch.zeros(*self.slots.slot_valid.shape, self.encoded.relations.shape[0],
@@ -152,6 +155,7 @@ class ReverseProcess:
         inputs, measures = self.model.count_inputs(frame, self.keys, self.contexts, self.max_slots,
                                                     [len(x) for x in self.allowed_relations], laws)
         logs = self.model.count(inputs)
+        memory = self.model.count.advance_memory(inputs, self.document_memory)
         probabilities = logs.detach().double().softmax(-1).cpu().tolist()
         values = self.state.values.tolist()
         births, decisions, n_hats = [], [], []
@@ -170,7 +174,7 @@ class ReverseProcess:
             last = stops(after_nothing_added=self.after_nothing[row], openings=decision.openings, has_hidden=has_hidden)
             births.append(slot_birth_plan(existing_slots=self.counts[row], decision=decision, last=last,
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
-        return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, n_hats)
+        return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, n_hats, memory)
 
     def _grow_decision_memory(self, width):
         memory_width = self.keep_memory.shape[1]
@@ -189,6 +193,9 @@ class ReverseProcess:
     def apply_openings(self, prepared, *, soft_feedback=True, retry_rows=None):
         frame = prepared.frame
         self._grow_decision_memory(self.slots.slot_valid.shape[1])
+        advancing = torch.tensor([not done and not birth.last for done, birth in zip(self.done, prepared.births, strict=True)],
+                                 device=self.model.device).unsqueeze(-1)
+        self.document_memory = torch.where(advancing, prepared.document_memory.detach(), self.document_memory)
         next_values = self.state.values.clone()
         revisions = [0] * self.rows
         held = [[[None if x < 0 else x for x in slot] for slot in row[:count]]
