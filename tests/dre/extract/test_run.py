@@ -48,11 +48,11 @@ def _extraction(record, ontology):
 
 
 def _measured(step, fixed):
-    """One labelled fact placed at the first call; the other finds a slot only at the last call."""
+    """Only the fact with a first-call slot remains in both likelihood measurements."""
     first = step.call == 1
     return dict(fixed=[torch.tensor([-1. if first else -.25, -torch.inf])], fixed_positions=[[0, None]] if fixed is None else fixed,
-                rematched=[torch.tensor([-1., -torch.inf] if first else [-.25, -.5])],
-                positions=[[0, None] if first else [0, 1]], moved=0)
+                rematched=[torch.tensor([-1. if first else -.25, -torch.inf])],
+                positions=[[0, None]], moved=0)
 
 
 def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side():
@@ -79,7 +79,7 @@ def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side()
     assert diffusion["settled_steps"][0]["gold_likelihood_unavailable_documents"] == 1
     # Labelled facts' log-probability: at the first call's slot for the fixed number, of trajectory zero.
     assert (first["labelled_log_p_sum"], first["labelled_facts"], last["labelled_log_p_sum"], last["labelled_facts"]) == (-1., 1, -.25, 1)
-    assert (last["rematched_log_p_sum"], last["rematched_assigned"], last["gold_call"]) == (-.75, 2, 3)
+    assert (last["rematched_log_p_sum"], last["rematched_assigned"], last["gold_call"]) == (-.25, 1, 3)
     trajectories = diffusion["trajectories"]
     assert [(t["last"]["right"], t["last"]["wrong"], t["last"]["missed"]) for t in trajectories] == [(2, 0, 0), (1, 1, 1)]
     assert [t["first"]["right"] for t in trajectories] == [1, 0] and trajectories[1]["last"]["call"] == 2
@@ -97,7 +97,7 @@ def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side()
     assert report["overall"]["diffusion"]["paired_settled_terminal"]["settled"]["f1"] == 1.
     table = report["overall"]["diffusion"]["trajectories"]["last"]
     assert [row["f1"] for row in table["trajectories"]] == [1., .5] and table["f1_mean"] == .75
-    assert table["rematched_gold_log_p"] == pytest.approx(-.375)
+    assert table["rematched_gold_log_p"] == pytest.approx(-.25)
     json.dumps(_json_value(report), allow_nan=False)
     omit_gold_likelihood(report)
     text = json.dumps(_json_value(report))

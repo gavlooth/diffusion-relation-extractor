@@ -4,9 +4,9 @@ Ports the unit reference of `rust/src/train/production_gold_likelihood.rs`: gold
 the frame's slots by training's own-trajectory placement (`placed_facts`: a slot whose shown values
 agree with a fact keeps one, the others take the uncovered facts in source order). The placement of
 the first frame is held for the fixed-target number; every frame is placed again for the re-matched
-one. The scored event is the union of the fact's exact aliases at one slot, with every other slot
-summed out, under supplied values only: a predicted value stays in the neural state but is not
-hard evidence of the probe.
+one, scoring only the facts that had a slot in the first frame. The scored event is the union of
+the fact's exact aliases at one slot, with every other slot summed out, under supplied values only:
+a predicted value stays in the neural state but is not hard evidence of the probe.
 """
 
 import torch
@@ -21,11 +21,11 @@ from dre.train.targets import gold_facts, placed_facts
 def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None):
     """Per document of `frame` (a `ModelCall`), with `documents` its prepared `Document`s in order:
 
-    - `fixed[d]`, `rematched[d]`: `[facts]` log P of each labelled fact (in source order) at its
-      first-frame slot and at this frame's slot; −inf where the fact has no slot on this frame;
-    - `positions[d]`: this frame's slot of each fact, or None;
+    - `fixed[d]`, `rematched[d]`: `[facts]` log P of each first-frame assigned fact (in source order)
+      at its first-frame slot and at this frame's slot; −inf for an unassigned fact;
+    - `positions[d]`: this frame's slot of each first-frame assigned fact, or None;
     - `fixed_positions[d]`: the positions the fixed number used (`fixed`, or this frame's when None);
-    - `moved`: the facts whose slot differs between the two.
+    - `moved`: the first-frame assigned facts whose slot differs between the two.
 
     `supplied_mentions[d]` are the endpoint pairs a caller supplied (compact coordinates), or None.
     """
@@ -47,6 +47,10 @@ def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None)
         held_positions = positions if fixed is None else fixed[d]
         if len(held_positions) != len(facts):
             raise ValueError("the fixed positions were taken from another document")
+        if fixed is not None:
+            # Later births may cover more facts, but D9 compares the same gold events.
+            positions = [slot if first is not None else None
+                         for first, slot in zip(held_positions, positions, strict=True)]
         queries, addresses = [], []
         for name, slots in (("fixed", held_positions), ("rematched", positions)):
             for index, slot in enumerate(slots):
