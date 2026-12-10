@@ -65,7 +65,8 @@
     "kind": "results",
     "recorded": "2026-12-10",
     "source_commits": {
-      "mechanism": "cb610d49"
+      "mechanism": "cb610d49",
+      "amendment": "ce0c51a4"
     },
     "files": "dgx-christos:~/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact (bin/prod_train sha256 93d15f9b…, run-test0.sh, scan/, inputs/test-0/)",
     "test_0": {
@@ -138,7 +139,112 @@
       ],
       "not_finished": [
         "keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu (still running at the 55-minute limit on 4 cores at low priority)"
-      ]
+      ],
+      "amendment": "fully_labelled_rows_keep_their_scoring_frame_cpu, forward_survivors_beyond_max_slots_are_counted_not_failed_cpu, partial_forward_places_deleted_facts_without_model_births_cpu, partial_own_places_all_facts_after_early_stop_cpu, partial_spares_are_marginalized_cpu: 5 passed (761 s)"
+    },
+    "test_0_after_amendment": {
+      "verdict": "SURVIVES",
+      "entry_commit": "050ad042",
+      "admission_failures": 0,
+      "rule": "No row dropped; every labelled fact of a partial row that fits in max_slots placed; update seconds within the spread of the hardest batches (22.9 s) and peak under 80 GB.",
+      "change_build": {
+        "prod_train_sha256": "b2e51b29d8ca818095326eca01c9f36d975fd2d6c5328cf49f70fbadbe8335a8"
+      },
+      "batches": {
+        "facts": {
+          "present_build": {
+            "seconds": 48.11,
+            "peak_bytes": 28213865984,
+            "assigned_facts": 1695,
+            "target_variables": 4075
+          },
+          "change": {
+            "seconds": 49.1,
+            "added_seconds": 0.99,
+            "peak_bytes": 38551776256,
+            "partial_labelled_facts": 15922,
+            "partial_placed_facts": 2816,
+            "partial_appended_slots": 1121,
+            "partial_rows_over_capacity": 11,
+            "partial_facts_beyond_capacity": 13106,
+            "target_variables": 9680,
+            "query_rows": 2816
+          }
+        },
+        "tokens": {
+          "present_build": {
+            "seconds": 23.56,
+            "peak_bytes": 28100936192
+          },
+          "change": {
+            "seconds": 23.27,
+            "added_seconds": -0.29,
+            "peak_bytes": 28100936192,
+            "partial_placed_facts": 2,
+            "partial_appended_slots": 0
+          }
+        }
+      },
+      "reading": "With the amendment the over-capacity rows train on 256 slots each: placed facts on the facts batch rise from 1,695 to 2,816 (all 11 rows full), 13,106 facts stay beyond the slot ceiling and are counted. The update takes 1.0 s more and the peak rises from 28.2 to 38.6 GB, both inside the limits."
     }
+  },
+  {
+    "id": "H173-partly-labelled-documents-keep-every-labelled-fact",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "3d0e8ee77f24ffb1a9e6fff5822cc11e3e503258d6fde43b772bcd8e10b5a5a3",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "050ad04295aaf2de9b48473db4642b38a5868918",
+    "entry_sha256": "6b4b312ec94a50c1386c3d1bb2d51952c440866bdbf3c52af5d6999630b19cc9",
+    "report_inventory": {
+      "control": {
+        "sha256": "862039c589668bfd7d45fa48e6b7b4132554d8cdd48807d5fce2ab7658cbb27b",
+        "evaluator_sha256": "660b0db3740192eda57d830a0b5d90a99c0f5ad7f98abb0dd0aa7d834e8e3d8e",
+        "model_sha256": "5323042f903c907739d7f585f1eb4bb4981a1625ee928f8415b281b7d3ea114d",
+        "cohort_sha256": "3d0e8ee77f24ffb1a9e6fff5822cc11e3e503258d6fde43b772bcd8e10b5a5a3"
+      },
+      "treatment": {
+        "sha256": "a628edd0373e00b6bca1d7b6ab882bebf9542c0571b74db3a72fd469f27eb111",
+        "evaluator_sha256": "b2e51b29d8ca818095326eca01c9f36d975fd2d6c5328cf49f70fbadbe8335a8",
+        "model_sha256": "5323042f903c907739d7f585f1eb4bb4981a1625ee928f8415b281b7d3ea114d",
+        "cohort_sha256": "3d0e8ee77f24ffb1a9e6fff5822cc11e3e503258d6fde43b772bcd8e10b5a5a3"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-10T02:07:07.896Z"
   }
 ]
