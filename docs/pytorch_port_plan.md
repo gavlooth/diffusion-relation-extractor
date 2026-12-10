@@ -56,7 +56,7 @@ The comparison is made in 64-bit on both sides where the Rust part can run in 64
 | field query | A, then B | design H174 (branch `field-query`): each field vector read at its own scale, plain numbers widened by kind; old layers embedded exactly |
 | two text-reading layers | A | plain cross-attention; the names "sparse" and "Longformer" are dropped. Open point 2 |
 | two graph mixers among slots | A | open point 2 |
-| Grassmann layer among slots | not ported, subject to one measurement | owner, 2026-12-10: "grassman on the head is not mandatory, but if you think it is high ROI we can keep it". Judged low return: its output on live slots is 0.003 to 0.009 in size, its routing weight is 0.066 against 1/16 = 0.0625 for no selection at all, its temperature, step and ridge are within 10% of their starting values at 12424, and its effect on quality was never isolated (H141: not measured). Step 0 measures it before it is dropped |
+| Grassmann layer among slots | not ported | owner, 2026-12-10: "grassman on the head is not mandatory, but if you think it is high ROI we can keep it". Measured on the three documents with its output weights set to zero: per trajectory, last call, F1 0.265 to 0.335 (mean 0.304) against 0.301 to 0.313 (mean 0.306) unchanged; chosen output 23 right and 35 wrong against 26 and 40 (F1 0.319 against 0.342). No difference per trajectory; three right facts fewer in the chosen output, on three documents, in a model trained with the layer. Against that: about 800 lines with matrix solves to port and check, 6.5 s per update when it was added, one non-finite update traced to it. The zeroed copy of 12400 is the reference for the head |
 | pointer head, span prior, span band | A | |
 | circuit: the exact normalised joint over the five fields | A | the largest risk; see "Circuit" |
 | soft-mask strength, circuit gates, forward exposure weight, feedback from earlier calls | A | protected by the source papers and D3, D4 |
@@ -88,7 +88,7 @@ Each step ends with a check that is written down before the step starts.
 
 0. **Reference material from Rust.** The last Rust work. From the build in `rust/`, on CPU:
    - the weights of 12400 written out by name;
-   - one extraction of the three documents from a copy of 12400 whose slot Grassmann output weights are set to zero. If the facts found do not differ beyond the spread between trajectories, the layer is not ported and this run is the reference for the head;
+   - done: one extraction of the three documents from a copy of 12400 whose slot Grassmann output weights are zero (result in the head table). The head, the extraction and the training update are recorded from that copy;
    - for every kind A part, its inputs and outputs on three documents and on the hardest shapes;
    - one full extraction of the three documents with every random draw recorded;
    - the recorded states and the hand-made rules' decisions that the first fits of parts 1 to 5 need;
@@ -145,7 +145,7 @@ GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv
 
 1. **Grassmann.**
    - In the encoder: the paper's layer, or ours.
-   - In the head: dropped unless the step 0 measurement shows it carries quality (see the head table).
+   - In the head: not ported (see the head table).
    - Whether attention leaves the encoder at once, or stays beside Grassmann with a switch for each until a validation row shows what each carries.
    - Whether the 16 summary positions stay when attention leaves. The head's second text-reading layer reads them today.
 2. **The head's text-reading layers and mixers.** The head is two decoder blocks: read the text by cross-attention, attention among the slots of the document, feedforward. They stay. An earlier proposal here to delete the two graph mixers is withdrawn: they hold the head's only feedforward layers and the only way one slot reads one specific other slot.
