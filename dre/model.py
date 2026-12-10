@@ -17,6 +17,7 @@ from dre.circuit.evidence import HIDDEN, ChainEvidence, Point, Points, Values
 from dre.circuit.queries import canonical_marginals, condition_pass, posterior
 from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
 from dre.encoder.rust_weights import tensors_under
+from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey, StateMeasures,
                             count_conditioning, count_scalars, state_measures)
 from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
@@ -26,6 +27,7 @@ from dre.head.pointer import PointerHead, position_features
 from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, encode_relation_definitions
 from dre.head.span import SpanBand, SpanPrior, SpanPriorOutput
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
+from dre.head.stop import TrajectoryStop
 from dre.layout import BatchLayout
 
 
@@ -138,6 +140,8 @@ class RelationExtractor(nn.Module):
         self.same_entity_linker = SameEntityLinker(hidden)
         self.keep = KeepNetwork(hidden)
         self.count = CountNetwork(hidden)
+        self.level_clock = LevelClock(self.document_memory.width)
+        self.trajectory_stop = TrajectoryStop(self.document_memory.width)
 
     @property
     def device(self):
@@ -164,6 +168,7 @@ class RelationExtractor(nn.Module):
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
         initialized.update("count.document_memory." + name for name, _ in self.document_memory.named_parameters())
+        initialized.update(name for name, _ in self.named_parameters() if name.startswith(('level_clock.', 'trajectory_stop.')))
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 
