@@ -1,0 +1,146 @@
+"""Posterior laws, slot queries and draws equal exact enumeration, in 64-bit."""
+
+import math
+
+import pytest
+import torch
+
+from dre.circuit.draws import per_document, sample
+from dre.circuit.evidence import ChainEvidence, Point, Points, Values
+from dre.circuit.oracle import INACTIVE, Toy
+from dre.circuit.queries import (SlotQuery, SlotRoleQuery, condition_pass, marginals, posterior,
+                                 proposal_log_probabilities, role_slot_queries, slot_queries)
+
+from test_log_evidence import conditions
+
+TOLERANCE = 1e-10
+NAMES = ["hidden", "revealed", "empty", "supplied", "negative", "negative fixed ends", "supplied and negative",
+         "slot pairs"]
+
+
+@pytest.mark.parametrize("soft", [False, True])
+@pytest.mark.parametrize("name", NAMES)
+def test_field_laws_equal_enumeration(soft, name):
+    toy = Toy.random(31 + soft, soft=soft)
+    condition = conditions(toy)[name]
+    relation, aliases = toy.marginals(condition)
+    law = posterior(condition_pass(toy.call(), [condition]))
+    assert torch.allclose(law.log_relation[0].exp(), relation, atol=TOLERANCE, rtol=0)
+    for field in range(4):
+        assert torch.allclose(law.log_aliases[field][0].exp(), aliases[field], atol=TOLERANCE, rtol=0)
+    found = marginals(toy.call(), [condition])
+    total = found.relation[0].sum(-1)
+    assert torch.allclose(total, torch.ones_like(total), atol=TOLERANCE, rtol=0)
+    for endpoint in found.endpoints:
+        total = endpoint[0].sum(-1)
+        assert torch.allclose(total, torch.ones_like(total), atol=TOLERANCE, rtol=0)
+
+
+def test_a_legal_value_keeps_its_log_mass_far_below_the_floating_range():
+    toy = Toy.random(41)
+    toy.potentials[1][0, 0] = -900.0  # P(subject start token 0) ~ e^-900, below 64-bit range
+    law = posterior(condition_pass(toy.call(), [ChainEvidence.hidden(2)]))
+    mass = law.log_aliases[0][0, 0, 0, 0].item()
+    assert math.isfinite(mass) and -1000 < mass < -800
+
+
+@pytest.mark.parametrize("name", ["hidden", "negative", "supplied"])
+def test_slot_queries_equal_enumeration(name):
+    toy = Toy.random(53, soft=True)
+    condition = conditions(toy)[name]
+    pass_ = condition_pass(toy.call(), [condition])
+    a, b, none = Point(0, 0), Point(1, 0), Point(toy.tokens - 1, 0)
+    queries = [
+        SlotQuery(1, [Values((2,)), Points((a,)), Points((b, none)), *condition.fields[1][3:]], list(condition.fields[1])),
+        SlotQuery(0, [Values((0,))] + [Values((toy.tokens,))] * 4, list(condition.fields[0])),
+        SlotQuery(0, list(condition.fields[0]), [Values((1,))] + list(condition.fields[0][1:])),
+    ]
+    answers = slot_queries(pass_, 0, queries, queries)
+    for query, log_z, law in zip(queries, answers.log_evidence, answers.relation):
+        evidence, own_condition = condition.copy(), condition.copy()
+        evidence.fields[query.slot] = list(query.evidence)
+        own_condition.fields[query.slot] = list(query.condition)
+        # The query slot's soft evidence follows its own condition; the others follow the pass's.
+        expected = toy.log_mass(evidence, _merged(condition, own_condition, query.slot))
+        assert math.isfinite(expected)
+        assert abs(log_z - expected) < TOLERANCE
+        reference = _relation_law(toy, evidence, _merged(condition, own_condition, query.slot), query.slot)
+        assert max(abs(x - y) for x, y in zip(law, reference)) < TOLERANCE
+    assert abs(answers.log_condition[0] - toy.log_mass(condition, condition)) < TOLERANCE
+
+
+def test_role_slot_queries_equal_enumeration_of_pair_unions():
+    toy = Toy.random(61)
+    condition = ChainEvidence.hidden(2)
+    pass_ = condition_pass(toy.call(), [condition])
+    a, b, c = Point(0, 0), Point(1, 0), Point(1, 1)
+    targets = [SlotRoleQuery(1, 1, ([(a, b), (b, c)], [(c, c)])), SlotRoleQuery(0, 2, ([(a, a), (a, b)], [(b, b), (c, b)]))]
+    answers = role_slot_queries(pass_, 0, targets, [])
+    for target, log_z in zip(targets, answers.log_evidence):
+        facts, masses = toy.joint(condition, condition)
+        keep = torch.tensor([f[0] == target.relation and (f[1], f[2]) in target.pairs[0] and (f[3], f[4]) in target.pairs[1]
+                             for f in facts[target.slot]])
+        masses = masses[:, keep] if target.slot == 1 else masses[keep]
+        assert abs(log_z - math.log(float(masses.sum()))) < TOLERANCE
+
+
+def _merged(condition, own, slot):
+    merged = condition.copy()
+    merged.fields[slot] = list(own.fields[slot])
+    return merged
+
+
+def _relation_law(toy, evidence, condition, slot):
+    facts, masses = toy.joint(evidence, condition)
+    law = [0.0] * toy.relations
+    slot_masses = masses.sum(1 - slot) if toy.slots == 2 else masses
+    for fact, mass in zip(facts[slot], slot_masses / slot_masses.sum()):
+        law[fact[0]] += float(mass)
+    return law
+
+
+@pytest.mark.parametrize("name", ["hidden", "revealed", "supplied and negative"])
+def test_draws_follow_the_exact_law(name):
+    """Every fact sequence's draw frequency matches its probability within 5 standard errors."""
+    toy = Toy.random(71, soft=True, tokens=2, bytes_=2)
+    condition = conditions(toy)[name] if name != "revealed" else _revealed_small(toy)
+    pass_ = condition_pass(toy.call(), [condition])
+    facts, probabilities = toy.law(condition)
+    draws = 4000
+    generator = torch.Generator().manual_seed(5)
+    counts = {}
+    for _ in range(draws):
+        uniforms = torch.rand(per_document(2), generator=generator, dtype=torch.float64).tolist()
+        drawn = sample(pass_, [uniforms])[0]
+        key = tuple(_fact(toy, drawn, q) for q in range(2))
+        counts[key] = counts.get(key, 0) + 1
+    index = {key: i for i, key in enumerate(_keys(facts))}
+    flat = probabilities.reshape(-1)
+    assert set(counts) <= set(index)
+    for key, i in index.items():
+        p = float(flat[i])
+        spread = math.sqrt(max(p * (1 - p), 1e-12) / draws)
+        assert abs(counts.get(key, 0) / draws - p) < 5 * spread + 1e-3
+    law = posterior(pass_)
+    scores = proposal_log_probabilities(pass_, law, [drawn], [[(q, f) for q in range(2) for f in range(5)]])
+    for q in range(2):
+        assert scores[0][q][0] == pytest.approx(float(law.log_relation[0, q, drawn.facts[q][0]]), abs=TOLERANCE)
+
+
+def _revealed_small(toy):
+    condition = ChainEvidence.hidden(2)
+    condition.fields[0][0] = Values((1,))
+    condition.fields[0][1] = Points((Point(0, 0),))
+    return condition
+
+
+def _fact(toy, drawn, q):
+    fact = drawn.facts[q]
+    if fact[1] == toy.tokens:
+        return (fact[0], INACTIVE, INACTIVE, INACTIVE, INACTIVE)
+    return (fact[0], *drawn.endpoints[q])
+
+
+def _keys(facts):
+    import itertools
+    return list(itertools.product(*facts))
