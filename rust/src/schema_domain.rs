@@ -23,7 +23,7 @@ pub struct OutputSchemaConfig {
 }
 
 static NATIVE_PROPERTIES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    let value: serde_json::Value = serde_json::from_str(include_str!("../data/ontology_constraints/manifest.json"))
+    let value: serde_json::Value = serde_json::from_str(include_str!("../../data/ontology_constraints/manifest.json"))
         .expect("frozen relation metadata");
     let mut properties = BTreeMap::new();
     for source in value["label_properties"].as_object().expect("native source metadata").values() {

@@ -71,10 +71,14 @@ pub struct ProductionOptions {
     pub profile_phase_sync:bool,
     pub trial:bool,pub throughput_only:bool,pub retry_nonfinite_gradient_once:bool,
 }
+/// The repository root, parent of the Rust tree `rust/`. The defaults name its `data/`, `models/` and `runs/`,
+/// so a binary started from the repository root or from `rust/` finds the same files.
+const REPOSITORY_ROOT:&str=concat!(env!("CARGO_MANIFEST_DIR"),"/..");
 impl Default for ProductionOptions {
     fn default()->Self {
-        Self {prepared_root:PathBuf::from("data/relations/prepared"),checked_root:PathBuf::from("data/relations/checked"),
-            tokenizer:PathBuf::from("models/tokenizer/tokenizer.json"),output:PathBuf::from("runs/triplet"),
+        let root=Path::new(REPOSITORY_ROOT);
+        Self {prepared_root:root.join("data/relations/prepared"),checked_root:root.join("data/relations/checked"),
+            tokenizer:root.join("models/tokenizer/tokenizer.json"),output:root.join("runs/triplet"),
             checked_training_negatives:None,
             trusted_inventory:None,trusted_inventory_sha256:None,max_slots:None,max_calls:None,
             exposure_own_probability:REGISTERED_OWN_PROBABILITY,exposure_warmup_start_step:0,exposure_warmup_updates:0,

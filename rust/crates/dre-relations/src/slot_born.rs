@@ -560,7 +560,7 @@ mod tests {
     /// the H070 masses), on the grid experiments/tools/h112/fixture.mjs writes.
     #[test]
     fn level_conditioned_baseline_equals_the_reference() {
-        let fixture:serde_json::Value=serde_json::from_str(include_str!("../../../experiments/tools/h112/baseline-fixture.json")).unwrap();
+        let fixture:serde_json::Value=serde_json::from_str(include_str!("../../../../experiments/tools/h112/baseline-fixture.json")).unwrap();
         let cases=fixture["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
         // Recover the archived mean and dispersion from two consecutive weight ratios at t=1, n=0.

@@ -21,9 +21,9 @@ impl PreparedOntology {
     }
 }
 pub fn builtin_constraint_specs()->Vec<OntologyConstraints> {
-    [include_str!("../data/ontology_constraints/sredfm.json"),include_str!("../data/ontology_constraints/redfm.json"),
-        include_str!("../data/ontology_constraints/redocred.json"),include_str!("../data/ontology_constraints/webred.json"),
-        include_str!("../data/ontology_constraints/klue.json")].iter().map(|json|OntologyConstraints::from_json(json).expect("pinned ontology constraints")).collect()
+    [include_str!("../../data/ontology_constraints/sredfm.json"),include_str!("../../data/ontology_constraints/redfm.json"),
+        include_str!("../../data/ontology_constraints/redocred.json"),include_str!("../../data/ontology_constraints/webred.json"),
+        include_str!("../../data/ontology_constraints/klue.json")].iter().map(|json|OntologyConstraints::from_json(json).expect("pinned ontology constraints")).collect()
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct DocumentConstraintReport {pub row:usize,pub document:usize,#[serde(flatten)]pub report:ConstraintReport}

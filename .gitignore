@@ -1,4 +1,4 @@
-/target
+/rust/target
 /runs
 /data/llm_eval/batches/
 /data/llm_eval/verdicts/

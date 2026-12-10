@@ -33,7 +33,7 @@ struct CanonicalInventory {
 }
 
 static INVENTORY: LazyLock<CanonicalInventory> = LazyLock::new(|| {
-    let inventory: CanonicalInventory = serde_json::from_str(include_str!("../data/ontology_constraints/canonical_relations.json"))
+    let inventory: CanonicalInventory = serde_json::from_str(include_str!("../../data/ontology_constraints/canonical_relations.json"))
         .expect("tracked canonical metadata");
     assert_eq!(inventory.version, ONTOLOGY_VERSION);
     inventory

@@ -103,7 +103,7 @@ fn request()->ExtractionRequest<'static>{
 
 #[test]
 fn production_tokenizer_covers_are_monotone_and_can_overlap_cpu() {
-    let tokenizer=SentencePieceTokenizer::from_model_bytes(include_bytes!("../../models/tokenizer/tokenizer.model")).unwrap();
+    let tokenizer=SentencePieceTokenizer::from_model_bytes(include_bytes!("../../../models/tokenizer/tokenizer.model")).unwrap();
     for text in ["ab","e\u{301}","\u{fb2a}","\u{344}","\u{f73}","a\u{301}\u{323}"] {
         let tokenized=TokenizedSource::new(&tokenizer,SourceText::new(text)).unwrap();
         let covers=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
