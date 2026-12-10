@@ -97,7 +97,7 @@ Each step ends with a check that is written down before the step starts.
 3. **Encoder, kind A.** One part at a time, smallest first. Check at the end: the three encoder outputs the head reads equal Rust's on 12400.
 4. **Circuit.** In parallel with step 3. Cost timing comes first.
 5. **Head, kind A.** Check: one denoiser call on recorded states equals Rust's.
-6. **Extraction.** Check: the three documents give Rust's facts, with first-call and last-call numbers side by side.
+6. **Extraction.** Check: the three documents give Rust's facts, with first-call and last-call numbers side by side. Then, on the same three documents, one extraction per kind of encoder block with that kind's output switched off, to show how much the trained model leans on each kind (owner, 2026-12-10, on the MLP blocks: "you have to evaluate that").
 7. **Training update.** Check: the loss of the 12436 update equals Rust's, the gradient sizes equal those of the Rust run with in-place writing off, and updates complete on a replay of the hardest batches. Seconds per update and peak memory are written beside the Rust build's 55 to 60 s.
 8. **The changes, one at a time.** Each is its own ledger entry with one critic pass and its cost timed first:
    1. Grassmann in the encoder (after open point 1 is settled).
@@ -131,8 +131,8 @@ Owner, 2026-12-10: "the encoder, the way i read it needs the kronlstm+hola + gra
 | attention | 1 local and 4 local with summary positions | "maybe some suitable sparse attention" |
 | stream mixer (oHC) | around every block | yes |
 | grouped read and write (GHC) | none | to be added |
-| n-gram memory | 3 blocks | not named; kept until the owner says otherwise |
-| MLP | 4 blocks | not named; kept until the owner says otherwise |
+| n-gram memory | 3 blocks | yes (owner, 2026-12-10: "the lngram is in my list") |
+| MLP | 4 blocks | "for sure the feedforward was nessesary i think, but you have to evaluate that"; kept, measured at step 6 |
 
 GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv:2611.31350v1 (23 Nov 2026), §4.1 Eq. (5) to (8), §4.4 Eq. (9) and (11).
 - Today every block reads one mixture of the four streams and writes one output, scaled per stream. With GHC a block is split into `r` groups along its heads or channels; each group reads its own mixture of the streams, and each stream combines the group outputs with its own weights. The block's inner width and its work stay the same.
