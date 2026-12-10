@@ -143,3 +143,44 @@ def test_tuple_exclusions_never_subtract_mass():
     evidence.slot_absent = [[TupleSet((1, 2), pairs, pairs)], []]
     log_z = toy.call().log_evidence([evidence]).item()
     assert abs(log_z - toy.log_mass(evidence, evidence)) < 1e-10
+
+
+@pytest.mark.parametrize("workspace", [1, 1 << 30])
+@pytest.mark.parametrize("name", ["supplied and negative", "slot pairs", "negative fixed ends"])
+def test_recomputed_program_likelihood_and_gradients_equal_retained_parts(workspace, name):
+    """Splitting document-slots across tiles preserves shared rows, empty arms and byte gradients."""
+    first, second = shared_toys()
+    call = batch([first, second], 2)
+    tensors = []
+
+    def attached(value):
+        if isinstance(value, torch.Tensor) and value.is_floating_point():
+            tensor = value.detach().clone().requires_grad_()
+            tensors.append(tensor)
+            return tensor
+        if isinstance(value, list):
+            return [attached(part) for part in value]
+        return value
+
+    call = ChainCall(**{key: attached(value) for key, value in call.__dict__.items()})
+    call.program_workspace_bytes = workspace
+    condition = [conditions(first)[name], one_slot(conditions(second)["supplied and negative"])]
+    target = [conditions(first)["revealed"], ChainEvidence.hidden(1)]
+    from dre.circuit.evidence import conjunction
+    joint = [conjunction(t, c) for t, c in zip(target, condition)]
+    conditioned = call.conditioned(condition, fixed_without_gradient=True)
+    transfer = call.transfer()
+    norms = call.normalisers(transfer)
+
+    def retained(event):
+        inputs = call.inputs(event, conditioned, transfer, norms)
+        return call.forward(inputs, transfer, norms).log_evidence
+
+    expected = retained(condition) - retained(joint)
+    actual = call.event_nll(target, condition)
+    torch.testing.assert_close(actual, expected, atol=1e-11, rtol=1e-11)
+    expected_grad = torch.autograd.grad(expected.sum(), tensors, retain_graph=True,
+                                        allow_unused=True, materialize_grads=True)
+    actual_grad = torch.autograd.grad(actual.sum(), tensors, allow_unused=True, materialize_grads=True)
+    for actual, expected in zip(actual_grad, expected_grad):
+        torch.testing.assert_close(actual, expected, atol=1e-11, rtol=1e-11)

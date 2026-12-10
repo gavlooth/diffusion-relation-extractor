@@ -1,6 +1,6 @@
 # The circuit in Python
 
-`dre/circuit/` holds the circuit: the exact normalised joint over the five fields of every slot of a document (relation, subject start, subject end, object start, object end) with local EMPTY. It is the only source of the model's output (D8 of `soft_diffusion.md`). The mathematics is Codpula (S2: Eq. (7), (9), (10), (11), App. E) with the task adaptations listed in `soft_diffusion.md`. The Rust build (`rust/crates/dre-relations/src/chain_*.rs`) is the reference for what is computed. Its kernels, tiling and rounding are not ported.
+`dre/circuit/` holds the circuit: the exact normalised joint over the five fields of every slot of a document (relation, subject start, subject end, object start, object end) with local EMPTY. It is the only source of the model's output (D8 of `soft_diffusion.md`). The mathematics is Codpula (S2: Eq. (7), (9), (10), (11), App. E) with the task adaptations listed in `soft_diffusion.md`. The Rust build (`rust/crates/dre-relations/src/chain_*.rs`) is the reference for what is computed. Its custom kernels and rounding are not ported; likelihood program emissions use ordinary PyTorch operations with budget-derived checkpoint tiles.
 
 This note gives each formula in the order it is computed, with the Rust file and line it comes from. Lines refer to commit `6615a5eb`.
 
@@ -128,11 +128,11 @@ From `~/dre-scratch/experiments/slot-born-v28-h172/options.json` and the snapsho
 
 The first version took 3.4 s backward on the slot-bound shape: indexing each slot out of `[D, Q, ...]` in the chain loop makes the backward write a full-size zero tensor per slot. Taking the slots apart once (`unbind`) removed it. A gate normaliser formed as `[D, Q, 5, S, G]` took 5.4 GB; a log product per group removed it.
 
-### The implementation (`python -m dre.circuit.timing`, GB10, FP32)
+### Historical synthetic stress input (GB10, FP32)
 
-One training call: event likelihood (two log normalisers, 64 gold facts with a third of their fields revealed, 32 known-false tuple sets per document), forward and backward; the posterior laws of the condition; one exact draw.
+The original harness used two log normalisers, 64 gold facts with a third of their fields revealed, and 32 random mutually distinct known-false sets per document. It incorrectly put those sets on the condition as well as the clean target, forcing exclusion programs into **both** partitions. This is not how the trainer builds its likelihood. The posterior and draw columns used conditions without those exclusions.
 
-Measured 2026-12-10, each job capped (`systemd-run --scope -p MemoryMax=60G -p MemorySwapMax=0`, `set_per_process_memory_fraction(0.45)`), shapes grown from a quarter-size call. The likelihood rows hold every slot as a program slot, because each document carries 32 random, mutually distinct known-false tuple sets; that is harsher than a typical training batch and is the cost driver.
+Measured 2026-12-10, with `MemoryMax=60G`, `MemorySwapMax=0` and `set_per_process_memory_fraction(0.45)`. Memory in this historical table is the increment above each operation's starting allocation, not the total peak reported below.
 
 | shape | likelihood forward | likelihood backward | posterior laws | one draw |
 |---|---|---|---|---|
@@ -141,13 +141,84 @@ Measured 2026-12-10, each job capped (`systemd-run --scope -p MemoryMax=60G -p M
 | two documents of 4096 tokens | 8.82 s, 14.0 GiB | 10.45 s, 1.7 GiB | 1.74 s, 4.4 GiB | 5.38 s |
 | 32 documents of 256 tokens (8192 slots) | does not fit: out of memory at the 54.8 GiB ceiling, in a grouped product of the likelihood | | | |
 
-The plain chain costs what the planned contraction measured (0.2 to 0.4 s per log normaliser); the rest is the exclusion programs. Every program entry is a row of the grouped product, and the slot-bound shape has hundreds of thousands of entries whose `[E, S]` leaves are kept for the backward pass. The Rust kernel contracts the same rows, but streams them in tiles of 2^26 elements and keeps only the messages (`chain_gated.rs:20`, `chain_likelihood.rs:148`), with a hand-written backward. Here the arm products are checkpointed per tile, but the program leaves, tails and their gathers are kept. Not yet fixed: either checkpoint the whole program emission per tile of entries, or measure the number of distinct exclusion patterns per slot on the real hardest batches first (the random sets here are all distinct). Python-side cost (evidence masks and program building on the host) is part of these seconds.
+The plain chain costs what the planned contraction measured; the synthetic exclusion programs caused the additional cost. Rust streams the program rows in tiles with a hand-written backward (`chain_gated.rs:20`, `chain_likelihood.rs:148`). The Python likelihood now checkpoints the **whole program emission**, including entry leaves, tails, gate gathers and the sum of disjoint rows. Each tile returns only the positive mass of its document-slots. Identical leaf specifications and role-entry pairs at a document-slot share their contraction. A normalized byte law contributes exactly one at a supported token, so exclusions recompute only the tokens containing excluded bytes rather than constructing a dense byte law.
+
+`ChainCall.program_workspace_bytes` gives the tile's temporary workspace budget. Without it, the call uses half the available process/device memory (including reusable allocator memory and respecting PyTorch's per-process ceiling). The entry/state/group/value sizes determine the number of complete document-slot programs in a tile; one document-slot is the smallest tile. The estimate is conservative, not a hard allocator limit. Posterior queries and draws still retain the parts they actually need.
+
+### What the trainer actually requests
+
+The inventory reader is `python -m dre.circuit.timing --hardest ~/dre-scratch/experiments/slot-born-v28-h172 --inventory-only`. It uses `dre.data.hardest` for the facts/tokens/spans replay files and restores the recorded loader state for `d32-exclusions`, exactly as `tests/dre/data/test_data_rust_records.py` does. These definitions are read-only.
+
+Code facts, from `rust/src/train/production_triplet.rs`:
+
+- `absent_sets` and `disjoint_absence` (223–267, 202–219): KLUE judges other predicates on its annotated pair; WebRED contributes only explicitly rejected candidate predicates. Only unambiguous entity mentions enter the negatives. Exact raw span aliases are unioned, labelled positive products removed, and each remaining `(relation, subject alias)` gets its object-alias set. Checked REDFM/SREDFM assertions would join here (`checked_training_negatives.rs:78–169`), but this run's options load no checked-negative file.
+- `content_target` (1374–1415, called at 2097): negatives are attached to the **clean target only**, never its condition. Unknown unmatched slots remain marginalized on partial records.
+- `cartesian_endpoints` (1359–1363) and `content_target` (1391–1408): Cartesian role aliases use separate endpoint field sets; only a non-Cartesian alias inventory creates a per-slot role-pair list. The auxiliary targets in `production_head_targets.rs` do not supply extra circuit exclusion sets.
+- Training supplies no entity inventory or fixed user fields (`production_triplet.rs:1689–1715`, `supplied_condition`); supplied-mention counts are therefore zero.
+
+The tables count the largest legal clean target at **256 slots per document**, with every conditioning field hidden. Revealing fields can only prune these programs. They are real source inventories and exact compiled counts, not a reconstruction of unrecorded neural trajectory placements. Facts beyond the slot capacity are treated as the Rust target treats them; all labelled products, including those beyond capacity, are removed from negative sets.
+
+“Exclusion patterns” groups relations with the same subject→object exclusion map (`exclusion_groups`). “Distinct role patterns” counts unique non-Cartesian pair lists within each document. “Program slots” below counts **document-slot cells**, summed over the call, not the widest slot axis.
+
+| hardest definition | documents / tokens | negative sets per document, total | exclusion patterns per document, total | role lists / pair entries, total | distinct role patterns per document, total | program cells / rows | relation / subject / object entries |
+|---|---|---|---|---|---|---|---|
+| d32-exclusions | 36 / 7,987 | 0–112, **392** | 0–1, **5** | 68 / 472 | 0–4, **18** | 1,334 / 3,884 | 72,734 / 8,234 / 6,823 |
+| facts | 11 / 8,157 | 0, 0 | 0, 0 | 0 / 0 | 0, 0 | 0 / 0 | 0 / 0 / 0 |
+| tokens | 2 / 8,143 | 0, 0 | 0, 0 | 0 / 0 | 0, 0 | 0 / 0 | 0 / 0 / 0 |
+| spans | 3 / 8,192 | 0, 0 | 0, 0 | 0 / 0 | 0, 0 | 0 / 0 | 0 / 0 / 0 |
+
+Nonzero documents of `d32-exclusions` (all other documents have zero entries and zero program cells; supplied mentions are zero in every row):
+
+| document | negative sets / patterns | role lists / pairs / distinct patterns | program cells | relation / subject / object entries |
+|---|---|---|---|---|
+| Florentine military reforms | 0 / 0 | 5 / 36 / 2 | 3 | 3 / 13 / 24 |
+| train:64179 | 0 / 0 | 1 / 16 / 1 | 1 | 1 / 16 / 1 |
+| Elena Carter Richardson | 0 / 0 | 7 / 70 / 1 | 7 | 7 / 70 / 7 |
+| klue-re-v1_train_28442 | 56 / 1 | 0 / 0 / 0 | 256 | 14,536 / 1,276 / 1,276 |
+| Morris Sadek | 0 / 0 | 3 / 18 / 2 | 3 | 3 / 3 / 18 |
+| klue-re-v1_train_28469 | 112 / 1 | 0 / 0 / 0 | 256 | 14,536 / 2,041 / 1,021 |
+| Richard Collins (actor) | 0 / 0 | 20 / 108 / 4 | 15 | 15 / 69 / 49 |
+| klue-re-v1_train_28490 | 56 / 1 | 0 / 0 / 0 | 256 | 14,536 / 1,276 / 1,276 |
+| Stephen Boreham | 0 / 0 | 4 / 16 / 2 | 4 | 4 / 7 / 13 |
+| klue-re-v1_train_28499 | 112 / 1 | 0 / 0 / 0 | 256 | 14,536 / 2,041 / 1,276 |
+| klue-re-v1_train_28508 | 56 / 1 | 0 / 0 / 0 | 256 | 14,536 / 1,276 / 1,786 |
+| Dormont, Pennsylvania | 0 / 0 | 13 / 100 / 2 | 12 | 12 / 81 / 30 |
+| Frederik Van Lierde | 0 / 0 | 15 / 108 / 4 | 9 | 9 / 65 / 46 |
+
+The 32×256-slot timing takes the first 32 documents of that definition: 392 negative sets, five exclusion patterns, 53 role lists with 364 pair entries, 1,325 program cells and 72,725 / 8,169 / 6,777 segment entries. This is not 8,192 independently different exclusion programs.
+
+### Real-count likelihood before and after (GB10, FP32)
+
+`python -m dre.circuit.timing --hardest ~/dre-scratch/experiments/slot-born-v28-h172 --shapes "small check" "one document of 4096 tokens" "two documents of 4096 tokens" "32 documents of 256 tokens" hardest --repeats 2`
+
+Before is commit `786c40a5`, using the same real-inventory timing harness as after. Every shape completes, including every microbatch in every hardest definition; no document is dropped. All rows reserve 256 slots per document except the 64-slot small check. Token padding and legal UTF-8 endpoint bytes are those of the source records. Potentials, tables, gates and canonical factors are random tensors at the trained dimensions, not model outputs.
+
+Each cell is **seconds / total allocated peak GiB**, not additional workspace. These are the second of two repeats, synchronized around forward and backward separately, including host evidence/program construction. Jobs hold `/tmp/dre-gpu.lock`, use `MemoryMax=40G`, `MemorySwapMax=0`, `OMP_NUM_THREADS=2`, and a PyTorch per-process fraction of **0.3**. The first, small shape runs before larger ones. The full final sweep's 24 forward/backward pairs took **83.76 synchronized operation seconds**, including host work; this is not a hardware GPU-utilization counter.
+
+| shape (`documents × endpoint values`, excluding NONE in the name) | before forward | before backward | after forward | after backward |
+|---|---|---|---|---|
+| small check: 1 × 1,024 tokens, 64 slots | 0.18 / 0.68 | 0.22 / 0.56 | 0.24 / 0.68 | 0.18 / 0.56 |
+| 1 × 4,096 tokens | 0.63 / 1.90 | 1.01 / 1.87 | 0.63 / 1.90 | 0.98 / 1.87 |
+| 2 × 4,096 tokens | 0.82 / 3.71 | 1.36 / 3.63 | 0.80 / 3.71 | 1.34 / 3.63 |
+| 32 × 256 tokens | 4.82 / 17.61 | 4.93 / 14.74 | 4.69 / 17.61 | 6.32 / 13.79 |
+| d32-exclusions microbatch 0: 32 × 251 tokens | 4.42 / 15.78 | 4.72 / 13.85 | 4.31 / 15.78 | 5.66 / 12.54 |
+| d32-exclusions microbatch 1: 4 × 196 tokens | 1.22 / 4.23 | 1.29 / 3.33 | 1.10 / 4.23 | 1.59 / 3.08 |
+| facts microbatch 0: 8 × 892 tokens | 1.32 / 4.84 | 1.55 / 5.12 | 1.42 / 4.84 | 1.58 / 5.11 |
+| facts microbatch 1: 2 × 667 tokens | 0.69 / 1.12 | 0.88 / 1.20 | 0.78 / 1.12 | 0.91 / 1.20 |
+| facts microbatch 2: 1 × 472 tokens | 0.67 / 0.53 | 0.76 / 0.58 | 0.56 / 0.54 | 0.79 / 0.58 |
+| tokens microbatch 0: 2 × 4,072 tokens | 0.92 / 3.69 | 1.35 / 3.61 | 0.81 / 3.69 | 1.37 / 3.61 |
+| spans microbatch 0: 2 × 4,072 tokens | 0.81 / 3.69 | 1.35 / 3.61 | 0.81 / 3.69 | 1.38 / 3.61 |
+| spans microbatch 1: 1 × 49 tokens | 0.51 / 0.36 | 0.75 / 0.41 | 0.61 / 0.36 | 0.78 / 0.41 |
+
+The important correction is the workload: the real-count original already fits, unlike the historical random-set stress input. Checkpointing reduces the 32×256 backward peak by **0.95 GiB**, at **28% more backward time**; the forward peak and full-call peak stay unchanged. These measurements do not establish a forward speed gain. This is a memory-for-recomputation trade, not a faster trainer. They measure the two-partition event likelihood, not an entire training update, its optional forward-hidden extra objective, posterior query or draw.
+
+The unchanged enumeration and gradient checks, plus six retained-parts versus recomputed-parts comparisons, finish with `62 passed in 36.33s` on dgx. No new mathematical or paper deviation is introduced by this rearrangement.
 
 ## Where the port interprets or departs
 
 - **Surrogate gradient, kept.** `event_nll` passes no gradient into the potentials and byte laws of fields revealed in the condition (`chain_likelihood.rs:69`, "Revealed fields carry no potential gradient (S2 A.1)"; `swept_derivatives`). The value is unchanged; the gradient there is not the derivative. Implemented by detaching those entries; tested against that definition.
 - **Range repair, kept as mathematics.** A log product recomputes as an exact log-sum-exp every output whose shifted mass is at or below `V · tiny / eps` (`chain_log_product.rs:1-24`), so posteriors keep log masses far below the floating range. The Rust shift by the gate's row maximum is not reproduced (it cancels exactly).
-- **Not ported:** `ordered_endpoints` (no production caller); the power-of-two batching of slot queries and every tiling; `span_band.rs`, `span_prior.rs`, `document_product.rs` (head parts that produce the endpoint potentials), `relation_domains.rs` (the head's masking of the relation potential), `factor_constraints.rs` (extraction's ontology rules). They produce or check the circuit's inputs; their port belongs to the head and extraction.
+- **Not ported:** `ordered_endpoints` (no production caller); the power-of-two batching of slot queries and Rust's fixed kernel tiles; `span_band.rs`, `span_prior.rs`, `document_product.rs` (head parts that produce the endpoint potentials), `relation_domains.rs` (the head's masking of the relation potential), `factor_constraints.rs` (extraction's ontology rules). They produce or check the circuit's inputs; their port belongs to the head and extraction.
 - **Coordinates.** The call works in each document's compact axis; `circuit.compact_evidence`, `to_rows` and `endpoints_to_rows` translate. Canonical laws and proposal events use the boundary map `[D, V, C]` instead of the Rust `FieldReference` and token byte offsets; the grouping is the same.
 - **Draws.** The values are read in the call's precision (Rust reads 32-bit values into 64-bit host numbers), so a uniform within rounding of a class boundary may pick the neighbour.
 - **Rust kernels against the plain formula** (from reading the code; the recorded calls are a sanity check only, see the report): every kernel computes its stated formula. The departures are numerical (range repair, gate row shift, tiling), except the surrogate gradient above, which is kept on purpose.
@@ -156,5 +227,6 @@ The plain chain costs what the planned contraction measured (0.2 to 0.4 s per lo
 
 - Exact enumeration in 64-bit (`dre/circuit/oracle.py`, port of `chain_oracle.rs` `Toy`/`RawToy` with every evidence kind): log evidence, event likelihood with partial labels, probabilities summing to one over the legal facts, posterior relation and alias laws, slot and role queries, draw frequencies, Eq. (9) flows.
 - `assert_gradients` on every input of the call and of the module (head outputs, encoder values, slot features), with two documents in one row and padding.
+- Recomputed likelihoods and gradients equal retained program parts in 64-bit, both with one-document-slot tiles and with a shared tile, including repeated aliases, pair lists, impossible arms and partly revealed endpoint sets.
 - Packing: documents in one row equal the same documents in separate rows; values at padding change nothing.
 - Snapshot 12400 loads by name with every shape checked (`@pytest.mark.reference`).
