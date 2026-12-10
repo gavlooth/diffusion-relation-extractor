@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 
 import pytest
+import sentencepiece
 
 from dre.data.documents import DocumentPreparer, TrustedFacts, batch_identity, native_label_indices
 from dre.data.hardest import read_batch_file, read_documents
@@ -137,6 +138,8 @@ TOKENS_CASE = reference_dir() / "cases/data/tokens.safetensors"
 
 
 @pytest.mark.skipif(not TOKENS_CASE.exists(), reason=f"recorded case not present at {TOKENS_CASE}")
+@pytest.mark.skipif(sentencepiece.__version__ != "0.2.1",
+                    reason="ids are compared with the pinned SentencePiece 0.2.1; 0.2.3 splits 32-bit score ties differently")
 def test_token_ids_equal_the_rust_tokenizer_on_every_recorded_document():
     """`cases/data/tokens`: the Rust `TokenizedSource` ids of the first lines of every prepared training file."""
     tensors, settings = case("data", "tokens")

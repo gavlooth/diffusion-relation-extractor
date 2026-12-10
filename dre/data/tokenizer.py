@@ -11,11 +11,12 @@ Mirrors `rust/crates/dre-text/src/tokenizer_sentencepiece.rs` and `rust/src/text
   raw source bytes through the NFC alignment map;
 - the model is accepted only when its sha256, vocabulary sha256, size and special tokens equal the
   `tokenizer.json` beside it;
-- SentencePiece is the version the Rust build vendors, 0.2.1. In 0.2.1 the unigram search (`EncodeOptimized`,
-  `src/unigram_model.cc`) adds a piece score to the path score in 64 bits (the score is the `double` of
-  `IsUserDefined ? length * max_score_ - 0.1 : score`) and compares it with the stored 32-bit path score; 0.2.3
-  adds and compares in 32 bits. Two segmentations whose 32-bit path scores tie then split differently (`CCC`:
-  0.2.1 gives `CC C`, 0.2.3 `C CC`; 1 of the 1960 documents of `cases/data/tokens`).
+- the project pins SentencePiece 0.2.1, the release the Rust build vendors. In 0.2.1 the unigram search
+  (`EncodeOptimized`, `src/unigram_model.cc`) adds a piece score to the path score in 64 bits (the score is the
+  `double` of `IsUserDefined ? length * max_score_ - 0.1 : score`) and compares it with the stored 32-bit path
+  score; 0.2.3 adds and compares in 32 bits. Two segmentations whose 32-bit path scores tie then split
+  differently (`CCC`: 0.2.1 gives `CC C`, 0.2.3 `C CC`; 1 of the 1960 documents of `cases/data/tokens`). Either
+  release tokenizes correctly; only 0.2.1 gives the Rust build's ids in such ties.
 """
 
 import hashlib
@@ -28,8 +29,6 @@ import sentencepiece
 
 from dre.data.nfc import NormalizedText, normalize
 
-#: The SentencePiece release the Rust build vendors (`sentencepiece-sys` 0.14.0).
-SENTENCEPIECE_VERSION = "0.2.1"
 _WHITESPACE_PIECE = "\u2581"
 # `ModelProto.SentencePiece.Type` values, as written into the vocabulary checksum.
 _NORMAL, _UNKNOWN, _CONTROL, _UNUSED, _BYTE = 1, 2, 3, 5, 6
@@ -114,11 +113,6 @@ class Tokenizer:
         model_sha256 = hashlib.sha256(model_bytes).hexdigest()
         if model_sha256 != config["model_sha256"]:
             raise ValueError(f"model sha256 mismatch: config {config['model_sha256']}, model {model_sha256}")
-        if sentencepiece.__version__ != SENTENCEPIECE_VERSION:
-            raise RuntimeError(
-                f"sentencepiece {sentencepiece.__version__} is installed; the Rust build's token ids need "
-                f"{SENTENCEPIECE_VERSION}, whose unigram search breaks ties differently"
-            )
         self.processor = sentencepiece.SentencePieceProcessor(model_proto=model_bytes)
         size = self.processor.get_piece_size()
         if size != config["vocab_size"]:
