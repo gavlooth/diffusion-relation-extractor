@@ -109,17 +109,21 @@ def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unc
 def test_each_output_score_is_the_same_circuits_exact_fact_probability():
     model, process = small_process(7)
     process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
-    # Supply a grounded complete positive fact so the output event is certain on this condition.
-    process.state = FieldState(torch.tensor([[[1, 0, 1, 2, 3]]]), torch.ones(1, 1, 5, dtype=torch.bool))
+    # Exact mentions still leave two possible positive relations, so the score is not a constant one.
+    supplied = torch.tensor([[[False, True, True, True, True]]])
+    process.state = FieldState(torch.tensor([[[-1, 0, 1, 2, 3]]]), supplied)
     with torch.no_grad():
         prepared = process.prepare_call()
         process.accepted_revisions = [0]
         frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
         result = process.refine(frame, prepared)[0]
         pass_ = frame.field_laws()[0]
-        query = SlotQuery(0, frame.evidence()[0].fields[0], frame.evidence()[0].fields[0])
+        target = [Values((result.drawn[0][0],)), *frame.evidence()[0].fields[0][1:]]
+        query = SlotQuery(0, target, frame.evidence()[0].fields[0])
         log = slot_queries(pass_, 0, [query], []).log_evidence[0] - float(pass_.forward.log_evidence[0])
-    assert result.drawn == [[1, 0, 1, 2, 3]]
+    assert result.drawn[0][0] in (1, 2)
+    assert result.drawn[0][1:] == [0, 1, 2, 3]
+    assert 0 < result.scores[0] < 1
     assert result.scores[0] == pytest.approx(torch.tensor(log).exp().item())
 
 
@@ -162,6 +166,20 @@ def test_held_circuit_inputs_have_gradients_through_the_joined_model():
         target[0].fields[0][0] = Values((1,))
         return frame.circuit.event_nll(target, frame.evidence())
     assert_gradients(score, torch.randn(3, 4, dtype=torch.float64))
+
+
+def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
+    model, process = small_process(9)
+    process.max_calls = 3
+    with torch.no_grad():
+        process.step()
+        prepared = process.prepare_call()
+        content = process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
+        assert not process.state.soft.present.any()
+        assert not process.state.soft.entropy.any()
+        without = model.denoise(process.encoded, FieldState(process.state.values, process.state.supplied),
+                                process.slots, process.legal)
+    torch.testing.assert_close(content.hidden, without.hidden)
 
 
 @pytest.mark.reference

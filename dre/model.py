@@ -50,6 +50,9 @@ class EncodedSource:
     byte_outside: torch.Tensor
     offset_features: torch.Tensor
     count_pool: torch.Tensor
+    boundary_alias: torch.Tensor
+    boundary_alias_host: list
+    boundary_points: list[dict[int, tuple[Point, ...]]]
 
 
 @dataclass
@@ -70,15 +73,12 @@ class ModelCall:
         """Canonical held values to exact compact circuit events, including all aliases."""
         state = self.state if state is None else state
         support = self.encoded.support
-        alias = support.boundary_alias(self.circuit.classes(1))
         values = state.values.tolist()
         counts = support.boundary_counts.tolist()
         result = []
         for d, document in enumerate(self.documents):
             own = ChainEvidence.hidden(len(document.slots))
-            points = {}
-            for token, byte in (alias[d] >= 0).nonzero().tolist():
-                points.setdefault(int(alias[d, token, byte]), []).append(Point(token, byte))
+            points = self.encoded.boundary_points[d]
             for k, slot in enumerate(document.slots):
                 for field, value in enumerate(values[document.row][slot]):
                     if value >= 0:
@@ -97,7 +97,7 @@ class ModelCall:
         law = posterior(pass_)
         support, layout = self.encoded.support, self.encoded.layout
         largest = int(support.boundary_counts.max()) + 1
-        canonical = canonical_marginals(law, support.boundary_alias(self.circuit.classes(1)), largest, self.circuit.no_relation)
+        canonical = canonical_marginals(law, self.encoded.boundary_alias, largest, self.circuit.no_relation)
         # The circuit's inactive column is rectangular; the field state uses each document's own ID.
         for d, count in enumerate(support.boundary_counts.tolist()):
             if count + 1 != largest:
@@ -205,8 +205,20 @@ class RelationExtractor(nn.Module):
         for d, (row, first, last) in enumerate(zip(layout.document_rows.tolist(), layout.document_start.tolist(), layout.document_end.tolist())):
             items = torch.cat((h_final[row, first:last + 1], banks.projected_relays[d]), 0).unsqueeze(0)
             pooled.append(self.count.pool(items, torch.ones(items.shape[:2], dtype=torch.bool, device=self.device)))
+        width = max((last - first + 2 for first, last in zip(layout.document_start.tolist(), layout.document_end.tolist())), default=1)
+        alias = support.boundary_alias(width)
+        alias_host = alias.cpu().tolist()
+        boundary_points = []
+        for document in alias_host:
+            points = {}
+            for token, offsets in enumerate(document):
+                for byte, boundary in enumerate(offsets):
+                    if boundary >= 0:
+                        points.setdefault(boundary, []).append(Point(token, byte))
+            boundary_points.append({boundary: tuple(values) for boundary, values in points.items()})
         return EncodedSource(h_early, h_final, relays_final, layout, support, relations, banks,
-                             values, priors, support.byte_outside(layout), offset, torch.cat(pooled))
+                             values, priors, support.byte_outside(layout), offset, torch.cat(pooled),
+                             alias, alias_host, boundary_points)
 
 
     def denoise(self, encoded: EncodedSource, state: FieldState, slots: SlotLayout, relation_legal):
@@ -237,7 +249,7 @@ class RelationExtractor(nn.Module):
             documents.append(ChainDocument(row, first, last, tuple(own)))
         if slots.slot_valid.shape[1]:
             circuit = self.chain_circuit.call(heads, values, encoded.byte_outside, documents, core.slot_vectors,
-                encoded.support.boundary_alias(max(x.length for x in documents) + 1))
+                encoded.boundary_alias)
         else:
             d, width, c = len(documents), max(x.length for x in documents) + 1, encoded.support.byte_classes
             tables = self.chain_circuit.tables(values, encoded.relations, documents)
@@ -248,7 +260,7 @@ class RelationExtractor(nn.Module):
                 self.chain_circuit.transition.detach(), self.chain_circuit.gate_groups, self.no_relation,
                 relation.new_empty(4, d, 0, c), relation.new_zeros(d, width, c),
                 torch.ones(d, width, c, dtype=torch.bool, device=self.device),
-                canonical_alias=encoded.support.boundary_alias(width))
+                canonical_alias=encoded.boundary_alias)
         return ModelCall(circuit, core, heads, documents, state, slots, encoded)
 
     def count_inputs(self, frame: ModelCall, keys: list[DocumentCountKey], contexts: list[CountContext],

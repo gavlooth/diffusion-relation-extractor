@@ -100,6 +100,7 @@ class Extractor:
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
         started = time.perf_counter()
+        deadline = self.options.get('deadline')
         tokenized = self.tokenizer.encode(record['text'])
         if not len(tokenized):
             raise ValueError('cannot extract an empty document')
@@ -111,12 +112,26 @@ class Extractor:
         seed = self.options.get('seed', self.model.config['train']['sampling_seed'])
         trajectories = []
         for trajectory in range(self.model.config['guidance']['readout_trajectories']):
+            if deadline is not None and time.monotonic() >= deadline:
+                if trajectories:
+                    break
+                raise TimeoutError('extraction deadline before the first readout')
             process = ReverseProcess(self.model, encoded, [key],
                 [random_key(seed, record['id'], record['text'], tuple(allowed_relations), trajectory)],
                 [allowed_relations], self.options['max_slots'], self.options['max_calls'], [covers], [boundaries], supplied)
             steps = []
             while not process.done[0]:
+                if deadline is not None and time.monotonic() >= deadline:
+                    if not steps:
+                        raise TimeoutError('extraction deadline before the first readout')
+                    process.exits[0] = 'deadline'
+                    break
                 step = process.step()[0]
+                if deadline is not None and time.monotonic() >= deadline:
+                    if not steps:
+                        raise TimeoutError('extraction deadline before the first readout')
+                    process.exits[0] = 'deadline'
+                    break
                 # Retain exact first/last frames for D9, not every intermediate circuit workspace.
                 if len(steps) > 1:
                     steps[-1].frame = None
