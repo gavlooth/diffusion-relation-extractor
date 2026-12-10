@@ -219,7 +219,8 @@ class CountNetwork(nn.Module):
         memory = self.document_memory.advance_inputs(previous, current)
         pooled = inputs[0].pooled
         filled = pooled.new_tensor([x.filled for x in inputs])
-        level = pooled.new_tensor([x.level for x in inputs])
+        # The learned clock retains positive levels beyond FP32's smallest value.
+        level = torch.tensor([x.level for x in inputs], dtype=torch.float64, device=pooled.device)
         if ((level < 0) | (level > 1)).any():
             raise ValueError("diffusion level must be in [0,1]")
         support = torch.tensor([x.support() for x in inputs], device=pooled.device)
