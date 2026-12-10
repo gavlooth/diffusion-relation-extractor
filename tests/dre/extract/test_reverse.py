@@ -254,6 +254,9 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
         if number in inserted or (number in replaced and name.startswith("operator."))
     }
     expected.update(name for name in parameters if name.startswith(('level_clock.', 'trajectory_stop.')))
+    expected.update("denoiser.field_query." + name for name in model.denoiser.field_query.new_parameter_names())
+    expected.update("same_entity_linker." + name for name in model.same_entity_linker.new_parameter_names())
+    expected.update("count." + name for name in model.count.new_parameter_names())
     assert set(report.initialized) == expected
     assert all(not parameters[name].count_nonzero() for name in expected if name.endswith(".output_gate"))
     assert "".join(kind.letter for kind in model.encoder.backbone.schedule) == "GWNKFKFGWFKFGWNKFKGGWNKFKGFGWF"

@@ -168,6 +168,8 @@ class RelationExtractor(nn.Module):
             raise ValueError(f'empty retained snapshot tensors: {empty}')
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
+        linker_initialized = {"same_entity_linker." + name for name in self.same_entity_linker.new_parameter_names()}
+        initialized.update(linker_initialized)
         initialized.update("count." + name for name in self.count.new_parameter_names())
         initialized.update(name for name, _ in self.named_parameters() if name.startswith(('level_clock.', 'trajectory_stop.')))
         before = {name: p._version for name, p in self.named_parameters()}
@@ -181,6 +183,9 @@ class RelationExtractor(nn.Module):
         load(self.encoder, 'encoder.')
         load(self.encoder_bank_projection, 'encoder_bank_projection.')
         load(self.relation_definitions, 'relation_definition_')
+        field_initialized = {"denoiser.field_query." + name
+                             for name in self.denoiser.field_query.new_parameter_names()}
+        initialized.update(field_initialized)
         # FieldQuery's original tensor names are flat; take its exact declared names through its loader.
         score_roots = ('pointer_head.', 'relation_head.', 'gate_head.', 'chain_circuit.', 'keep_network.', 'count_', 'span_pair_')
         core = {name[len('denoiser.'):]: value for name, value in tensors.items()
@@ -201,12 +206,15 @@ class RelationExtractor(nn.Module):
         self.count.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.count_'))
         extra = set(tensors) - used
-        missing = {name for name, p in self.named_parameters() if p._version == before[name]}
-        if extra or missing != initialized:
+        # The linker's new connections and exponents are initialized by its loader, not copied.
+        missing = {name for name, p in self.named_parameters() if p._version == before[name]} | linker_initialized
+        unexpectedly_filled = initialized - missing - field_initialized
+        if extra or missing - initialized or unexpectedly_filled:
             raise ValueError(f'weight coverage differs: unused={sorted(extra)}, unfilled={sorted(missing - initialized)}, '
-                             f'unexpectedly filled={sorted(initialized - missing)}')
+                             f'unexpectedly filled={sorted(unexpectedly_filled)}')
         filled = dict((name, p) for name, p in self.named_parameters() if name not in initialized)
-        if sum(tensors[name].numel() for name in used) != sum(p.numel() for p in filled.values()):
+        if (sum(tensors[name].numel() for name in used) + self.denoiser.field_query.embedded_parameter_growth()
+                != sum(p.numel() for p in filled.values())):
             raise ValueError('snapshot and retained model parameter counts differ')
         return LoadReport(tuple(sorted(used)), tuple(sorted(ignored)), tuple(filled), tuple(sorted(initialized)))
 

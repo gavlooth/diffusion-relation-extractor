@@ -1,8 +1,8 @@
-"""Same-entity mention linker from `rust/crates/dre-relations/src/same_entity.rs`.
+"""Same-entity linking with H176's separate readings of vectors and plain numbers.
 
-The input is `[sum, abs difference, product]` for the start/end/interior-mean
-mention vectors, followed by 24 text and span features. The snapshot fixes the
-hidden MLP width at 512; its layer count and dropout follow `learned_output.rs`.
+The wider, group-normalised trunk contains the snapshot's two hidden layers as
+its first group. New connections into that group start at zero on warm load.
+See `docs/references/linker_inputs.md`.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
 DISTANCE_BUCKETS = 14
 LEXICAL_FEATURES = 4 + DISTANCE_BUCKETS + 6
 LEARNED_OUTPUT_WIDTH = 512
-LINK_DROPOUT = 0.1
 _OTHER_ALNUM = "345 363-36f 5b0-5bd 5bf 5c1-5c2 5c4-5c5 5c7 610-61a 64b-657 659-65f 670 6d6-6dc 6e1-6e8 6ed 711-73f 7a6-7b0 816-817 81b-82c 88f 897 8d4-8df 8e3-8e9 8f0-93b 93e-94c 94e-94f 955-963 981-983 9be-9c4 9c7-9c8 9cb-9cc 9d7 9e2-9e3 a01-a03 a3e-a42 a47-a48 a4b-a4c a51 a70-a75 a81-a83 abe-ac5 ac7-ac9 acb-acc ae2-ae3 afa-afc b01-b03 b3e-b44 b47-b48 b4b-b4c b56-b57 b62-b63 b82 bbe-bc2 bc6-bc8 bca-bcc bd7 c00-c04 c3e-c44 c46-c48 c4a-c4c c55-c56 c5c c62-c63 c81-c83 cbe-cc4 cc6-cc8 cca-ccc cd5-cd6 cdc ce2-ce3 cf3 d00-d03 d3e-d44 d46-d48 d4a-d4c d57-d63 d81-d83 dcf-dd4 dd6 dd8-ddf df2-df3 e31-e3a e4d eb1-eb9 ebb-ebc ecd f71-f83 f8d-f97 f99-fbc 102b-1036 1038 103b-103e 1056-109d 1712-1713 1732-1733 1752-1753 1772-1773 17b6-17c8 1885-18a9 1920-192b 1930-1938 1a17-1a1b 1a55-1a5e 1a61-1a74 1abf-1ac0 1acc-1ace 1b00-1b04 1b35-1b43 1b80-1ba9 1bac-1bad 1be7-1bf1 1c24-1c36 1c89-1c8a 1dd3-1df4 24b6-24e9 2de0-2dff a674-a67b a69e-a69f a7cb-a7dc a7f1-a802 a80b-a827 a880-a8c3 a8c5 a8ff-a92a a947-a952 a980-a983 a9b4-a9bf a9e5 aa29-aa36 aa43-aa4d aa7b-aabe aaeb-aaef aaf5 abe3-abea fb1e 10376-1037a 105c0-105f3 10940-10959 10a01-10a03 10a05-10a06 10a0c-10a0f 10d24-10d27 10d40-10d65 10d69 10d6f-10d85 10eab-10eac 10ec2-10ec7 10efa-10efc 11000-11045 11073-11074 11080-110b8 110c2 11100-11132 11145-11146 11180-111bf 111ce-111cf 1122c-11234 11237 1123e-11241 112df-112e8 11300-11303 1133e-11344 11347-11348 1134b-1134c 11357 11362-11363 11380-11389 1138b 1138e 11390-113b5 113b7-113c0 113c2 113c5 113c7-113ca 113cc-113cd 113d1 113d3 11435-11441 11443-11445 114b0-114c1 115af-115b5 115b8-115be 115dc-115dd 11630-1163e 11640 116ab-116b5 116d0-116e3 1171d-1172a 1182c-11838 11930-11935 11937-11938 1193b-1193c 11940-11942 119d1-119d7 119da-119df 119e4 11a01-11a0a 11a35-11a3e 11a51-11a97 11b60-11b67 11bc0-11be0 11bf0-11bf9 11c2f-11c36 11c38-11c3e 11c92-11ca7 11ca9-11cb6 11d31-11d36 11d3a 11d3c-11d3d 11d3f-11d41 11d43 11d47 11d8a-11d8e 11d90-11d91 11d93-11d96 11db0-11ddb 11de0-11de9 11ef3-11ef6 11f00-11f03 11f34-11f3a 11f3e-11f40 13460-143fa 16100-1612e 16130-16139 16d40-16d6c 16d70-16d79 16ea0-16eb8 16ebb-16ed3 16f4f-16f87 16f8f-16f92 16ff0-16ff6 187f8-187ff 18cff-18d1e 18d80-18df2 1bc9e 1ccf0-1ccf9 1e000-1e006 1e008-1e018 1e01b-1e021 1e023-1e024 1e026-1e02a 1e08f 1e5d0-1e5ed 1e5f0-1e5fa 1e6c0-1e6de 1e6e0-1e6f5 1e6fe-1e6ff 1e947 1f130-1f149 1f150-1f169 1f170-1f189 2b73a-2b73f 2cea2-2cead 2ebf0-2ee5d 323b0-33479"
 _OTHER_ALNUM_RANGES = tuple(
     (int(part.split("-")[0], 16), int(part.split("-")[-1], 16))
@@ -225,11 +224,6 @@ def pair_text_features(a: LinkMention, b: LinkMention) -> list[float]:
     return _features_from_metadata(a, b, _text_metadata(a.text), _text_metadata(b.text))
 
 
-def mention_text_features(mentions: Sequence[LinkMention], pairs: Sequence[tuple[int, int]]) -> list[list[float]]:
-    metadata = [_text_metadata(mention.text) for mention in mentions]
-    return [_features_from_metadata(mentions[a], mentions[b], metadata[a], metadata[b]) for a, b in pairs]
-
-
 def mention_vectors(source: torch.Tensor, mentions: Sequence[LinkMention]) -> torch.Tensor:
     """Pool `[B,T,H]` into `[N,3H]`: first, last and strict-interior mean (zero for ≤2 tokens)."""
     if not mentions:
@@ -245,21 +239,55 @@ def mention_vectors(source: torch.Tensor, mentions: Sequence[LinkMention]) -> to
     return torch.stack(vectors)
 
 
-class LearnedOutputMlp(nn.Module):
-    def __init__(self, input_width: int, hidden_width: int = LEARNED_OUTPUT_WIDTH):
+class GroupLayerNorm(nn.Module):
+    """Independent LayerNorm over consecutive groups, with a gain and bias per unit."""
+
+    def __init__(self, width: int, group_width: int):
         super().__init__()
-        self.first = nn.Linear(input_width, hidden_width)
-        self.first_norm = nn.LayerNorm(hidden_width, eps=1e-5)
-        self.first_dropout = nn.Dropout(LINK_DROPOUT)
-        self.second = nn.Linear(hidden_width, hidden_width)
-        self.second_norm = nn.LayerNorm(hidden_width, eps=1e-5)
-        self.second_dropout = nn.Dropout(LINK_DROPOUT)
-        self.output = nn.Linear(hidden_width, 1)
+        self.group_width = group_width
+        self.weight = nn.Parameter(torch.ones(width))
+        self.bias = nn.Parameter(torch.zeros(width))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.first_dropout(self.first_norm(F.gelu(self.first(x), approximate="none")))
-        x = self.second_dropout(self.second_norm(F.gelu(self.second(x), approximate="none")))
-        return self.output(x).squeeze(-1)
+        groups = x.unflatten(-1, (-1, self.group_width))
+        normalised = F.layer_norm(groups, (self.group_width,), eps=1e-5).flatten(-2)
+        return normalised * self.weight + self.bias
+
+
+class LinkTrunk(nn.Module):
+    """H176's wide layers, split into matrix blocks to retain snapshot parameter shapes."""
+
+    def __init__(self, input_width: int, kind_width: int, hidden_width: int):
+        super().__init__()
+        joined = input_width + kind_width
+        self.width = ((joined + hidden_width - 1) // hidden_width) * hidden_width
+        extra = self.width - hidden_width
+        self.first = nn.Linear(input_width, hidden_width)
+        self.first_norm = nn.LayerNorm(hidden_width, eps=1e-5)
+        self.second = nn.Linear(hidden_width, hidden_width)
+        self.second_norm = nn.LayerNorm(hidden_width, eps=1e-5)
+        self.output = nn.Linear(hidden_width, 1)
+        self.kind_to_first = nn.Linear(kind_width, hidden_width, bias=False)
+        self.first_new = nn.Linear(joined, extra)
+        self.first_new_norm = GroupLayerNorm(extra, hidden_width)
+        self.new_to_second = nn.Linear(extra, hidden_width, bias=False)
+        self.second_new = nn.Linear(self.width, extra)
+        self.second_new_norm = GroupLayerNorm(extra, hidden_width)
+        self.output_new = nn.Linear(extra, 1, bias=False)
+        self.zero_new_connections()
+
+    @torch.no_grad()
+    def zero_new_connections(self) -> None:
+        self.kind_to_first.weight.zero_()
+        self.new_to_second.weight.zero_()
+        self.output_new.weight.zero_()
+
+    def forward(self, raw: torch.Tensor, kinds: torch.Tensor) -> torch.Tensor:
+        first = self.first_norm(F.gelu(self.first(raw) + self.kind_to_first(kinds), approximate="none"))
+        first_new = self.first_new_norm(F.gelu(self.first_new(torch.cat((raw, kinds), -1)), approximate="none"))
+        second = self.second_norm(F.gelu(self.second(first) + self.new_to_second(first_new), approximate="none"))
+        second_new = self.second_new_norm(F.gelu(self.second_new(torch.cat((first, first_new), -1)), approximate="none"))
+        return (self.output(second) + self.output_new(second_new)).squeeze(-1)
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         copy_linear_weight(self.first, tensors, "mlp.first.weight")
@@ -272,16 +300,48 @@ class LearnedOutputMlp(nn.Module):
             copy_tensor(parameter, tensors, name)
         copy_linear_weight(self.output, tensors, "output.weight")
         copy_tensor(self.output.bias, tensors, "output.bias")
+        self.zero_new_connections()
 
 
 class SameEntityLinker(nn.Module):
+    # Extra adaptation H176: a separate two-layer reading for each kind of plain number.
+    kind_widths = {"text_match": 5, "overlap": 5, "token_gap": 1, "block_size": 18}
+    text_match = (0, 1, 3, 20, 21)
+    overlap = (2, 18, 19, 22, 23)
+
     def __init__(self, source_hidden: int, hidden_width: int = LEARNED_OUTPUT_WIDTH, pair_chunk: int = 4096):
         super().__init__()
         if source_hidden <= 0 or hidden_width <= 0 or pair_chunk <= 0:
             raise ValueError("linker widths and pair_chunk must be positive")
         self.source_hidden = source_hidden
         self.pair_chunk = pair_chunk
-        self.mlp = LearnedOutputMlp(9 * source_hidden + LEXICAL_FEATURES, hidden_width)
+        self.block_exponent = nn.Parameter(torch.ones(3))
+        self.widen_first = nn.ModuleDict({kind: nn.Linear(width, source_hidden) for kind, width in self.kind_widths.items()})
+        self.widen_second = nn.ModuleDict({kind: nn.Linear(source_hidden, source_hidden) for kind in self.kind_widths})
+        self.mlp = LinkTrunk(9 * source_hidden + LEXICAL_FEATURES, len(self.kind_widths) * source_hidden, hidden_width)
+
+    def _read_vectors(self, vectors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Read each block at its learned scale without squaring its original magnitude."""
+        blocks = vectors.unflatten(-1, (3, self.source_hidden))
+        largest = blocks.abs().amax(-1, keepdim=True)
+        empty = largest == 0
+        largest = torch.where(empty, torch.ones_like(largest), largest)
+        unit = blocks / largest
+        mean_square = unit.square().mean(-1, keepdim=True)
+        unit_rms = torch.where(empty, torch.ones_like(mean_square), mean_square).sqrt()
+        log_rho = largest.log() + unit_rms.log()
+        exponent = self.block_exponent.view(1, 3, 1)
+        scaled = (unit / unit_rms) * (log_rho * (1 - exponent)).exp()
+        # At zero the old vectors are bit-for-bit unchanged, while their scale still trains.
+        reading = torch.where(exponent == 0, blocks, scaled)
+        scaled = reading.detach() + (scaled - scaled.detach())
+        sizes = torch.cat((log_rho.squeeze(-1), empty.squeeze(-1).to(vectors.dtype)), -1)
+        return scaled.flatten(-2), sizes
+
+    @torch.no_grad()
+    def project_exponents(self) -> None:
+        """After each update, interpolate only between raw (0) and RMS-normalised (1)."""
+        self.block_exponent.clamp_(0, 1)
 
     def forward(self, source: torch.Tensor, mentions: Sequence[LinkMention], pairs: Sequence[tuple[int, int]]) -> torch.Tensor:
         if source.ndim != 3 or source.shape[-1] != self.source_hidden:
@@ -289,52 +349,42 @@ class SameEntityLinker(nn.Module):
         batch = LinkBatch.with_pairs(mentions, pairs)
         if not batch.pairs:
             return source.new_empty((0,))
-        vectors = mention_vectors(source, batch.mentions)
-        texts = mention_text_features(batch.mentions, batch.pairs)
+        used = sorted({index for pair in batch.pairs for index in pair})
+        compact = {index: position for position, index in enumerate(used)}
+        active = [batch.mentions[index] for index in used]
+        vectors, sizes = self._read_vectors(mention_vectors(source, active))
+        metadata = [_text_metadata(mention.text) for mention in active]
         logits = []
         for first in range(0, len(batch.pairs), self.pair_chunk):
-            tile = batch.pairs[first:first + self.pair_chunk]
+            tile = [(compact[a], compact[b]) for a, b in batch.pairs[first:first + self.pair_chunk]]
             index_a = torch.tensor([a for a, _ in tile], device=source.device)
             index_b = torch.tensor([b for _, b in tile], device=source.device)
             left, right = vectors[index_a], vectors[index_b]
             symmetric = torch.cat((left + right, (left - right).abs(), left * right), dim=-1)
-            lexical = source.new_tensor(texts[first:first + len(tile)])
-            logits.append(self.mlp(torch.cat((symmetric, lexical), dim=-1)))
-        return torch.cat(logits)
+            lexical = source.new_tensor([_features_from_metadata(active[a], active[b], metadata[a], metadata[b]) for a, b in tile])
+            sa, sb = sizes[index_a], sizes[index_b]
+            gap = source.new_tensor([[max(0, max(active[a].token_start, active[b].token_start)
+                                        - min(active[a].token_end, active[b].token_end))] for a, b in tile])
+            reads = {
+                "text_match": lexical[:, self.text_match],
+                "overlap": lexical[:, self.overlap],
+                "token_gap": gap.log1p(),
+                "block_size": torch.cat((sa + sb, (sa - sb).abs(), sa * sb), -1),
+            }
+            kinds = [F.gelu(self.widen_second[kind](F.gelu(self.widen_first[kind](read), approximate="none")), approximate="none")
+                     for kind, read in reads.items()]
+            logits.append(self.mlp(torch.cat((symmetric, lexical), -1), torch.cat(kinds, -1)))
+        return logits[0] if len(logits) == 1 else torch.cat(logits)
+
+    def new_parameter_names(self) -> tuple[str, ...]:
+        retained = {f"mlp.{layer}.{part}" for layer in ("first", "first_norm", "second", "second_norm", "output")
+                    for part in ("weight", "bias")}
+        return tuple(name for name, _ in self.named_parameters() if name not in retained)
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         self.mlp.load_rust(tensors)
-
-    def training_loss(self, source: torch.Tensor, mentions: Sequence[LinkMention],
-                      identities: Sequence[int | None]) -> tuple[torch.Tensor, int, int]:
-        if len(identities) != len(mentions):
-            raise ValueError("one identity per mention is required")
-        deduplicated: dict[tuple[int, int, int, int], tuple[LinkMention, int | None]] = {}
-        for mention, identity in zip(mentions, identities):
-            key = (mention.row, mention.document, mention.byte_start, mention.byte_end)
-            prior = deduplicated.get(key)
-            if prior is None:
-                deduplicated[key] = (mention, identity)
-            elif prior[1] != identity:
-                deduplicated[key] = (prior[0], None)
-        mentions = [entry[0] for entry in deduplicated.values()]
-        identities = [entry[1] for entry in deduplicated.values()]
-        batch = LinkBatch.within_documents(mentions)
-        known_pairs, labels, docs = [], [], []
-        for a, b in batch.pairs:
-            left, right = identities[a], identities[b]
-            if left is None or right is None:
-                continue
-            known_pairs.append((a, b)); labels.append(float(left == right))
-            docs.append((mentions[a].row, mentions[a].document))
-        if not known_pairs:
-            return source.new_zeros(()), 0, 0
-        logits = self(source.detach(), mentions, known_pairs)
-        per_doc: dict[tuple[int, int], list[torch.Tensor]] = {}
-        for logit, label, doc in zip(logits, labels, docs):
-            per_doc.setdefault(doc, []).append(F.binary_cross_entropy_with_logits(logit, logit.new_tensor(label)))
-        loss = torch.stack([torch.stack(values).mean() for values in per_doc.values()]).sum()
-        return loss, len(known_pairs), sum(labels)
+        with torch.no_grad():
+            self.block_exponent.zero_()
 
 
 def group_mentions(mentions: int, gains: Sequence[float]) -> list[int]:
