@@ -55,16 +55,16 @@
   "guardrails": [],
   "decision": null,
   "cost_probe": {
-    "probe_path": ".agents/grassmann-optimized-probe.py",
-    "probe_sha256": "1b3989d2e609690e9b188f257581069059b5d71a096d512970723254af031cdc",
+    "probe_path": ".agents/grassmann-optimized-probe-donation-amendment.py",
+    "probe_sha256": "0717f38fc979d9efe6487be38f2bb9f116df8153b22cd8638f37c770a591d505",
     "kernel_path": ".agents/grassmann-pair-kernel.cu",
     "kernel_sha256": "d0855b5f86853f1c414b8dbb3dce39b0de5d64d1c70a9118077b303885918092",
-    "preparer_path": ".agents/prepare-grassmann-optimized.mjs",
-    "preparer_sha256": "11f356cc93d1aff8ce3dc4466e314d59a0d39b7152c16b92293792a736da1e59",
+    "preparer_path": ".agents/prepare-grassmann-optimized-donation-amendment.mjs",
+    "preparer_sha256": "cd4a5dbddafb4c2988f86d7678eab2cb59d47b56802c264b46fd1b3fc44f94e9",
     "base_probe_path": ".agents/grassmann-cost-probe-corrected.py",
     "base_probe_sha256": "042c397329834dce2e3c1e7ae05e7f55d1f047f539bf1a2566b11249739d65df",
-    "work_directory": "/home/christos/dre-scratch/port/H179-optimized-runtime",
-    "python_environment": "/home/christos/dre-scratch/port/H179-optimized-runtime/venv",
+    "work_directory": "/home/christos/dre-scratch/port/H179-donation-oracle-runtime",
+    "python_environment": "/home/christos/dre-scratch/port/H179-donation-oracle-runtime/venv",
     "source_sha256": {
       "dre/layout.py": "aac1fd07dbc854620320db23a3e41e6c66a68bc735d373baa2e98da6938fbc31",
       "dre/encoder/attention.py": "2cd567f85d0c6cc4730988bc49b50919e65ffbdf8af3c5d1a35c35fd721ec133"
@@ -106,8 +106,8 @@
       "dtype": "float32"
     },
     "settings_sources": "Identical H178 workload/configuration: r32 and six offsets from paper sections3.2/4.1, epsilons/dropout/initialisation from pinned standalone reproduction, width640 from the trained encoder. Heads/radius/relay settings are retained solely to identify the H178 comparison, not new optimized-operator parameters. Five measured samples after one untimed warmup, seed0 and the small warmup are measurement choices, not model capacities.",
-    "preparation": "After independent approval and the committed ledger entry are mirrored to the dedicated remote checkout, transfer the three pinned new scratch sources and run the pinned preparer once. A new venv without pip reads existing torch dependencies through explicit PYTHONPATH; PYTHONDONTWRITEBYTECODE=1 prevents import caches in shared dre-venv; no installation or writes there. Isolated extension/Inductor/Triton caches; MAX_JOBS2 and compiler threads2. One1200s deadline starts before registration checks/setup/lock wait. Worker work, including all compilation and report ingestion, must finish within1170s, retaining30s for cleanup and a readable failure receipt. A separate-session lock owner outside the40GiB worker scope supervises the full named scope and confirms it empty before releasing the GPU lock; failure to confirm cleanup retains the lock and the outer supervisor returns INCOMPLETE. Persist start/phase/build/parity/cold-call/row receipts, fsynced worker logs and final reservation/attempt records. Stage runner output privately; an atomic admission.json after actual decision/hash verification is the only admissible publication. No prewarming, unregistered execution or automatic rerun.",
-    "resolved_command_after_registration": "ssh dgx-christos '/home/christos/dre-scratch/port/grassmann-bun-runtime/bun-linux-aarch64/bun /home/christos/dre-scratch/port/prepare-grassmann-optimized.mjs /home/christos/dre-scratch/experiments/grassmann-cost-registration/experiments/ledger/H179-grassmann-optimized-backward-cost.json /home/christos/dre-scratch/experiments/grassmann-cost-registration /home/christos/dre-scratch/port/dre-port-grassmannblock /home/christos/dre-scratch/port/grassmann-optimized-probe.py /home/christos/dre-scratch/port/grassmann-pair-kernel.cu /home/christos/dre-scratch/port/grassmann-cost-probe-corrected.py'"
+    "preparation": "After independent approval and the committed ledger entry are mirrored to the dedicated remote checkout, transfer the three pinned new scratch sources and run the pinned preparer once. A new venv without pip reads existing torch dependencies through explicit PYTHONPATH; PYTHONDONTWRITEBYTECODE=1 prevents import caches in shared dre-venv; no installation or writes there. Isolated extension/Inductor/Triton caches; MAX_JOBS2 and compiler threads2. One1200s deadline starts before registration checks/setup/lock wait. Worker work, including all compilation and report ingestion, must finish within1170s, retaining30s for cleanup and a readable failure receipt. A separate-session lock owner outside the40GiB worker scope supervises the full named scope and confirms it empty before releasing the GPU lock; failure to confirm cleanup retains the lock and the outer supervisor returns INCOMPLETE. Persist start/phase/build/parity/cold-call/row receipts, fsynced worker logs and final reservation/attempt records. Stage runner output privately; an atomic admission.json after actual decision/hash verification is the only admissible publication. No prewarming, unregistered execution or automatic rerun. Donation-oracle amendment: default donation stays enabled; only the compiled gradcheck oracle uses independent fresh graphs per VJP. New runtime/cache and output roots preserve every first-attempt byte. The original timing function and first-call measurements are unchanged.",
+    "resolved_command_after_registration": "ssh dgx-christos '/home/christos/dre-scratch/port/grassmann-bun-runtime/bun-linux-aarch64/bun /home/christos/dre-scratch/port/prepare-grassmann-optimized-donation-amendment.mjs /home/christos/dre-scratch/experiments/grassmann-cost-registration/experiments/ledger/H179-grassmann-optimized-backward-cost.json /home/christos/dre-scratch/experiments/grassmann-cost-registration /home/christos/dre-scratch/port/dre-port-grassmannblock /home/christos/dre-scratch/port/grassmann-optimized-probe-donation-amendment.py /home/christos/dre-scratch/port/grassmann-pair-kernel.cu /home/christos/dre-scratch/port/grassmann-cost-probe-corrected.py'"
   },
   "tests": [
     {
@@ -117,28 +117,28 @@
       "title": "Matched optimized-backward numerical and cost comparison",
       "purpose": "Compare plain, compiler-fused and exact-recomputed pair means at the same full-layer inputs/configuration. Completion/numerical admission only; no speed, implementation, extraction-quality or training verdict.",
       "cost_basis": "One20-minute end-to-readable-result deadline includes registration checks, lock wait, isolated setup, extension build, compiler specialisations and first backward compilation, parity,12 target rows on joint success, cleanup and report-only runner/decide ingestion. No prewarming/build outside it. MemoryMax40G, no swap, CUDA allocation fraction0.3; at most2 compile jobs/threads. Preserve partial evidence. A concrete terminal candidate failure may be admitted as a failure-only joint comparison if eager and the other terminal candidate are fully evidenced; missing evidence/infrastructure/timeout produces no admissible decision.",
-      "oracle_contract": "Both candidates retain strict float64 value/VJP scaled-error tolerance1e-11 and gradchecks on packed above-epsilon pairs, a valid zero wedge and valid nonzero below-epsilon small-perpendicular pair. Explicitly verify reference norms inhabit each named branch. Add radial/tangential selected VJPs at norm=epsilon, never a central gradcheck across the kink. Add a two-row packed rank32 float32 fixture using all offsets, a singleton and padding, testing all496 coordinates and both endpoint VJPs; tolerance is gamma_n=(n*float32_eps)/(1-n*float32_eps), n=496+2*32+2*6, derived before measurement from reduction/operation widths. Add the identical-nonaxial float32 FMA witness x=1+2^-12, requiring exact eager zero features and below-clamp VJP. Same-grad-state exact document/padding isolation on every fixture. Full-layer float64 input and every parameter VJP, including projection bias, must match frozen H178. No aggregate normalisation surrogate, omitted norm derivative, swapped orientation, tolerance change after results or wrong stock kernel.",
+      "oracle_contract": "Both candidates retain strict float64 value/VJP scaled-error tolerance1e-11 and gradchecks on packed above-epsilon pairs, a valid zero wedge and valid nonzero below-epsilon small-perpendicular pair. Explicitly verify reference norms inhabit each named branch. Add radial/tangential selected VJPs at norm=epsilon, never a central gradcheck across the kink. Add a two-row packed rank32 float32 fixture using all offsets, a singleton and padding, testing all496 coordinates and both endpoint VJPs; tolerance is gamma_n=(n*float32_eps)/(1-n*float32_eps), n=496+2*32+2*6, derived before measurement from reduction/operation widths. Add the identical-nonaxial float32 FMA witness x=1+2^-12, requiring exact eager zero features and below-clamp VJP. Same-grad-state exact document/padding isolation on every fixture. Full-layer float64 input and every parameter VJP, including projection bias, must match frozen H178. No aggregate normalisation surrogate, omitted norm derivative, swapped orientation, tolerance change after results or wrong stock kernel. For compiled gradchecks only, retain the outer oracle adapter graph and use an independent fresh actual compiled graph for every analytical VJP, explicitly create_graph=False/retain_graph=False. Keep default donation enabled throughout; no non-donating timing surrogate. Direct actual-callable single-use value/VJP parity for all seven fixtures is durably recorded before gradcheck; full-layer actual-callable VJP parity is unchanged.",
       "measurement_contract": "On joint success exactly12 target rows: three variants times shapes[16,512]/[2,4096] times two packing modes. Separate[1,32] warmup. Same exact source tensors/incoming gradients reused across variants; reset seed before each module for matching weights/dropout. Rotate order by workload. Eval forward and training forward+backward each have five finite positive synchronised samples, allocated/reserved peaks captured before validation and all source/parameter finite checks. Record first-call seconds and peaks separately for each arm/workload/mode, FX backend event counts and AOT/cache counters. Record extension build, compiler-wrapper construction, per-arm parity/setup wall seconds and setup peaks separately; these are not cold backward. If a candidate fails, preserve only real completed rows and its specific witness, never synthesize missing timings. Ratios are descriptive by shape/packing/mode. H178 attention values remain external context, not fabricated H179 measurements.",
-      "publication_contract": "Validate committed registration, source/environment/resource pins and raw evidence. Use one paired synthetic admission unit, gold=1, empty extraction counts. Require a verified successful eager control. Derive treatment failures from individually identified candidate obligations, never a shared failure list copied to both reports. A verified terminal candidate correctness or workload failure may produce a failure-only comparison with its witness and no invented samples; zero treatment failures requires every parity, compiler/build and target measurement obligation for both candidates. Missing evidence, failed control, compiler/build infrastructure error or timeout is INCOMPLETE with no admissible decision. Verify actual decision.json, entry/report/raw byte hashes, arm identities and expected verdict. SURVIVES means complete numerical/workload admission for both candidates only; KILLED identifies the failed joint admission, not failure of the other candidate or a speed verdict. Staged decisions are inadmissible without the atomically published admission.json matching their bytes and completed before the original deadline.",
+      "publication_contract": "Validate committed registration, source/environment/resource pins and raw evidence. Use one paired synthetic admission unit, gold=1, empty extraction counts. Require a verified successful eager control. Derive treatment failures from individually identified candidate obligations, never a shared failure list copied to both reports. A verified terminal candidate correctness or workload failure may produce a failure-only comparison with its witness and no invented samples; zero treatment failures requires every parity, compiler/build and target measurement obligation for both candidates. Missing evidence, failed control, compiler/build infrastructure error or timeout is INCOMPLETE with no admissible decision. Verify actual decision.json, entry/report/raw byte hashes, arm identities and expected verdict. SURVIVES means complete numerical/workload admission for both candidates only; KILLED identifies the failed joint admission, not failure of the other candidate or a speed verdict. Staged decisions are inadmissible without the atomically published admission.json matching their bytes and completed before the original deadline. Additionally require provenance.donated_buffer=true and all seven direct default-donation VJP records plus the three smooth independent-graph gradchecks with positive actual call counts. The original failed attempt is not overwritten or reinterpreted.",
       "control": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/inputs/test-0/baseline.json"
+        "path": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/donation-oracle-amendment/inputs/test-0/baseline.json"
       },
       "treatment": {
         "kind": "report",
-        "path": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/inputs/test-0/candidate.json"
+        "path": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/donation-oracle-amendment/inputs/test-0/candidate.json"
       },
       "differs": [
         "model"
       ],
       "report_identities": {
         "control": {
-          "evaluator_sha256": "1b3989d2e609690e9b188f257581069059b5d71a096d512970723254af031cdc",
-          "model_sha256": "249c5736d12c860ea1d98dd4492e7614e7618e88d7848a59ceafe2a9870b4ed1"
+          "evaluator_sha256": "0717f38fc979d9efe6487be38f2bb9f116df8153b22cd8638f37c770a591d505",
+          "model_sha256": "dbf0533d414a595527929922f5154d885a21e4a38099aa5a2637e59f5883ff6a"
         },
         "treatment": {
-          "evaluator_sha256": "1b3989d2e609690e9b188f257581069059b5d71a096d512970723254af031cdc",
-          "model_sha256": "8026a2341789802d03578a9c0b4dbeeb6aee8a1ce413691532a636f9240dfa66"
+          "evaluator_sha256": "0717f38fc979d9efe6487be38f2bb9f116df8153b22cd8638f37c770a591d505",
+          "model_sha256": "6e32def3640d8bbead75f881da830a9ead6a0b9107daf49062b6e0184da5a653"
         }
       },
       "signature": [],
@@ -153,9 +153,10 @@
         "Retain the registered float64 references, tolerance and smooth-branch gradchecks. Run both sides of each bitwise isolation comparison with identical dtype, strides, grad mode and requires_grad.",
         "Before target timing, compare both candidates against eager on a small two-row packed rank-32 fixture with all registered offsets, a real singleton and padding. Exercise coordinates on both sides of index256; check signed routing, counts, values and both endpoint VJPs.",
         "Include an isolated two-token float32 document with identical vectors(1+2^-12,1+2^-12,0,...), distinct endpoint upstreams and a nonzero wedge-coordinate upstream. Require the exact eager zero wedge/feature and the below-clamp eager VJP. Preserve separately rounded wedge products and canonical positive-edge sign routing in forward and backward.",
-        "Include a one-coordinate wedge whose reference norm equals epsilon. Compare radial and tangential VJPs to autograd selected clamp_min derivative; do not central-difference across the kink."
+        "Include a one-coordinate wedge whose reference norm equals epsilon. Compare radial and tangential VJPs to autograd selected clamp_min derivative; do not central-difference across the kink.",
+        "Resolve the observed PyTorch2.14 donated-buffer/retained-graph incompatibility only in the gradcheck oracle: fresh actual candidate graph per VJP, create_graph=False and retain_graph=False, with default donation still enabled. Preserve numerical finite differences, every original fixture/tolerance and direct single-use VJP parity on the actual default-donation timing callable before timing. Require actual fresh-graph call counts, not a bypassed gradcheck."
       ],
-      "cost_attribution": "Enforce and record float32 with TF32 off. Retain the matched12-row joint-success roster, five synchronized steady samples, peaks before validation and per-workload ratios. Record synchronized first eval-forward and first training forward+backward seconds and allocated/reserved peaks separately from the five samples, identifying new FX specialization versus no new FX specialization with AOT/cache counters. Attribute extension build and compiler/parity setup separately; do not label backend callback time or whole-row wall time cold backward. Cost ratios are descriptive only.",
+      "cost_attribution": "Enforce and record float32 with TF32 off. Retain the matched12-row joint-success roster, five synchronized steady samples, peaks before validation and per-workload ratios. Record synchronized first eval-forward and first training forward+backward seconds and allocated/reserved peaks separately from the five samples, identifying new FX specialization versus no new FX specialization with AOT/cache counters. Attribute extension build and compiler/parity setup separately; do not label backend callback time or whole-row wall time cold backward. Cost ratios are descriptive only. Default donation remains enabled for both oracle calls and timing. Extra oracle graph construction/VJP work counts in parity/setup wall time and the same fresh20-minute deadline; first-call and steady timers are unchanged.",
       "failure_contract": "Keep one20-minute end-to-readable-result deadline including cleanup. Persist a started receipt before lock wait/build, current phase/arm/workload before blocking work, each completed parity case/build/cold call/measurement row, and fsynced stdout/stderr logs. A separate-session supervisor retains the GPU lock outside the worker memory scope; terminate and confirm the full named scope empty before lock release. Finalize failure/timeout outside the killed worker. If scope cleanup cannot be verified, retain the lock fail-closed and report INCOMPLETE within the original deadline. Stage runner output privately; only atomic final admission after actual decision/hash verification within the deadline is admissible. No automatic retry or GPU rerun."
     }
   ],
@@ -166,10 +167,35 @@
     "Compilation caches are isolated and cold. Steady timings exclude the one untimed first call but cold setup/row wall time and actual graph counts are reported beside them.",
     "This is operator-only random-tensor cost. It does not establish a full encoder's hardest-batch memory, trained-stream parity, quality, training stability or a speed gain worth maintaining the kernel.",
     "All trained stream mixers remain unchanged at eventual cutover; zero Grassmann increments yield the silenced-attention starting point, not the original trained attention output. No production code is edited by this test.",
-    "Joint KILLED does not establish that the other candidate failed. Individual arm states and witnesses govern interpretation; compiler/build infrastructure errors and interrupted evidence are INCOMPLETE, not algorithm falsification."
+    "Joint KILLED does not establish that the other candidate failed. Individual arm states and witnesses govern interpretation; compiler/build infrastructure errors and interrupted evidence are INCOMPLETE, not algorithm falsification.",
+    "The first registered H179 attempt failed due to the gradcheck graph lifetime, not a measured derivative mismatch or target cost. Independent per-VJP oracle recomputation adds setup work but does not disable donation or change the candidate timing callable. This amendment has not run."
   ],
   "review": {
     "status": "approved",
-    "notes": "Independent critic required revisions; revised artifacts address rounded canonical edges, parity, timing attribution and durable fail-closed publication. Cost-only, no production approval."
+    "notes": "Oracle-only correction: independent H179 review requirements retained. The adapter consumes a fresh default-donation graph for each VJP; direct parity precedes gradcheck. No measured workload, kernel, or tolerance change."
+  },
+  "amendment": {
+    "parent_registration_commit": "d2176a8e5b084fa58c69d7bd9db5c4493e8c165c",
+    "scope": "Oracle-only graph-lifetime adaptation; actual candidate/default donation/timing math and measurement loop are unchanged.",
+    "failed_attempt": {
+      "root": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost",
+      "attempt": "preparation/attempt.json",
+      "traceback": "preparation/worker.stderr.log",
+      "partial": "inputs/test-0/progress.json",
+      "state": "INCOMPLETE",
+      "preparation_seconds": 8.788,
+      "guarded_reservation_seconds": 8.706,
+      "cleaned": true,
+      "target_rows": 0,
+      "extension_built": false,
+      "error": "RuntimeError: This backward function was compiled with non-empty donated buffers which requires create_graph=False and retain_graph=False. Please keep backward(create_graph=False, retain_graph=False) across all backward() function calls, or set torch._functorch.config.donated_buffer=False to disable donated buffer."
+    },
+    "exact_delta": [
+      "Keep torch._functorch.config.donated_buffer enabled; record/assert it before and after the probe. No global or temporary donation disable.",
+      "Only the three smooth compiled gradchecks gain an oracle adapter. Its forward evaluates the actual compiled callable with gradients enabled and detaches the value. Each analytical VJP creates a new real compiled graph and consumes it with torch.autograd.grad(create_graph=False, retain_graph=False). The outer gradcheck may retain the adapter graph, never a compiled candidate graph.",
+      "Persist direct single-use default-donation value/input-VJP parity for every primitive fixture before gradcheck. Existing direct full-layer input/all-parameter VJP parity remains on that same actual timing callable. Admission requires all seven direct records and successful fresh-graph gradcheck call counts.",
+      "CUDA source, ordinary pair formula, clamp derivative, tolerance, fixture data, seeds, initialisation, target roster/order, first-call/steady measurements and memory guards are unchanged.",
+      "Use new Python/preparer files, a new runtime/cache root and a new nested output root. Original pinned source, cache and failed receipts remain unchanged. No execution before independent approval and a separately committed amendment."
+    ]
   }
 }
