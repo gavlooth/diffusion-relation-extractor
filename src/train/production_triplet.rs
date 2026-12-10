@@ -1737,8 +1737,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let call_start=dre_core::profile::component_profile_enabled().then(||{
                     device.sync().expect("exposure call synchronization");(std::time::Instant::now(),dre_core::profile::fusion_counts())});
                 let selected_priors = scope.originals.iter().enumerate().map(|(local, &row)| {
-                    priors[row].context.level = levels[row];
-                    priors[row].context.call = calls[row];
+                    priors[row].context.at_call(levels[row], calls[row]);
                     let mut prior = priors[row].clone();
                     prior.row = local;
                     prior
@@ -1914,7 +1913,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         // differentiates this law, and no post-birth input can change its target.
         let pre_profile=dre_core::profile::component("attached_pre_opening",||device.clone());
         let before=counts.clone();
-        for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
+        for row in 0..rows {priors[row].context.at_call(levels[row],calls[row]);}
         let pre_queries=slots.plan.slots_per_row();
         // Trusted count NLL also trains the source and slot features through both poolers.
         let plain_pre=device.is_autodiff() && docs.iter().all(|doc|!doc.complete);

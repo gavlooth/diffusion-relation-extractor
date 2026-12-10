@@ -832,7 +832,7 @@ impl Extractor {
             }
             let queries=frame.plan.slots_per_row();
             for run in runs.iter() {for row in &run.runs {if let Some(r)=row.row {
-                priors[r].context.level=row.level;priors[r].context.call=call;
+                priors[r].context.at_call(row.level,call);
             }}}
             let (prepass,_)={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,

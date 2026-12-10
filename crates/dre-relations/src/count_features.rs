@@ -51,6 +51,11 @@ pub struct CountContext {
 }
 
 impl CountContext {
+    /// Sets the row's noise level and call before a pass. Training exposure and extraction both call this.
+    pub fn at_call(&mut self,level:f64,call:usize) {
+        self.level=level;
+        self.call=call;
+    }
     /// Carries a pass to the row's next one: its measures become the previous. Training exposure
     /// and extraction both call this, for rows that go on.
     pub fn carry(&mut self,measures:StateMeasures) {

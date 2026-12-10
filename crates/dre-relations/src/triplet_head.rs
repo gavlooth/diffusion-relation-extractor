@@ -112,6 +112,11 @@ pub struct CountLawInput {
     pub key:DocumentCountKey,
 }
 
+impl CountLawInput {
+    /// The missing counts the document can still open, `0..=max_slots - slots`: the law's support.
+    pub fn support(&self)->usize {self.max_slots-self.slots+1}
+}
+
 /// The prior log mass of padding past a row's support in a batched count law: exact zero probability after softmax.
 const COUNT_PADDING_LOG_MASS:f32=f32::NEG_INFINITY;
 
@@ -130,7 +135,7 @@ fn missing_count_prior_logits(prior:&Tensor<2>,filled:Tensor<2>,inputs:&[CountLa
     let increments=(dispersion+filled+before.clone()).log()-(before+1.0).log()+log_ratio+log_level;
     let logits=Tensor::cat(vec![zero,increments.cumsum(1)],1);
     let outside=inputs.iter().flat_map(|input|(0..width).map(move |missing|
-        missing>input.max_slots-input.slots || (input.level==0.0 && missing!=0))).collect();
+        missing>=input.support() || (input.level==0.0 && missing!=0))).collect();
     logits.mask_fill(crate::plan::boolean(outside,[batch,width],device),COUNT_PADDING_LOG_MASS)
 }
 /// Units of the keep network's first digest layer (generous per AGENTS.md "Faithful first"; sized by judgement).
@@ -1292,7 +1297,7 @@ impl TripletDenoiser {
         if inputs.is_empty(){return Ok(Vec::new());}
         let (log_probabilities,prior_parameters)=self.count_log_probabilities_and_prior(&inputs,&context.values.device());
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
-            let support=input.max_slots-input.slots+1;
+            let support=input.support();
             MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,filled:input.filled,
                 max_slots:input.max_slots,measures:input.measures,prior_parameters:prior_parameters.clone().narrow(0,index,1).reshape([2]),
                 log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
@@ -1485,7 +1490,7 @@ impl TripletDenoiser {
 
     fn count_log_probabilities_and_prior(&self,inputs:&[CountLawInput],device:&Device)->(Tensor<2>,Tensor<2>){
         if inputs.is_empty() { return (Tensor::zeros([0,0],device),Tensor::zeros([0,2],device)); }
-        let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.max_slots-input.slots+1).max().unwrap(),self.hidden);
+        let (batch,width,h)=(inputs.len(),inputs.iter().map(CountLawInput::support).max().unwrap(),self.hidden);
         let pool_in=COUNT_POOL_HEADS*h;
         let pooled_width=2*pool_in;
         let mut pools=Vec::with_capacity(batch);
