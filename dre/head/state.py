@@ -22,11 +22,14 @@ class SlotLayout:
         q = max((len(row) for row in rows), default=0) if slots_per_row is None else slots_per_row
         if len(rows) != batch or any(len(row) > q for row in rows):
             raise ValueError("slot rows do not fit the batch layout")
-        document = torch.full((batch, q), -1, dtype=torch.long, device=device)
+        device = batch_layout.document_start.device if device is None else device
+        document = torch.full((batch, q), -1, dtype=torch.long)
         global_document = document.clone()
         logical = document.clone()
-        first = torch.zeros((batch, q), dtype=torch.long, device=device)
-        last = torch.full((batch, q), tokens - 1, dtype=torch.long, device=device)
+        first = torch.zeros((batch, q), dtype=torch.long)
+        last = torch.full((batch, q), tokens - 1, dtype=torch.long)
+        document_starts = batch_layout.document_start.tolist()
+        document_ends = batch_layout.document_end.tolist()
         for row, slots in enumerate(rows):
             for index, (doc, slot_id) in enumerate(slots):
                 if not 0 <= doc < len(batch_layout.documents_per_row[row]):
@@ -35,9 +38,9 @@ class SlotLayout:
                 logical[row, index] = slot_id
                 global_index = sum(map(len, batch_layout.documents_per_row[:row])) + doc
                 global_document[row, index] = global_index
-                first[row, index] = batch_layout.document_start[global_index]
-                last[row, index] = batch_layout.document_end[sum(map(len, batch_layout.documents_per_row[:row])) + doc]
-        return cls(document, global_document, logical, document >= 0, first, last)
+                first[row, index] = document_starts[global_index]
+                last[row, index] = document_ends[global_index]
+        return cls(*(value.to(device) for value in (document, global_document, logical, document >= 0, first, last)))
 
     def token_outside(self, tokens: int) -> torch.Tensor:
         positions = torch.arange(tokens, device=self.first.device).view(1, 1, -1)
@@ -63,13 +66,14 @@ class SourceSupport:
     tokens: int
 
     @classmethod
-    def from_layout(cls, layout, token_offsets, byte_classes=None, device=None):
-        """Build from per-token ``(raw_start, raw_end)`` covers, in document order."""
+    def from_layout(cls, layout, token_offsets, byte_classes=None, device=None, valid_offsets=None):
+        """Build from row-shaped raw covers and, for UTF-8, their legal byte offsets."""
         max_bytes = max((end - start + 1 for row in token_offsets for start, end in row), default=1)
         classes = max_bytes if byte_classes is None else byte_classes
         if classes < max_bytes:
             raise ValueError("byte_classes removes legal byte offsets")
-        aliases = torch.full((layout.document_count, layout.tokens, classes), -1, dtype=torch.long, device=device)
+        aliases = torch.full((layout.document_count, layout.tokens, classes), -1, dtype=torch.long)
+        device = layout.document_start.device if device is None else device
         counts, rows, starts, ends = [], [], [], []
         doc_index = 0
         for row, lengths in enumerate(layout.documents_per_row):
@@ -77,10 +81,11 @@ class SourceSupport:
             for length in lengths:
                 last = first + length - 1
                 covers = token_offsets[row][first:last + 1]
-                boundaries = sorted({start + offset for start, end in covers for offset in range(end - start + 1)})
+                offsets = [range(end - start + 1) for start, end in covers] if valid_offsets is None else valid_offsets[row][first:last + 1]
+                boundaries = sorted({start + offset for (start, _), legal in zip(covers, offsets) for offset in legal})
                 lookup = {value: index for index, value in enumerate(boundaries)}
-                for token, (start, end) in enumerate(covers, first):
-                    for offset in range(end - start + 1):
+                for token, ((start, end), legal) in enumerate(zip(covers, offsets), first):
+                    for offset in legal:
                         aliases[doc_index, token, offset] = lookup[start + offset]
                 counts.append(len(boundaries))
                 rows.append(row)
@@ -88,7 +93,7 @@ class SourceSupport:
                 ends.append(last)
                 first = last + 1
                 doc_index += 1
-        return cls(aliases, torch.tensor(counts, dtype=torch.long, device=device),
+        return cls(aliases.to(device), torch.tensor(counts, dtype=torch.long, device=device),
                    torch.tensor(rows, dtype=torch.long, device=device),
                    torch.tensor(starts, dtype=torch.long, device=device),
                    torch.tensor(ends, dtype=torch.long, device=device), classes, layout.tokens)
@@ -101,6 +106,7 @@ class SourceSupport:
         for doc, (start, end) in enumerate(zip(self.document_starts.tolist(), self.document_ends.tolist())):
             length = end - start + 1
             result[doc, :length] = self.alias[doc, start:end + 1]
+        result[:, width - 1, 0] = self.boundary_counts
         return result
     def byte_outside(self, layout) -> torch.Tensor:
         """Illegal source-byte positions [B,T+1,C]; NONE at T admits byte class zero."""
@@ -127,12 +133,14 @@ class SoftMask:
     endpoint_interactions: torch.Tensor  # [B,Q,4,ceil(sqrt(H))]
     evidence_canonical: torch.Tensor  # [B,Q,4,M], positive boundaries + -inf for inactive
     entropy: torch.Tensor  # [B,Q,5]
-    present: torch.Tensor  # [B,Q]
+    present: torch.Tensor  # [B,Q,5], each field can have its own prior-call law
 
     @classmethod
     def from_marginals(cls, relation_log, alias_log, canonical_log, support: SourceSupport,
                        layout: SlotLayout, offset_features: torch.Tensor, source_values: torch.Tensor):
         """Create revisable input marginals from row-shaped endpoint alias laws."""
+        relation_log, alias_log, canonical_log = (value.detach() for value in (relation_log, alias_log, canonical_log))
+        offset_features, source_values = offset_features.detach(), source_values.detach()
         batch, queries, labels = relation_log.shape
         tokens, classes = support.tokens, support.byte_classes
         if alias_log.shape not in ((batch, queries, 4, tokens, classes),
@@ -167,66 +175,82 @@ class SoftMask:
                     inactive_index = int(support.boundary_counts[doc]) + 1
                     inactive[row, query] = canonical_log[row, query, :, inactive_index].exp()
                     evidence[row, query, :, inactive_index] = -torch.inf
+        finite = torch.isfinite(evidence)
+        has_mass = finite.any(-1, keepdim=True)
+        normalizer = torch.logsumexp(torch.where(has_mass, evidence, torch.zeros_like(evidence)), -1, keepdim=True)
+        evidence = torch.where(has_mass, evidence - normalizer, torch.full_like(evidence, -torch.inf))
         endpoint_entropy = -(canonical_log.exp() * canonical_log.masked_fill(
             ~torch.isfinite(canonical_log), 0)).sum(-1)
         relation = relation_log.exp()
         entropy_relation = -(relation * relation_log.masked_fill(~torch.isfinite(relation_log), 0)).sum(-1)
         entropy = torch.cat((entropy_relation.unsqueeze(-1), endpoint_entropy), -1)
         return cls(relation, relation_log, token, byte, inactive, interactions,
-                   evidence, entropy, layout.slot_valid)
+                   evidence, entropy, layout.slot_valid.unsqueeze(-1).expand(-1, -1, 5).clone())
 
 
 def soft_evidence_factors(soft: SoftMask, lambda_: torch.Tensor, kappa: torch.Tensor,
                           relation_legal: torch.Tensor, endpoint_legal: torch.Tensor,
                           revealed: torch.Tensor, no_relation: int):
-    """Return post-potential soft log factors (Rust `soft_evidence_factors`, D3).
+    """Post-leaf log factors ``[B,Q,R]``, ``[4,B,Q,M]`` (D3, H146/H156).
 
-    Positive relation identities and positive endpoint boundaries are centered by the
-    log-partition change; relation presence is therefore contributed once. Legal zeros
-    receive a finite floor so a later call can revise them.
+    With alpha = visibility * softplus(raw kappa), positive relation identities are
+    centered on their conditional law; endpoints on their unnormalized positive law.
+    This contributes relation presence once, not again through each endpoint.
+    The circuit applies these *after* Eq. (10)'s leaf normalization (extra adaptation).
     """
     batch, queries, labels = soft.relation.shape
-    if lambda_.shape != (batch, queries, 5) or kappa.numel() != 2:
+    if lambda_.shape != (batch, queries, 5) or soft.present.shape != lambda_.shape or kappa.shape != (2,):
         raise ValueError("soft evidence strengths have the wrong shape")
 
-    def safe_logs(log_mass, legal):
+    def evidence_logs(log_mass, legal):
         finite = torch.isfinite(log_mass) & legal
         has_mass = finite.any(-1, keepdim=True)
-        floor = log_mass.masked_fill(~finite, torch.inf).amin(-1, keepdim=True) - torch.log(
-            log_mass.new_tensor(2.0))
-        floor = torch.where(has_mass, floor, torch.zeros_like(floor))
-        return torch.where(finite, log_mass, torch.where(legal & has_mass, floor, torch.zeros_like(log_mass))), finite
+        zero = torch.isneginf(log_mass) & legal
+        row_min = log_mass.masked_fill(~finite, torch.inf).amin(-1, keepdim=True)
+        row_min = torch.where(has_mass, row_min, torch.zeros_like(row_min))
+        floor = row_min - log_mass.new_tensor(2.0).log()
+        invalid = (legal & ~finite & ~zero).any(-1, keepdim=True)
+        invalid = invalid | (zero.any(-1, keepdim=True) & has_mass &
+                             ((floor == row_min) | ~torch.isfinite(floor)))
+        values = log_mass.masked_fill(~finite, 0)
+        values = torch.where(zero & has_mass, floor, values)
+        return values, finite, has_mass, invalid
 
-    relation_log, relation_finite = safe_logs(soft.evidence_relation, relation_legal)
-    class_ids = torch.arange(labels, device=relation_log.device)
-    positive = relation_legal & (class_ids != no_relation).view(1, 1, -1)
-    has_positive = (relation_finite & positive).any(-1, keepdim=True)
-    relation_active = soft.present.unsqueeze(-1) & ~revealed[..., :1].bool() & has_positive
-    relation_alpha = lambda_[..., :1] * kappa[0]
-    positive_finite = relation_finite & positive
-    positive_log = relation_log.masked_fill(~positive_finite, -torch.inf)
-    normalizer = torch.logsumexp(positive_log, -1, keepdim=True)
-    normalizer = torch.where(has_positive, normalizer, torch.zeros_like(normalizer))
-    conditional = torch.where(positive_finite, positive_log - normalizer, torch.zeros_like(positive_log))
-    center = torch.logsumexp((1 + relation_alpha) * conditional, -1, keepdim=True)
-    relation_factor = relation_alpha * relation_log - torch.where(positive, center, torch.zeros_like(center))
-    relation_factor = torch.where(relation_legal & relation_active, relation_factor, torch.zeros_like(relation_factor))
+    def log_total(values, finite):
+        has_mass = finite.any(-1, keepdim=True)
+        # Empty supports get a finite dummy row, keeping their unused gradients finite.
+        values = values.masked_fill(~finite, -torch.inf)
+        values = torch.where(has_mass, values, torch.zeros_like(values))
+        return torch.logsumexp(values, -1, keepdim=True).masked_fill(~has_mass, 0)
 
-    endpoint_logs, endpoint_legal_parts = soft.evidence_canonical, endpoint_legal
+    def renyi_shift(values, finite, alpha):
+        safe = values.masked_fill(~finite, 0)
+        return log_total(safe + safe * alpha, finite) - log_total(safe, finite)
+
+    relation_log, finite, has_mass, invalid = evidence_logs(soft.evidence_relation, relation_legal)
+    positive = relation_legal & (torch.arange(labels, device=relation_log.device) != no_relation)
+    active = soft.present[..., :1].bool() & ~revealed[..., :1].bool() & positive.any(-1, keepdim=True)
+    alpha = lambda_[..., :1] * kappa[0]
+    weighted = alpha * relation_log
+    invalid = invalid | ~has_mass | (relation_legal & ~torch.isfinite(weighted)).any(-1, keepdim=True)
+    finite_positive = finite & positive
+    conditional = relation_log - log_total(relation_log, finite_positive)
+    center = renyi_shift(conditional, finite_positive, alpha)
+    relation_factor = weighted - torch.where(positive, center, torch.zeros_like(center))
+    relation_factor = relation_factor.masked_fill(~(relation_legal & active), 0)
+    relation_factor = relation_factor.masked_fill(relation_legal & active & invalid, torch.nan)
+
     endpoint_factors = []
     for field in range(4):
-        legal = endpoint_legal_parts[:, :, field]
-        log_mass, finite = safe_logs(endpoint_logs[:, :, field], legal)
-        has_mass = finite.any(-1, keepdim=True)
+        legal = endpoint_legal[:, :, field]
+        log_mass, finite, has_mass, invalid = evidence_logs(soft.evidence_canonical[:, :, field], legal)
         alpha = lambda_[..., field + 1:field + 2] * kappa[1]
-        active = soft.present.unsqueeze(-1) & ~revealed[..., field + 1:field + 2].bool() & has_mass
-        positive_log = log_mass.masked_fill(~finite, -torch.inf)
-        normalizer = torch.logsumexp(positive_log, -1, keepdim=True)
-        normalizer = torch.where(has_mass, normalizer, torch.zeros_like(normalizer))
-        conditional = torch.where(finite, positive_log - normalizer, torch.zeros_like(positive_log))
-        center = torch.logsumexp((1 + alpha) * conditional, -1, keepdim=True)
-        factor = alpha * log_mass - center
-        endpoint_factors.append(torch.where(legal & active, factor, torch.zeros_like(factor)))
+        active = soft.present[..., field + 1:field + 2].bool() & ~revealed[..., field + 1:field + 2].bool()
+        weighted = alpha * log_mass
+        invalid = invalid | (legal & ~torch.isfinite(weighted)).any(-1, keepdim=True)
+        factor = weighted - renyi_shift(log_mass, finite, alpha)
+        factor = factor.masked_fill(~(legal & active & has_mass), 0)
+        endpoint_factors.append(factor.masked_fill(legal & active & invalid, torch.nan))
     return relation_factor, torch.stack(endpoint_factors)
 
 
@@ -255,37 +279,36 @@ class FieldState:
         """Return relation one-hot, endpoint token/byte masses and joint endpoint moments."""
         batch, queries, _ = self.values.shape
         tokens, classes = support.tokens, support.byte_classes
-        relation = torch.zeros(batch, queries, labels, device=self.values.device, dtype=torch.float32)
+        relation = source_values.new_zeros(batch, queries, labels)
         known_relation = self.revealed[..., 0]
-        relation.scatter_(-1, self.values[..., :1].clamp_min(0), known_relation.unsqueeze(-1).float())
-        endpoint_token = torch.zeros(batch, queries, 4, tokens + 1, device=self.values.device)
-        endpoint_byte = torch.zeros(batch, queries, 4, classes, device=self.values.device)
-        inactive = torch.zeros(batch, queries, 4, device=self.values.device)
+        relation.scatter_(-1, self.values[..., :1].clamp_min(0), known_relation.unsqueeze(-1).to(relation.dtype))
+        endpoint_token = source_values.new_zeros(batch, queries, 4, tokens + 1)
+        endpoint_byte = source_values.new_zeros(batch, queries, 4, classes)
+        inactive = source_values.new_zeros(batch, queries, 4)
         rank = int(source_values.shape[-1] ** 0.5 + 0.999999)
-        endpoint_interactions = torch.zeros(batch, queries, 4, rank, device=self.values.device)
+        endpoint_interactions = source_values.new_zeros(batch, queries, 4, rank)
         aliases = support.alias
-        for row in range(batch):
-            for query in range(queries):
-                doc = int(self._layout.document_index[row, query])
-                if doc < 0:
-                    continue
-                count = int(support.boundary_counts[doc])
-                for field in range(4):
-                    value = int(self.values[row, query, field + 1])
-                    if value < 0:
-                        continue
-                    if value == count + 1:
-                        inactive[row, query, field] = 1
-                    elif value == count:
-                        endpoint_token[row, query, field, tokens] = 1
-                        endpoint_byte[row, query, field, 0] = 1
-                    else:
-                        hits = aliases[doc] == value
-                        amount = hits.sum().clamp_min(1)
-                        endpoint_token[row, query, field, :tokens] = hits.sum(-1).float() / amount
-                        endpoint_byte[row, query, field] = hits.sum(0).float() / amount
-                        basis = source_values[row, :tokens, :rank, None] * offset_features[None, :classes, :rank]
-                        endpoint_interactions[row, query, field] = torch.einsum("tc,tcr->r", hits.float() / amount, basis)
+        # One metadata transfer, not one GPU synchronization per hidden field.
+        entries = self.revealed[..., 1:].nonzero().tolist()
+        documents = self._layout.document_index.tolist()
+        counts = support.boundary_counts.tolist()
+        field_values = self.values.tolist()
+        for row, query, field in entries:
+            doc = documents[row][query]
+            count = counts[doc]
+            value = field_values[row][query][field + 1]
+            if value == count + 1:
+                inactive[row, query, field] = 1
+            elif value == count:
+                endpoint_token[row, query, field, tokens] = 1
+                endpoint_byte[row, query, field, 0] = 1
+            else:
+                hits = aliases[doc] == value
+                mass = hits.to(source_values.dtype) / hits.sum().clamp_min(1)
+                endpoint_token[row, query, field, :tokens] = mass.sum(-1)
+                endpoint_byte[row, query, field] = mass.sum(0)
+                endpoint_interactions[row, query, field] = torch.einsum(
+                    "tc,tr,cr->r", mass, source_values[row, :tokens, :rank], offset_features[:classes, :rank])
         return relation, endpoint_token, endpoint_byte, inactive, endpoint_interactions
 
     def bind_layout(self, layout: SlotLayout):

@@ -4,7 +4,7 @@ import torch
 
 from dre.head.denoiser import Denoiser
 from dre.head.slot_mixer import SlotMixer
-from dre.head.state import FieldState, SlotLayout, SourceSupport
+from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport, soft_evidence_factors
 from dre.head.text_read import TextRead
 from dre.layout import BatchLayout
 from dre.testing.gradients import assert_gradients
@@ -56,7 +56,7 @@ def test_text_read_reuses_projected_bank_and_never_reads_other_documents():
     changed_bank = layer.project_bank(changed)
     changed_result = layer(query, changed_bank, slots.token_outside(4))
     assert torch.allclose(result[0, 0], changed_result[0, 0], atol=1e-10)
-    assert torch.allclose(result[0, 1], changed_result[0, 1], atol=1e-10)
+    assert not torch.allclose(result[0, 1], changed_result[0, 1])
     assert torch.allclose(result, layer(query, (bank[0], bank[1]), slots.token_outside(4)), atol=0, rtol=0)
 
 
@@ -91,3 +91,201 @@ def test_snapshot_weights_load_into_every_core_part_with_shapes_checked():
     model = Denoiser(settings["hidden"], settings["heads"], settings["head_dim"],
                      settings["graph_hidden"], config["encoder"]["backbone"]["d_model"])
     model.load_rust(weights("denoiser."))
+
+
+def _soft_state(layout, slots, support, values, offsets):
+    b, q = slots.slot_valid.shape
+    relation_log = torch.log_softmax(torch.randn(b, q, 3, dtype=values.dtype), -1)
+    m = int(support.boundary_counts.max()) + 2
+    canonical = torch.log_softmax(torch.randn(b, q, 4, m, dtype=values.dtype), -1)
+    aliases = support.boundary_alias()
+    alias_count = torch.bincount(aliases[aliases >= 0], minlength=m).clamp_min(1)
+    index = aliases[0].clamp_min(0)
+    alias_log = canonical[..., index] - alias_count[index].to(values.dtype).log()
+    alias_log = alias_log.masked_fill(aliases[0] < 0, -torch.inf)
+    return SoftMask.from_marginals(relation_log, alias_log, canonical, support, slots, offsets, values)
+
+
+def test_utf8_aliases_exclude_interior_bytes_and_keep_none():
+    layout = BatchLayout.one_document_per_row([2], 3)
+    support = SourceSupport.from_layout(layout, [[(0, 2), (2, 3)]], byte_classes=3,
+                                        valid_offsets=[[[0, 2], [0, 1]]])
+    assert support.alias[0, :2].tolist() == [[0, -1, 1], [1, 2, -1]]
+    assert support.boundary_alias()[0, -1].tolist() == [3, -1, -1]
+    assert support.byte_outside(layout)[0].tolist() == [
+        [False, True, False], [False, False, True], [True, True, True], [False, True, True]]
+
+
+def test_exact_alias_moments_and_none_differ_from_inactive():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    values = torch.tensor([[[2., 3., 4., 5.], [6., 7., 8., 9.], [10., 11., 12., 13.]]])
+    offsets = torch.tensor([[2., 3., 4., 5.], [5., 6., 7., 8.]])
+    state = FieldState(torch.tensor([[[1, 1, 3, 4, -1]]]), torch.zeros(1, 1, 5, dtype=torch.bool)).bind_layout(slots)
+    relation, token, byte, inactive, moments = state.revealed_inputs(support, 3, 0, values, offsets)
+    assert relation[0, 0].tolist() == [0, 1, 0]
+    assert token[0, 0, 0].tolist() == [.5, .5, 0]
+    assert byte[0, 0, 0].tolist() == [.5, .5]
+    assert torch.equal(moments[0, 0, 0], (values[0, 0, :2] * offsets[1, :2] + values[0, 1, :2] * offsets[0, :2]) / 2)
+    assert token[0, 0, 1].tolist() == [0, 0, 1]
+    assert inactive[0, 0].tolist() == [0, 0, 1, 0]
+    assert moments[0, 0, 1:].count_nonzero() == 0
+
+
+def test_soft_evidence_preserves_positive_endpoint_mass_and_counts_presence_once():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    soft = _soft_state(layout, slots, support, torch.randn(1, 3, 4), torch.randn(2, 4))
+    soft.evidence_relation = torch.tensor([[[.4, .45, .15]]], dtype=torch.double).log()
+    soft.relation = soft.evidence_relation.exp()
+    soft.evidence_canonical = torch.tensor([[[[.2, .3, .5, 0., 0.]]]], dtype=torch.double).log().expand(1, 1, 4, 5)
+    strengths = torch.full((1, 1, 5), .7, dtype=torch.double)
+    relation_legal = torch.ones(1, 1, 3, dtype=torch.bool)
+    endpoint_legal = torch.tensor([[[[True, True, True, True, False]]]]).expand(1, 1, 4, 5)
+    relation, endpoints = soft_evidence_factors(soft, strengths, torch.ones(2, dtype=torch.double),
+                                               relation_legal, endpoint_legal, torch.zeros_like(strengths), 0)
+    expected_presence = .6 ** 1.7
+    assert torch.allclose((soft.relation[..., 1:] * relation[..., 1:].exp()).sum(), torch.tensor(expected_presence, dtype=torch.double))
+    assert torch.allclose((soft.evidence_canonical.exp() * endpoints.movedim(0, 2).exp()).sum(-1), torch.ones(1, 1, 4, dtype=torch.double))
+    assert torch.isfinite(endpoints[..., :4]).all()  # A legal exact zero stays revisable.
+    assert endpoints[..., 4].eq(0).all()  # Inactive never gets endpoint evidence.
+    zero_r, zero_e = soft_evidence_factors(soft, strengths * 0, torch.ones(2, dtype=torch.double),
+                                          relation_legal, endpoint_legal, torch.zeros_like(strengths), 0)
+    assert zero_r.eq(0).all() and zero_e.eq(0).all()
+
+
+def test_evidence_masks_fields_independently_and_checks_invalid_legal_laws():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    soft = _soft_state(layout, slots, support, torch.randn(1, 3, 4), torch.randn(2, 4))
+    soft.present[..., 2] = False
+    revealed = torch.tensor([[[False, True, False, False, False]]])
+    relation_legal = torch.ones(1, 1, 3, dtype=torch.bool)
+    endpoint_legal = torch.ones(1, 1, 4, 5, dtype=torch.bool)
+    endpoint_legal[..., -1] = False
+    soft.evidence_relation[..., 1] = torch.nan
+    r, e = soft_evidence_factors(soft, torch.ones(1, 1, 5), torch.ones(2), relation_legal,
+                                endpoint_legal, revealed, 0)
+    assert r.isnan().all()
+    assert e[:2].eq(0).all()
+    relation_legal[..., 1:] = False
+    r, _ = soft_evidence_factors(soft, torch.ones(1, 1, 5), torch.ones(2), relation_legal,
+                                endpoint_legal, revealed, 0)
+    assert r.eq(0).all()  # An EMPTY-only domain cannot receive a presence factor.
+
+
+def test_evidence_strength_gradients_include_zero_visibility():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    soft = _soft_state(layout, slots, support, torch.randn(1, 3, 4, dtype=torch.double),
+                       torch.randn(2, 4, dtype=torch.double))
+    legal_r = torch.ones(1, 1, 3, dtype=torch.bool)
+    legal_e = torch.ones(1, 1, 4, 5, dtype=torch.bool)
+    legal_e[..., -1] = False
+
+    def factors(strength, kappa):
+        relation, endpoints = soft_evidence_factors(soft, strength, kappa, legal_r, legal_e,
+                                                    torch.zeros(1, 1, 5, dtype=torch.bool), 0)
+        return torch.cat((relation.flatten(), endpoints.flatten()))
+
+    assert_gradients(factors, torch.zeros(1, 1, 5, dtype=torch.double), torch.ones(2, dtype=torch.double))
+
+
+def test_complete_core_call_gradients_and_padding():
+    torch.manual_seed(12)
+    layout = BatchLayout.one_document_per_row([2], 3)
+    slots = SlotLayout.from_rows([[(0, 0), (0, 1)]], layout, slots_per_row=3)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    model = Denoiser(2, 1, 2, 2, 2, relay_streams=2).double()
+    values = torch.randn(1, 4, 2, dtype=torch.double)
+    offsets = torch.randn(2, 2, dtype=torch.double)
+    soft = _soft_state(layout, slots, support, values, offsets)
+    state = FieldState(torch.full((1, 3, 5), -1), torch.zeros(1, 3, 5, dtype=torch.bool), soft)
+
+    def call(early, final, relays, source, relations, byte_offsets, masks):
+        banks = model.prepare(early, final, relays, layout)
+        return model(state, slots, banks, support, relations, source, byte_offsets, masks).slot_vectors
+
+    inputs = (torch.randn(1, 3, 2, dtype=torch.double), torch.randn(1, 3, 2, dtype=torch.double),
+              torch.randn(1, 1, 2, 2, dtype=torch.double), values,
+              torch.randn(3, 2, dtype=torch.double), offsets, torch.randn(4, 2, dtype=torch.double))
+    assert_gradients(call, *inputs)
+    result = call(*inputs)
+    assert result[0, 2].eq(0).all()
+    changed = list(inputs)
+    changed[0] = inputs[0].clone()
+    changed[0][:, 2] += 100
+    changed[1] = inputs[1].clone()
+    changed[1][:, 2] += 100
+    assert torch.allclose(result, call(*changed), atol=1e-12, rtol=0)
+
+
+def test_cached_text_banks_support_empty_slots_and_later_births():
+    torch.manual_seed(21)
+    layout = BatchLayout.packed([[2, 1]], 3)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2), (0, 1)]], 2)
+    model = Denoiser(4, 2, 2, 4, 4)
+    early, final = torch.randn(1, 3, 4), torch.randn(1, 3, 4)
+    relays = torch.randn(2, 2, 4, 4)
+    banks = model.prepare(early, final, relays, layout)
+    for owners in ([], [(1, 0)], [(0, 0), (1, 0), (0, 1)]):
+        slots = SlotLayout.from_rows([owners], layout)
+        q = len(owners)
+        state = FieldState(torch.full((1, q, 5), -1), torch.zeros(1, q, 5, dtype=torch.bool))
+        args = (state, slots, banks, support, torch.randn(3, 4), torch.randn(1, 4, 4),
+                torch.randn(2, 4), torch.randn(4, 4))
+        call = model(*args)
+        assert call.slot_vectors.shape == (1, q, 4)
+        if q:
+            fresh = model.prepare(early, final, relays, layout)
+            assert torch.equal(call.slot_vectors, model(*args[:2], fresh, *args[3:]).slot_vectors)
+            early_outside, final_outside = banks.masks(slots)
+            for index, (doc, _) in enumerate(owners):
+                assert early_outside[0, index].tolist() == ([False, False, True] if doc == 0 else [True, True, False])
+                assert final_outside[0, index, 3:].tolist() == ([False, False, True, True] if doc == 0 else [True, True, False, False])
+
+
+def test_state_factors_reach_circuit_canonical_bytes_and_empty_branch():
+    from dre.circuit.circuit import ChainCircuit, ChainDocument, HeadOutputs
+    from dre.circuit.evidence import ChainEvidence, Point, Points, Values
+
+    dtype = torch.double
+    layout = BatchLayout.one_document_per_row([1], 1)
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1)]], 2)
+    soft = _soft_state(layout, slots, support, torch.randn(1, 2, 4, dtype=dtype),
+                       torch.randn(2, 4, dtype=dtype))
+    soft.relation = torch.tensor([[[.5, .3, .2]]], dtype=dtype)
+    soft.evidence_relation = soft.relation.log()
+    soft.evidence_canonical = torch.tensor([[[[.6, .3, .1, 0.]]]], dtype=dtype).log().expand(1, 1, 4, 4)
+    legal_e = torch.tensor([[[[True, True, True, False]]]]).expand(1, 1, 4, 4)
+    r, e = soft_evidence_factors(soft, torch.full((1, 1, 5), .7, dtype=dtype),
+                                torch.ones(2, dtype=dtype), torch.ones(1, 1, 3, dtype=torch.bool),
+                                legal_e, torch.zeros(1, 1, 5, dtype=torch.bool), 0)
+    circuit = ChainCircuit(4, 2, 1).double()
+    with torch.no_grad():
+        for parameter in circuit.parameters():
+            parameter.zero_()
+    heads = HeadOutputs(
+        torch.zeros(3, 4, dtype=dtype), torch.zeros(1, 1, 3, dtype=dtype),
+        [torch.zeros(1, 1, 2, dtype=dtype) for _ in range(4)],
+        torch.zeros(4, 1, 1, 2, dtype=dtype), torch.zeros(1, 2, 2, dtype=dtype),
+        torch.zeros(1, 1, 1, 1, dtype=dtype), torch.zeros(1, 1, 1, dtype=dtype), 0,
+        relation_soft=r, canonical=e)
+    call = circuit.call(heads, torch.zeros(1, 2, 4, dtype=dtype), support.byte_outside(layout),
+                        [ChainDocument(0, 0, 0, (0,))], torch.zeros(1, 1, 4, dtype=dtype),
+                        support.boundary_alias())
+    target, condition = ChainEvidence.hidden(1), ChainEvidence.hidden(1)
+    target.fields[0][0] = Values((1,))
+    target.fields[0][1] = Points((Point(0, 0),))
+    endpoint_total = (torch.tensor([.25, .25, .5], dtype=dtype) * e[0, 0, 0, :3].exp()).sum()
+    positive = r[0, 0, 1:].exp().sum() * endpoint_total**4
+    empty = r[0, 0, 0].exp()
+    numerator = r[0, 0, 1].exp() * .25 * e[0, 0, 0, 0].exp() * endpoint_total**3
+    expected = numerator / (positive + empty)
+    actual = (-call.event_nll([target], [condition])).exp()
+    assert torch.allclose(actual, expected.unsqueeze(0), atol=1e-12, rtol=0)

@@ -9,10 +9,6 @@ from torch.nn import functional as F
 from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
 
 
-def rms_norm(x, gamma, epsilon=1e-5):
-    return x * torch.rsqrt(x.float().square().mean(dim=-1, keepdim=True) + epsilon).to(x.dtype) * gamma
-
-
 class FieldQuery(nn.Module):
     def __init__(self, hidden: int, endpoint_rank: int | None = None):
         super().__init__()
@@ -28,8 +24,10 @@ class FieldQuery(nn.Module):
         self.step_bias = nn.Parameter(torch.empty(hidden))
         self.relation_mask = nn.Parameter(torch.empty(hidden))
         self.inactive_endpoint = nn.Parameter(torch.empty(4, hidden))
-        self.soft_mask_relation = nn.ParameterList([nn.Parameter(torch.empty(1)) for _ in range(3)])
-        self.soft_mask_endpoint = nn.ParameterList([nn.Parameter(torch.empty(1)) for _ in range(3)])
+        for parameter in (self.step_bias, self.relation_mask, self.inactive_endpoint):
+            nn.init.normal_(parameter, std=0.02)
+        self.soft_mask_relation = nn.ParameterList([nn.Parameter(torch.zeros(1)) for _ in range(3)])
+        self.soft_mask_endpoint = nn.ParameterList([nn.Parameter(torch.zeros(1)) for _ in range(3)])
 
     def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
         for name in ("field_query_in", "field_query_mid", "field_query_out", "slot_contrast", "source_query_position"):
@@ -54,13 +52,12 @@ class FieldQuery(nn.Module):
             centre = -F.softplus(scalars[2])
             value = scale * torch.sigmoid((-entropy[..., field:field + 1] - centre) * steepness)
             pieces.append(value)
-        strength = torch.cat(pieces, -1) * present.unsqueeze(-1) * (~revealed.bool()).to(entropy.dtype)
+        strength = torch.cat(pieces, -1) * present * (~revealed.bool()).to(entropy.dtype)
         return strength if closed is None else strength.masked_fill(closed.unsqueeze(-1), 0)
 
     def field_embeddings(self, relation_values, token_values, byte_values, inactive_values, revealed_interactions,
-                         relations, values, revealed, soft, source_values, offsets, slot_document, closed):
+                         relations, revealed, soft, source_values, offsets, closed):
         """Mix exact field values with the previous call's revisable marginal."""
-        batch, queries = values.shape[:2]
         relation_mask = revealed[..., 0:1].to(relations.dtype)
         relation_soft = torch.zeros_like(relation_values) if soft is None else soft.relation
         relation_strength = torch.zeros_like(revealed, dtype=relation_values.dtype) if soft is None else self.soft_strength(
@@ -70,7 +67,7 @@ class FieldQuery(nn.Module):
         relation = self.relation_mask.view(1, 1, -1) * (1 - relation_mask - relation_lambda)
         relation = relation + relation_mass @ relations
         endpoints = []
-        rank = self.rank
+        # Joint token/byte moments keep endpoint aliases from losing their interaction.
         for field in range(4):
             r = revealed[..., field + 1:field + 2].to(source_values.dtype)
             token = token_values[:, :, field] * r
@@ -84,7 +81,7 @@ class FieldQuery(nn.Module):
                 inactive = inactive + soft.inactive[:, :, field:field + 1] * lam
                 interaction = interaction + soft.endpoint_interactions[:, :, field] * lam
             mask = self._pointer_masks[field].view(1, 1, -1) * (1 - r - lam)
-            expected = self._expected(token, source_values, slot_document)
+            expected = torch.einsum("bqt,bth->bqh", token, source_values)
             endpoint = mask + expected + inactive * self.inactive_endpoint[field].view(1, 1, -1)
             endpoint = endpoint + byte @ offsets + self.endpoint_interaction_out(interaction)
             endpoints.append(endpoint)
@@ -93,17 +90,14 @@ class FieldQuery(nn.Module):
     def bind_pointer_embeddings(self, masks: torch.Tensor):
         self._pointer_masks = masks
 
-    def _expected(self, mass, source_values, slot_document):
-        return torch.einsum("bqt,bth->bqh", mass, source_values)
-
     def forward(self, relations, relation_values, token_values, byte_values, inactive_values, revealed_interactions,
-                values, revealed, supplied, soft, source_values, offsets, positions, slot_document, slot_valid, closed):
+                revealed, supplied, soft, source_values, offsets, positions, slot_document, slot_valid, closed):
         relation, endpoints, strength = self.field_embeddings(
             relation_values, token_values, byte_values, inactive_values, revealed_interactions,
-            relations, values, revealed, soft, source_values, offsets, slot_document, closed)
+            relations, revealed, soft, source_values, offsets, closed)
         s0, s1, o0, o1 = endpoints
-        field_input = torch.cat((relation, s0, s1, o0, o1, revealed.float(), strength,
-                                 supplied.float(), torch.zeros_like(revealed, dtype=relation.dtype) if soft is None else soft.entropy), -1)
+        field_input = torch.cat((relation, s0, s1, o0, o1, revealed.to(relation.dtype), strength,
+                                 supplied.to(relation.dtype), torch.zeros_like(revealed, dtype=relation.dtype) if soft is None else soft.entropy), -1)
         field = self.field_query_out(F.gelu(self.field_query_mid(F.gelu(self.field_query_in(field_input)))))
         valid = slot_valid.unsqueeze(-1).to(field.dtype)
         doc = slot_document

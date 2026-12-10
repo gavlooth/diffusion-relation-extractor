@@ -2,7 +2,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
 
@@ -14,7 +13,8 @@ def _linear(layer, tensors, prefix):
 
 
 def _normalise_heads(x, norm, amount):
-    x = x.float()
+    if x.dtype in (torch.float16, torch.bfloat16):
+        x = x.float()
     rms = torch.rsqrt(x.square().mean(-1, keepdim=True) + norm.eps)
     gain = norm.weight.view(*([1] * (x.ndim - 1)), -1)
     return x * ((1 - amount) + amount * gain * rms)
@@ -60,8 +60,8 @@ class TextRead(nn.Module):
         batch, queries, _ = slots.shape
         query = self.query(self.norm(slots)).reshape(batch, queries, self.heads, self.head_dim).transpose(1, 2)
         query = _normalise_heads(query, self.query_norm, self.norm_gate[0])
-        scores = torch.matmul(query.float(), key.float().transpose(-1, -2)) / self.head_dim**0.5
+        scores = torch.matmul(query, key.transpose(-1, -2)) / self.head_dim**0.5
         scores = scores.masked_fill(outside[:, None], -torch.inf)
         weights = torch.softmax(scores, -1)
-        read = torch.matmul(weights, value.float()).transpose(1, 2).reshape(batch, queries, -1)
+        read = torch.matmul(weights, value).transpose(1, 2).reshape(batch, queries, -1)
         return slots + self.output(read.to(slots.dtype))

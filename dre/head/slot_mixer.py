@@ -45,17 +45,17 @@ class SlotMixer(nn.Module):
         query = self.query(normalized).reshape(shape).transpose(1, 2)
         key = self.key(normalized).reshape(shape).transpose(1, 2)
         value = self.value(normalized).reshape(shape).transpose(1, 2)
-        scores = query.float() @ key.float().transpose(-1, -2) / self.head_dim**0.5
+        scores = query @ key.transpose(-1, -2) / self.head_dim**0.5
         has_neighbors = adjacency.any(-1)
         # Private self edges for singleton documents and padding; their output is replaced with V exactly.
         eye = torch.eye(count, dtype=torch.bool, device=slots.device).expand(batch, -1, -1)
         outside = ~(adjacency | (eye & ~has_neighbors.unsqueeze(-1)))
         weights = torch.softmax(scores.masked_fill(outside[:, None], -torch.inf), -1)
-        attended = (weights @ value.float()).transpose(1, 2)
+        attended = (weights @ value).transpose(1, 2)
         own_only = ~has_neighbors
         gate = torch.sigmoid(self.gate(normalized)).unsqueeze(-1)
-        message = value.transpose(1, 2).float() * (1 - gate) + attended * gate
-        message = torch.where(own_only[:, :, None, None], value.transpose(1, 2).float(), message)
+        message = value.transpose(1, 2) * (1 - gate) + attended * gate
+        message = torch.where(own_only[:, :, None, None], value.transpose(1, 2), message)
         result = slots + self.output(message.reshape(batch, count, -1).to(slots.dtype))
         normalized = self.update_norm(result)
         update = F.silu(self.update_in(normalized)) * self.update_gate(normalized)
