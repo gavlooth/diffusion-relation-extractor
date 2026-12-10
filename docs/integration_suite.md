@@ -37,7 +37,7 @@ bun scripts/integration_suite.mjs \
 
 `--compare-bundle PATH` optionally admits a second immutable snapshot. Its real native loader must accept the current architecture before model checks run; explicit architecture incompatibility is SKIP, while missing/corrupt bundles fail. No historical v6 comparison path is selected by default.
 
-The driver uses fresh private bundle copies and removes them on exit; existing copy destinations reject rather than reusing stale weights. It never saves a checkpoint, changes production options, operates services or replaces production binaries. Pass actual trainer/evaluator working directories so their runtime policies are compared, not silently normalized. Their defaults are the driver's repository root, not a historical deployed directory.
+The driver uses fresh private bundle copies and removes them on exit; existing copy destinations reject rather than reusing stale weights. It never saves a checkpoint, changes production options, operates services or replaces production binaries. Pass actual trainer/evaluator working directories so their runtime policies are compared, not silently normalized. Their defaults are the `rust/` directory of the driver's repository, not a historical deployed directory.
 
 `--settings-only` needs explicit bundle/options and trainer/evaluator but no test binary or GPU admission. Read-only `prod_train --settings-report BUNDLE --config OPTIONS` and `eval_modes --settings-report --bundle BUNDLE` use real CLI/runtime initialization without model tensors. Options are read unchanged; unsupported keys fail.
 
