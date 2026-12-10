@@ -42,7 +42,7 @@ Owner, 2026-12-10: "dont over work yourself with exactness on the rust code, it 
 |---|---|---|
 | embedding, four streams, stream mixer | A | |
 | wavelet blocks (3) | A | |
-| n-gram memory blocks (3) | A | |
+| n-gram memory blocks (3) | A | reads the gram centred on each token, as the trained model does. The paper (arXiv:2605.24869v1 §2.3) reads the gram ending at each token; that form is change 8.2 |
 | KronLSTM with HOLA blocks (5) | A | |
 | MLP blocks (4) | A | |
 | local-window attention (1) and local window with 16 summary positions (4) | A | needed to read snapshot 12400; whether they stay is open point 1 |
@@ -91,14 +91,15 @@ Each step ends with a check that is written down before the step starts.
    - done: one extraction of the three documents from a copy of 12400 whose slot Grassmann output weights are zero (result in the head table);
    - where it comes cheaply: inputs and outputs of the encoder blocks and of one denoiser call on the three documents, in 32-bit, for the sanity checks; the hand-made rules' decisions per call, as labels for the first fits of parts 1 to 5.
 1. **Skeleton.** Package layout, environment (`uv`), the harness that compares a part with its reference, the gradient-check harness. A first real tensor job on the dgx GPU.
-2. **Data.** Reader, tokenizer, batches. Check: equal tokens and equal batches on the hardest-batch lists.
-3. **Encoder, kind A.** One part at a time. Check at the end: with the weights of 12400 loaded, the three encoder outputs the head reads are close to Rust's on the three documents; the difference is reported.
+2. **Data.** Reader, tokenizer, batches. Check: equal tokens and equal batches on the hardest-batch lists. Done 2026-12-10: token ids equal on 1,960 documents of all 49 training files; the first 20 batches after 12400, 316 logged updates of the run and the hardest batches hold the same documents in the same rows. SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one tie differently).
+3. **Encoder, kind A.** One part at a time. Check at the end: with the weights of 12400 loaded, the three encoder outputs the head reads are close to Rust's on the three documents; the difference is reported. Done 2026-12-10: every block and the three outputs agree with the Rust recording to about one part in a million (32-bit rounding), on three documents one per row and on two documents packed in one row (`python -m dre.testing.encoder_report`).
 4. **Circuit.** In parallel with step 3. Cost timing comes first.
 5. **Head, kind A.** Check: its own tests; one denoiser call on a recorded state is close to Rust's.
 6. **Extraction.** Check: the three documents give a result in the region of Rust's, with first-call and last-call numbers side by side. Then, on the same three documents, one extraction per kind of encoder block with that kind's output switched off, to show how much the trained model leans on each kind (owner, 2026-12-10, on the MLP blocks: "you have to evaluate that").
 7. **Training update.** Check: gradient checks of the objective on small cases; the loss of an update from the warm start is in the region of Rust's; updates complete on a replay of the hardest batches. Seconds per update and peak memory are written beside the Rust build's 55 to 60 s.
 8. **The changes, one at a time.** Each is its own ledger entry with one critic pass and its cost timed first:
    1. Grassmann in the encoder (after open point 1 is settled).
+   2. N-gram memory in the paper's form: the gram ending at each token, and a position without a complete gram still reads the biases. Built and tested (commit `1d635a94`, reverted by `5985ed43` to keep the warm start); with the weights of 12400 it moves the encoder's final output by up to 47% of its largest value, so it is a change to measure, not a detail of the port.
    2. Field query (H174).
    3. Linker inputs (H176).
    4. Part 1: a memory per document and trajectory that the count is read from (draft H177). Deletes the carried measures of the previous call and the eight change inputs.
