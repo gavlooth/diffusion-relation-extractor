@@ -702,8 +702,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--weights", type=Path, help="tensors by Rust parameter path (default BUNDLE/weights.safetensors)")
     p.add_argument("--tokenizer", type=Path, help="default BUNDLE/tokenizer.json")
     p.add_argument("--device", default="cuda")
-    p.add_argument("--silence", choices=("LocalAttention", "LocalGlobalRelaySparse", "Wavelet", "Lngram", "KronHola", "SwiGlu"),
-                   help="switch the output of every encoder block of this kind off")
+    p.add_argument("--silence", nargs="+",
+                   choices=("LocalAttention", "LocalGlobalRelaySparse", "Wavelet", "Lngram", "KronHola", "SwiGlu"),
+                   help="switch the output of every encoder block of these kinds off")
     p.add_argument("--recorded-input", type=Path, help="score a recorded run (events.jsonl, final-facts.json) without the model")
     return p
 
@@ -806,7 +807,8 @@ def run(options) -> tuple[dict, dict]:
         model_sha256 = _file_sha256(weights)
         if options.silence:
             from dre.encoder.schedule import OperatorKind
-            model.encoder.backbone.silence(OperatorKind(options.silence))
+            for kind in options.silence:
+                model.encoder.backbone.silence(OperatorKind(kind))
         tokenizer = Tokenizer(options.tokenizer or options.bundle / "tokenizer.json")
         labels = {alias: index for aliases in ontology.schemas.values() for alias, index in aliases.items()}
         preparer = DocumentPreparer(tokenizer, labels, config["encoder"]["max_tokens"], trusted, "scoring")
