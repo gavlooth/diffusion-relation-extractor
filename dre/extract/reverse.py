@@ -102,6 +102,8 @@ class ReverseProcess:
         self.levels, self.calls = [1.] * self.rows, [0] * self.rows
         self.done, self.after_nothing = [False] * self.rows, [False] * self.rows
         self.exits = [None] * self.rows
+        # A row that began a call with no slot left ends for capacity, whichever rule then stops it.
+        self.capacity_reached = [False] * self.rows
         self.counts = [0] * self.rows
         self.slots = SlotLayout.from_rows([[] for _ in seeds], encoded.layout)
         self.state = FieldState(torch.full((self.rows, 0, 5), -1, dtype=torch.long, device=model.device),
@@ -144,6 +146,7 @@ class ReverseProcess:
         values = self.state.values.tolist()
         births = []
         for row, (own, measured) in enumerate(zip(probabilities, measures, strict=True)):
+            self.capacity_reached[row] |= self.counts[row] == self.max_slots
             n_hat = min(self.counts[row], math.floor(measured.answer_expected + .5))
             probability = own[:self.max_slots - self.counts[row] + 1]
             total = sum(probability)
@@ -378,7 +381,8 @@ class ReverseProcess:
                 self.calls[row] += 1
                 self.done[row] = birth.last
                 if birth.last:
-                    self.exits[row] = 'call_cap' if birth.cap_terminal else 'capacity' if self.counts[row] == self.max_slots else 'natural_stop'
+                    self.exits[row] = ('capacity' if self.capacity_reached[row] else
+                                       'call_cap' if birth.cap_terminal else 'natural_stop')
             else:
                 results.append(None)
         soft = frame.soft_mask(laws) if laws is not None else None
