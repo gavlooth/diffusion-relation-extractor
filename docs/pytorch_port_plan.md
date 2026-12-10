@@ -28,11 +28,11 @@ Every part of the model falls into one kind. The kind decides how it is checked 
 
 | kind | what it is | how it is checked | trained weights |
 |---|---|---|---|
-| A | same mathematics as the Rust part | same weights and same inputs give the Rust output; gradient checker on small shapes | carried over |
-| B | new form that contains the old one exactly at load | as A at load, plus its own tests | carried over, new paths start at zero |
-| C | new part with no old counterpart | its own tests; where it replaces a hand-made rule, a first fit to that rule's recorded decisions | none |
+| A | same mathematics as the Rust part | its source's mathematics, a gradient check on small shapes, its own tests; recorded Rust outputs as one sanity check | carried over as a warm start |
+| B | new form that contains the old one at load | as A, plus its own tests | carried over, new paths start at zero |
+| C | new part with no old counterpart | its own tests; where it replaces a hand-made rule, a first fit to that rule's decisions | none |
 
-The comparison is made in 64-bit on both sides where the Rust part can run in 64-bit. Elsewhere the allowed difference is the measured difference between the Rust part's own 32-bit and 64-bit outputs.
+Owner, 2026-12-10: "dont over work yourself with exactness on the rust code, it doesnt make sense since the model had pathological issues"; "the weight port is roughly fine as a warm start". So a part is correct when it implements the mathematics of its source paper and reference note, not when it reproduces the Rust numbers. Where the Rust code departs from the paper without a stated reason, the paper is followed and the departure is listed. Recorded Rust outputs are used once per part to catch a plainly wrong formula or a transposed weight; small differences are reported and not chased. The whole model is checked by its result on the three documents lying in the region of the Rust result (26 right, 40 wrong, F1 34% at the last call), not by equal facts.
 
 ## The model that gets written
 
@@ -71,7 +71,7 @@ The comparison is made in 64-bit on both sides where the Rust part can run in 64
 |---|---|---|
 | forward corruption, likelihood objective, own-trajectory rollouts, keep fit | A | |
 | optimiser groups, the circuit's separate momentum, learning-rate schedule | A | |
-| reverse process, coupled trajectories, final selection of facts | A | random draws are read from a file recorded by the Rust run, so the two extractions can be compared draw for draw |
+| reverse process, coupled trajectories, final selection of facts | A | its own random draws; Rust extraction is itself not repeatable from run to run |
 | data reading, tokenising, batch building | A | tokens compared with the Rust tokenizer on a sample of every dataset |
 | microbatch splitting, memory recovery after a failed allocation | not ported | they exist because of the Rust library's allocator. Rewritten only if the timing on the hardest batches shows the need |
 | scoring and experiment tools | stay in Bun | the Python extraction writes the same trace files, so the tools keep working |
@@ -86,20 +86,17 @@ The comparison is made in 64-bit on both sides where the Rust part can run in 64
 
 Each step ends with a check that is written down before the step starts.
 
-0. **Reference material from Rust.** The last Rust work. From the build in `rust/`, on CPU:
-   - the weights of 12400 written out by name;
-   - done: one extraction of the three documents from a copy of 12400 whose slot Grassmann output weights are zero (result in the head table). The head, the extraction and the training update are recorded from that copy;
-   - for every kind A part, its inputs and outputs on three documents and on the hardest shapes;
-   - one full extraction of the three documents with every random draw recorded;
-   - the recorded states and the hand-made rules' decisions that the first fits of parts 1 to 5 need;
-   - one training update from 12436 with in-place writing off: loss and gradient size per parameter group.
+0. **Reference material from Rust.** The last Rust work, kept small:
+   - the weights of 12400 written out by name (needed by every part);
+   - done: one extraction of the three documents from a copy of 12400 whose slot Grassmann output weights are zero (result in the head table);
+   - where it comes cheaply: inputs and outputs of the encoder blocks and of one denoiser call on the three documents, in 32-bit, for the sanity checks; the hand-made rules' decisions per call, as labels for the first fits of parts 1 to 5.
 1. **Skeleton.** Package layout, environment (`uv`), the harness that compares a part with its reference, the gradient-check harness. A first real tensor job on the dgx GPU.
 2. **Data.** Reader, tokenizer, batches. Check: equal tokens and equal batches on the hardest-batch lists.
-3. **Encoder, kind A.** One part at a time, smallest first. Check at the end: the three encoder outputs the head reads equal Rust's on 12400.
+3. **Encoder, kind A.** One part at a time. Check at the end: with the weights of 12400 loaded, the three encoder outputs the head reads are close to Rust's on the three documents; the difference is reported.
 4. **Circuit.** In parallel with step 3. Cost timing comes first.
-5. **Head, kind A.** Check: one denoiser call on recorded states equals Rust's.
-6. **Extraction.** Check: the three documents give Rust's facts, with first-call and last-call numbers side by side. Then, on the same three documents, one extraction per kind of encoder block with that kind's output switched off, to show how much the trained model leans on each kind (owner, 2026-12-10, on the MLP blocks: "you have to evaluate that").
-7. **Training update.** Check: the loss of the 12436 update equals Rust's, the gradient sizes equal those of the Rust run with in-place writing off, and updates complete on a replay of the hardest batches. Seconds per update and peak memory are written beside the Rust build's 55 to 60 s.
+5. **Head, kind A.** Check: its own tests; one denoiser call on a recorded state is close to Rust's.
+6. **Extraction.** Check: the three documents give a result in the region of Rust's, with first-call and last-call numbers side by side. Then, on the same three documents, one extraction per kind of encoder block with that kind's output switched off, to show how much the trained model leans on each kind (owner, 2026-12-10, on the MLP blocks: "you have to evaluate that").
+7. **Training update.** Check: gradient checks of the objective on small cases; the loss of an update from the warm start is in the region of Rust's; updates complete on a replay of the hardest batches. Seconds per update and peak memory are written beside the Rust build's 55 to 60 s.
 8. **The changes, one at a time.** Each is its own ledger entry with one critic pass and its cost timed first:
    1. Grassmann in the encoder (after open point 1 is settled).
    2. Field query (H174).
