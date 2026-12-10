@@ -1668,7 +1668,11 @@ mod parameter_group_tests {
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let keep=paths.found.iter().filter(|(path,id)|KEEP.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let aux=paths.found.iter().filter(|(path,id)|AUXILIARY_NO_DECAY.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len(),keep.len()),(7,6,55),"six S1 scalars and κ, three gate layers, and all keep parameters including the set check and the reopen output");
+        assert_eq!((soft.len(),gates.len()),(7,6),"six S1 scalars and κ, and three gate layers");
+        let mut network=Paths{path:Vec::new(),found:Vec::new()};model.denoiser.keep_network.visit(&mut network);
+        let mut network=network.found.into_iter().map(|(_,id)|id).collect::<Vec<_>>();network.sort();
+        let mut grouped=keep.clone();grouped.sort();
+        assert_eq!(grouped,network,"the keep group holds every keep network parameter and nothing else");
         assert!(!aux.is_empty(),"count head and same_entity_linker parameters are excluded from global w(t) clip");
         assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
         assert!(aux.iter().chain(&keep).all(|id|!soft.contains(id)&&!gates.contains(id)),"no parameter is in two groups");

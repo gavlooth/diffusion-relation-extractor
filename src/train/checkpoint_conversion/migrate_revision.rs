@@ -112,56 +112,39 @@ const SCALED_KEEP_PARAMETERS: &[&str] = &[
     "denoiser.keep_network.decision_output.bias",
 ];
 
-const SET_CHECK_PARAMETERS: &[&str] = &[
-    "denoiser.keep_network.set_check_first.weight",
-    "denoiser.keep_network.set_check_first.bias",
-    "denoiser.keep_network.set_check_second.weight",
-    "denoiser.keep_network.set_check_second.bias",
-    "denoiser.keep_network.set_check_output.weight",
-    "denoiser.keep_network.set_check_output.bias",
-];
-
-/// The reopen output of H172 (v28), zero in a fresh network so that it reopens nothing.
-const REOPEN_PARAMETERS: &[&str] = &["denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"];
-
 /// The keep network with the set check (H171) and the learned count prior (v27). A warm start from
 /// it keeps its keep network and adds the reopen output, and the count prior's terms if the source
 /// lacks them; its soft-evidence strength is already softplus.
 pub(super) const SET_CHECK_MODEL: &str =
     "multilingual_semantic_relation_soft_masked_slots_born_s1024_v27";
 
-/// Every keep tensor is fresh after a warm start from v26 or earlier, including those whose names the source shares.
-pub(super) fn keep_parameters() -> impl Iterator<Item = &'static str> {
-    SCALED_KEEP_PARAMETERS.iter().chain(SET_CHECK_PARAMETERS).chain(REOPEN_PARAMETERS).copied()
-}
+/// The name prefix of the keep network's tensors. The current names are those of the target model,
+/// built from the live module; the lists above are the tensors of earlier models.
+pub(super) const KEEP_NETWORK: &str = "denoiser.keep_network.";
+
+/// The name prefix of the learned document count prior's terms (v27). A warm start adds them at the
+/// frozen H070 values (`slot_born::H070_*`), the values the source model computed its prior from.
+const COUNT_PRIOR: &str = "denoiser.count_prior_";
 
 pub(super) fn is_keep_parameter(name: &str) -> bool {
-    keep_parameters().any(|keep| keep == name)
+    name.starts_with(KEEP_NETWORK)
 }
 
-/// The output layers are zero in a fresh keep network.
-pub(super) const KEEP_OUTPUT: &[&str] = &[
-    "denoiser.keep_network.decision_output.weight",
-    "denoiser.keep_network.decision_output.bias",
-    "denoiser.keep_network.set_check_output.weight",
-    "denoiser.keep_network.set_check_output.bias",
-    "denoiser.keep_network.reopen_output.weight",
-    "denoiser.keep_network.reopen_output.bias",
-];
-
-/// The learned document count prior's terms (v27). A warm start adds them at the frozen H070
-/// values (`slot_born::H070_*`), the values the source model computed its prior from.
-const COUNT_PRIOR_PARAMETERS: &[&str] = &[
-    "denoiser.count_prior_sources", "denoiser.count_prior_languages", "denoiser.count_prior_length",
-];
-
-/// The tensors a warm start from `model` adds fresh: from v27, the reopen output and the count
-/// prior's terms the source lacks; from earlier models, the whole keep network and the count prior.
-pub(super) fn fresh_parameters(model: Option<&str>, before: &BTreeMap<String, Tensor>) -> Vec<&'static str> {
+/// The tensors of the target model (`target_names`) that a warm start from `model` adds fresh: from
+/// v27, those of the keep network and the count prior that the source lacks (the reopen output, and
+/// the count prior's terms if missing); from earlier models, the whole keep network, including the
+/// tensors whose names the source shares, and the count prior.
+pub(super) fn fresh_parameters<'a>(
+    model: Option<&str>,
+    before: &BTreeMap<String, Tensor>,
+    target_names: &'a BTreeSet<String>,
+) -> Vec<&'a str> {
+    let fresh = target_names.iter().map(String::as_str)
+        .filter(|name| is_keep_parameter(name) || name.starts_with(COUNT_PRIOR));
     if model == Some(SET_CHECK_MODEL) {
-        REOPEN_PARAMETERS.iter().chain(COUNT_PRIOR_PARAMETERS).copied().filter(|name| !before.contains_key(*name)).collect()
+        fresh.filter(|name| !before.contains_key(*name)).collect()
     } else {
-        keep_parameters().chain(COUNT_PRIOR_PARAMETERS.iter().copied()).collect()
+        fresh.collect()
     }
 }
 
@@ -324,12 +307,15 @@ fn verify_adam(
 }
 
 /// Check the shared model and optimizer payloads before publishing the new native bundle.
+/// `zero_at_start` are the fresh tensors the target model starts at zero.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_transfer(
     source: &Path,
     target: &Path,
     before: &BTreeMap<String, Tensor>,
     retired_names: &[&str],
     fresh: &[&str],
+    zero_at_start: &BTreeSet<String>,
     rewrites_soft_evidence: bool,
     has_resume: bool,
 ) -> Result<Value, BundleError> {
@@ -360,9 +346,9 @@ pub(super) fn verify_transfer(
             .ok_or_else(|| invalid(format!("tensor {name} lacks a fresh ID")))?;
         added.insert(name, id);
     }
-    // A fresh keep network keeps nothing and reopens nothing until fitted.
-    for &name in KEEP_OUTPUT.iter().filter(|name| fresh.contains(name)) {
-        let tensor = after.get(name).ok_or_else(|| invalid(format!("missing keep network tensor {name}")))?;
+    // A fresh keep network keeps nothing and reopens nothing until fitted: its output layers start at zero.
+    for name in zero_at_start {
+        let tensor = after.get(name.as_str()).ok_or_else(|| invalid(format!("missing fresh tensor {name}")))?;
         if tensor.to_bytes().map_err(weights_error)?.iter().any(|&byte| byte != 0) {
             return Err(invalid(format!("fresh tensor {name} is not zero")));
         }
@@ -408,7 +394,7 @@ pub(super) fn verify_transfer(
         "preserved_shared_weights_verified": true,
         "soft_evidence_strengths_preserved_verified": true,
         "retired_revision_param_ids": retired,
-        "added_count_prior_param_ids": added.iter().filter(|(name,_)| COUNT_PRIOR_PARAMETERS.contains(name)).collect::<BTreeMap<_,_>>(),
+        "added_count_prior_param_ids": added.iter().filter(|(name,_)| name.starts_with(COUNT_PRIOR)).collect::<BTreeMap<_,_>>(),
         "added_keep_network_param_ids": added.iter().filter(|(name,_)| is_keep_parameter(name)).collect::<BTreeMap<_,_>>(),
     });
     if has_resume {

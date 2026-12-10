@@ -1066,7 +1066,7 @@ pub fn convert_migrate(
     let target_names: BTreeSet<String> = fresh_tensors.iter().map(|t| t.name.clone()).collect();
     // A v27 source keeps its keep network and its softplus soft-evidence strengths (H172).
     let from_set_check = source_model == Some(revision::SET_CHECK_MODEL);
-    let warm_fresh = revision::fresh_parameters(source_model, &source_by_name);
+    let warm_fresh = revision::fresh_parameters(source_model, &source_by_name, &target_names);
     if let Some(retired_names) = retired_revision {
         revision::verify_schema(&source_by_name, &target_names, retired_names, &warm_fresh, from_set_check)?;
     }
@@ -1092,6 +1092,15 @@ pub fn convert_migrate(
     let mut lifted = Vec::new();
     let mut relay_parameters = Vec::new();
     let mut folded_source_query = false;
+    // The fresh tensors the target model starts at zero, checked again in the published bundle.
+    let zero_at_start = if retired_revision.is_some() {
+        fresh_tensors.iter()
+            .filter(|tensor| warm_fresh.contains(&tensor.name.as_str()))
+            .filter_map(|tensor| tensor.to_bytes().map(|bytes| bytes.iter().all(|&byte| byte == 0).then(|| tensor.name.clone())).transpose())
+            .collect::<Result<BTreeSet<_>, _>>().map_err(weights_error)?
+    } else {
+        BTreeSet::new()
+    };
 
     for fresh in fresh_tensors {
         let name = fresh.name.clone();
@@ -1322,7 +1331,7 @@ pub fn convert_migrate(
     });
     if let Some(retired_names) = retired_revision {
         merge_json(&mut report, &revision::verify_transfer(
-            source, &temporary.0, &source_by_name, retired_names, &warm_fresh, !from_set_check, has_resume,
+            source, &temporary.0, &source_by_name, retired_names, &warm_fresh, &zero_at_start, !from_set_check, has_resume,
         )?);
         report["model"] = json!(config.model);
         report["reverse_policy"] = json!(config.reverse_policy);
@@ -1404,7 +1413,8 @@ mod tests {
         let weights_path = source.join(WEIGHTS_FILE);
         let (mut weights, weight_meta, weight_scalars) = load_owned(&weights_path);
         // No earlier model holds the keep network, the count prior or Adam state for them.
-        let fresh = revision::fresh_parameters(Some(source_model), &BTreeMap::new());
+        let target_names = weights.iter().map(|tensor| tensor.name.clone()).collect::<BTreeSet<_>>();
+        let fresh = revision::fresh_parameters(Some(source_model), &BTreeMap::new(), &target_names);
         let keep_ids = weights.iter().filter(|tensor| fresh.contains(&tensor.name.as_str()))
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
         assert_eq!(keep_ids.len(), fresh.len());
@@ -1461,7 +1471,7 @@ mod tests {
         ] {
             assert_eq!(report[check], true, "{check}");
         }
-        let mut names = retired_names.iter().copied().filter(|name| !revision::is_keep_parameter(name)).collect::<Vec<_>>();
+        let mut names = retired_names.iter().copied().filter(|name| !keep_shapes.contains_key(*name)).collect::<Vec<_>>();
         names.sort_unstable();
         assert_eq!(report["dropped_tensors"], json!(names));
         let mut added = report["added_tensors"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect::<Vec<_>>();
@@ -1478,11 +1488,14 @@ mod tests {
         assert_eq!(config["model"], crate::config::TRIPLET_MODEL);
         assert!(config["guidance"].get("decoding_temperature").is_none());
         assert!(config["guidance"].get("dependence_threshold").is_none());
-        // The fresh keep network keeps nothing on an ordinary call. Both output layers start at zero.
+        // The fresh keep network keeps nothing on an ordinary call. Its output layers start at zero.
         let (weights, _, _) = load_owned(&target.join(WEIGHTS_FILE));
-        for &name in revision::KEEP_OUTPUT {
-            let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
-            assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
+        for layer in ["decision_output", "set_check_output", "reopen_output"] {
+            for part in ["weight", "bias"] {
+                let name = format!("{}{layer}.{part}", revision::KEEP_NETWORK);
+                let output = weights.iter().find(|tensor| tensor.name == name).unwrap();
+                assert!(values(output).iter().all(|&value| value == 0.0), "{name}");
+            }
         }
         // Every soft-evidence strength is the one the source gave: softplus(raw') = 9σ(raw − c).
         let evidence = weights.iter().find(|tensor| tensor.name == revision::SOFT_EVIDENCE).unwrap();
@@ -1499,7 +1512,7 @@ mod tests {
             .filter_map(|tensor| tensor.param_id).collect::<BTreeSet<_>>();
         assert_eq!(new_ids.len(), fresh.len());
         assert!(new_ids.is_disjoint(&old_ids), "every keep tensor has a new ID, those named as before included");
-        for name in retired_names.iter().filter(|name| revision::is_keep_parameter(name)) {
+        for name in retired_names.iter().filter(|name| keep_shapes.contains_key(**name)) {
             let fresh = weights.iter().find(|tensor| tensor.name == *name).unwrap();
             assert!(values(fresh).iter().any(|&value| value != 0.5), "{name} is fresh, not the earlier network's");
         }
@@ -1507,7 +1520,7 @@ mod tests {
         let held = target_adam.paths.keys().filter_map(|key| key.parse::<u64>().ok()).collect::<BTreeSet<_>>();
         assert!(held.is_disjoint(&new_ids), "a fresh keep tensor has no Adam state");
         for name in retired_names {
-            assert!(weights.iter().all(|tensor| tensor.name != *name || revision::is_keep_parameter(name)),
+            assert!(weights.iter().all(|tensor| tensor.name != *name || keep_shapes.contains_key(*name)),
                 "retired tensor {name} is gone");
         }
     }
