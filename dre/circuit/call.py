@@ -42,6 +42,14 @@ class ByteLaw:
     alias: torch.Tensor | None = None
     #: `[D, Q, V]` log Σ_b p(b|t) e^{u(b)}; zero at fields fixed by the condition.
     partition: torch.Tensor | None = None
+    _dense: torch.Tensor | None = field(default=None, repr=False)
+    _totals: torch.Tensor | None = field(default=None, repr=False)
+
+    def token_totals(self) -> torch.Tensor:
+        """log Σ_b of the law per token `[D, Q, V]` (zero where the token has a legal byte)."""
+        if self._totals is None:
+            self._totals = log_sum(self.dense(), -1)
+        return self._totals
 
     def base_rows(self, d, q, t) -> torch.Tensor:
         """Untilted log law `[E, C]` of the (document, slot, token) triples."""
@@ -66,22 +74,35 @@ class ByteLaw:
         at = (d * slots + q).unsqueeze(-1) * boundaries + self.alias[d, t]
         return self.canonical.reshape(-1)[at]
 
-    def _grid(self):
-        documents, slots, _ = self.query.shape
-        tokens = self.source.shape[1]
-        d, q, t = torch.meshgrid(*(torch.arange(n, device=self.query.device) for n in (documents, slots, tokens)),
-                                 indexing="ij")
-        return (documents, slots, tokens), d.reshape(-1), q.reshape(-1), t.reshape(-1)
-
     def dense_base(self) -> torch.Tensor:
-        """The untilted log law `[D, Q, V, C]`."""
-        shape, d, q, t = self._grid()
-        return self.base_rows(d, q, t).reshape(*shape, -1)
+        """The untilted log law `[D, Q, V, C]`, by broadcasting (no gathered copies)."""
+        outside = self.outside.unsqueeze(1)  # [D, 1, V, C]
+        logits = (self.query.unsqueeze(2) + self.source.unsqueeze(1)).masked_fill(outside, NEG_INF)
+        unsupported = outside.all(-1, keepdim=True)
+        law = torch.log_softmax(logits.masked_fill(unsupported, 0.0), -1).masked_fill(outside | unsupported, NEG_INF)
+        if self.held is not None:
+            law = torch.where(self.held.reshape(*self.held.shape, 1, 1), law.detach(), law)
+        return law
+
+    def dense_factors(self) -> torch.Tensor:
+        """Canonical factor of every (token, byte) `[D, Q, V, C]`."""
+        documents, slots, _ = self.canonical.shape
+        tokens, bytes_ = self.alias.shape[1:]
+        index = self.alias.reshape(documents, 1, tokens * bytes_).expand(documents, slots, -1)
+        return torch.gather(self.canonical, 2, index).reshape(documents, slots, tokens, bytes_)
 
     def dense(self) -> torch.Tensor:
-        """The log law `[D, Q, V, C]`."""
-        shape, d, q, t = self._grid()
-        return self.rows(d, q, t).reshape(*shape, -1)
+        """The log law `[D, Q, V, C]`, formed once per bank."""
+        if self._dense is None:
+            law = self.dense_base()
+            if self.canonical is not None:
+                law = law + self.dense_factors() - finite(self.partition).unsqueeze(-1)
+            self._dense = law
+        return self._dense
+
+    def cell_rows(self, d, q) -> torch.Tensor:
+        """The log law of whole slots `[E, V, C]`."""
+        return self.dense()[d, q]
 
 
 @dataclass
@@ -260,8 +281,7 @@ class ChainCall:
                             self.canonical_alias)
         law.canonical, law.alias = canonical, alias
         base = law.dense_base()
-        shape, d, q, t = law._grid()
-        factors = law.factors(d, q, t).reshape(*shape, -1)
+        factors = law.dense_factors()
         # log Σ_b p(b|t) e^{u(b)}; −∞ for a token without a legal byte.
         partition = log_sum(base + factors, -1).masked_fill(fixed.unsqueeze(-1), 0.0)
         law.partition = partition
@@ -362,15 +382,14 @@ class ChainCall:
             tails.append(tail)
             roles.append(transfer.backward_message(start, tail, gates[:, start], norms[:, start]))
         positive = (flat[RELATION] + roles[0] + roles[1]).reshape(documents, slots, states)
-        arms = {"tails": tails, "roles": roles, "programs": {}}
-        for slot, program in enumerate(programs):
-            if program is None:
-                continue
-            rows, parts = program_rows.emissions(self, program, banks, leaves, transfer, gates, norms)
-            arms["programs"][slot] = parts
-            documents_at = torch.tensor(program.documents, device=self.device)
-            per_document = scatter_log_sum(rows, torch.tensor(program.row_documents, device=self.device), documents)
-            positive = positive.index_put((documents_at, torch.full_like(documents_at, slot)), per_document[documents_at])
+        arms = {"tails": tails, "roles": roles, "programs": None}
+        if any(program is not None for program in programs):
+            found = program_rows.emissions(self, programs, banks, leaves, transfer, gates, norms)
+            arms["programs"] = found
+            cells_at = found.cells.unique()
+            per_cell = scatter_log_sum(found.masses, found.cells, cells)
+            positive = positive.reshape(cells, states).index_put((cells_at,), per_cell[cells_at])
+            positive = positive.reshape(documents, slots, states)
         return positive, arms
 
     # ---- the recursion -----------------------------------------------------------------------

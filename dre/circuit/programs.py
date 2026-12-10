@@ -213,16 +213,23 @@ def slot_programs(call, evidence: list[ChainEvidence]) -> list[SlotProgram | Non
     return programs
 
 
+def _in_order(parts: list[tuple[list[int], torch.Tensor]], count: int) -> torch.Tensor:
+    """Rows computed in groups, put back in entry order: group `(entries, rows)`."""
+    order = [i for entries, _ in parts for i in entries]
+    inverse = torch.empty(count, dtype=torch.long)
+    inverse[torch.tensor(order, dtype=torch.long)] = torch.arange(count)
+    rows = torch.cat([rows for _, rows in parts])
+    return rows[inverse.to(rows.device)]
+
+
 def _per_document_product(bank, events: torch.Tensor, documents: list[int]) -> torch.Tensor:
     """log Σ_v e^{event[e, v]} π_d(v, ·) for each entry's own document `[E, S]`."""
-    out = [None] * len(documents)
+    parts = []
     for document in sorted(set(documents)):
         at = [i for i, d in enumerate(documents) if d == document]
         table = bank.table[document if bank.table.shape[0] > 1 else 0]
-        rows = log_product(events[at].unsqueeze(0), table.unsqueeze(0))[0]
-        for k, i in enumerate(at):
-            out[i] = rows[k]
-    return torch.stack(out)
+        parts.append((at, log_product(events[at].unsqueeze(0), table.unsqueeze(0))[0]))
+    return _in_order(parts, len(documents))
 
 
 def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
@@ -233,7 +240,7 @@ def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     device, states = call.device, call.states
     if not specs:
         return torch.zeros(0, states, dtype=call.dtype, device=device)
-    parts: list[torch.Tensor | None] = [None] * len(specs)
+    parts: list[tuple[list[int], torch.Tensor]] = []
     groups: dict[str, list[int]] = {}
     for i, (_, _, spec) in enumerate(specs):
         groups.setdefault(spec[0], []).append(i)
@@ -247,67 +254,109 @@ def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
             table = bank.table[d if bank.table.shape[0] > 1 else torch.zeros_like(d), v]
             rows = bank.score()[d, q, v].unsqueeze(1) + table - finite(bank.normaliser[d, q])
         elif kind == "except":
-            events = bank.score()[d, q].clone()
-            for k, i in enumerate(at):
-                events[k, list(specs[i][2][1])] = NEG_INF
+            rows_at = [k for k, i in enumerate(at) for _ in specs[i][2][1]]
+            values = [v for i in at for v in specs[i][2][1]]
+            events = bank.score()[d, q].index_put((torch.tensor(rows_at, dtype=torch.long, device=device),
+                                                   torch.tensor(values, dtype=torch.long, device=device)),
+                                                  torch.tensor(NEG_INF, dtype=call.dtype, device=device))
             rows = _per_document_product(bank, events, d.tolist()) - finite(bank.normaliser[d, q])
         elif kind == "point":
             rows = point_rows(bank, d, q, [specs[i][2][1] for i in at])
         elif kind == "set":
             rows = point_set_leaves(bank, [(specs[i][0], specs[i][1], specs[i][2][1]) for i in at])
         elif kind == "except_points":
-            tokens = call.classes(field_index)
-            t = torch.arange(tokens, device=device)
-            laws = bank.byte_law.rows(d.repeat_interleave(tokens), q.repeat_interleave(tokens), t.repeat(len(at)))
-            laws = laws.reshape(len(at), tokens, -1).clone()
-            for k, i in enumerate(at):
-                for point in specs[i][2][1]:
-                    laws[k, point.token, point.byte] = NEG_INF
-            events = bank.score()[d, q] + log_sum(laws, -1)
+            # Each token's byte mass, recomputed only at the tokens with an excluded byte.
+            events = bank.score()[d, q] + bank.byte_law.token_totals()[d, q]
+            cells = sorted({(k, point.token) for k, i in enumerate(at) for point in specs[i][2][1]})
+            if cells:
+                k = torch.tensor([c[0] for c in cells], dtype=torch.long, device=device)
+                t = torch.tensor([c[1] for c in cells], dtype=torch.long, device=device)
+                place = {cell: n for n, cell in enumerate(cells)}
+                hit = [(place[(k_, point.token)], point.byte) for k_, i in enumerate(at) for point in specs[i][2][1]]
+                where = torch.tensor(hit, dtype=torch.long, device=device).T
+                laws = bank.byte_law.rows(d[k], q[k], t).index_put(
+                    tuple(where), torch.tensor(NEG_INF, dtype=call.dtype, device=device))
+                events = events.index_put((k, t), bank.score()[d[k], q[k], t] + log_sum(laws, -1))
             rows = _per_document_product(bank, events, d.tolist()) - finite(bank.normaliser[d, q])
         else:
             raise ValueError(f"unknown leaf {kind}")
-        for k, i in enumerate(at):
-            parts[i] = rows[k]
-    return torch.stack(parts)
+        parts.append((at, rows))
+    return _in_order(parts, len(specs))
 
 
 ROLE_FIELDS = ((1, 2), (3, 4))
 
 
-def emissions(call, program: SlotProgram, banks, leaves, transfer, gates, norms):
-    """Each row's positive log mass at its root `[rows, S]` and the parts the posterior and the
-    draws read (`program_emissions`, `chain_kernels.rs:801`)."""
-    slot, states = program.slot, call.states
-    rows = len(program.row_documents)
-    full = lambda: torch.full((rows, states), NEG_INF, dtype=call.dtype, device=call.device)  # noqa: E731
-    parts = {}
-    entries = program.entries[0]
-    specs = [(program.row_documents[row], slot, start) for row, start, _ in entries]
-    relation_leaves = leaf_rows(call, banks, leaves, RELATION, specs)
-    owners = torch.tensor([row for row, _, _ in entries], dtype=torch.long, device=call.device)
-    relation = scatter_log_sum(relation_leaves, owners, rows) if entries else full()
-    parts["relation_leaves"] = relation_leaves
-    parts["relation"] = relation
-    parts["tails"], parts["ends"], parts["starts"], parts["roles"] = [], [], [], []
-    for segment, (first, second) in zip((1, 2), ROLE_FIELDS):
-        entries = program.entries[segment]
-        if not entries:
-            empty = torch.zeros(0, states, dtype=call.dtype, device=call.device)
-            parts["tails"].append(empty)
-            parts["ends"].append(empty)
-            parts["starts"].append(empty)
-            parts["roles"].append(full())
+@dataclass
+class ProgramEmissions:
+    """Every program slot's rows contracted at once (`program_emissions`, `chain_kernels.rs:801`).
+
+    Rows and segment entries are numbered over all programs in slot order; each program's rows and
+    entries are contiguous, at `rows[slot]` and `entries[slot][segment]`.
+    """
+
+    masses: torch.Tensor  # [rows, S] positive log mass of each row at its root
+    cells: torch.Tensor  # [rows] the row's cell d·Q + slot
+    relation: torch.Tensor  # [rows, S]
+    roles: list[torch.Tensor]  # 2 × [rows, S]
+    relation_leaves: torch.Tensor  # [E0, S]
+    starts: list[torch.Tensor]  # 2 × [E, S] start leaf of each role entry
+    ends: list[torch.Tensor]  # 2 × [E, S]
+    tails: list[torch.Tensor]  # 2 × [E, S] start leaf + B(end leaf)
+    rows: dict
+    entries: dict
+
+    def of(self, slot: int) -> dict:
+        """The parts of one slot's program in its own row and entry order."""
+        rows = self.rows[slot]
+        entries = self.entries[slot]
+        return {"relation": self.relation[rows], "roles": [role[rows] for role in self.roles],
+                "relation_leaves": self.relation_leaves[entries[0]],
+                "starts": [self.starts[k][entries[k + 1]] for k in range(2)],
+                "ends": [self.ends[k][entries[k + 1]] for k in range(2)],
+                "tails": [self.tails[k][entries[k + 1]] for k in range(2)]}
+
+
+def emissions(call, programs, banks, leaves, transfer, gates, norms) -> ProgramEmissions:
+    """The positive log mass of every row of every slot program, contracted in one pass per field."""
+    device, states, slots = call.device, call.states, call.slots
+    row_cells, rows, entries = [], {}, {}
+    segments: list[list[tuple]] = [[], [], []]
+    for program in programs:
+        if program is None:
             continue
-        documents = [program.row_documents[row] for row, _, _ in entries]
-        start_leaves = leaf_rows(call, banks, leaves, first, [(d, slot, e[1]) for d, e in zip(documents, entries)])
-        end_leaves = leaf_rows(call, banks, leaves, second, [(d, slot, e[2]) for d, e in zip(documents, entries)])
-        cells = torch.tensor([d * call.slots + slot for d in documents], device=call.device)
+        offset = len(row_cells)
+        row_cells.extend(d * slots + program.slot for d in program.row_documents)
+        rows[program.slot] = slice(offset, len(row_cells))
+        entries[program.slot] = []
+        for segment in range(3):
+            start = len(segments[segment])
+            for row, first, second in program.entries[segment]:
+                segments[segment].append((offset + row, program.row_documents[row], program.slot, first, second))
+            entries[program.slot].append(slice(start, len(segments[segment])))
+    count = len(row_cells)
+    full = lambda: torch.full((count, states), NEG_INF, dtype=call.dtype, device=device)  # noqa: E731
+    empty = torch.zeros(0, states, dtype=call.dtype, device=device)
+    owners = lambda segment: torch.tensor([e[0] for e in segments[segment]], dtype=torch.long, device=device)  # noqa: E731
+    relation_leaves = leaf_rows(call, banks, leaves, RELATION, [(e[1], e[2], e[3]) for e in segments[0]])
+    relation = scatter_log_sum(relation_leaves, owners(0), count) if segments[0] else full()
+    roles, starts, ends, tails = [], [], [], []
+    for segment, (first, second) in zip((1, 2), ROLE_FIELDS):
+        found = segments[segment]
+        if not found:
+            roles.append(full())
+            starts.append(empty)
+            ends.append(empty)
+            tails.append(empty)
+            continue
+        start_leaves = leaf_rows(call, banks, leaves, first, [(e[1], e[2], e[3]) for e in found])
+        end_leaves = leaf_rows(call, banks, leaves, second, [(e[1], e[2], e[4]) for e in found])
+        cells = torch.tensor([e[1] * slots + e[2] for e in found], device=device)
         tail = start_leaves + transfer.backward_message(second, end_leaves, gates[cells, second], norms[cells, second])
         root = transfer.backward_message(first, tail, gates[cells, first], norms[cells, first])
-        owners = torch.tensor([row for row, _, _ in entries], dtype=torch.long, device=call.device)
-        parts["tails"].append(tail)
-        parts["ends"].append(end_leaves)
-        parts["starts"].append(start_leaves)
-        parts["roles"].append(scatter_log_sum(root, owners, rows))
-    return relation + parts["roles"][0] + parts["roles"][1], parts
+        roles.append(scatter_log_sum(root, owners(segment), count))
+        starts.append(start_leaves)
+        ends.append(end_leaves)
+        tails.append(tail)
+    return ProgramEmissions(relation + roles[0] + roles[1], torch.tensor(row_cells, dtype=torch.long, device=device),
+                            relation, roles, relation_leaves, starts, ends, tails, rows, entries)

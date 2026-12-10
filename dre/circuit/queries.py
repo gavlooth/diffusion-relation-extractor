@@ -138,10 +138,7 @@ class _Laws:
         if field == RELATION:
             values = tokens
         else:
-            classes = tokens.shape[1]
-            t = torch.arange(classes, device=tokens.device)
-            law = bank.byte_law.rows(d.repeat_interleave(classes), q.repeat_interleave(classes), t.repeat(len(d)))
-            values = tokens.unsqueeze(-1) + law.reshape(len(d), classes, -1)
+            values = tokens.unsqueeze(-1) + bank.byte_law.cell_rows(d, q)
         self.laws[field] = self.laws[field].index_put((d, q), log_add(self.laws[field][d, q], values))
 
     def add_points(self, field, d, q, points, masses):
@@ -225,7 +222,7 @@ def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws, padded
     """Value masses of every entry of one slot program (the program terms of `Derivatives`)."""
     call, slot, evidence = pass_.call, program.slot, pass_.evidence
     banks = pass_.conditioned.banks
-    parts = pass_.inputs.arms["programs"][slot]
+    parts = pass_.inputs.arms["programs"].of(slot)
     rows = program.row_documents
     context = weight[torch.tensor(rows, device=call.device), slot]  # [rows, S]
     relation, roles = parts["relation"], parts["roles"]
@@ -278,9 +275,7 @@ def _add_entry(call, laws: _Laws, bank, field, d, q, spec, event, outside) -> No
         values = score.clone()
         values[list(spec[1])] = NEG_INF
     elif kind == "except_points":
-        classes = call.classes(field)
-        t = torch.arange(classes, device=device)
-        law = bank.byte_law.rows(dt.expand(classes), qt.expand(classes), t).clone()
+        law = bank.byte_law.cell_rows(dt, qt)[0].clone()
         for point in spec[1]:
             law[point.token, point.byte] = NEG_INF
         tokens = _token_rows(bank, dt, qt, (score + log_sum(law, -1)).unsqueeze(0), outside.unsqueeze(0))[0]

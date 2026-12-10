@@ -101,6 +101,8 @@ def main():
         call = random_call(documents, slots, values, args.relations, args.states, args.groups, args.bytes,
                            boundaries=2 * values, dtype=torch.float32, device=device)
         targets, conditions = training_evidence(documents, slots, values, args.facts, args.exclusions)
+        # Extraction conditions carry revealed fields but no checked-negative tuple sets.
+        extraction = [ChainEvidence(fields=condition.fields) for condition in conditions]
         rows = []
         for _ in range(args.repeats):
             holder = {}
@@ -112,10 +114,10 @@ def main():
                 holder.pop("loss").backward()
 
             def query():
-                posterior(condition_pass(call, conditions))
+                posterior(condition_pass(call, extraction))
 
             def draw():
-                pass_ = condition_pass(call, conditions[:1] + [ChainEvidence.hidden(slots)] * (documents - 1))
+                pass_ = condition_pass(call, extraction)
                 sample(pass_, [[random.random() for _ in range(per_document(slots))] for _ in range(documents)])
 
             rows.append([measure(step, device) for step in (forward, backward, query, draw)])

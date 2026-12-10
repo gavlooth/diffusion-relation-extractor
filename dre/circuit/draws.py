@@ -123,7 +123,7 @@ def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
                     program = pass_.inputs.programs[q]
                     selected = None
                     if program is not None and d not in program.plain_documents:
-                        parts = pass_.inputs.arms["programs"][q]
+                        parts = pass_.inputs.arms["programs"].of(q)
                         rows = _host(parts["relation"][:, root] + parts["roles"][0][:, root] + parts["roles"][1][:, root])
                         rows = [w if program.row_documents[r] == d else NEG_INF for r, w in enumerate(rows)]
                         selected = (program, parts, categorical(rows, row_uniform))
@@ -218,11 +218,12 @@ def _draw_value(pass_, bank, event, field, d, q, state, spec, uniforms) -> Point
         token = categorical([NEG_INF if t in spec[1] else s for t, s in enumerate(scores)], uniforms[0])
         if field == RELATION or call.byte_source.shape[2] <= 1:
             return Point(token, 0)
-        law = _host(bank.byte_law.rows(torch.tensor([d]), torch.tensor([q]), torch.tensor([token]))[0])
+        at = lambda value: torch.tensor([value], device=call.device)  # noqa: E731
+        law = _host(bank.byte_law.rows(at(d), at(q), at(token))[0])
         return Point(token, categorical(law, uniforms[1]))
     points, excluded = spec[1], spec[2]
     classes = call.classes(field)
-    law = bank.byte_law.rows(torch.full((classes,), d), torch.full((classes,), q), torch.arange(classes))
+    law = bank.byte_law.dense()[d, q]
     if excluded:
         law = law.clone()
         for point in points:
