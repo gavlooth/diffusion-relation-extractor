@@ -108,17 +108,23 @@ class RevisionRecord:
     inputs: torch.Tensor
     masks: torch.Tensor
     right: torch.Tensor
+    rows: torch.Tensor
 
 
-def revision_loss(network, records):
-    """Negative log total probability of all tied right choices, per labelled decision."""
+def revision_loss(network, records, documents):
+    """Per-document label means, raw loss sum and labelled decision count."""
+    zero = network.output.weight.sum() * 0
     if not records:
-        return network.output.weight.sum() * 0, 0
+        return zero.expand(documents), zero, 0
     inputs = torch.cat([record.inputs for record in records])
     masks = torch.cat([record.masks for record in records])
     right = torch.cat([record.right for record in records])
+    rows = torch.cat([record.rows for record in records])
     logits = network(inputs, masks)
-    return (logits.logsumexp(-1) - logits.masked_fill(~right, -torch.inf).logsumexp(-1)).sum(), len(inputs)
+    losses = logits.logsumexp(-1) - logits.masked_fill(~right, -torch.inf).logsumexp(-1)
+    totals = losses.new_zeros(documents).index_add(0, rows, losses)
+    counts = torch.bincount(rows, minlength=documents)
+    return totals / counts.clamp_min(1), losses.sum(), len(inputs)
 
 
 def chosen_scopes(logits, masks, slots, rows):

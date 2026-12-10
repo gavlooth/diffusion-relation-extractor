@@ -5,12 +5,14 @@ update, the microbatches of `plan_training_batch` with gradient accumulation, th
 backward once on the summed leaf gradient (`UpdateRelations`), the global clip of the network
 groups, the scheduled AdamW step and the circuit's Eq. (9) accumulation.
 
-Not ported, as the port plan states: the recovery after a failed allocation and the retry of a
-non-finite gradient. A non-finite loss or gradient raises and nothing is stepped.
+An allocation failure before the optimiser steps discards the whole attempt and retries the same
+document draws in smaller physical microbatches. A non-finite loss or gradient is not retried.
 """
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
+import gc
+import logging
 import time
 
 import torch
@@ -73,6 +75,19 @@ def encode_relation_chunk(model, chunk):
     return model.relation_definitions(token_states, owners, stop - start)
 
 
+def split_microbatch(documents, physical, limits, max_slots):
+    """Replan the failed placement's document halves, keeping their logical occurrence indices."""
+    indices = [index for row in physical.placement for index in row]
+    width = (len(indices) + 1) // 2
+    plans = []
+    for first in range(0, len(indices), width):
+        selected = indices[first:first + width]
+        for plan in plan_training_batch([documents[index] for index in selected], limits, max_slots):
+            plans.append(replace(plan, placement=tuple(tuple(selected[index] for index in row)
+                                                       for row in plan.placement)))
+    return plans
+
+
 class Trainer:
     """The model with its two optimisers and the step they are at."""
 
@@ -86,30 +101,21 @@ class Trainer:
         self.circuit = CircuitOptimizer(model.chain_circuit, self.schedule)
         self.relation_chunks = relation_chunks(model, tokenizer, options["max_padded_tokens"])
 
-    def update(self, documents):
-        """One update on the logical batch `documents`; returns its losses, seconds and peak memory."""
-        if not documents:
-            raise ValueError("an update needs a nonempty logical batch")
-        model, device = self.model, self.model.device
-        model.train()
-        timer = Timings(device, self.profile)
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
-            torch.cuda.reset_peak_memory_stats(device)
-        started = time.perf_counter()
-        self.neural.zero_grad(set_to_none=True)
-        # Every microbatch reads one leaf of the plain definitions' forward; the tracked forward is
-        # recomputed once on the summed leaf gradient (Σ_m Jᵀg_m = Jᵀ Σ_m g_m).
+    def _accumulate(self, documents, plans, timer, attempt):
+        """Build/backpropagate one attempt; no model weight or optimiser state is changed."""
+        model = self.model
+        count = sum(len(row) for plan in plans for row in plan.placement)
+        attempt["physical"] = None
         with timer("relation_definitions_forward"), torch.no_grad():
             relations = torch.cat([encode_relation_chunk(model, chunk) for chunk in self.relation_chunks])
         relations.requires_grad_()
-        plans = plan_training_batch(documents, self.limits, self.options["max_slots"])
-        microbatches, flows, objective_sum = [], None, 0.0
+        microbatches, flows = [], None
         for index, physical in enumerate(plans):
+            attempt["physical"] = index
             before = time.perf_counter()
             objective = batch_objective(model, documents, physical, relations, self.options, step=self.step,
                                         seed=self.seed, pad_id=self.tokenizer.pad_id, negatives=self.negatives,
-                                        profile=timer)
+                                        profile=timer, logical_documents=count)
             with timer("backward"):
                 objective.loss.backward()
             with timer("circuit_reach"):
@@ -121,32 +127,95 @@ class Trainer:
                     flows.add(update)
             metrics = objective.metrics
             metrics.update(microbatch=index, rows=sum(bool(row) for row in physical.placement), row_tokens=physical.tokens,
-                           objective=float(objective.terms.per_document.sum().detach()) / len(documents),
-                           seconds=time.perf_counter() - before)
-            objective_sum += metrics["objective"]
+                           objective=float(objective.terms.per_document.sum().detach()) / count,
+                           loss=float(objective.loss.detach()), seconds=time.perf_counter() - before)
             microbatches.append(metrics)
             del objective, update
+        attempt["physical"] = None
         with timer("relation_definitions_backward"):
             for chunk in self.relation_chunks:
                 found = encode_relation_chunk(model, chunk)
                 if relations.grad is not None and found.requires_grad:
                     found.backward(relations.grad[chunk[-2]:chunk[-1]])
-        with timer("clip_and_step"):
+                del found
+        del relations
+        with timer("clip"):
             norm, unclipped_norm = clip_gradients(self.neural, self.schedule.settings["gradient_clip_norm"])
-            set_learning_rates(self.neural, self.schedule, self.step)
-            self.neural.step()
-            model.same_entity_linker.project_exponents()
-            circuit = None if flows is None else self.circuit.accumulate(flows, self.step)
+        return microbatches, flows, norm, unclipped_norm
+
+    def update(self, documents):
+        """One logical update, retrying allocation failures before either optimiser is stepped."""
+        if not documents:
+            raise ValueError("an update needs a nonempty logical batch")
+        model, device = self.model, self.model.device
+        model.train()
+        timer = Timings(device, self.profile)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+        started = time.perf_counter()
+        random_state = torch.get_rng_state()
+        cuda_random_state = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+        plans = plan_training_batch(documents, self.limits, self.options["max_slots"])
+        retries, dropped, attempt = 0, [], {}
+        microbatches, flows, norm, unclipped_norm = [], None, 0.0, 0.0
+        while plans:
+            self.neural.zero_grad(set_to_none=True)
+            torch.set_rng_state(random_state)
+            if cuda_random_state is not None:
+                torch.cuda.set_rng_state(cuda_random_state, device)
+            try:
+                microbatches, flows, norm, unclipped_norm = self._accumulate(documents, plans, timer, attempt)
+                break
+            except torch.OutOfMemoryError as error:
+                # The traceback owns the failed forward/backward frames and their graph.
+                error.__traceback__ = None
+                error.__context__ = None
+                error.__cause__ = None
+            self.neural.zero_grad(set_to_none=True)
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            retries += 1
+            index = attempt["physical"]
+            if index is None:
+                index = max(range(len(plans)), key=lambda at: sum(map(len, plans[at].placement)))
+            physical = plans[index]
+            indices = [at for row in physical.placement for at in row]
+            if len(indices) > 1:
+                plans[index:index + 1] = split_microbatch(documents, physical, self.limits, self.options["max_slots"])
+                logging.warning("Retrying update %s after out-of-memory: split %s documents", self.step, len(indices))
+            else:
+                at = indices[0]
+                dropped.append(at)
+                plans.pop(index)
+                record = documents[at].record
+                logging.error("Out-of-memory at update %s with one document; skipping source=%s record_id=%s",
+                              self.step, record["source"], record["id"])
+        # All graphs are gone. Allocation failures inside an optimiser step are fatal: retrying
+        # after a partially applied AdamW/circuit step would not be the same update.
+        circuit = None
+        if plans:
+            with timer("step"):
+                set_learning_rates(self.neural, self.schedule, self.step)
+                self.neural.step()
+                model.same_entity_linker.project_exponents()
+                circuit = None if flows is None else self.circuit.accumulate(flows, self.step)
         self.neural.zero_grad(set_to_none=True)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
             peak, reserved = torch.cuda.max_memory_allocated(device), torch.cuda.max_memory_reserved(device)
         else:
             peak = reserved = None
+        used = [index for plan in plans for row in plan.placement for index in row]
         result = {
-            "step": self.step, "documents": len(documents), "tokens": sum(document.token_count for document in documents),
-            "slots": sum(sum(batch["slots"]) for batch in microbatches), "objective": objective_sum,
+            "step": self.step, "documents": len(used), "tokens": sum(documents[index].token_count for index in used),
+            "slots": sum(sum(batch["slots"]) for batch in microbatches),
+            "objective": sum(batch["objective"] for batch in microbatches),
+            "loss": sum(batch["loss"] for batch in microbatches),
             "microbatches": microbatches, "seconds": time.perf_counter() - started,
+            "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
+            "dropped_documents": len(dropped), "oom_dropped_record_ids": [documents[at].record["id"] for at in dropped],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
             "gradient_norm": norm, "unclipped_gradient_norm": unclipped_norm,
             "clip_scale": min(1.0, self.schedule.settings["gradient_clip_norm"] / norm) if norm > 0 else 1.0,

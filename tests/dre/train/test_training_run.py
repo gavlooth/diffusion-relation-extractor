@@ -74,6 +74,7 @@ def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, d
     run.main(args)
     continued = rows(split / "metrics.jsonl")
     assert [(row["step"], row["documents"], row["dropped_documents"]) for row in continued] == [(12, 2, 0), (13, 2, 0)]
+    assert all(row["oom_retries"] == 0 and row["microbatch_split"] for row in continued)
     for left, right in zip(continued, rows(full / "metrics.jsonl"), strict=True):
         assert left["tokens"] == right["tokens"]
         assert left["objective"] == right["objective"]
@@ -101,6 +102,49 @@ def test_stop_during_update_saves_that_update_without_starting_another(training,
     assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
     snapshot = torch.load(output / "latest.pt", weights_only=False)
     assert snapshot["next_step"] == 13 and snapshot["loader"]["emitted_documents"] == 2
+
+
+def test_allocation_retry_is_written_to_metrics(training, tmp_path, monkeypatch):
+    import dre.train.update as update
+    from dataclasses import replace
+    from dre.data.packing import query_axis_bucket
+
+    planner = update.plan_training_batch
+
+    def packed(documents, limits, slots):
+        capacity = slots * len(documents)
+        return planner(documents, replace(limits, row_slots=capacity,
+                                          max_padded_slots=query_axis_bucket(capacity)), slots)
+
+    monkeypatch.setattr(update, "plan_training_batch", packed)
+
+    original, allocate = update.batch_objective, torch.full
+    active = False
+    failed = False
+
+    def objective(*args, **kwargs):
+        nonlocal active
+        physical = args[2]
+        active = sum(map(len, physical.placement)) > 1
+        try:
+            return original(*args, **kwargs)
+        finally:
+            active = False
+
+    def full(*args, **kwargs):
+        nonlocal failed
+        if active and not failed:
+            failed = True
+            raise torch.OutOfMemoryError("injected allocation failure")
+        return allocate(*args, **kwargs)
+
+    monkeypatch.setattr(update, "batch_objective", objective)
+    monkeypatch.setattr(torch, "full", full)
+    output = tmp_path / "retried"
+    run.main([*training(output), "--stop-at-step", "13"])
+    row, = rows(output / "metrics.jsonl")
+    assert row["oom_retries"] == 1 and row["dropped_documents"] == 0
+    assert sorted(row["microbatch_split"]) == [[0], [1]]
 
 
 def test_interrupted_checkpoint_write_preserves_previous_snapshot(training, tmp_path, monkeypatch):

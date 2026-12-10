@@ -234,7 +234,8 @@ def _record_revision(examples, documents, facts, records, no_relation):
     if indices:
         index = torch.tensor(indices, device=examples.inputs.device)
         records.append(RevisionRecord(examples.inputs[index], examples.masks[index],
-                                      torch.tensor(targets, dtype=torch.bool, device=index.device)))
+                                      torch.tensor(targets, dtype=torch.bool, device=index.device),
+                                      torch.tensor([examples.slots[at][0] for at in indices], device=index.device)))
 
 
 def covered_facts(held, facts, no_relation):
@@ -340,8 +341,9 @@ class BatchObjective:
 
 
 def batch_objective(model, documents, physical, relations, options, *, step, seed, pad_id,
-                    negatives=None, profile=None):
-    """The loss of the documents `physical` places, scaled by the whole logical batch `documents`."""
+                    negatives=None, profile=None, logical_documents=None):
+    """The loss of the documents `physical` places, scaled by the whole logical batch."""
+    logical_documents = len(documents) if logical_documents is None else logical_documents
     profile = (lambda name: nullcontext()) if profile is None else profile
     max_slots, max_calls = options["max_slots"], options["max_calls"]
     encoded, order, selected, offsets, boundaries = encode_microbatch(model, documents, physical, relations, pad_id, profile)
@@ -462,18 +464,20 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):
         keep = replay_keep_loss(model.keep, trajectories)
-        retry_sum, retry_count = revision_loss(model.revision, process.revision_records)
-        keep["revision"] = retry_sum / max(retry_count, 1)
+        revision, retry_sum, retry_count = revision_loss(model.revision, process.revision_records, len(selected))
+        keep["revision"] = revision.sum()
         keep["revision_sum"], keep["revision_labelled"] = retry_sum, retry_count
     terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role)
-    # Auxiliary decisions use means over their own fixed labels, separate from the denoising report.
-    loss = (terms.total(len(documents)) + keep["keep"] + keep["revision"]
-            + decision_losses["level_clock"] + decision_losses["trajectory_stop"])
+    # Each document's auxiliary label mean has the same weight as its denoising terms.
+    # A document with many policy labels no longer outweighs one with few.
+    loss = (terms.total(logical_documents)
+            + (keep["keep"] + keep["revision"] + decision_losses["level_clock"].sum()
+               + decision_losses["trajectory_stop"].sum()) / logical_documents)
     if not torch.isfinite(loss):
         raise FloatingPointError(f"non-finite objective: {terms.report()}")
     partial = [row for row in rows if not selected[row].fully_labelled]
     metrics = {
-        "documents": len(selected), "logical_documents": len(documents), "order": order,
+        "documents": len(selected), "logical_documents": logical_documents, "order": order,
         "tokens": [document.token_count for document in selected],
         "own": [draw.own for draw in draws], "soft": [draw.soft for draw in draws], "levels": levels,
         "exposure_calls": list(process.calls), "pre_opening_slots": before, "openings": openings, "slots": scoring,
@@ -492,8 +496,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "keep_loss_sum": float((keep["keep_fields"] + keep["keep_sets"]).detach()),
         "revision_loss_sum": float(retry_sum.detach()), "revision_labelled": retry_count,
         "keep_labelled": keep["keep_labelled"],
-        "level_clock_loss": float(decision_losses["level_clock"].detach()),
-        "trajectory_stop_loss": float(decision_losses["trajectory_stop"].detach()),
+        "level_clock_loss": float(decision_losses["level_clock"].sum().detach()) / logical_documents,
+        "trajectory_stop_loss": float(decision_losses["trajectory_stop"].sum().detach()) / logical_documents,
         "clock_labelled": decision_losses["clock_labelled"], "stop_labelled": decision_losses["stop_labelled"],
         "stop_right_added": sum(len(label.added) for label in stop_labels if label is not None),
         "stop_right_lost": sum(len(label.lost) for label in stop_labels if label is not None),

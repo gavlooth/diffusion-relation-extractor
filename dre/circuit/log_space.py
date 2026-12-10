@@ -4,6 +4,8 @@ A value of −∞ is an exact zero mass. Shifts never carry gradient and never p
 in a backward pass through a row without mass.
 """
 
+import os
+
 import torch
 
 NEG_INF = float("-inf")
@@ -38,22 +40,84 @@ def product_limit(values: int, dtype: torch.dtype) -> float:
     return values * info.tiny / info.eps
 
 
+def _free_memory(device: torch.device) -> int:
+    """Free device bytes within this process's share; fragmented cached blocks are not assumed usable."""
+    if device.type == "cuda":
+        free, total = torch.cuda.mem_get_info(device)
+        allocated = torch.cuda.memory_allocated(device)
+        limit = int(total * torch.cuda.get_per_process_memory_fraction(device))
+        return max(0, min(free, limit - allocated))
+    return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+
+def _product_tile_rows(a: torch.Tensor, count: int) -> int:
+    # Two indexed operands, their sum, the shifted sum and its exponential can coexist.
+    # Index vectors and each row's reductions also count toward the working memory.
+    value_bytes = (5 * a.shape[-1] + 4) * a.element_size()
+    index_bytes = 4 * (torch.iinfo(torch.long).bits // 8)
+    return max(1, min(count, _free_memory(a.device) // (value_bytes + index_bytes)))
+
+
+class _ExactProducts(torch.autograd.Function):
+    """Range repairs without saving the gathered [unsafe outputs, values] table for backward."""
+
+    @staticmethod
+    def forward(ctx, a, b, batch, row, column):
+        ctx.save_for_backward(a, b, batch, row, column)
+        result = a.new_empty(batch.numel())
+        first = 0
+        while first < batch.numel():
+            end = first + _product_tile_rows(a, batch.numel() - first)
+            d, q, s = batch[first:end], row[first:end], column[first:end]
+            table = d if b.shape[0] > 1 else torch.zeros_like(d)
+            result[first:end] = log_sum(a[d, q, :] + b[table, :, s], -1)
+            first = end
+        return result
+
+    @staticmethod
+    def backward(ctx, gradient):
+        a, b, batch, row, column = ctx.saved_tensors
+        left = torch.zeros_like(a) if ctx.needs_input_grad[0] else None
+        right = torch.zeros_like(b) if ctx.needs_input_grad[1] else None
+        values = torch.arange(a.shape[-1], device=a.device)
+        first = 0
+        while first < batch.numel():
+            end = first + _product_tile_rows(a, batch.numel() - first)
+            d, q, s = batch[first:end], row[first:end], column[first:end]
+            table = d if b.shape[0] > 1 else torch.zeros_like(d)
+            scores = a[d, q, :] + b[table, :, s]
+            weights = torch.exp(scores - finite(scores.amax(-1, keepdim=True)))
+            total = weights.sum(-1, keepdim=True)
+            weights *= torch.where(total > 0, gradient[first:end, None] / total.clamp_min(torch.finfo(a.dtype).tiny), 0)
+            if left is not None:
+                left.index_put_((d, q), weights, accumulate=True)
+            if right is not None:
+                right.index_put_((table[:, None], values[None, :], s[:, None]), weights, accumulate=True)
+            del scores, weights, total
+            first = end
+        return left, right, None, None, None
+
+
 def log_product(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """log Σ_v exp(a[..., q, v] + b[..., v, s]) over the whole floating range (`chain_log_product.rs:442`).
 
-    One shifted matrix product; every output whose shifted mass is at or below the range limit
-    (where an underflowed term could matter) is recomputed as its own exact log-sum-exp.
+    One shifted matrix product; outputs at or below the range limit (where an underflowed term
+    could matter) are recomputed by exact log-sums in tiles sized from the current free memory.
+    Backward recomputes those tiles rather than retaining their quadratic gathered tables.
     `a` is `[B, Q, V]`, `b` is `[B, V, S]` or `[1, V, S]`.
     """
-    left = finite(a.detach().amax(-1, keepdim=True))
-    right = finite(b.detach().amax(-2, keepdim=True))
+    left_top = a.detach().amax(-1, keepdim=True)
+    right_top = b.detach().amax(-2, keepdim=True)
+    left, right = finite(left_top), finite(right_top)
     mass = torch.exp(a - left) @ torch.exp(b - right)
     unsafe = mass.detach() <= product_limit(a.shape[-1], a.dtype)
     out = torch.log(torch.where(unsafe, torch.ones_like(mass), mass)) + left + right
-    if bool(unsafe.any()):
-        batch, row, column = unsafe.nonzero(as_tuple=True)
-        table = batch if b.shape[0] > 1 else torch.zeros_like(batch)
-        exact = log_sum(a[batch, row, :] + b[table, :, column], -1)
+    absent = left_top.isneginf() | right_top.isneginf()
+    out = out.masked_fill(absent, NEG_INF)
+    repair = unsafe & ~absent
+    if bool(repair.any()):
+        batch, row, column = repair.nonzero(as_tuple=True)
+        exact = _ExactProducts.apply(a, b, batch, row, column)
         out = out.index_put((batch, row, column), exact)
     return out
 

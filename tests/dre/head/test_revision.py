@@ -62,7 +62,8 @@ def test_policy_and_tied_choice_loss_have_correct_small_case_gradients():
         return (logits.logsumexp(-1) - logits.masked_fill(~right, -torch.inf).logsumexp(-1)).sum()
 
     assert torch.autograd.gradcheck(loss, (flat,), fast_mode=True, check_undefined_grad=False)
-    total, count = revision_loss(network, [RevisionRecord(inputs, masks, right)])
+    means, total, count = revision_loss(network, [RevisionRecord(inputs, masks, right, torch.tensor([0, 0]))], 1)
+    torch.testing.assert_close(means[0], total / count)
     torch.testing.assert_close(total, loss(flat))
     assert count == 2
     total.backward()

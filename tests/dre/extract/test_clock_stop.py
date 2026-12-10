@@ -154,7 +154,7 @@ def test_unknown_documents_have_no_decision_loss_and_memory_keeps_its_gradient()
     labels = [ClockLabel(.3, 2, 5, (5,)), None]
     stops = [stop_label(finish=[], continued=[], facts=[fact()], no_relation=0, fully_labelled=True), None]
     loss = clock_stop_loss(prepared, [.8, .6], labels, stops)
-    (loss['level_clock'] + loss['trajectory_stop']).backward()
+    (loss['level_clock'].sum() + loss['trajectory_stop'].sum()).backward()
     assert memory.grad[0].abs().sum() > 0
     assert torch.equal(memory.grad[1], torch.zeros(4))
     assert clock.readout.output.weight.grad.abs().sum() > 0

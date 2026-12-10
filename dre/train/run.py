@@ -183,7 +183,6 @@ def train(args, stopped):
             if not documents:
                 break
             result = trainer.update(documents)
-            result["dropped_documents"] = len(documents) - result["documents"]
             append_row(args.output / "metrics.jsonl", result)
             interval = options.get("checkpoint_steps")
             evaluate = trainer.step % options["eval_interval"] == 0 and not stopped()

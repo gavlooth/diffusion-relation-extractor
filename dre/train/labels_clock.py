@@ -246,7 +246,7 @@ def clock_stop_targets(process, prepared, facts, draws, documents):
 
 
 def clock_stop_loss(prepared, levels, clocks, stops):
-    """Fixed-target MSE of the level ratio and BCE of the last-call choice.
+    """Per-document fixed-target MSE of the level ratio and BCE of the last-call choice.
 
     The attached memory is shared with the count likelihood's recurrent replay;
     no second recurrent path or gradient through either continuation is created.
@@ -255,13 +255,15 @@ def clock_stop_loss(prepared, levels, clocks, stops):
     logits = prepared.stop_logits
     clock_rows = [row for row, label in enumerate(clocks) if label is not None]
     stop_rows = [row for row, label in enumerate(stops) if label is not None]
-    clock_loss = ratio.sum() * 0
-    stop_loss = logits.sum() * 0
+    clock_loss = ratio * 0
+    stop_loss = logits * 0
     if clock_rows:
         target = ratio.new_tensor([clocks[row].level / levels[row] for row in clock_rows])
-        clock_loss = (ratio[clock_rows] - target).square().mean()
+        clock_loss = clock_loss.index_copy(0, ratio.new_tensor(clock_rows, dtype=torch.long),
+                                          (ratio[clock_rows] - target).square())
     if stop_rows:
         target = logits.new_tensor([stops[row].stop for row in stop_rows])
-        stop_loss = torch.nn.functional.binary_cross_entropy_with_logits(logits[stop_rows], target)
+        losses = torch.nn.functional.binary_cross_entropy_with_logits(logits[stop_rows], target, reduction="none")
+        stop_loss = stop_loss.index_copy(0, logits.new_tensor(stop_rows, dtype=torch.long), losses)
     return {'level_clock': clock_loss, 'trajectory_stop': stop_loss,
             'clock_labelled': len(clock_rows), 'stop_labelled': len(stop_rows)}

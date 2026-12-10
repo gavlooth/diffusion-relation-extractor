@@ -62,11 +62,13 @@ def replay_keep_loss(network, trajectories):
     Every trajectory is replayed call by call, all of them together by call: a slot's state starts
     at the network's learned initial vector, a call's slots read the states from before it and
     update them, and the others' mean is taken within their trajectory, so the gradient runs
-    through the states. `keep` is the sum divided by the number of known field labels.
+    through the states. `keep` sums each document's label mean; the caller divides by the
+    logical document count, so physical microbatch splits do not change its weighting.
     """
     trajectories = [calls for calls in trajectories if calls]
     zero = network.initial.sum() * 0
-    labelled = sum(int(record.known.sum()) for calls in trajectories for record in calls)
+    labels = [sum(int(record.known.sum()) for record in calls) for calls in trajectories]
+    labelled = sum(labels)
     if labelled == 0:
         return {"keep_fields": zero, "keep_sets": zero, "keep": zero, "keep_labelled": 0}
     first, total = [], 0
@@ -74,7 +76,7 @@ def replay_keep_loss(network, trajectories):
         first.append(total)
         total += max(int(record.slots.max()) + 1 for record in calls)
     states = network.initial.unsqueeze(0).expand(total, -1)
-    fields = sets = zero
+    fields = sets = mean = zero
     bits = 1 << torch.arange(5, device=states.device)
     for call in range(max(len(calls) for calls in trajectories)):
         present = [(position, calls[call]) for position, calls in enumerate(trajectories) if call < len(calls)]
@@ -87,13 +89,18 @@ def replay_keep_loss(network, trajectories):
         read = network(joined("inputs"), states[at], groups)
         known = joined("known")
         fields = fields + keep_loss(read.logits, joined("labels"), known)
+        divisor = torch.cat([known.new_full((len(record.slots), 1), max(labels[position], 1))
+                             for position, record in present])
+        mean = mean + keep_loss(read.logits, joined("labels"), known / divisor)
         # The recorded call's ranked prefixes, not a new ranking under the replayed logits. Per slot
         # the mean over its examples times its number of offered fields (`keep_set_loss`).
         prefixes, checked = joined("prefixes"), joined("checked")
         rows = torch.arange(len(at), device=states.device).repeat_interleave(prefixes.shape[1])
         logits = network.check_sets(read, rows, prefixes.flatten(0, 1)).reshape(len(at), -1)
         weights = checked * known.sum(-1, keepdim=True) / checked.sum(-1, keepdim=True).clamp_min(1)
-        sets = sets + keep_loss(logits, joined("right").gather(-1, (prefixes * bits).sum(-1)), weights)
+        targets = joined("right").gather(-1, (prefixes * bits).sum(-1))
+        sets = sets + keep_loss(logits, targets, weights)
+        mean = mean + keep_loss(logits, targets, weights / divisor)
         states = states.index_copy(0, at, read.state)
     return {"keep_fields": fields, "keep_sets": sets,
-            "keep": (fields + sets) / labelled, "keep_labelled": labelled}
+            "keep": mean, "keep_labelled": labelled}
