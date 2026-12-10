@@ -1,0 +1,220 @@
+{
+  "id": "H178-grassmann-encoder-cost",
+  "created": "2026-12-10T00:00:00Z",
+  "status": "registered",
+  "claim": "The paper's Grassmann mixing operator with the required bidirectional, packed-document and stream-residual adaptations can complete ordinary-PyTorch forward and backward at the two requested encoder workload shapes within the owner's memory and twenty-minute measurement limits. This entry admits cost and numerical completion only; it does not establish a quality gain or authorise training.",
+  "future_hypothesis_not_registered": "After adaptation training, Grassmann blocks in place of all five encoder attention blocks recover and then exceed the trained snapshot-12400 model's quality on the same three-document check. The 16 summary positions are removed, and all five KronLSTM+HOLA blocks remain unchanged. A three-document check alone cannot establish a quality gain; a paired continued baseline and multiple-checkpoint adaptation window must be registered separately before any quality verdict.",
+  "mechanism": "Zhang Chong, Attention Is Not What You Need: Grassmann Flows as an Attention-Free Alternative for Sequence Modeling, arXiv:2512.19428v1, 2025-12-22, sections 3.2 and 4.1. Reduce h to r=32; form upper-triangle wedge coordinates for each partner at offsets {1,2,4,8,12,16}; normalise each pair separately with p/max(norm(p),eps); project and average over the partners that exist; alpha=sigmoid(W_gate[h;g]+b_gate); y=Dropout(LayerNorm(alpha*h+(1-alpha)*g)). Necessary encoder adaptations: signed offsets +/-delta with one shared projection and self-first wedge orientation; partners restricted to the same real document; return y-h rather than y because the stream frame adds the operator's change; multiply that change by a per-channel output gate initialised to exactly zero so the same preserved stream mixer starts at its silenced QX, not at the trained attention output. All preceding linears use the standalone reproduction layer's Xavier-uniform weights and zero biases, LayerNorm gain one and bias zero. Paper epsilon is unspecified: the reproduction supplies Plucker epsilon=1e-8, LayerNorm epsilon=1e-5 and dropout=0.1. No feedforward is duplicated inside this mixing-only operator; encoder feedforward blocks stay in the schedule. The zero-start gate is set to one for the cost measurement, so the complete backward is measured. The production operator and encoder integration do not exist yet.",
+  "retired_mechanisms_future_integration_only": [
+    "One encoder local-window attention operator",
+    "Four encoder local-window attention operators with 16 summary positions per document",
+    "The 16 summary positions and their stream reads/writes; migrate the head's relay-bank reader when those positions are removed"
+  ],
+  "code_facts": [
+    "dre/layout.py:18-33: doc_start/doc_end, document_id=-1 at padding, and per-document first/last positions identify real documents; :48-93 builds multiple documents packed in each row.",
+    "dre/encoder/backbone.py:62-84: each non-relay block reads u [B,T,d], calls forward(u,layout), then writes its output through the mixer; padding is selected to zero before the write.",
+    "dre/encoder/streams.py:230-234: the read is a weighted sum of per-stream RMSNorms; :250-255: the write is QX + gamma*b*output. An exactly-zero operator leaves the frame's rotation, not an arbitrary new frame, unchanged.",
+    "dre/encoder/schedule.py:46-50: A5 has one L and four H blocks plus five K blocks. No schedule modification is part of the operator-only ticket.",
+    "dre/encoder/embedding.py:7-8: no position table; rotary positions are currently internal to attention. Signed-offset Grassmann with shared weights is reflection-equivariant; direction still exists in the retained KronLSTM and n-gram blocks, but removing attention's positional signal is a confounder.",
+    "dre/encoder/encoder.py:151-166 starts relay streams and the four relay mixers; :217-220 maps the returned relay streams to the head bank. dre/encoder/backbone.py:43-44 returns that relay bank, so removal is a separate end-to-end migration, not merely replacing a module.",
+    "tests/dre/encoder/test_attention.py:25-33 uses a differentiable old-relay-plus-update write for operator-only comparison. The cost probe uses that same interface and includes both attention passes and both output gradients; all source/relay oHC stream work is excluded, for every arm.",
+    "Pinned reproduction 67efbc158ad823f7196f0696415f6e32b5e2e2fa, src/models/grassmann_v4.py: normalises each pair before projection/averaging. src/cuda/grassmann_kernels.cu:166-194 instead normalises after aggregation; src/cuda/grassmann_fused.py:132-181 omits the normalisation derivative. Its name is not evidence of equivalence."
+  ],
+  "projection_averaging_equivalence": "For n_t>0, (1/n_t)*sum_s(W_plu*p_hat(t,s)+b_plu) = W_plu*((1/n_t)*sum_s p_hat(t,s))+b_plu. Therefore the probe averages ALREADY NORMALISED pair features, then projects once. It does NOT normalise after averaging. For n_t=0 set g_t=0, including the bias. Since p_hat(s,t)=-p_hat(t,s), compute each unordered pair once and route opposite feature signs to its two tokens; keep projection bias positive for both. The pre-timing equivalence check uses float64, two packed documents plus padding, a nonzero projection bias, an independent per-token/per-offset projection-before-average oracle, and compares outputs and input/all-parameter gradients.",
+  "prior_evidence": {
+    "snapshot": 12400,
+    "cohort": "The same three documents used in the 2026-12-10 switch-off runs; cost measurement uses no documents, checkpoint or labels. Pin document/report identities separately before any quality comparison.",
+    "starting_point": [
+      {
+        "arm": "baseline",
+        "first_call_f1": 0.045,
+        "last_call_right": 26,
+        "last_call_wrong": 39,
+        "last_call_f1": 0.344
+      },
+      {
+        "arm": "local attention off",
+        "first_call_f1": 0.023,
+        "last_call_right": 26,
+        "last_call_wrong": 33,
+        "last_call_f1": 0.359
+      },
+      {
+        "arm": "attention with summary positions off",
+        "first_call_f1": 0.067,
+        "last_call_right": 19,
+        "last_call_wrong": 39,
+        "last_call_f1": 0.264
+      },
+      {
+        "arm": "both attention kinds off, summary positions retained",
+        "first_call_f1": 0.023,
+        "last_call_f1": 0.264
+      },
+      {
+        "arm": "both attention kinds off, summary positions removed",
+        "first_call_f1": 0.023,
+        "last_call_f1": 0.276,
+        "last_call_right": 20,
+        "last_call_wrong": 39,
+        "last_call_missed": 66
+      },
+      {
+        "arm": "KronLSTM+HOLA off",
+        "first_call_f1": 0,
+        "last_call_f1": 0.067
+      }
+    ],
+    "outside_evidence": "MIT independent reproduction github.com/Infatoshi/grassmann-flows at 67efbc158ad823f7196f0696415f6e32b5e2e2fa: Grassmann 17.70M parameters, test perplexity 242.94 versus Transformer 17.67M, 198.17, a 22.6% gap on Wikitext-2. The paper reports a 10-15% validation-perplexity gap, not an improvement. Its downstream DistilBERT SNLI head is a different task/form.",
+    "historical_attention_cost_not_current_control": "Owner-supplied same-machine forward+backward measurements: local attention 0.052s and 0.35-0.61GiB; summary attention 0.064-0.067s and 0.5GiB. Separately supplied forward timings and exact historical timing scope are unavailable. The new probe measures both controls again on the identical tensors, shapes and precision rather than treating those historical figures as its paired reports."
+  },
+  "signature": [
+    {
+      "metric": "stage:cost_admission_failures",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision": null,
+  "candidates_compared": [
+    {
+      "name": "Shared signed-offset Plucker projection (chosen)",
+      "expected_gain": "Paper's exact pair feature in both directions without another learned projection; retains self-versus-partner antisymmetry.",
+      "cost": "At r=32 each pair has 496 entries. At either target shape 8192*6*496 = 24,379,392 entries = 97,517,568 bytes = 93MiB for one six-offset float32 tensor, before saved operands/gradients. Naively duplicating directions is 186MiB per tensor. One unique pair per positive offset is computed, with opposite signs at the two tokens; the shared affine projection commutes with the nonempty mean.",
+      "effort": "Ordinary operations and automatic gradients; document mask and zero-start output gate."
+    },
+    {
+      "name": "Separate direction projections (not chosen)",
+      "expected_gain": "Could distinguish before from after inside the replacement itself.",
+      "cost": "Adds 318,080 projection parameters at width640, a second projected aggregate and an asymmetry absent from the source formula.",
+      "effort": "Same document masking/tests, extra learned direction convention not required by the bidirectional interface."
+    },
+    {
+      "name": "Fetched fused CUDA (rejected stock implementation; any replacement needs separate registration)",
+      "expected_gain": "Reproduction reports 2x inference speedup on H100, not proof on GB10 or for encoder backward.",
+      "cost": "Pinned stock source normalises after aggregation and omits the normalisation derivative, so it is rejected as a different mathematical operator without spending a build. No stock timing can establish equivalent performance.",
+      "effort": "This entry certifies ordinary-PyTorch completion only. If measured plain cost warrants an equivalent optimized probe, register that separate source-identified build/parity/cost comparison; SURVIVES here is not implementation approval."
+    }
+  ],
+  "cost_probe": {
+    "probe_path": ".agents/grassmann-cost-probe.py",
+    "probe_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
+    "preparer_path": ".agents/prepare-grassmann-cost.mjs",
+    "preparer_sha256": "8fcef0033bca88b2c7dc6fe1b7b241239299f5ce3bc25703940cf951af612225",
+    "source_sha256": {
+      "dre/layout.py": "aac1fd07dbc854620320db23a3e41e6c66a68bc735d373baa2e98da6938fbc31",
+      "dre/encoder/attention.py": "2cd567f85d0c6cc4730988bc49b50919e65ffbdf8af3c5d1a35c35fd721ec133"
+    },
+    "settings": {
+      "width": 640,
+      "rank": 32,
+      "offsets": [
+        1,
+        2,
+        4,
+        8,
+        12,
+        16
+      ],
+      "plucker_epsilon": 1e-8,
+      "layer_norm_epsilon": 0.00001,
+      "dropout": 0.1,
+      "heads": 10,
+      "head_dim": 64,
+      "radius": 24,
+      "relay_slots": 16,
+      "seed": 0,
+      "samples": 5,
+      "warmup_shape": [
+        1,
+        32
+      ],
+      "shapes": [
+        [
+          16,
+          512
+        ],
+        [
+          2,
+          4096
+        ]
+      ],
+      "dtype": "float32"
+    },
+    "settings_sources": "r/offsets: paper sections3.2,4.1. Plucker/LN epsilon and dropout: pinned standalone reproduction defaults. width640/10 heads/64 channels/24-radius/16 summaries: trained snapshot12400 attention configuration and dre/encoder/attention.py:31-34. Seed and five timed samples after one untimed warmup are measurement choices, not model capacities. Warmup [1,32] is a memory-safety growth step, not an admitted target. Packed cases split each row into two documents leaving one padding position, derived from row size.",
+    "parameter_count": 1160352,
+    "measurement_scope": "Eval forward without gradients and train forward+backward with dropout0.1. All parameter and source-input gradients are computed with pre-generated incoming tensors; summary attention also differentiates and validates its relay update and relay-input gradient. Relay-only tensors are allocated only for summary attention. Source u and incoming gradients are byte-identical across arms for each workload. Arm order rotates across workloads. CUDA-synchronised timings and allocated/reserved peaks are captured at the timing stop before validation allocations; validation caches are cleared before the next sample. Full oHC frames and end-to-end training/extraction are not measured.",
+    "protocol_gap": "validate-entry.mjs:30-45 accepts only report/fixed_checkpoint/train_probe actions; runner.mjs:147-173 likewise has no arbitrary random-tensor GPU action. The dedicated command path runner.mjs:14-18,205-210 is documented as CPU-only and would bypass GPU accounting, so this probe must not masquerade as dedicated offline GPU work. Assigned scratch rsync excludes .git, while validateEntryFile:208-227 and runner resolveRegistration require committed registration history. No shared tool change is needed: use a verified remote registration checkout for existing validation and report-only runner; measure under the explicit owner lock/memory/deadline guard in the source scratch; then ingest the real reports with existing report actions, as H161 and H165 cost tests do.",
+    "preparation_sequence": [
+      "Registration owner copies this draft to experiments/ledger/H178-grassmann-encoder-cost.json, applies the independent critic's fixes, sets review approved, commits the final entry locally, and makes that commit available in the remote registration checkout /home/christos/dre-scratch/experiments/repo (existing sync-to-host.mjs default). Both scratch scripts are frozen by the committed entry's hashes. Neither this ignored draft nor a copied JSON with no git history is a registration.",
+      "Sync source worktree with assigned rsync excludes; separately scp .agents/grassmann-cost-probe.py to dgx-christos:dre-scratch/port/grassmann-cost-probe.py and .agents/prepare-grassmann-cost.mjs to dgx-christos:dre-scratch/port/prepare-grassmann-cost.mjs. No GPU work before registration and approval.",
+      "Resolved invocation after registration: ssh dgx-christos 'bun /home/christos/dre-scratch/port/prepare-grassmann-cost.mjs /home/christos/dre-scratch/experiments/repo/experiments/ledger/H178-grassmann-encoder-cost.json /home/christos/dre-scratch/experiments/repo /home/christos/dre-scratch/port/dre-port-grassmannblock /home/christos/dre-scratch/port/grassmann-cost-probe.py'. The preparer puts its own validation, lock wait, GPU measurement and readable runner decision inside one1195s timeout plus5s termination grace. Under the acquired GPU lock it recomputes the remaining deadline before entering systemd's MemoryMax40G/MemorySwapMax0 scope, so a long lock wait cannot start another full-duration job. It records actual GPU reservation and ingestion separately.",
+      "The preparer verifies the entry against its validated commit blob, pins both scripts and sources, and the Python process independently verifies the same committed bytes and the resolved imported source files. The probe checks three float64 value/VJP oracles including valid zero and sub-epsilon pairs, then validates exactly12 target measurement rows plus separate warmup before publishing measurements.json and actual baseline.json/candidate.json. The preparer revalidates the registration and checks both reports against the fresh raw artifact and distinct registered model identities before bun experiments/tools/runner.mjs --batch BATCH.",
+      "Only ordinary-PyTorch completion is registered. Stock kernel disposition is already resolved as rejected by source inspection. No passing result here approves an implementation or discharges a later optimized-kernel comparison; any equivalent optimized probe warranted by measured plain cost requires its own separate registration. No training, service change or production edit is authorised."
+    ]
+  },
+  "report_contract": {
+    "provenance": "Verify independently approved committed entry bytes against the validated git commit blob, probe/preparer digests, and hashes of the resolved files actually supplying BatchLayout and both attention classes. Record entry commit/SHA256, torch/CUDA/GPU/TF32, actual dtype, resource limits, source-input/incoming-gradient hashes, per-sample seconds and peaks captured before validation. Preparer rechecks registration and report/raw identity before ingestion. Raw evidence and reports use exclusive creation in a fresh directory.",
+    "adapter": "Existing H161/H165 cost-only convention: one explicit synthetic canonical summary unit source=random_tensor_cost, language=none, id=all_required_workloads, record_sha256=cohort manifest hash. counts is empty, NOT extraction counts. loss_stages has gold=1 and cost_admission_failures derived from validated obligations, zero only after exactly12 target rows and every required mode/sample/output/gradient complete. Both attention controls remain separate raw rows. Incomplete/missing/control-failed attempts preserve evidence but publish no passing verdict pair. No F1/precision/recall is calculated.",
+    "decision_scope": "tests[0] overrides the entry signature to [] with a zero-tolerance completion guard. SURVIVES means registered ordinary operations ran numerically and fit, not implementation approval, speed superiority, trained-checkpoint parity, extraction quality, full-encoder fit or training authorisation. Stock kernel is rejected as non-equivalent; any equivalent optimized probe is a separate registration if warranted. Preserve the same trained stream mixers at eventual cutover; zero Grassmann increments yield their silenced QX, not trained attention parity."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "title": "Matched operator-only numerical and cost admission",
+      "purpose": "Admit only completion and numerical validity at the registered workloads. No implementation approval, speed superiority, trained-checkpoint parity, extraction quality, full-encoder fit, or training authorisation is decided.",
+      "cost_basis": "One20-minute deadline from preparation start through readable runner decision. Include setup and GPU-lock wait; pass remaining deadline to child work, enforce MemoryMax40G, MemorySwapMax0 and CUDA allocation fraction0.3. Record actual elapsed time and GPU reservation separately from report ingestion. Stock kernel rejected; no kernel build belongs to this plain-only entry. No service changes or training.",
+      "oracle_contract": "Before GPU measurement compare ordinary implementation against projection before averaging on packed float64 fixture with nonzero projection bias, plus valid exactly collinear and nonzero sub-epsilon pairs. Check forward values, input VJP and every parameter VJP. Singleton/padding cannot substitute for a valid zero wedge.",
+      "measurement_contract": "Exactly one local, summary and plain Grassmann row per two target shapes crossed with both packing modes:12 target rows excluding warmup. Each row has eval forward and train forward+backward, each five finite positive synchronised samples with allocated/reserved peaks at timing stop before validation. Validate every source output, source input gradient and parameter gradient; for summary also relay update and relay-input gradient. Relay-only allocations only in summary arm. Identical source inputs/incoming gradients, actual dtype recorded, arm order rotated, Grassmann/control ratios separately by control/shape/packing/mode.",
+      "publication_contract": "Validate complete raw roster/settings/arm identities/input hashes/oracle/finite checks/resources/deadline before publishing either decision input. One synthetic unit, gold1; zero failure count is derived only after valid controls and candidate. Missing controls, unavailable evidence and interrupted attempts yield no positive admission; preserve measurements and failure reason. Never substitute fused success for failed ordinary operations.",
+      "kernel_contract": "This registration certifies ordinary-PyTorch completion only, not implementation approval. Pinned stock kernel is rejected by source inspection (aggregate normalisation and missing derivative); no stock timing discharges equivalent-layer cost. An equivalent optimized probe, if warranted by measured plain cost, requires a separate registration. Do not invent a speed cutoff.",
+      "registration_contract": "Check approved entry bytes against the validated commit blob; both script digests; hashes of resolved imported source files. Pin common evaluator SHA256 and distinct ordered-control/candidate model SHA256 values. Before ingestion recheck entry commit/SHA256 and both report contents against the fresh raw artifact. Invoke bun experiments/tools/runner.mjs --batch BATCH with approved absolute entry path and test index0.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
+          "model_sha256": "2bb4c3c0e834020e0c67c1eaebc48a54b6a11f4f3e8cb47a2a3ebaff7c5027ee"
+        },
+        "treatment": {
+          "evaluator_sha256": "3859d6030746c55a83a901250d948bc3e8399ca94edfed935acceb8e45995f57",
+          "model_sha256": "c1134c39ec038015a2e5fdf5e884a9b149d3d6bc2ca358bab12de454d8b21254"
+        }
+      },
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "confounders": [
+    "Both-off with summaries retained is not the final architecture; summary removal also changes the head bank. This ticket builds only the standalone operator after cost evidence.",
+    "The zero output gate delays gradients to preceding parameters until it opens; one-step toy optimisation is a dead-output check, not adaptation training evidence.",
+    "Zero Grassmann output means no new operator increment inside the same mixer, whose QX rotation remains. Replacing trained attention is not output-identical to trained attention; the both-attention-off/no-summaries row .023 to .276 is the starting architecture check. An entirely new frame also requires identity stream rotation, outside this operator ticket.",
+    "Shared signed offsets are reflection-equivariant, unlike causal mixing and rotary attention. Retained KronLSTM+HOLA and n-gram blocks keep their direction information.",
+    "The exact paper/reproduction1e-8 clamp is ill-conditioned for nearly collinear vectors; keep the formula, test zero/collinear finite behaviour, and report any observed pathology before training.",
+    "Historical attention times lack separate forward timings and an exact saved scope receipt; newly measured controls use the same operator-only scope and inputs as Grassmann.",
+    "The trained snapshot likely used slightly wrong Rust gradients (port plan) and is a warm start, not a clean capability ceiling. Three documents and one checkpoint cannot settle a quality difference.",
+    "The fetched CUDA path is not automatically equivalent to the paper or its standalone v4 layer; a faster number without value/gradient parity is rejected evidence, not an admitted implementation."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review requested revisions; registered probe incorporates the required oracle, measurement, provenance and publication fixes. Admission is plain-PyTorch completion only; no fused-kernel or production approval."
+  }
+}
