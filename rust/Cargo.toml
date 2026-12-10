@@ -67,9 +67,15 @@ autotests = false
 name = "integration"
 path = "tests/integration/main.rs"
 
+[[bin]]
+name = "reference_encoder"
+required-features = ["cpu"]
+
 [features]
 default = []
 cuda = ["burn/cuda", "dre-core/cuda", "dre-encoder/cuda", "dre-grassmann-flow/cuda", "dre-relations/cuda"]
+# CubeCL CPU runtime: runs the encoder's custom operations on the CPU (`reference_encoder record`).
+cpu = ["burn/cpu"]
 # Only used by the opt-in tiny-tensor drop benchmark.
 gpu-drop-bench-large-channel = ["cubecl-common/large-channel"]
 
