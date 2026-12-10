@@ -1,0 +1,176 @@
+"""Consumer-visible diffusion properties of the joined model and reverse process."""
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from dre.circuit.queries import SlotQuery, slot_queries
+from dre.circuit.evidence import Values
+from dre.extract.engine import Extractor, source_support
+from dre.extract.reverse import ReverseProcess
+from dre.head.count import DocumentCountKey
+from dre.head.rules import OpeningDecision, slot_birth_plan
+from dre.head.state import FieldState, SlotLayout
+from dre.model import RelationExtractor
+from dre.testing.gradients import assert_gradients
+from dre.testing.reference import reference_dir
+
+
+def tiny_config():
+    width = 4
+    return {
+        'ontology': {'labels': ['EMPTY', 'related', 'other'], 'no_relation': 'EMPTY', 'relations': []},
+        'encoder': {'max_tokens': 16, 'embedding': {'vocab_size': 16, 'embedding_dim': 3, 'd_model': width},
+            'stream_init': {'d_model': width, 'perturbation_std': .02},
+            'backbone': {'d_model': width, 'schedule': ['SwiGlu'] * 5,
+                'block_configs': [{'SwiGlu': {'d_model': width, 'd_ff': 8}} for _ in range(5)],
+                'ohc': {'d_model': width, 'gate_scale_init': .01, 'write_scale_init': .1,
+                        'gate_norm_epsilon': 1e-6, 'norm_epsilon': 8e-6},
+                'readout': {'d_model': width, 'epsilon': 1e-5, 'norm_epsilon': 8e-6},
+                'relay_init': {'d_model': width, 'relay_slots': 2, 'perturbation_std': .02}}},
+        'denoiser': {'hidden': width, 'heads': 1, 'head_dim': width, 'graph_hidden': 8,
+                     'circuit_states': 2, 'gate_groups': 1},
+        'span_prior': {'source_hidden': width, 'heads': 1, 'head_dim': width, 'feedforward_hidden': 8,
+                       'scorer_width': 4, 'width_embedding': 2, 'max_width': 2},
+        'local_attention_radius': 1, 'guidance': {'readout_trajectories': 2},
+        'train': {'sampling_seed': 19},
+        'output_schemas': [{'id': 'redocred', 'labels': ['EMPTY', 'related', 'other'],
+                            'label_mapping': {'EMPTY': 'EMPTY', 'related': 'related', 'other': 'other'}}],
+    }
+
+
+class ByteTokenizer:
+    def encode(self, text):
+        return FakeTokens(text)
+
+
+class FakeTokens:
+    def __init__(self, text):
+        self.ids = np.array([ord(char) % 12 + 1 for char in text], dtype=np.int64)
+        self.raw_start = np.arange(len(text), dtype=np.int64)
+        self.raw_end = self.raw_start + 1
+
+    def __len__(self):
+        return len(self.ids)
+
+
+def small_process(seed=3):
+    torch.manual_seed(seed)
+    model = RelationExtractor(tiny_config()).eval()
+    tokens = FakeTokens('abcd')
+    layout, support, covers, boundaries = source_support(tokens, 'abcd', model.device)
+    with torch.no_grad():
+        encoded = model.encode(torch.tensor(tokens.ids).unsqueeze(0), layout, support, torch.randn(3, 4))
+    process = ReverseProcess(model, encoded, [DocumentCountKey.from_document('redocred', 'en', 4)],
+                             [seed], [[0, 1, 2]], 2, 1, [covers], [boundaries])
+    return model, process
+
+
+def test_last_draw_never_changes_a_held_or_supplied_field_and_completes_hidden_fields():
+    model, process = small_process()
+    process.slots = SlotLayout.from_rows([[(0, 0), (0, 1)]], process.encoded.layout)
+    values = torch.tensor([[[1, 0, -1, -1, -1], [1, -1, -1, -1, -1]]])
+    supplied = torch.zeros_like(values, dtype=torch.bool)
+    supplied[0, 0, 1] = True
+    process.state = FieldState(values, supplied)
+    before = values.clone()
+    with torch.no_grad():
+        prepared = process.prepare_call()
+        process.accepted_revisions = [0]
+        content = model.denoise(process.encoded, process.state, process.slots, process.legal)
+        result = process.refine(content, prepared)[0]
+    assert torch.equal(process.state.values[before >= 0], before[before >= 0])
+    assert (process.state.values >= 0).all()
+    assert result.births.last
+    assert result.committed == int((before < 0).sum())
+
+
+def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unchanged():
+    model, process = small_process()
+    process.max_calls = 3
+    frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final, process.encoded.relays_final)]
+    with torch.no_grad():
+        first = process.step()[0]
+        soft = process.state.soft
+        assert soft is not None
+        assert soft.present[process.slots.slot_valid].all()
+        assert torch.allclose(soft.relation.sum(-1), torch.ones_like(soft.relation.sum(-1)))
+        second = process.step()[0]
+    assert second.frame.state.soft is not None
+    assert (second.frame.core.soft_mask_strength > 0).any()
+    for actual, expected in zip((process.encoded.h_early, process.encoded.h_final, process.encoded.relays_final), frozen):
+        assert torch.equal(actual, expected)
+    assert first.frame.encoded is second.frame.encoded
+
+
+def test_each_output_score_is_the_same_circuits_exact_fact_probability():
+    model, process = small_process(7)
+    process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
+    # Supply a grounded complete positive fact so the output event is certain on this condition.
+    process.state = FieldState(torch.tensor([[[1, 0, 1, 2, 3]]]), torch.ones(1, 1, 5, dtype=torch.bool))
+    with torch.no_grad():
+        prepared = process.prepare_call()
+        process.accepted_revisions = [0]
+        frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
+        result = process.refine(frame, prepared)[0]
+        pass_ = frame.field_laws()[0]
+        query = SlotQuery(0, frame.evidence()[0].fields[0], frame.evidence()[0].fields[0])
+        log = slot_queries(pass_, 0, [query], []).log_evidence[0] - float(pass_.forward.log_evidence[0])
+    assert result.drawn == [[1, 0, 1, 2, 3]]
+    assert result.scores[0] == pytest.approx(torch.tensor(log).exp().item())
+
+
+def test_joint_document_extraction_uses_the_same_keys_and_encodes_each_source_once():
+    torch.manual_seed(8)
+    model = RelationExtractor(tiny_config()).eval()
+    relations = torch.randn(3, 4)
+    engine = Extractor(model, ByteTokenizer(), {'max_slots': 2, 'max_calls': 2, 'seed': 23}, relations)
+    documents = [dict(id=identity, text=text, source='redocred', language='en', entities=[])
+                 for identity, text in [('first', 'abcd'), ('second', 'bcdef')]]
+    encoded_calls = []
+    hook = model.encoder.register_forward_hook(lambda *_: encoded_calls.append(1))
+    try:
+        together = engine.extract_documents(documents)
+        assert len(encoded_calls) == 2
+        alone = [engine.extract_document(record) for record in documents]
+    finally:
+        hook.remove()
+    for batch_result, single in zip(together, alone):
+        for a, b in zip(batch_result.trajectories, single.trajectories):
+            assert a.first.drawn == b.first.drawn
+            assert a.last.drawn == b.last.drawn
+            assert a.last.scores == b.last.scores
+
+
+def test_held_circuit_inputs_have_gradients_through_the_joined_model():
+    # Check the joined source/definition path into one normalized event; constituent
+    # parameter gradients are checked in their own modules' tests.
+    model, process = small_process(4)
+    model.double()
+    layout, support = process.encoded.layout, process.encoded.support
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    state = FieldState(torch.full((1, 1, 5), -1, dtype=torch.long), torch.zeros(1, 1, 5, dtype=torch.bool))
+    legal = torch.ones(1, 1, 3, dtype=torch.bool)
+    # Encode normally so all source preparation uses the same differentiable interface.
+    def score(relations):
+        encoded = model.encode(torch.tensor([[1, 2, 3, 4]]), layout, support, relations)
+        frame = model.denoise(encoded, state, slots, legal)
+        target = frame.evidence()
+        target[0].fields[0][0] = Values((1,))
+        return frame.circuit.event_nll(target, frame.evidence())
+    assert_gradients(score, torch.randn(3, 4, dtype=torch.float64))
+
+
+@pytest.mark.reference
+def test_snapshot_load_uses_every_tensor_except_the_removed_head_grassmann_and_fills_every_parameter():
+    root = reference_dir()
+    model = RelationExtractor(json.loads((root / 'config.json').read_text()))
+    from safetensors.torch import load_file
+    tensors = load_file(root / 'weights.safetensors')
+    report = model.load_rust(tensors)
+    assert set(report.used) == {name for name in tensors if not name.startswith('denoiser.grassmann_flow.')}
+    assert set(report.ignored) == {name for name in tensors if name.startswith('denoiser.grassmann_flow.')}
+    assert set(report.filled) == set(dict(model.named_parameters()))
