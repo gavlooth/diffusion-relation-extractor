@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! reference_encoder weights <snapshot> <out>           <out>/weights.safetensors + weights.json, bytes of model.bpk
-//! reference_encoder record  <snapshot> <cohort> <out>  <out>/cases/encoder/<case>.{safetensors,json}, CPU (CubeCL CPU runtime) fp32
+//! reference_encoder record  <snapshot> <cohort> <out> [case...]  <out>/cases/encoder/<case>.{safetensors,json}, CPU (CubeCL CPU runtime) fp32
 //! reference_encoder allowed <snapshot> <out>           adds `<name>.allowed` to every encoder case from a CUDA fp32 run
 //! reference_encoder tokens  <snapshot> <prepared> <out> <out>/cases/data/tokens.{safetensors,json}
 //! ```
@@ -424,7 +424,7 @@ fn record_case(model: &RelationExtractor, case: &CaseInput, device: &Device) -> 
     (store, settings)
 }
 
-fn record(snapshot: &Path, cohort: &Path, out: &Path) -> Result<()> {
+fn record(snapshot: &Path, cohort: &Path, out: &Path, only: &[String]) -> Result<()> {
     // CubeCL's CPU runtime: the ndarray backend lacks the n-gram routing and attention kernels.
     let device = Device::cpu();
     let started = Instant::now();
@@ -434,7 +434,7 @@ fn record(snapshot: &Path, cohort: &Path, out: &Path) -> Result<()> {
     let documents = cohort_documents(cohort, &bundle.tokenizer)?;
     let directory = out.join("cases/encoder");
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    for case in cases(&documents, cohort) {
+    for case in cases(&documents, cohort).into_iter().filter(|case| only.is_empty() || only.iter().any(|name| name == case.name)) {
         let (store, settings) = record_case(&model, &case, &device);
         write_store(&directory.join(format!("{}.safetensors", case.name)), &store, &BTreeMap::new())?;
         std::fs::write(directory.join(format!("{}.json", case.name)), serde_json::to_string_pretty(&settings).expect("json")).map_err(|e| e.to_string())?;
@@ -565,7 +565,7 @@ fn main() {
     let path = |index: usize| PathBuf::from(arguments.get(index).unwrap_or_else(|| panic!("missing argument {index}; see the file's header")));
     let result = match arguments.first().map(String::as_str) {
         Some("weights") => write_weights(&path(1), &path(2)),
-        Some("record") => record(&path(1), &path(2), &path(3)),
+        Some("record") => record(&path(1), &path(2), &path(3), arguments.get(4..).unwrap_or_default()),
         Some("allowed") => allowed(&path(1), &path(2)),
         Some("tokens") => write_tokens(&path(1), &path(2), &path(3), 40),
         _ => Err("usage: reference_encoder weights|record|allowed|tokens ...; see src/bin/reference_encoder.rs".into()),
