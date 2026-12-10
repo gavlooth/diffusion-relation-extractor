@@ -173,7 +173,7 @@ class ReverseProcess:
                 random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
                 for count, seed, call in zip(self.counts, self.seeds, self.calls, strict=True)]
             retried = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams)
-            alias = self.encoded.support.boundary_alias(frame.circuit.classes(1))
+            alias = self.encoded.boundary_alias_host
             for row, (selected, accepted) in enumerate(zip(retried.selected, retried.accepted, strict=True)):
                 if accepted:
                     revisions[row] = 1
@@ -186,12 +186,17 @@ class ReverseProcess:
                                 value = event.values[0] if field == 0 else len(self.boundaries[row]) + 1
                             else:
                                 point = event.points[0]
-                                value = int(alias[row, point.token, point.byte])
+                                value = alias[row][point.token][point.byte]
                             next_values[row, selected.slot, field] = value
         self.accepted_revisions = revisions
         soft = frame.soft_mask(prepared.laws) if prepared.laws is not None and soft_feedback is not False else None
         if soft is not None and not isinstance(soft_feedback, bool):
-            soft.present &= torch.tensor(soft_feedback, dtype=torch.bool, device=self.model.device).reshape(-1, 1, 1)
+            enabled = torch.tensor(soft_feedback, dtype=torch.bool, device=self.model.device)
+            for item in fields(soft):
+                value = getattr(soft, item.name)
+                mask = enabled.reshape(-1, *([1] * (value.ndim - 1)))
+                fill = -torch.inf if item.name.startswith('evidence_') else 0
+                setattr(soft, item.name, value.masked_fill(~mask, fill))
         self.state = FieldState(next_values, self.state.supplied, soft)
         for context, measures in zip(self.contexts, prepared.measures, strict=True):
             context.carry(measures)
@@ -227,7 +232,7 @@ class ReverseProcess:
         return self.model.denoise(self.encoded, self.state, self.slots, self.legal)
 
     def _canonical_draws(self, frame, samples):
-        alias = self.encoded.support.boundary_alias(frame.circuit.classes(1))
+        alias = self.encoded.boundary_alias_host
         drawn = []
         for row, sample_ in enumerate(samples):
             values = []
@@ -235,7 +240,7 @@ class ReverseProcess:
                 if fact[0] == self.model.no_relation:
                     values.append([fact[0]] + [len(self.boundaries[row]) + 1] * 4)
                 else:
-                    values.append([fact[0]] + [int(alias[row, point.token, point.byte])
+                    values.append([fact[0]] + [alias[row][point.token][point.byte]
                                                for point in sample_.endpoints[slot]])
             drawn.append(values)
         return drawn
