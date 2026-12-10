@@ -18,7 +18,7 @@ from dre.circuit.evidence import ChainEvidence
 from dre.data.documents import Document, GoldRelation
 from dre.data.packing import Microbatch, PackingLimits
 from dre.encoder.encoder import retired_rust_encoder_tensors
-from dre.head.count import CountNetwork
+from dre.head.count import CountNetwork, retired_rust_count_tensors
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
 from dre.head.state import FieldState, SlotLayout
@@ -103,11 +103,11 @@ def model():
     found = RelationExtractor(config())
     # The same networks at small widths, and trained-like nonzero outputs for the decisions.
     found.keep = KeepNetwork(4, width=3, digest=4, scalar_width=2)
-    found.count = CountNetwork(4, pool_heads=1, pooled_width=3, width=4, value_dim=4, latent=3, value_width=3)
+    found.count = CountNetwork(4, pool_heads=1, pooled_width=3, value_dim=4, latent=3, value_width=3)
     found.same_entity_linker = SameEntityLinker(4, hidden_width=3)
     with torch.no_grad():
         for layer in (found.keep.decision_output, found.keep.set_check_output, found.keep.reopen_output,
-                      found.count.count_output):
+                      found.count.count_readout_output):
             layer.weight.normal_(0, 0.5)
         found.keep.decision_output.bias.fill_(1.0)
     return found
@@ -219,7 +219,7 @@ def test_one_update_steps_every_group_from_both_kinds_of_row_and_keeps_no_gradie
     # intrinsic weights wait for the accumulation threshold.
     for name in ("encoder.embedding.table.weight", "relation_definitions.projection.weight",
                  "relation.projection.weight", "pointer.none", "chain_circuit.relation_projection.weight",
-                 "same_entity_linker.mlp.first.weight", "count.count_first.weight"):
+                 "same_entity_linker.mlp.first.weight", "count.count_readout_first.weight"):
         assert name in changed, name
     assert ("keep.decision_first.weight" in changed) == bool(own)
     assert "chain_circuit.initial" not in changed and "chain_circuit.transition" not in changed
@@ -366,6 +366,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     from safetensors import safe_open
     config = json.loads((REFERENCE / "config.json").read_text())
     retired = retired_rust_encoder_tensors(config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
+    retired.update(retired_rust_count_tensors())
     rust = {}
     with safe_open(str(REFERENCE / "weights.safetensors"), "pt") as file:
         for name in file.keys():
@@ -375,6 +376,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
             rust[kind] = rust.get(kind, 0) + math.prod(file.get_slice(name).get_shape())
     found = RelationExtractor(config)
     initialized = {"encoder." + name for name in found.encoder.new_parameter_names()}
+    initialized.update("count." + name for name in found.count.new_parameter_names())
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():

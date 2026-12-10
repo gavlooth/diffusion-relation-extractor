@@ -13,8 +13,6 @@ from dre.circuit.queries import SlotQuery, condition_pass, proposal_event, slot_
 @dataclass(frozen=True)
 class OpeningDecision:
     expected_missing: float
-    expected_f1: float
-    tail_cut: int
     openings: int
     next_level: float
 
@@ -26,30 +24,23 @@ def next_noise_level(*, level: float, openings: int, expected_missing: float, n_
     return level / 2
 
 
-def opening_decision(*, probabilities, n_hat: int, existing_slots: int, max_slots: int, level: float) -> OpeningDecision:
-    # Hand-made rule to be replaced later: half-best-expected-F1 tail cut and plus-one cap (R25/R11).
+def opening_decision(*, probabilities, existing_slots: int, max_slots: int,
+                     level: float, next_level: float) -> OpeningDecision:
+    """The count network's legal integer mode, with smallest-count tie breaking.
+
+    Extra adaptation to S1/S2: the missing-fact likelihood also chooses births.
+    The call ceiling uses this same choice, never the former expected-F1 cut.
+    """
     remaining = max_slots - existing_slots
-    if not 0 <= n_hat <= existing_slots <= max_slots or len(probabilities) != remaining + 1:
+    if not 0 <= existing_slots <= max_slots or len(probabilities) != remaining + 1:
         raise ValueError("count law and existing slots disagree")
-    if not 0 < level <= 1:
-        raise ValueError("diffusion level must be in (0,1]")
+    if not 0 < next_level < level <= 1:
+        raise ValueError("diffusion levels must satisfy 0 < next_level < level <= 1")
     if any(not math.isfinite(p) or p < 0 for p in probabilities) or abs(sum(probabilities) - 1) > 1e-12:
         raise ValueError("count law is not normalized")
     expected_missing = sum(m * p for m, p in enumerate(probabilities))
-    expected_f1 = 0.
-    for size in range(remaining + 1):
-        expected = 0.
-        for missing, probability in enumerate(probabilities):
-            denominator = 2 * n_hat + size + missing
-            expected += probability * (2 * (n_hat + min(size, missing)) / denominator if denominator else 1.)
-        expected_f1 = max(expected_f1, expected)
-    tail, tail_cut = 0., 0
-    for missing in reversed(range(1, len(probabilities))):
-        tail += probabilities[missing]
-        tail_cut += tail > expected_f1 / 2
-    openings = min(n_hat + 1, tail_cut) if expected_missing > n_hat + 1 else tail_cut
-    return OpeningDecision(expected_missing, expected_f1, tail_cut, openings,
-                           next_noise_level(level=level, openings=openings, expected_missing=expected_missing, n_hat=n_hat))
+    openings = max(range(len(probabilities)), key=probabilities.__getitem__)
+    return OpeningDecision(expected_missing, openings, next_level)
 
 
 def stops(*, after_nothing_added: bool, openings: int, has_hidden: bool) -> bool:
@@ -72,9 +63,9 @@ class SlotBirthPlan:
 
 
 def slot_birth_plan(*, existing_slots: int, decision: OpeningDecision, last: bool, at_call_cap: bool) -> SlotBirthPlan:
-    # Hand-made rule to be replaced later: natural last opens nothing; ceiling last opens the full cut.
+    # Natural final calls open nothing. A ceiling call uses the learned ordinary count.
     cap_terminal = at_call_cap and not last
-    count = decision.tail_cut if cap_terminal else (0 if last else decision.openings)
+    count = 0 if last else decision.openings
     return SlotBirthPlan(existing_slots, count, decision.next_level, last or at_call_cap, cap_terminal)
 
 

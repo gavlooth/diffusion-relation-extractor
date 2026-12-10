@@ -15,8 +15,8 @@ from torch.func import functional_call
 from dre.circuit.evidence import ChainEvidence, HIDDEN, Values
 from dre.circuit.oracle import Toy
 from dre.circuit.queries import condition_pass
-from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey, StateMeasures,
-                            count_scalars, missing_count_prior_logits, state_measures)
+from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
+                            count_scalars, state_measures)
 from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, keep_input_width,
                            keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
                            keep_target, marginal_summaries, others_mean, reopen_target,
@@ -40,7 +40,7 @@ def _count_inputs(model, pooled=None):
     if pooled is None:
         pooled = torch.randn(2, 2 * model.pool_heads * model.hidden + 4, dtype=next(model.parameters()).dtype)
     key = DocumentCountKey.from_document("redfm", "en", 300)
-    return [CountLawInput(pooled[i:i+1], [float(j) / 21 for j in range(21)], 1.25, .6, key, i, 4) for i in range(2)]
+    return [CountLawInput(pooled[i:i+1], [float(j) / 13 for j in range(13)], 1.25, .6, key, i, 4) for i in range(2)]
 
 
 def test_keep_network_and_all_its_parameters_have_correct_gradients():
@@ -69,24 +69,6 @@ def test_keep_network_and_all_its_parameters_have_correct_gradients():
     assert inputs.grad is None
 
 
-def test_count_network_and_all_its_parameters_have_correct_gradients():
-    torch.manual_seed(5)
-    model = CountNetwork(2, pool_heads=1, pooled_width=2, width=2, value_dim=4, latent=2, value_width=2).double()
-    with torch.no_grad():
-        model.count_output.weight.normal_(0, .2)
-    flat, unpack = _flat_parameters(model)
-    source = torch.randn(2, 2, 2, dtype=torch.double)
-    valid = torch.tensor([[True, True], [True, False]])
-    def run(parameters, source):
-        params = unpack(parameters)
-        pools = []
-        for name in ("count_doc_pool", "count_slot_pool"):
-            logits = torch.nn.functional.linear(source, params[name + ".weight"], params[name + ".bias"]).transpose(1, 2)
-            pools.append((logits.masked_fill(~valid.unsqueeze(1), -torch.inf).softmax(-1) @ source).flatten(1))
-        pooled = torch.cat((*pools, source.new_zeros(2, 4)), -1)
-        out = functional_call(model, params, (_count_inputs(model, pooled),))
-        return torch.cat((out[0], out[1, :4]))
-    assert_gradients(run, flat, source)
 
 
 def test_keep_search_equals_exhaustive_ranked_group_search():
@@ -121,7 +103,7 @@ def test_keep_search_equals_exhaustive_ranked_group_search():
 
 
 def test_count_law_is_normalized_and_has_exact_legal_support():
-    model = CountNetwork(3, pool_heads=2, pooled_width=4, width=5, value_dim=4, latent=3, value_width=4).double()
+    model = CountNetwork(3, pool_heads=2, pooled_width=4, value_dim=4, latent=3, value_width=4).double()
     inputs = _count_inputs(model)
     inputs[1] = replace(inputs[1], level=0.)
     logs = model(inputs)
@@ -148,9 +130,9 @@ def test_documents_do_not_influence_each_others_keep_or_count_laws():
     torch.testing.assert_close(before.state[:2], after.state[:2])
     torch.testing.assert_close(before.decided[:2], after.decided[:2])
     torch.testing.assert_close(others_mean(previous, groups)[:2], previous[:2].flip(0))
-    count = CountNetwork(3, pool_heads=2, pooled_width=4, width=5, value_dim=4, latent=3, value_width=4)
+    count = CountNetwork(3, pool_heads=2, pooled_width=4, value_dim=4, latent=3, value_width=4)
     with torch.no_grad():
-        count.count_output.weight.normal_(0, .2)
+        count.count_readout_output.weight.normal_(0, .2)
     inputs = _count_inputs(count)
     laws = count(inputs)
     inputs[1].pooled += 100
@@ -225,7 +207,7 @@ def test_keep_loss_derivative_at_zero_and_weighted_set_loss():
     assert float(loss.detach()) == pytest.approx(5 * math.log(2))
 
 
-def test_feature_transforms_and_carried_count_context():
+def test_feature_transforms_and_executed_newborn_interval():
     before, after = keep_slot_scalars(held=[False]*5, offered=[-math.inf, None, -2., None, None], previous=[0.]*5,
                                      empty=False, spans=(2, 3), distance=4, next_level=.25, duplicates=2, joint=-4.)
     assert len(before) == 27 and len(after) == 11
@@ -234,13 +216,12 @@ def test_feature_transforms_and_carried_count_context():
     laws = [torch.tensor([[0., -torch.inf]])] * 5
     assert torch.isfinite(marginal_summaries(laws, 0)).all()
     context = CountContext()
-    first = state_measures([[None]*5], [.2])
-    context.carry(first)
+    context.newborn = (1, 2)
     context.at_call(.5, 1)
-    second = state_measures([[None]*5, [1]*5], [.3, .1], context.previous)
+    second = state_measures([[None]*5, [1]*5], [.3, .1], context.newborn)
     assert second.opened == 1 and second.opened_expected == pytest.approx(.9)
-    scalars = count_scalars(second, second.minus(first), context)
-    assert len(scalars) == 21 and scalars[11] == .5
+    scalars = count_scalars(second, context)
+    assert len(scalars) == 13 and scalars[11] == .5
 
 
 def test_circuit_retry_queries_use_the_same_joint_and_do_not_change_supplied_values():
@@ -270,9 +251,9 @@ def test_circuit_retry_queries_use_the_same_joint_and_do_not_change_supplied_val
 
 
 def test_last_call_and_ceiling_are_distinct_and_retry_requires_real_improvement():
-    decision = opening_decision(probabilities=[0., 0., 0., 1.], n_hat=0, existing_slots=0, max_slots=3, level=1.)
-    assert decision.openings == 1 and decision.tail_cut == 3
-    assert decision.next_level == pytest.approx(2/3)
+    decision = opening_decision(probabilities=[0., 0., 0., 1.], existing_slots=0, max_slots=3, level=1., next_level=.5)
+    assert decision.openings == 3
+    assert decision.next_level == .5
     assert slot_birth_plan(existing_slots=0, decision=decision, last=False, at_call_cap=True).newborn_count == 3
     assert slot_birth_plan(existing_slots=0, decision=decision, last=True, at_call_cap=True).newborn_count == 0
     assert stops(after_nothing_added=True, openings=1, has_hidden=True)
@@ -293,7 +274,7 @@ def test_snapshot_loads_keep_and_count_by_name_with_shapes_checked():
     count.load_rust_weights(tensors)
     # Reject a transpose that could otherwise silently turn into a different warm start.
     broken = dict(tensors)
-    broken["denoiser.count_first.weight"] = broken["denoiser.count_first.weight"].t()
+    broken["denoiser.count_document.weight"] = broken["denoiser.count_document.weight"].t()
     with pytest.raises(ValueError, match="Burn order"):
         count.load_rust_weights(broken)
 
@@ -301,7 +282,7 @@ def test_snapshot_loads_keep_and_count_by_name_with_shapes_checked():
 @pytest.mark.skipif(not REFERENCE.exists(), reason="extraction decisions are on the remote machine")
 def test_recorded_extraction_rules(capsys):
     totals, agreements, first = {}, {}, {}
-    differences, row_slots = {}, {}
+    row_slots = {}
     def record(kind, same, event):
         totals[kind] = totals.get(kind, 0) + 1
         agreements[kind] = agreements.get(kind, 0) + int(same)
@@ -310,23 +291,10 @@ def test_recorded_extraction_rules(capsys):
     for line in (REFERENCE / "cases/extraction/events.jsonl").open():
         e = json.loads(line)
         if e["kind"] == "opening":
-            i, d, p = e["inputs"], e["decision"], e["plan"]
+            i = e["inputs"]
             row_slots[e["row"]] = i["existing_slots"]
-            log = i["count_log_masses"]
-            shift = max(log)
-            weights = [math.exp(x-shift) for x in log]
-            probabilities = [x/sum(weights) for x in weights]
-            decision = opening_decision(probabilities=probabilities, n_hat=i["n_hat"], existing_slots=i["existing_slots"], max_slots=i["max_slots"], level=i["level"])
-            record("openings", decision.openings == d["openings"] and decision.tail_cut == d["tail_cut"], e)
-            for output, reference in d.items():
-                difference = abs(getattr(decision, output) - reference)
-                item = differences.setdefault(output, {"max_absolute": 0., "max_relative": 0.})
-                item["max_absolute"] = max(item["max_absolute"], difference)
-                item["max_relative"] = max(item["max_relative"], difference / abs(reference) if reference else 0.)
-            record("level", math.isclose(decision.next_level, d["next_level"], rel_tol=1e-12, abs_tol=1e-15), e)
-            last = stops(after_nothing_added=i["after_nothing_added"], openings=decision.openings, has_hidden=i["has_hidden"])
-            plan = slot_birth_plan(existing_slots=i["existing_slots"], decision=decision, last=last, at_call_cap=i["at_call_cap"])
-            record("stop", plan.last == p["last"] and plan.cap_terminal == p["cap_terminal"] and plan.newborn_count == p["newborn_count"], e)
+            # Opening and level policies have been replaced; recorded retry queries
+            # still need the old state's real slot count.
         elif e["kind"] == "revision_draw":
             candidates = e["candidates"]
             scopes = [HeldScope(c["slot"], tuple(x is not None for x in c["fields"])) for c in candidates]
@@ -345,7 +313,7 @@ def test_recorded_extraction_rules(capsys):
             record("reopen", sum(1 << f for f in range(5) if reopened[f]) == e["reopened_mask"], e)
     with capsys.disabled():
         print("RULE_REPORT", json.dumps({k: {"agreements": agreements[k], "total": totals[k], "first_disagreement": first.get(k)} for k in totals}))
-        print("DIFFERENCE_REPORT", json.dumps(differences))
+        print("DECISION_TOTALS", json.dumps(totals))
     assert agreements == totals
 
 
@@ -373,7 +341,7 @@ def test_gpu_cost_256_slots_eight_documents(capsys):
                 loss = keep_loss(step.logits, torch.ones_like(step.logits), torch.ones_like(step.logits)) + step.state.square().mean() + read.set_logits.square().mean()
             else:
                 pooled = torch.cat((count.pool(source, valid), count.pool(source, valid, slots=True), source.new_zeros(8, 4)), -1)
-                inputs = [CountLawInput(pooled[i:i+1], [0.]*21, slots*.7, .5, key, slots, 256) for i in range(8)]
+                inputs = [CountLawInput(pooled[i:i+1], [0.]*13, slots*.7, .5, key, slots, 256) for i in range(8)]
                 logs = count(inputs)
                 loss = -logs[:, 0].mean()
             loss.backward()

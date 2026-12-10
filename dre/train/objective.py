@@ -19,7 +19,7 @@ from torch.nn import functional
 
 from dre.data.packing import shape_bucket
 from dre.extract.reverse import ReverseProcess
-from dre.head.count import CountContext, DocumentCountKey
+from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
 from dre.head.linker import LinkBatch, LinkMention
 from dre.head.relation import schema_label_indices
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
@@ -161,12 +161,19 @@ def own_rollout(process, draws, documents, facts, max_calls):
         if not any(exposed):
             break
         before = process.state
-        previous = [context.previous for context in process.contexts]
         prepared = process.prepare_call()
         for row in rows:
             if exposed[row] and prepared.births[row].last:
                 exposed[row] = False
         process.done = [not flag for flag in exposed]
+        held = process.state.values.tolist()
+        for row in rows:
+            if exposed[row]:
+                own = [[None if value < 0 else value for value in slot]
+                       for slot in held[row][:process.counts[row]]]
+                missing = len(facts[row]) - covered_facts(own, facts[row], process.model.no_relation)
+                target = count_target(missing, documents[row].fully_labelled, prepared.count_inputs[row].support())
+                process.count_history[row].append(CountRecord.capture(prepared.count_inputs[row], target))
         if not any(exposed):
             break
         content = process.apply_openings(prepared)
@@ -174,8 +181,6 @@ def own_rollout(process, draws, documents, facts, max_calls):
         _record_keep(results, documents, facts, trajectories)
         stopped = [row for row in rows if not exposed[row]]
         _keep_soft_rows(process, before, stopped)
-        for row in stopped:
-            process.contexts[row].previous = previous[row]
     return trajectories
 
 
@@ -341,6 +346,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     for row in forward_rows:
         draw = draws[row]
         process.contexts[row] = CountContext()
+        process.document_memory[row] = model.document_memory.initial(1, model.device)[0].detach()
         process.levels[row], process.calls[row], process.after_nothing[row] = draw.level, 0, False
         for slot, survivor in enumerate(draw.survivors):
             relation, *points = facts[row][survivor.fact].assignment(survivor.alias)
@@ -355,6 +361,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     # The pre-opening call: the count law, the opening decision and the soft feedback (S1 Algorithm 1).
     # Only a complete inventory supervises the count, so without one the call needs no graph.
     counted = any(document.fully_labelled for document in selected)
+    process.document_memory, historical_count, historical_labels = model.count.replay(process.count_history)
     with profile("denoiser_prepass"), nullcontext() if counted else torch.no_grad():
         pre = process.prepare_call()
     count_targets, beyond_capacity = [], []
@@ -364,9 +371,12 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         covered = covered_facts(own, facts[row], model.no_relation) if draw.own else len(draw.survivors)
         missing = len(facts[row]) - covered
         beyond = missing >= pre.count_inputs[row].support()
-        count_targets.append(missing if document.fully_labelled and not beyond else None)
+        count_targets.append(count_target(missing, document.fully_labelled, pre.count_inputs[row].support()))
         beyond_capacity.append(draw.overflow or document.fully_labelled and beyond)
-    count = count_loss(pre.count_log_probabilities, count_targets)
+    count = count_loss(pre.count_log_probabilities, count_targets) + historical_count
+    labels = count.new_tensor([previous + int(target is not None)
+                               for previous, target in zip(historical_labels, count_targets, strict=True)])
+    count = count / labels.clamp_min(1)
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
     openings = [after - start for after, start in zip(process.counts, before, strict=True)]
