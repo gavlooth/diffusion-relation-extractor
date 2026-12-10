@@ -2,7 +2,7 @@
 
 Owner, 2026-12-10: "we cannot avoid python ... i think we switch to pytorch to help ourselves"; "you can use the current repo but you have to move rust on the side"; "write the plan, but fold the changes, like the newest things we wanted to the encoder then we can speak about the grassman and the sparse layers"; "i meant about the networks too thta are going to replace parts of the head".
 
-Nothing in this plan is built. Sizes and times marked "guess" are not measured.
+The baseline Python model, extraction and one training update are implemented. The architecture changes below are not. Sizes and times marked "guess" are not measured.
 
 ## Why the move
 
@@ -95,8 +95,8 @@ Each step ends with a check that is written down before the step starts.
 3. **Encoder, kind A.** One part at a time. Check at the end: with the weights of 12400 loaded, the three encoder outputs the head reads are close to Rust's on the three documents; the difference is reported. Done 2026-12-10: every block and the three outputs agree with the Rust recording to about one part in a million (32-bit rounding), on three documents one per row and on two documents packed in one row (`python -m dre.testing.encoder_report`). Whole encoder on the GPU, 84,665,520 parameters, forward and backward: 2.7 s at 16 rows of 512 tokens and 4.6 s at 2 rows of 4,096, peak 13.4 GiB.
 4. **Circuit.** In parallel with step 3. Cost timing comes first.
 5. **Head, kind A.** Check: its own tests; one denoiser call on a recorded state is close to Rust's.
-6. **Extraction.** Check: the three documents give a result in the region of Rust's, with first-call and last-call numbers side by side. Then, on the same three documents, one extraction per kind of encoder block with that kind's output switched off, to show how much the trained model leans on each kind (owner, 2026-12-10, on the MLP blocks: "you have to evaluate that").
-7. **Training update.** Check: gradient checks of the objective on small cases; the loss of an update from the warm start is in the region of Rust's; updates complete on a replay of the hardest batches. Seconds per update and peak memory are written beside the Rust build's 55 to 60 s.
+6. **Extraction.** Done: on the same three documents with snapshot 12400, Python F1 was 0.045 first call and 0.344 last, versus 0.067 and 0.342 in Rust. Python fixed-target gold log probability rose from −0.666 to −0.346. The switch-off runs below use the same cohort with gold likelihood disabled.
+7. **Training update.** Small-case objective gradient checks pass. The 17-document replay at step 12436 took 168.6 s, peaked at 35.4 GB allocated, and returned a finite loss and gradient norm. The first, matched 16-document microbatch had target NLL 1599.99 in Python and 1593.28 in Rust; the Rust update never completed. The three hardest pinned token, span and fact batches completed with no documents dropped. Python took 43.4, 44.5 and 96.0 s, versus 53.4, 37.0 and 107.9 s in the earlier Rust replays of the same documents at a different checkpoint and slot count. Python peak allocation was 26.8, 26.8 and 30.5 GB; the facts batch reserved 46.2 GB. Its 11 documents contained 15,922 labelled facts, of which 2,816 were placed and 13,106 exceeded the existing 256 slots per document. No training launch.
 8. **The changes, one at a time.** Each is its own ledger entry with one critic pass and its cost timed first:
    1. Grassmann in the encoder (after open point 1 is settled).
    2. N-gram memory in the paper's form: the gram ending at each token, and a position without a complete gram still reads the biases. Built and tested (commit `1d635a94`, reverted by `5985ed43` to keep the warm start); with the weights of 12400 it moves the encoder's final output by up to 47% of its largest value, so it is a change to measure, not a detail of the port.
@@ -142,8 +142,8 @@ GHC: Li et al., *GHC: Expanding Residual Interfaces in Hyper-Connections*, arXiv
 ## Open points for the owner
 
 1. **Grassmann. Decided.** Owner, 2026-12-10: "i think if the contribution of longofrmer is not very big we should just replace it". Measured with the Python model on the three documents, weights of 12400, each kind of encoder block switched off in turn (right / wrong / F1 at the last call; baseline 26 / 39 / 0.344): local attention (1 block) 26 / 33 / 0.359; attention with summary positions (4 blocks) 19 / 39 / 0.264; n-gram memory (3) 24 / 44 / 0.312; feedforward (4) 2 / 10 / 0.041.
-   - In the encoder: the paper's layer (Zhang, arXiv:2512.19428v1) takes the place of the five attention blocks. It starts at zero output, so the model starts from the quality measured with those blocks off and recovers by training.
-   - The 16 summary positions leave with the attention blocks. The head's second text-reading layer then reads tokens only.
+   - In the encoder: the paper's layer (Zhang, arXiv:2512.19428v1) takes the place of the five attention blocks and starts at zero output. Recovery of the old score is not yet measured.
+   - The 16 summary positions leave with the attention blocks. Both the head's second text read and the count pool then read tokens only. With both attention outputs zeroed, F1 was 0.023 first call and 0.264 last with the summary positions retained, and 0.023 and 0.276 without them (20 right, 39 wrong). The latter is the baseline for the replacement; neither run changed the encoder schedule.
    - In the head: not ported (see the head table).
 2. **The head's text-reading layers and mixers.** The head is two decoder blocks: read the text by cross-attention, attention among the slots of the document, feedforward. They stay. An earlier proposal here to delete the two graph mixers is withdrawn: they hold the head's only feedforward layers and the only way one slot reads one specific other slot.
 3. **Starting weights.** This plan starts training from 12400. The alternative is the pretrained encoder with a new head; it gives up what the head learned and removes any effect of the wrong gradients. Not measured.
