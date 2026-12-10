@@ -93,6 +93,7 @@ def retry_held_values(call, evidence, selected, uniforms):
     samples = sample(pass_, uniforms)
     updated = [own.copy() for own in evidence]
     old_p, new_p, accepted = [], [], []
+    normalizers = pass_.forward.log_evidence.cpu().tolist()
     for d, choices in enumerate(selected):
         queries, events = [], []
         for chosen in choices:
@@ -107,7 +108,7 @@ def retry_held_values(call, evidence, selected, uniforms):
                             SlotQuery(chosen.slot, new_fields, reduced[d].fields[chosen.slot])))
             events.append((old_fields, new_fields))
         logs = slot_queries(pass_, d, queries, []).log_evidence if queries else []
-        normalizer = float(pass_.forward.log_evidence[d])
+        normalizer = normalizers[d]
         before = [min(value - normalizer, 0.) for value in logs[::2]]
         after = [min(value - normalizer, 0.) for value in logs[1::2]]
         decisions = []

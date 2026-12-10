@@ -105,23 +105,29 @@ def _table_rows(bank, d, t) -> torch.Tensor:
     return bank.table[d if bank.table.shape[0] > 1 else torch.zeros_like(d), t]
 
 
-def _point_masses(bank, d, q, points, outside) -> torch.Tensor:
+def _point_masses(bank, d, q, t, b, outside) -> torch.Tensor:
     """Posterior log mass of single points with outside messages `[P, S]`:
     ψ(t) + soft(t) + log p(b|t) + log Σ_z e^{o(z)} π(t, z) / n(z)."""
-    device = bank.potential.device
-    t = torch.tensor([p.token for p in points], device=device)
-    b = torch.tensor([p.byte for p in points], device=device)
     law = bank.byte_law.rows(d, q, t).gather(1, b.unsqueeze(1)).squeeze(1)
     return bank.score()[d, q, t] + law + log_sum(outside + _table_rows(bank, d, t) - finite(bank.normaliser[d, q]), -1)
 
 
-def _token_rows(bank, d, q, events, outside) -> torch.Tensor:
+def _token_rows(bank, d, q, events, outside, documents) -> torch.Tensor:
     """Posterior log mass of every value `[E, V]` of event rows `[E, V]` with outside messages `[E, S]`:
     one product with each entry's own document table (`log_product_masses`)."""
     weights = outside - finite(bank.normaliser[d, q])
+    if bank.table.shape[0] == 1:
+        return events + log_product(weights.unsqueeze(0), bank.table.transpose(1, 2))[0]
+    groups = {}
+    for row, document in enumerate(documents):
+        groups.setdefault(document, []).append(row)
+    order = torch.tensor([row for document in sorted(groups) for row in groups[document]], device=d.device)
+    start = 0
     out = torch.empty_like(events)
-    for document in d.unique().tolist():
-        at = (d == document).nonzero().squeeze(1)
+    for document in sorted(groups):
+        end = start + len(groups[document])
+        at = order[start:end]
+        start = end
         table = bank.table[document if bank.table.shape[0] > 1 else 0].T.unsqueeze(0)  # [1, S, V]
         out[at] = log_product(weights[at].unsqueeze(0), table)[0]
     return events + out
@@ -133,19 +139,27 @@ class _Laws:
     def __init__(self, laws: list[torch.Tensor]):
         self.laws = laws
 
-    def add_tokens(self, field, bank, d, q, tokens):
+    def add_tokens(self, field, bank, d, q, tokens, merge=False):
         """Token masses `[E, V]`; an endpoint token's mass spreads over its bytes by the byte law."""
         if field == RELATION:
             values = tokens
         else:
             values = tokens.unsqueeze(-1) + bank.byte_law.cell_rows(d, q)
-        self.laws[field] = self.laws[field].index_put((d, q), log_add(self.laws[field][d, q], values))
+        self.add_aliases(field, d, q, values, merge)
 
-    def add_points(self, field, d, q, points, masses):
+    def add_aliases(self, field, d, q, values, merge=False):
+        if not merge:
+            self.laws[field] = self.laws[field].index_put((d, q), log_add(self.laws[field][d, q], values))
+            return
+        law = self.laws[field]
+        cells, owner = (d * law.shape[1] + q).unique(return_inverse=True)
+        summed = scatter_log_sum(values.flatten(1), owner, len(cells))
+        flat = law.flatten(0, 1)
+        self.laws[field] = flat.index_copy(0, cells, log_add(flat[cells], summed.reshape(-1, *law.shape[2:]))).reshape(law.shape)
+
+    def add_points(self, field, d, q, t, b, masses):
         law = self.laws[field]
         _, slots, tokens, bytes_ = law.shape
-        t = torch.tensor([p.token for p in points], device=masses.device)
-        b = torch.tensor([p.byte for p in points], device=masses.device)
         flat = ((d * slots + q) * tokens + t) * bytes_ + b
         cells, owner = flat.unique(return_inverse=True)
         summed = scatter_log_sum(masses.unsqueeze(1), owner, len(cells)).squeeze(1)
@@ -172,19 +186,15 @@ def posterior(pass_: ConditionPass) -> Posterior:
         return Posterior(pass_.forward.log_evidence, laws.laws[0], laws.laws[1:], call.no_relation)
     laws.laws[RELATION][:, :, call.no_relation] = log_sum(weight + inputs.empty, -1).masked_fill(padded, NEG_INF)
 
-    program_cell = torch.zeros(documents, slots, dtype=torch.bool)
-    for program in inputs.programs:
-        if program is not None:
-            program_cell[program.documents, program.slot] = True
+    program_cells = {(d, program.slot) for program in inputs.programs if program is not None for d in program.documents}
     gates = call.edge_gates().reshape(cells, 5, call.groups, call.groups)
     norms = pass_.normalisers.reshape(cells, 5, states)
     leaves = [leaf.reshape(cells, states) for leaf in inputs.leaves]
     roles = [role.reshape(cells, states) for role in inputs.arms["roles"]]
-    plain = [(d, q) for d in range(documents) for q in range(call.counts[d]) if not program_cell[d, q]]
+    plain = [(d, q) for d in range(documents) for q in range(call.counts[d]) if (d, q) not in program_cells]
     if plain:
-        at = torch.tensor([d * slots + q for d, q in plain], device=device)
-        d = torch.tensor([d for d, _ in plain], device=device)
-        q = torch.tensor([q for _, q in plain], device=device)
+        d, q = torch.tensor(plain, dtype=torch.long, device=device).unbind(1)
+        at = d * slots + q
         w = weight.reshape(cells, states)[at]
         outside = [None] * FIELDS
         outside[RELATION] = w + roles[0][at] + roles[1][at]
@@ -197,30 +207,30 @@ def posterior(pass_: ConditionPass) -> Posterior:
                                                              gates[at, second], norms[at, second])
         for f in range(FIELDS):
             bank = banks[f]
-            event, _ = call.leaf_event(bank, evidence, f, padded)
+            event = inputs.events[f]
             point_rows = [i for i, (dd, qq) in enumerate(plain) if isinstance(evidence[dd].fields[qq][f], Points)]
             token_rows = sorted(set(range(len(plain))) - set(point_rows))
             if token_rows:
                 k = torch.tensor(token_rows, device=device)
-                laws.add_tokens(f, bank, d[k], q[k], _token_rows(bank, d[k], q[k], event[d[k], q[k]], outside[f][k]))
-            for i in point_rows:
-                dd, qq = plain[i]
-                points = evidence[dd].fields[qq][f].points
-                if not points:
-                    continue
-                pd = torch.full((len(points),), dd, device=device)
-                pq = torch.full((len(points),), qq, device=device)
-                masses = _point_masses(bank, pd, pq, points, outside[f][i].expand(len(points), -1))
-                laws.add_points(f, pd, pq, points, masses)
+                token_documents = [plain[i][0] for i in token_rows]
+                laws.add_tokens(f, bank, d[k], q[k], _token_rows(
+                    bank, d[k], q[k], event[d[k], q[k]], outside[f][k], token_documents))
+            points = [(i, point.token, point.byte) for i in point_rows
+                      for point in evidence[plain[i][0]].fields[plain[i][1]][f].points]
+            if points:
+                owner, t, b = torch.tensor(points, dtype=torch.long, device=device).unbind(1)
+                pd, pq = d[owner], q[owner]
+                masses = _point_masses(bank, pd, pq, t, b, outside[f][owner])
+                laws.add_points(f, pd, pq, t, b, masses)
     for program in inputs.programs:
         if program is not None:
-            _program_posterior(pass_, program, weight, gates, norms, laws, padded)
+            _program_posterior(pass_, program, weight, gates, norms, laws)
     return Posterior(pass_.forward.log_evidence, laws.laws[RELATION], laws.laws[1:], call.no_relation)
 
 
-def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws, padded) -> None:
+def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws) -> None:
     """Value masses of every entry of one slot program (the program terms of `Derivatives`)."""
-    call, slot, evidence = pass_.call, program.slot, pass_.evidence
+    call, slot = pass_.call, program.slot
     banks = pass_.conditioned.banks
     parts = pass_.inputs.arms["programs"].of(slot)
     rows = program.row_documents
@@ -246,47 +256,74 @@ def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws, padded
         outsides[second] = [(entries, 2, end_outside)]
     for f, groups in outsides.items():
         bank = banks[f]
-        event, _ = pass_.call.leaf_event(bank, evidence, f, padded)
+        event = pass_.inputs.events[f]
         for entries, side, outside in groups:
-            for i, entry in enumerate(entries):
-                d = rows[entry[0]]
-                _add_entry(call, laws, bank, f, d, slot, entry[side], event, outside[i])
+            _add_entries(call, laws, bank, f, [rows[entry[0]] for entry in entries],
+                         slot, entries, side, event, outside)
 
 
-def _add_entry(call, laws: _Laws, bank, field, d, q, spec, event, outside) -> None:
+def _add_entries(call, laws: _Laws, bank, field, documents, slot, entries, side, event, outside) -> None:
+    """Evaluate every entry of a field together, including repeated document/slot cells."""
     device = call.device
-    dt = torch.tensor([d], device=device)
-    qt = torch.tensor([q], device=device)
-    kind = spec[0]
-    if kind in ("point", "set"):
-        points = (spec[1],) if kind == "point" else spec[1]
-        if points:
-            pd = dt.expand(len(points))
-            pq = qt.expand(len(points))
-            laws.add_points(field, pd, pq, points, _point_masses(bank, pd, pq, points, outside.expand(len(points), -1)))
-        return
-    score = bank.score()[d, q]
-    if kind == "plain":
-        values = event[d, q]
-    elif kind == "value":
-        values = torch.full_like(score, NEG_INF)
-        values[spec[1]] = score[spec[1]]
-    elif kind == "except":
-        values = score.clone()
-        values[list(spec[1])] = NEG_INF
-    elif kind == "except_points":
-        law = bank.byte_law.cell_rows(dt, qt)[0].clone()
-        for point in spec[1]:
-            law[point.token, point.byte] = NEG_INF
-        tokens = _token_rows(bank, dt, qt, (score + log_sum(law, -1)).unsqueeze(0), outside.unsqueeze(0))[0]
-        # Each token's mass over its remaining bytes, by the byte law restricted to them.
-        share = law - finite(log_sum(law, -1, keepdim=True))
-        cell = laws.laws[field][d, q]
-        laws.laws[field][d, q] = log_add(cell, tokens.unsqueeze(-1) + share)
-        return
-    else:
-        raise ValueError(f"unknown leaf {kind}")
-    laws.add_tokens(field, bank, dt, qt, _token_rows(bank, dt, qt, values.unsqueeze(0), outside.unsqueeze(0)))
+    points, tokens, aliases = [], [], []
+    for i, entry in enumerate(entries):
+        spec = entry[side]
+        if spec[0] in ("point", "set"):
+            points.extend((i, point.token, point.byte)
+                          for point in ((spec[1],) if spec[0] == "point" else spec[1]))
+        elif spec[0] == "except_points":
+            aliases.append(i)
+        else:
+            tokens.append(i)
+    d = torch.tensor(documents, dtype=torch.long, device=device)
+    q = torch.full_like(d, slot)
+    if points:
+        owner, t, b = torch.tensor(points, dtype=torch.long, device=device).unbind(1)
+        pd, pq = d[owner], q[owner]
+        masses = _point_masses(bank, pd, pq, t, b, outside[owner])
+        laws.add_points(field, pd, pq, t, b, masses)
+    if tokens:
+        at = torch.tensor(tokens, dtype=torch.long, device=device)
+        dt, qt = d[at], q[at]
+        values = bank.score()[dt, qt].clone()
+        plain, single, included, excluded = [], [], [], []
+        for row, i in enumerate(tokens):
+            spec = entries[i][side]
+            if spec[0] == "plain":
+                plain.append(row)
+            elif spec[0] == "value":
+                single.append(row)
+                included.append((row, spec[1]))
+            elif spec[0] == "except":
+                excluded.extend((row, value) for value in spec[1])
+            else:
+                raise ValueError(f"unknown leaf {spec[0]}")
+        allowed = torch.ones_like(values, dtype=torch.bool)
+        if single:
+            allowed[torch.tensor(single, device=device)] = False
+            row, value = torch.tensor(included, device=device).unbind(1)
+            allowed[row, value] = True
+        if excluded:
+            row, value = torch.tensor(excluded, device=device).unbind(1)
+            allowed[row, value] = False
+        values = values.masked_fill(~allowed, NEG_INF)
+        if plain:
+            row = torch.tensor(plain, device=device)
+            values[row] = event[dt[row], qt[row]]
+        values = _token_rows(bank, dt, qt, values, outside[at], [documents[i] for i in tokens])
+        laws.add_tokens(field, bank, dt, qt, values, merge=True)
+    if aliases:
+        at = torch.tensor(aliases, dtype=torch.long, device=device)
+        dt, qt = d[at], q[at]
+        law = bank.byte_law.cell_rows(dt, qt).clone()
+        excluded = [(row, point.token, point.byte) for row, i in enumerate(aliases) for point in entries[i][side][1]]
+        if excluded:
+            row, token, byte = torch.tensor(excluded, device=device).unbind(1)
+            law[row, token, byte] = NEG_INF
+        total = log_sum(law, -1)
+        tokens = _token_rows(bank, dt, qt, bank.score()[dt, qt] + total, outside[at], [documents[i] for i in aliases])
+        share = law - finite(total).unsqueeze(-1)
+        laws.add_aliases(field, dt, qt, tokens.unsqueeze(-1) + share, merge=True)
 
 
 # ---- marginals --------------------------------------------------------------------------------

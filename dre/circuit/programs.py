@@ -216,15 +216,19 @@ def slot_programs(call, evidence: list[ChainEvidence]) -> list[SlotProgram | Non
 
 def _in_order(parts: list[tuple[list[int], torch.Tensor]], count: int) -> torch.Tensor:
     """Rows computed in groups, put back in entry order: group `(entries, rows)`."""
-    order = [i for entries, _ in parts for i in entries]
-    inverse = torch.empty(count, dtype=torch.long)
-    inverse[torch.tensor(order, dtype=torch.long)] = torch.arange(count)
+    if len(parts) == 1:
+        return parts[0][1]
+    inverse = [0] * count
+    for position, entry in enumerate(i for entries, _ in parts for i in entries):
+        inverse[entry] = position
     rows = torch.cat([rows for _, rows in parts])
-    return rows[inverse.to(rows.device)]
+    return rows[torch.tensor(inverse, dtype=torch.long, device=rows.device)]
 
 
 def _per_document_product(bank, events: torch.Tensor, documents: list[int]) -> torch.Tensor:
     """log Σ_v e^{event[e, v]} π_d(v, ·) for each entry's own document `[E, S]`."""
+    if bank.table.shape[0] == 1:
+        return log_product(events.unsqueeze(0), bank.table)[0]
     parts = []
     for document in sorted(set(documents)):
         at = [i for i, d in enumerate(documents) if d == document]
@@ -245,9 +249,10 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     groups: dict[str, list[int]] = {}
     for i, (_, _, spec) in enumerate(specs):
         groups.setdefault(spec[0], []).append(i)
-    index = lambda at, k: torch.tensor([specs[i][k] for i in at], device=device)  # noqa: E731
+    documents, slots = torch.tensor([(d, q) for d, q, _ in specs], dtype=torch.long, device=device).unbind(1)
     for kind, at in groups.items():
-        d, q = index(at, 0), index(at, 1)
+        picked = torch.tensor(at, dtype=torch.long, device=device)
+        d, q = documents[picked], slots[picked]
         if kind == "plain":
             rows = leaves[field_index][d, q]
         elif kind == "value":
@@ -255,12 +260,12 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
             table = bank.table[d if bank.table.shape[0] > 1 else torch.zeros_like(d), v]
             rows = bank.score()[d, q, v].unsqueeze(1) + table - finite(bank.normaliser[d, q])
         elif kind == "except":
-            rows_at = [k for k, i in enumerate(at) for _ in specs[i][2][1]]
-            values = [v for i in at for v in specs[i][2][1]]
-            events = bank.score()[d, q].index_put((torch.tensor(rows_at, dtype=torch.long, device=device),
-                                                   torch.tensor(values, dtype=torch.long, device=device)),
-                                                  torch.tensor(NEG_INF, dtype=call.dtype, device=device))
-            rows = _per_document_product(bank, events, d.tolist()) - finite(bank.normaliser[d, q])
+            excluded = [(k, v) for k, i in enumerate(at) for v in specs[i][2][1]]
+            events = bank.score()[d, q]
+            if excluded:
+                row, value = torch.tensor(excluded, dtype=torch.long, device=device).unbind(1)
+                events[row, value] = NEG_INF
+            rows = _per_document_product(bank, events, [specs[i][0] for i in at]) - finite(bank.normaliser[d, q])
         elif kind == "point":
             rows = point_rows(bank, d, q, [specs[i][2][1] for i in at])
         elif kind == "set":
@@ -272,15 +277,14 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
             events = bank.score()[d, q].masked_fill(bank.byte_law.outside[d].all(-1), NEG_INF)
             cells = sorted({(k, point.token) for k, i in enumerate(at) for point in specs[i][2][1]})
             if cells:
-                k = torch.tensor([c[0] for c in cells], dtype=torch.long, device=device)
-                t = torch.tensor([c[1] for c in cells], dtype=torch.long, device=device)
+                k, t = torch.tensor(cells, dtype=torch.long, device=device).unbind(1)
                 place = {cell: n for n, cell in enumerate(cells)}
                 hit = [(place[(k_, point.token)], point.byte) for k_, i in enumerate(at) for point in specs[i][2][1]]
                 where = torch.tensor(hit, dtype=torch.long, device=device).T
-                laws = bank.byte_law.rows(d[k], q[k], t).index_put(
-                    tuple(where), torch.tensor(NEG_INF, dtype=call.dtype, device=device))
+                laws = bank.byte_law.rows(d[k], q[k], t)
+                laws[tuple(where)] = NEG_INF
                 events = events.index_put((k, t), bank.score()[d[k], q[k], t] + log_sum(laws, -1))
-            rows = _per_document_product(bank, events, d.tolist()) - finite(bank.normaliser[d, q])
+            rows = _per_document_product(bank, events, [specs[i][0] for i in at]) - finite(bank.normaliser[d, q])
         else:
             raise ValueError(f"unknown leaf {kind}")
         parts.append((at, rows))

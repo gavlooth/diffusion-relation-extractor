@@ -135,6 +135,7 @@ class Inputs:
     """What one evidence list contributes to every document's recursion (`ChainInputs`)."""
 
     leaves: list[torch.Tensor]  # 5 × [D, Q, S]
+    events: list[torch.Tensor]  # 5 × [D, Q, V_f], shared by posterior queries and draws
     empty: torch.Tensor  # [D, Q, S]
     programs: list[program_rows.SlotProgram | None]
     positive: torch.Tensor  # [D, Q, S] positive emission at each root
@@ -233,25 +234,34 @@ class ChainCall:
     def field_masks(self, evidence: list[ChainEvidence], field: int) -> tuple[torch.Tensor, torch.Tensor]:
         """`revealed [D, Q]` and `allowed [D, Q, V]` of one field (`ChainCall::field_masks`)."""
         documents, slots, classes = self.documents, self.slots, self.classes(field)
-        revealed = torch.zeros(documents, slots, dtype=torch.bool)
-        allowed = torch.zeros(documents, slots, classes, dtype=torch.bool)
+        rows = []
         for d, document in enumerate(evidence):
             for q, fields in enumerate(document.fields):
                 value = fields[field]
                 if isinstance(value, Values):
-                    revealed[d, q] = True
+                    rows.append((d * slots + q, classes))
                     for v in value.values:
                         if v > classes - (1 if field == RELATION else 0):
                             raise ValueError("field value outside its support")
                         if v < classes:
-                            allowed[d, q, v] = True
+                            if v < -classes:
+                                raise IndexError("field value outside its support")
+                            rows.append((d * slots + q, v % classes))
                 elif isinstance(value, Points):
                     if field == RELATION:
                         raise ValueError("relation evidence uses relation class values")
-                    revealed[d, q] = True
+                    rows.append((d * slots + q, classes))
                     for point in value.points:
-                        allowed[d, q, point.token] = True
-        return revealed.to(self.device), allowed.to(self.device)
+                        if not -classes <= point.token < classes:
+                            raise IndexError("field value outside its support")
+                        rows.append((d * slots + q, point.token % classes))
+        revealed = torch.zeros(documents * slots, dtype=torch.bool, device=self.device)
+        allowed = torch.zeros(documents * slots, classes + 1, dtype=torch.bool, device=self.device)
+        if rows:
+            cell, value = torch.tensor(rows, dtype=torch.long, device=self.device).unbind(1)
+            revealed[cell] = True
+            allowed[cell, value] = True
+        return revealed.reshape(documents, slots), allowed[:, :classes].reshape(documents, slots, classes)
 
     # ---- the condition -----------------------------------------------------------------------
     def conditioned(self, condition: list[ChainEvidence], fixed_without_gradient: bool = False) -> Conditioned:
@@ -316,10 +326,11 @@ class ChainCall:
             if document.slots != count:
                 raise ValueError("evidence covers the document slots")
         padded = self.padded()
-        leaves = []
+        leaves, events = [], []
         for f in range(FIELDS):
             bank = conditioned.banks[f]
             event, unit = self.leaf_event(bank, evidence, f, padded)
+            events.append(event)
             hidden = all(isinstance(fields[f], Hidden) for document in evidence for fields in document.fields)
             if f != RELATION and bank.soft is None and hidden:
                 total = bank.normaliser
@@ -331,7 +342,7 @@ class ChainCall:
         empty = self.empty_leaves(evidence, conditioned.banks)
         positive, arms = self.positive_emissions(leaves, conditioned.banks, programs, transfer, normalisers,
                                                 retain_program_parts)
-        return Inputs(leaves, empty, programs, positive, arms)
+        return Inputs(leaves, events, empty, programs, positive, arms)
 
     def leaf_event(self, bank: Bank, evidence, field: int, padded: torch.Tensor):
         """The event's value weights (log ψ, −∞ outside a revealed set, plus soft evidence) and the
@@ -339,7 +350,6 @@ class ChainCall:
         revealed, allowed = self.field_masks(evidence, field)
         event = bank.potential.masked_fill(revealed.unsqueeze(-1) & ~allowed, NEG_INF)
         if field == RELATION:
-            event = event.clone()
             event[:, :, self.no_relation] = NEG_INF
         if bank.soft is not None:
             return event + bank.soft, padded
@@ -574,8 +584,12 @@ class ChainCall:
 def point_rows(bank: Bank, d, q, points) -> torch.Tensor:
     """Leaf rows `[P, S]` of single exact points: ψ(t) + soft(t) + log p(b|t) + log π(t, ·) − log n
     (`endpoint_value_rows`, `chain_kernels.rs:581`)."""
-    t = torch.tensor([p.token for p in points], device=bank.potential.device)
-    b = torch.tensor([p.byte for p in points], device=bank.potential.device)
+    t, b = torch.tensor([(p.token, p.byte) for p in points], dtype=torch.long,
+                        device=bank.potential.device).reshape(-1, 2).unbind(1)
+    return _point_rows(bank, d, q, t, b)
+
+
+def _point_rows(bank, d, q, t, b):
     score = bank.score()[d, q, t]
     law = bank.byte_law.rows(d, q, t).gather(1, b.unsqueeze(1)).squeeze(1)
     table = bank.table[d if bank.table.shape[0] > 1 else torch.zeros_like(d), t]
@@ -586,15 +600,10 @@ def point_set_leaves(bank: Bank, entries) -> torch.Tensor:
     """Leaves `[E, S]` of exact point sets: each set's points summed in log space
     (`sparse_endpoint_leaves`, `chain_partial.rs:60`). An empty set has no mass."""
     device = bank.potential.device
-    owners, d, q, points = [], [], [], []
-    for entry, (document, slot, entry_points) in enumerate(entries):
-        for point in entry_points:
-            owners.append(entry)
-            d.append(document)
-            q.append(slot)
-            points.append(point)
+    indices = [(entry, document, slot, point.token, point.byte)
+               for entry, (document, slot, points) in enumerate(entries) for point in points]
     states = bank.normaliser.shape[-1]
-    if not points:
+    if not indices:
         return torch.full((len(entries), states), NEG_INF, dtype=bank.normaliser.dtype, device=device)
-    rows = point_rows(bank, torch.tensor(d, device=device), torch.tensor(q, device=device), points)
-    return scatter_log_sum(rows, torch.tensor(owners, device=device), len(entries))
+    owners, d, q, t, b = torch.tensor(indices, dtype=torch.long, device=device).unbind(1)
+    return scatter_log_sum(_point_rows(bank, d, q, t, b), owners, len(entries))

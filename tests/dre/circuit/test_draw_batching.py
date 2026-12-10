@@ -1,0 +1,157 @@
+"""Optimized draws retain the scalar stream, alias choices and evidence laws."""
+
+from dataclasses import fields, replace
+
+import pytest
+import torch
+
+import draw_oracle
+import query_oracle
+from dre.circuit.call import ChainCall, point_set_leaves
+from dre.circuit.draws import _draw_values, categorical, per_document, sample
+from dre.circuit.evidence import ChainEvidence, Point, Points
+from dre.circuit.oracle import Toy
+from dre.circuit.queries import condition_pass, posterior
+from test_log_evidence import conditions
+
+
+def batch_call(seed, dtype, soft=True):
+    toy = Toy.random(seed, soft=soft)
+    call = toy.call()
+    changes = {}
+    for field in fields(call):
+        value = getattr(call, field.name)
+        if isinstance(value, torch.Tensor):
+            value = value.to(dtype) if value.is_floating_point() else value
+            if field.name in ('gates', 'initial_gates', 'byte_source', 'byte_outside', 'canonical_alias'):
+                value = torch.cat([value] * 3, 0)
+            elif field.name in ('byte_query', 'canonical'):
+                value = torch.cat([value] * 3, 1)
+            changes[field.name] = value
+        elif isinstance(value, list) and value and isinstance(value[0], torch.Tensor):
+            changes[field.name] = [torch.cat([v.to(dtype)] * 3, 0) if field.name in ('potentials', 'soft') else v.to(dtype) for v in value]
+    return toy, replace(call, counts=[2, 1, 0], **changes)
+
+
+@pytest.mark.parametrize('dtype', [torch.float64, torch.float32])
+@pytest.mark.parametrize('name', ['hidden', 'revealed', 'empty', 'supplied', 'negative', 'negative fixed ends',
+                                  'supplied and negative', 'slot pairs'])
+def test_random_draws_and_laws_equal_scalar_implementation(dtype, name):
+    for seed in range(3):
+        toy, call = batch_call(103 + seed, dtype)
+        own = conditions(toy)[name]
+        short = own.copy()
+        short.fields = short.fields[:1]
+        if short.slot_absent:
+            short.slot_absent = short.slot_absent[:1]
+        if short.slot_endpoint_pairs:
+            short.slot_endpoint_pairs = short.slot_endpoint_pairs[:1]
+        evidence = [own, short, ChainEvidence.hidden(0)]
+        pass_ = condition_pass(call, evidence)
+        generator = torch.Generator().manual_seed(seed)
+        for _ in range(4):
+            uniforms = torch.rand(3, per_document(2), generator=generator, dtype=torch.float64).tolist()
+            actual, expected = sample(pass_, uniforms), draw_oracle.sample(pass_, uniforms)
+            assert [vars(x) for x in actual] == [vars(x) for x in expected]
+        actual, expected = posterior(pass_), query_oracle.posterior(pass_)
+        for a, b in zip([actual.log_relation, *actual.log_aliases], [expected.log_relation, *expected.log_aliases]):
+            torch.testing.assert_close(a, b, atol=2e-6 if dtype == torch.float32 else 1e-12, rtol=0)
+        for f, bank in enumerate(pass_.conditioned.banks):
+            masks = call.field_masks(evidence, f)
+            old_masks = draw_oracle.field_masks(call, evidence, f)
+            assert all(torch.equal(a, b) for a, b in zip(masks, old_masks))
+            event, unit = call.leaf_event(bank, evidence, f, call.padded())
+            old_event, old_unit = draw_oracle.leaf_event(call, bank, evidence, f, call.padded())
+            assert torch.equal(event, old_event) and torch.equal(unit, old_unit)
+            leaf = pass_.inputs.leaves[f]
+            torch.testing.assert_close(call._with_point_leaves(leaf, bank, evidence, f),
+                                       draw_oracle._with_point_leaves(call, leaf, bank, evidence, f), rtol=0, atol=0)
+
+
+def test_batched_point_sets_keep_empty_and_duplicate_aliases_and_gradients():
+    toy, call = batch_call(91, torch.float64)
+    bank = call.conditioned([ChainEvidence.hidden(n) for n in call.counts]).banks[1]
+    bank.potential.requires_grad_()
+    entries = [(0, 0, (Point(0, 0), Point(1, 1), Point(1, 1))), (1, 0, ()),
+               (0, 1, (Point(2, 0),)), (1, 0, (Point(1, 0), Point(1, 1)))]
+    actual, expected = point_set_leaves(bank, entries), draw_oracle.point_set_leaves(bank, entries)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    a = torch.autograd.grad(actual[[0, 2, 3]].sum(), bank.potential, retain_graph=True)[0]
+    b = torch.autograd.grad(expected[[0, 2, 3]].sum(), bank.potential)[0]
+    torch.testing.assert_close(a, b, rtol=0, atol=0)
+
+
+def test_each_draw_spec_equals_scalar_for_same_uniforms():
+    toy, call = batch_call(27, torch.float64)
+    pass_ = condition_pass(call, [ChainEvidence.hidden(n) for n in call.counts])
+    specs = [('point', Point(1, 1)), ('token', 2), ('tokens', ()), ('tokens', (0,)),
+             ('aliases', (Point(1, 0),), False),
+             ('aliases', (Point(0, 0), Point(1, 0), Point(1, 1)), False),
+             ('aliases', (Point(0, 0), Point(1, 0)), True), ('aliases', (), True)]
+    generator = torch.Generator().manual_seed(7)
+    uniforms = torch.rand(80, 2, generator=generator, dtype=torch.float64).tolist()
+    entries = [(i % 2, (i // 2) % call.counts[i % 2], i % call.states, specs[i % len(specs)], tuple(u))
+               for i, u in enumerate(uniforms)]
+    bank = pass_.conditioned.banks[1]
+    event, _ = call.leaf_event(bank, pass_.evidence, 1, call.padded())
+    actual = _draw_values(call, bank, event, 1, entries)
+    expected = [draw_oracle._draw_value(pass_, bank, event, 1, d, q, state, spec, u)
+                for d, q, state, spec, u in entries]
+    assert actual == expected
+
+
+def test_batched_categorical_retains_last_positive_roundoff_and_tiny_weights():
+    generator = torch.Generator().manual_seed(19)
+    weights = torch.randn(100, 17, generator=generator, dtype=torch.float64) * 900
+    weights[:, -2:] = -torch.inf
+    uniforms = torch.rand(100, generator=generator, dtype=torch.float64)
+    uniforms[::7] = 1.
+    actual, valid = categorical(weights, uniforms)
+    assert valid.all()
+    assert actual.tolist() == [draw_oracle.categorical(row, u) for row, u in zip(weights.tolist(), uniforms.tolist())]
+
+
+@pytest.mark.parametrize("shape", [
+    dict(slots=0, states=2, groups=1, relations=2, tokens=1, bytes_=1),
+    dict(slots=1, states=1, groups=1, relations=2, tokens=1, bytes_=1),
+    dict(slots=3, states=6, groups=3, relations=4, tokens=4, bytes_=3),
+    dict(slots=2, states=4, groups=1, relations=1, tokens=2, bytes_=1),
+])
+def test_zero_slots_single_byte_and_all_empty_draws_equal_scalar(shape):
+    toy = Toy.random(73, no_relation=shape["relations"] - 1, **shape)
+    call = toy.call()
+    pass_ = condition_pass(call, [ChainEvidence.hidden(toy.slots)])
+    uniforms = torch.rand(12, per_document(toy.slots), generator=torch.Generator().manual_seed(7),
+                          dtype=torch.float64).tolist()
+    for row in uniforms:
+        assert [vars(x) for x in sample(pass_, [row])] == [vars(x) for x in draw_oracle.sample(pass_, [row])]
+
+
+@pytest.mark.reference
+@pytest.mark.parametrize('name', ['call0', 'call12', 'call25'])
+@pytest.mark.parametrize('dtype', [torch.float64, torch.float32])
+def test_recorded_draw_indices_equal_scalar(name, dtype):
+    from dre.testing.reference import case
+    from test_recorded_calls import _call, _evidence
+
+    tensors, settings = case('circuit', name)
+    original = _call(tensors, settings)
+    # Three documents suffice to exercise recorded real supports without a large CPU replay.
+    count = min(3, original.documents)
+    changes = {}
+    for field in fields(original):
+        value = getattr(original, field.name)
+        if isinstance(value, torch.Tensor):
+            value = value.to(dtype) if value.is_floating_point() else value
+            if field.name in ('byte_query', 'canonical'):
+                value = value[:, :count]
+            elif field.name not in ('log_initial', 'log_transition') and value.ndim and value.shape[0] == original.documents:
+                value = value[:count]
+            changes[field.name] = value
+        elif isinstance(value, list) and value and isinstance(value[0], torch.Tensor):
+            changes[field.name] = [v.to(dtype)[:count] if v.shape[0] > 1 else v.to(dtype) for v in value]
+    call = replace(original, counts=original.counts[:count], **changes)
+    evidence = _evidence(settings['condition'][:count])
+    pass_ = condition_pass(call, evidence)
+    uniforms = torch.rand(count, per_document(call.slots), generator=torch.Generator().manual_seed(231), dtype=torch.float64).tolist()
+    assert [vars(x) for x in sample(pass_, uniforms)] == [vars(x) for x in draw_oracle.sample(pass_, uniforms)]
