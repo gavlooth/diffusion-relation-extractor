@@ -153,13 +153,13 @@ bun experiments/tools/collect-training-assertions.mjs select \
   --records-root /home/christos/data/dre/relations/prepared \
   --bundle "$BUNDLE" --conversion-manifest /home/christos/data/dre/relations/conversion_manifest.json \
   --output-dir "$COLLECTION" --seed H011-checked-training-negatives-v1
-cargo build --release --bin collect_training_tuples
-target/release/collect_training_tuples --bundle "$BUNDLE" \
-  --records "$COLLECTION/train-records.jsonl" --output "$COLLECTION/train-tuples.json"
+(cd rust && cargo build --release --bin collect_training_tuples)
+(cd rust && target/release/collect_training_tuples --bundle "$BUNDLE" \
+  --records "$COLLECTION/train-records.jsonl" --output "$COLLECTION/train-tuples.json")
 bun experiments/tools/collect-training-assertions.mjs sample \
   --selection "$COLLECTION/selection.json" --records "$COLLECTION/train-records.jsonl" \
   --tuples "$COLLECTION/train-tuples.json" --bundle "$BUNDLE" \
-  --binary target/release/collect_training_tuples \
+  --binary rust/target/release/collect_training_tuples \
   --output "$COLLECTION/train-audit-items.jsonl"
 ```
 
@@ -200,9 +200,9 @@ Diagnostic for whether the encoder body or the relation head limits decisions be
 BUNDLE=/path/to/bundle
 PREPARED=/home/christos/data/dre/relations/prepared/redocred/en
 OUT=/home/christos/dre-scratch/experiments/body-probe
-cargo build --release --features cuda --bin export_entity_features
-target/release/export_entity_features --bundle "$BUNDLE" --records "$PREPARED/train.jsonl" --output "$OUT/train"
-target/release/export_entity_features --bundle "$BUNDLE" --records "$PREPARED/validation.jsonl" --output "$OUT/validation"
+(cd rust && cargo build --release --features cuda --bin export_entity_features)
+(cd rust && target/release/export_entity_features --bundle "$BUNDLE" --records "$PREPARED/train.jsonl" --output "$OUT/train")
+(cd rust && target/release/export_entity_features --bundle "$BUNDLE" --records "$PREPARED/validation.jsonl" --output "$OUT/validation")
 bun experiments/tools/body-probe/fit.mjs --train "$OUT/train" --eval "$OUT/validation" \
   --eval-ids "$OUT/native216-redocred-ids.json" --output "$OUT/result.json"
 ```

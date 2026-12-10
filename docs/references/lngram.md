@@ -8,7 +8,7 @@
   (HEAD read 2026-10-13). Files read: `Single_table_Lngram.py` (module, readout, convolution, local exact
   surrogate), `Approximate_gradient_backpropagation.py` (one-bit surrogate), `README.md` ("start the reproduction
   with a single-table lngram combined with approximate gradient backpropagation").
-- Implementation: `crates/dre-lngram/src/lib.rs` (module), `src/statistics.rs` (code statistics),
+- Implementation: `rust/crates/dre-lngram/src/lib.rs` (module), `src/statistics.rs` (code statistics),
   `tests/lngram/oracle.rs` (independent `f64` oracle), `tests/lngram/main.rs` (acceptance test `lngram`).
 
 ## Equations implemented
@@ -144,7 +144,7 @@ Paper §3.1 trains tables with a higher learning rate and no decay; official
 v9 defaults `optimizer.lngram_tables_reference_rule=true`; setting it false explicitly selects the
 general common-decay profile. Other parameters retain the configured general AdamW policy.
 
-`src/train/production_checkpoint.rs::production_optimizer` constructs one real Burn `ModuleOptimizer`.
+`rust/src/train/production_checkpoint.rs::production_optimizer` constructs one real Burn `ModuleOptimizer`.
 Its table-only group matches the actual `encoder.backbone.stages.<i>.operator.Lngram.tables.<n>.weight`
 parameters, not the discretizer, key/value projections, smoothing kernel or unrelated embedding tables.
 The group's AdamW-compatible optimizer multiplies the **incoming effective module rate** by five and

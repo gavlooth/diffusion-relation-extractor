@@ -173,7 +173,7 @@ promise or equivalent-F1 claim. Ordinary v9 native resume is rejected.
 
 ## Replacement coverage and remaining evidence boundary
 
-`crates/dre-kron-hola/src/layer_reference.rs` contains independent plain-f64
+`rust/crates/dre-kron-hola/src/layer_reference.rs` contains independent plain-f64
 projection, convolution, floor normalization, scalar Kron recurrence,
 document-relative surprise selection, exact attention, affine gates, RMS and
 bidirectional realignment. It does not call production scan/cache helpers.

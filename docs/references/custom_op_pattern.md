@@ -1,6 +1,6 @@
 # Burn 0.22 CubeCL extension pattern
 
-The M0 spike in `crates/dre-attention/src/spike.rs` is the concrete implementation: two float inputs and one integer scale, tuple output, CubeCL launch, Fusion registration, and handwritten Autodiff. Each tuple output has its own backward node; both outputs therefore contribute gradients to the float inputs.
+The M0 spike in `rust/crates/dre-attention/src/spike.rs` is the concrete implementation: two float inputs and one integer scale, tuple output, CubeCL launch, Fusion registration, and handwritten Autodiff. Each tuple output has its own backward node; both outputs therefore contribute gradients to the float inputs.
 
 The extension and Fusion metadata callback use this form:
 
@@ -43,4 +43,4 @@ Ordinary tensor operations may appear before and after this wrapper call; Fusion
 
 Fusion vectorization is selected for a whole block, not independently per operation. Gather and Select inputs whose logical vector-axis extent is one must use a zero lane stride when another value widens the block; a physical stride of one does not mean each lane owns a distinct logical element. Concatenation sources with a singleton non-concatenated vector axis follow the same rule.
 
-The regression tests in `src/train/production_diagnosis.rs` cover zero-reduction matmul, singleton Gather/Select operands, expanded zero-stride indices, and singleton concatenation sources. The CUDA cases are deliberately ignored outside the guarded Spark GPU window.
+The regression tests in `rust/src/train/production_diagnosis.rs` cover zero-reduction matmul, singleton Gather/Select operands, expanded zero-stride indices, and singleton concatenation sources. The CUDA cases are deliberately ignored outside the guarded Spark GPU window.

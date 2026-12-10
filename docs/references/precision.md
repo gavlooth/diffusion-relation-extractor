@@ -25,7 +25,7 @@ The default build and the CUDA build use the same modules and model parameter sh
 - CUDA libraries are dynamically loaded. The Spark dependency build compiled `burn-cuda 0.22.0`,
   `cubecl-cuda 0.11.0` and `cudarc 0.19.10` against its CUDA 13 installation without installing
   additional system packages. CUDA dependencies are not enabled by the default feature set.
-- The aarch64 target uses `-fuse-ld=lld` in `.cargo/config.toml`. The Spark already has `ld.lld`
+- The aarch64 target uses `-fuse-ld=lld` in `rust/.cargo/config.toml`. The Spark already has `ld.lld`
   installed (`sudo apt install lld` supplies it on a fresh Ubuntu installation). GNU ld leaves
   bundled LLVM ORC and native-initializer references unresolved because the pliron static archive
   comes later on the link line; lld supports backward archive references. The default x86-64 Vulkan
@@ -197,7 +197,7 @@ contract, not a native v10 numerical certification.
 
 Burn's accelerated attention blackbox uses F16 fragments even for F32 problem tensors. It also
 selected a nonlaunchable accelerated tile during the first CUDA smoke test's phase-2 step, after
-phase 1 had completed all 40 steps. Xid remained 21. `vendor/burn-cubecl` pins 0.22.0 and selects
+phase 1 had completed all 40 steps. Xid remained 21. `rust/vendor/burn-cubecl` pins 0.22.0 and selects
 the existing `FlashUnit` strategy for F32 attention. The unit routine's
 `AttentionElems::register_tile_type` preserves F32 operands and accumulators, without storing a
 query-by-key score tensor. Other dtypes keep the existing strategy selection. This is an explicit
@@ -251,7 +251,7 @@ Subsequent production tuning reported `NV_ERR_NO_MEMORY` and a safeguard reboot.
 correctness/timing measurements above describe the pre-reboot test period; they are not a guarantee
 that an arbitrary production batch fits memory.
 
-`vendor/cubecl-cuda` now enforces limits before any CUDA backing-page allocation:
+`rust/vendor/cubecl-cuda` now enforces limits before any CUDA backing-page allocation:
 
 ```
 DRE_CUDA_MEMORY_LIMIT_BYTES=70000000000
@@ -280,7 +280,7 @@ it is not total physical GPU memory. The reserved peak is conservative and can i
 driver-allocation reservations. Both cover all streams and retained CubeCL pool pages, without
 using NVML, cgroup RSS or host `MemAvailable` as a substitute for GPU backing bytes.
 
-See [`vendor/cubecl-cuda/PATCHES.md`](../../vendor/cubecl-cuda/PATCHES.md) for the exact checks,
+See [`rust/vendor/cubecl-cuda/PATCHES.md`](../../rust/vendor/cubecl-cuda/PATCHES.md) for the exact checks,
 limits, platform scope and CPU-only regression command.
 
 ## Later production fusion correction
@@ -294,7 +294,7 @@ remain enabled.
 The fixed backend passed three exact gather/backward/packed-axis regressions, CUDA memcheck with
 zero errors, and **299 real-data optimizer steps from checkpoint 72 to 371**. Post-fix Xid stayed
 **4 → 4** throughout replay and all final application review groups. See
-[`vendor/burn-cubecl-fusion/PATCHES.md`](../../vendor/burn-cubecl-fusion/PATCHES.md)
+[`rust/vendor/burn-cubecl-fusion/PATCHES.md`](../../rust/vendor/burn-cubecl-fusion/PATCHES.md)
 for the specialization, argument sizes, preserved legacy source and replay-control amendment.
 
 ## Non-finite entropy from a finite one-hot input (EXP-004, 19 October 2026)

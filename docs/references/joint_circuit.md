@@ -1,6 +1,6 @@
 # Weighted document-root Codpula
 
-The authoritative production contract is [the whole-triplet design](../triplet_diffusion_design.md), especially §3–4. The current implementation is `crates/dre-relations/src/joint_circuit.rs`; there is one circuit family, not a separate relation sampler.
+The authoritative production contract is [the whole-triplet design](../triplet_diffusion_design.md), especially §3–4. The current implementation is `rust/crates/dre-relations/src/joint_circuit.rs`; there is one circuit family, not a separate relation sampler.
 
 ## Per-slot path and document root
 

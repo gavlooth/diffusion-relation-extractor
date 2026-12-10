@@ -85,12 +85,15 @@ Detached matching/corruption passes retain no head tape. The attached denoising 
 
 ## Commands
 
+The Rust build lives in `rust/`. Run cargo and the binaries from there: cargo reads `rust/.cargo/config.toml`, and the binaries read `burn.toml` and `cubecl.toml` from their working directory and keep CubeCL's compiled kernels in `rust/target/environment`. The training defaults name `data/`, `models/` and `runs/` of the repository root.
+
 ```sh
+cd rust
 cargo run --release --bin prod_train -- --prepare-data OPTIONS.json
 cargo run --release --bin prod_train -- --config OPTIONS.json
-cargo run --release --bin extract -- --bundle runs/cached-endpoint/latest --schema redfm --input document.txt --report report.json
-cargo run --release --bin extract -- --bundle runs/cached-endpoint/latest --schema redfm --entities mentions.json --input document.txt
-cargo run --release --bin extract -- --bundle runs/cached-endpoint/latest --ontology ontology.json --input document.txt
+cargo run --release --bin extract -- --bundle ../runs/cached-endpoint/latest --schema redfm --input document.txt --report report.json
+cargo run --release --bin extract -- --bundle ../runs/cached-endpoint/latest --schema redfm --entities mentions.json --input document.txt
+cargo run --release --bin extract -- --bundle ../runs/cached-endpoint/latest --ontology ontology.json --input document.txt
 ```
 
 The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a declared native schema; it may be omitted only when the bundle records a default. `--ontology` supplies a per-call inventory using the same loaded weights and is mutually exclusive with `--schema`. Unseen IDs with explicit definitions need no weight reload. Supplied extraction emits the supplied positive IDs, not guessed native aliases.

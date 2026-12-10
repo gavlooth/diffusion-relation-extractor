@@ -1,6 +1,6 @@
 # Tokenizer and source offsets — reference note (gate G2; milestones M1, M2)
 
-Crate: `crates/dre-text` (no Burn dependency). Spec: §0.1, §1.1, §6.1, §6.6, §9, §15.1 items 1–2, §15.2.
+Crate: `rust/crates/dre-text` (no Burn dependency). Spec: §0.1, §1.1, §6.1, §6.6, §9, §15.1 items 1–2, §15.2.
 
 ## Sources read
 
@@ -24,7 +24,7 @@ Files checked in the vendored 0.2.1 sources: `src/sentencepiece_processor.cc` (`
    fields itself with `prost` 0.14.4 structs declaring only those fields (others are skipped). The binding has no
    training API.
 2. **`spm_train`.** The same cmake build installs `spm_train` (0.2.1) into
-   `target/release/build/sentencepiece-sys-*/out/bin/`; it links `libsentencepiece_train.so` from `out/lib`, so
+   `rust/target/release/build/sentencepiece-sys-*/out/bin/`; it links `libsentencepiece_train.so` from `out/lib`, so
    it runs with `LD_LIBRARY_PATH=<out>/lib`. All §1.1 flags are accepted by this version.
 3. **Byte-fallback offset convention** (0.2.1 `PopulateSentencePieceText`, matches the Python README): for an
    unknown character encoded as `n` byte pieces, pieces `1..n-1` get the empty span `[start, start)` at the
@@ -48,7 +48,7 @@ The first five are the spec's literal flags. The special tokens are the §1.1 li
 matched in input text, which keeps "special tokens never come from the source" true; the test encodes the literal
 text `<doc> <bos> <pad>` and checks no special id appears.
 
-Training binary (`crates/dre-text/src/bin/train_tokenizer.rs`): streams NFC normalization into a temporary
+Training binary (`rust/crates/dre-text/src/bin/train_tokenizer.rs`): streams NFC normalization into a temporary
 file, so the 10-million-line production corpus is not copied into memory. In addition to the flags above,
 it sets `hard_vocab_limit=true`, `allow_whitespace_only_pieces=true`, `split_by_unicode_script=true`,
 `split_by_whitespace=true`, `input_sentence_size=0`, `shuffle_input_sentence=false`,
@@ -63,7 +63,7 @@ raw-offset coverage, and reports bytes/token, characters/token, and byte-fallbac
 script. It requires at least 200 real held-out lines for every §1.1 regression language.
 
 ```sh
-cd crates/dre-text
+cd rust/crates/dre-text
 OUT=../../target/release/build/sentencepiece-sys-<hash>/out
 LD_LIBRARY_PATH=$OUT/lib ../../target/release/train_tokenizer --spm-train $OUT/bin/spm_train \
   --input tests/fixtures/tokenizer_corpus.txt --output-dir tests/fixtures --name fixture_unigram_4099 --vocab-size 4099

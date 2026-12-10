@@ -1,6 +1,6 @@
 # Wavelet mixer (WNet-Dyn) — reference gate G4
 
-Component: `crates/dre-wavelet` (`WaveletDynConfig`, `WaveletDyn`), spec §3.2, §11.6, §15.2; PLAN M4, test `wavelet`.
+Component: `rust/crates/dre-wavelet` (`WaveletDynConfig`, `WaveletDyn`), spec §3.2, §11.6, §15.2; PLAN M4, test `wavelet`.
 
 ## Sources read
 

@@ -1,6 +1,6 @@
 # Gate G3 — oHC (orthogonal hyper-connections on SO(4))
 
-Implemented in `crates/dre-ohc` (spec §1.2 stream init, §2.1 read/write wrapper, §4 bank readout).
+Implemented in `rust/crates/dre-ohc` (spec §1.2 stream init, §2.1 read/write wrapper, §4 bank readout).
 
 ## Sources read
 
