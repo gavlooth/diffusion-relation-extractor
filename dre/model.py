@@ -170,6 +170,9 @@ class RelationExtractor(nn.Module):
         load(self.encoder, 'encoder.')
         load(self.encoder_bank_projection, 'encoder_bank_projection.')
         load(self.relation_definitions, 'relation_definition_')
+        field_initialized = {"denoiser.field_query." + name
+                             for name in self.denoiser.field_query.new_parameter_names()}
+        initialized.update(field_initialized)
         # FieldQuery's original tensor names are flat; take its exact declared names through its loader.
         score_roots = ('pointer_head.', 'relation_head.', 'gate_head.', 'chain_circuit.', 'keep_network.', 'count_', 'span_pair_')
         core = {name[len('denoiser.'):]: value for name, value in tensors.items()
@@ -191,11 +194,13 @@ class RelationExtractor(nn.Module):
         used.update(name for name in tensors if name.startswith('denoiser.count_'))
         extra = set(tensors) - used
         missing = {name for name, p in self.named_parameters() if p._version == before[name]}
-        if extra or missing != initialized:
+        unexpectedly_filled = initialized - missing - field_initialized
+        if extra or missing - initialized or unexpectedly_filled:
             raise ValueError(f'weight coverage differs: unused={sorted(extra)}, unfilled={sorted(missing - initialized)}, '
-                             f'unexpectedly filled={sorted(initialized - missing)}')
+                             f'unexpectedly filled={sorted(unexpectedly_filled)}')
         filled = dict((name, p) for name, p in self.named_parameters() if name not in initialized)
-        if sum(tensors[name].numel() for name in used) != sum(p.numel() for p in filled.values()):
+        if (sum(tensors[name].numel() for name in used) + self.denoiser.field_query.embedded_parameter_growth()
+                != sum(p.numel() for p in filled.values())):
             raise ValueError('snapshot and retained model parameter counts differ')
         return LoadReport(tuple(sorted(used)), tuple(sorted(ignored)), tuple(filled), tuple(sorted(initialized)))
 
