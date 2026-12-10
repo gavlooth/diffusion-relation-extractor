@@ -3,21 +3,17 @@
 //! ```text
 //! reference_encoder weights <snapshot> <out>           <out>/weights.safetensors + weights.json, bytes of model.bpk
 //! reference_encoder record  <snapshot> <cohort> <out> [case...]  <out>/cases/encoder/<case>.{safetensors,json}, CPU (CubeCL CPU runtime) fp32
-//! reference_encoder allowed <snapshot> <out>           adds `<name>.allowed` to every encoder case from a CUDA fp32 run
 //! reference_encoder tokens  <snapshot> <prepared> <out> <out>/cases/data/tokens.{safetensors,json}
 //! ```
 //!
 //! Recording runs on CubeCL's CPU runtime (`--features cpu`): the ndarray backend has no n-gram routing or attention
-//! kernels. The encoder cannot run in 64-bit (its oHC read and readout cast the streams to F32), so each recorded encoder
-//! output `x` gets `x.allowed`: the largest difference between the CPU recording and the CUDA build computing the
-//! same step from the CPU-recorded inputs of that step. Only `h_early`, `h_final` and `relays_final` compare two
-//! whole encoder runs from the token ids.
+//! kernels. The cases are 32-bit only: the encoder casts to F32 internally, so it has no 64-bit form.
 //!
 //! Run from `rust/` (where `burn.toml` and `cubecl.toml` live).
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -70,23 +66,6 @@ fn write_store(path: &Path, store: &Store, metadata: &BTreeMap<String, String>) 
     write_safetensors(path, store.iter().map(|(name, s)| (name.as_str(), s.dtype.as_str(), s.shape.as_slice(), s.bytes.as_slice())), metadata)
 }
 
-fn read_store(path: &Path) -> Result<Store> {
-    let mut bytes = Vec::new();
-    File::open(path).and_then(|mut file| file.read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
-    let length = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")) as usize;
-    let header: serde_json::Map<String, Value> = serde_json::from_slice(&bytes[8..8 + length]).map_err(|e| e.to_string())?;
-    let data = &bytes[8 + length..];
-    Ok(header.into_iter().filter(|(name, _)| name != "__metadata__").map(|(name, entry)| {
-        let offsets: Vec<usize> = serde_json::from_value(entry["data_offsets"].clone()).expect("offsets");
-        let stored = Stored {
-            dtype: entry["dtype"].as_str().expect("dtype").to_owned(),
-            shape: serde_json::from_value(entry["shape"].clone()).expect("shape"),
-            bytes: data[offsets[0]..offsets[1]].to_vec(),
-        };
-        (name, stored)
-    }).collect())
-}
-
 fn host_f32<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
     tensor.into_data().try_into_vec::<f32>().expect("an F32 tensor")
 }
@@ -100,18 +79,6 @@ fn stored_f32<const D: usize>(tensor: &Tensor<D>) -> Stored {
 fn stored_values(stored: &Stored) -> Vec<f32> {
     assert_eq!(stored.dtype, "F32");
     stored.bytes.chunks_exact(4).map(|chunk| f32::from_le_bytes(chunk.try_into().expect("four bytes"))).collect()
-}
-
-fn device_tensor<const D: usize>(stored: &Stored, device: &Device) -> Tensor<D> {
-    Tensor::from_data(TensorData::new(stored_values(stored), stored.shape.clone()), device)
-}
-
-/// Largest |a - b| between a tensor and the recording of the same output, computed in f64.
-fn largest_difference<const D: usize>(tensor: Tensor<D>, recorded: &Stored) -> f64 {
-    assert_eq!(tensor.dims().as_slice(), recorded.shape.as_slice());
-    host_f32(tensor).iter().zip(stored_values(recorded))
-        .map(|(&a, b)| (f64::from(a) - f64::from(b)).abs())
-        .fold(0.0, |largest, difference| if difference.is_nan() || difference > largest { difference } else { largest })
 }
 
 fn commit() -> String {
@@ -443,132 +410,14 @@ fn record(snapshot: &Path, cohort: &Path, out: &Path, only: &[String]) -> Result
     Ok(())
 }
 
-// ---------------------------------------------------------------- allowed differences
-
-/// For every recorded output, the largest difference to the CUDA build computing the same step from the
-/// CPU-recorded inputs of that step.
-fn allowed_differences(model: &RelationExtractor, store: &Store, settings: &Value, device: &Device) -> BTreeMap<String, f64> {
-    let encoder = &model.encoder;
-    let backbone = &encoder.backbone;
-    let documents_per_row: Vec<Vec<usize>> = serde_json::from_value(settings["documents_per_row"].clone()).expect("layout");
-    let tokens = settings["tokens"].as_u64().expect("tokens") as usize;
-    let layout = BatchLayout::new(DocumentLayout::packed(documents_per_row.clone(), tokens), device);
-    let ids: Vec<i64> = store["input_ids"].bytes.chunks_exact(8).map(|chunk| i64::from_le_bytes(chunk.try_into().expect("eight bytes"))).collect();
-    let input_ids = Tensor::<2, Int>::from_data(TensorData::new(ids, [documents_per_row.len(), tokens]), device);
-    let recorded = |name: &str| store.get(name).unwrap_or_else(|| panic!("{name} is not recorded"));
-    let get3 = |name: &str| device_tensor::<3>(recorded(name), device);
-    let get4 = |name: &str| device_tensor::<4>(recorded(name), device);
-    let mut allowed = BTreeMap::new();
-    let set3 = |allowed: &mut BTreeMap<String, f64>, name: String, tensor: Tensor<3>| { let d = largest_difference(tensor, recorded(&name)); allowed.insert(name, d); };
-    let set4 = |allowed: &mut BTreeMap<String, f64>, name: String, tensor: Tensor<4>| { let d = largest_difference(tensor, recorded(&name)); allowed.insert(name, d); };
-
-    let streams_init = encoder.stream_init.forward(encoder.embedding.forward(&input_ids, &layout), &layout);
-    set4(&mut allowed, "streams_init".into(), streams_init);
-    let relay_init = mask_relay_streams(backbone.relay_init.forward(layout.host.document_capacity()), &layout);
-    let mut previous_streams = "streams_init".to_owned();
-    let mut previous_relays: Option<String> = None;
-    for (index, stage) in backbone.stages.iter().enumerate() {
-        let name = |tap: &str| format!("stage{index}.{tap}");
-        allowed.insert(name("streams_in"), allowed[&previous_streams]);
-        let streams_in = get4(&name("streams_in"));
-        set3(&mut allowed, name("read"), stage.ohc.read(streams_in.clone()).work);
-        match &stage.operator {
-            StageOperator::LocalGlobalRelaySparse(operator) => {
-                let relays_in = get4(&name("relays_in"));
-                match &previous_relays {
-                    Some(previous) => { allowed.insert(name("relays_in"), allowed[previous]); }
-                    None => set4(&mut allowed, name("relays_in"), relay_init.clone()),
-                }
-                let relay_ohc = stage.relay_ohc.as_ref().expect("hybrid block requires a relay mixer");
-                let relay_read = if operator.updates_relays() { relay_ohc.read(relays_in.clone()).work } else { relay_ohc.read_work(relays_in.clone()) };
-                set3(&mut allowed, name("relay_read"), relay_read);
-                let mut update = None;
-                let (source_result, _) = operator.forward_with_relay_write(get3(&name("read")), get3(&name("relay_read")), &layout, |fresh_update| {
-                    update = Some(fresh_update);
-                    (get3(&name("relay_fresh_read")), ())
-                });
-                set3(&mut allowed, name("operator_out"), source_result);
-                if operator.updates_relays() {
-                    set3(&mut allowed, name("relay_update"), update.expect("the relay update was written"));
-                    let fresh = mask_relay_streams(relay_ohc.write(relay_ohc.read(relays_in), get3(&name("relay_update"))), &layout);
-                    set3(&mut allowed, name("relay_fresh_read"), relay_ohc.read_work(fresh.clone()));
-                    set4(&mut allowed, name("relays_out"), fresh);
-                } else {
-                    set4(&mut allowed, name("relays_out"), relays_in);
-                }
-                previous_relays = Some(name("relays_out"));
-            }
-            operator => set3(&mut allowed, name("operator_out"), operator.forward(get3(&name("read")), &layout)),
-        }
-        let written = stage.ohc.write(stage.ohc.read(streams_in), mask_source_work(get3(&name("operator_out")), &layout));
-        set4(&mut allowed, name("streams_out"), mask_source_streams(written, &layout));
-        previous_streams = name("streams_out");
-    }
-    // The banks the head reads: two whole encoder runs from the token ids.
-    let whole = encoder.forward(&input_ids, &layout);
-    set3(&mut allowed, "h_early".into(), whole.h_early);
-    set3(&mut allowed, "h_final".into(), whole.h_final);
-    set4(&mut allowed, "relays_final".into(), whole.relays_final);
-    let projected = model.encoder_bank_projection.forward(EncoderOutput {
-        h_early: get3("h_early"), h_final: get3("h_final"), relays_final: get4("relays_final"),
-    });
-    set3(&mut allowed, "projected.h_early".into(), projected.h_early);
-    set3(&mut allowed, "projected.h_final".into(), projected.h_final);
-    set4(&mut allowed, "projected.relays_final".into(), projected.relays_final);
-    allowed
-}
-
-fn allowed(snapshot: &Path, out: &Path) -> Result<()> {
-    let device = dre_core::gpu_device();
-    let started = Instant::now();
-    let bundle = load_bundle(snapshot, &device).map_err(|e| e.to_string())?;
-    let model = bundle.model.valid();
-    eprintln!("loaded the snapshot on CUDA in {:.1} s", started.elapsed().as_secs_f64());
-    let directory = out.join("cases/encoder");
-    let mut names: Vec<_> = std::fs::read_dir(&directory).map_err(|e| e.to_string())?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|extension| extension == "json")).collect();
-    names.sort();
-    for settings_path in names {
-        let case_started = Instant::now();
-        let tensors_path = settings_path.with_extension("safetensors");
-        let mut store = read_store(&tensors_path)?;
-        store.retain(|name, _| !name.ends_with(".allowed"));
-        let mut settings: Value = serde_json::from_slice(&std::fs::read(&settings_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let differences = allowed_differences(&model, &store, &settings, &device);
-        let outputs: Vec<&String> = store.keys().filter(|name| *name != "input_ids").collect();
-        let missing: Vec<&&String> = outputs.iter().filter(|name| !differences.contains_key(name.as_str())).collect();
-        if !missing.is_empty() { return Err(format!("{}: no allowed difference for {missing:?}", settings_path.display())); }
-        let zero: Vec<&String> = differences.iter().filter(|(_, d)| **d == 0.0).map(|(name, _)| name).collect();
-        let not_finite: Vec<&String> = differences.iter().filter(|(_, d)| !d.is_finite()).map(|(name, _)| name).collect();
-        for (name, difference) in &differences {
-            store.insert(format!("{name}.allowed"), Stored { dtype: "F64".into(), shape: vec![], bytes: difference.to_le_bytes().to_vec() });
-        }
-        write_store(&tensors_path, &store, &BTreeMap::new())?;
-        let seconds = case_started.elapsed().as_secs_f64();
-        settings["precise"] = json!("allowed");
-        settings["allowed"] = json!({
-            "first": settings["recorded_with"],
-            "second": format!("reference_encoder allowed, CUDA build (--features cuda, dre_core::gpu_device), fp32, commit {}", commit()),
-            "rule": "x.allowed = largest |first - second| over all elements of x, in f64. For every stage tap and streams_init, the second computation runs that one step on CUDA from the CPU-recorded inputs of the step (streams_in -> read; read [+ relay_read, relay_fresh_read] -> operator_out [+ relay_update]; relays_in -> relay_read; relays_in + relay_update -> relay_fresh_read, relays_out; streams_in + operator_out -> streams_out; input_ids -> streams_init). streams_in and relays_in copy the allowed of the output they equal. h_early, h_final and relays_final compare two whole encoder runs from input_ids. projected.* run EncoderBankProjection on the CPU-recorded h_early, h_final, relays_final.",
-            "zero": zero, "not_finite": not_finite, "seconds": seconds,
-            "largest": differences.iter().map(|(name, d)| (name.clone(), json!(d))).collect::<serde_json::Map<_, _>>(),
-        });
-        std::fs::write(&settings_path, serde_json::to_string_pretty(&settings).expect("json")).map_err(|e| e.to_string())?;
-        eprintln!("{}: {} allowed differences in {seconds:.1} s; zero: {zero:?}; not finite: {not_finite:?}", settings_path.display(), differences.len());
-    }
-    Ok(())
-}
-
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let path = |index: usize| PathBuf::from(arguments.get(index).unwrap_or_else(|| panic!("missing argument {index}; see the file's header")));
     let result = match arguments.first().map(String::as_str) {
         Some("weights") => write_weights(&path(1), &path(2)),
         Some("record") => record(&path(1), &path(2), &path(3), arguments.get(4..).unwrap_or_default()),
-        Some("allowed") => allowed(&path(1), &path(2)),
         Some("tokens") => write_tokens(&path(1), &path(2), &path(3), 40),
-        _ => Err("usage: reference_encoder weights|record|allowed|tokens ...; see src/bin/reference_encoder.rs".into()),
+        _ => Err("usage: reference_encoder weights|record|tokens ...; see src/bin/reference_encoder.rs".into()),
     };
     if let Err(error) = result {
         eprintln!("{error}");
