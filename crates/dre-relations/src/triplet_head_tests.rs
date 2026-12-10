@@ -1335,11 +1335,13 @@ fn keeping_stops_at_the_first_rejected_ranked_prefix_cpu() {
 
 /// The decisions of one forward and one readback (`read_call`) are those of the two-pass rule on
 /// random inputs and outputs, ties included: fields 1 and 2 share their output column, so their
-/// logits are equal on every row.
+/// logits are equal on every row. The seed gives a draw in which some slots keep a set and some
+/// reject their prefixes (11 and 22 of the 64), so both paths are compared.
 #[test]
 fn one_readback_keep_decisions_equal_the_two_pass_decisions_cpu() {
     use burn::tensor::Distribution;
     let device=Device::cpu();
+    device.seed(13);
     let hidden=4;
     let rows=64;
     let mut keep=KeepNetwork::new(hidden,false,&device);
