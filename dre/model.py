@@ -159,6 +159,8 @@ class RelationExtractor(nn.Module):
             raise ValueError(f'empty retained snapshot tensors: {empty}')
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
+        linker_initialized = {"same_entity_linker." + name for name in self.same_entity_linker.new_parameter_names()}
+        initialized.update(linker_initialized)
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 
@@ -190,7 +192,8 @@ class RelationExtractor(nn.Module):
         self.count.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.count_'))
         extra = set(tensors) - used
-        missing = {name for name, p in self.named_parameters() if p._version == before[name]}
+        # The linker's new connections and exponents are initialized by its loader, not copied.
+        missing = {name for name, p in self.named_parameters() if p._version == before[name]} | linker_initialized
         if extra or missing != initialized:
             raise ValueError(f'weight coverage differs: unused={sorted(extra)}, unfilled={sorted(missing - initialized)}, '
                              f'unexpectedly filled={sorted(initialized - missing)}')

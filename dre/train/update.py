@@ -135,6 +135,7 @@ class Trainer:
             norm, unclipped_norm = clip_gradients(self.neural, self.schedule.settings["gradient_clip_norm"])
             set_learning_rates(self.neural, self.schedule, self.step)
             self.neural.step()
+            model.same_entity_linker.project_exponents()
             circuit = None if flows is None else self.circuit.accumulate(flows, self.step)
         self.neural.zero_grad(set_to_none=True)
         if device.type == "cuda":

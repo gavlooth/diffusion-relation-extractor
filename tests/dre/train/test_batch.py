@@ -213,6 +213,8 @@ def test_one_update_steps_every_group_from_both_kinds_of_row_and_keeps_no_gradie
     assert math.isfinite(result["objective"]) and result["gradient_norm"] > 0 and own_trainer.step == 13
     changed = {name for name, parameter in found.named_parameters() if not torch.equal(parameter, before[name])}
     assert all(torch.isfinite(parameter).all() for parameter in found.parameters())
+    exponents = found.same_entity_linker.block_exponent
+    assert ((exponents >= 0) & (exponents <= 1)).all()
     # The encoder, the definitions, the head, the scores and the linker all moved; the circuit's
     # intrinsic weights wait for the accumulation threshold.
     for name in ("encoder.embedding.table.weight", "relation_definitions.projection.weight",
