@@ -2,7 +2,7 @@
 
 Owner, 2026-12-10: "we cannot avoid python ... i think we switch to pytorch to help ourselves"; "you can use the current repo but you have to move rust on the side"; "write the plan, but fold the changes, like the newest things we wanted to the encoder then we can speak about the grassman and the sparse layers"; "i meant about the networks too thta are going to replace parts of the head".
 
-The Python model, extraction and training update are implemented, including the relay-free 30-block encoder, GHC, H174/H176, learned parts 1–5 and recovery from failed allocations. Rust-only sources, build/deployment tools and their documents are removed; the documents are preserved in [mechanism history](references/soft_diffusion.md#history-rust-build-retirement). N-gram memory in the paper's form, width 768 and end-to-end speed work remain open. Component checks and startup fits do not establish healthy refinement.
+The Python model, extraction and training update are implemented, including the relay-free 30-block encoder, GHC, H174/H176, learned parts 1–5 and recovery from failed allocations. Rust-only sources, build/deployment tools and their documents are removed; the documents are preserved in [mechanism history](references/soft_diffusion.md#history-rust-build-retirement). End-to-end speed work remains open. Component checks and startup fits do not establish healthy refinement.
 
 ## Why the move
 
@@ -43,7 +43,7 @@ Owner, 2026-12-10: "dont over work yourself with exactness on the rust code, it 
 | embedding, four streams, oHC rotation | A | [oHC](references/ohc.md); retained weights loaded |
 | grouped reads and writes (GHC) | B | merged; [group derivation, exact warm start and costs](references/ghc.md) |
 | wavelet blocks (5) | A plus inserted blocks | [wavelet](references/wavelet.md); includes two new identity-start blocks |
-| n-gram memory blocks (3) | A | reads the gram centred on each token, as the trained model does. The paper (arXiv:2605.24869v1 §2.3) reads the gram ending at each token; that form remains open in change 8.2; [source note](references/lngram.md) |
+| n-gram memory blocks (3) | A | reads the gram centred on each token. The paper (arXiv:2605.24869v1 §2.3) reads the gram ending at each token because its model is causal; this encoder reads both directions, so the centred gram is a necessary adaptation; [source note](references/lngram.md) |
 | KronLSTM with HOLA blocks (7) | A plus inserted blocks | [KronLSTM/HOLA](references/kron_hola.md); includes two new identity-start blocks |
 | MLP blocks (8) | A plus inserted blocks | seven ordinary SwiGlu blocks and the retained double-width final block |
 | Grassmann blocks (7) | C | Zhang, arXiv:2512.19428v1, bidirectional and document-local. PyTorch compiles the pair mean; see [Grassmann operator](references/grassmann.md) for the comparison with the fetched kernels (`github.com/Infatoshi/grassmann-flows` at `67efbc1`, MIT). |
@@ -97,7 +97,7 @@ The [30-block map](references/encoder_depth.md) keeps the early bank after block
 | 5. Head | Done | Two source reads, two slot mixers, pointers, evidence and circuit inputs are implemented. H174/H176 and learned parts 1–5 are merged; [current call interface](references/head_core_in_python.md). |
 | 6. Extraction | Done; refinement defect remains | The shared reverse loop runs the learned opening, clock, stopping and revision paths. The recorded 30-block held-value extraction had first/last F1 0.022727/0.253165 but fixed-target gold log P −0.717861/−4.595952; [evidence and limits](references/held_value_choice.md). This is not a healthy-refinement result or a result for every later combined build. |
 | 7. Training update | Done; memory recovery done | Likelihood, own-state training, auxiliary labels, optimizer migration and allocation retries are implemented. Pre-optimizer OOM retries discard the full attempt and split physical microbatches; [update](../dre/train/update.py), [recovery checks](../tests/dre/train/test_oom_recovery.py). Largest-batch timing of earlier builds is not timing of all merged changes. |
-| 8. Architecture changes | Mostly done | Detailed status below. N-gram paper form and width 768 remain open; grouped-interface and full-update speed work remains open. |
+| 8. Architecture changes | Done | Detailed status below. Grouped-interface and full-update speed work remains open. |
 | 9. Training | Resumed | A Python run is live on dgx. Its measured validation, refinement and cost determine health; startup fits alone do not. |
 | 10. Rust deletion | Done | The Rust build and its exclusive tools/documents are removed. Python-needed tokenizer fixtures live in `tests/dre/data/fixtures/`; the Rust-format weight loader, recorded outputs and snapshots stay. Superseded documents, sources and requirements are preserved in [soft-diffusion history](references/soft_diffusion.md#history-rust-build-retirement). Bun protocol and trace-scoring tools remain. |
 
@@ -106,7 +106,7 @@ SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one t
 ### Step 8: individual changes
 
 1. **Grassmann encoder — done.** Attention and summary positions are removed; the [operator](references/grassmann.md) and [grown schedule](references/encoder_depth.md) are implemented.
-2. **N-gram memory in the paper's form — open.** The gram ends at each token, and a position without a complete gram still reads the biases. Built and tested in `1d635a94`, reverted by `5985ed43` to keep the warm start: with weights 12400 it moved the final encoder output by up to 47% of its largest value. The current model retains the centred form; [paper and differences](references/lngram.md).
+2. **N-gram memory — settled: centred gram kept.** Owner, 2026-12-11: "what about the n-gram ?" (asked after width was dropped); decision recorded by Main: the paper's gram ends at each token because the paper's model is causal; an encoder sees both directions, so the centred gram stays as a necessary adaptation. The paper-form change was built and tested in `1d635a94` and reverted by `5985ed43`: with weights 12400 it moved the final encoder output by up to 47% of its largest value, and it would have discarded the trained tables' alignment. The remaining difference (the paper's positions without a complete gram still read the projection biases; ours read nothing) is small, affects only document edges and is left as documented in [paper and differences](references/lngram.md). Placement against the paper (layers 2 and 12 of 24, orders 2 and 3, 4-bit routes): ours sit at blocks 3, 15 and 22 of 30, orders 2 and 3, 4-bit routes.
 3. **Field query H174 — done.** [Per-field scales and widened scalar reads](references/field_query.md), with the trained read embedded at load.
 4. **Linker inputs H176 — done.** [Per-block scales and widened lexical reads](references/linker_inputs.md), preserving loaded probabilities and groups.
 5. **Part 1, document/trajectory memory — done.** [GRU count memory](references/document_memory.md) replaces carried previous-call measures and eight signed differences.
@@ -154,7 +154,7 @@ The trained oHC rotation, sigmoid gates and trainable first read remain. The pap
    - Owner, 2026-12-10: "remove the attention in favor of the grassman also the summary positions keep of course kronlstm+hola". All five trained KronLSTM/HOLA blocks remain, with two more inserted by growth. At snapshot 12400, switching the original five off lowered final-call F1 from 0.344 to 0.067 on the same three documents.
 2. **The head's text-reading layers and mixers — settled, implemented.** The head keeps two decoder blocks: source-token cross-attention, attention among a document's slots, then feedforward. The graph mixers contain the head's feedforward layers and the direct reads of specific other slots; [call interface](references/head_core_in_python.md).
 3. **Starting weights — settled, implemented.** Snapshot 12400 supplies the retained weights. New paths initialize separately, with fitted learned-part parameters loaded where available; optimizer migration is by parameter name. The alternative of a pretrained encoder with a fresh head is not the selected build and was not measured.
-4. **Width 768 — open.** Owner, 2026-12-10: "we might opt for widening / aligning the dimentions between the layers"; "how about something modest like 768"; on whether the head goes to 768 too: "i am not sure". The current encoder/head remain 640/512. No 768 build or largest-batch cost result is recorded here. Widening needs a defined weight/optimizer map and measured update time and peak memory before choosing 768/640 or 768/768.
+4. **Width — closed, unchanged.** Owner, 2026-12-11: "no need to increase width for now"; "ok leave it like that, it should be fine". The encoder stays 640 and the head 512; a single-width alignment at 640 was considered and not done (the trained 512-wide head weights would no longer load exactly, and the fitted learned parts and the linker would grow).
 5. **Depth — settled, implemented.** Owner, 2026-12-10: "add 1 more wavelet at least"; "do the warm start it is fine". The 30-block schedule is `GWNKFKFGWFKFGWNKFKGGWNKFKGFGWF`, at the retained widths. The early bank stays after block 5, the final double-width feedforward stays last, and the final bank is after block 30. The [block map](references/encoder_depth.md) identifies all ten inserted identity blocks.
 
 ## Where things live
@@ -171,4 +171,4 @@ The trained oHC rotation, sigmoid gates and trainable first read remain. The pap
 
 ## Remaining work
 
-N-gram paper form, width 768, combined-build speed and largest-batch memory work remain open. Training quality still needs measured first/last and growth-free refinement evidence under D9; an implemented reverse process or a successful component fit is not that evidence.
+Combined-build speed and largest-batch memory work remain open. Training quality still needs measured first/last and growth-free refinement evidence under D9; an implemented reverse process or a successful component fit is not that evidence.
