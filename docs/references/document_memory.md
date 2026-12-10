@@ -110,6 +110,44 @@ count tests including the positive-level regression. They cover numerical
 gradients, exact labels, empty birth intervals and document separation. The
 full Rust loader reports 25 initialized count tensors and seven retired tensors.
 
+## Covered-state calibration repair
+
+The original 56 startup examples had **no zero-count labels**; their smallest
+missing counts were 7/7/3. The label and legal MAP read were correct, but the
+readout had not learned the covered case. Occupancy also counts repeated slots:
+one covered 147-slot state had occupied mass 57.53 for 34 labelled facts. Its
+retained forward posterior had mode 67 and P(0) = 8.29e-21; the poorly fitted
+residual reduced P(0) further to 5.25e-52. This is a bad learned law, not a reason
+to add an opening cap or change the fixed missing-fact label.
+
+The repaired corpus includes the original 56 reads plus all 64 calls of three
+new whole trajectories (17/22/25 calls). Forty-four labels exceed their remaining
+room and stay unknown; two further known-zero reads have a degenerate count law. The other
+74 examples include 13 covered states with room left. All three documents are
+used for calibration here, not as held-out validation.
+
+Fitting only the six count-readout tensors for 599 Adam updates took 23.3 CPU
+seconds. Exact-count agreement changed from 2/74 to 73/74 and mean NLL from
+36.16078 to 0.05647. All 13 covered reads now choose zero:
+
+| Document | Covered canvases | Modes before | Modes after |
+|---|---|---|---|
+| 0 | 147, 217, 255 | 70, 38, 1 | 0, 0, 0 |
+| 1 | 144, 182, 212, 233, 253 | 38, 30, 21, 20, 3 | all 0 |
+| 2 | 33, 147, 185, 215, 236 | 114, 38, 30, 21, 20 | all 0 |
+
+P(0) on these frozen covered reads is at least 0.998451 after fitting.
+Document-memory, pooling, prior and value-basis tensors remain unchanged;
+the clock and stop heads need no memory refit. No post-refit rollout or
+extraction-quality measurement was made.
+
+`python -m dre.testing.count_fit` keeps this procedure reproducible. It rejects
+corpora without a supported zero-count label **with room left**, fits the
+readout alone, reports the before/after covered laws, and exports no overlay
+if a covered training state still chooses births. This is an initialization
+check, not a decoder rule or evidence of generalisation. Eight focused count
+tests pass, including the missing-covered-label and unchanged-memory regressions.
+
 ## Checkpoint names
 
 Retained pool, prior and value-basis names and shapes do not change. Removed
