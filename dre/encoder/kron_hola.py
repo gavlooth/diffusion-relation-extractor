@@ -4,6 +4,9 @@ Same mathematics as `rust/crates/dre-kron-hola/src/layer.rs` (`BidirKronHola`) a
 reference `layer_reference.rs`; reference note `docs/references/kron_hola.md`.
 
 - KronLSTM: arXiv:2610.26834, Eq. (10), key-major state `S [key, value]` per head.
+  The read `S^T q / sqrt(key_dim)` carries a scale the paper's text (`h = S q`) does not show; the
+  authors' code applies it by default (github.com/NX-AI/KronLSTM 3d800c9,
+  `fla/ops/kronlstm/fused_recurrent.py`, `scale = K ** -0.5`), and so does Rust.
 - HOLA: arXiv:2607.02303, exact softmax attention over the original keys and values of a cache of
   earlier positions plus the causal positions of the current span, with one zero-valued sink.
 
