@@ -1,6 +1,7 @@
 """Count likelihood gradients, exact labels, actual births and trajectory replay."""
 
 from dataclasses import replace
+import math
 from types import SimpleNamespace
 
 import torch
@@ -114,3 +115,13 @@ def test_opening_uses_count_mode_at_ceiling_and_smallest_tie():
     assert ceiling.last and ceiling.cap_terminal and terminal.newborn_count == 0
     full = opening_decision(probabilities=[1.], existing_slots=4, max_slots=4, level=.5, next_level=.25)
     assert full.openings == 0
+
+
+def test_positive_clock_levels_do_not_become_the_zero_level_in_the_count_prior():
+    model = CountNetwork(2, pool_heads=1, pooled_width=2, value_dim=4, latent=2, value_width=4)
+    example = inputs(model, slots=3, level=1e-200)
+    logs = model([example])
+    assert torch.isfinite(logs).all() and logs[0, 0] == 0
+    mean, dispersion = model.document_count_prior([example.key])[0].tolist()
+    expected = math.log(example.level) + math.log(mean / (dispersion + mean)) + math.log(dispersion + example.filled)
+    torch.testing.assert_close(logs[0, 1], logs.new_tensor(expected), rtol=0, atol=1e-5)
