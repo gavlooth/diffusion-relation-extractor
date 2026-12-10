@@ -9,7 +9,7 @@ from torch.func import functional_call
 from dre.encoder.ngram_memory import NgramMemory, OneBitSurrogate, full_ngram, gram_addresses
 from dre.layout import BatchLayout
 from dre.testing.gradients import assert_gradients
-from dre.testing.reference import reference_dir, weights
+from dre.testing.reference import assert_matches, case, reference_dir, weights
 
 # Settings of the n-gram stages of snapshot 12400 (`encoder.backbone.lngram` in its `config.json`).
 SNAPSHOT = dict(width=640, routes=64, bits_per_route=4, memory_width=8, orders=(2, 3))
@@ -26,24 +26,42 @@ def random_module(seed, **settings):
     return module
 
 
-# The trained weights of snapshot 12400 as a warm start.
+# Recorded outputs of the Rust build on snapshot 12400.
+
+
+def encoder_cases():
+    directory = reference_dir() / "cases" / "encoder"
+    return sorted(path.stem for path in directory.glob("*.json")) if directory.is_dir() else []
+
+
+def ngram_stages():
+    with safe_open(reference_dir() / "weights.safetensors", "pt") as stored:
+        names = list(stored.keys())
+    return sorted({int(name.split(".")[3]) for name in names if ".operator.Lngram." in name})
+
+
+@pytest.fixture(scope="module")
+def snapshot_stages():
+    stages = {}
+    for stage in ngram_stages():
+        module = NgramMemory(**SNAPSHOT)
+        module.load_rust(weights(f"encoder.backbone.stages.{stage}.operator.Lngram."))
+        stages[stage] = module.double()
+    return stages
 
 
 @pytest.mark.reference
-@pytest.mark.skipif(not (reference_dir() / "weights.safetensors").exists(), reason="no snapshot weights")
-def test_the_three_ngram_stages_of_the_snapshot_load_by_name_and_shape():
-    with safe_open(reference_dir() / "weights.safetensors", "pt") as stored:
-        stages = sorted({int(name.split(".")[3]) for name in stored.keys() if ".operator.Lngram." in name})
-    assert len(stages) == 3
-    layout = BatchLayout.packed([[5, 9], [16]], tokens=16)
-    torch.manual_seed(1)
-    u = torch.randn(2, 16, SNAPSHOT["width"])
-    for stage in stages:
-        module = NgramMemory(**SNAPSHOT)
-        module.load_rust(weights(f"encoder.backbone.stages.{stage}.operator.Lngram."))
-        assert module.tables[1].abs().sum() > 0, "trained tables are not all zero"
+@pytest.mark.parametrize(
+    "name", encoder_cases() or [pytest.param(None, marks=pytest.mark.skip(reason="no recorded encoder cases"))]
+)
+def test_every_ngram_stage_reproduces_the_rust_output(name, snapshot_stages):
+    recorded, settings = case("encoder", name)
+    layout = BatchLayout.packed(settings["documents_per_row"], settings["tokens"])
+    assert len(snapshot_stages) == 3
+    for stage, module in snapshot_stages.items():
         with torch.no_grad():
-            assert torch.isfinite(module(u, layout)).all()
+            output = module(recorded[f"stage{stage}.read"].double(), layout)
+        assert_matches(output, recorded, f"stage{stage}.operator_out")
 
 
 # The surrogate gradient of the discretiser.
@@ -67,8 +85,7 @@ def test_one_bit_surrogate_equals_the_rust_unit_case():
 
 
 def oracle_logit_gradient(logits, layout, tables, upstream, orders, alphabet, temperature, scale):
-    """Paper App. A.3 one-bit term, written out gram by gram as in rust/crates/dre-lngram/tests/lngram/oracle.rs,
-    with the gram ending at `t` (paper §2.3) instead of the oracle's central placement."""
+    """Discretiser part of `evaluate` in rust/crates/dre-lngram/tests/lngram/oracle.rs, one-bit, written out."""
     batch, tokens, routes, bits = logits.shape
     flat = logits.reshape(batch * tokens, routes, bits).tolist()
     starts, ends = layout.doc_start.flatten().tolist(), layout.doc_end.flatten().tolist()
@@ -76,11 +93,12 @@ def oracle_logit_gradient(logits, layout, tables, upstream, orders, alphabet, te
     gradient = torch.zeros(batch * tokens, routes, bits, dtype=torch.float64)
     for table, order, upstream_order in zip(tables, orders, upstream):
         g_flat = upstream_order.reshape(batch * tokens, routes, -1)
+        left, right = (order - 1) // 2, order // 2
         for p in range(batch * tokens):
             t = p % tokens
-            if not (ends[p] >= starts[p] and t - (order - 1) >= starts[p]):
+            if not (t - left >= starts[p] and t + right <= ends[p]):
                 continue
-            first = p - (order - 1)
+            first = p - left
             for r in range(routes):
                 g = g_flat[p, r]
                 slots = [symbols[first + i][r] for i in range(order)]
@@ -100,8 +118,8 @@ def oracle_logit_gradient(logits, layout, tables, upstream, orders, alphabet, te
     return gradient.reshape(batch, tokens, routes, bits)
 
 
-def test_one_bit_surrogate_equals_the_written_out_formula_on_packed_documents():
-    # Sizes and packing of `lngram_matches_f64_oracle_one_bit_surrogate` (rust tests/lngram/main.rs): four routes,
+def test_one_bit_surrogate_equals_the_rust_oracle_on_packed_documents():
+    # Sizes and packing of `lngram_matches_f64_oracle_one_bit_surrogate` (tests/lngram/main.rs): four routes, two
     # rows `[[4, 1, 6], [7]]` with padding; τ and λ away from 1 so that each is seen.
     torch.manual_seed(3)
     layout = BatchLayout.packed([[4, 1, 6], [7]], tokens=12)
@@ -147,24 +165,18 @@ def test_gradients_of_everything_but_the_discretisation_equal_numerical_differen
 # Documents, padding and limits.
 
 
-def test_suffix_grams_stay_in_their_document_and_incomplete_grams_read_the_biases():
-    # One route of one bit, order 2: the gram ending at `t` reads row `a[t-1] + 2 a[t]` of [10, 20, 30, 40]; a bit is
-    # set where the input is positive. The query is zero, so every gate is σ(0) = 1/2; the value is `e + 2`.
-    # Documents of 3 and 2 tokens, then padding. Symbols 1 0 1 | 0 1: positions 1, 2 and 4 read rows 1, 2, 2;
-    # positions 0 and 3 start a document and read only the bias (paper: e = 0 there).
-    module = NgramMemory(width=1, routes=1, bits_per_route=1, memory_width=1, orders=(2,), smoothing=False)
+def test_a_document_shorter_than_an_order_reads_no_projection_bias():
+    # `missing_ngram_orders_cannot_read_projection_biases_cpu` (rust/crates/dre-lngram/src/lib.rs): zero input and
+    # zero tables, value bias 2, so each complete gram reads σ(0) · 2 = 1. Documents of 3 and 2 tokens, one padding.
+    module = NgramMemory(width=1, routes=1, bits_per_route=1, memory_width=1, orders=(2, 3), smoothing=False)
     with torch.no_grad():
-        module.discretizer.weight.fill_(1.0)
-        module.tables[0].copy_(torch.tensor([[10.0], [20.0], [30.0], [40.0]]))
-        module.query_norm.weight.fill_(0.0)
-        module.value.weight.fill_(1.0)
+        module.key.bias.fill_(1.0)
         module.value.bias.fill_(2.0)
     layout = BatchLayout.packed([[3, 2]], tokens=6)
-    output = module(torch.tensor([[[1.0], [-1.0], [1.0], [-1.0], [1.0], [5.0]]]), layout)
-    assert output.flatten().tolist() == [1.0, 11.0, 16.0, 1.0, 16.0, 0.0]
+    output = module(torch.zeros(1, 6, 1), layout)
+    assert output.flatten().tolist() == [1.0, 2.0, 1.0, 1.0, 1.0, 0.0]
     output.sum().backward()
-    assert module.value.bias.grad.item() == 2.5
-    assert module.tables[0].grad.flatten().tolist() == [0.0, 0.5, 1.0, 0.0]
+    assert module.value.bias.grad.item() == 3.0
 
 
 def run(module, u, layout, weight):
