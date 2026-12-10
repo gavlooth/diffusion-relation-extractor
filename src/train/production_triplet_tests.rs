@@ -81,14 +81,13 @@ fn partial_spares_are_marginalized_cpu(){
 }
 
 /// H173: a fully labelled row's scoring frame is the frame after the call's births, whatever its
-/// fact count; a partly labelled row gets a slot per labelled fact up to `max_slots`, beyond which
-/// it is reported and keeps its frame.
+/// fact count; a partly labelled row gets a slot per labelled fact up to `max_slots`, and the facts
+/// beyond `max_slots` are counted.
 #[test]
 fn fully_labelled_rows_keep_their_scoring_frame_cpu(){
     for after in 0..6 { for facts in 0..9 {
-        assert_eq!(scoring_slots(true,facts,after,6),(after,false),"complete, {facts} facts on {after} slots");
-        let expected=if facts>6 {(after,true)} else {(after.max(facts),false)};
-        assert_eq!(scoring_slots(false,facts,after,6),expected,"partial, {facts} facts on {after} slots");
+        assert_eq!(scoring_slots(true,facts,after,6),(after,0),"complete, {facts} facts on {after} slots");
+        assert_eq!(scoring_slots(false,facts,after,6),(after.max(facts.min(6)),facts.saturating_sub(6)),"partial, {facts} facts on {after} slots");
     }}
 }
 #[test]
@@ -1255,10 +1254,10 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
 }
 
 /// A forward row whose surviving facts outnumber `max_slots`: two facts survive the sampled
-/// level and one slot is allowed. The trusted row keeps the first survivor in lifetime order; the
-/// other is a missing fact beyond the remaining slots, so the document has no count term and is
-/// counted under `missing_beyond_capacity`, and the batch trains instead of failing. The partly
-/// labelled row cannot have a slot per labelled fact (H173): it is reported and not trained on.
+/// level and one slot is allowed. Each row keeps its first survivor in lifetime order; the other
+/// is a missing fact beyond the remaining slots, so the document has no count term and is
+/// counted under `missing_beyond_capacity`, whether its labels are trusted or partial, and the
+/// batch trains instead of failing. The partial row's fact beyond capacity is counted (H173).
 #[test]
 fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
     use DenoisingMetric as M;
@@ -1298,9 +1297,10 @@ fn forward_survivors_beyond_max_slots_are_counted_not_failed_cpu(){
         for (total,value) in metrics.iter_mut().zip(objective.denoising_metrics) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(2.0,0.0));
-    assert_eq!((metrics[M::LabelledFacts as usize],metrics[M::PreBirthSlots as usize],metrics[M::AssignedFacts as usize]),(4.0,2.0,1.0),
-        "the trusted row holds its first survivor in its one slot; the partial row is not trained on");
-    assert_eq!((metrics[M::PartialRowsOverCapacity as usize],metrics[M::PartialPlacedFacts as usize],metrics[M::PartialAppendedSlots as usize]),(1.0,0.0,0.0));
+    assert_eq!((metrics[M::LabelledFacts as usize],metrics[M::PreBirthSlots as usize],metrics[M::AssignedFacts as usize]),(4.0,2.0,2.0),
+        "each row holds its first survivor in its one slot");
+    assert_eq!((metrics[M::PartialRowsOverCapacity as usize],metrics[M::PartialFactsBeyondCapacity as usize],
+        metrics[M::PartialPlacedFacts as usize],metrics[M::PartialAppendedSlots as usize]),(1.0,1.0,1.0,0.0));
     assert_eq!((metrics[M::CountOverflows as usize],metrics[M::CountTargets as usize]),(2.0,0.0),
         "both documents are counted beyond capacity, none scored");
     assert_eq!(denoising_values_report(&metrics)["missing_beyond_capacity"].as_f64(),Some(2.0));

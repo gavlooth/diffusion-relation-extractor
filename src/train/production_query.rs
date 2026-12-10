@@ -22,7 +22,7 @@ pub(super) enum DenoisingMetric {
     ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts,
     CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
     DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, CountOverflows,
-    PartialLabelledFacts, PartialPlacedFacts, PartialAppendedSlots, PartialRowsOverCapacity,
+    PartialLabelledFacts, PartialPlacedFacts, PartialAppendedSlots, PartialRowsOverCapacity, PartialFactsBeyondCapacity,
     ForwardHiddenFields, ForwardHiddenNll, ForwardHiddenExtraNll, UnitRemainderNll,
     KeepLoss, KeepLabelledFields, KeepMarkedFields, KeepKeptFields, KeepKeptLabelledFields, KeepKeptRightFields,
     Count,
@@ -42,7 +42,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "count_nll", "count_targets", "missing_target_sum", "assigned_facts", "pre_birth_slots", "openings", "own_documents",
     "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
     "missing_beyond_capacity",
-    "partial_labelled_facts", "partial_placed_facts", "partial_appended_slots", "partial_rows_over_capacity",
+    "partial_labelled_facts", "partial_placed_facts", "partial_appended_slots", "partial_rows_over_capacity", "partial_facts_beyond_capacity",
     "forward_hidden_fields", "forward_hidden_nll", "forward_hidden_extra_nll", "unit_remainder_nll",
     "keep_loss", "keep_labelled_fields", "keep_marked_fields", "keep_kept_fields", "keep_kept_labelled_fields", "keep_kept_right_fields",
 ];

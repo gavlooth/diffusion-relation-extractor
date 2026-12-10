@@ -1473,11 +1473,11 @@ pub(super) fn own_trajectory(own_probability:f64,rng_seed:u64,key:u64)->bool {
 
 /// H173: the real slots of a row's scoring frame after the call's births (`after`). A partly
 /// labelled row gets at least one slot per labelled fact, so `placed_facts` places every fact; the
-/// deficit is appended as all-hidden slots. A fully labelled row keeps `after`. A partly labelled
-/// row with more labelled facts than `max_slots` cannot have a slot per fact: it keeps `after`,
-/// is reported (second value true) and is not trained on.
-fn scoring_slots(complete:bool,facts:usize,after:usize,max_slots:usize)->(usize,bool) {
-    if complete {(after,false)} else if facts>max_slots {(after,true)} else {(after.max(facts),false)}
+/// deficit is appended as all-hidden slots. A partly labelled row with more labelled facts than
+/// `max_slots` gets `max_slots` slots and is placed as far as they reach, by the keyed order; the
+/// second value is its number of facts beyond them. A fully labelled row keeps `after`.
+fn scoring_slots(complete:bool,facts:usize,after:usize,max_slots:usize)->(usize,usize) {
+    if complete {(after,0)} else {(after.max(facts.min(max_slots)),facts.saturating_sub(max_slots))}
 }
 
 /// The branch of one opening decision: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1),
@@ -1972,17 +1972,18 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         drop(plain_denoiser);
         if plain_pre {state=state.detached_for(true);}
         // H173: the attached scoring frame; the pre-opening state and the count law saw `after`.
-        let (scoring,over_capacity):(Vec<usize>,Vec<bool>)=docs.iter().zip(&after)
+        let (scoring,beyond):(Vec<usize>,Vec<usize>)=docs.iter().zip(&after)
             .map(|(doc,&slots)|scoring_slots(doc.complete,doc.gold.len(),slots,max_slots)).unzip();
-        for row in (0..rows).filter(|&row|over_capacity[row]) {
+        for row in (0..rows).filter(|&row|beyond[row]>0) {
             eprintln!("{}",serde_json::json!({"kind":"partial_row_over_capacity","step":step,"document":examples[batch[row].index].record.id,
-                "labelled_facts":docs[row].gold.len(),"max_slots":max_slots}));
+                "labelled_facts":docs[row].gold.len(),"max_slots":max_slots,"facts_beyond_capacity":beyond[row]}));
         }
         for row in 0..rows {
             if docs[row].complete {continue;}
             metric[M::PartialLabelledFacts as usize]+=docs[row].gold.len() as f32;
             metric[M::PartialAppendedSlots as usize]+=(scoring[row]-after[row]) as f32;
-            metric[M::PartialRowsOverCapacity as usize]+=f32::from(u8::from(over_capacity[row]));
+            metric[M::PartialRowsOverCapacity as usize]+=f32::from(u8::from(beyond[row]>0));
+            metric[M::PartialFactsBeyondCapacity as usize]+=beyond[row] as f32;
         }
         let after=scoring;
         if after!=before {
@@ -1991,9 +1992,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         drop(mask_profile);
         let absent_count=absent.iter().map(Vec::len).collect::<Vec<_>>();
         let queries=slots.plan.slots_per_row();
-        let placements=docs.iter().enumerate().map(|(row,doc)|if over_capacity[row] {vec![None;after[row]]} else {
+        let placements=docs.iter().enumerate().map(|(row,doc)|
             placed_facts(&state,row*queries..row*queries+after[row],&doc.gold,&doc.order,
-                (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key)})
+                (!doc.own).then_some(doc.survivors.as_slice()),rng_seed,doc.key))
             .collect::<Vec<_>>();
         role_diagnostics[2]=docs.iter().zip(&after).zip(&absent_count)
             .filter(|&((doc,&slots),&sets)|doc.gold.is_empty()&&slots==0&&sets>0).count() as f32;
@@ -2032,10 +2033,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let placed=&placements[row];
                 matched[row]=placed.iter().flatten().count();
                 if !doc.complete {metric[M::PartialPlacedFacts as usize]+=matched[row] as f32;}
-                // An over-capacity partial row keeps no target, its checked negatives included.
-                let absent_sets=std::mem::take(&mut absent[row]);
-                let absent_sets=if over_capacity[row] {Vec::new()} else {absent_sets};
-                let target=content_target(&conditions[row],placed,&doc.gold,absent_sets,doc.complete,no_relation,source.none)
+                let target=content_target(&conditions[row],placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none)
                     .map_err(|error|format!("{error} in {}",examples[batch[row].index].record.id))?;
                 positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;
                 variables[row]=target.variables();
