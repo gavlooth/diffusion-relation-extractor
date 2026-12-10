@@ -411,22 +411,23 @@ pub struct KeepDecision {
     pub chain:u32,
 }
 
-/// One call's read of the keep network on the host: per slot its field logits, updated state and
-/// set logits of the ranked prefixes (`KeepNetwork::read_call`), and its decision.
+/// One call's read of the keep network on the host: per slot its field logits, updated state, set
+/// logits of the ranked prefixes, reopen logits and the offered fields' ranks
+/// (`KeepNetwork::read_call`), and its decision.
 pub struct KeepRead {
     values:Vec<f32>,
     pub decisions:Vec<KeepDecision>,
 }
 
 impl KeepRead {
-    const STRIDE:usize=3*CHAIN_FIELDS+KEEP_WIDTH;
+    const STRIDE:usize=4*CHAIN_FIELDS+KEEP_WIDTH;
     fn row(&self,slot:usize)->&[f32] {&self.values[slot*Self::STRIDE..(slot+1)*Self::STRIDE]}
     /// The field logits of slot `slot`.
     pub fn logits(&self,slot:usize)->&[f32] {&self.row(slot)[..CHAIN_FIELDS]}
     /// The updated recurrent state of slot `slot`.
     pub fn state(&self,slot:usize)->&[f32] {&self.row(slot)[CHAIN_FIELDS..CHAIN_FIELDS+KEEP_WIDTH]}
     /// The reopen logits of slot `slot` (H172).
-    pub fn reopen(&self,slot:usize)->&[f32] {&self.row(slot)[2*CHAIN_FIELDS+KEEP_WIDTH..]}
+    pub fn reopen(&self,slot:usize)->&[f32] {&self.row(slot)[2*CHAIN_FIELDS+KEEP_WIDTH..3*CHAIN_FIELDS+KEEP_WIDTH]}
 }
 
 /// Bit `f` is set when field `f` has an offered value.
@@ -434,11 +435,26 @@ pub fn offered_field_mask<T>(fields:&[Option<T>;CHAIN_FIELDS])->usize {
     fields.iter().enumerate().fold(0,|mask,(field,value)|mask|(usize::from(value.is_some())<<field))
 }
 
-/// The offered fields by decreasing logit, ties in field order, as the growing masks of their
-/// prefixes, each with whether its last field's logit is positive.
+/// The offered fields in rank order as the growing masks of their prefixes, each with whether its
+/// last field's logit is positive. `ranks[f]` is the place of offered field `f`, read back from the
+/// device (`KeepNetwork::read_call`, the one definition of the order: larger logit first, ties in
+/// field order); `None` when the ranks of the offered fields are not a permutation.
+fn ranked_prefixes(logits:&[f32],ranks:&[f32],offered:usize)->Option<Vec<(usize,bool)>> {
+    let count=offered.count_ones() as usize;
+    let mut order=[CHAIN_FIELDS;CHAIN_FIELDS];
+    for field in (0..CHAIN_FIELDS).filter(|&field|offered>>field&1!=0) {
+        let place=ranks[field] as usize;
+        if place>=count||order[place]!=CHAIN_FIELDS {return None;}
+        order[place]=field;
+    }
+    Some(order[..count].iter().scan(0usize,|mask,&field|{*mask|=1<<field;Some((*mask,logits[field]>0.0))}).collect())
+}
+
+/// Test oracle for the device ranking of `read_call`: the offered fields sorted on the host by
+/// decreasing logit, ties (signed zeros included) in field order, as the growing masks of their prefixes.
+#[cfg(test)]
 fn ranked_offered_prefixes(logits:&[f32],offered:usize)->impl Iterator<Item=(usize,bool)>+'_ {
     let mut fields:[usize;CHAIN_FIELDS]=std::array::from_fn(|field|field);
-    // Equal logits (signed zeros included) follow field order, as in `KeepNetwork::read_call`.
     fields.sort_by(|&a,&b|logits[b].partial_cmp(&logits[a]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
     fields.into_iter().filter(move |&field|offered>>field&1!=0)
         .scan(0usize,move |mask,field|{*mask|=1<<field;Some((*mask,logits[field]>0.0))})
@@ -578,7 +594,8 @@ impl KeepNetwork {
         let device=read.logits.device();
         let fields=CHAIN_FIELDS;
         let mask=float(offered.iter().flat_map(|&offered|(0..fields).map(move |field|(offered>>field&1) as f32)).collect(),[rows,fields],&device);
-        // rank[f]: the offered fields before f, by larger logit, then by lower field index.
+        // rank[f]: the offered fields before f, by larger logit, then by lower field index. This is
+        // the only definition of the order; the host reads it back with the other values.
         let logits=read.logits.clone();
         let mine=logits.clone().reshape([rows,fields,1]).expand([rows,fields,fields]);
         let other=logits.clone().reshape([rows,1,fields]).expand([rows,fields,fields]);
@@ -586,26 +603,27 @@ impl KeepNetwork {
             .expand([rows,fields,fields]);
         let before=other.clone().greater(mine.clone()).float()+other.equal(mine).float()*lower;
         let offered_other=mask.clone().reshape([rows,1,fields]).expand([rows,fields,fields]);
-        let rank=(before*offered_other.clone()).sum_dim(2).reshape([rows,1,fields]).expand([rows,fields,fields]);
+        let rank=(before*offered_other.clone()).sum_dim(2).reshape([rows,fields]);
         // Prefix k holds the offered fields of rank at most k.
         let steps=float((0..fields).map(|k|k as f32).collect(),[1,fields,1],&device).expand([rows,fields,fields]);
-        let prefixes=(rank.lower_equal(steps).float()*offered_other).reshape([rows*fields,fields]);
+        let prefixes=(rank.clone().reshape([rows,1,fields]).expand([rows,fields,fields]).lower_equal(steps).float()*offered_other)
+            .reshape([rows*fields,fields]);
         let width=read.decided.dims()[1];
         let decided=read.decided.clone().reshape([rows,1,width]).expand([rows,fields,width]).reshape([rows*fields,width]);
         let checked=gelu(project(&self.set_check_first,Tensor::cat(vec![decided,prefixes],1),self.mixed));
         let checked=gelu(project(&self.set_check_second,checked,self.mixed));
         let set=project(&self.set_check_output,checked,self.mixed).reshape([rows,fields]);
-        let values=Tensor::cat(vec![logits,read.state.clone(),set,read.reopen.clone()],1).into_data().try_to_vec_as::<f32>()
-            .map_err(|error|format!("cannot read keep logits, states, set and reopen logits: {error}"))?;
+        let values=Tensor::cat(vec![logits,read.state.clone(),set,read.reopen.clone(),rank],1).into_data().try_to_vec_as::<f32>()
+            .map_err(|error|format!("cannot read keep logits, states, set and reopen logits and ranks: {error}"))?;
         let stride=KeepRead::STRIDE;
         let mut decisions=Vec::with_capacity(rows);
         for (&offered,row) in offered.iter().zip(values.chunks_exact(stride)) {
-            let (logits,set)=(&row[..fields],&row[fields+KEEP_WIDTH..2*fields+KEEP_WIDTH]);
+            let (logits,set,ranks)=(&row[..fields],&row[fields+KEEP_WIDTH..2*fields+KEEP_WIDTH],&row[3*fields+KEEP_WIDTH..]);
             if logits.iter().enumerate().any(|(field,logit)|offered>>field&1!=0&&logit.is_nan()) {return Err("invalid field keep logit".into());}
             decisions.push(if offered.count_ones()==1 {
                 KeepDecision{kept:if logits[offered.trailing_zeros() as usize]>0.0 {offered} else {0},..KeepDecision::default()}
             } else {
-                let ranked=ranked_offered_prefixes(logits,offered).collect::<Vec<_>>();
+                let ranked=ranked_prefixes(logits,ranks,offered).ok_or("invalid keep field ranks")?;
                 let prefixes=ranked.iter().zip(set).take_while(|((_,positive),_)|*positive).map(|(&(mask,_),&logit)|(mask,logit)).collect::<Vec<_>>();
                 if prefixes.iter().any(|(_,logit)|logit.is_nan()) {return Err("invalid set keep logit".into());}
                 KeepDecision{kept:kept_prefix(&prefixes),chain:ranked.iter().fold(0u32,|bits,&(mask,_)|bits|1<<mask),prefixes}

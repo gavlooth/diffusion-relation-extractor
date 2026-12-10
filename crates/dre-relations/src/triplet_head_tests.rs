@@ -1370,6 +1370,44 @@ fn one_readback_keep_decisions_equal_the_two_pass_decisions_cpu() {
     assert_eq!(one.state(3),&values(&read.state)[3*KEEP_WIDTH..4*KEEP_WIDTH]);
 }
 
+/// The device ranking `read_call` reads back is the order of the host oracle on its edge cases:
+/// ties and signed zeros in field order, one offered field, all five, a subset; a NaN logit on an
+/// offered field is an error.
+#[test]
+fn read_call_ranks_ties_signed_zeros_and_subsets_like_the_host_oracle_cpu() {
+    use burn::tensor::Distribution;
+    let device=Device::cpu();
+    let hidden=4;
+    let mut keep=KeepNetwork::new(hidden,false,&device);
+    keep.set_check_output.weight=Param::from_tensor(Tensor::random([KEEP_WIDTH,1],Distribution::Normal(0.0,0.05),&device));
+    let all=(1<<CHAIN_FIELDS)-1;
+    let cases:[([f32;CHAIN_FIELDS],usize);7]=[
+        ([1.0,1.0,1.0,1.0,1.0],all),
+        ([0.0,-0.0,0.0,-0.0,0.5],all),
+        ([-0.0,0.0,2.0,2.0,-1.0],0b01011),
+        ([3.0,-2.0,1.0,0.5,4.0],all),
+        ([0.7,0.0,0.0,0.0,0.0],0b00001),
+        ([-0.3,0.2,-0.3,0.2,0.0],0b10110),
+        ([2.0,2.0,-1.0,3.0,3.0],0b11011)];
+    let rows=cases.len();
+    let inputs=Tensor::<2>::random([rows,keep_input_width(hidden)],Distribution::Normal(0.0,1.0),&device);
+    let mut read=keep.step(inputs,keep.previous_states(&vec![None;rows]),&vec![0;rows]);
+    let logits=cases.iter().flat_map(|(logits,_)|logits.iter().copied()).collect::<Vec<_>>();
+    read.logits=float(logits.clone(),[rows,CHAIN_FIELDS],&device);
+    let offered=cases.iter().map(|&(_,offered)|offered).collect::<Vec<_>>();
+    let one=keep.read_call(&read,&offered).unwrap();
+    let oracle=keep.keep_decisions(&read,&offered,logits.chunks_exact(CHAIN_FIELDS)).unwrap();
+    for (row,((logits,offered),(a,b))) in cases.iter().zip(one.decisions.iter().zip(&oracle)).enumerate() {
+        let chain=if offered.count_ones()==1 {0} else {ranked_offered_prefixes(logits,*offered).fold(0u32,|bits,(mask,_)|bits|1<<mask)};
+        assert_eq!((a.kept,a.chain),(b.kept,chain),"row {row}");
+        assert_eq!(a.prefixes.iter().map(|&(mask,_)|mask).collect::<Vec<_>>(),b.prefixes.iter().map(|&(mask,_)|mask).collect::<Vec<_>>(),"row {row}");
+    }
+    assert_eq!(one.decisions[0].chain,(1<<0b00001)|(1<<0b00011)|(1<<0b00111)|(1<<0b01111)|(1<<all),"equal logits keep field order");
+    let mut nan=logits.clone();nan[2]=f32::NAN;
+    read.logits=float(nan,[rows,CHAIN_FIELDS],&device);
+    assert!(keep.read_call(&read,&offered).is_err(),"a NaN logit on an offered field is an error");
+}
+
 #[test]
 fn a_fresh_keep_network_keeps_nothing_cpu() {
     let device=Device::cpu();
