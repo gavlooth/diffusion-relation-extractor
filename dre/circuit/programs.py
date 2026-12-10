@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 import torch
 
+from torch.utils.checkpoint import checkpoint
 from dre.circuit.evidence import RELATION, ChainEvidence, Hidden, Point, Points, Values
 from dre.circuit.log_space import NEG_INF, finite, log_product, log_sum, scatter_log_sum
 
@@ -232,7 +233,7 @@ def _per_document_product(bank, events: torch.Tensor, documents: list[int]) -> t
     return _in_order(parts, len(documents))
 
 
-def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
+def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     """Leaf rows `[E, S]` of `(document, slot, spec)` entries of one field (`leaf_rows`)."""
     from dre.circuit.call import point_rows, point_set_leaves
 
@@ -266,7 +267,9 @@ def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
             rows = point_set_leaves(bank, [(specs[i][0], specs[i][1], specs[i][2][1]) for i in at])
         elif kind == "except_points":
             # Each token's byte mass, recomputed only at the tokens with an excluded byte.
-            events = bank.score()[d, q] + bank.byte_law.token_totals()[d, q]
+            # A normalized byte law sums to one at every supported token. Do not materialize
+            # or cache its dense [D, Q, V, C] tensor inside a recomputed program tile.
+            events = bank.score()[d, q].masked_fill(bank.byte_law.outside[d].all(-1), NEG_INF)
             cells = sorted({(k, point.token) for k, i in enumerate(at) for point in specs[i][2][1]})
             if cells:
                 k = torch.tensor([c[0] for c in cells], dtype=torch.long, device=device)
@@ -282,6 +285,23 @@ def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
             raise ValueError(f"unknown leaf {kind}")
         parts.append((at, rows))
     return _in_order(parts, len(specs))
+
+
+def _unique(items):
+    unique, inverse, places = [], [], {}
+    for item in items:
+        if item not in places:
+            places[item] = len(unique)
+            unique.append(item)
+        inverse.append(places[item])
+    return unique, inverse
+
+
+def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
+    """Identical events at the same document and slot share their contraction."""
+    unique, inverse = _unique(specs)
+    rows = _leaf_rows(call, banks, leaves, field_index, unique)
+    return rows[torch.tensor(inverse, dtype=torch.long, device=call.device)]
 
 
 ROLE_FIELDS = ((1, 2), (3, 4))
@@ -317,7 +337,7 @@ class ProgramEmissions:
                 "tails": [self.tails[k][entries[k + 1]] for k in range(2)]}
 
 
-def emissions(call, programs, banks, leaves, transfer, gates, norms) -> ProgramEmissions:
+def emissions(call, programs, banks, leaves, transfer, gates, norms, cell_at=None) -> ProgramEmissions:
     """The positive log mass of every row of every slot program, contracted in one pass per field."""
     device, states, slots = call.device, call.states, call.slots
     row_cells, rows, entries = [], {}, {}
@@ -349,14 +369,80 @@ def emissions(call, programs, banks, leaves, transfer, gates, norms) -> ProgramE
             ends.append(empty)
             tails.append(empty)
             continue
-        start_leaves = leaf_rows(call, banks, leaves, first, [(e[1], e[2], e[3]) for e in found])
-        end_leaves = leaf_rows(call, banks, leaves, second, [(e[1], e[2], e[4]) for e in found])
-        cells = torch.tensor([e[1] * slots + e[2] for e in found], device=device)
+        unique, inverse = _unique([(e[1], e[2], e[3], e[4]) for e in found])
+        start_leaves = leaf_rows(call, banks, leaves, first, [(d, q, a) for d, q, a, _ in unique])
+        end_leaves = leaf_rows(call, banks, leaves, second, [(d, q, b) for d, q, _, b in unique])
+        cells = [d * slots + q for d, q, _, _ in unique]
+        if cell_at is not None:
+            cells = [cell_at[cell] for cell in cells]
+        cells = torch.tensor(cells, device=device)
         tail = start_leaves + transfer.backward_message(second, end_leaves, gates[cells, second], norms[cells, second])
         root = transfer.backward_message(first, tail, gates[cells, first], norms[cells, first])
+        inverse = torch.tensor(inverse, dtype=torch.long, device=device)
+        start_leaves, end_leaves, tail, root = (part[inverse] for part in (start_leaves, end_leaves, tail, root))
         roles.append(scatter_log_sum(root, owners(segment), count))
         starts.append(start_leaves)
         ends.append(end_leaves)
         tails.append(tail)
     return ProgramEmissions(relation + roles[0] + roles[1], torch.tensor(row_cells, dtype=torch.long, device=device),
                             relation, roles, relation_leaves, starts, ends, tails, rows, entries)
+
+
+def _document_programs(programs):
+    """Keep each document-slot's rows together so their sum stays inside the checkpoint."""
+    for program in programs:
+        if program is None:
+            continue
+        for document in program.documents:
+            selected = [r for r, d in enumerate(program.row_documents) if d == document]
+            row_at = {r: i for i, r in enumerate(selected)}
+            yield SlotProgram(
+                program.slot, documents=[document], row_documents=[document] * len(selected),
+                entries=[[(row_at[r], a, b) for r, a, b in entries if r in row_at]
+                         for entries in program.entries])
+
+
+def likelihood_emissions(call, programs, banks, leaves, transfer, gates, norms, workspace_bytes):
+    """Exact program masses, recomputing leaves and arm products during backward.
+
+    Complete document-slot programs are packed by their estimated live workspace. The estimate
+    counts both arm products' grouped intermediates, entry leaves, gates and row sums in bytes.
+    No entry leaves or tails survive a tile's forward pass; posterior queries still request them
+    through `emissions`. A single document-slot is the smallest tile.
+    """
+    element = torch.empty((), dtype=call.dtype).element_size()
+
+    def size(program):
+        entries = sum(map(len, program.entries))
+        return element * (entries * (12 * call.groups * call.states + 8 * call.states
+                                     + 2 * call.groups**2 + 2 * call.classes(1))
+                          + 6 * len(program.row_documents) * call.states)
+
+    tiles, tile, used = [], [], 0
+    for program in _document_programs(programs):
+        needed = size(program)
+        if tile and used + needed > workspace_bytes:
+            tiles.append(tile)
+            tile, used = [], 0
+        tile.append(program)
+        used += needed
+    if tile:
+        tiles.append(tile)
+    cells, masses = [], []
+    for tile in tiles:
+        tile_cells = [program.documents[0] * call.slots + program.slot for program in tile]
+        cells.extend(tile_cells)
+        at = {cell: i for i, cell in enumerate(tile_cells)}
+        selected = torch.tensor(tile_cells, dtype=torch.long, device=call.device)
+        tile_gates, tile_norms = gates[selected], norms[selected]
+        # Bind the Python metadata: backward runs after this loop has advanced.
+        def contract(gates, norms, tile=tile, at=at, tile_cells=tile_cells):
+            found = emissions(call, tile, banks, leaves, transfer, gates, norms, at)
+            owners = torch.tensor([at[d * call.slots + program.slot]
+                                   for program in tile for d in program.row_documents],
+                                  dtype=torch.long, device=call.device)
+            return scatter_log_sum(found.masses, owners, len(tile_cells))
+
+        masses.append(checkpoint(contract, tile_gates, tile_norms, use_reentrant=False, preserve_rng_state=False)
+                      if torch.is_grad_enabled() else contract(tile_gates, tile_norms))
+    return (torch.tensor(cells, dtype=torch.long, device=call.device), torch.cat(masses))

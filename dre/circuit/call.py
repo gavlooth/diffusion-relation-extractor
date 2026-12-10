@@ -13,6 +13,7 @@ multiplying the event's values. Every quantity is a log mass; −∞ is an exact
 """
 
 from dataclasses import dataclass, field
+import os
 
 import torch
 
@@ -177,6 +178,9 @@ class ChainCall:
     canonical: torch.Tensor | None = None
     canonical_alias: torch.Tensor | None = None
 
+    #: Temporary workspace available for recomputed slot programs; None uses available host/device memory.
+    program_workspace_bytes: int | None = None
+
     # ---- shape -------------------------------------------------------------------------------
     @property
     def documents(self) -> int:
@@ -205,6 +209,20 @@ class ChainCall:
         """`[D, Q]` slots past each document's count."""
         counts = torch.tensor(self.counts, device=self.device)
         return torch.arange(self.slots, device=self.device).unsqueeze(0) >= counts.unsqueeze(1)
+
+    def program_workspace(self) -> int:
+        """Half the currently available process/device memory, unless the caller gave a budget."""
+        if self.program_workspace_bytes is not None:
+            if self.program_workspace_bytes <= 0:
+                raise ValueError("program workspace must be positive")
+            return self.program_workspace_bytes
+        if self.device.type == "cuda":
+            free, total = torch.cuda.mem_get_info(self.device)
+            limit = int(total * torch.cuda.get_per_process_memory_fraction(self.device))
+            allocated = torch.cuda.memory_allocated(self.device)
+            reusable = torch.cuda.memory_reserved(self.device) - allocated
+            return max(1, min(free + reusable, limit - allocated) // 2)
+        return max(1, os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2)
 
     def edge_gates(self) -> torch.Tensor:
         """`[D, Q, 5, G, G]`: a single gate bank is shared by all five edges."""
@@ -289,7 +307,7 @@ class ChainCall:
 
     # ---- leaves of one evidence list ---------------------------------------------------------
     def inputs(self, evidence: list[ChainEvidence], conditioned: Conditioned, transfer: Transfer,
-               normalisers: torch.Tensor) -> Inputs:
+               normalisers: torch.Tensor, retain_program_parts: bool = True) -> Inputs:
         """Leaves, EMPTY leaf, slot programs and positive emissions (`ChainCall::inputs_with`)."""
         documents, slots, states = self.documents, self.slots, self.states
         if len(evidence) != documents:
@@ -311,7 +329,8 @@ class ChainCall:
             leaves.append(self._with_point_leaves(leaf, bank, evidence, f))
         programs = program_rows.slot_programs(self, evidence)
         empty = self.empty_leaves(evidence, conditioned.banks)
-        positive, arms = self.positive_emissions(leaves, conditioned.banks, programs, transfer, normalisers)
+        positive, arms = self.positive_emissions(leaves, conditioned.banks, programs, transfer, normalisers,
+                                                retain_program_parts)
         return Inputs(leaves, empty, programs, positive, arms)
 
     def leaf_event(self, bank: Bank, evidence, field: int, padded: torch.Tensor):
@@ -365,7 +384,8 @@ class ChainCall:
         return leaf.masked_fill(blocked.to(self.device).unsqueeze(-1), NEG_INF)
 
     # ---- emissions ---------------------------------------------------------------------------
-    def positive_emissions(self, leaves, banks, programs, transfer: Transfer, normalisers: torch.Tensor):
+    def positive_emissions(self, leaves, banks, programs, transfer: Transfer, normalisers: torch.Tensor,
+                           retain_program_parts: bool = True):
         """The positive emission of every root (`batched_plain`, `program_emissions`).
 
         A role arm (subject: edges 1, 2; object: edges 3, 4) is
@@ -384,11 +404,15 @@ class ChainCall:
         positive = (flat[RELATION] + roles[0] + roles[1]).reshape(documents, slots, states)
         arms = {"tails": tails, "roles": roles, "programs": None}
         if any(program is not None for program in programs):
-            found = program_rows.emissions(self, programs, banks, leaves, transfer, gates, norms)
-            arms["programs"] = found
-            cells_at = found.cells.unique()
-            per_cell = scatter_log_sum(found.masses, found.cells, cells)
-            positive = positive.reshape(cells, states).index_put((cells_at,), per_cell[cells_at])
+            if retain_program_parts:
+                found = program_rows.emissions(self, programs, banks, leaves, transfer, gates, norms)
+                arms["programs"] = found
+                cells_at = found.cells.unique()
+                per_cell = scatter_log_sum(found.masses, found.cells, cells)[cells_at]
+            else:
+                cells_at, per_cell = program_rows.likelihood_emissions(
+                    self, programs, banks, leaves, transfer, gates, norms, self.program_workspace())
+            positive = positive.reshape(cells, states).index_copy(0, cells_at, per_cell)
             positive = positive.reshape(documents, slots, states)
         return positive, arms
 
@@ -448,7 +472,7 @@ class ChainCall:
         initial_flow, transition_flow = flows if flows is not None else (None, None)
         transfer = self.transfer(transition_flow)
         normalisers = self.normalisers(transfer)
-        inputs = self.inputs(evidence, conditioned, transfer, normalisers)
+        inputs = self.inputs(evidence, conditioned, transfer, normalisers, retain_program_parts=False)
         return self.forward(inputs, transfer, normalisers, initial_flow).log_evidence
 
     def log_evidence(self, evidence: list[ChainEvidence]) -> torch.Tensor:
@@ -531,6 +555,7 @@ class ChainCall:
             log_transition=self.log_transition, groups=self.groups, no_relation=self.no_relation,
             byte_query=torch.stack([pick(query) for query in self.byte_query]),
             byte_source=shared(self.byte_source), byte_outside=shared(self.byte_outside),
+            program_workspace_bytes=self.program_workspace_bytes,
             soft=None if self.soft is None else [pick(s) for s in self.soft],
             canonical=None if self.canonical is None else torch.stack([pick(c) for c in self.canonical]),
             canonical_alias=None if self.canonical_alias is None else shared(self.canonical_alias),
