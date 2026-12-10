@@ -1,0 +1,175 @@
+{
+  "id": "H179-grassmann-optimized-backward-cost",
+  "created": "2026-12-10T00:00:00Z",
+  "status": "registered",
+  "claim": "The unchanged bidirectional, document-local Grassmann pair mean can be computed with torch.compile fusion or an exactly differentiated recomputing CUDA primitive at the requested workloads. This entry compares maintenance cost, cold compilation, forward/backward seconds and peak memory, and admits numerical/workload completion only; it does not approve production integration or training.",
+  "mechanism": "Exactly H178: z=W_red*u+b; p_ij(t,s)=z_ti*z_sj-z_tj*z_si; p_hat=p/max(norm(p),eps) independently for every valid signed offset. Average p_hat over partners that exist inside the same real document, project once with the shared affine map, apply sigmoid gate from concatenated [u;g], blend, LayerNorm/dropout, subtract u, then multiply by the output gate. Gate is active for cost. No new learned parameters, geometry, offsets, clipping rule or normalisation placement. Candidate1 compiles only the ordinary pair-mean primitive with fullgraph=True, dynamic=True and the Inductor backend: no graph-break fallback. Candidate2 is a purpose-built CUDA pair-mean autograd primitive which recomputes per-pair wedges and norms in backward and gathers the adjoints of both endpoint means into each token, avoiding atomic repeated-index scatter and saved six-offset coordinate operands. The rest of the operator is identical ordinary PyTorch. The fetched stock kernel remains rejected; it normalises after aggregation and misses the norm derivative.",
+  "exact_backward": "For canonical edge(t,s), take v=grad_feature[t]/n_t-grad_feature[s]/n_s. With q=p/max(norm(p),eps), the normalisation adjoint is (v-q*(q dot v))/norm(p) when norm(p)>=eps, and v/eps below epsilon. Then dL/dz_ti=sum_{j>i}grad_pij*z_sj-sum_{j<i}grad_pji*z_sj. Each token block gathers both endpoints, recomputes canonical wedges/norms and routes the opposite sign for reverse edges, without cross-token atomic accumulation. At norm=eps follow the selected clamp_min norm derivative. Explicit rounded multiply/subtract intrinsics and --fmad=false preserve eager wedge products. Compiler emulate_precision_casts=True disables Triton FP fusion, use_fast_math=False, and TF32 is disabled. Normalisation/reduction summation order may differ, with the registered float64 oracle unchanged and a stated operation-derived float32 summation bound.",
+  "sources": [
+    "Zhang Chong, Attention Is Not What You Need, arXiv:2512.19428v1, https://arxiv.org/html/2512.19428v1, sections3.2 and4.1.",
+    "Infatoshi/grassmann-flows, MIT, commit67efbc158ad823f7196f0696415f6e32b5e2e2fa: standalone v4 layer is the ordinary reference; stock CUDA is rejected by source inspection, not timed as an equivalent implementation.",
+    "H178 approved/amended registration9f887195269dfd80fe672c879f372c8af19a21ec and its actual completion-only SURVIVES decision. Original a707c922 failure and100-digit cancellation diagnosis remain preserved."
+  ],
+  "code_facts": [
+    "Pinned H178 corrected source ordinary forward: each positive-offset wedge is normalised before signed routing; its affine projection commutes with the nonempty mean and bias is suppressed for an empty set. All preceding weights retain the standalone layer's initialisation.",
+    "dre/layout.py:18-33 and48-93: packed rows have per-token document starts/ends; padding has end=t-1. Thus the positive pair(t,t+d) is real and document-local exactly when t+d<=doc_end[t], and signed CUDA reads use start[t]<=s<=end[t].",
+    "dre/encoder/streams.py:230-234,250-255: read is weighted per-stream RMSNorm; write is QX+gamma*b*delta. All eventual trained stream mixers are preserved. Zero Grassmann output is the silenced QX case, not trained-attention parity.",
+    ".agents/grassmann-optimized-probe.py ordinary_pairs: independently normalise each canonical positive-offset wedge before signed routing and actual-count division. check_layer_arm compares input and every parameter VJP to frozen H178; check_pair_arm includes rank32/two-row indexing, exact nonaxial float32 collinearity and both selected clamp-kink directions.",
+    ".agents/grassmann-pair-kernel.cu pair_backward combines both endpoint upstreams before the full normalisation derivative. Forward/backward evaluate the same canonical edge with separately rounded products and route its reverse negative. Current CUDA stream/device guard are used; every logical output is written including padding/no-partner tokens; float32 and float64 are supported without a CPU fallback.",
+    "Kernel execution tile256 is the fetched kernel's launch setting, not a model capacity. Shared storage is derived from r and r*(r-1)/2; CUDA architecture is derived from the actual device capability rather than the fetched sm80/sm90 settings."
+  ],
+  "prior_evidence": {
+    "raw": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/oracle-amendment/inputs/test-0/measurements.json",
+    "decision": "/home/christos/dre-scratch/experiments/H178-grassmann-encoder-cost/oracle-amendment/report-only-runner/H178-grassmann-encoder-cost/test-0/decision.json",
+    "measured": "GB10, torch2.14.1+cu130, float32, TF32off, width640. Ordinary Grassmann forward0.02995-0.03431s; forward+backward0.25962-0.26768s; allocated peak0.8654GiB, reserved0.96875GiB. Matched local attention forward+backward0.07562-0.07610s, allocated0.4548-0.4611GiB; summary attention0.10030-0.10767s,0.6005-0.6675GiB. All two target shapes crossed with both packing modes completed. GPU reservation29.073s. This is completion, not implementation approval.",
+    "diagnosis": "[INFERENCE] The much larger backward than forward cost is consistent with the repeated-coordinate gather's scatter-add adjoints. This is a hypothesis motivating fusion/recomputation, not a profile measurement.",
+    "precision_diagnostic": "/home/christos/dre-scratch/port/H178-oracle-diagnosis.log (SHA25681e07311907e508dd6137915dc4de47d87d8712a38d263070d1b3c81ba5c607c): preserves near-parallel cancellation evidence and independent100-digit derivative. The valid sub-epsilon parity fixture uses sqrt(eps/2)*e0 and sqrt(eps/2)*e1; strict1e-11 scaled-error tolerance is unchanged."
+  },
+  "candidates_compared": [
+    {
+      "name": "torch.compile pair-mean fusion (first choice if its measured gain is worth the cold compile)",
+      "expected_gain": "Automatic gradients and existing PyTorch compiler avoid permanent handwritten derivative maintenance; fusion may remove per-offset materialisations and launch overhead. No measured gain yet.",
+      "cost": "Compilation and graph specialisation may dominate a short job. Both forward and backward cold work, graph/backend counts, cache counters, setup peak and steady timings are recorded inside the20-minute deadline. fullgraph=True disallows a silently eager graph-break fallback.",
+      "effort": "Lowest maintained code cost: one compiled ordinary function. No new runtime package or shared environment changes. Prefer this over custom CUDA whenever the measured runtime and memory costs are comparable; no speed claim before evidence."
+    },
+    {
+      "name": "Purpose-built pair-mean kernel with recomputed exact backward",
+      "expected_gain": "[INFERENCE] Removes the repeated-coordinate scatter adjoints and saved per-offset tensors; per-token gathering of both endpoint adjoints should avoid atomic accumulation. Actual gain is measured, not assumed.",
+      "cost": "One isolated float32/float64 extension build, per-pair recomputation and additional numerical gradient checks. The cold build and all target timings count inside the same deadline. Memory must fit the owner's guards.",
+      "effort": "Higher maintenance: explicit CUDA derivative and stream/device/masking checks. Choose only if its measured benefit over compiler fusion justifies that cost."
+    },
+    {
+      "name": "Uncompiled ordinary PyTorch (control)",
+      "expected_gain": "Smallest maintenance, automatic gradients, H178 already proves workload completion.",
+      "cost": "Measured backward is3.4-3.5x local attention and2.4-2.7x summary attention. Re-measured here on identical inputs and weights beside both candidates, not assumed from historical times.",
+      "effort": "Existing source; retained as the exact reference, not a selectable production fallback."
+    }
+  ],
+  "signature": [
+    {
+      "metric": "stage:cost_admission_failures",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision": null,
+  "cost_probe": {
+    "probe_path": ".agents/grassmann-optimized-probe.py",
+    "probe_sha256": "1b3989d2e609690e9b188f257581069059b5d71a096d512970723254af031cdc",
+    "kernel_path": ".agents/grassmann-pair-kernel.cu",
+    "kernel_sha256": "d0855b5f86853f1c414b8dbb3dce39b0de5d64d1c70a9118077b303885918092",
+    "preparer_path": ".agents/prepare-grassmann-optimized.mjs",
+    "preparer_sha256": "11f356cc93d1aff8ce3dc4466e314d59a0d39b7152c16b92293792a736da1e59",
+    "base_probe_path": ".agents/grassmann-cost-probe-corrected.py",
+    "base_probe_sha256": "042c397329834dce2e3c1e7ae05e7f55d1f047f539bf1a2566b11249739d65df",
+    "work_directory": "/home/christos/dre-scratch/port/H179-optimized-runtime",
+    "python_environment": "/home/christos/dre-scratch/port/H179-optimized-runtime/venv",
+    "source_sha256": {
+      "dre/layout.py": "aac1fd07dbc854620320db23a3e41e6c66a68bc735d373baa2e98da6938fbc31",
+      "dre/encoder/attention.py": "2cd567f85d0c6cc4730988bc49b50919e65ffbdf8af3c5d1a35c35fd721ec133"
+    },
+    "settings": {
+      "width": 640,
+      "rank": 32,
+      "offsets": [
+        1,
+        2,
+        4,
+        8,
+        12,
+        16
+      ],
+      "plucker_epsilon": 1e-8,
+      "layer_norm_epsilon": 0.00001,
+      "dropout": 0.1,
+      "heads": 10,
+      "head_dim": 64,
+      "radius": 24,
+      "relay_slots": 16,
+      "seed": 0,
+      "samples": 5,
+      "warmup_shape": [
+        1,
+        32
+      ],
+      "shapes": [
+        [
+          16,
+          512
+        ],
+        [
+          2,
+          4096
+        ]
+      ],
+      "dtype": "float32"
+    },
+    "settings_sources": "Identical H178 workload/configuration: r32 and six offsets from paper sections3.2/4.1, epsilons/dropout/initialisation from pinned standalone reproduction, width640 from the trained encoder. Heads/radius/relay settings are retained solely to identify the H178 comparison, not new optimized-operator parameters. Five measured samples after one untimed warmup, seed0 and the small warmup are measurement choices, not model capacities.",
+    "preparation": "After independent approval and the committed ledger entry are mirrored to the dedicated remote checkout, transfer the three pinned new scratch sources and run the pinned preparer once. A new venv without pip reads existing torch dependencies through explicit PYTHONPATH; PYTHONDONTWRITEBYTECODE=1 prevents import caches in shared dre-venv; no installation or writes there. Isolated extension/Inductor/Triton caches; MAX_JOBS2 and compiler threads2. One1200s deadline starts before registration checks/setup/lock wait. Worker work, including all compilation and report ingestion, must finish within1170s, retaining30s for cleanup and a readable failure receipt. A separate-session lock owner outside the40GiB worker scope supervises the full named scope and confirms it empty before releasing the GPU lock; failure to confirm cleanup retains the lock and the outer supervisor returns INCOMPLETE. Persist start/phase/build/parity/cold-call/row receipts, fsynced worker logs and final reservation/attempt records. Stage runner output privately; an atomic admission.json after actual decision/hash verification is the only admissible publication. No prewarming, unregistered execution or automatic rerun.",
+    "resolved_command_after_registration": "ssh dgx-christos '/home/christos/dre-scratch/port/grassmann-bun-runtime/bun-linux-aarch64/bun /home/christos/dre-scratch/port/prepare-grassmann-optimized.mjs /home/christos/dre-scratch/experiments/grassmann-cost-registration/experiments/ledger/H179-grassmann-optimized-backward-cost.json /home/christos/dre-scratch/experiments/grassmann-cost-registration /home/christos/dre-scratch/port/dre-port-grassmannblock /home/christos/dre-scratch/port/grassmann-optimized-probe.py /home/christos/dre-scratch/port/grassmann-pair-kernel.cu /home/christos/dre-scratch/port/grassmann-cost-probe-corrected.py'"
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "title": "Matched optimized-backward numerical and cost comparison",
+      "purpose": "Compare plain, compiler-fused and exact-recomputed pair means at the same full-layer inputs/configuration. Completion/numerical admission only; no speed, implementation, extraction-quality or training verdict.",
+      "cost_basis": "One20-minute end-to-readable-result deadline includes registration checks, lock wait, isolated setup, extension build, compiler specialisations and first backward compilation, parity,12 target rows on joint success, cleanup and report-only runner/decide ingestion. No prewarming/build outside it. MemoryMax40G, no swap, CUDA allocation fraction0.3; at most2 compile jobs/threads. Preserve partial evidence. A concrete terminal candidate failure may be admitted as a failure-only joint comparison if eager and the other terminal candidate are fully evidenced; missing evidence/infrastructure/timeout produces no admissible decision.",
+      "oracle_contract": "Both candidates retain strict float64 value/VJP scaled-error tolerance1e-11 and gradchecks on packed above-epsilon pairs, a valid zero wedge and valid nonzero below-epsilon small-perpendicular pair. Explicitly verify reference norms inhabit each named branch. Add radial/tangential selected VJPs at norm=epsilon, never a central gradcheck across the kink. Add a two-row packed rank32 float32 fixture using all offsets, a singleton and padding, testing all496 coordinates and both endpoint VJPs; tolerance is gamma_n=(n*float32_eps)/(1-n*float32_eps), n=496+2*32+2*6, derived before measurement from reduction/operation widths. Add the identical-nonaxial float32 FMA witness x=1+2^-12, requiring exact eager zero features and below-clamp VJP. Same-grad-state exact document/padding isolation on every fixture. Full-layer float64 input and every parameter VJP, including projection bias, must match frozen H178. No aggregate normalisation surrogate, omitted norm derivative, swapped orientation, tolerance change after results or wrong stock kernel.",
+      "measurement_contract": "On joint success exactly12 target rows: three variants times shapes[16,512]/[2,4096] times two packing modes. Separate[1,32] warmup. Same exact source tensors/incoming gradients reused across variants; reset seed before each module for matching weights/dropout. Rotate order by workload. Eval forward and training forward+backward each have five finite positive synchronised samples, allocated/reserved peaks captured before validation and all source/parameter finite checks. Record first-call seconds and peaks separately for each arm/workload/mode, FX backend event counts and AOT/cache counters. Record extension build, compiler-wrapper construction, per-arm parity/setup wall seconds and setup peaks separately; these are not cold backward. If a candidate fails, preserve only real completed rows and its specific witness, never synthesize missing timings. Ratios are descriptive by shape/packing/mode. H178 attention values remain external context, not fabricated H179 measurements.",
+      "publication_contract": "Validate committed registration, source/environment/resource pins and raw evidence. Use one paired synthetic admission unit, gold=1, empty extraction counts. Require a verified successful eager control. Derive treatment failures from individually identified candidate obligations, never a shared failure list copied to both reports. A verified terminal candidate correctness or workload failure may produce a failure-only comparison with its witness and no invented samples; zero treatment failures requires every parity, compiler/build and target measurement obligation for both candidates. Missing evidence, failed control, compiler/build infrastructure error or timeout is INCOMPLETE with no admissible decision. Verify actual decision.json, entry/report/raw byte hashes, arm identities and expected verdict. SURVIVES means complete numerical/workload admission for both candidates only; KILLED identifies the failed joint admission, not failure of the other candidate or a speed verdict. Staged decisions are inadmissible without the atomically published admission.json matching their bytes and completed before the original deadline.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H179-grassmann-optimized-backward-cost/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "1b3989d2e609690e9b188f257581069059b5d71a096d512970723254af031cdc",
+          "model_sha256": "249c5736d12c860ea1d98dd4492e7614e7618e88d7848a59ceafe2a9870b4ed1"
+        },
+        "treatment": {
+          "evaluator_sha256": "1b3989d2e609690e9b188f257581069059b5d71a096d512970723254af031cdc",
+          "model_sha256": "8026a2341789802d03578a9c0b4dbeeb6aee8a1ce413691532a636f9240dfa66"
+        }
+      },
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "oracle_requirements": [
+        "Retain the registered float64 references, tolerance and smooth-branch gradchecks. Run both sides of each bitwise isolation comparison with identical dtype, strides, grad mode and requires_grad.",
+        "Before target timing, compare both candidates against eager on a small two-row packed rank-32 fixture with all registered offsets, a real singleton and padding. Exercise coordinates on both sides of index256; check signed routing, counts, values and both endpoint VJPs.",
+        "Include an isolated two-token float32 document with identical vectors(1+2^-12,1+2^-12,0,...), distinct endpoint upstreams and a nonzero wedge-coordinate upstream. Require the exact eager zero wedge/feature and the below-clamp eager VJP. Preserve separately rounded wedge products and canonical positive-edge sign routing in forward and backward.",
+        "Include a one-coordinate wedge whose reference norm equals epsilon. Compare radial and tangential VJPs to autograd selected clamp_min derivative; do not central-difference across the kink."
+      ],
+      "cost_attribution": "Enforce and record float32 with TF32 off. Retain the matched12-row joint-success roster, five synchronized steady samples, peaks before validation and per-workload ratios. Record synchronized first eval-forward and first training forward+backward seconds and allocated/reserved peaks separately from the five samples, identifying new FX specialization versus no new FX specialization with AOT/cache counters. Attribute extension build and compiler/parity setup separately; do not label backend callback time or whole-row wall time cold backward. Cost ratios are descriptive only.",
+      "failure_contract": "Keep one20-minute end-to-readable-result deadline including cleanup. Persist a started receipt before lock wait/build, current phase/arm/workload before blocking work, each completed parity case/build/cold call/measurement row, and fsynced stdout/stderr logs. A separate-session supervisor retains the GPU lock outside the worker memory scope; terminate and confirm the full named scope empty before lock release. Finalize failure/timeout outside the killed worker. If scope cleanup cannot be verified, retain the lock fail-closed and report INCOMPLETE within the original deadline. Stage runner output privately; only atomic final admission after actual decision/hash verification within the deadline is admissible. No automatic retry or GPU rerun."
+    }
+  ],
+  "confounders": [
+    "torch.compile may retain scatter-add work or require too many dtype/shape/gradient-mode specialisations to fit the deadline; partial compiled success is not a full-workload pass.",
+    "Handwritten backward has more maintenance and correctness risk. Exact per-pair normalisation, both endpoint adjoints, document resets, stream/device handling and float64 gradient checking are required before considering its speed.",
+    "Floating-point reduction order can differ, but eager wedge product rounding and canonical signed routing must be preserved. Float64 tolerance stays1e-11; rank32 float32 tolerance is operation-derived gamma_n before results, with an exact-zero/corresponding-VJP witness for the FMA branch failure. Kink VJPs use the selected clamp derivative, not a central finite difference.",
+    "Compilation caches are isolated and cold. Steady timings exclude the one untimed first call but cold setup/row wall time and actual graph counts are reported beside them.",
+    "This is operator-only random-tensor cost. It does not establish a full encoder's hardest-batch memory, trained-stream parity, quality, training stability or a speed gain worth maintaining the kernel.",
+    "All trained stream mixers remain unchanged at eventual cutover; zero Grassmann increments yield the silenced-attention starting point, not the original trained attention output. No production code is edited by this test.",
+    "Joint KILLED does not establish that the other candidate failed. Individual arm states and witnesses govern interpretation; compiler/build infrastructure errors and interrupted evidence are INCOMPLETE, not algorithm falsification."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent critic required revisions; revised artifacts address rounded canonical edges, parity, timing attribution and durable fail-closed publication. Cost-only, no production approval."
+  }
+}
