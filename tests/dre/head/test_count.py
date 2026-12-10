@@ -4,6 +4,7 @@ from dataclasses import replace
 import math
 from types import SimpleNamespace
 
+import pytest
 import torch
 from torch.func import functional_call
 
@@ -11,6 +12,7 @@ from dre.head.count import (CountContext, CountLawInput, CountNetwork, CountReco
                             count_scalars, count_target, state_measures)
 from dre.head.keep import GoldFact
 from dre.head.rules import opening_decision, slot_birth_plan
+from dre.testing.count_fit import fit_readout, supported_examples
 from dre.train.objective import covered_facts
 
 
@@ -125,3 +127,27 @@ def test_positive_clock_levels_do_not_become_the_zero_level_in_the_count_prior()
     mean, dispersion = model.document_count_prior([example.key])[0].tolist()
     expected = math.log(example.level) + math.log(mean / (dispersion + mean)) + math.log(dispersion + example.filled)
     torch.testing.assert_close(logs[0, 1], logs.new_tensor(expected), rtol=0, atol=1e-5)
+
+
+def test_count_fit_rejects_missing_covered_labels_even_if_the_canvas_can_only_return_zero():
+    model = network()
+    positive = dict(inputs=inputs(model), target=1, document=0, call=0, source="own")
+    exhausted = dict(inputs=inputs(model, slots=4), target=0, document=0, call=1, source="own")
+    with pytest.raises(ValueError, match="zero-count label with room left"):
+        supported_examples([positive])
+    with pytest.raises(ValueError, match="zero-count label with room left"):
+        supported_examples([positive, exhausted])
+
+
+def test_covered_label_fits_count_readout_without_changing_shared_document_memory():
+    torch.manual_seed(21)
+    model = network()
+    before = {name: value.clone() for name, value in model.document_memory.state_dict().items()}
+    example = dict(inputs=inputs(model, slots=3), target=0, document=0, call=1, source="own",
+                   previous=model.document_memory.initial(1, "cpu").detach())
+    # Snapshot 12400's Adam settings; only the readout is fitted.
+    settings = dict(learning_rate=.0002, beta_1=.9, beta_2=.999, epsilon=1e-8)
+    report = fit_readout(model, [example], settings, updates=1)
+    assert report["after"]["mean_nll"] < report["before"]["mean_nll"]
+    for name, value in model.document_memory.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
