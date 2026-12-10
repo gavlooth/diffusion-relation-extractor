@@ -1,0 +1,144 @@
+[
+  {
+    "id": "H173-partly-labelled-documents-keep-every-labelled-fact",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] stage:cost_admission_failures: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "3d0e8ee77f24ffb1a9e6fff5822cc11e3e503258d6fde43b772bcd8e10b5a5a3",
+    "n_documents": 1,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_admission_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 2,
+        "point_estimate": 2,
+        "ci95": [
+          2,
+          2
+        ],
+        "n_documents": 1,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "63e9d52a9ac6e8a29fd3cb45e19df524a4d93fe9",
+    "entry_sha256": "90a648bbfa880d682150f7b8b74e2be9c07ca1cf283ea4cb9cd197c8c9a9d63c",
+    "report_inventory": {
+      "control": {
+        "sha256": "99a8f9837d9ae32349abc9788f54e3ea4805b0a1f05f3de83712ce1f7627ff35",
+        "evaluator_sha256": "660b0db3740192eda57d830a0b5d90a99c0f5ad7f98abb0dd0aa7d834e8e3d8e",
+        "model_sha256": "5323042f903c907739d7f585f1eb4bb4981a1625ee928f8415b281b7d3ea114d",
+        "cohort_sha256": "3d0e8ee77f24ffb1a9e6fff5822cc11e3e503258d6fde43b772bcd8e10b5a5a3"
+      },
+      "treatment": {
+        "sha256": "f983d22171ee2591216555d36a58624e5d44719bca3d23a29e3d594175e830bd",
+        "evaluator_sha256": "93d15f9b57761321d70d1f8f4c60b4f8ca1121e4402935d49f866a18b8e50815",
+        "model_sha256": "5323042f903c907739d7f585f1eb4bb4981a1625ee928f8415b281b7d3ea114d",
+        "cohort_sha256": "3d0e8ee77f24ffb1a9e6fff5822cc11e3e503258d6fde43b772bcd8e10b5a5a3"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact/inputs/test-0/baseline.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact/inputs/test-0/candidate.json"
+    },
+    "decided_at": "2026-12-10T01:35:22.732Z"
+  },
+  {
+    "id": "H173-partly-labelled-documents-keep-every-labelled-fact",
+    "kind": "results",
+    "recorded": "2026-12-10",
+    "source_commits": {
+      "mechanism": "cb610d49"
+    },
+    "files": "dgx-christos:~/dre-scratch/experiments/H173-partly-labelled-documents-keep-every-labelled-fact (bin/prod_train sha256 93d15f9b…, run-test0.sh, scan/, inputs/test-0/)",
+    "test_0": {
+      "verdict": "KILLED",
+      "admission_failures": 2,
+      "scan": {
+        "documents": 11915447,
+        "shards": 26,
+        "scan_seconds": 704.8,
+        "partly_labelled_batches_equal_overall": true,
+        "note": "The partly labelled lists packed into the same two batches as the overall lists: every largest document in tokens, facts and candidate pairs is partly labelled."
+      },
+      "batches": {
+        "facts": {
+          "documents": 11,
+          "tokens": 8157,
+          "labelled_facts": 15922,
+          "largest_document_facts": 1809,
+          "sources": "SREDFM sv (9) and en (2)",
+          "present_build": {
+            "seconds": 48.11,
+            "peak_bytes": 28213865984,
+            "assigned_facts": 1695,
+            "shortfall": 14227,
+            "query_rows": 1695
+          },
+          "change": {
+            "seconds": 17.37,
+            "peak_bytes": 15885587456,
+            "partial_rows_over_capacity": 11,
+            "partial_placed_facts": 0,
+            "partial_appended_slots": 0,
+            "target_variables": 0,
+            "note": "Every row has more labelled facts than max_slots (256): by the entry each is reported and not trained on, so the update trains no content target on this batch."
+          }
+        },
+        "tokens": {
+          "documents": 2,
+          "tokens": 8143,
+          "labelled_facts": 2,
+          "present_build": {
+            "seconds": 23.56,
+            "peak_bytes": 28100936192,
+            "assigned_facts": 2,
+            "shortfall": 0
+          },
+          "change": {
+            "seconds": 23.48,
+            "peak_bytes": 28100936192,
+            "partial_placed_facts": 2,
+            "partial_appended_slots": 0
+          }
+        }
+      },
+      "hardest_update_seconds_spread": 22.93,
+      "reading": "The shortfall on partial rows is real and large on the hardest facts batch: 14,227 of 15,922 labelled facts got no content target with the present build. The registered rule cannot place them: the documents hold 1,332 to 1,809 labelled facts against a 256-slot ceiling, so all 11 rows are over capacity and the change stops training on them, which test 0 counts as two admission failures. On the tokens batch nothing was missing and the change costs nothing."
+    },
+    "tests": {
+      "passed": [
+        "partial_spares_are_marginalized_cpu",
+        "fully_labelled_rows_keep_their_scoring_frame_cpu",
+        "partial_forward_places_deleted_facts_without_model_births_cpu",
+        "partial_own_places_all_facts_after_early_stop_cpu",
+        "forward_survivors_beyond_max_slots_are_counted_not_failed_cpu",
+        "largest_documents_pack_under_the_loader_budget_cpu",
+        "keep_ filter: 30 of 32"
+      ],
+      "failed": [
+        "keep_trajectories_are_the_same_with_and_without_compacting_exposure_rows_cpu (fails since step 4 on the CPU backend; message not captured)"
+      ],
+      "not_finished": [
+        "keep_loss_skips_unknown_labels_and_reaches_only_the_keep_network_cpu (still running at the 55-minute limit on 4 cores at low priority)"
+      ]
+    }
+  }
+]
