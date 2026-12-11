@@ -233,7 +233,8 @@ def test_both_feedback_calls_record_the_key_and_whether_the_start_was_sampled():
     process.state = FieldState(values, supplied)
     with torch.no_grad():
         prepared = process.prepare_call()
-        frame = process.apply_openings(prepared)
+        process.apply_openings(prepared)
+        frame = process.content_frame()
         opening = frame.state.soft
         result = process.refine(frame, prepared)[0]
     assert opening.end_key[0, 0, 0] == 0
@@ -540,8 +541,9 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
         model.trajectory_stop.readout.output.bias.fill_(-1)
         process.step()
         prepared = process.prepare_call()
-        content = process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
+        process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
         assert process.state.soft is None
+        content = process.content_frame()
         without = model.denoise(process.encoded, FieldState(process.state.values, process.state.supplied),
                                 process.slots, process.legal)
     torch.testing.assert_close(content.hidden, without.hidden)

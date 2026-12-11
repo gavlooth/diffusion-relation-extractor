@@ -1,7 +1,7 @@
 """The objective of whole documents on a tiny joined model, one optimiser update, and the optimiser's
 groups and schedule beside the Rust run's own records."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 import io
 import json
@@ -388,7 +388,8 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
                     inputs = prepared.count_inputs[row]
                     target = count_target(missing, documents[row].fully_labelled, inputs.support())
                     process.count_history[row].append(CountRecord.capture(inputs, target))
-            content = process.apply_openings(prepared, retry_rows=exposed)
+            process.apply_openings(prepared, retry_rows=exposed)
+            content = process.content_frame()
             objective._record_revision(process.revision_examples, documents, facts, revision_paths,
                                        process.model.no_relation, rows)
             parked = [(process.generators[row], process.generators[row].get_state())
@@ -485,20 +486,33 @@ def test_complete_inventory_adds_only_scoring_slots_and_trains_their_fact_target
 
     def retain_slots(process, prepared, **kwargs):
         births = [replace(birth, newborn_count=0) for birth in prepared.births]
-        return apply_openings(process, replace(prepared, births=births), **kwargs)
+        apply_openings(process, replace(prepared, births=births), **kwargs)
 
     monkeypatch.setattr(objective.ReverseProcess, "apply_openings", retain_slots)
     denoise = found.denoise
-    frames = []
+    section = None
+    denoised = []
+    attached = []
+
+    @contextmanager
+    def profile(name):
+        nonlocal section
+        previous, section = section, name
+        try:
+            yield
+        finally:
+            section = previous
 
     def capture_frame(*args):
+        denoised.append(section)
         frame = denoise(*args)
-        frames.append(frame)
+        if section == "denoiser_content":
+            attached.append(frame.heads.relation_log_potential)
         return frame
 
     monkeypatch.setattr(found, "denoise", capture_frame)
     result = batch_objective(found, [document_with_inventory], Microbatch(((0,),), 8, 3, False),
-                             torch.randn(3, 4), options(float(own)), step=5, seed=19, pad_id=0)
+                             torch.randn(3, 4), options(float(own)), step=5, seed=19, pad_id=0, profile=profile)
     measured = result.metrics
     opened, placed = len(survivors), min(fact_count, 3)
     assert measured["pre_opening_slots"] == measured["post_opening_slots"] == [opened]
@@ -507,8 +521,9 @@ def test_complete_inventory_adds_only_scoring_slots_and_trains_their_fact_target
     assert measured["facts_beyond_slot_capacity"] == [fact_count - placed]
     assert measured["unplaced_facts_within_capacity"] == [0] and measured["empty_targets"] == [0]
     assert measured["forward_hidden_fields"] == (0 if own else 2)
-    attached = frames[-1].heads.relation_log_potential
-    gradient, = torch.autograd.grad(result.terms.content.sum(), attached)
+    assert "soft_feedback" not in denoised and denoised.count("denoiser_content") == 1
+    assert len(attached) == 1
+    gradient, = torch.autograd.grad(result.terms.content.sum(), attached[0])
     assert torch.isfinite(gradient[:, opened:placed]).all()
     assert (gradient[:, opened:placed].abs().sum(dim=-1) > 0).all()
 

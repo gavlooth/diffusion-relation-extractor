@@ -196,6 +196,7 @@ class ReverseProcess:
 
     @torch.no_grad()
     def apply_openings(self, prepared, *, soft_feedback=True, retry_rows=None):
+        """Apply revisions, soft feedback and new slots to the current state."""
         frame = prepared.frame
         self._grow_decision_memory(self.slots.slot_valid.shape[1])
         advancing = torch.tensor([not done and not birth.last for done, birth in zip(self.done, prepared.births, strict=True)],
@@ -282,6 +283,8 @@ class ReverseProcess:
         self.state = FieldState(next_values, fixed, soft)
         # Forward-corrupted rows and newborn slots share the same logical-slot memory.
         self._grow_decision_memory(width)
+
+    def content_frame(self):
         return self.model.denoise(self.encoded, self.state, self.slots, self.legal)
 
     def _proposal_queries(self, frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal):
@@ -455,4 +458,5 @@ class ReverseProcess:
     @torch.no_grad()
     def step(self):
         prepared = self.prepare_call()
-        return self.refine(self.apply_openings(prepared), prepared)
+        self.apply_openings(prepared)
+        return self.refine(self.content_frame(), prepared)

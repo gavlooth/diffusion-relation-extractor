@@ -136,8 +136,10 @@ def ordinary_call(process, prepared):
                                       for count, decision in zip(process.counts, prepared.decisions, strict=True)])
 
 
+@torch.no_grad()
 def run_call(process, prepared):
-    return process.refine(process.apply_openings(prepared), prepared)
+    process.apply_openings(prepared)
+    return process.refine(process.content_frame(), prepared)
 
 
 def _terminal_step(step):
