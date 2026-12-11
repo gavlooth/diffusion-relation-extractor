@@ -6,6 +6,9 @@ half-open entry ranges in relation, subject, object order.
 
 The kernel returns one validity bit per document followed by (leaf code,
 state, slot-local uniform index) for each field. EMPTY marks the slot with -1.
+An unrestricted keyed end integrates to one; any restricted end leaf already
+contains the mass at its fixed start key. Both use the same path kernel and
+uniform offsets. The value draw reads the end state after selecting its start.
 """
 
 import torch

@@ -5,7 +5,8 @@ Known-false tuple sets (training's checked negatives) are excluded by partitioni
 positive facts into disjoint rows (plan §A1.7): relations in no set; per group of relations with
 equal exclusions, subject pairs in no set; per group of subject pairs with equal excluded object
 pairs, object pairs outside those. Supplied mentions and per-slot pair lists constrain whole
-(start, end) pairs: one entry per allowed pair. No mass is formed as a difference.
+(start, end) pairs. Entries can group the start aliases of one key when they allow the same ends.
+No mass is formed as a difference.
 
 A row's positive mass at root `z` is (Σ relation entries)(Σ subject entries)(Σ object entries); an
 entry of a role is `B_e1(L_start + B_e2(L_end))` (edges 1, 2 subject; 3, 4 object). A document's
@@ -13,18 +14,21 @@ positive emission at the slot is the sum of its rows.
 
 Leaf specifications: `("plain",)` the field's own leaf; `("value", v)`; `("except", values)` the
 evidence's values outside `values`; `("point", p)`; `("set", points)`; `("except_points", points)`
-every legal (token, byte) of the evidence outside `points`.
+every legal (token, byte) outside `points`. A directed end carries `("key", key, end_spec)`;
+its inner spec may also be `("values", tokens)`, allowing every legal byte of those tokens.
 """
 
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 
 import torch
-
 from torch.utils.checkpoint import checkpoint
+
 from dre.circuit.evidence import RELATION, ChainEvidence, Hidden, Point, Points, Values
 from dre.circuit.log_space import NEG_INF, finite, log_product, log_sum, scatter_log_sum
 
 PLAIN = ("plain",)
+ROLE_FIELDS = ((1, 2), (3, 4))
 
 
 @dataclass
@@ -56,10 +60,28 @@ def endpoint_matches(value_evidence, point: Point) -> bool:
     return True
 
 
-def program_document(evidence: ChainEvidence, slot: int) -> bool:
-    """Whether one document needs a pair or exclusion program at this slot (`program_document`)."""
-    return (evidence.supplied_endpoint_mentions is not None or bool(evidence.absent_at(slot))
-            or any(evidence.endpoint_pairs(slot, role) is not None for role in range(2)))
+def end_event_spec(value_evidence) -> tuple:
+    """The end event to use when its leaf must be evaluated at a named start."""
+    if isinstance(value_evidence, Points):
+        return ("set", value_evidence.points)
+    if isinstance(value_evidence, Values):
+        return ("values", tuple(sorted(set(value_evidence.values))))
+    return PLAIN
+
+
+def _uses_keyed_ends(call) -> bool:
+    return getattr(call, "end_band", None) is not None
+
+
+def program_document(evidence: ChainEvidence, slot: int, *, call=None, document: int = 0) -> bool:
+    """Whether the positive event cannot use a single product of ordinary leaves."""
+    if (evidence.supplied_endpoint_mentions is not None or evidence.absent_at(slot)
+            or any(evidence.endpoint_pairs(slot, role) is not None for role in range(2))):
+        return True
+    return _uses_keyed_ends(call) and any(
+        not isinstance(evidence.fields[slot][end], Hidden) and call.held_start(evidence, document, slot, role) is None
+        for role, (_, end) in enumerate(ROLE_FIELDS)
+    )
 
 
 def exclusion_groups(sets):
@@ -90,9 +112,21 @@ def by_objects(subjects: dict) -> list[tuple[set, list]]:
 class _Rows:
     """Builder of one slot's rows and entries (`Rows`, `chain_partial.rs:412`)."""
 
-    def __init__(self, call, slot: int):
+    def __init__(self, call, slot: int, start_keys: dict, picked_document: int | None = None):
         self.call, self.slot = call, slot
         self.program = SlotProgram(slot)
+        self.keyed = _uses_keyed_ends(call)
+        self.start_keys = start_keys
+        self.picked_document = picked_document
+
+    def source_document(self, document: int) -> int:
+        return document if self.picked_document is None else self.picked_document
+
+    def point_keys(self, document: int) -> dict[Point, int]:
+        if document not in self.start_keys:
+            keys = self.call.key_points(self.source_document(document))
+            self.start_keys[document] = {point: key for key, points in keys.items() for point in points}
+        return self.start_keys[document]
 
     def row(self, document: int) -> int:
         self.program.row_documents.append(document)
@@ -102,9 +136,6 @@ class _Rows:
         self.program.entries[segment].append((row, start, end))
 
     def add(self, document: int, evidence: ChainEvidence) -> None:
-        if not program_document(evidence, self.slot):
-            self.program.plain_documents.append(document)
-            return
         self.program.documents.append(document)
         if evidence.absent_at(self.slot):
             self.avoiding(document, evidence)
@@ -125,7 +156,7 @@ class _Rows:
             mask.update(v for v in range(self.call.classes(field_index)) if v not in value_evidence.values)
         return ("except", tuple(sorted(mask)))
 
-    def endpoint_outside(self, evidence: ChainEvidence, field_index: int, excluded: set) -> tuple:
+    def endpoint_outside(self, evidence: ChainEvidence, field_index: int, excluded: AbstractSet[Point]) -> tuple:
         value_evidence = evidence.fields[self.slot][field_index]
         if isinstance(value_evidence, Points):
             return ("set", tuple(sorted({p for p in value_evidence.points if p not in excluded})))
@@ -136,10 +167,10 @@ class _Rows:
         tokens, bytes_ = self.call.classes(field_index), self.call.byte_source.shape[2]
         # The inactive class belongs only to the EMPTY branch; it has no byte aliases.
         points = {Point(t, b) for t in value_evidence.values if t < tokens for b in range(bytes_)}
-        return ("set", tuple(sorted(points - excluded)))
+        return ("set", tuple(sorted(points.difference(excluded))))
 
     def allowed_pair_endpoints(self, segment: int, evidence: ChainEvidence, pair) -> bool:
-        fields = (2 * segment - 1, 2 * segment)
+        fields = ROLE_FIELDS[segment - 1]
         tokens, bytes_ = self.call.classes(1), self.call.byte_source.shape[2]
         return all(point.token < tokens and point.byte < bytes_
                    and endpoint_matches(evidence.fields[self.slot][f], point) for f, point in zip(fields, pair))
@@ -150,31 +181,90 @@ class _Rows:
         return ((pairs is None or pair in pairs) and (supplied is None or pair in supplied)
                 and self.allowed_pair_endpoints(segment, evidence, pair))
 
+    def keyed_entries(self, segment: int, row: int, parts) -> None:
+        """Combine start aliases only when they have the same key and the same end event."""
+        groups = {}
+        for key, start, end in parts:
+            if end != ("set", ()):
+                groups.setdefault((key, end), []).append(start)
+        for (key, end), starts in groups.items():
+            first = ("point", starts[0]) if len(starts) == 1 else ("set", tuple(sorted(starts)))
+            self.entry(segment, row, first, ("key", key, end))
+
+    def listed_pairs(self, segment: int, row: int, document: int, pairs) -> None:
+        if not self.keyed:
+            for start, end in pairs:
+                self.entry(segment, row, ("point", start), ("point", end))
+            return
+        keys = self.point_keys(document)
+        ends = {}
+        for start, end in pairs:
+            if start in keys:
+                ends.setdefault(start, []).append(end)
+        self.keyed_entries(segment, row, (
+            (keys[start], start, ("point", points[0]) if len(points) == 1 else ("set", tuple(sorted(points))))
+            for start, points in ends.items()
+        ))
+
+    def start_times_end(
+        self, segment: int, row: int, document: int, evidence: ChainEvidence, excluded: AbstractSet[Point]
+    ) -> None:
+        """Starts outside `excluded`, all paired with the same end event."""
+        first, second = ROLE_FIELDS[segment - 1]
+        fields = evidence.fields[self.slot]
+        start, end = fields[first], fields[second]
+        if self.keyed:
+            if (not isinstance(end, Hidden) and self.call.held_start(
+                    evidence, self.source_document(document), self.slot, segment - 1) is None):
+                # The end restriction changes the mass differently at each raw start.
+                end_spec = end_event_spec(end)
+                if not end_spec[1] or (isinstance(end, Values)
+                                      and not any(0 <= t < self.call.classes(second) for t in end_spec[1])):
+                    return
+                keys = self.point_keys(document)
+                allowed = start.points if isinstance(start, Points) else keys
+                self.keyed_entries(segment, row, (
+                    (keys[p], p, end_spec)
+                    for p in allowed if p not in excluded and p in keys and endpoint_matches(start, p)
+                ))
+                return
+            # A hidden end integrates to one at undecided starts. When the evidence
+            # names one key, the ordinary end leaf already uses that key.
+            end_spec = PLAIN
+        else:
+            end_spec = self.endpoint_outside(evidence, second, set())
+        self.entry(segment, row, self.endpoint_outside(evidence, first, excluded), end_spec)
+
     def pairs_outside(self, segment: int, row: int, document: int, evidence: ChainEvidence, excluded: set) -> None:
         """The (start, end) pairs of `segment` the evidence allows outside `excluded` (`pairs_outside`)."""
-        fields = (2 * segment - 1, 2 * segment)
+        first, second = ROLE_FIELDS[segment - 1]
         role_pairs = evidence.endpoint_pairs(self.slot, segment - 1)
         supplied = evidence.supplied_endpoint_mentions
         mentions = role_pairs if role_pairs is not None else supplied
         if mentions is not None:
-            shared = set(role_pairs) if role_pairs is not None and supplied is not None else None
-            for pair in sorted(set(mentions)):
-                if pair not in excluded and (shared is None or pair in shared) \
-                        and self.allowed_pair_endpoints(segment, evidence, pair):
-                    self.entry(segment, row, ("point", pair[0]), ("point", pair[1]))
+            pairs = set(mentions)
+            if role_pairs is not None and supplied is not None:
+                pairs.intersection_update(supplied)
+            pairs.difference_update(excluded)
+            self.listed_pairs(segment, row, document, (
+                pair for pair in sorted(pairs) if self.allowed_pair_endpoints(segment, evidence, pair)
+            ))
             return
-        if not excluded:
-            self.entry(segment, row, self.endpoint_outside(evidence, fields[0], set()),
-                       self.endpoint_outside(evidence, fields[1], set()))
-            return
-        starts = sorted({pair[0] for pair in excluded})
-        self.entry(segment, row, self.endpoint_outside(evidence, fields[0], set(starts)),
-                   self.endpoint_outside(evidence, fields[1], set()))
-        for start in starts:
-            if not endpoint_matches(evidence.fields[self.slot][fields[0]], start):
-                continue
-            objects = {pair[1] for pair in excluded if pair[0] == start}
-            self.entry(segment, row, ("point", start), self.endpoint_outside(evidence, fields[1], objects))
+        keys = self.point_keys(document) if self.keyed and excluded else None
+        by_start = {}
+        for a, b in excluded:
+            if keys is None or a in keys:
+                by_start.setdefault(a, set()).add(b)
+        self.start_times_end(segment, row, document, evidence, by_start.keys())
+        remaining = (
+            (start, self.endpoint_outside(evidence, second, by_start[start]))
+            for start in sorted(by_start) if endpoint_matches(evidence.fields[self.slot][first], start)
+        )
+        if keys is not None:
+            self.keyed_entries(segment, row, ((keys[start], start, end) for start, end in remaining))
+        else:
+            for start, end in remaining:
+                self.entry(segment, row, ("point", start), end)
 
     def avoiding(self, document: int, evidence: ChainEvidence) -> None:
         """The slot outside the union of the document's known-false sets (`avoiding`)."""
@@ -198,33 +288,34 @@ class _Rows:
                 row = self.row(document)
                 for relation in relations:
                     self.entry(0, row, ("value", relation), ("value", relation))
-                for start, end in pairs:
-                    self.entry(1, row, ("point", start), ("point", end))
+                self.listed_pairs(1, row, document, pairs)
                 self.pairs_outside(2, row, document, evidence, objects)
 
 
 def slot_programs(call, evidence: list[ChainEvidence]) -> list[SlotProgram | None]:
     """The program of every slot where some document needs one (`slot_programs`)."""
     programs = []
+    start_keys = {}
     for slot in range(call.slots):
-        if not any(slot < call.counts[d] and program_document(evidence[d], slot) for d in range(call.documents)):
-            programs.append(None)
-            continue
-        rows = _Rows(call, slot)
-        for document, document_evidence in enumerate(evidence):
-            if slot < call.counts[document]:
-                rows.add(document, document_evidence)
-            else:
-                rows.program.plain_documents.append(document)
-        programs.append(rows.program)
+        rows = None
+        for document, own in enumerate(evidence):
+            if slot >= call.counts[document] or not program_document(own, slot, call=call, document=document):
+                if rows is not None:
+                    rows.program.plain_documents.append(document)
+                continue
+            if rows is None:
+                rows = _Rows(call, slot, start_keys)
+                rows.program.plain_documents.extend(range(document))
+            rows.add(document, own)
+        programs.append(rows.program if rows is not None else None)
     return programs
 
 
-def picked_program(call, evidence: ChainEvidence) -> SlotProgram | None:
-    """Compile one projected slot before sizing its query batch."""
-    if not program_document(evidence, 0):
+def picked_program(call, evidence: ChainEvidence, document: int = 0) -> SlotProgram | None:
+    """Compile projected slot zero using the source document's keys before sizing the batch."""
+    if not program_document(evidence, 0, call=call, document=document):
         return None
-    builder = _Rows(call, 0)
+    builder = _Rows(call, 0, {}, picked_document=document)
     builder.add(0, evidence)
     return builder.program
 
@@ -243,6 +334,22 @@ def join_picked_programs(parts: list[SlotProgram | None]) -> SlotProgram | None:
         for out, entries in zip(combined.entries, part.entries):
             out.extend((offset + row, a, b) for row, a, b in entries)
     return combined
+
+
+def _key_request(document, slot, role, spec):
+    return (document, slot, role, spec[1], spec[2])
+
+
+def keyed_demands(call, programs) -> list[tuple]:
+    """Unique explicit end requests, in entry order, before evaluating any partitions."""
+    if not _uses_keyed_ends(call):
+        return []
+    return list(dict.fromkeys(
+        _key_request(program.row_documents[row], program.slot, role, end)
+        for program in programs if program is not None
+        for role, entries in enumerate(program.entries[1:])
+        for row, _, end in entries if end[0] == "key"
+    ))
 
 
 def _in_order(parts: list[tuple[list[int], torch.Tensor]], count: int) -> torch.Tensor:
@@ -280,10 +387,13 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     groups: dict[str, list[int]] = {}
     for i, (_, _, spec) in enumerate(specs):
         groups.setdefault(spec[0], []).append(i)
-    documents, slots = torch.tensor([(d, q) for d, q, _ in specs], dtype=torch.long, device=device).unbind(1)
+    keyed = groups.pop("key", None)
+    if keyed:
+        role = (field_index - 2) // 2
+        requests = [_key_request(d, q, role, spec) for d, q, spec in (specs[i] for i in keyed)]
+        parts.append((keyed, banks[2].keyed.leaves(requests)))
     for kind, at in groups.items():
-        picked = torch.tensor(at, dtype=torch.long, device=device)
-        d, q = documents[picked], slots[picked]
+        d, q = torch.tensor([(specs[i][0], specs[i][1]) for i in at], dtype=torch.long, device=device).unbind(1)
         if kind == "plain":
             rows = leaves[field_index][d, q]
         elif kind == "value":
@@ -337,9 +447,6 @@ def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     unique, inverse = _unique(specs)
     rows = _leaf_rows(call, banks, leaves, field_index, unique)
     return rows[torch.tensor(inverse, dtype=torch.long, device=call.device)]
-
-
-ROLE_FIELDS = ((1, 2), (3, 4))
 
 
 @dataclass
@@ -449,7 +556,7 @@ def program_bytes(call, program: SlotProgram) -> int:
     entries = sum(map(len, program.entries))
     sparse = sum(
         len(spec[1]) if spec[0] in ("set", "except_points") else 1 if spec[0] == "point" else 0
-        for segment in program.entries[1:] for _, a, b in segment for spec in (a, b)
+        for segment in program.entries[1:] for _, a, b in segment for spec in (a, b[2] if b[0] == "key" else b)
     )
     point = point_bytes(call)
     # Grouped products, gates, states, and full-width token reductions for complement entries.

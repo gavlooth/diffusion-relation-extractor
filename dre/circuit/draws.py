@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import torch
 
+from dre.circuit import programs
 from dre.circuit.evidence import RELATION, Point, Points
 from dre.circuit.log_space import NEG_INF, finite
 
@@ -62,12 +63,14 @@ def _draw_plan(pass_):
     and the number of uniforms it consumes (0 for a fixed leaf, otherwise 1 or 2).
     """
     call = pass_.call
+    keyed = call.end_band is not None
     cells = [0, 0, 1, 2, 2, 2, 2] * (call.documents * call.slots)
     spec_ids = {_PLAIN: 0}
     specs = [_PLAIN]
 
     def code(spec, field):
-        size = 0 if spec[0] in ("point", "token") else 1 if field == RELATION else 2
+        kind = spec[2][0] if spec[0] == "key" else spec[0]
+        size = 0 if kind in ("point", "token") else 1 if field == RELATION else 2
         index = spec_ids.get(spec)
         if index is None:
             index = spec_ids[spec] = len(specs)
@@ -79,7 +82,9 @@ def _draw_plan(pass_):
         for q, fields in enumerate(evidence.fields[:count]):
             at = base + q * 7
             for f, value in enumerate(fields[1:], 1):
-                if isinstance(value, Points):
+                if keyed and f in (2, 4):
+                    cells[at + 2 + f] = code(programs.end_event_spec(value), f)
+                elif isinstance(value, Points):
                     cells[at + 2 + f] = code(("aliases", value.points, False), f)
 
     row_ranges = []
@@ -106,7 +111,13 @@ def _draw_plan(pass_):
                     first, second = segment[entry][1:]
                     flat.append(code(_spec(first), 0 if k == 0 else col - 1))
                     if k:
-                        flat.append(code(_spec(second), col))
+                        if keyed:
+                            if second == programs.PLAIN:
+                                d = program.row_documents[row]
+                                second = programs.end_event_spec(pass_.evidence[d].fields[q][col])
+                        else:
+                            second = _spec(second)
+                        flat.append(code(second, col))
                     entry += 1
                 row_ranges[dest + 1] = len(flat) // width
     return cells, row_ranges, entries, specs
@@ -215,7 +226,7 @@ def _cuda_paths(pass_, uniforms, cells, rows, entries):
 
 @torch.no_grad()
 def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
-    """Draw the latent paths in order, then all selected values of each field together."""
+    """Draw the latent paths, then values; each keyed end uses its sampled start and end state."""
     call = pass_.call
     if len(uniforms) != call.documents:
         raise ValueError("one uniform stream per document")
@@ -251,8 +262,11 @@ def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
 
 def _draw_values(call, banks, events, pending):
     """Evaluate the selected values on device and return every field in one copy."""
-    fields = [_field_values(call, bank, event, field, entries)
-              for field, (bank, event, entries) in enumerate(zip(banks, events, pending))]
+    keyed = banks[2].keyed
+    fields = [None if keyed is not None and f in (2, 4) else _field_values(call, bank, event, f, entries)
+              for f, (bank, event, entries) in enumerate(zip(banks, events, pending))]
+    if keyed is not None:
+        fields[2], fields[4] = _keyed_end_values(call, keyed, pending, fields)
     batches = [values for _, _, values in fields if values is not None]
     if batches:
         values = iter(torch.cat(batches).cpu().tolist() if len(batches) > 1 else batches[0].cpu().tolist())
@@ -263,6 +277,73 @@ def _draw_values(call, banks, events, pending):
                     raise ValueError("a draw from an impossible event")
                 points[i] = Point(token, byte)
     return [points for points, _, _ in fields]
+
+
+def _point_tensor(device, field):
+    points, variable, drawn = field
+    if len(variable) == len(points):
+        return drawn
+    coords = torch.tensor([(p.token, p.byte) if p is not None else (0, 0) for p in points], device=device)
+    if variable:
+        coords[torch.tensor(variable, device=device)] = drawn.long()
+    return coords
+
+
+def _keyed_end_inputs(call, entries, starts):
+    """Keep fixed values out of the batched draw while preserving each uniform."""
+    result, variable, specs = [], [], []
+    for i, (_, _, _, raw, _) in enumerate(entries):
+        spec = raw[2] if raw[0] == "key" else raw
+        if spec[0] == "point":
+            result.append(spec[1])
+        elif spec[0] == "set" and len(spec[1]) == 1:
+            result.append(spec[1][0])
+        else:
+            result.append(None)
+            variable.append(i)
+            specs.append(spec)
+    if not variable:
+        return result, variable, specs, None
+
+    device = call.device
+    chosen = [entries[i] for i in variable]
+    d, q, state = torch.tensor([entry[:3] for entry in chosen], device=device).unbind(1)
+    uniform = torch.tensor([entry[4] for entry in chosen], dtype=torch.float64, device=device)
+    start_points = _point_tensor(device, starts)
+    if len(variable) != len(entries):
+        start_points = start_points[torch.tensor(variable, device=device)]
+    token, byte = start_points.unbind(1)
+    key = call.canonical_alias[d, token.clamp_min(0), byte.clamp_min(0)].masked_fill((token < 0) | (byte < 0), -1)
+    return result, variable, specs, (torch.stack((d, q, state, key), -1), uniform)
+
+
+def _keyed_end_values(call, keyed, pending, fields):
+    parts = [_keyed_end_inputs(call, pending[end], fields[end - 1]) for end in (2, 4)]
+    counts = [len(indices) for _, indices, _, _ in parts]
+    batches = [batch for _, _, _, batch in parts if batch is not None]
+    if not batches:
+        return [(result, variable, None) for result, variable, _, _ in parts]
+    coordinates, uniform = batches[0] if len(batches) == 1 else (torch.cat(x) for x in zip(*batches, strict=True))
+    d, q, state, key = coordinates.unbind(1)
+    specs = [spec for _, _, restrictions, _ in parts for spec in restrictions]
+    device = call.device
+
+    # Live alias and FP64 token-CDF scratch, plus the operator's token/byte rows.
+    tokens, bytes_ = call.byte_source.shape[-2:]
+    row_bytes = 8 * (4 * tokens * bytes_ + 2 * tokens)
+    per_tile = max(1, call.program_workspace() // row_bytes)
+    drawn = torch.empty((len(specs), 2), dtype=torch.long, device=device)
+    for begin in range(0, len(specs), per_tile):
+        stop = min(begin + per_tile, len(specs))
+        at = slice(begin, stop)
+        subjects = max(0, min(stop, counts[0]) - begin)
+        rows = keyed.draw_rows(d[at], q[at], subjects, key[at], specs[at], state[at])
+        token = categorical(torch.logsumexp(rows.double(), -1), uniform[at, 0]).long()
+        byte = (categorical(rows[torch.arange(len(token), device=device), token.clamp_min(0)], uniform[at, 1])
+                if bytes_ > 1 else torch.zeros_like(token))
+        drawn[at, 0], drawn[at, 1] = token, byte
+    return [(result, indices, values if len(indices) else None)
+            for (result, indices, _, _), values in zip(parts, drawn.split(counts), strict=True)]
 
 
 def _field_values(call, bank, event, field, entries):

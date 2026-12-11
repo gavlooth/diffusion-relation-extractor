@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from dre.data.loader import initial_state, training_shards
+from dre.model import AVERAGED_SPAN_PARAMETERS, KEEP_SCORE_WEIGHT
 from dre.train import run, validation
 from dre.train.optimizer import FlowUpdate
 from test_batch import Tokenizer, document, model, trainer
@@ -166,6 +167,35 @@ def test_native_resume_upgrades_a_saved_five_field_keep_once(training, tmp_path)
     saved = latest.read_bytes()
     run.main(args)
     assert latest.read_bytes() == saved
+
+
+def test_native_resume_migrates_keyed_end_weights_and_adamw_by_name():
+    source_model, target_model = model(), model()
+    before = torch.nn.Module()
+    for name in sorted(AVERAGED_SPAN_PARAMETERS):
+        before.register_parameter(name.rsplit(".", 1)[-1], torch.nn.Parameter(torch.ones(2)))
+    source_model.span_band = before
+    wide = source_model.keep.widen_first[1]
+    source_model.keep.widen_first[1] = torch.nn.Linear(wide.in_features - 2, wide.out_features)
+    source, target = trainer(source_model, own=0), trainer(target_model, own=0)
+    kept = "keep.decision_output.bias"
+    old_parameters, new_parameters = map(lambda found: dict(found.named_parameters()), (source_model, target_model))
+    for name in AVERAGED_SPAN_PARAMETERS | {KEEP_SCORE_WEIGHT, kept}:
+        old_parameters[name].grad = torch.ones_like(old_parameters[name])
+    source.neural.step()
+    target.restore(source.snapshot({}))
+    assert target.checkpoint_upgrade["adamw"] == {
+        "fresh": sorted([KEEP_SCORE_WEIGHT, "span_band.tail"]),
+        "retired": sorted(AVERAGED_SPAN_PARAMETERS | {KEEP_SCORE_WEIGHT}),
+        "retained": {kept: kept},
+    }
+    inputs = new_parameters[KEEP_SCORE_WEIGHT].detach()
+    torch.testing.assert_close(inputs[:, :-2], old_parameters[KEEP_SCORE_WEIGHT].detach())
+    assert not inputs[:, -2:].count_nonzero() and not new_parameters["span_band.tail"].count_nonzero()
+    for name in (KEEP_SCORE_WEIGHT, "span_band.tail"):
+        assert new_parameters[name] not in target.neural.state
+    for key, value in source.neural.state[old_parameters[kept]].items():
+        torch.testing.assert_close(target.neural.state[new_parameters[kept]][key], value)
 
 
 @pytest.mark.parametrize("stop", ["file", "signal"])

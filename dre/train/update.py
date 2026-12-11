@@ -22,8 +22,8 @@ from dre.data.packing import plan_training_batch
 from dre.head.relation import definition_batch
 from dre.layout import BatchLayout
 from dre.train.objective import batch_objective
-from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, neural_optimizer,
-                                 restore_adamw_with_fresh_entries, schedule_end, set_learning_rates)
+from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, migrate_adamw,
+                                 neural_optimizer, schedule_end, set_learning_rates)
 
 
 class Timings:
@@ -274,17 +274,25 @@ class Trainer:
             raise ValueError("the training snapshot was written under another configuration")
         if snapshot["schedule_end"] != self.schedule.end or snapshot["seed"] != self.seed:
             raise ValueError("the training snapshot was written under another schedule or seed")
-        fresh = self.model.load_checkpoint_weights(snapshot["model"])
+        old_parameters = snapshot["model"]
+        fresh = set(self.model.load_checkpoint_weights(old_parameters))
         circuit = snapshot["circuit_optimizer"]
-        self.keep_upgrade = None
+        self.checkpoint_upgrade = None
         if fresh:
-            adamw = restore_adamw_with_fresh_entries(self.model, self.neural, snapshot, fresh)
-            reason = "subject and object pointer pairs now each share one keep decision"
-            self.keep_upgrade = dict(source_step=snapshot["next_step"], warm_started=list(fresh), adamw=adamw,
-                                     reset_reason=reason,
-                                     circuit=dict(completed="retained", pending="reset", reason=reason))
+            warm_started = fresh & old_parameters.keys()
+            removed = old_parameters.keys() - self.model.state_dict().keys()
+            retired = removed | warm_started
+            retained = {name: name for name in old_parameters if name not in retired}
+            adamw = migrate_adamw(self.model, self.neural, snapshot, retained, retired, fresh,
+                                  retain_group_options=True)
+            reason = ("end leaves now condition on a canonical start and keep uses the role-pair law"
+                      if removed else "subject and object pointer pairs now each share one keep decision")
+            self.checkpoint_upgrade = dict(
+                source_step=snapshot["next_step"], retained=retained, retired=sorted(retired), fresh=sorted(fresh),
+                warm_started=sorted(warm_started), adamw=adamw, reset_reason=reason,
+                circuit=dict(completed="retained", pending="reset", reason=reason))
             if "migration" in snapshot:
-                self.keep_upgrade["previous"] = snapshot["migration"]
+                self.checkpoint_upgrade["previous"] = snapshot["migration"]
             circuit = dict(circuit, pending=None)
         else:
             self.neural.load_state_dict(snapshot["neural_optimizer"])

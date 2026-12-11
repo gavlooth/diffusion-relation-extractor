@@ -7,13 +7,11 @@ absolute and relative maxima are printed for each named score and all three reco
 import json
 
 import torch
-import torch.nn.functional as functional
 from safetensors.torch import load_file
 
 from dre.circuit.circuit import ChainDocument, source_indices
 from dre.head.pointer import PointerHead
 from dre.head.relation import GateScores, RelationScores
-from dre.head.span import SpanBand, banded_span_bias
 from dre.layout import BatchLayout
 from dre.testing.reference import reference_dir, weights
 
@@ -51,9 +49,7 @@ def report() -> list[str]:
     relation.load_rust(weights("denoiser.relation_head."))
     gates = GateScores(hidden, config["denoiser"]["gate_groups"])
     gates.load_rust(weights("denoiser.gate_head."))
-    span_band = SpanBand()
-    span_band.load_rust(weights("denoiser."))
-    relation, gates, span_band = (module.double().eval() for module in (relation, gates, span_band))
+    relation, gates = (module.double().eval() for module in (relation, gates))
     lines = []
     for call in ("call0", "call12", "call25"):
         recorded = load_file(root / "cases" / "head" / f"{call}.safetensors")
@@ -82,11 +78,12 @@ def report() -> list[str]:
         pointer.load_rust(weights("denoiser.pointer_head."))
         pointer = pointer.double().eval()
         with torch.no_grad():
-            token, byte_query, byte_source, _, outside = pointer(
+            token, byte_query, byte_source, _, _ = pointer(
                 inputs["output.head_norm"].double(), inputs["input.context.h_final"].double(), layout, slot_document,
                 start_embeddings, start_revealed, token_revealed, byte_outside, priors)
             for field in range(4):
-                lines.append(_line(call, f"pointer token before band {field}", token[field], inputs[f"output.pointer_token_before_band.{field}"].double()))
+                lines.append(_line(call, f"base pointer token {field}", token[field],
+                                   inputs[f"output.pointer_token_before_band.{field}"].double()))
                 lines.append(_line(call, f"pointer byte query {field}", byte_query[field], inputs[f"output.pointer_byte_queries.{field}"].double()))
                 lines.append(_line(call, f"circuit byte query {field}", _circuit_slots(byte_query[field], circuit_settings),
                                    reference[f"byte.query.{field}"].double()))
@@ -104,26 +101,6 @@ def report() -> list[str]:
             transition, initial = gates(inputs["output.head_norm"].double())
             lines.append(_line(call, "transition log gates", transition, inputs["output.transition_log_gates"].double()))
             lines.append(_line(call, "initial log gates", initial, inputs["output.initial_log_gates"].double()))
-            starts = []
-            for role, field in enumerate((0, 2)):
-                predicted = functional.log_softmax(token[field], -1).masked_fill((slot_document < 0).unsqueeze(-1), float("-inf"))
-                fixed = start_revealed[role].eq(1).expand_as(predicted)
-                starts.append(torch.where(fixed, token_revealed[role].log(), predicted))
-            missing = slot_document < 0
-            legal_ends = (~outside[..., :-1]) & (~missing.unsqueeze(-1))
-            band = inputs["input.span_band"].double()
-            endpoints = list(token)
-            for role, end_field in enumerate((1, 3)):
-                bias = span_band.end_bias(role, starts[role], band, legal_ends)
-                final = (token[end_field] + bias).masked_fill(outside, float("-inf"))
-                endpoints[end_field] = final.masked_fill(missing.unsqueeze(-1), 0.0)
-            for field, final in enumerate(endpoints):
-                lines.append(_line(call, f"endpoint potential {field}", final,
-                                   inputs[f"output.endpoint_log_potential.{field}"].double()))
-                lines.append(_line(call, f"circuit upstream endpoint {field}", final,
-                                   reference[f"upstream.endpoint_log_potential.{field}"].double()))
-                lines.append(_line(call, f"circuit endpoint potential {field}", _circuit_slots(final, circuit_settings),
-                                   reference[f"potential.{field + 1}"].double()))
     return lines
 
 

@@ -111,7 +111,7 @@ def migrate(trainer, old, overlays, initialized, plan):
         raise ValueError("migration must record why unfinished circuit flow is reset")
     warm_start = model.checkpoint_keep_upgrade(old_parameters)
     if not warm_start.keys() <= retired & fresh:
-        raise ValueError("the pointer-pair keep migration must retire and refresh all three keep tensors")
+        raise ValueError("the pointer-pair keep migration must retire and refresh its changed tensors")
     with torch.no_grad():
         for source, target in kept.items():
             parameters[target].copy_(old_parameters[source])
@@ -191,8 +191,8 @@ def train(args, stopped):
     upgraded = False
     if resuming:
         loader_state = trainer.restore(state)
-        if trainer.keep_upgrade is not None:
-            migration = trainer.keep_upgrade
+        if trainer.checkpoint_upgrade is not None:
+            migration = trainer.checkpoint_upgrade
             upgraded = True
             print(json.dumps(dict(kind="migration", **migration), separators=(",", ":")), flush=True)
     elif old is not None:

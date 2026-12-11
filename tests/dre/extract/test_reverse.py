@@ -156,7 +156,7 @@ def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_p
     assert (process.state.values[0, 0, 1:3] >= 0).all()
 
 
-def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unchanged():
+def test_hidden_fields_read_circuit_feedback_and_source_banks_stay_unchanged():
     model, process = small_process()
     process.max_calls = 3
     frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final)]
@@ -225,6 +225,24 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
                                    getattr(reference.state.soft, item.name), atol=0, rtol=0)
 
 
+def test_both_feedback_calls_record_the_key_and_whether_the_start_was_sampled():
+    model, process = small_process(7)
+    process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
+    values = torch.tensor([[[1, 0, -1, -1, -1]]])
+    supplied = torch.tensor([[[True, True, False, False, False]]])
+    process.state = FieldState(values, supplied)
+    with torch.no_grad():
+        prepared = process.prepare_call()
+        frame = process.apply_openings(prepared)
+        opening = frame.state.soft
+        result = process.refine(frame, prepared)[0]
+    assert opening.end_key[0, 0, 0] == 0
+    assert opening.end_key[0, 0, 1] >= 0
+    assert opening.end_estimated[0, 0].tolist() == [False, True]
+    assert process.state.soft.end_key[0, 0].tolist() == result.drawn[0][1::2]
+    assert process.state.soft.end_estimated[0, 0].tolist() == [False, True]
+
+
 def test_each_output_score_is_the_same_circuits_exact_fact_probability():
     model, process = small_process(7)
     process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
@@ -236,7 +254,7 @@ def test_each_output_score_is_the_same_circuits_exact_fact_probability():
         process.accepted_revisions = [0]
         frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
         result = process.refine(frame, prepared)[0]
-        pass_ = frame.field_laws()[0]
+        pass_ = condition_pass(frame.circuit, frame.evidence())
         target = [Values((result.drawn[0][0],)), *frame.evidence()[0].fields[0][1:]]
         query = SlotQuery(0, target, frame.evidence()[0].fields[0])
         log = slot_queries(pass_, [[query]]).log_evidence[0] - pass_.forward.log_evidence[0]
@@ -310,12 +328,18 @@ def test_proposed_draws_and_linked_answer_ignore_native_annotations():
     from dre.extract.readout import SolverLimits, score
     from dre.extract.run import source_projector
 
-    torch.manual_seed(111)  # a tiny model that emits one fact matching the native label, so every check below bites
+    torch.manual_seed(111)
     config = _readout_config()
     config["guidance"]["readout_trajectories"] = 1
     ontology = Ontology(config)
     model = RelationExtractor(config).eval()
-    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, seed=4), torch.randn(3, 4))
+    model.count.count_prior_sources[:, 0].fill_(4.)
+    model.trajectory_stop.readout.output.bias.fill_(-1.)
+    model.relation.projection.weight.zero_()
+    model.relation.projection.bias[0] = 100.
+    relations = torch.zeros(3, 4)
+    relations[2, 0] = 1.
+    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, seed=4), relations)
     blank = dict(id="same", text="abcd", source="redocred", language="en")
 
     def span(start, end):
@@ -324,12 +348,19 @@ def test_proposed_draws_and_linked_answer_ignore_native_annotations():
     def entity(i, mention, type_):
         return dict(id=i, mentions=[span(*mention)], entity_type=type_)
 
-    original = dict(blank, entities=[entity(0, (0, 1), "person"), entity(1, (1, 3), "place")],
-                    relations=[dict(subject=0, object=1, label="redocred:P17", evidence=[span(0, 2)], metadata=None)])
-    changed = dict(blank, entities=[entity(0, (1, 2), "organization"), entity(1, (0, 4), "person")],
-                   relations=[dict(subject=1, object=0, label="redocred:P27", evidence=[span(2, 4)], metadata=None)])
     extract = lambda record: next(engine.extract_documents([record], projector=source_projector(
         model, ontology, SolverLimits(4, 16, 16), "proposed_entities")))
+    unlabelled = extract(dict(blank, entities=[], relations=[]))
+    emitted = unlabelled.project([t.last for t in unlabelled.trajectories]).result.output["relations"]
+    fact = emitted[0]
+    mentions = [tuple(fact[f"{role}_span"][key] for key in ("start_byte", "end_byte"))
+                for role in ("subject", "object")]
+    entities = list(dict.fromkeys(mentions))
+    original = dict(blank, entities=[entity(i, mention, "person") for i, mention in enumerate(entities)],
+                    relations=[dict(subject=entities.index(mentions[0]), object=entities.index(mentions[1]),
+                                    label=fact["predicate_id"], evidence=[span(0, 2)], metadata=None)])
+    changed = dict(blank, entities=[entity(0, (1, 2), "organization"), entity(1, (0, 4), "person")],
+                   relations=[dict(subject=1, object=0, label="redocred:P27", evidence=[span(2, 4)], metadata=None)])
     first, second = extract(original), extract(changed)
     assert first.supplied_mentions is second.supplied_mentions is None
     assert any(step.drawn for t in first.trajectories for step in t.steps)
@@ -510,8 +541,7 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
         process.step()
         prepared = process.prepare_call()
         content = process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
-        assert not process.state.soft.present.any()
-        assert not process.state.soft.entropy.any()
+        assert process.state.soft is None
         without = model.denoise(process.encoded, FieldState(process.state.values, process.state.supplied),
                                 process.slots, process.legal)
     torch.testing.assert_close(content.hidden, without.hidden)
@@ -549,6 +579,7 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
     expected.update("denoiser.field_query." + name for name in model.denoiser.field_query.new_parameter_names())
     expected.update("same_entity_linker." + name for name in model.same_entity_linker.new_parameter_names())
     expected.update("count." + name for name in model.count.new_parameter_names())
+    expected.add("span_band.tail")
     assert set(report.initialized) == expected
     assert all(not parameters[name].count_nonzero() for name in expected if name.endswith(".output_gate"))
     assert "".join(kind.letter for kind in model.encoder.backbone.schedule) == "GWNKFKFGWFKFGWNKFKGGWNKFKGFGWF"

@@ -12,8 +12,8 @@ logits it gives
   a token, 0 at NONE and padding (`SpanPriorOutput::token_priors`); each endpoint field takes its own learned
   positive multiple of one of them (`RelationExtractor::source_token_priors`).
 
-`banded_span_bias` (`span_band.rs`, H157) turns a slot's start law into a bias on its end scores; `SpanBand`
-holds its three learned scalars per role (`denoiser.span_pair_*`, `TripletDenoiser::project_heads`).
+The circuit reads the interval score at a canonical start key (H135), rather than averaging pair
+scores over the starts. The band sets where interval scores are available, not which spans are legal.
 
 Not ported: the Rust interval list, tiling, prefix sums and hand-written backward passes; here the band is
 computed densely over `[B, T, W]` with masks, and the first scorer layer is split by input group so that the
@@ -46,13 +46,6 @@ class SpanPriorOutput:
     band: torch.Tensor
     #: four `[B, T + 1]` endpoint priors in field order subject start, subject end, object start, object end.
     token_priors: list[torch.Tensor]
-
-
-def safe_log(values: torch.Tensor) -> torch.Tensor:
-    """`log(values)` with `-inf` at 0 and a zero gradient there (no `0 · inf`)."""
-    positive = values > 0
-    return torch.where(positive, torch.where(positive, values, torch.ones_like(values)).log(),
-                       torch.full_like(values, float("-inf")))
 
 
 def masked_log_mean_exp(scores: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
@@ -166,58 +159,9 @@ class SpanPrior(nn.Module):
         return SpanPriorOutput(band, [prior * strengths[field] for field, prior in enumerate(priors)])
 
 
-def banded_span_bias(start_log: torch.Tensor, band: torch.Tensor, before_score: torch.Tensor,
-                     wide_score: torch.Tensor, legal_ends: torch.Tensor) -> torch.Tensor:
-    """`[B, Q, T]` bias on end token `e` from the start law (`banded_span_bias`, `span_band.rs`).
-
-    `log( Σ_{e−W < s ≤ e} P(s) exp(band[s, e − s]) + P(s > e) exp(before) + P(s ≤ e − W or NONE) exp(wide) )`,
-    with `start_log` `[B, Q, T + 1]` the log start law (NONE last), `band` `[B, T, W]`. A slot without any
-    start mass reads `wide` alone. Illegal ends get 0.
-    """
-    batch, slots, width_with_none = start_log.shape
-    tokens = width_with_none - 1
-    width = band.shape[2]
-    neg_inf = float("-inf")
-    no_start = torch.isneginf(start_log).all(-1, keepdim=True)  # [B, Q, 1]
-    # Masses in probability space relative to the slot's largest start, so the largest never underflows.
-    top = start_log.detach().amax(-1, keepdim=True).masked_fill(no_start, 0.0)
-    relative = (start_log - top).exp()
-    on_tokens = relative[..., :tokens]
-    after = on_tokens.flip(-1).cumsum(-1).flip(-1)  # Σ_{s ≥ e}
-    before_mass = functional.pad(after[..., 1:], (0, 1))  # Σ_{s > e}
-    upto = on_tokens.cumsum(-1)  # Σ_{s ≤ e}
-    far = functional.pad(upto, (width, 0))[..., :tokens]  # Σ_{s ≤ e − W}
-    wide_mass = far + relative[..., tokens:]
-    before_term = safe_log(before_mass) + top + before_score
-    wide_log = torch.where(no_start, torch.zeros_like(wide_mass), safe_log(wide_mass) + top)
-    wide_term = wide_log + wide_score
-    # Starts in the band of end e: s = e − o, o < W.
-    shifted = functional.pad(start_log[..., :tokens], (width - 1, 0), value=neg_inf)
-    starts = shifted.unfold(-1, width, 1).flip(-1)  # [B, Q, T, W], entry [e, o] = start_log[e − o]
-    end_index = torch.arange(tokens, device=band.device)[:, None] - torch.arange(width, device=band.device)
-    band_by_end = band[:, end_index.clamp_min(0), torch.arange(width, device=band.device)]  # [B, T, W]
-    terms = torch.cat([starts + band_by_end.unsqueeze(1), before_term.unsqueeze(-1), wide_term.unsqueeze(-1)], -1)
-    terms = torch.where(legal_ends.unsqueeze(-1), terms, torch.zeros_like(terms))
-    return torch.where(legal_ends, torch.logsumexp(terms, -1), torch.zeros_like(terms[..., 0]))
-
-
 class SpanBand(nn.Module):
-    """The learned scalars of the start-conditioned end bias, per role (subject, object)."""
+    """H135's learned score for spans wider than the scored band, one per role."""
 
     def __init__(self):
         super().__init__()
-        # The band correction starts at one hundredth of its log score (softplus(raw) = 0.01).
-        self.strength = nn.Parameter(torch.full((2,), math.log(math.expm1(0.01))))
-        self.before = nn.Parameter(torch.zeros(2))
-        self.wide = nn.Parameter(torch.zeros(2))
-
-    def load_rust(self, tensors: dict[str, torch.Tensor]) -> None:
-        """From `weights("denoiser.")`: `span_pair_strength`, `span_pair_oob_before`, `span_pair_oob_wide`."""
-        copy_tensor(self.strength, tensors, "span_pair_strength")
-        copy_tensor(self.before, tensors, "span_pair_oob_before")
-        copy_tensor(self.wide, tensors, "span_pair_oob_wide")
-
-    def end_bias(self, role: int, start_log: torch.Tensor, band: torch.Tensor, legal_ends: torch.Tensor) -> torch.Tensor:
-        """`[B, Q, T + 1]` addition to the end scores of `role`; 0 at NONE."""
-        bias = banded_span_bias(start_log, band, self.before[role], self.wide[role], legal_ends)
-        return functional.pad(functional.softplus(self.strength[role]) * bias, (0, 1))
+        self.tail = nn.Parameter(torch.zeros(2))

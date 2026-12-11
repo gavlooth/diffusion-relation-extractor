@@ -51,6 +51,11 @@ class HeadOutputs:
     #: soft evidence κλ log m: relation `[B, Q, R]` and canonical endpoint factors `[4, B, Q, M]`
     relation_soft: torch.Tensor | None = None
     canonical: torch.Tensor | None = None
+    end_band: torch.Tensor | None = None  # [B, T, W] shared interval logits
+    end_prior: torch.Tensor | None = None  # [B, 2, T+1] unary score to replace
+    end_tail: torch.Tensor | None = None  # [2] learned score beyond W
+    end_feedback_key: torch.Tensor | None = None  # [B, Q, 2] canonical start keys
+    end_strength: torch.Tensor | None = None  # [2] interval strengths
 
 
 def position_features(positions: int, hidden: int, dtype=torch.float32, device=None) -> torch.Tensor:
@@ -129,7 +134,7 @@ class ChainCircuit(nn.Module):
 
     def call(self, heads: HeadOutputs, values: torch.Tensor, byte_outside: torch.Tensor,
              documents: list[ChainDocument], slot_hidden: torch.Tensor,
-             boundary_alias: torch.Tensor | None = None) -> ChainCall:
+             boundary_alias: torch.Tensor | None = None, boundary_alias_host=None) -> ChainCall:
         """One circuit call of every document (`call_with_slot_hidden`, `call_with_gates`).
 
         `values` `[B, T+1, H]` source features, `byte_outside` `[B, T+1, C]` illegal byte offsets,
@@ -171,6 +176,14 @@ class ChainCircuit(nn.Module):
         soft = None
         if heads.relation_soft is not None:
             soft = [gather(heads.relation_soft, 0.0)] + [values.new_zeros(len(documents), slots, width) for _ in range(4)]
+        band = heads.end_band
+        if band is not None:
+            band = functional.pad(band, (0, 0, 0, 1)).reshape(batch * physical, -1)[index]
+            band = band.reshape(len(documents), width, -1)
+        prior = heads.end_prior
+        if prior is not None:
+            prior = prior.transpose(1, 2).reshape(batch * physical, 2)[index]
+            prior = prior.reshape(len(documents), width, 2).transpose(1, 2)
         return ChainCall(
             counts=counts,
             potentials=[gather(heads.relation_log_potential, float("-inf"))]
@@ -184,6 +197,9 @@ class ChainCircuit(nn.Module):
             byte_source=source, byte_outside=outside, soft=soft,
             canonical=None if heads.canonical is None else torch.stack([gather(c, 0.0) for c in heads.canonical]),
             canonical_alias=boundary_alias,
+            canonical_alias_host=boundary_alias_host, end_band=band, end_prior=prior,
+            end_tail=heads.end_tail, end_strength=heads.end_strength,
+            end_feedback_key=None if heads.end_feedback_key is None else gather(heads.end_feedback_key, -1),
         )
 
 

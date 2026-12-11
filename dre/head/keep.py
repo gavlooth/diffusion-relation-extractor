@@ -16,10 +16,10 @@ import torch.nn.functional as F
 from dre.encoder.kron_hola import RmsNorm
 from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
 
-KEEP_KINDS = (("flags", 17), ("drawn_log_probabilities", 10),
-              ("marginal_summaries", 17), ("lengths_counts_level", 6), ("joint_evidence", 5))
+KEEP_KINDS = (("flags", 17), ("drawn_log_probabilities", 12),
+              ("law_summaries", 17), ("lengths_counts_level", 6), ("joint_evidence", 5))
 KEEP_SCALARS = sum(width for _, width in KEEP_KINDS)
-KEEP_HOST_BEFORE = 27
+KEEP_HOST_BEFORE = sum(width for _, width in KEEP_KINDS[:2])
 KEEP_HOST_AFTER = 11
 KEEP_WIDTH = 512
 KEEP_DIGEST = 1024
@@ -43,6 +43,16 @@ def migrate_keep_tensors(tensors, prefix="keep."):
     paired = torch.stack((masks[..., 0], masks[..., 1] + masks[..., 2], masks[..., 3] + masks[..., 4]), -1)
     return {weight: tensors[weight][[0, 1, 3]], bias: tensors[bias][[0, 1, 3]],
             sets: torch.cat((tensors[sets][..., :-5], paired), -1)}
+
+
+KEEP_PAIR_INPUT_WEIGHT = "widen_first.1.weight"
+
+
+def add_pair_input_weights(weight):
+    """Keep the saved field columns and initially ignore the two new pair scores."""
+    if weight.shape[-1] != KEEP_KINDS[1][1] - 2:
+        raise ValueError(f"saved keep scores have the wrong input width: {weight.shape[-1]}")
+    return F.pad(weight, (0, 2))
 
 
 def keep_input_width(hidden: int) -> int:
@@ -171,6 +181,10 @@ class KeepNetwork(nn.Module):
             if name in ("decision_output", "set_check_first"):
                 copy_tensor(module.weight, paired, prefix + name + ".weight")
                 copy_tensor(module.bias, paired if name == "decision_output" else tensors, prefix + name + ".bias")
+            elif name == "widen_first.1":
+                copy_tensor(module.weight, {KEEP_PAIR_INPUT_WEIGHT: add_pair_input_weights(
+                    tensors[prefix + KEEP_PAIR_INPUT_WEIGHT].T)}, KEEP_PAIR_INPUT_WEIGHT)
+                copy_tensor(module.bias, tensors, prefix + name + ".bias")
             elif isinstance(module, nn.Linear):
                 load_linear(module, tensors, prefix + name)
             elif isinstance(module, RmsNorm):
@@ -190,7 +204,7 @@ class KeepNetwork(nn.Module):
             with torch.no_grad():
                 getattr(self.memory, "weight_" + part).copy_(torch.cat(weights))
                 getattr(self.memory, "bias_" + part).copy_(torch.cat(biases))
-        return sum(tensors[name].numel() - value.numel() for name, value in paired.items())
+        return sum(tensors[name].numel() - value.numel() for name, value in paired.items()) - 2 * self.widen_first[1].out_features
 
 
 def keep_loss(logits, labels, weights):
@@ -246,12 +260,16 @@ def keep_mask(fact, proposal, offered):
     return mask & offered
 
 
-def keep_slot_scalars(*, held, offered, logits, previous, empty, lengths, distance,
+def keep_slot_scalars(*, held, offered, logits, pair_logits, previous, empty, lengths, distance,
                       level, duplicates, joint, has_joint, unit_log_sum):
-    """Scalar feature blocks around the marginal summaries for all selected slots."""
+    """Scalar features for field, role-pair and complete-set proposals."""
     clipped = logits.clamp_min(LOG_FLOOR).float().double().clamp_min(LOG_FLOOR)
+    pair_offered = (offered[:, 1::2] | offered[:, 2::2]) & ~empty[:, None]
+    score_read = torch.cat((offered[:, :1], pair_offered.repeat_interleave(2, -1)), -1)
+    pair_scores = pair_logits.clamp_min(LOG_FLOOR).abs().log1p().masked_fill(~pair_offered, 0)
     before = torch.cat((held, offered, previous, empty[:, None], (lengths > 0).all(-1, keepdim=True),
-                        clipped.exp().masked_fill(~offered, 0), clipped.abs().log1p().masked_fill(~offered, 0)), -1)
+                        clipped.exp().masked_fill(~score_read, 0), clipped.abs().log1p().masked_fill(~score_read, 0),
+                        pair_scores), -1)
     length_features = torch.cat((offered.sum(-1, keepdim=True), lengths, distance[:, None],
                                  duplicates[:, None]), -1).double().log1p()
     difference = joint - unit_log_sum
@@ -262,11 +280,14 @@ def keep_slot_scalars(*, held, offered, logits, previous, empty, lengths, distan
     return before.to(previous.dtype), after.to(previous.dtype)
 
 
-def marginal_summaries(laws, no_relation: int):
+def law_summaries(laws, no_relation: int, offered_units):
+    """Exact relation and start summaries, and end summaries given each offered role's start."""
     entropy = torch.stack([-(law.exp() * law.masked_fill(~torch.isfinite(law), 0)).sum(-1) for law in laws], -1)
     largest = torch.stack([law.max(-1).values.clamp_min(LOG_FLOOR) for law in laws], -1)
     empty = laws[0][:, no_relation:no_relation + 1].clamp_min(LOG_FLOOR)
-    return torch.cat((entropy.log1p(), largest.exp(), largest.abs().log1p(), empty.exp(), empty.abs().log1p()), -1)
+    masked = torch.cat((torch.zeros_like(offered_units[:, :1]), ~offered_units[:, 1:].repeat_interleave(2, -1)), -1)
+    return torch.cat((entropy.log1p().masked_fill(masked, 0), largest.exp().masked_fill(masked, 0),
+                      largest.abs().log1p().masked_fill(masked, 0), empty.exp(), empty.abs().log1p()), -1)
 
 
 class SourceSpans:

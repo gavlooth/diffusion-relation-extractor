@@ -1,22 +1,19 @@
-"""Specification, not a test of today's independent-row circuit.
+"""Compare production keyed-end queries with exhaustive float64 raw-alias sums."""
 
-Enumerate raw aliases and contract explicit latent states in float64. Once keyed
-ends are built, use these masses and drawn-law probabilities as the reference
-for the production likelihood, queries, sampler and gradients, then remove the
-skip. The enumerator neither calls the circuit nor uses a band/suffix algorithm.
-"""
-
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 import math
+from random import Random
 
 import pytest
 import torch
 
+from dre.circuit.draws import per_document, sample
 from dre.circuit.evidence import ChainEvidence, Hidden, Point, Points, TupleSet, Values, conjunction
 from dre.circuit.oracle import INACTIVE, Toy
+from dre.circuit.queries import condition_pass, posterior
 
-pytestmark = pytest.mark.skip(reason="H135 keyed end law is specified here but not built in Python")
+from test_gradients import batch
 
 
 @dataclass
@@ -33,6 +30,9 @@ class KeyedToy(Toy):
 
     def key(self, point):
         return "NONE" if point == self.none else self.covers[point.token][0] + point.byte
+
+    def key_id(self, point):
+        return int(self.canonical_alias[point.token, point.byte])
 
     def aliases(self, key):
         return tuple(point for point in self.points() if self.key(point) == key)
@@ -131,8 +131,32 @@ def at(**fields):
     return evidence
 
 
+def keyed_call(*models):
+    call = models[0].call() if len(models) == 1 else batch(list(models), models[0].slots)
+    return replace(
+        call,
+        end_band=torch.stack([torch.nn.functional.pad(m.intervals, (0, 0, 0, 1)) for m in models]),
+        end_prior=torch.stack([m.end_prior for m in models]),
+        end_tail=models[0].tail,
+        end_feedback_key=torch.tensor([[
+            [-1 if k is None else m.key_id(m.none) if k == "NONE" else k for k in m.feedback_key]
+        ] for m in models]),
+    )
+
+
 def mass(model, event, condition):
-    return model.joint(conjunction(event, condition), condition)[1].sum()
+    joint = conjunction(event, condition)
+    expected = model.joint(joint, condition)[1].sum()
+    actual = keyed_call(model).log_evidence_under([joint], [condition])[0]
+    torch.testing.assert_close(actual, expected.log(), atol=1e-10, rtol=0)
+    return expected
+
+
+def assert_posterior(model, condition, law, doc=0):
+    relation, aliases = model.marginals(condition)
+    torch.testing.assert_close(law.log_relation[doc].exp(), relation, atol=1e-10, rtol=0)
+    torch.testing.assert_close(torch.stack([a[doc].exp() for a in law.log_aliases]), aliases,
+                               atol=1e-10, rtol=0)
 
 
 @pytest.mark.parametrize("remembered", [0, 1, None])
@@ -148,6 +172,14 @@ def test_training_selects_end_evidence_from_condition_not_the_target(remembered)
     assert float(mass(m, b, c) / mass(m, c, c)) == pytest.approx(1 / 6)
     # The same start in C enables the hint only when the saved key is current.
     held = conjunction(b, c)
+    call = keyed_call(m)
+    for condition in (c, held):
+        expected = -(mass(m, t, condition) / mass(m, condition, condition)).log()
+        torch.testing.assert_close(call.event_nll([t], [condition])[0], expected, atol=1e-10, rtol=0)
+        primary, forward = call.training_event_nll([t], [condition], ([b], [0]))
+        expected_forward = -(mass(m, b, condition) / mass(m, condition, condition)).log()
+        torch.testing.assert_close(primary[0], expected, atol=1e-10, rtol=0)
+        torch.testing.assert_close(forward[0], expected_forward, atol=1e-10, rtol=0)
     assert float(mass(m, t, held) / mass(m, held, held)) == pytest.approx(6 / 7 if remembered == 0 else 2 / 3)
     # The tilt belongs in the numerator alone. Renormalising it would give a ratio of one.
     base = mass(m, held, c)
@@ -205,6 +237,9 @@ def test_draw_law_conditions_the_end_state_on_the_start_value():
     for end, row in expected.items():
         event = conjunction(start, at(subject_end=(end,)))
         torch.testing.assert_close(mass(m, event, c) / mass(m, start, c), end_states @ row)
+    call = keyed_call(m)
+    for condition in (c, conjunction(start, c)):
+        assert_posterior(m, condition, posterior(condition_pass(call, [condition])))
     # One conditional law is not the marginal required by a marginal-entropy consumer.
     end = at(subject_end=m.aliases(2))
     assert not torch.isclose(mass(m, end, c) / mass(m, c, c), end_states @ expected[Point(1, 1)])
@@ -218,16 +253,63 @@ def test_wide_tail_and_start_token_byte_cut_are_exact():
     m.byte_query = torch.nn.functional.pad(m.byte_query, (0, 1))
     m.byte_outside = torch.nn.functional.pad(m.byte_outside, (0, 1), value=True)
     m.byte_outside[0, 2] = False
+    none_key = m.covers[-1][1] + 1
+    m.canonical_alias = torch.full_like(m.byte_outside, -1, dtype=torch.long)
+    for point in m.points():
+        m.canonical_alias[point.token, point.byte] = none_key if point == m.none else m.key(point)
+    m.canonical = torch.zeros(4, 1, none_key + 1, dtype=torch.float64)
     m.tail[0] = math.log(3)
     m.intervals[0, 27] = math.log(2)
     # This prior is already in ψ and must disappear from both numerator and normaliser.
     m.end_prior[0, 28] = m.potentials[2][0, 28] = math.log(7)
+    m.tail.requires_grad_()
     law = m.end_law(0, 0, Point(0, 1))
     assert Point(0, 0) not in law and Point(0, 1) not in law
-    assert float((law[Point(28, 1)] / law[Point(28, 0)])[0]) == pytest.approx(3 / 2)
+    assert float((law[Point(28, 1)] / law[Point(28, 0)])[0].detach()) == pytest.approx(3 / 2)
     torch.testing.assert_close(law[Point(27, 1)], law[Point(28, 0)])
     torch.testing.assert_close(law[Point(28, 1)], law[Point(29, 0)])
     torch.testing.assert_close(sum(law.values()), torch.ones(m.states, dtype=torch.float64))
+    c = at(relation=1, subject_start=(Point(0, 1),), object_start=(m.none,))
+    call = keyed_call(m)
+    pass_ = condition_pass(call, [c])
+    expected = torch.zeros_like(m.byte_source)
+    prefix = (m.initial_law() @ m.transfer(0, 1)) * m.start_leaf(0, 1, Point(0, 1))
+    states = (prefix / prefix.sum()) @ m.transfer(0, 2)
+    for point, row in law.items():
+        expected[point.token, point.byte] = states @ row
+    torch.testing.assert_close(posterior(pass_).log_aliases[1][0, 0].exp(), expected, atol=1e-10, rtol=0)
+    for end in (Point(0, 0), Point(0, 1), Point(0, 2), Point(28, 0), Point(28, 1), Point(29, 0)):
+        target = at(subject_end=(end,))
+        torch.testing.assert_close(call.event_nll([target], [c])[0], -expected[end.token, end.byte].log(),
+                                   atol=1e-10, rtol=0)
+    actual = call.event_nll([at(subject_end=(Point(28, 1),))], [c])[0]
+    found, = torch.autograd.grad(actual, m.tail)
+    wanted, = torch.autograd.grad(-expected[28, 1].log(), m.tail)
+    torch.testing.assert_close(found, wanted, atol=1e-10, rtol=0)
+
+
+def test_many_key_suffix_excludes_older_bytes_in_overlapping_raw_covers():
+    m = toy(tokens=6)
+    m.covers = ((0, 2), (0, 2), (0, 3), (3, 4), (4, 5), (5, 6))
+    m.intervals = m.intervals[:, :1].clone().requires_grad_()
+    m.tail = torch.tensor([.7, -.1], dtype=torch.float64, requires_grad=True)
+    m.byte_source = torch.nn.functional.pad(m.byte_source, (0, 2))
+    m.byte_query = torch.nn.functional.pad(m.byte_query, (0, 2)).requires_grad_()
+    m.canonical_alias = torch.full((m.tokens, 4), -1)
+    for token, (first, last) in enumerate(m.covers):
+        m.canonical_alias[token, :last - first + 1] = torch.arange(first, last + 1)
+    m.canonical_alias[-1, 0] = 7
+    m.byte_outside = m.canonical_alias < 0
+    m.canonical = torch.zeros(4, 1, 8, dtype=torch.float64)
+    condition = at(relation=1, object_start=(m.none,))
+    event = at(subject_end=m.aliases(5))
+    expected = -(m.joint(conjunction(event, condition), condition)[1].sum() /
+                 m.joint(condition, condition)[1].sum()).log()
+    actual = keyed_call(m).event_nll([event], [condition])[0]
+    torch.testing.assert_close(actual, expected, atol=1e-10, rtol=0)
+    inputs = m.intervals, m.tail, m.byte_query
+    for found, wanted in zip(torch.autograd.grad(actual, inputs), torch.autograd.grad(expected, inputs), strict=True):
+        torch.testing.assert_close(found, wanted, atol=1e-10, rtol=0)
 
 
 def test_final_boundary_is_end_only_and_none_is_not_empty():
@@ -249,6 +331,8 @@ def test_keyed_normaliser_differentiates_the_original_byte_weights():
     m = toy()
     m.byte_query.requires_grad_()
     m.intervals.requires_grad_()
+    m.tables[2].requires_grad_()
+    m.end_prior.requires_grad_()
     row = m.end_law(0, 0, m.aliases(0)[0])
     # d log P(byte=1 on token 1)/d query_byte_1 = (1 - 1/2) - (1/4) / (3/2).
     value = row[Point(1, 1)][0].log()
@@ -256,3 +340,58 @@ def test_keyed_normaliser_differentiates_the_original_byte_weights():
     assert byte[1, 0, 1].item() == pytest.approx(1 / 3)
     assert interval[0, 1].item() == pytest.approx(2 / 3)
     assert interval[0, 0].item() == pytest.approx(-2 / 3)
+
+    c = at(relation=1, subject_start=m.aliases(0), object_start=(m.none,))
+    target = at(subject_end=(Point(1, 1),))
+    joint = conjunction(target, c)
+    inputs = (m.byte_query, m.intervals, m.tables[2], m.end_prior)
+    expected = -(m.joint(joint, c)[1].sum() / m.joint(c, c)[1].sum()).log()
+    actual = keyed_call(m).event_nll([target], [c])[0]
+    for found, wanted in zip(torch.autograd.grad(actual, inputs), torch.autograd.grad(expected, inputs), strict=True):
+        torch.testing.assert_close(found, wanted, atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_draws_match_the_joint_start_end_law(restricted):
+    m = toy()
+    m.tables[1][:] = torch.tensor([[2., -2.], [-2., 2.], [0., 0.]], dtype=torch.float64)
+    m.tables[2][:] = -m.tables[1]
+    m.log_transition[2] = torch.tensor([[0.95, 0.05], [0.05, 0.95]], dtype=torch.float64).log()
+    c = at(relation=1, object_start=(m.none,))
+    if restricted:
+        c.set_slot_endpoint_pairs(0, 0, (*product(m.aliases(0), m.aliases(1)),
+                                         *product(m.aliases(1), m.aliases(2))))
+    facts, probabilities = m.law(c)
+    expected = dict(zip(facts[0], probabilities.tolist(), strict=True))
+    observed = dict.fromkeys(expected, 0)
+    pass_ = condition_pass(keyed_call(m), [c])
+    rng = Random(82)
+    draws = 1024
+    for _ in range(draws):
+        result, = sample(pass_, [[rng.random() for _ in range(per_document(m.slots))]])
+        fact = (result.facts[0][0], *result.endpoints[0])
+        assert fact in expected
+        observed[fact] += 1
+    for fact, probability in expected.items():
+        # Six binomial standard deviations, plus one count for integer rounding.
+        assert abs(observed[fact] - draws * probability) <= 1 + 6 * math.sqrt(draws * probability * (1 - probability))
+
+
+def test_feedback_and_prior_are_selected_by_document_and_role():
+    first, second = toy(), toy()
+    first.feedback_key, second.feedback_key = (0, None), (None, 0)
+    first.canonical[1, 0, 1] = math.log(5)
+    first.canonical[3, 0, 1] = math.log(7)
+    second.canonical.copy_(first.canonical)
+    second.canonical[3, 0, 1] = math.log(3)
+    second.end_prior[1, 1] = math.log(4)
+    conditions = [at(relation=1, subject_start=m.aliases(0), object_start=m.aliases(key))
+                  for m, key in ((first, 1), (second, 0))]
+    targets = [at(subject_end=m.aliases(1), object_end=m.aliases(2)) for m in (first, second)]
+    call = keyed_call(first, second)
+    law = posterior(condition_pass(call, conditions))
+    expected = []
+    for doc, (m, target, condition) in enumerate(zip((first, second), targets, conditions, strict=True)):
+        assert_posterior(m, condition, law, doc)
+        expected.append(-(mass(m, target, condition) / mass(m, condition, condition)).log())
+    torch.testing.assert_close(call.event_nll(targets, conditions), torch.stack(expected), atol=1e-10, rtol=0)

@@ -14,7 +14,7 @@ from torch.func import functional_call
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_scalars, state_measures)
 from dre.head.keep import (KeepNetwork, KeepStep, keep_input_hidden, keep_input_width, keep_level_column,
-                           keep_loss, keep_loss_term, keep_slot_scalars, marginal_summaries,
+                           keep_loss, keep_loss_term, keep_slot_scalars, law_summaries,
                            migrate_keep_tensors, others_mean, set_loss)
 from dre.head.rules import OpeningDecision, accepts_retry, slot_birth_plan
 from dre.testing.gradients import assert_gradients
@@ -172,16 +172,18 @@ def test_keep_tensor_migration_preserves_relation_and_start_logits_and_full_pair
 def test_feature_transforms_and_executed_newborn_interval():
     before, after = keep_slot_scalars(held=torch.zeros(1, 5, dtype=torch.bool),
         offered=torch.tensor([[True, False, True, False, False]]),
-        logits=torch.tensor([[-math.inf, 0., -2., 0., 0.]]), previous=torch.zeros(1, 5), empty=torch.tensor([False]),
+        logits=torch.tensor([[-math.inf, 0., -2., 0., 0.]]), pair_logits=torch.tensor([[-2., -30.]]),
+        previous=torch.zeros(1, 5), empty=torch.tensor([False]),
         lengths=torch.tensor([[2, 3]]), distance=torch.tensor([4]), level=torch.tensor([math.log(3)]),
         duplicates=torch.tensor([2]), joint=torch.tensor([-4.]), has_joint=torch.tensor([True]),
         unit_log_sum=torch.tensor([-math.inf]))
-    assert before.shape == (1, 27) and after.shape == (1, 11)
-    assert keep_input_hidden(keep_input_width(7)) == 7 and keep_level_column(7) == 72
+    assert before.shape == (1, 29) and after.shape == (1, 11)
+    assert keep_input_hidden(keep_input_width(7)) == 7 and keep_level_column(7) == 74
+    assert before[0, -2:].tolist() == pytest.approx([math.log(3), 0])
     assert after[0, 0] == pytest.approx(math.log(3))
     assert before[0, 19] == pytest.approx(math.exp(-2))
     laws = [torch.tensor([[0., -torch.inf]])] * 5
-    assert torch.isfinite(marginal_summaries(laws, 0)).all()
+    assert torch.isfinite(law_summaries(laws, 0, torch.ones((1, 3), dtype=torch.bool))).all()
     context = CountContext()
     context.newborn = (1, 2)
     context.at_call(.5, 1)

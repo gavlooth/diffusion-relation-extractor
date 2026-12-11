@@ -6,7 +6,7 @@ absent; snapshot 12400 is used as a warm start without that layer.
 """
 
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 import math
 from pathlib import Path
@@ -16,15 +16,16 @@ from torch import nn
 
 from dre.circuit.call import ChainCall
 from dre.circuit.circuit import ChainCircuit, ChainDocument, HeadOutputs, endpoints_to_rows, to_rows
-from dre.circuit.evidence import HIDDEN, ChainEvidence, Point, Points, Values
-from dre.circuit.queries import canonical_marginals, condition_pass, posterior
+from dre.circuit.evidence import ChainEvidence, Point, Points, Values
+from dre.circuit.log_space import log_sum
+from dre.circuit.queries import canonical_marginals, condition_pass, keyed_posterior, relation_posterior
 from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
-from dre.encoder.rust_weights import tensors_under
+from dre.encoder.rust_weights import copy_tensor, tensors_under
 from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
 from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
-from dre.head.keep import KeepNetwork, migrate_keep_tensors
+from dre.head.keep import KEEP_PAIR_INPUT_WEIGHT, KeepNetwork, add_pair_input_weights, migrate_keep_tensors
 from dre.head.linker import SameEntityLinker
 from dre.head.pointer import PointerHead, position_features
 from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, encode_relation_definitions
@@ -33,6 +34,10 @@ from dre.head.span import SpanBand, SpanPrior, SpanPriorOutput
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.head.stop import TrajectoryStop
 from dre.layout import BatchLayout
+
+
+AVERAGED_SPAN_PARAMETERS = {"span_band.strength", "span_band.before", "span_band.wide"}
+KEEP_SCORE_WEIGHT = "keep." + KEEP_PAIR_INPUT_WEIGHT
 
 
 @dataclass
@@ -54,11 +59,27 @@ class EncodedSource:
     source_values: torch.Tensor
     span_prior: SpanPriorOutput
     byte_outside: torch.Tensor
+    start_byte_outside: torch.Tensor
     offset_features: torch.Tensor
     count_pool: torch.Tensor
     boundary_alias: torch.Tensor
     boundary_alias_host: list
     boundary_points: list[dict[int, tuple[Point, ...]]]
+
+
+@dataclass
+class FieldLaws:
+    relation: torch.Tensor
+    endpoints: torch.Tensor
+    aliases: torch.Tensor
+    end_key: torch.Tensor
+    end_estimated: torch.Tensor
+    positive: torch.Tensor  # [B,Q], log mass of a positive relation
+
+    def conditional_ends(self, rows, slots, inactive):
+        """Read one already requested end row per role, without the EMPTY branch."""
+        law = self.endpoints[rows, slots, 1::2]
+        return law.masked_fill(torch.arange(law.shape[-1], device=law.device) == inactive[:, None, None], -torch.inf)
 
 
 @dataclass
@@ -104,13 +125,15 @@ class ModelCall:
             result.append(own)
         return result
 
-    def field_laws(self, pass_=None):
-        """Circuit posterior and row-shaped canonical laws, with document-local inactive IDs."""
-        pass_ = condition_pass(self.circuit, self.evidence()) if pass_ is None else pass_
-        law = posterior(pass_)
+    def field_laws(self, pass_, *, start_keys=None, generator=None):
+        """Exact relation and start laws, plus only the requested conditional end laws."""
+        law = keyed_posterior(pass_, start_keys, generator)
         support, layout = self.encoded.support, self.encoded.layout
         largest = max(map(len, self.encoded.boundary_points))
-        canonical = canonical_marginals(law, self.encoded.boundary_alias, largest, self.circuit.no_relation)
+        empty = self.circuit.no_relation
+        # Project the conditional end rows before restoring their positive mass.
+        # A very small positive mass could otherwise erase the end law's contrasts.
+        canonical = canonical_marginals(replace(law, end_key=None), self.encoded.boundary_alias, largest, empty)
         # Move the rectangular inactive column to each document's local ID.
         endpoints = torch.stack(canonical.log_endpoints, -2)
         inactive_at = (support.boundary_counts + 1)[:, None, None, None].expand(*endpoints.shape[:-1], 1)
@@ -120,14 +143,21 @@ class ModelCall:
         b, q = self.slots.slot_valid.shape
         relation = to_rows(law.log_relation, self.documents, b, q, -torch.inf)
         endpoints = to_rows(endpoints, self.documents, b, q, -torch.inf)
-        aliases = endpoints_to_rows(torch.stack(law.log_aliases, -2), self.documents, b, q,
+        aliases = endpoints_to_rows(torch.stack(canonical.log_aliases, -2), self.documents, b, q,
                                     layout.tokens + 1, -torch.inf).transpose(2, 3)
-        return pass_, law, relation, endpoints, aliases
+        end_key = to_rows(law.end_key, self.documents, b, q, -1)
+        end_estimated = to_rows(law.end_estimated, self.documents, b, q, False)
+        if start_keys is not None:
+            # An explicitly requested key from a draw is still an estimate where the start was hidden.
+            end_estimated |= (end_key >= 0) & ~self.state.revealed[..., 1::2]
+        positive = relation.clone()
+        positive[..., empty] = -torch.inf
+        return FieldLaws(relation, endpoints, aliases, end_key, end_estimated, log_sum(positive, -1))
 
-    def soft_mask(self, laws=None):
-        _, _, relation, endpoints, aliases = self.field_laws() if laws is None else laws
-        return SoftMask.from_marginals(relation, aliases, endpoints, self.encoded.support, self.slots,
-                                       self.encoded.offset_features, self.encoded.source_values)
+    def soft_mask(self, laws):
+        return SoftMask.from_marginals(laws.relation, laws.aliases, laws.endpoints, self.encoded.support, self.slots,
+                                       self.encoded.offset_features, self.encoded.source_values,
+                                       end_key=laws.end_key, end_estimated=laws.end_estimated, positive_log=laws.positive)
 
 
 class RelationExtractor(nn.Module):
@@ -164,24 +194,31 @@ class RelationExtractor(nn.Module):
         return self.count.document_memory
 
     def checkpoint_keep_upgrade(self, tensors):
-        """Return the three replacements for an old five-field Python keep network."""
+        """Warm-start new keep inputs and the three decisions of a legacy five-field head."""
         bias = tensors.get("keep.decision_output.bias")
-        if bias is None or bias.shape != (5,) or self.keep.decision_output.out_features != 3:
-            return {}
-        paired = migrate_keep_tensors(tensors)
+        paired = migrate_keep_tensors(tensors) if bias is not None and bias.shape == (5,) else {}
+        scores = tensors.get(KEEP_SCORE_WEIGHT)
+        if scores is not None and scores.shape[-1] + 2 == self.get_parameter(KEEP_SCORE_WEIGHT).shape[-1]:
+            paired[KEEP_SCORE_WEIGHT] = add_pair_input_weights(scores)
         for name, value in paired.items():
             if value.shape != self.get_parameter(name).shape:
                 raise ValueError(f"the pointer-pair keep warm start has a different shape: {name}")
         return paired
 
     def load_checkpoint_weights(self, tensors):
-        """Strictly load native weights, upgrading a five-field keep network if present."""
-        paired = self.checkpoint_keep_upgrade(tensors)
-        if paired:
+        """Strictly load weights, replacing obsolete span and keep tensors on an old snapshot."""
+        fresh = self.checkpoint_keep_upgrade(tensors)
+        obsolete = AVERAGED_SPAN_PARAMETERS & tensors.keys()
+        if obsolete == AVERAGED_SPAN_PARAMETERS and "span_band.tail" not in tensors:
+            fresh["span_band.tail"] = torch.zeros_like(self.span_band.tail)
+        if fresh:
             tensors = copy(tensors)
-            tensors.update(paired)
+            if "span_band.tail" in fresh:
+                for name in obsolete:
+                    del tensors[name]
+            tensors.update(fresh)
         self.load_state_dict(tensors)
-        return tuple(sorted(paired))
+        return tuple(sorted(fresh))
 
     def load_rust(self, tensors: dict[str, torch.Tensor] | str | Path) -> LoadReport:
         """Load retained Rust weights; report inserted blocks and replacement operators as initialized."""
@@ -191,6 +228,8 @@ class RelationExtractor(nn.Module):
         retired = retired_rust_encoder_tensors(self.config) | {"denoiser.relay_readout.weight", "denoiser.relay_readout.bias"}
         retired.update({"denoiser.keep_network.reopen_output.weight", "denoiser.keep_network.reopen_output.bias"})
         retired.update(retired_rust_count_tensors())
+        retired.update('denoiser.' + name for name in
+                       ('span_pair_strength', 'span_pair_oob_before', 'span_pair_oob_wide'))
         retired.update("denoiser.grassmann_flow." + name for name in (
             "delta_ridge", "init_skew", "norm.gamma", "retract_step", "subspace_bias", "subspace_temp",
             *(f"{layer}.{part}" for layer in ("key_proj", "output", "query_proj", "value_proj", "write_gate")
@@ -230,11 +269,18 @@ class RelationExtractor(nn.Module):
         load(self.pointer, 'denoiser.pointer_head.')
         load(self.relation, 'denoiser.relation_head.')
         load(self.gates, 'denoiser.gate_head.')
-        load(self.chain_circuit, 'denoiser.chain_circuit.')
+        circuit_prefix = 'denoiser.chain_circuit.'
+        circuit = tensors_under(tensors, circuit_prefix)
+        if 'tail_offset' in circuit:
+            copy_tensor(self.span_band.tail, circuit, 'tail_offset')
+            del circuit['tail_offset']
+            used.add(circuit_prefix + 'tail_offset')
+        else:
+            initialized.add('span_band.tail')
+        self.chain_circuit.load_rust(circuit)
+        used.update(circuit_prefix + name for name in circuit)
         load(self.mention_head, 'mention_head.')
         load(self.same_entity_linker, 'same_entity_linker.')
-        self.span_band.load_rust(tensors_under(tensors, 'denoiser.'))
-        used.update('denoiser.' + name for name in ('span_pair_strength', 'span_pair_oob_before', 'span_pair_oob_wide'))
         keep_shrinkage = self.keep.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.keep_network.'))
         self.count.load_rust_weights(tensors)
@@ -283,23 +329,19 @@ class RelationExtractor(nn.Module):
                         points.setdefault(boundary, []).append(Point(token, byte))
             boundary_points.append({boundary: tuple(values) for boundary, values in points.items()})
         return EncodedSource(h_early, h_final, layout, support, relations, banks,
-                             values, priors, support.byte_outside(layout), offset, torch.cat(pooled),
-                             alias, alias_host, boundary_points)
+                             values, priors, support.byte_outside(layout), support.byte_outside(layout, starts_only=True),
+                             offset, torch.cat(pooled), alias, alias_host, boundary_points)
 
 
     def denoise(self, encoded: EncodedSource, state: FieldState, slots: SlotLayout, relation_legal):
         core = self.denoiser(state, slots, encoded.banks, encoded.support, encoded.relations,
                              encoded.source_values, encoded.offset_features, self.pointer.masks, self.no_relation)
-        token, byte, source, values, outside = self.pointer(core.slot_vectors, encoded.h_final, encoded.layout,
+        token, byte, source, values, _ = self.pointer(core.slot_vectors, encoded.h_final, encoded.layout,
             slots.slot_document, core.start_embeddings, tuple(x.to(core.slot_vectors.dtype) for x in core.start_revealed),
-            core.start_token_revealed, encoded.byte_outside, encoded.span_prior.token_priors)
-        for role in range(2):
-            predicted = token[2 * role].log_softmax(-1)
-            revealed = core.start_token_revealed[role]
-            exact = revealed.masked_fill(revealed == 0, 1).log().masked_fill(revealed == 0, -torch.inf)
-            start_log = torch.where(core.start_revealed[role], exact, predicted)
-            band = encoded.span_prior.band[..., :min(encoded.layout.tokens, self.mention_head.max_width)]
-            token[2 * role + 1] = token[2 * role + 1] + self.span_band.end_bias(role, start_log, band, ~outside[..., :-1])
+            core.start_token_revealed, encoded.byte_outside, encoded.span_prior.token_priors,
+            start_byte_outside=encoded.start_byte_outside)
+        end_priors = encoded.span_prior.token_priors[1::2]
+        band = encoded.span_prior.band[..., :encoded.layout.tokens]
         relation = self.relation(core.slot_vectors, encoded.relations, relation_legal)
         transition, initial = self.gates(core.slot_vectors)
         max_boundary = max(map(len, encoded.boundary_points)) + 1
@@ -308,7 +350,10 @@ class RelationExtractor(nn.Module):
         endpoint_legal = endpoint_legal.expand(-1, -1, 4, -1)
         relation_soft, canonical = self.denoiser.evidence_factors(state, core, relation_legal, endpoint_legal, self.no_relation)
         heads = HeadOutputs(encoded.relations, relation, token, byte, source, transition, initial, self.no_relation,
-                            relation_soft, canonical)
+                            relation_soft, canonical, end_band=band, end_prior=torch.stack(end_priors, dim=1),
+                            end_tail=self.span_band.tail,
+                            end_strength=torch.nn.functional.softplus(self.mention_head.prior_strengths[1::2]),
+                            end_feedback_key=None if state.soft is None else state.soft.end_key)
         if slots.prefix_counts is not None:
             documents = [ChainDocument(row, 0, length - 1, tuple(range(count)))
                          for row, ((length,), count) in enumerate(zip(
@@ -321,7 +366,7 @@ class RelationExtractor(nn.Module):
                 documents.append(ChainDocument(row, first, last, tuple(own)))
         if slots.slot_valid.shape[1]:
             circuit = self.chain_circuit.call(heads, values, encoded.byte_outside, documents, core.slot_vectors,
-                encoded.boundary_alias)
+                encoded.boundary_alias, boundary_alias_host=encoded.boundary_alias_host)
         else:
             d, width, c = len(documents), max(x.length for x in documents) + 1, encoded.support.byte_classes
             tables = self.chain_circuit.tables(values, encoded.relations, documents)
@@ -332,15 +377,15 @@ class RelationExtractor(nn.Module):
                 self.chain_circuit.transition.detach(), self.chain_circuit.gate_groups, self.no_relation,
                 relation.new_empty(4, d, 0, c), relation.new_zeros(d, width, c),
                 torch.ones(d, width, c, dtype=torch.bool, device=self.device),
-                canonical_alias=encoded.boundary_alias)
+                canonical_alias=encoded.boundary_alias, canonical_alias_host=encoded.boundary_alias_host)
         return ModelCall(circuit, core, heads, documents, state, slots, encoded)
 
     def count_inputs(self, frame: ModelCall, keys: list[DocumentCountKey], contexts: list[CountContext],
-                     max_slots: int, legal_counts: list[int], laws=None):
+                     max_slots: int, legal_counts: list[int], pass_=None):
         """The same pre-opening count features in extraction and own-trajectory training."""
         if any(frame.circuit.counts):
-            laws = frame.field_laws() if laws is None else laws
-            relation = laws[1].log_relation.exp()
+            pass_ = condition_pass(frame.circuit, frame.evidence()) if pass_ is None else pass_
+            relation = relation_posterior(pass_).exp()
         else:
             relation = frame.hidden.new_empty(len(frame.documents), 0, frame.encoded.relations.shape[0])
         inputs, measures = [], []

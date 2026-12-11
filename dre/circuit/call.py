@@ -13,12 +13,14 @@ multiplying the event's values. Every quantity is a log mass; −∞ is an exact
 """
 
 from dataclasses import dataclass, field
+from functools import cached_property
 import os
 
 import torch
 
 from dre.circuit import programs as program_rows
-from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Points, Values, conjunction
+from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values, conjunction
+from dre.circuit.keyed_end import KeyedEnds
 from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift
 from dre.circuit.transfer import Gates, Transfer, initial_law
 
@@ -115,6 +117,7 @@ class Bank:
     table: torch.Tensor  # log π [D|1, V, S]
     normaliser: torch.Tensor  # log Σ_v ψ π [D, Q, S]
     byte_law: ByteLaw | None
+    keyed: KeyedEnds | None = None
 
     def score(self) -> torch.Tensor:
         return self.potential if self.soft is None else self.potential + self.soft
@@ -182,6 +185,12 @@ class ChainCall:
 
     #: Temporary workspace available for recomputed slot programs; None uses available host/device memory.
     program_workspace_bytes: int | None = None
+    end_band: torch.Tensor | None = None  # [D, V, W]; None for independent categorical fixtures
+    end_prior: torch.Tensor | None = None  # [D, 2, V]
+    end_tail: torch.Tensor | None = None  # [2]
+    end_feedback_key: torch.Tensor | None = None  # [D, Q, 2], -1 without feedback
+    canonical_alias_host: list | None = None
+    end_strength: torch.Tensor | None = None  # [2]
 
     # ---- shape -------------------------------------------------------------------------------
     @property
@@ -227,6 +236,56 @@ class ChainCall:
         return max(1, os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2)
 
     # ---- evidence masks ----------------------------------------------------------------------
+    @cached_property
+    def alias_host(self):
+        return self.canonical_alias.tolist() if self.canonical_alias_host is None else self.canonical_alias_host
+
+    @cached_property
+    def first_key_count(self):
+        return max(source[-1][0] for source in self.alias_host) + 1
+
+    @cached_property
+    def _key_points(self):
+        documents = []
+        for aliases in self.alias_host:
+            final = aliases[-1][0] - 1
+            keys = {}
+            for token, offsets in enumerate(aliases):
+                for byte, key in enumerate(offsets):
+                    if key >= 0 and key != final:
+                        keys.setdefault(key, []).append(Point(token, byte))
+            documents.append({key: tuple(points) for key, points in keys.items()})
+        return documents
+
+    def key_points(self, document):
+        """Legal start aliases by canonical key, excluding the final raw boundary."""
+        return self._key_points[document]
+
+    def held_start(self, evidence, document, slot, role):
+        """Only an unambiguous canonical start in the condition can enable end evidence."""
+        start, end = evidence.fields[slot][1 + 2 * role:3 + 2 * role]
+        pairs = evidence.endpoint_pairs(slot, role)
+        supplied = evidence.supplied_endpoint_mentions
+        if supplied is not None:
+            pairs = supplied if pairs is None else set(supplied).intersection(pairs)
+        aliases = self.alias_host[document]
+        if pairs is not None:
+            points = (a for a, b in pairs if program_rows.endpoint_matches(start, a)
+                      and program_rows.endpoint_matches(end, b))
+        elif isinstance(start, Points):
+            points = start.points
+        elif isinstance(start, Values):
+            points = (Point(t, b) for t in start.values if 0 <= t < len(aliases)
+                      for b in range(len(aliases[t])))
+        else:
+            return None
+        final = aliases[-1][0] - 1
+        keys = {aliases[p.token][p.byte] for p in points
+                if 0 <= p.token < len(aliases) and 0 <= p.byte < len(aliases[p.token])}
+        keys.discard(-1)
+        keys.discard(final)
+        return next(iter(keys)) if len(keys) == 1 else None
+
     def field_masks(self, evidence: list[ChainEvidence], field: int) -> tuple[torch.Tensor, torch.Tensor]:
         """`revealed [D, Q]` and `allowed [D, Q, V]` of one field (`ChainCall::field_masks`)."""
         documents, slots, classes = self.documents, self.slots, self.classes(field)
@@ -279,8 +338,16 @@ class ChainCall:
         banks = []
         tilt = self.canonical is not None and self.slots > 0 and any(
             isinstance(value, Hidden) for document in condition for fields in document.fields for value in fields[1:])
+        keyed = self.end_band is not None
+        if keyed:
+            alias = self.canonical_alias
+            start_outside = self.byte_outside | (alias == alias[:, -1:, :1] - 1)
         for f in range(FIELDS):
             potential = self.potentials[f]
+            directed = keyed and f in (2, 4)
+            outside = start_outside if keyed and f in (1, 3) else self.byte_outside
+            if keyed and f in (1, 3):
+                potential = potential.masked_fill(outside.all(-1).unsqueeze(1), NEG_INF)
             if fixed_without_gradient:
                 potential = torch.where(fixed[f].unsqueeze(-1), potential.detach(), potential)
             soft = None
@@ -288,13 +355,19 @@ class ChainCall:
                 soft = self.soft[f].masked_fill(fixed[f].unsqueeze(-1), 0.0)
             law = None
             if f != RELATION:
-                law = ByteLaw(self.byte_query[f - 1], self.byte_source, self.byte_outside,
+                law = ByteLaw(self.byte_query[f - 1], self.byte_source, outside,
                               held=fixed[f] if fixed_without_gradient else None)
-                if tilt:
+                if tilt and not directed:
                     partition = self._tilt(law, f, fixed[f])
                     soft = partition if soft is None else soft + partition
-            normaliser = log_product(potential, self.tables[f])
+            normaliser = potential.new_zeros(*potential.shape[:2], self.states) if directed else log_product(potential, self.tables[f])
             banks.append(Bank(potential, soft, self.tables[f], normaliser, law))
+        if keyed:
+            keys = [[[-1 if (key := self.held_start(event, d, q, role)) is None else key
+                      for role in range(2)] for q in range(event.slots)] + [[-1, -1]] * (self.slots - event.slots)
+                    for d, event in enumerate(condition)]
+            ends = KeyedEnds(self, banks, keys, fixed)
+            banks[2].keyed = banks[4].keyed = ends
         return Conditioned(banks, fixed, condition)
 
     def _tilt(self, law: "ByteLaw", field: int, fixed: torch.Tensor) -> torch.Tensor:
@@ -323,11 +396,26 @@ class ChainCall:
             if document.slots != count:
                 raise ValueError("evidence covers the document slots")
         padded = self.padded()
+        if programs is None:
+            programs = program_rows.slot_programs(self, evidence)
+        ends = conditioned.banks[2].keyed
+        plain = () if ends is None else self.keyed_plain_requests(evidence, ends)
+        if ends is not None:
+            ends.prepare([*plain, *program_rows.keyed_demands(self, programs)])
+            plain_values = ends.leaves(plain)
         leaves, events = [], []
         for f in range(FIELDS):
             bank = conditioned.banks[f]
             event, unit = self.leaf_event(bank, evidence, f, padded)
             events.append(event)
+            if bank.keyed is not None:
+                at = [i for i, request in enumerate(plain) if request[2] == f // 2 - 1]
+                leaf = bank.normaliser
+                if at:
+                    cells = torch.tensor([plain[i][0] * slots + plain[i][1] for i in at], device=self.device)
+                    leaf = leaf.reshape(-1, states).index_copy(0, cells, plain_values[at]).reshape_as(leaf)
+                leaves.append(leaf)
+                continue
             hidden = all(isinstance(fields[f], Hidden) for document in evidence for fields in document.fields)
             if f != RELATION and bank.soft is None and hidden:
                 total = bank.normaliser
@@ -335,12 +423,32 @@ class ChainCall:
                 total = log_product(event, bank.table)
             leaf = (total - finite(bank.normaliser)).masked_fill(unit.unsqueeze(-1), 0.0)
             leaves.append(self._with_point_leaves(leaf, bank, evidence, f))
-        if programs is None:
-            programs = program_rows.slot_programs(self, evidence)
         empty = self.empty_leaves(evidence, conditioned.banks)
         positive, arms = self.positive_emissions(leaves, conditioned.banks, programs, transfer, gated,
                                                 retain_program_parts)
         return Inputs(leaves, events, empty, programs, positive, arms)
+
+    def keyed_plain_requests(self, evidence, ends):
+        requests = []
+        for d, document in enumerate(evidence):
+            for q, fields in enumerate(document.fields):
+                for role in range(2):
+                    event = program_rows.end_event_spec(fields[2 + 2 * role])
+                    key = self.held_start(document, d, q, role)
+                    if key is not None and not ends.unit(request := (d, q, role, key, event)):
+                        requests.append(request)
+        return requests
+
+    def prepare_partitions(self, evidence_lists, conditioned):
+        partitions = [program_rows.slot_programs(self, evidence) for evidence in evidence_lists]
+        ends = conditioned.banks[2].keyed
+        if ends is not None:
+            demands = []
+            for evidence, programs in zip(evidence_lists, partitions, strict=True):
+                demands.extend(self.keyed_plain_requests(evidence, ends))
+                demands.extend(program_rows.keyed_demands(self, programs))
+            ends.prepare(demands)
+        return partitions
 
     def leaf_event(self, bank: Bank, evidence, field: int, padded: torch.Tensor):
         """The event's value weights (log ψ, −∞ outside a revealed set, plus soft evidence) and the
@@ -474,11 +582,11 @@ class ChainCall:
         conditioned = self.conditioned(condition, fixed_without_gradient)
         return self.log_evidence_conditioned(evidence, conditioned, flows)
 
-    def log_evidence_conditioned(self, evidence, conditioned: Conditioned, flows=None) -> torch.Tensor:
+    def log_evidence_conditioned(self, evidence, conditioned: Conditioned, flows=None, programs=None) -> torch.Tensor:
         initial_flow, transition_flow = flows if flows is not None else (None, None)
         transfer = self.transfer(transition_flow)
         gated = transfer.gated(self.gates)
-        inputs = self.inputs(evidence, conditioned, transfer, gated, retain_program_parts=False)
+        inputs = self.inputs(evidence, conditioned, transfer, gated, retain_program_parts=False, programs=programs)
         return self.forward(inputs, transfer, gated, initial_flow).log_evidence
 
     def log_evidence(self, evidence: list[ChainEvidence]) -> torch.Tensor:
@@ -489,8 +597,9 @@ class ChainCall:
         """−log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document (`event_nll`)."""
         conditioned = self.conditioned(condition, fixed_without_gradient=True)
         joint = [conjunction(t, c) for t, c in zip(target, condition)]
-        denominator = self.log_evidence_conditioned(condition, conditioned)
-        numerator = self.log_evidence_conditioned(joint, conditioned)
+        cp, jp = self.prepare_partitions([condition, joint], conditioned)
+        denominator = self.log_evidence_conditioned(condition, conditioned, programs=cp)
+        numerator = self.log_evidence_conditioned(joint, conditioned, programs=jp)
         return (denominator - numerator).to(self.dtype)
 
     def training_event_nll(self, target, condition, forward=None):
@@ -500,16 +609,19 @@ class ChainCall:
         it is zero elsewhere.
         """
         conditioned = self.conditioned(condition, fixed_without_gradient=True)
-        denominator = self.log_evidence_conditioned(condition, conditioned)
+        rows = () if forward is None else forward[1]
         joint = [conjunction(t, c) for t, c in zip(target, condition)]
-        primary = (denominator - self.log_evidence_conditioned(joint, conditioned)).to(self.dtype)
+        events = [condition, joint]
+        if rows:
+            events.append([conjunction(t, c) for t, c in zip(forward[0], condition)])
+        partitions = self.prepare_partitions(events, conditioned)
+        denominator = self.log_evidence_conditioned(condition, conditioned, programs=partitions[0])
+        primary = (denominator - self.log_evidence_conditioned(joint, conditioned, programs=partitions[1])).to(self.dtype)
         if forward is None:
             return primary, None
-        forward_target, rows = forward
         extra = torch.zeros_like(primary)
         if rows:
-            joint = [conjunction(t, c) for t, c in zip(forward_target, condition)]
-            score = denominator - self.log_evidence_conditioned(joint, conditioned)
+            score = denominator - self.log_evidence_conditioned(events[2], conditioned, programs=partitions[2])
             listed = torch.tensor(rows, device=self.device)
             extra = extra.index_copy(0, listed, score[listed].to(self.dtype))
         return primary, extra
@@ -554,6 +666,11 @@ class ChainCall:
             soft=None if self.soft is None else [s[own, slots] for s in self.soft],
             canonical=None if self.canonical is None else self.canonical[:, own, slots],
             canonical_alias=None if self.canonical_alias is None else self.canonical_alias[own],
+            end_band=None if self.end_band is None else self.end_band[own],
+            end_prior=None if self.end_prior is None else self.end_prior[own],
+            end_tail=self.end_tail, end_strength=self.end_strength,
+            end_feedback_key=None if self.end_feedback_key is None else self.end_feedback_key[own, slots],
+            canonical_alias_host=None if self.end_band is None else self.alias_host[own],
             program_workspace_bytes=self.program_workspace_bytes,
         )
 
@@ -579,6 +696,11 @@ class ChainCall:
             soft=None if self.soft is None else [pick(s) for s in self.soft],
             canonical=None if self.canonical is None else self.canonical[:, document, slots].unsqueeze(2),
             canonical_alias=None if self.canonical_alias is None else shared(self.canonical_alias),
+            end_band=None if self.end_band is None else shared(self.end_band),
+            end_prior=None if self.end_prior is None else shared(self.end_prior),
+            end_tail=self.end_tail, end_strength=self.end_strength,
+            end_feedback_key=None if self.end_feedback_key is None else pick(self.end_feedback_key),
+            canonical_alias_host=None if self.end_band is None else [self.alias_host[document]] * rows,
         )
 
     def detached(self) -> "ChainCall":

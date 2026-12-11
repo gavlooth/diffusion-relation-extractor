@@ -101,7 +101,8 @@ def trajectory_sources(encoded, trajectories):
                      token_priors=list(map(rows, encoded.span_prior.token_priors)))
     return replace(encoded, h_early=rows(encoded.h_early), h_final=rows(encoded.h_final), layout=layout,
                    support=support, banks=banks, source_values=rows(encoded.source_values), span_prior=priors,
-                   byte_outside=rows(encoded.byte_outside), count_pool=rows(encoded.count_pool),
+                   byte_outside=rows(encoded.byte_outside), start_byte_outside=rows(encoded.start_byte_outside),
+                   count_pool=rows(encoded.count_pool),
                    boundary_alias=rows(encoded.boundary_alias), boundary_alias_host=[encoded.boundary_alias_host[i] for i in own],
                    boundary_points=[encoded.boundary_points[i] for i in own])
 

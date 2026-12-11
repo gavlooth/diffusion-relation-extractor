@@ -123,15 +123,17 @@ class SourceSupport:
             result[doc, :length] = self.alias[doc, start:end + 1]
         result[:, width - 1, 0] = self.boundary_counts
         return result
-    def byte_outside(self, layout) -> torch.Tensor:
-        """Illegal source-byte positions [B,T+1,C]; NONE at T admits byte class zero."""
+    def byte_outside(self, layout, *, starts_only=False) -> torch.Tensor:
+        """Illegal source bytes [B,T+1,C]; starts exclude every alias of the final boundary."""
         batch = layout.batch
         outside = torch.ones(batch, self.tokens + 1, self.byte_classes,
                              dtype=torch.bool, device=self.alias.device)
         for doc, (row, start, end) in enumerate(zip(
                 self.document_rows.tolist(), self.document_starts.tolist(), self.document_ends.tolist())):
-            length = end - start + 1
-            outside[row, start:end + 1] = self.alias[doc, start:end + 1] < 0
+            aliases = self.alias[doc, start:end + 1]
+            outside[row, start:end + 1] = aliases < 0
+            if starts_only:
+                outside[row, start:end + 1] |= aliases == self.boundary_counts[doc] - 1
         outside[:, self.tokens, 0] = False
         return outside
 
@@ -158,10 +160,27 @@ class SoftMask:
     evidence_canonical: torch.Tensor  # [B,Q,4,M], positive boundaries + -inf for inactive
     entropy: torch.Tensor  # [B,Q,5]
     present: torch.Tensor  # [B,Q,5], each field can have its own prior-call law
+    end_key: torch.Tensor | None = None  # [B,Q,2], canonical start used for each end; -1 absent
+    end_estimated: torch.Tensor | None = None  # [B,Q,2], start sampled rather than held
+
+    def __post_init__(self):
+        shape = (*self.present.shape[:2], 2)
+        if self.end_key is None:
+            self.end_key = self.present.new_full(shape, -1, dtype=torch.long)
+        if self.end_estimated is None:
+            self.end_estimated = self.present.new_zeros(shape, dtype=torch.bool)
+
+    @staticmethod
+    def fill(name):
+        """Value for missing rows and slots; a missing start key is not boundary zero."""
+        if name == "end_key":
+            return -1
+        return -torch.inf if name.startswith("evidence_") else 0
 
     @classmethod
     def from_marginals(cls, relation_log, alias_log, canonical_log, support: SourceSupport,
-                       layout: SlotLayout, offset_features: torch.Tensor, source_values: torch.Tensor):
+                       layout: SlotLayout, offset_features: torch.Tensor, source_values: torch.Tensor,
+                       *, end_key=None, end_estimated=None, positive_log=None):
         """Create revisable input marginals from row-shaped endpoint alias laws."""
         relation_log, alias_log, canonical_log = (value.detach() for value in (relation_log, alias_log, canonical_log))
         offset_features, source_values = offset_features.detach(), source_values.detach()
@@ -171,6 +190,8 @@ class SoftMask:
                                    (batch, queries, 4, tokens + 1, classes)):
             raise ValueError("alias marginals must have shape [B,Q,4,T,C] or [B,Q,4,T+1,C]")
         probability = alias_log.exp()
+        if positive_log is not None:
+            probability[..., 1::2, :, :] *= positive_log.exp()[..., None, None, None]
         token = probability.sum(-1)
         valid = layout.slot_valid.unsqueeze(-1)
         counts = support.boundary_counts[layout.document_index.clamp_min(0)][:, :, None, None].expand(-1, -1, 4, 1)
@@ -190,13 +211,21 @@ class SoftMask:
         inactive_column = (torch.arange(canonical_log.shape[-1], device=canonical_log.device) == inactive_at)
         evidence = canonical_log.masked_fill(inactive_column & valid.unsqueeze(-1), -torch.inf)
         evidence = _conditional_log_weights(evidence, torch.isfinite(evidence))
-        endpoint_entropy = -(canonical_log.exp() * canonical_log.masked_fill(
-            ~torch.isfinite(canonical_log), 0)).sum(-1)
+        full_log = canonical_log
+        if positive_log is not None:
+            full_log = canonical_log.clone()
+            ends = canonical_log[..., 1::2, :]
+            full_log[..., 1::2, :] = torch.where(inactive_column[..., 1::2, :],
+                                                  ends, ends + positive_log[..., None, None])
+        endpoint_entropy = -(full_log.exp() * full_log.masked_fill(~torch.isfinite(full_log), 0)).sum(-1)
         relation = relation_log.exp()
         entropy_relation = -(relation * relation_log.masked_fill(~torch.isfinite(relation_log), 0)).sum(-1)
         entropy = torch.cat((entropy_relation.unsqueeze(-1), endpoint_entropy), -1)
+        present = layout.slot_valid.unsqueeze(-1).expand(-1, -1, 5).clone()
+        if positive_log is not None:
+            present[..., 2::2] &= (end_key >= 0) | positive_log.isneginf().unsqueeze(-1)
         return cls(relation, relation_log, token, byte, inactive, interactions,
-                   evidence, entropy, layout.slot_valid.unsqueeze(-1).expand(-1, -1, 5).clone())
+                   evidence, entropy, present, end_key, end_estimated)
 
 
 def soft_evidence_factors(soft: SoftMask, lambda_: torch.Tensor, kappa: torch.Tensor,

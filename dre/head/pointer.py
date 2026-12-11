@@ -116,7 +116,7 @@ class PointerHead(nn.Module):
     def forward(self, hidden: torch.Tensor, h_final: torch.Tensor, layout: BatchLayout, slot_document: torch.Tensor,
                 start_embeddings: tuple[torch.Tensor, torch.Tensor], start_revealed: tuple[torch.Tensor, torch.Tensor],
                 start_token_revealed: tuple[torch.Tensor, torch.Tensor], byte_outside: torch.Tensor,
-                token_priors: list[torch.Tensor] | None = None):
+                token_priors: list[torch.Tensor] | None = None, *, start_byte_outside: torch.Tensor | None = None):
         """Return token potentials `[4,B,Q,T+1]`, byte queries `[4,B,Q,C]`, and source logits `[B,T+1,C]`."""
         batch, queries, hidden_width = hidden.shape
         values = self.source_values(h_final, layout)
@@ -135,8 +135,10 @@ class PointerHead(nn.Module):
                 score = score + token_priors[field].unsqueeze(1)
             return score.masked_fill(outside, float("-inf"))
 
-        start_logits = [token_score("subject_start_query", clean_hidden, 0),
-                        token_score("object_start_query", clean_hidden, 2)]
+        start_outside = byte_outside if start_byte_outside is None else start_byte_outside
+        no_start_byte = start_outside.all(-1).unsqueeze(1)
+        start_logits = [token_score("subject_start_query", clean_hidden, 0).masked_fill(no_start_byte, -torch.inf),
+                        token_score("object_start_query", clean_hidden, 2).masked_fill(no_start_byte, -torch.inf)]
         start_byte = [byte_query("subject_start_byte_query", clean_hidden), byte_query("object_start_byte_query", clean_hidden)]
         effective_starts = []
         for role in range(2):
@@ -144,7 +146,7 @@ class PointerHead(nn.Module):
             distribution = torch.softmax(safe_logits, -1).masked_fill(missing, 0.0)
             expected = distribution @ values
             expected = expected + self.hidden_start_byte_scale[role] * _expected_start_bytes(
-                distribution[..., :tokens], start_byte[role], byte_logits[:, :tokens], byte_outside[:, :tokens], offset_features)
+                distribution[..., :tokens], start_byte[role], byte_logits[:, :tokens], start_outside[:, :tokens], offset_features)
             effective_starts.append(start_embeddings[role] * start_revealed[role] + expected * (1.0 - start_revealed[role]))
 
         end_hidden = []

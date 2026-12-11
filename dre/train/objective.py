@@ -112,10 +112,6 @@ def encode_microbatch(model, documents, physical, relations, pad_id, profile):
     return encoded, order, selected, offsets, boundaries
 
 
-def _soft_fill(name):
-    return -torch.inf if name.startswith("evidence_") else 0
-
-
 def _resize_state(old, width):
     rows = old.values.shape[0]
     kept = min(old.values.shape[1], width)
@@ -127,7 +123,7 @@ def _resize_state(old, width):
         parts = {}
         for item in fields(old.soft):
             value = getattr(old.soft, item.name)
-            grown = value.new_full((rows, width, *value.shape[2:]), _soft_fill(item.name))
+            grown = value.new_full((rows, width, *value.shape[2:]), SoftMask.fill(item.name))
             grown[:, :kept] = value[:, :kept]
             parts[item.name] = grown
         soft = SoftMask(**parts)
@@ -175,7 +171,8 @@ def _rollout_source(source, rows, index, boundaries):
                   for own, bounds in zip(points, boundaries, strict=True)]
     return replace(source, h_early=take(source.h_early), h_final=take(source.h_final), layout=layout, support=support,
                    banks=banks, source_values=take(source.source_values), span_prior=prior,
-                   byte_outside=take(source.byte_outside), count_pool=take(source.count_pool),
+                   byte_outside=take(source.byte_outside), start_byte_outside=take(source.start_byte_outside),
+                   count_pool=take(source.count_pool),
                    boundary_alias=alias, boundary_alias_host=alias_host, boundary_points=points)
 
 
@@ -225,17 +222,12 @@ class _OpeningFrame:
     evidence = ModelCall.evidence
     observations = ModelCall.observations
 
-    def soft_mask(self, laws):
-        relation, canonical, aliases = laws[2:]
-        slots = self._width
-        return SoftMask.from_marginals(self._take(relation[:, :slots]), self._take(aliases[:, :slots]),
-                                       self._take(canonical[:, :slots, :, :self._canonical]),
-                                       self.encoded.support, self.slots,
-                                       self.encoded.offset_features, self.encoded.source_values)
+    field_laws = ModelCall.field_laws
+    soft_mask = ModelCall.soft_mask
 
     @cached_property
     def circuit(self):
-        """Gather the retry circuit only when some live slot actually requests a revision."""
+        """Gather only the live rows when feedback or revision needs the prepass circuit."""
         old = self._frame.circuit
         slots = self._width
         width = self.encoded.boundary_alias.shape[1]
@@ -257,17 +249,22 @@ class _OpeningFrame:
                        soft=None if old.soft is None else potentials(old.soft),
                        canonical=None if old.canonical is None else
                        old.canonical[:, :, :slots, :self._canonical].index_select(1, self._index),
-                       canonical_alias=self.encoded.boundary_alias)
+                       canonical_alias=self.encoded.boundary_alias,
+                       canonical_alias_host=self.encoded.boundary_alias_host,
+                       end_band=None if old.end_band is None else compact(self._take(old.end_band), 1),
+                       end_prior=None if old.end_prior is None else compact(self._take(old.end_prior), 2),
+                       end_feedback_key=None if old.end_feedback_key is None else
+                       self._take(old.end_feedback_key[:, :slots]))
 
 
 @dataclass
 class _OpeningCall:
     """The inputs to opening and refinement; count supervision was saved at the prepass."""
     frame: _OpeningFrame
-    laws: tuple | None
     births: list
     decisions: list
     document_memory: torch.Tensor
+    prepass: object = None
 
 
 def _compact(process, rows):
@@ -276,7 +273,7 @@ def _compact(process, rows):
 
 
 def _opening_call(process, prepared, rows, index):
-    return _OpeningCall(_OpeningFrame(prepared.frame, process, rows, index), prepared.laws,
+    return _OpeningCall(_OpeningFrame(prepared.frame, process, rows, index),
                         [prepared.births[row] for row in rows], [prepared.decisions[row] for row in rows],
                         prepared.document_memory.index_select(0, index))
 
@@ -290,7 +287,8 @@ def _probe_call(process, row, prepared=None):
         return own, own.prepare_call()
     opening = _opening_call(own, prepared, [row], index)
     return own, replace(prepared, frame=opening.frame, births=opening.births, decisions=opening.decisions,
-                        document_memory=opening.document_memory, count_inputs=[prepared.count_inputs[row]],
+                        document_memory=opening.document_memory, prepass=opening.prepass,
+                        count_inputs=[prepared.count_inputs[row]],
                         decision_scalars=prepared.decision_scalars[row:row+1])
 
 
@@ -360,7 +358,7 @@ def _save_rollout_rows(full, process, owners, selected):
     scatter(full.state.supplied, process.state.supplied)
     if full.state.soft is not None:
         for item in fields(full.state.soft):
-            getattr(full.state.soft, item.name).index_fill_(0, target, _soft_fill(item.name))
+            getattr(full.state.soft, item.name).index_fill_(0, target, SoftMask.fill(item.name))
     if process.state.soft is not None:
         boundary_width = max(map(len, full.boundaries)) + 2
         if full.state.soft is None:
@@ -368,7 +366,7 @@ def _save_rollout_rows(full, process, owners, selected):
             for item in fields(process.state.soft):
                 tensor = getattr(process.state.soft, item.name)
                 tail = (*tensor.shape[2:-1], boundary_width) if item.name == "evidence_canonical" else tensor.shape[2:]
-                parts[item.name] = tensor.new_full((*full.state.values.shape[:2], *tail), _soft_fill(item.name))
+                parts[item.name] = tensor.new_full((*full.state.values.shape[:2], *tail), SoftMask.fill(item.name))
             full.state.soft = SoftMask(**parts)
         for item in fields(full.state.soft):
             dst, src = getattr(full.state.soft, item.name), getattr(process.state.soft, item.name)
@@ -804,7 +802,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     role, role_targets = zero, 0
     if any(scoring):
         with profile("role_arguments"):
-            role, role_targets = role_pointer_loss(frame, targets, conditions, placements)
+            role, role_targets = role_pointer_loss(
+                frame, targets, conditions, placements, None if event is None else event.conditioned)
     with profile("linker"):
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):

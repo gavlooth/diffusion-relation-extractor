@@ -23,7 +23,7 @@ from dre.head.count import CountNetwork, retired_rust_count_tensors
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
 from dre.head.revision import RevisionNetwork
-from dre.head.state import FieldState, SlotLayout
+from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.model import RelationExtractor
 from dre.train.diagnostics import gold_log_probabilities
 from dre.train.objective import batch_objective, encode_microbatch
@@ -348,7 +348,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
                     output = getattr(process.state.soft, item.name)
                     for row in rows:
                         if not exposed[row]:
-                            output[row].fill_(objective._soft_fill(item.name))
+                            output[row].fill_(SoftMask.fill(item.name))
                             if before.soft is not None:
                                 previous = getattr(before.soft, item.name)
                                 output[row, :previous.shape[1]] = previous[row]
@@ -594,7 +594,7 @@ def test_parameter_groups_follow_the_rust_rules():
         "chain_circuit.transition_gate_delta.weight": "gate", "keep.initial": "keep",
         "count.count_prior_length": "auxiliary", "same_entity_linker.mlp.first.weight": "auxiliary",
         "encoder.embedding.table.weight": "no_decay", "relation_definitions.norm_gain": "no_decay",
-        "span_band.before": "no_decay", "mention_head.prior_strengths": "no_decay", "denoiser.head_norm.weight": "no_decay",
+        "span_band.tail": "no_decay", "mention_head.prior_strengths": "no_decay", "denoiser.head_norm.weight": "no_decay",
         "pointer.hidden_start_byte_scale": "no_decay", "relation.projection.bias": "no_decay",
         "mention_head.first_norm.weight": "no_decay", "mention_head.first_norm.bias": "network",
         "relation.projection.weight": "network", "chain_circuit.relation_projection.weight": "network",
@@ -716,7 +716,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     rust = {}
     with safe_open(str(REFERENCE / "weights.safetensors"), "pt") as file:
         for name in file.keys():
-            if name in retired or name.startswith("denoiser.grassmann_flow.") or name.startswith(field_layers):
+            if name in retired or name.startswith(("denoiser.grassmann_flow.", "denoiser.span_pair_", *field_layers)):
                 continue
             kind = next((kind for kind, pattern in _RUST_GROUPS if re.search(pattern, name)), "network")
             rust[kind] = rust.get(kind, 0) + math.prod(file.get_slice(name).get_shape())
@@ -726,6 +726,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     initialized.update("same_entity_linker." + name for name in found.same_entity_linker.new_parameter_names())
     initialized.update("denoiser.field_query." + name for name in found.denoiser.field_query.new_parameter_names())
     initialized.update(f"denoiser.field_query.{layer}.{part}" for layer in ("first", "second", "output") for part in ("weight", "bias"))
+    initialized.add("span_band.tail")
     initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "trajectory_stop.", "revision.")))
     kinds = parameter_kinds(found)
     python = {}
@@ -737,6 +738,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     # five fields: the decision output loses two rows and two biases, the set check's first layer two input columns.
     width = found.keep.decision_output.weight.shape[1]
     rust["keep"] -= 2 * (width + 1) + 2 * found.keep.set_check_first.weight.shape[0]
+    rust["keep"] += 2 * found.keep.widen_first[1].out_features  # one new score per role pair
     assert python == rust
 
 

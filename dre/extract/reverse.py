@@ -1,8 +1,8 @@
 """The trained two-pass reverse call, shared by extraction and own-state training.
 
 One learned choice per document can revise held predictions. The circuit
-draws replacements and compares their probabilities. Hidden fields read the
-full previous circuit law through S1 soft masks (D2, D3, D5).
+draws replacements and compares their probabilities. Hidden ends read the
+previous circuit law at a held or sampled start through S1 soft masks (D2, D3, D5).
 """
 
 from dataclasses import dataclass, fields
@@ -17,7 +17,7 @@ from dre.circuit.evidence import field_conjunction
 from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, proposal_log_probabilities, slot_queries
 from dre.head.count import CountContext
 from dre.head.keep import (KEEP_UNITS, SourceSpans, keep_inputs, keep_label_scores,
-                           keep_slot_scalars, marginal_summaries)
+                           keep_slot_scalars, law_summaries)
 from dre.head.revision import chosen_scopes, revision_inputs
 from dre.head.rules import OpeningDecision, conditional_log_probability, retry_held_values, sample_listed, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
@@ -40,7 +40,7 @@ class PreparedCall:
     count_inputs: list
     measures: list
     count_log_probabilities: torch.Tensor
-    laws: object
+    prepass: object
     births: list
     #: The count network's own integer opening decision for each row.
     decisions: list
@@ -141,8 +141,9 @@ class ReverseProcess:
                 own.supplied_endpoint_mentions = pairs
         return evidence
 
-    def _laws(self, frame):
-        return frame.field_laws(condition_pass(frame.circuit, self._evidence(frame)))
+    def _feedback_generators(self, site):
+        return [torch.Generator(device=self.model.device).manual_seed(random_key(seed, site, call))
+                for seed, call in zip(self.seeds, self.calls, strict=True)]
 
     def prepare_call(self):
         """Differentiable prepass and count pools; query-derived readings stay detached."""
@@ -152,11 +153,11 @@ class ReverseProcess:
         if self.legal.shape[:2] != self.slots.slot_valid.shape:
             self.legal = self._legal()
         frame = self.model.denoise(self.encoded, self.state, self.slots, self.legal)
-        laws = self._laws(frame) if any(self.counts) else None
+        prepass = condition_pass(frame.circuit, self._evidence(frame)) if any(self.counts) else None
         for context, level, call in zip(self.contexts, self.levels, self.calls, strict=True):
             context.at_call(level, call)
         inputs, measures = self.model.count_inputs(frame, self.keys, self.contexts, self.max_slots,
-                                                    [len(x) for x in self.allowed_relations], laws)
+                                                    [len(x) for x in self.allowed_relations], prepass)
         logs, memory = self.model.count.read(inputs, self.document_memory)
         scalars, expected, openings = decision_scalars(self.state, self.slots.slot_valid, self.counts, self.levels,
             self.calls, logs, self.previous_actions, self.max_slots, self.model.no_relation)
@@ -177,7 +178,7 @@ class ReverseProcess:
             decisions.append(decision)
             births.append(slot_birth_plan(existing_slots=existing, decision=decision, last=advantage <= 0,
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
-        return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, memory,
+        return PreparedCall(frame, inputs, measures, logs, prepass, births, decisions, memory,
                             scalars, next_levels, stop_advantage)
 
     def _grow_decision_memory(self, width):
@@ -234,14 +235,24 @@ class ReverseProcess:
                 next_values[rows, slots] = torch.where(selected & accepted[:, None].bool(),
                     drawn.masked_fill(~returned, -1), next_values[rows, slots])
         self.accepted_revisions = revisions
-        soft = frame.soft_mask(prepared.laws) if prepared.laws is not None and soft_feedback is not False else None
-        if soft is not None and not isinstance(soft_feedback, bool):
-            enabled = torch.tensor(soft_feedback, dtype=torch.bool, device=self.model.device)
-            for item in fields(soft):
-                value = getattr(soft, item.name)
-                mask = enabled.reshape(-1, *([1] * (value.ndim - 1)))
-                fill = -torch.inf if item.name.startswith('evidence_') else 0
-                setattr(soft, item.name, value.masked_fill(~mask, fill))
+        soft = None
+        feedback_rows = [not done and (soft_feedback if isinstance(soft_feedback, bool) else soft_feedback[row])
+                         for row, done in enumerate(self.done)]
+        if any(count and enabled for count, enabled in zip(self.counts, feedback_rows, strict=True)):
+            prepass = prepared.prepass
+            if prepass is None:
+                prepass = condition_pass(frame.circuit, self._evidence(frame))
+            enabled = torch.tensor(feedback_rows, dtype=torch.bool, device=self.model.device)
+            keys = None
+            if not all(feedback_rows):
+                keys = torch.where(enabled[:, None, None], -2, -1).expand(-1, prepass.call.slots, 2)
+            soft = frame.soft_mask(frame.field_laws(
+                prepass, start_keys=keys, generator=self._feedback_generators('opening feedback')))
+            if keys is not None:
+                for item in fields(soft):
+                    value = getattr(soft, item.name)
+                    mask = enabled.reshape(-1, *([1] * (value.ndim - 1)))
+                    setattr(soft, item.name, value.masked_fill(~mask, SoftMask.fill(item.name)))
         for row, (context, birth) in enumerate(zip(self.contexts, prepared.births, strict=True)):
             if not self.done[row] and not birth.last:
                 context.newborn = (birth.first_newborn_id, birth.first_newborn_id + birth.newborn_count)
@@ -261,8 +272,7 @@ class ReverseProcess:
                 parts = {}
                 for item in fields(soft):
                     value = getattr(soft, item.name)
-                    fill = -torch.inf if item.name.startswith('evidence_') else 0
-                    grown = value.new_full((self.rows, width, *value.shape[2:]), fill)
+                    grown = value.new_full((self.rows, width, *value.shape[2:]), SoftMask.fill(item.name))
                     grown[:, :old_width] = value
                     parts[item.name] = grown
                 soft = SoftMask(**parts)
@@ -275,31 +285,28 @@ class ReverseProcess:
         return self.model.denoise(self.encoded, self.state, self.slots, self.legal)
 
     def _proposal_queries(self, frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal):
-        """Score the sampled fact, the offered set, and complete offered role pairs."""
+        """Score the sampled fact and the complete offered set by exact circuit queries."""
         empty = drawn[..., 0] == self.model.no_relation
         pairs = drawn[..., 1:].unflatten(-1, (2, 2))
         sizes = torch.tensor(list(map(len, self.boundaries)))[:, None, None, None]
         fact = active & ~empty & (pairs < sizes).all((2, 3)) & (pairs[..., 0] < pairs[..., 1]).all(-1)
         joint = (offered.sum(-1) >= 2) & ~terminal
-        paired = offered[..., 1:].unflatten(-1, (2, 2)).all(-1) & ~terminal.unsqueeze(-1)
-        lone_pair = offered.sum(-1, keepdim=True) == 2  # A lone pair is already the whole offered set.
         joint_is_fact = joint & fact & (offered | (held >= 0)).all(-1)
-        addresses = torch.cat((torch.stack((joint & ~joint_is_fact, fact), -1), paired & ~lone_pair), -1).nonzero()
+        addresses = torch.stack((joint & ~joint_is_fact, fact), -1).nonzero()
         queries = [[] for _ in self.counts]
         masks = offered.tolist()
-        pair_masks = ((False, True, True, False, False), (False, False, False, True, True))
         endpoint_classes = frame.circuit.classes(1)
         for row, slot, kind in addresses.tolist():
             condition = pass_.condition[row].fields[slot]
             values = drawn_host[row][slot]
-            mask = masks[row][slot] if kind == 0 else None if kind == 1 else pair_masks[kind - 2]
+            mask = masks[row][slot] if kind == 0 else None
             target = source.events(row, values, samples[row].endpoints[slot], endpoint_classes,
                                    values[0] == self.model.no_relation, mask)
             if mask is not None:
                 target = [old if event is None else field_conjunction(old, event)
                           for old, event in zip(condition, target, strict=True)]
             queries[row].append(SlotQuery(slot, target, condition))
-        log_probabilities = frame.hidden.new_zeros((*drawn.shape[:2], 4), dtype=torch.float64)
+        log_probabilities = frame.hidden.new_zeros((*drawn.shape[:2], 2), dtype=torch.float64)
         if len(addresses):
             answers = slot_queries(pass_, queries)
             at = addresses.to(self.model.device).unbind(1)
@@ -308,8 +315,7 @@ class ReverseProcess:
                 answers.log_evidence, answers.log_condition[at[0]], counts[at[0]], require_mass=at[2].bool())
         scores = log_probabilities[..., 1].exp().masked_fill(~fact.to(self.model.device), 0.)
         together = torch.where(joint_is_fact.to(self.model.device), log_probabilities[..., 1], log_probabilities[..., 0])
-        pairs = torch.where((paired & lone_pair).to(self.model.device), together.unsqueeze(-1), log_probabilities[..., 2:])
-        return together, pairs, scores, joint, log_probabilities.isnan().any().reshape(1)
+        return together, scores, joint, log_probabilities.isnan().any().reshape(1)
 
     @torch.no_grad()
     def refine(self, frame, prepared):
@@ -322,7 +328,6 @@ class ReverseProcess:
         width = self.state.values.shape[1]
         drawn = source.draws(samples, width, self.model.no_relation)
         drawn_host = drawn.tolist()
-        laws = frame.field_laws(pass_) if any(self.counts) else None
         held, supplied = frame.observations
         slots = torch.arange(width)
         active = (slots < torch.tensor(self.counts)[:, None]) & ~torch.tensor(self.done)[:, None]
@@ -335,14 +340,16 @@ class ReverseProcess:
         offered[..., 1:] &= ~(empty | closed).unsqueeze(-1)
         # A released pair is not offered again on the same call. If revision
         # changed a held start, leave its still-hidden end due next time.
+        # The terminal draw must instead complete the pair at its revised start.
         if any(self.accepted_revisions):
             old = prepared.frame.observations[0][..., 1:]
             current = held[:, :old.shape[1], 1:]
-            offered[:, :old.shape[1], 1:] &= ~((old >= 0) & (current < 0))
+            ordinary = ~terminal.unsqueeze(-1)
+            offered[:, :old.shape[1], 1:] &= ~((old >= 0) & (current < 0) & ordinary)
             changed_start = (old[..., ::2] >= 0) & (current[..., ::2] != old[..., ::2])
-            offered[:, :old.shape[1], 2::2] &= ~changed_start
+            offered[:, :old.shape[1], 2::2] &= ~(changed_start & ordinary)
         offered[..., 2::2] &= (held[..., 1::2] >= 0) | offered[..., 1::2]
-        joint, pairs, scores, has_joint, invalid_scores = self._proposal_queries(
+        joint, scores, has_joint, invalid_scores = self._proposal_queries(
             frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal)
 
         addresses = (active & ~terminal & (offered | ((held >= 0) & ~supplied)).any(-1)).nonzero()
@@ -351,23 +358,30 @@ class ReverseProcess:
         commit = offered_device & terminal.to(device).unsqueeze(-1)
         examples = None
         drawn_device = drawn.to(device)
+        laws = None
+        if any(self.counts):
+            # A positive joint draw already provides an exact sample of each start
+            # given a positive relation. On an EMPTY draw, sample a start for feedback only.
+            keys = drawn[..., 1::2].masked_fill(empty.unsqueeze(-1), -2).masked_fill(~active.unsqueeze(-1), -1)
+            laws = frame.field_laws(pass_, start_keys=keys.to(device),
+                                    generator=self._feedback_generators('refinement feedback'))
         if len(addresses):
             row_at, slot_at = addresses.to(device).unbind(1)
             proposed = drawn_device[row_at, slot_at]
-            relation_law = laws[2][row_at, slot_at]
-            endpoint_law = laws[3][row_at, slot_at]
+            relation_law = laws.relation[row_at, slot_at]
+            endpoint_law = laws.endpoints[row_at, slot_at]
             field_logs = proposal_log_probabilities(relation_law, endpoint_law, proposed).double()
+            inactive = frame.encoded.support.boundary_counts[row_at] + 1
+            end_law = laws.conditional_ends(row_at, slot_at, inactive)
+            end_logs = end_law.gather(-1, proposed[:, 2::2].clamp_min(0).unsqueeze(-1)).squeeze(-1)
+            field_logs[:, 2::2] = end_logs
             offered_tensor = offered_device[row_at, slot_at]
             starts_due, ends_due = offered_tensor[..., 1::2], offered_tensor[..., 2::2]
-            pair_due = starts_due & ends_due
             offered_units = torch.cat((offered_tensor[:, :1], starts_due | ends_due), -1)
-            pair_logs = pairs[row_at, slot_at]
-            # The end's confidence in a pair is P(end | drawn start, condition),
-            # not its marginal. The total log mass still sums one term per unit.
-            field_logs[:, 2::2] = torch.where(pair_due, (pair_logs - field_logs[:, 1::2]).clamp_max(0),
-                                              field_logs[:, 2::2])
+            pair_logs = field_logs[:, 1::2] + field_logs[:, 2::2]
+            # When only the end is due, its event still belongs to the positive branch.
             unit_logs = torch.cat((field_logs[:, :1], torch.where(
-                pair_due, pair_logs, torch.where(starts_due, field_logs[:, 1::2], field_logs[:, 2::2]))), -1)
+                ends_due, pair_logs, field_logs[:, 1::2])), -1)
             relation = proposed[:, 0]
             pooled, first, end = spans.pool_spans(row_at, proposed[:, 1:].unflatten(-1, (2, 2)),
                                                   relation != self.model.no_relation)
@@ -380,11 +394,15 @@ class ReverseProcess:
             level = field_logs.new_tensor([math.log1p(-math.log2(birth.next_level)) for birth in prepared.births])[row_at]
             before, after = keep_slot_scalars(
                 held=self.state.values[row_at, slot_at] >= 0, offered=offered_tensor, logits=field_logs,
+                pair_logits=pair_logs,
                 previous=self.keep_decisions[row_at, slot_at], empty=relation == self.model.no_relation,
                 lengths=lengths, distance=distance, level=level, duplicates=duplicates,
                 joint=joint[row_at, slot_at], has_joint=has_joint.to(device)[row_at, slot_at],
                 unit_log_sum=unit_logs.masked_fill(~offered_units, 0).sum(-1))
-            summaries = marginal_summaries([relation_law, *endpoint_law.unbind(1)], self.model.no_relation)
+            subject_start, object_start = endpoint_law[:, ::2].unbind(1)
+            subject_end, object_end = end_law.unbind(1)
+            summaries = law_summaries([relation_law, subject_start, subject_end, object_start, object_end],
+                                      self.model.no_relation, offered_units)
             inputs = keep_inputs(frame.hidden[row_at, slot_at], self.encoded.relations[relation],
                                  pooled[:, 0], pooled[:, 1], before, summaries, after)
             previous = self.model.keep.previous_states(self.keep_memory[row_at, slot_at], self.keep_fresh[row_at, slot_at])

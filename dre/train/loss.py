@@ -10,8 +10,10 @@ from itertools import product
 
 import torch
 
+from dre.circuit.call import Conditioned
+from dre.circuit.circuit import local_token
 from dre.circuit.evidence import ChainEvidence, Hidden, conjunction
-from dre.circuit.log_space import scatter_log_sum
+from dre.circuit.log_space import log_sum, scatter_log_sum
 from dre.train.optimizer import FlowUpdate
 
 
@@ -57,6 +59,7 @@ class EventLoss:
     #: pass of the loss their gradients are the Eq. (9) flows.
     positive: tuple[torch.Tensor, torch.Tensor]
     negative: tuple[torch.Tensor, torch.Tensor]
+    conditioned: Conditioned
 
 
 def event_loss(call, targets, conditions, forward_targets, scored) -> EventLoss | None:
@@ -69,18 +72,22 @@ def event_loss(call, targets, conditions, forward_targets, scored) -> EventLoss 
         return None
     conditioned = call.conditioned(conditions, fixed_without_gradient=True)
     positive, negative = call.flow_leaves(), call.flow_leaves()
-    denominator = call.log_evidence_conditioned(conditions, conditioned, negative)
     joint = [conjunction(target, condition) for target, condition in zip(targets, conditions, strict=True)]
-    content = (denominator - call.log_evidence_conditioned(joint, conditioned, positive)) * denominator.new_tensor(scored)
-    hidden = torch.zeros_like(content)
     rows = [row for row, target in enumerate(forward_targets) if target is not None]
+    evidence = [conditions, joint]
     if rows:
-        projected = [conjunction(target if target is not None else condition, condition)
-                     for target, condition in zip(forward_targets, conditions, strict=True)]
-        score = denominator - call.log_evidence_conditioned(projected, conditioned, positive)
+        evidence.append([conjunction(target, condition) if target is not None else condition
+                         for target, condition in zip(forward_targets, conditions, strict=True)])
+    parts = call.prepare_partitions(evidence, conditioned)
+    denominator = call.log_evidence_conditioned(conditions, conditioned, negative, programs=parts[0])
+    numerator = call.log_evidence_conditioned(joint, conditioned, positive, programs=parts[1])
+    content = (denominator - numerator) * denominator.new_tensor(scored)
+    hidden = torch.zeros_like(content)
+    if rows:
+        score = denominator - call.log_evidence_conditioned(evidence[2], conditioned, positive, programs=parts[2])
         index = torch.tensor(rows, device=score.device)
         hidden = hidden.index_copy(0, index, score[index])
-    return EventLoss(content, hidden, positive, negative)
+    return EventLoss(content, hidden, positive, negative, conditioned)
 
 
 def flow_update(event: EventLoss, call, scored, target_variables, documents) -> FlowUpdate:
@@ -95,18 +102,13 @@ def flow_update(event: EventLoss, call, scored, target_variables, documents) -> 
     return FlowUpdate(positive, negative, reach, sum(scored), sum(target_variables))
 
 
-def role_pointer_loss(frame, targets, conditions, placements):
-    """Direct argument supervision on the pointer head (H152, extra adaptation).
-
-    Each role scores the clean event's exact alias pairs projected onto its unobserved sides.
-    The circuit condition fixes supplied or teacher-revealed sides, never own predictions.
-    Return the per-document NLL and the number of scored roles.
-    """
-    heads = frame.heads
-    documents = len(placements)
-    device = heads.relation_log_potential.device
-    result = heads.relation_log_potential.new_zeros(documents)
-    entries = [[] for _ in range(4)]  # per field: (term, row, slot, token, byte)
+def role_pointer_loss(frame, targets, conditions, placements, conditioned=None):
+    """H152: supervise head pointers directly, using the same directed pair law but no state table."""
+    call = frame.circuit
+    physical = frame.heads.endpoint_log_potential[0].shape[-1]
+    result = call.potentials[0].new_zeros(call.documents)
+    start_points = [[], []]  # (term, document, slot, token, byte)
+    ends = {}  # (document, slot, role, start key) -> [(term, end token, end byte)]
     term_role, role_document = [], []
     for d, (document, target, condition, placement) in enumerate(
         zip(frame.documents, targets, conditions, placements, strict=True)
@@ -114,7 +116,6 @@ def role_pointer_loss(frame, targets, conditions, placements):
         for q, fact in enumerate(placement):
             if fact is None:
                 continue
-            slot = document.slots[q]
             for role, start in enumerate((1, 3)):
                 end = start + 1
                 score_start = isinstance(condition.fields[q][start], Hidden)
@@ -122,33 +123,53 @@ def role_pointer_loss(frame, targets, conditions, placements):
                 if not (score_start or score_end):
                     continue
                 pairs = target.endpoint_pairs(q, role)
-                if score_start and score_end:
-                    if pairs is None:
-                        pairs = product(target.fields[q][start].points, target.fields[q][end].points)
-                    for first, last in pairs:
-                        term = len(term_role)
-                        entries[start - 1].append((term, document.row, slot, first.token, first.byte))
-                        entries[end - 1].append((term, document.row, slot, last.token, last.byte))
-                        term_role.append(len(role_document))
-                else:
-                    field = start if score_start else end
-                    points = (target.fields[q][field].points if pairs is None
-                              else dict.fromkeys(pair[field - start] for pair in pairs))
-                    for point in points:
-                        entries[field - 1].append((len(term_role), document.row, slot, point.token, point.byte))
-                        term_role.append(len(role_document))
+                if pairs is None:
+                    pairs = product(target.fields[q][start].points, target.fields[q][end].points)
+                projected = {}
+                for first, last in pairs:
+                    a = local_token(document, physical, call.classes(start), first.token), first.byte
+                    b = local_token(document, physical, call.classes(end), last.token), last.byte
+                    key = call.alias_host[d][a[0]][a[1]]
+                    projected[(*a, *b) if score_start and score_end else a if score_start else (key, *b)] = (a, b, key)
+                for a, b, key in projected.values():
+                    term = len(term_role)
+                    term_role.append(len(role_document))
+                    if score_start:
+                        start_points[role].append((term, d, q, *a))
+                    if score_end:
+                        ends.setdefault((d, q, role, key), []).append((term, *b))
                 role_document.append(d)
     if not role_document:
         return result, 0
+    if conditioned is None:
+        conditioned = call.conditioned(conditions, fixed_without_gradient=True)
+    device = call.device
     terms = result.new_zeros(len(term_role))
-    for field, own in enumerate(entries):
-        if not own:
+    for role, points in enumerate(start_points):
+        if not points:
             continue
-        term, row, slot, token, byte = (torch.tensor(column, device=device) for column in zip(*own))
-        token_law = heads.endpoint_log_potential[field][row, slot].log_softmax(-1)
-        logits = heads.byte_queries[field][row, slot] + heads.byte_source[row, token]
-        byte_law = logits.masked_fill(frame.encoded.byte_outside[row, token], -torch.inf).log_softmax(-1)
-        scores = token_law.gather(-1, token.unsqueeze(-1)).squeeze(-1) + byte_law.gather(-1, byte.unsqueeze(-1)).squeeze(-1)
-        terms = terms.index_add(0, term, scores)
+        term, d, q, t, b = torch.tensor(points, device=device).unbind(1)
+        bank = conditioned.banks[1 + 2 * role]
+        potential = bank.potential
+        token = potential[d, q, t] - log_sum(potential, -1)[d, q]
+        byte = bank.byte_law.base_rows(d, q, t)
+        at = torch.arange(len(term), device=device)
+        terms = terms.index_add(0, term, token + byte[at, b])
+
+    keyed = conditioned.banks[2].keyed
+    if ends:
+        width, classes = call.byte_source.shape[-2:]
+        # End rows use no state table. Replay byte weights instead of saving every row for backward.
+        row_bytes = 6 * width * classes * result.element_size()
+        tile_size = max(1, call.program_workspace() // row_bytes)
+        requests = list(ends)
+
+        for first in range(0, len(requests), tile_size):
+            tile = requests[first:first + tile_size]
+            points = [(row, t, b, term) for row, key in enumerate(tile) for term, t, b in ends[key]]
+            at = torch.tensor(tile, device=device).unbind(1)
+            row, t, b, term = torch.tensor(points, device=device).unbind(1)
+            scores = keyed.head_point_scores(*at, row, t, b)
+            terms = terms.index_add(0, term, scores)
     roles = scatter_log_sum(terms.unsqueeze(-1), torch.tensor(term_role, device=device), len(role_document)).squeeze(-1)
     return result.index_add(0, torch.tensor(role_document, device=device), -roles.clamp_max(0)), len(role_document)

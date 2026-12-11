@@ -5,7 +5,7 @@ import torch
 
 from dre.head.pointer import PointerHead, pointer_masks
 from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, legal_relation_mask
-from dre.head.span import SpanBand, SpanPrior, banded_span_bias
+from dre.head.span import SpanPrior
 from dre.layout import BatchLayout
 from dre.testing.gradients import assert_gradients
 from dre.testing.reference import reference_dir, weights
@@ -31,14 +31,6 @@ def test_pointer_owners_count_documents_within_each_row():
     assert torch.equal(outside[1, 0], torch.tensor([False, True, True, True, False]))
     assert torch.equal(outside[1, 1], torch.tensor([True, False, False, True, False]))
     assert missing[0, 1, 0] and outside[0, 1, :-1].all() and not outside[0, 1, -1]
-
-
-def test_difference_report_separates_masks_from_finite_errors():
-    from dre.testing.head_scores_report import _difference
-
-    actual = torch.tensor([float("-inf"), float("-inf"), 3.0, 5.0])
-    expected = torch.tensor([float("-inf"), 2.0, float("-inf"), 4.0])
-    assert _difference(actual, expected) == (1.0, 0.25, 2)
 
 
 def test_pointer_scores_never_assign_mass_to_other_documents_or_padding():
@@ -92,27 +84,6 @@ def test_legal_relation_support_masks_other_dataset_labels():
     assert torch.isfinite(logits[0, :, 0]).all()
 
 
-def test_span_band_bias_matches_direct_start_marginal():
-    start = torch.tensor([[[0.2, 0.3, 0.1, 0.4]]], dtype=torch.float64).log()
-    band = torch.tensor([[[0.4, -0.2], [0.1, 0.7], [-0.3, 0.2]]], dtype=torch.float64)
-    legal = torch.ones(1, 1, 3, dtype=torch.bool)
-    actual = banded_span_bias(start, band, torch.tensor(0.5), torch.tensor(-0.1), legal)
-    expected = []
-    probabilities = start.exp()[0, 0]
-    for end in range(3):
-        terms = []
-        for start_token in range(3):
-            if start_token > end:
-                terms.append(probabilities[start_token] * torch.tensor(0.5).exp())
-            elif end - start_token < 2:
-                terms.append(probabilities[start_token] * band[0, start_token, end - start_token].exp())
-            else:
-                terms.append(probabilities[start_token] * torch.tensor(-0.1).exp())
-        terms.append(probabilities[3] * torch.tensor(-0.1).exp())
-        expected.append(torch.stack(terms).sum().log())
-    torch.testing.assert_close(actual[0, 0], torch.stack(expected))
-
-
 def test_span_prior_keeps_intervals_inside_each_document():
     torch.manual_seed(19)
     layout = BatchLayout.packed([[2, 1]], 4)
@@ -126,15 +97,6 @@ def test_span_prior_keeps_intervals_inside_each_document():
     assert torch.equal(output.band[0, 2, 1], torch.tensor(0.0))
     assert torch.equal(output.band[0, 3], torch.zeros(2))
     assert all(torch.equal(value[0, -1], torch.tensor(0.0)) for value in output.token_priors)
-
-
-def test_banded_span_bias_gradient():
-    band = torch.tensor([[[0.2, -0.3], [0.1, 0.4]]], dtype=torch.float64)
-    before = torch.tensor(0.1, dtype=torch.float64)
-    wide = torch.tensor(-0.2, dtype=torch.float64)
-    legal = torch.ones(1, 1, 2, dtype=torch.bool)
-    assert_gradients(lambda start, b, x, y: banded_span_bias(start.log_softmax(-1), b, x, y, legal),
-                     torch.randn(1, 1, 3, dtype=torch.float64), band, before, wide)
 
 
 def test_definition_pool_gradient_and_shape():
@@ -181,7 +143,5 @@ def test_snapshot_12400_weights_load_into_every_score_part():
     definitions.load_rust({name.removeprefix("relation_definition_"): value for name, value in weights("relation_definition_").items()})
     prior = SpanPrior.from_rust(config)
     prior.load_rust(weights("mention_head."))
-    band = SpanBand()
-    band.load_rust(weights("denoiser."))
     assert pointer.hidden == relation.projection.in_features == definitions.hidden == config["denoiser"]["hidden"]
     assert gates.groups == config["denoiser"]["gate_groups"] and prior.max_width == config["span_prior"]["max_width"]
