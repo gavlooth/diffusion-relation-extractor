@@ -543,6 +543,22 @@ class ChainCall:
         """The model's own reach (S2 F.2 Eq. (27)): the flows of unconditioned evidence."""
         return self.weighted_flows(evidence, evidence, weights)
 
+    def document(self, row: int) -> "ChainCall":
+        """View one document's actual slots for a diagnostic on its saved frame."""
+        own = slice(row, row + 1)
+        slots = slice(None, self.counts[row])
+        return ChainCall(
+            counts=[self.counts[row]], potentials=[p[own, slots] for p in self.potentials],
+            tables=[t[own] if t.shape[0] > 1 else t for t in self.tables],
+            gates=self.gates[own, slots], initial_gates=self.initial_gates[own], log_initial=self.log_initial,
+            log_transition=self.log_transition, groups=self.groups, no_relation=self.no_relation,
+            byte_query=self.byte_query[:, own, slots], byte_source=self.byte_source[own], byte_outside=self.byte_outside[own],
+            soft=None if self.soft is None else [s[own, slots] for s in self.soft],
+            canonical=None if self.canonical is None else self.canonical[:, own, slots],
+            canonical_alias=None if self.canonical_alias is None else self.canonical_alias[own],
+            program_workspace_bytes=self.program_workspace_bytes,
+        )
+
     def picked_slots(self, document: int, lists: list[list[int]]) -> "ChainCall":
         """Each listed slot set of `document` as its own chain document, sharing the document's
         tables and source (`ChainCall::picked_slots`, `chain_circuit.rs:1640`)."""

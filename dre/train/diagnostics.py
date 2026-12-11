@@ -18,7 +18,7 @@ from dre.train.targets import gold_facts, placed_facts
 
 
 @torch.no_grad()
-def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None):
+def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None, *, row=None):
     """Per document of `frame` (a `ModelCall`), with `documents` its prepared `Document`s in order:
 
     - `fixed[d]`, `rematched[d]`: `[facts]` log P of each first-frame assigned fact (in source order)
@@ -28,17 +28,24 @@ def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None)
     - `moved`: the first-frame assigned facts whose slot differs between the two.
 
     `supplied_mentions[d]` are the endpoint pairs a caller supplied (compact coordinates), or None.
+    With `row`, probe just that trajectory in a shared extraction frame.
     """
     state = frame.state
     values, supplied = state.values.tolist(), state.supplied.tolist()
     condition = frame.evidence(FieldState(state.values.masked_fill(~state.supplied, -1), state.supplied))
+    circuit = frame.circuit
+    rows = range(len(frame.documents)) if row is None else (row,)
+    if row is not None:
+        circuit = circuit.document(row)
+        condition = [condition[row]]
     if supplied_mentions is not None:
         for own, pairs in zip(condition, supplied_mentions, strict=True):
             own.supplied_endpoint_mentions = pairs
-    pass_ = condition_pass(frame.circuit, condition) if any(frame.circuit.counts) else None
+    pass_ = condition_pass(circuit, condition) if any(circuit.counts) else None
     result = {"fixed": [], "rematched": [], "positions": [], "fixed_positions": [], "moved": 0}
-    for d, (chain, document) in enumerate(zip(frame.documents, documents, strict=True)):
-        facts = gold_facts(document, frame.encoded.support, d, chain.first, frame.circuit.no_relation)
+    for d, (source_row, document) in enumerate(zip(rows, documents, strict=True)):
+        chain = frame.documents[source_row]
+        facts = gold_facts(document, frame.encoded.support, source_row, chain.first, circuit.no_relation)
         held = [[None if value < 0 else value for value in values[chain.row][slot]] for slot in chain.slots]
         exact = [[value if fixed_field else None for value, fixed_field in zip(values[chain.row][slot], supplied[chain.row][slot])]
                  for slot in chain.slots]
@@ -61,7 +68,7 @@ def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None)
                                for start, end in role] for role in (facts[index].subjects, facts[index].objects))
                 queries.append(SlotRoleQuery(slot, facts[index].label, pairs))
                 addresses.append((name, index))
-        scores = {name: torch.full((len(facts),), -torch.inf, dtype=frame.circuit.dtype, device=frame.circuit.device)
+        scores = {name: torch.full((len(facts),), -torch.inf, dtype=circuit.dtype, device=circuit.device)
                   for name in ("fixed", "rematched")}
         if queries:
             answers = role_slot_queries(pass_, d, queries, [])

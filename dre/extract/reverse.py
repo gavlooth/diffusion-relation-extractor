@@ -85,6 +85,7 @@ class StepResult:
     committed: int
     accepted_revisions: int
     decision: object
+    row: int
 
 
 class ReverseProcess:
@@ -260,10 +261,12 @@ class ReverseProcess:
             if not self.done[row] and not birth.last:
                 context.newborn = (birth.first_newborn_id, birth.first_newborn_id + birth.newborn_count)
         old_width = self.slots.slot_valid.shape[1]
-        self.counts = [count + (0 if self.done[row] else birth.newborn_count)
-                       for row, (count, birth) in enumerate(zip(self.counts, prepared.births, strict=True))]
-        width = max(self.counts, default=0)
-        self.slots = SlotLayout.from_rows([[(0, q) for q in range(count)] for count in self.counts], self.encoded.layout)
+        counts = [count + (0 if self.done[row] else birth.newborn_count)
+                  for row, (count, birth) in enumerate(zip(self.counts, prepared.births, strict=True))]
+        width = max(counts, default=0)
+        if counts != self.counts or width != old_width:
+            self.slots = SlotLayout.from_rows([[(0, q) for q in range(count)] for count in counts], self.encoded.layout)
+        self.counts = counts
         if width != old_width:
             values = next_values.new_full((self.rows, width, 5), -1)
             supplied = torch.zeros_like(values, dtype=torch.bool)
@@ -335,6 +338,10 @@ class ReverseProcess:
         alone = proposal_log_probabilities(pass_, laws[1], samples, requested) if laws is not None else [[] for _ in samples]
         scores, joints = [], []
         for row, birth in enumerate(prepared.births):
+            if self.done[row]:
+                scores.append([])
+                joints.append({})
+                continue
             queries, identities = [], []
             for slot, mask in enumerate(offered[row]):
                 if sum(mask) >= 2 and not birth.last:
@@ -419,7 +426,7 @@ class ReverseProcess:
             if not self.done[row]:
                 results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn[row], scores[row], frame,
                     evidence, birth, examples, committed, self.accepted_revisions[row],
-                    prepared.decisions[row]))
+                    prepared.decisions[row], row))
                 self.previous_actions[row] = [birth.newborn_count, committed, self.accepted_revisions[row]]
                 self.levels[row] = birth.next_level
                 self.calls[row] += 1

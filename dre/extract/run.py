@@ -717,7 +717,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--max-slots", type=int, required=True, help="most slots of a trajectory (operational limit)")
     p.add_argument("--max-calls", type=int, required=True, help="most calls of a trajectory (operational limit)")
     p.add_argument("--max-padded-tokens", type=int,
-                   help="accepted for the Rust command line; unused, every trajectory runs alone in its own row")
+                   help="maximum padded source tokens across trajectory rows in a batch")
     p.add_argument("--threads", type=int, default=4, help="CPU threads of PyTorch")
     p.add_argument("--modes", choices=("all", "proposed"), default="all")
     p.add_argument("--gold-likelihood", choices=("on", "off"), default="on")
@@ -762,6 +762,8 @@ def _limits(config: dict) -> SolverLimits:
 def run(options) -> tuple[dict, dict]:
     if options.max_slots <= 0 or options.max_calls <= 0 or options.threads <= 0:
         raise ValueError("--max-slots, --max-calls and --threads must be positive")
+    if options.max_padded_tokens is not None and options.max_padded_tokens <= 0:
+        raise ValueError("--max-padded-tokens must be positive")
     if options.bootstrap < LEAST_BOOTSTRAP_SAMPLES:
         raise ValueError(f"--bootstrap must be at least {LEAST_BOOTSTRAP_SAMPLES}")
     started = time.perf_counter()
@@ -797,7 +799,6 @@ def run(options) -> tuple[dict, dict]:
         "completed_ms": "the engine does not time single calls",
         "posterior_policy_sha256": "a hash of Rust settings structures",
         "paired_first_last.pressure": "not ported",
-        "max_padded_tokens": "unused: every trajectory runs alone in its own row",
     }
     peaks = dict(peak_allocated=0, peak_reserved=0, allocated=0, reserved=0)
     modes, tuple_documents, replay = {}, [], None
@@ -832,7 +833,7 @@ def run(options) -> tuple[dict, dict]:
         import torch
         from dre.data.documents import DocumentPreparer
         from dre.data.tokenizer import Tokenizer
-        from dre.extract.engine import Extractor, provided_pairs
+        from dre.extract.engine import Extractor
         from dre.head.linker import LinkMention, LinkProbabilityCache
         from dre.model import RelationExtractor
         from dre.train.diagnostics import gold_log_probabilities
@@ -844,6 +845,7 @@ def run(options) -> tuple[dict, dict]:
         weights = options.checkpoint or options.weights or options.bundle / "weights.safetensors"
         torch.manual_seed(config["train"]["sampling_seed"])
         model = RelationExtractor(config)
+        packing = checkpoint["packing"] if options.checkpoint else {}
         if options.checkpoint:
             model.load_state_dict(checkpoint["model"])
             del checkpoint
@@ -865,11 +867,16 @@ def run(options) -> tuple[dict, dict]:
                 raise ValueError(f"frozen cohort record exceeds encoder capacity: {record['id']}; no replacement permitted")
             prepared.append(document)
         engine_options = dict(max_slots=options.max_slots, max_calls=options.max_calls, seed=config["train"]["sampling_seed"])
+        engine_options["max_padded_tokens"] = (options.max_padded_tokens or
+                                               packing.get("max_padded_tokens", model.encoder.max_tokens))
+        if "max_padded_slots" in packing:
+            engine_options["max_padded_slots"] = packing["max_padded_slots"]
         interactions = RetryInteractions()
         engine = Extractor(model, tokenizer, engine_options, retry_observer=interactions)
         cuda = torch.device(options.device).type == "cuda"
         for mode in ("proposed_entities",) if options.modes == "proposed" else ("provided_entities", "proposed_entities"):
             mode_started, documents, losses, failures = time.perf_counter(), [], [], []
+            candidates = []
             for record, document, facts in zip(records, prepared, scoring_facts):
                 supplied: dict[tuple[int, int], int] = {}
                 shared = [(m["start"], m["end"]) for index, entity in enumerate(record["entities"]) for m in entity["mentions"]
@@ -881,13 +888,15 @@ def run(options) -> tuple[dict, dict]:
                                          error=f"provided mention belongs to multiple clusters: {shared[0][0]}..{shared[0][1]}; "
                                                "shared-span provided diagnostics are skipped"))
                     continue
-                if deadlines is not None:
-                    engine_options["deadline"] = time.monotonic() + deadlines[record_sha256(record)] / 1000
-                began = time.perf_counter()
-                try:
-                    extraction = engine.extract_document(document, ontology.allowed_relations(record["source"]), mode=mode)
-                except TimeoutError:
-                    row = document_without_readout(record, facts, len(document.tokens), "deadline", time.perf_counter() - began)
+                candidates.append((record, document, facts, supplied))
+            extractions = engine.extract_documents(
+                [document for _, document, _, _ in candidates],
+                [ontology.allowed_relations(record["source"]) for record, _, _, _ in candidates], mode=mode,
+                timeouts=None if deadlines is None else [
+                    deadlines[record_sha256(record)] / 1000 for record, _, _, _ in candidates])
+            for (record, document, facts, supplied), extraction in zip(candidates, extractions, strict=True):
+                if not extraction.trajectories:
+                    row = document_without_readout(record, facts, len(document.tokens), "deadline", extraction.seconds)
                     documents.append(row)
                     if mode == "proposed_entities":
                         tuple_documents.append(dict(source=row["source"], language=row["language"], id=row["id"],
@@ -896,24 +905,25 @@ def run(options) -> tuple[dict, dict]:
                 cache = LinkProbabilityCache()
                 covers = list(zip(extraction.tokenized.raw_start.tolist(), extraction.tokenized.raw_end.tolist()))
 
-                def prepare_grouping(spans, extraction=extraction, cache=cache, covers=covers, supplied=supplied, mode=mode):
+                def prepare_grouping(spans, source=extraction.source, text=record["text"], cache=cache,
+                                     covers=covers, supplied=supplied, mode=mode):
                     if mode == "provided_entities":
                         return lambda subset: [supplied[span] for span in subset]
                     if len(spans) > 1:
-                        mentions = [LinkMention.from_raw_span(0, 0, 0, extraction.record["text"], covers, span) for span in spans]
+                        mentions = [LinkMention.from_raw_span(0, 0, 0, text, covers, span) for span in spans]
                         if None in mentions:
                             raise ValueError("a drawn span lies in no token")
-                        cache.prepare(model.same_entity_linker, extraction.encoded.h_final, mentions)
+                        cache.prepare(model.same_entity_linker, source, mentions)
                     return cache.groups
 
                 # With supplied entities, the probe's circuit holds the same endpoint pairs as the extraction's.
-                mention_pairs = None if mode == "proposed_entities" else [provided_pairs(
-                    record, extraction.encoded.support, len(extraction.tokenized) + 1, extraction.boundaries)]
+                mention_pairs = None if extraction.supplied_mentions is None else [extraction.supplied_mentions]
 
                 def measure_gold(step, fixed, document=document, mention_pairs=mention_pairs):
                     if not measure:
                         return None
-                    return gold_log_probabilities(step.frame, [document], fixed=fixed, supplied_mentions=mention_pairs)
+                    return gold_log_probabilities(step.frame, [document], fixed=fixed, supplied_mentions=mention_pairs,
+                                                  row=step.row)
 
                 row, tuples, loss = evaluate_document(extraction, ontology, limits, facts, mode, prepare_grouping,
                                                       measure_gold, len(extraction.tokenized))
@@ -956,7 +966,7 @@ def run(options) -> tuple[dict, dict]:
                        zero_denominator="zero; empty slices omitted"),
         latency=dict(threads=options.threads, total_wall_seconds=time.perf_counter() - started,
                      document_execution="inline_caller_thread",
-                     scope="per-document extraction measures source encoding through completed legal readout, excluding "
+                     scope="per-document latency measures its shared reverse batch through its final readout, excluding "
                            "separate gold diagnostics; mode wall includes diagnostics"),
         semantics=_SEMANTICS, encoder_silenced=options.silence, unavailable_fields=unavailable)
     if replay is not None:

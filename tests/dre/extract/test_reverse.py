@@ -1,6 +1,7 @@
 """Consumer-visible diffusion properties of the joined model and reverse process."""
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -8,15 +9,17 @@ import torch
 
 from dre.circuit.queries import SlotQuery, slot_queries
 from dre.circuit.evidence import Values
+from dre.data.documents import Document, GoldRelation
 from dre.encoder.encoder import grown_config
-from dre.extract.engine import Extractor, source_support
-from dre.extract.reverse import ReverseProcess
+from dre.extract.engine import Extractor, provided_pairs, source_support
+from dre.extract.reverse import ReverseProcess, random_key
 from dre.head.count import DocumentCountKey
-from dre.head.state import FieldState, SlotLayout, SourceSupport
+from dre.head.state import FieldState, SlotLayout
 from dre.layout import BatchLayout
 from dre.model import RelationExtractor
 from dre.testing.gradients import assert_gradients
 from dre.testing.reference import reference_dir
+from dre.train.diagnostics import gold_log_probabilities
 
 
 def tiny_config():
@@ -61,11 +64,11 @@ def small_process(seed=3):
     torch.manual_seed(seed)
     model = RelationExtractor(tiny_config()).eval()
     tokens = FakeTokens('abcd')
-    layout, support, covers, boundaries = source_support(tokens, 'abcd', model.device)
+    layout, support, covers, boundaries = source_support([tokens], ['abcd'], model.device)
     with torch.no_grad():
         encoded = model.encode(torch.tensor(tokens.ids).unsqueeze(0), layout, support, torch.randn(3, 4))
     process = ReverseProcess(model, encoded, [DocumentCountKey.from_document('redocred', 'en', 4)],
-                             [seed], [[0, 1, 2]], 2, 1, [covers], [boundaries])
+                             [seed], [[0, 1, 2]], 2, 1, covers, boundaries)
     return model, process
 
 
@@ -179,72 +182,82 @@ def test_each_output_score_is_the_same_circuits_exact_fact_probability():
     assert result.scores[0] == pytest.approx(torch.tensor(log).exp().item())
 
 
-def test_joint_document_extraction_uses_the_same_keys_and_encodes_each_source_once():
-    torch.manual_seed(8)
-    model = RelationExtractor(tiny_config()).eval()
-    relations = torch.randn(3, 4)
-    engine = Extractor(model, ByteTokenizer(), {'max_slots': 2, 'max_calls': 2, 'seed': 23}, relations)
-    documents = [dict(id=identity, text=text, source='redocred', language='en', entities=[])
-                 for identity, text in [('first', 'abcd'), ('second', 'bcdef')]]
-    encoded_calls = []
-    hook = model.encoder.register_forward_hook(lambda *_: encoded_calls.append(1))
-    try:
-        together = engine.extract_documents(documents)
-        assert len(encoded_calls) == 2
-        alone = [engine.extract_document(record) for record in documents]
-    finally:
-        hook.remove()
-    for batch_result, single in zip(together, alone):
-        for a, b in zip(batch_result.trajectories, single.trajectories):
-            assert a.first.drawn == b.first.drawn
-            assert a.last.drawn == b.last.drawn
-            assert a.last.scores == b.last.scores
-
-
-def test_two_documents_as_rows_of_one_call_give_what_each_gives_alone_under_the_same_keys():
+@torch.no_grad()
+def test_batched_readouts_match_one_row_draws_exits_and_gold_likelihood():
     torch.manual_seed(12)
     model = RelationExtractor(tiny_config()).double().eval()
+    model.trajectory_stop.readout.output.weight.zero_()
+    model.trajectory_stop.readout.output.bias.fill_(-1)
+    relations = torch.randn(3, 4, dtype=torch.float64)
+    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, seed=23, max_padded_tokens=64), relations)
+    labels = [(0, 1, 2), (0, 1), (0, 2)]
+    documents = []
+    for row, (text, legal) in enumerate(zip(['abcd', 'bcdefg', 'cdefghijk'], labels, strict=True)):
+        record = dict(id=str(row), text=text, source='redocred', language='en', entities=[
+            dict(id=0, mentions=[dict(start=0, end=1)]),
+            dict(id=1, mentions=[dict(start=len(text) - 1, end=len(text))])])
+        documents.append(Document(record, FakeTokens(text), [[(0, 1)], [(len(text) - 1, len(text))]],
+                                  [GoldRelation(0, 1, legal[1], None)], [(0, 1)]))
+
+    together = list(engine.extract_documents(documents, labels, mode='provided_entities'))
+    assert [own.record['id'] for own in together] == ['0', '1', '2']
+    assert all(any(step.drawn for t in own.trajectories for step in t.steps) for own in together)
+    for own, document, legal in zip(together, documents, labels, strict=True):
+        record, tokens = document.record, document.tokens
+        layout, support, covers, boundaries = source_support([tokens], [record['text']], model.device)
+        encoded = model.encode(torch.tensor(tokens.ids).unsqueeze(0), layout, support, relations)
+        pairs = provided_pairs(record, encoded.boundary_alias_host[0], boundaries[0])
+        key = DocumentCountKey.from_document(record['source'], record['language'], len(record['text']))
+        for index, batch in zip(range(2), own.trajectories, strict=True):
+            seed = random_key(23, record['id'], record['text'], legal, index)
+            single = ReverseProcess(model, encoded, [key], [seed], [legal], 3, 3, covers, boundaries, [pairs])
+            expected = []
+            while not single.done[0]:
+                expected.append(single.step()[0])
+            assert batch.exit == single.exits[0]
+            assert batch.first is batch.steps[0] and batch.last is batch.steps[-1]
+            for batched, step in zip(batch.steps, expected, strict=True):
+                assert (batched.call, batched.drawn, batched.births.newborn_count) == \
+                       (step.call, step.drawn, step.births.newborn_count)
+                assert batched.scores == pytest.approx(step.scores, rel=1e-9, abs=1e-12)
+            fixed_batch = fixed_single = None
+            for batched, step in ((batch.first, expected[0]), (batch.last, expected[-1])):
+                actual = gold_log_probabilities(batched.frame, [document], fixed=fixed_batch,
+                                                supplied_mentions=[pairs], row=batched.row)
+                reference = gold_log_probabilities(step.frame, [document], fixed=fixed_single, supplied_mentions=[pairs])
+                for field in ('positions', 'fixed_positions', 'moved'):
+                    assert actual[field] == reference[field]
+                for field in ('fixed', 'rematched'):
+                    torch.testing.assert_close(actual[field][0], reference[field][0])
+                fixed_batch, fixed_single = actual['positions'], reference['positions']
+
+
+def test_one_documents_deadline_does_not_stop_its_batch_peers(monkeypatch):
+    torch.manual_seed(12)
+    model = RelationExtractor(tiny_config()).eval()
     with torch.no_grad():
-        # This checks ordinary draws, not a random untrained stop readout.
         model.trajectory_stop.readout.output.weight.zero_()
         model.trajectory_stop.readout.output.bias.fill_(-1)
-    relations = torch.randn(3, 4, dtype=torch.float64)
-    texts, seeds = ['abcd', 'bcdefg'], [31, 47]
-    tokens = [FakeTokens(text) for text in texts]
-    keys = [DocumentCountKey.from_document('redocred', 'en', len(text)) for text in texts]
+    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, max_padded_tokens=30), torch.randn(3, 4))
+    records = [dict(id=str(n), text='abcdefghijklmnop'[:n], source='redocred', language='en', entities=[])
+               for n in (3, 4, 5, 16)]
+    now = 0
+    step = ReverseProcess.step
 
-    def run(process, rows):
-        steps = [[] for _ in range(rows)]
-        while not all(process.done):
-            for row, step in enumerate(process.step()):
-                if step is not None:
-                    steps[row].append((step.call, step.drawn, step.scores, step.births.newborn_count))
-        return steps
+    def clocked_step(process):
+        nonlocal now
+        results = step(process)
+        now += 1
+        return results
 
-    alone = []
-    with torch.no_grad():
-        for own, text, key, seed in zip(tokens, texts, keys, seeds):
-            layout, support, covers, boundaries = source_support(own, text, model.device)
-            encoded = model.encode(torch.tensor(own.ids).unsqueeze(0), layout, support, relations)
-            alone.append(run(ReverseProcess(model, encoded, [key], [seed], [[0, 1, 2]], 3, 3, [covers], [boundaries]), 1)[0])
-        width = max(map(len, tokens))
-        layout = BatchLayout.one_document_per_row([len(own) for own in tokens], width, model.device)
-        covers = [list(zip(own.raw_start.tolist(), own.raw_end.tolist())) for own in tokens]
-        support = SourceSupport.from_layout(layout, covers, 32, model.device, [[[0, 1]] * len(own) for own in tokens])
-        ids = torch.zeros(2, width, dtype=torch.long)
-        for row, own in enumerate(tokens):
-            ids[row, :len(own)] = torch.tensor(own.ids)
-        encoded = model.encode(ids, layout, support, relations)
-        boundaries = [list(range(len(own) + 1)) for own in tokens]
-        together = run(ReverseProcess(model, encoded, keys, seeds, [[0, 1, 2]] * 2, 3, 3, covers, boundaries), 2)
-    # The comparison must cover real draws: both rows open slots, and they differ.
-    assert all(any(drawn for _, drawn, _, _ in steps) for steps in together)
-    assert together[0] != together[1]
-    for batched, single in zip(together, alone, strict=True):
-        assert [(call, drawn, births) for call, drawn, _, births in batched] == \
-            [(call, drawn, births) for call, drawn, _, births in single]
-        for (_, _, scores, _), (_, _, expected, _) in zip(batched, single, strict=True):
-            assert scores == pytest.approx(expected, rel=1e-9, abs=1e-12)
+    monkeypatch.setattr(ReverseProcess, 'step', clocked_step)
+    monkeypatch.setattr('dre.extract.engine.time', SimpleNamespace(monotonic=lambda: now))
+    expired, partial, complete, oversized = engine.extract_documents(records, timeouts=[0, 2, None, None])
+    assert expired.trajectories == []
+    assert [(t.exit, t.last.call) for t in partial.trajectories] == [('deadline', 1)] * 2
+    assert len(complete.trajectories) == 2
+    assert all(t.exit != 'deadline' and t.last.call >= 2 for t in complete.trajectories)
+    assert len(oversized.trajectories) == 2 and oversized.boundaries[-1] == 16
 
 
 def test_held_circuit_inputs_have_gradients_through_the_joined_model():

@@ -1,6 +1,7 @@
 """Document extraction with immutable source banks and independently keyed trajectories."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import repeat
 import time
 
 import torch
@@ -25,37 +26,42 @@ class TrajectoryResult:
 class DocumentExtraction:
     record: dict
     tokenized: object
-    encoded: object
+    source: torch.Tensor
     boundaries: list[int]
     trajectories: list[TrajectoryResult]
     seconds: float
     peak_memory_bytes: int
-    mode: str
+    supplied_mentions: tuple[tuple[Point, Point], ...] | None
 
 
-def source_support(tokenized, text, device):
-    """The Rust UTF-8 byte support, padded only for execution to its power-of-two bucket."""
-    covers = list(zip(tokenized.raw_start.tolist(), tokenized.raw_end.tolist(), strict=True))
-    character_boundaries, cursor = {0}, 0
-    for char in text:
-        cursor += len(char.encode('utf-8'))
-        character_boundaries.add(cursor)
-    valid = [[offset for offset in range(end - start + 1) if start + offset in character_boundaries]
-             for start, end in covers]
-    classes = max(32, max(end - start + 1 for start, end in covers))
+def source_support(tokenized, texts, device):
+    """Pad each immutable UTF-8 byte support to the batch's token and byte widths."""
+    covers = [list(zip(tokens.raw_start.tolist(), tokens.raw_end.tolist(), strict=True)) for tokens in tokenized]
+    valid, boundaries = [], []
+    for own, text in zip(covers, texts, strict=True):
+        character_boundaries, cursor = {0}, 0
+        for char in text:
+            cursor += len(char.encode('utf-8'))
+            character_boundaries.add(cursor)
+        offsets = [[offset for offset in range(end - start + 1) if start + offset in character_boundaries]
+                   for start, end in own]
+        valid.append(offsets)
+        boundaries.append(sorted({start + offset for (start, _), legal in zip(own, offsets, strict=True) for offset in legal}))
+    classes = max(32, max(end - start + 1 for own in covers for start, end in own))
     classes = 1 << (classes - 1).bit_length()
-    layout = BatchLayout.one_document_per_row([len(tokenized)], len(tokenized), device)
-    support = SourceSupport.from_layout(layout, [covers], classes, device, [valid])
-    boundaries = sorted({start + offset for (start, _), offsets in zip(covers, valid, strict=True) for offset in offsets})
+    lengths = list(map(len, tokenized))
+    layout = BatchLayout.one_document_per_row(lengths, max(lengths), device)
+    support = SourceSupport.from_layout(layout, covers, classes, device, valid)
     return layout, support, covers, boundaries
 
 
-def provided_pairs(record, support, width, boundaries):
-    alias = support.boundary_alias(width)[0]
+def provided_pairs(record, alias, boundaries):
     raw_ids = {value: index for index, value in enumerate(boundaries)}
     aliases = {}
-    for token, byte in (alias >= 0).nonzero().tolist():
-        aliases.setdefault(int(alias[token, byte]), []).append(Point(token, byte))
+    for token, offsets in enumerate(alias):
+        for byte, boundary in enumerate(offsets):
+            if 0 <= boundary < len(boundaries):
+                aliases.setdefault(boundary, []).append(Point(token, byte))
     pairs = set()
     owners = {}
     for entity in record['entities']:
@@ -72,18 +78,48 @@ def provided_pairs(record, support, width, boundaries):
     return tuple(sorted(pairs))
 
 
+def trajectory_sources(encoded, trajectories):
+    """Repeat the prepared banks, never the source encoder or the span scorer."""
+    if trajectories == 1:
+        return encoded
+    own = [row for row in range(encoded.layout.batch) for _ in range(trajectories)]
+    index = torch.tensor(own, device=encoded.h_final.device)
+    layout = BatchLayout.packed([encoded.layout.documents_per_row[row] for row in own],
+                                encoded.layout.tokens, index.device)
+
+    def rows(tensor):
+        return tensor.index_select(0, index)
+
+    support = replace(encoded.support, alias=rows(encoded.support.alias),
+                      boundary_counts=rows(encoded.support.boundary_counts), document_rows=layout.document_rows,
+                      document_starts=layout.document_start, document_ends=layout.document_end)
+    banks = replace(encoded.banks, early=tuple(map(rows, encoded.banks.early)),
+                    final=tuple(map(rows, encoded.banks.final)))
+    priors = replace(encoded.span_prior, band=rows(encoded.span_prior.band),
+                     token_priors=list(map(rows, encoded.span_prior.token_priors)))
+    return replace(encoded, h_early=rows(encoded.h_early), h_final=rows(encoded.h_final), layout=layout,
+                   support=support, banks=banks, source_values=rows(encoded.source_values), span_prior=priors,
+                   byte_outside=rows(encoded.byte_outside), count_pool=rows(encoded.count_pool),
+                   boundary_alias=rows(encoded.boundary_alias), boundary_alias_host=[encoded.boundary_alias_host[i] for i in own],
+                   boundary_points=[encoded.boundary_points[i] for i in own])
+
+
+@dataclass
+class _Document:
+    record: dict
+    tokens: object
+    labels: tuple[int, ...]
+    timeout: float | None
+    tokenization_seconds: float
+
+
 class Extractor:
     def __init__(self, model, tokenizer, options: dict, relations=None, retry_observer=None):
         self.model, self.tokenizer, self.options = model, tokenizer, options
         self.relations = relations
         self.retry_observer = retry_observer
 
-    @torch.no_grad()
-    def extract_document(self, record, allowed_relations=None, mode='proposed_entities'):
-        if hasattr(record, 'record'):
-            record = record.record
-        if mode not in ('proposed_entities', 'provided_entities'):
-            raise ValueError('unknown extraction mode')
+    def _labels(self, record, allowed_relations):
         if allowed_relations is None:
             # Native extraction requires the dataset's schema, never an unrestricted classifier.
             source = record['source']
@@ -94,60 +130,107 @@ class Extractor:
             allowed_relations = schema_label_indices(self.model.config, selected[0]['id'])
         if self.model.no_relation not in allowed_relations:
             raise ValueError('output schema must include EMPTY')
+        return tuple(allowed_relations)
+
+    def extract_documents(self, records, allowed_relations=None, mode='proposed_entities', *, timeouts=None):
+        """Yield document-ordered readouts; every trajectory of a source stays in the same batch."""
+        if mode not in ('proposed_entities', 'provided_entities'):
+            raise ValueError('unknown extraction mode')
+        count = self.model.config['guidance']['readout_trajectories']
+        token_limit = self.options.get('max_padded_tokens', self.model.encoder.max_tokens)
+        slot_limit = self.options.get('max_padded_slots', float('inf'))
+        allowed = repeat(None, len(records)) if allowed_relations is None else allowed_relations
+        timeouts = repeat(None, len(records)) if timeouts is None else timeouts
+        batch, width = [], 0
+        for document, labels, timeout in zip(records, allowed, timeouts, strict=True):
+            began = time.monotonic()
+            record = document.record if hasattr(document, 'record') else document
+            labels = self._labels(record, labels)
+            tokens = document.tokens if hasattr(document, 'tokens') else self.tokenizer.encode(record['text'])
+            if not len(tokens):
+                raise ValueError('cannot extract an empty document')
+            own = _Document(record, tokens, labels, timeout, time.monotonic() - began)
+            rows = (len(batch) + 1) * count
+            if batch and (rows * max(width, len(tokens)) > token_limit or rows * self.options['max_slots'] > slot_limit):
+                yield from self._extract_batch(batch, count, mode)
+                batch, width = [], 0
+            # A document is indivisible, even when its trajectory rows alone exceed a padding limit.
+            batch.append(own)
+            width = max(width, len(tokens))
+        if batch:
+            yield from self._extract_batch(batch, count, mode)
+
+    @torch.no_grad()
+    def _extract_batch(self, documents, trajectories, mode):
+        model, device = self.model, self.model.device
         if self.relations is None:
-            self.relations = self.model.encode_relations(self.model.config['ontology']['relations'], self.tokenizer)
-        device = self.model.device
-        if device.type == 'cuda':
+            self.relations = model.encode_relations(model.config['ontology']['relations'], self.tokenizer)
+        cuda = device.type == 'cuda'
+        if cuda:
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
-        started = time.perf_counter()
-        deadline = self.options.get('deadline')
-        tokenized = self.tokenizer.encode(record['text'])
-        if not len(tokenized):
-            raise ValueError('cannot extract an empty document')
-        layout, support, covers, boundaries = source_support(tokenized, record['text'], device)
-        input_ids = torch.as_tensor(tokenized.ids, dtype=torch.long, device=device).unsqueeze(0)
-        encoded = self.model.encode(input_ids, layout, support, self.relations)
-        supplied = None if mode == 'proposed_entities' else [provided_pairs(record, support, len(tokenized) + 1, boundaries)]
-        key = DocumentCountKey.from_document(record['source'], record['language'], len(record['text'].encode('utf-8')))
-        seed = self.options.get('seed', self.model.config['train']['sampling_seed'])
-        trajectories = []
-        for trajectory in range(self.model.config['guidance']['readout_trajectories']):
-            if deadline is not None and time.monotonic() >= deadline:
-                if trajectories:
-                    break
-                raise TimeoutError('extraction deadline before the first readout')
-            process = ReverseProcess(self.model, encoded, [key],
-                [random_key(seed, record['id'], record['text'], tuple(allowed_relations), trajectory)],
-                [allowed_relations], self.options['max_slots'], self.options['max_calls'], [covers], [boundaries], supplied,
-                retry_observer=self.retry_observer)
-            steps = []
-            while not process.done[0]:
-                if deadline is not None and time.monotonic() >= deadline:
-                    if not steps:
-                        raise TimeoutError('extraction deadline before the first readout')
-                    process.exits[0] = 'deadline'
-                    break
-                step = process.step()[0]
-                if deadline is not None and time.monotonic() >= deadline:
-                    if not steps:
-                        raise TimeoutError('extraction deadline before the first readout')
-                    process.exits[0] = 'deadline'
-                    break
-                # Retain exact first/last frames for D9, not every intermediate circuit workspace.
-                if len(steps) > 1:
-                    steps[-1].frame = None
-                    steps[-1].condition = []
-                    steps[-1].keep = None
-                steps.append(step)
-            trajectories.append(TrajectoryResult(steps[0], steps[-1], steps, process.exits[0]))
-        if device.type == 'cuda':
-            torch.cuda.synchronize(device)
-        elapsed = time.perf_counter() - started
-        peak = torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else 0
-        return DocumentExtraction(record, tokenized, encoded, boundaries, trajectories, elapsed, peak, mode)
+        started = time.monotonic()
+        tokenized = [own.tokens for own in documents]
+        texts = [own.record['text'] for own in documents]
+        layout, support, covers, boundaries = source_support(tokenized, texts, device)
+        input_ids = torch.zeros(layout.batch, layout.tokens, dtype=torch.long)
+        for row, tokens in enumerate(tokenized):
+            input_ids[row, :len(tokens)] = torch.as_tensor(tokens.ids)
+        encoded = model.encode(input_ids.to(device), layout, support, self.relations)
+        supplied = None if mode == 'proposed_entities' else [
+            provided_pairs(own.record, alias, limits)
+            for own, alias, limits in zip(documents, encoded.boundary_alias_host, boundaries, strict=True)]
+        keys = [DocumentCountKey.from_document(own.record['source'], own.record['language'], len(text.encode('utf-8')))
+                for own, text in zip(documents, texts, strict=True)]
+        seed = self.options.get('seed', model.config['train']['sampling_seed'])
+        seeds = [random_key(seed, own.record['id'], text, own.labels, trajectory)
+                 for own, text in zip(documents, texts, strict=True) for trajectory in range(trajectories)]
 
-    def extract_documents(self, records, allowed_relations=None, mode='proposed_entities'):
-        """Document keys do not depend on the batch; no cross-document state or random stream."""
-        allowed = [None] * len(records) if allowed_relations is None else allowed_relations
-        return [self.extract_document(record, labels, mode) for record, labels in zip(records, allowed, strict=True)]
+        def by_row(values):
+            return [value for value in values for _ in range(trajectories)]
+
+        process = ReverseProcess(model, trajectory_sources(encoded, trajectories), by_row(keys), seeds,
+                                 by_row([own.labels for own in documents]), self.options['max_slots'],
+                                 self.options['max_calls'], by_row(covers), by_row(boundaries),
+                                 None if supplied is None else by_row(supplied), retry_observer=self.retry_observer)
+        steps = [[] for _ in seeds]
+        finished = [None] * len(seeds)
+        deadlines = by_row([None if own.timeout is None else started + own.timeout - own.tokenization_seconds
+                            for own in documents])
+
+        def expire(now):
+            for row, deadline in enumerate(deadlines):
+                if finished[row] is None and deadline is not None and now >= deadline:
+                    process.done[row] = True
+                    process.exits[row] = 'deadline'
+                    finished[row] = now
+
+        expire(time.monotonic())
+        while not all(process.done):
+            batch = process.step()
+            now = time.monotonic()
+            expire(now)
+            for row, step in enumerate(batch):
+                if step is None or finished[row] is not None:
+                    continue
+                own = steps[row]
+                # Retain exact first/last frames for D9, not every intermediate circuit workspace.
+                if len(own) > 1:
+                    own[-1].frame = None
+                    own[-1].condition = []
+                    own[-1].keep = None
+                own.append(step)
+                if process.done[row]:
+                    finished[row] = now
+        if cuda:
+            torch.cuda.synchronize(device)
+        peak = torch.cuda.max_memory_allocated(device) if cuda else 0
+        return [
+            DocumentExtraction(own.record, own.tokens, encoded.h_final[doc:doc + 1, :len(own.tokens)],
+                               boundaries[doc],
+                               [TrajectoryResult(steps[row][0], steps[row][-1], steps[row], process.exits[row])
+                                for row in rows if steps[row]],
+                               own.tokenization_seconds + max(finished[row] for row in rows) - started,
+                               peak, None if supplied is None else supplied[doc])
+            for doc, own in enumerate(documents)
+            for rows in [range(doc * trajectories, (doc + 1) * trajectories)]]
