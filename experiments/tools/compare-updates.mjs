@@ -10,15 +10,18 @@ import { parseArgs } from 'node:util';
 const help = `Usage: bun compare-updates.mjs --left BUILD --right BUILD --checkpoint FROZEN.pt
   --tokenizer FILE --roster BATCH.json --step N [--seed N | --draw-keys FILE] [--device cpu|cuda:0]
   [--python PATH] [--output DIRECTORY] [--max-calls N] [--all-own] [--time]
+  [--deterministic warn|strict]
 
 Both builds receive the same trusted checkpoint and roster. Seed + step + roster occurrence
 reproduce the training keys; --draw-keys overrides them with a JSON array of 64-bit key strings.
 Normal mode runs without stepping the optimizer; compares exact tensor bits (shape, dtype, SHA-256)
 and literal policy values, in execution order inside each rollout; exit 1 denotes divergence.
 --time runs one uninstrumented, synchronized trainer update per build in scratch memory.
+--deterministic fixes the cuBLAS workspace and enables PyTorch deterministic algorithms in both workers.
+Warn mode reports operations without deterministic implementations; strict mode rejects them.
 The output directory keeps each full JSONL trace or timing report. No checkpoint is written.`;
 const flags = ['left', 'right', 'checkpoint', 'tokenizer', 'roster', 'step', 'seed', 'draw-keys',
-  'device', 'python', 'output', 'max-calls'];
+  'device', 'python', 'output', 'max-calls', 'deterministic'];
 const { values: args } = parseArgs({ options: {
   ...Object.fromEntries(flags.map(name => [name, { type: 'string' }])),
   help: { type: 'boolean' }, 'all-own': { type: 'boolean' }, time: { type: 'boolean' },
@@ -30,6 +33,9 @@ if (args.help) {
 for (const name of ['left', 'right', 'checkpoint', 'tokenizer', 'roster', 'step']) {
   if (!args[name]) throw Error(`Missing --${name}\n${help}`);
 }
+if (args.deterministic && !['warn', 'strict'].includes(args.deterministic)) {
+  throw Error(`Expected --deterministic warn or strict\n${help}`);
+}
 const output = args.output ? resolve(args.output) : mkdtempSync(join(tmpdir(), 'dre-compare-'));
 mkdirSync(output, { recursive: true });
 const recorder = join(dirname(fileURLToPath(import.meta.url)), 'trace-update.py');
@@ -38,12 +44,14 @@ async function run(side) {
   const build = resolve(args[side]);
   const params = ['checkpoint', 'tokenizer', 'roster', 'draw-keys'].flatMap(
     name => args[name] ? [`--${name}`, resolve(args[name])] : []);
-  for (const name of ['step', 'seed', 'max-calls']) if (args[name]) params.push(`--${name}`, args[name]);
+  for (const name of ['step', 'seed', 'max-calls', 'deterministic']) if (args[name]) params.push(`--${name}`, args[name]);
   for (const name of ['all-own', 'time']) if (args[name]) params.push(`--${name}`);
   const path = join(output, `${side}.jsonl`);
+  const env = { ...process.env, PYTHONPATH: build, PYTHONDONTWRITEBYTECODE: '1' };
+  if (args.deterministic) env.CUBLAS_WORKSPACE_CONFIG = ':4096:8';
   const proc = Bun.spawn([args.python || 'python', recorder, '--device', args.device || 'cpu', ...params], {
     cwd: build,
-    env: { ...process.env, PYTHONPATH: build, PYTHONDONTWRITEBYTECODE: '1' },
+    env,
     stdout: Bun.file(path), stderr: 'inherit',
   });
   if (await proc.exited !== 0) throw Error(`${side} replay failed: ${path}`);

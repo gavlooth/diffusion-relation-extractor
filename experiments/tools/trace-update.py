@@ -19,6 +19,7 @@ from dre.data.packing import PackingLimits, plan_training_batch
 from dre.data.tokenizer import Tokenizer, check_tokenizer
 from dre.extract import reverse
 from dre.head import rules
+from dre.head.relation import RelationDefinitionPool
 from dre.model import RelationExtractor
 from dre.train import corruption, objective, update
 from dre.train.negatives import CheckedNegatives
@@ -97,6 +98,7 @@ class Trace:
              call=process.calls[row] + 1 if call is None else call, quantity=quantity, **values)
 
     def install(self, device):
+        patch(RelationDefinitionPool, 'forward', self.relation_definitions)
         patch(objective, 'encode_microbatch', self.encode_microbatch)
         patch(objective, 'own_rollout', self.rollout)
         patch(objective, '_save_rollout_rows', self.save)
@@ -117,6 +119,11 @@ class Trace:
         patch(objective.BatchObjective, 'flows', self.flows)
         if hasattr(objective, '_score_probe'):
             patch(objective, '_score_probe', self.stop_probe)
+
+    def relation_definitions(self, run, pool, tokens, ids, count):
+        pooled = run(pool, tokens, ids, count)
+        emit('relation definitions', tokens=tokens, pooled=pooled)
+        return pooled
 
     def encode_microbatch(self, run, *args, **kwargs):
         result = run(*args, **kwargs)
@@ -325,6 +332,7 @@ def main():
     parser.add_argument('--max-calls', type=int)
     parser.add_argument('--all-own', action='store_true')
     parser.add_argument('--time', action='store_true')
+    parser.add_argument('--deterministic', choices=('warn', 'strict'))
     args = parser.parse_args()
     if args.time and (args.draw_keys is not None or args.seed is not None or args.max_calls is not None or args.all_own):
         parser.error('--time uses the frozen checkpoint options and seed; only --step changes')
@@ -336,6 +344,9 @@ def main():
         options.update(exposure_own_probability=1., exposure_warmup_updates=0)
     seed = snapshot['seed'] if args.seed is None else args.seed
     device = torch.device(args.device)
+    if args.deterministic:
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=args.deterministic == 'warn')
     if device.type == 'cpu':
         # AArch64 oneDNN cannot compile the grouped wavelet convolution on the replay host.
         torch.backends.mkldnn.enabled = False
