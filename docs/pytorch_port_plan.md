@@ -64,7 +64,7 @@ The [30-block map](references/encoder_depth.md) keeps the early bank after block
 | soft-mask strength, circuit gates, forward exposure weight, feedback from earlier calls | A | protected by the source papers and D3, D4 |
 | keep network | A | built in H165 to H173 |
 | count and document memory | C | parts 1–2 merged: document/trajectory GRU, count law and legal-mode openings; [document memory](references/document_memory.md) |
-| level clock and stop choice | C | parts 3–4 merged; [level clock and last-call choice](references/level_clock_and_stop.md) |
+| level clock and stop choice | C | parts 3–4 merged, with the stop-training probe rate calibrated on archived GPU timings ([level clock and last-call choice](references/level_clock_and_stop.md), [H182 cost and coverage](../experiments/results/H182-stop-probe-gpu-budget.md)) |
 | choice of a held value to try again | C | part 5 merged; [held-value choice](references/held_value_choice.md); circuit comparison still decides whether a replacement is accepted |
 | same-entity linker | B | merged H176; [linker inputs](references/linker_inputs.md) |
 

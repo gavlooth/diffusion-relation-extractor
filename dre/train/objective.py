@@ -387,10 +387,10 @@ def _own_call_candidates(key, cap):
         candidates.append(cap)
     return candidates
 
-# Keep the CPU-wall projection for new probes within the retired label phase's
-# mean live wall time: 6.37 seconds/update, 2.60 full own rows/update, and
-# 317.30 seconds per pooled CPU probe. See level_clock_and_stop.md.
-_PROBES_PER_FULL_OWN_ROW = 6.37 / (2.60 * 317.30)
+# H182 divides the inherited 6.37 s/update allowance by the mean complete own
+# rows (101 in 37 logical updates) and the slower focused GPU-host timing.
+# This estimates the calibration average. See docs/references/level_clock_and_stop.md.
+_STOP_PROBES_PER_COMPLETE_OWN_ROW = 6.37 / ((101 / 37) * 14.678727341990452)
 
 
 def _select_stop_probe(documents, order, draws, options, step, seed):
@@ -402,7 +402,7 @@ def _select_stop_probe(documents, order, draws, options, step, seed):
     if not complete:
         return None
     lottery = Random(random_key(seed, "stop document", step))
-    if lottery.random() >= len(complete) * _PROBES_PER_FULL_OWN_ROW:
+    if lottery.random() >= len(complete) * _STOP_PROBES_PER_COMPLETE_OWN_ROW:
         return None
     selected = lottery.choice(complete)
     if selected not in order:
