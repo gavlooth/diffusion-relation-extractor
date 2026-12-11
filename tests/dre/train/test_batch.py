@@ -25,6 +25,7 @@ from dre.head.linker import SameEntityLinker
 from dre.head.revision import RevisionNetwork
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.model import RelationExtractor
+from dre.train.corruption import CorruptionDraw, Survivor
 from dre.train.diagnostics import gold_log_probabilities
 from dre.train.objective import batch_objective, encode_microbatch
 from dre.train.targets import content_target, gold_facts
@@ -416,6 +417,48 @@ def test_an_unlabelled_fact_of_a_partly_labelled_document_adds_no_loss_and_no_sl
     for name in ("content", "forward_hidden", "forward_extra", "count", "role_argument"):
         assert float(getattr(empty.terms, name)) == 0
     assert empty.flows() is None
+
+
+@pytest.mark.parametrize("own, fact_count", [(False, 2), (True, 2), (False, 4)])
+def test_complete_inventory_adds_only_scoring_slots_and_trains_their_fact_targets(monkeypatch, own, fact_count):
+    from dre.train import objective
+
+    found = model().eval()
+    gold = ((0, 1, 1), (1, 2, 2), (1, 0, 1), (2, 0, 2))[:fact_count]
+    document_with_inventory = document("abcdef", facts=gold)
+    survivors = () if own else (Survivor(0, 0, (True, True, False, True, False)),)
+    draw = CorruptionDraw(5, None if own else .25, True, own, (1.,) * fact_count, survivors, False)
+    monkeypatch.setattr(objective, "draw_corruption", lambda *args, **kwargs: draw)
+    apply_openings = objective.ReverseProcess.apply_openings
+
+    def retain_slots(process, prepared, **kwargs):
+        births = [replace(birth, newborn_count=0) for birth in prepared.births]
+        return apply_openings(process, replace(prepared, births=births), **kwargs)
+
+    monkeypatch.setattr(objective.ReverseProcess, "apply_openings", retain_slots)
+    denoise = found.denoise
+    frames = []
+
+    def capture_frame(*args):
+        frame = denoise(*args)
+        frames.append(frame)
+        return frame
+
+    monkeypatch.setattr(found, "denoise", capture_frame)
+    result = batch_objective(found, [document_with_inventory], Microbatch(((0,),), 8, 3, False),
+                             torch.randn(3, 4), options(float(own)), step=5, seed=19, pad_id=0)
+    measured = result.metrics
+    opened, placed = len(survivors), min(fact_count, 3)
+    assert measured["pre_opening_slots"] == measured["post_opening_slots"] == [opened]
+    assert measured["openings"] == [0] and measured["scoring_slots_added"] == [placed - opened]
+    assert measured["slots"] == measured["placed_facts"] == [placed]
+    assert measured["facts_beyond_slot_capacity"] == [fact_count - placed]
+    assert measured["unplaced_facts_within_capacity"] == [0] and measured["empty_targets"] == [0]
+    assert measured["forward_hidden_fields"] == (0 if own else 2)
+    attached = frames[-1].heads.relation_log_potential
+    gradient, = torch.autograd.grad(result.terms.content.sum(), attached)
+    assert torch.isfinite(gradient[:, opened:placed]).all()
+    assert (gradient[:, opened:placed].abs().sum(dim=-1) > 0).all()
 
 
 def test_gold_log_probability_is_the_facts_alias_union_at_the_slot_training_places_it_on():

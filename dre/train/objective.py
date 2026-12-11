@@ -761,10 +761,11 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
         _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)
-    openings = [after - start for after, start in zip(process.counts, before, strict=True)]
-    # H173: a partly labelled row gets a slot for each labelled fact, as far as the slot limit reaches.
-    scoring = [slots if document.fully_labelled else max(slots, min(len(gold), max_slots))
-               for slots, document, gold in zip(process.counts, selected, facts, strict=True)]
+    opened = process.counts
+    openings = [after - start for after, start in zip(opened, before, strict=True)]
+    # H173 and H181: give each labelled fact a slot within capacity in the attached scoring frame.
+    facts_within_capacity = [min(len(gold), max_slots) for gold in facts]
+    scoring = [max(slots, count) for slots, count in zip(opened, facts_within_capacity, strict=True)]
     _resized(process, scoring)
 
     with profile("denoiser_content"):
@@ -820,18 +821,24 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     if not torch.isfinite(loss):
         raise FloatingPointError(f"non-finite objective: {terms.report()}")
     partial = [row for row in rows if not selected[row].fully_labelled]
+    placed_counts = [sum(fact is not None for fact in placed) for placed in placements]
+    facts_beyond_capacity = [len(gold) - count for gold, count in zip(facts, facts_within_capacity, strict=True)]
     metrics = {
         "documents": len(selected), "logical_documents": logical_documents, "order": order,
         "tokens": [document.token_count for document in selected],
         "own": [draw.own for draw in draws], "soft": [draw.soft for draw in draws], "levels": levels,
         "exposure_calls": list(process.calls), "rollout_calls": rollout_calls,
-        "pre_opening_slots": before, "openings": openings, "slots": scoring,
+        "pre_opening_slots": before, "openings": openings, "post_opening_slots": opened, "slots": scoring,
+        "scoring_slots_added": [slots - count for slots, count in zip(scoring, opened, strict=True)],
         "fully_labelled": [document.fully_labelled for document in selected],
         "labelled_facts": [len(gold) for gold in facts],
-        "placed_facts": [sum(fact is not None for fact in placed) for placed in placements],
+        "placed_facts": placed_counts,
+        "facts_beyond_slot_capacity": facts_beyond_capacity,
+        "unplaced_facts_within_capacity": [count - placed for count, placed in zip(
+            facts_within_capacity, placed_counts, strict=True)],
         "partial_labelled_facts": sum(len(facts[row]) for row in partial),
-        "partial_placed_facts": sum(sum(fact is not None for fact in placements[row]) for row in partial),
-        "partial_facts_beyond_capacity": sum(max(len(facts[row]) - max_slots, 0) for row in partial),
+        "partial_placed_facts": sum(placed_counts[row] for row in partial),
+        "partial_facts_beyond_capacity": sum(facts_beyond_capacity[row] for row in partial),
         "target_variables": variables, "target_fields": positive_fields, "empty_targets": empties,
         "absent_sets": [len(sets) for sets in absent], "count_targets": count_targets,
         "missing_beyond_capacity": beyond_capacity, "forward_weights": weights, "loss_terms": terms.report(),

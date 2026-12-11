@@ -1,0 +1,137 @@
+[
+  {
+    "id": "H181-complete-inventory-scoring-slots",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "8f62d2c7bedf168f890aa1ccf8d9fed4f87ba3db89fe51d788f9e980453efcbe",
+    "n_documents": 5,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:cost_evidence_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 5,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "d165dc8dbcdda88f5f9e7af17f725926185358f9",
+    "entry_sha256": "689bbba706eba77a97a7b34e8bbfa09becb6568bcff7fd532d23bf6c6be37740",
+    "report_inventory": {
+      "control": {
+        "sha256": "c6cd0bc3bba4858b95e67abab32784895a9bd2bfb53282cf14295c5e9d9c9109",
+        "evaluator_sha256": "4e77cc8a3ef03319902b05727ee9f6959bba97e6e8a8b6e1b2b596753903cb89",
+        "model_sha256": "e46b40786f20fcb9858e5cfad73deb85173776c8c2403fe365940910bea7cfd0",
+        "cohort_sha256": "8f62d2c7bedf168f890aa1ccf8d9fed4f87ba3db89fe51d788f9e980453efcbe"
+      },
+      "treatment": {
+        "sha256": "0c453a006c049897b24cfdb128606c778f6e94dc41f642822bb889a15f9eecd1",
+        "evaluator_sha256": "4e77cc8a3ef03319902b05727ee9f6959bba97e6e8a8b6e1b2b596753903cb89",
+        "model_sha256": "aba662f8cfc99d02fd2b4206913d4cdfa25ae50652f3ad333f7de484c614a5f7",
+        "cohort_sha256": "8f62d2c7bedf168f890aa1ccf8d9fed4f87ba3db89fe51d788f9e980453efcbe"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/port/h181-scoring.vl51kEF3/runner/H181-complete-inventory-scoring-slots/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/port/h181-scoring.vl51kEF3/runner/H181-complete-inventory-scoring-slots/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-12-11T21:59:11.290Z"
+  },
+  {
+    "id": "H181-complete-inventory-scoring-slots",
+    "test_index": 1,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "8941b4309b239b51dc3b588922ebacd873860efd5d29c40dd9323624688727a3",
+    "n_documents": 19,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "stage:within_capacity_placed",
+        "sources": [],
+        "direction": "up",
+        "control": 0.887901861252115,
+        "treatment": 1,
+        "point_estimate": 0.11209813874788499,
+        "ci95": [
+          0.06427763039579691,
+          0.16121287144611876
+        ],
+        "n_documents": 19,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "stage:accounting_failures",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 19,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "d165dc8dbcdda88f5f9e7af17f725926185358f9",
+    "entry_sha256": "689bbba706eba77a97a7b34e8bbfa09becb6568bcff7fd532d23bf6c6be37740",
+    "report_inventory": {
+      "control": {
+        "sha256": "d6aee5988370d61ac7478a75fb0bb72f050ba35221069b0f9bbe1a6b56cc0a3c",
+        "evaluator_sha256": "4e77cc8a3ef03319902b05727ee9f6959bba97e6e8a8b6e1b2b596753903cb89",
+        "model_sha256": "54df0a47ee3e452903ab752db4248f0a27690bdc4bf6a295375dfe68642b3ced",
+        "cohort_sha256": "8941b4309b239b51dc3b588922ebacd873860efd5d29c40dd9323624688727a3"
+      },
+      "treatment": {
+        "sha256": "0e486bb05a4ee459d621fd1ec70c515e47a6b93ae5b370c8248fd22d1570c5ad",
+        "evaluator_sha256": "4e77cc8a3ef03319902b05727ee9f6959bba97e6e8a8b6e1b2b596753903cb89",
+        "model_sha256": "296c7f8a7cf40e81eb03612cd62a5a9cae0b85ec0bc780f8aa04201b80356a93",
+        "cohort_sha256": "8941b4309b239b51dc3b588922ebacd873860efd5d29c40dd9323624688727a3"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/port/h181-scoring.vl51kEF3/runner/H181-complete-inventory-scoring-slots/test-1/control/report.json",
+      "treatment": "/home/christos/dre-scratch/port/h181-scoring.vl51kEF3/runner/H181-complete-inventory-scoring-slots/test-1/treatment/report.json"
+    },
+    "decided_at": "2026-12-11T21:59:39.851Z"
+  }
+]
