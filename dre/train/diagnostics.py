@@ -72,8 +72,12 @@ def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None,
                   for name in ("fixed", "rematched")}
         if queries:
             answers = role_slot_queries(pass_, d, queries, [])
-            for (name, index), log_z in zip(addresses, answers.log_evidence, strict=True):
-                scores[name][index] = min(log_z - answers.log_condition[d], 0.0)
+            log_probabilities = (answers.log_evidence.double() - answers.log_condition[d].double()).clamp_max(0)
+            for name in scores:
+                indices = [(query, index) for query, (kind, index) in enumerate(addresses) if kind == name]
+                if indices:
+                    query, index = torch.tensor(indices, device=circuit.device).unbind(1)
+                    scores[name][index] = log_probabilities[query].to(circuit.dtype)
         result["fixed"].append(scores["fixed"])
         result["rematched"].append(scores["rematched"])
         result["positions"].append(positions)

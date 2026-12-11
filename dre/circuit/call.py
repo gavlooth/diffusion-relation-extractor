@@ -559,31 +559,36 @@ class ChainCall:
             program_workspace_bytes=self.program_workspace_bytes,
         )
 
-    def picked_slots(self, document: int, lists: list[list[int]]) -> "ChainCall":
-        """Each listed slot set of `document` as its own chain document, sharing the document's
-        tables and source (`ChainCall::picked_slots`, `chain_circuit.rs:1640`)."""
-        rows, width, slots = len(lists), max(len(slots) for slots in lists), self.slots
-        flat = torch.tensor([document * slots + slot_list[min(k, len(slot_list) - 1)]
-                             for slot_list in lists for k in range(width)], device=self.device)
+    def picked_slots(self, documents: torch.Tensor, slots: torch.Tensor, single_document: int | None) -> "ChainCall":
+        """One chain document per requested (document, slot), in query order."""
+        rows = len(slots)
 
         def pick(tensor):
-            documents, slot_count, *rest = tensor.shape
-            return tensor.reshape(documents * slot_count, *rest)[flat].reshape(rows, width, *rest)
+            return tensor[documents, slots].unsqueeze(1)
 
         def shared(tensor):
-            one = tensor[document:document + 1] if tensor.shape[0] > 1 else tensor
-            return one.expand(rows, *one.shape[1:])
+            if tensor.shape[0] == 1:
+                return tensor.expand(rows, *tensor.shape[1:])
+            if single_document is not None:
+                return tensor[single_document:single_document + 1].expand(rows, *tensor.shape[1:])
+            return tensor.index_select(0, documents)
+
+        def table(tensor):
+            if tensor.shape[0] == 1:
+                return tensor
+            return (tensor[single_document:single_document + 1] if single_document is not None
+                    else tensor.index_select(0, documents))
 
         return ChainCall(
-            counts=[len(slot_list) for slot_list in lists], potentials=[pick(p) for p in self.potentials],
-            tables=[t[document:document + 1] if t.shape[0] > 1 else t for t in self.tables],
+            counts=[1] * rows, potentials=[pick(p) for p in self.potentials],
+            tables=[table(t) for t in self.tables],
             gates=pick(self.gates), initial_gates=shared(self.initial_gates), log_initial=self.log_initial,
             log_transition=self.log_transition, groups=self.groups, no_relation=self.no_relation,
-            byte_query=torch.stack([pick(query) for query in self.byte_query]),
+            byte_query=self.byte_query[:, documents, slots].unsqueeze(2),
             byte_source=shared(self.byte_source), byte_outside=shared(self.byte_outside),
             program_workspace_bytes=self.program_workspace_bytes,
             soft=None if self.soft is None else [pick(s) for s in self.soft],
-            canonical=None if self.canonical is None else torch.stack([pick(c) for c in self.canonical]),
+            canonical=None if self.canonical is None else self.canonical[:, documents, slots].unsqueeze(2),
             canonical_alias=None if self.canonical_alias is None else shared(self.canonical_alias),
         )
 

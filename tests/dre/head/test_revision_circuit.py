@@ -54,7 +54,7 @@ def test_union_observation_matches_exact_enumeration_and_never_changes_events():
         assert accepts_retry(old_log_probability=before[-1], proposed_log_probability=after[-1],
                              same_event=False, log_normaliser=normalizer, slots=2)
     scopes = [[HeldScope(slot, (True, False, False, False, False)) for slot in range(2)]]
-    result = RetryResult(scopes, [], [before], [after], [[True, True]], [new])
+    result = RetryResult(scopes, [], [before], [after], [[True, True]], [new], torch.empty(0))
     snapshot = old.copy(), new.copy()
     observer = RetryInteractions()
     observer(call, [old], result)

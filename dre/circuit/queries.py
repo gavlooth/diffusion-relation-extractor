@@ -402,12 +402,25 @@ class SlotRoleQuery:
 
 @dataclass
 class SlotAnswers:
-    """The condition's log Z per document, each log evidence query's log Z, each law query's relation
-    law with local EMPTY at the no-relation class (`SlotAnswers`)."""
+    """Log Z per document and query, and relation probabilities per law query."""
 
-    log_condition: list[float]
-    log_evidence: list[float]
-    relation: list[list[float]]
+    log_condition: torch.Tensor
+    log_evidence: torch.Tensor
+    relation: torch.Tensor
+
+
+def _pick_queries(pass_, queries):
+    call = pass_.call
+    addresses, condition, evidence = [], [], []
+    for document, row in enumerate(queries):
+        own = pass_.condition[document]
+        for query in row:
+            addresses.append((document, query.slot))
+            condition.append(picked_evidence(own, [query.condition], [query.slot]))
+            evidence.append(picked_evidence(own, [query.evidence], [query.slot]))
+    docs, slots = torch.tensor(addresses, device=call.device).unbind(1)
+    first = addresses[0][0]
+    return call.picked_slots(docs, slots, first if first == addresses[-1][0] else None), (docs, slots), condition, evidence
 
 
 def picked_evidence(own: ChainEvidence, fields, slots) -> ChainEvidence:
@@ -421,41 +434,32 @@ def picked_evidence(own: ChainEvidence, fields, slots) -> ChainEvidence:
 
 
 @torch.no_grad()
-def slot_queries(pass_: ConditionPass, document: int, log_evidence: list[SlotQuery], laws: list[SlotQuery],
-                 target_pairs=None) -> SlotAnswers:
-    """Queries of the pass's condition with one slot under its own evidence and condition instead
-    (`slot_queries_on_pass`, `chain_queries.rs:516`): every other slot keeps the condition, so each
-    query is its slot alone between the messages entering and leaving it in the pass."""
-    log_condition = pass_.forward.log_evidence.tolist()
-    call, own = pass_.call, pass_.condition[document]
-    answers = []
-    if log_evidence:
-        slots = [query.slot for query in log_evidence]
-        picked = call.picked_slots(document, [[slot] for slot in slots])
-        condition = [picked_evidence(own, [query.condition], [query.slot]) for query in log_evidence]
-        evidence = [picked_evidence(own, [query.evidence], [query.slot]) for query in log_evidence]
+def slot_queries(pass_: ConditionPass, log_evidence: list[list[SlotQuery]],
+                 laws: list[list[SlotQuery]] = (), target_pairs=None) -> SlotAnswers:
+    """Evaluate one slot at a time between its original entry/exit messages.
+
+    Queries are batched across documents and returned in document, then input order.
+    """
+    log_condition = pass_.forward.log_evidence
+    answers = log_condition.new_empty(0)
+    if any(log_evidence):
+        picked, at, condition, evidence = _pick_queries(pass_, log_evidence)
         if target_pairs is not None:
-            for i, pairs in enumerate(target_pairs):
+            for own, pairs in zip(evidence, target_pairs, strict=True):
                 for role, role_pairs in enumerate(pairs):
                     if role_pairs is not None:
-                        evidence[i].set_slot_endpoint_pairs(0, role, role_pairs)
+                        own.set_slot_endpoint_pairs(0, role, role_pairs)
         conditioned = picked.conditioned(condition)
-        transfer = pass_.transfer
-        at = torch.tensor(slots, device=call.device)
-        normalisers = pass_.normalisers[document, at].unsqueeze(1)
-        inputs = picked.inputs(evidence, conditioned, transfer, normalisers)
+        normalisers = pass_.normalisers[at].unsqueeze(1)
+        inputs = picked.inputs(evidence, conditioned, pass_.transfer, normalisers)
         emission = log_add(inputs.positive, inputs.empty)[:, 0]
-        answers = log_sum(pass_.entry[document, at] + emission + pass_.after[document, at], -1).tolist()
-    relation = []
-    if laws:
-        slots = [query.slot for query in laws]
-        picked = call.picked_slots(document, [[slot] for slot in slots])
-        at = torch.tensor(slots, device=call.device)
-        boundary = (pass_.entry[document, at], pass_.after[document, at])
-        law = posterior(condition_pass(
-            picked, [picked_evidence(own, [query.condition], [query.slot]) for query in laws],
-            [picked_evidence(own, [query.evidence], [query.slot]) for query in laws], boundary))
-        relation = law.log_relation[:, 0].exp().tolist()
+        answers = log_sum(pass_.entry[at] + emission + pass_.after[at], -1)
+    relation = log_condition.new_empty(0, pass_.call.classes(RELATION))
+    if any(laws):
+        picked, at, condition, evidence = _pick_queries(pass_, laws)
+        boundary = (pass_.entry[at], pass_.after[at])
+        law = posterior(condition_pass(picked, condition, evidence, boundary))
+        relation = law.log_relation[:, 0].exp()
     return SlotAnswers(log_condition, answers, relation)
 
 
@@ -499,41 +503,61 @@ def role_slot_queries(pass_: ConditionPass, document: int, targets: list[SlotRol
                 at_slot.append(valid)
         queries.append(SlotQuery(target.slot, evidence, condition))
         pairs.append(at_slot)
-    return slot_queries(pass_, document, queries, laws, pairs)
+    before = [[] for _ in range(document)]
+    return slot_queries(pass_, [*before, queries], [*before, laws], pairs)
 
 
-def proposal_event(pass_: ConditionPass, document: int, slot: int, field: int, sample) -> object:
-    """The canonical event of a proposed value (`proposal_event`): a relation class, EMPTY's
-    inactive endpoint, or every alias of the drawn point's raw boundary."""
-    call = pass_.call
-    value = sample.facts[slot][field]
-    if field == RELATION:
-        return Values((value,))
-    if value == call.classes(field):
-        return Values((call.classes(field),))
-    point = sample.endpoints[slot][field - 1]
-    if call.canonical_alias is None:
-        return Points((point,))
-    alias = call.canonical_alias[document if call.canonical_alias.shape[0] > 1 else 0]
-    boundary = int(alias[point.token, point.byte])
-    if boundary < 0:
-        return Points((point,))
-    hits = (alias == boundary).nonzero().tolist()
-    return Points(tuple(Point(t, b) for t, b in hits))
+class ProposalSource:
+    """Canonical boundary IDs and their exact token/byte events on the sampler's host side."""
+
+    def __init__(self, alias, points=None):
+        self.alias = None if alias is None else torch.as_tensor(alias, device='cpu')
+        self.points = points if points is not None else []
+        if points is None and self.alias is not None:
+            for own in self.alias.tolist():
+                grouped = {}
+                for token, offsets in enumerate(own):
+                    for byte, boundary in enumerate(offsets):
+                        if boundary >= 0:
+                            grouped.setdefault(boundary, []).append(Point(token, byte))
+                self.points.append({value: tuple(aliases) for value, aliases in grouped.items()})
+
+    def draws(self, samples, width, no_relation):
+        """Pad the sampler's host output and look up all endpoint IDs in one operation."""
+        addresses = [(row, slot) for row, own in enumerate(samples) for slot in range(len(own.facts))]
+        values = torch.full((len(samples), width, FIELDS), -1, dtype=torch.long)
+        if not addresses:
+            return values
+        rows, slots = torch.tensor(addresses).unbind(1)
+        relations = torch.tensor([fact[0] for own in samples for fact in own.facts])
+        values[rows, slots, 0] = relations
+        if self.alias is not None:
+            coords = torch.tensor([[(p.token, p.byte) for p in points]
+                                   for own in samples for points in own.endpoints])
+            # EMPTY's dummy coordinates are outside the positive endpoint axis.
+            tokens, bytes_ = coords.unbind(-1)
+            tokens = tokens.masked_fill(relations[:, None] == no_relation, 0)
+            bytes_ = bytes_.masked_fill(relations[:, None] == no_relation, 0)
+            alias_row = rows[:, None] if self.alias.shape[0] > 1 else torch.zeros_like(rows[:, None])
+            endpoints = self.alias[alias_row, tokens, bytes_]
+            inactive = self.alias[alias_row, -1, 0] + 1
+            values[rows, slots, 1:] = torch.where(relations[:, None] == no_relation, inactive, endpoints)
+        return values
+
+    def events(self, row, values, raw_points, endpoint_classes, empty, mask=None):
+        """Canonical evidence for selected fields of one draw; preserve alias ordering."""
+        points = self.points[row if len(self.points) > 1 else 0] if self.points else {}
+        return [
+            None if mask is not None and not mask[field] else
+            Values((value,)) if field == RELATION else
+            Values((endpoint_classes,)) if empty else
+            Points(points.get(value, (raw_points[field - 1],)))
+            for field, value in enumerate(values)
+        ]
 
 
-@torch.no_grad()
-def proposal_log_probabilities(pass_: ConditionPass, law: Posterior, samples, requested) -> list[list[list]]:
-    """Log probability of each requested proposed canonical event, including local EMPTY
-    (`proposal_log_probabilities_for_fields`); `requested[d]` lists (slot, field) pairs."""
-    scores = [[[None] * FIELDS for _ in range(count)] for count in pass_.call.counts]
-    for d, fields in enumerate(requested):
-        for slot, field in fields:
-            event = proposal_event(pass_, d, slot, field, samples[d])
-            if isinstance(event, Values):
-                value = event.values[0] if field == RELATION else pass_.call.no_relation
-                scores[d][slot][field] = float(law.log_relation[d, slot, value])
-            else:
-                masses = torch.stack([law.log_aliases[field - 1][d, slot, p.token, p.byte] for p in event.points])
-                scores[d][slot][field] = float(log_sum(masses, 0))
-    return scores
+def proposal_log_probabilities(relation: torch.Tensor, endpoints: torch.Tensor, drawn: torch.Tensor) -> torch.Tensor:
+    """Log masses of canonical proposals, including EMPTY's inactive endpoints."""
+    relation = relation.gather(-1, drawn[..., :1].clamp_min(0))
+    endpoints = endpoints.gather(-1, drawn[..., 1:].clamp_min(0).unsqueeze(-1)).squeeze(-1)
+    return torch.cat((relation, endpoints), -1)

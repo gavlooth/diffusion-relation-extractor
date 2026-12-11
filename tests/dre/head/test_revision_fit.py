@@ -18,8 +18,8 @@ import torch
 from safetensors.torch import load_file
 
 from dre.circuit.evidence import Point
-from dre.extract.reverse import ReverseProcess
-from dre.head.keep import KeepNetwork
+from dre.head.keep import KeepNetwork, SourceSpans
+from dre.head.state import FieldState
 from dre.head.revision import RevisionNetwork, revision_inputs
 
 
@@ -84,9 +84,13 @@ def test_recorded_scope_decisions_fit(tmp_path, capsys):
             keep_fresh=torch.ones(batch, width, dtype=torch.bool), keep_decisions=source.new_zeros(batch, width, 5),
             retry_values=torch.full((batch, width, 5), -1), retry_fields=torch.zeros(batch, width, 5, dtype=torch.bool),
             retry_accepted=source.new_zeros(batch, width), levels=[row["level"] for row in rows], calls=[number] * batch)
-        process._span = MethodType(ReverseProcess._span, process)
-        examples = revision_inputs(process, SimpleNamespace(hidden=tensors["output.head_norm"]), held, fixed,
-                                   source.new_zeros(batch, keep.width))
+        process.counts = [len(row) for row in held]
+        values = torch.tensor([[[(-1 if value is None else value) for value in slot] for slot in row]
+                               for row in held])
+        process.state = FieldState(values, torch.tensor(fixed))
+        spans = SourceSpans(source, offsets, boundaries, points)
+        frame = SimpleNamespace(hidden=tensors["output.head_norm"], observations=(values, process.state.supplied))
+        examples = revision_inputs(process, frame, source.new_zeros(batch, keep.width), spans)
         target = []
         for (row, slot), masks in zip(examples.slots, examples.masks.tolist(), strict=True):
             choice = choices.get(row)

@@ -7,7 +7,7 @@ import torch
 
 from dre.circuit.draws import sample
 from dre.circuit.evidence import HIDDEN, Values
-from dre.circuit.queries import SlotQuery, condition_pass, proposal_event, slot_queries
+from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, slot_queries
 
 
 @dataclass(frozen=True)
@@ -16,24 +16,6 @@ class OpeningDecision:
     openings: int
     next_level: float
 
-
-def opening_decision(*, probabilities, existing_slots: int, max_slots: int,
-                     level: float, next_level: float) -> OpeningDecision:
-    """The count network's legal integer mode, with smallest-count tie breaking.
-
-    Extra adaptation to S1/S2: the missing-fact likelihood also chooses births.
-    The call ceiling uses this same choice, never the former expected-F1 cut.
-    """
-    remaining = max_slots - existing_slots
-    if not 0 <= existing_slots <= max_slots or len(probabilities) != remaining + 1:
-        raise ValueError("count law and existing slots disagree")
-    if not 0 < next_level < level <= 1:
-        raise ValueError("diffusion levels must satisfy 0 < next_level < level <= 1")
-    if any(not math.isfinite(p) or p < 0 for p in probabilities) or abs(sum(probabilities) - 1) > 1e-12:
-        raise ValueError("count law is not normalized")
-    expected_missing = sum(m * p for m, p in enumerate(probabilities))
-    openings = max(range(len(probabilities)), key=probabilities.__getitem__)
-    return OpeningDecision(expected_missing, openings, next_level)
 
 
 @dataclass(frozen=True)
@@ -75,10 +57,11 @@ class RetryResult:
     proposed_log_probabilities: list
     accepted: list[list[bool]]
     evidence: list
+    drawn: torch.Tensor
 
 
 @torch.no_grad()
-def retry_held_values(call, evidence, selected, uniforms):
+def retry_held_values(call, evidence, selected, uniforms, source=None):
     """Draw all selected slot groups together; compare each canonical event under that law.
 
     Every slot chooses before the draw. Each comparison uses the same released
@@ -92,27 +75,38 @@ def retry_held_values(call, evidence, selected, uniforms):
     pass_ = condition_pass(call, reduced)
     samples = sample(pass_, uniforms)
     updated = [own.copy() for own in evidence]
-    old_p, new_p, accepted = [], [], []
-    normalizers = pass_.forward.log_evidence.cpu().tolist()
+    if source is None:
+        source = ProposalSource(None if call.canonical_alias is None else call.canonical_alias.cpu())
+    drawn = source.draws(samples, call.slots, call.no_relation)
+    values = drawn.tolist()
+    queries, events = [[] for _ in selected], [[] for _ in selected]
     for d, choices in enumerate(selected):
-        queries, events = [], []
         for chosen in choices:
             old_empty = isinstance(evidence[d].fields[chosen.slot][0], Values) and evidence[d].fields[chosen.slot][0].values == (call.no_relation,)
             new_empty = samples[d].facts[chosen.slot][0] == call.no_relation
             old_fields, new_fields = list(reduced[d].fields[chosen.slot]), list(reduced[d].fields[chosen.slot])
+            proposed = source.events(d, values[d][chosen.slot], samples[d].endpoints[chosen.slot],
+                                     call.classes(1), new_empty, chosen.fields)
             for f, free in enumerate(chosen.fields):
                 if free:
                     old_fields[f] = evidence[d].fields[chosen.slot][f] if f == 0 or not old_empty else HIDDEN
-                    new_fields[f] = proposal_event(pass_, d, chosen.slot, f, samples[d]) if f == 0 or not new_empty else HIDDEN
-            queries.extend((SlotQuery(chosen.slot, old_fields, reduced[d].fields[chosen.slot]),
-                            SlotQuery(chosen.slot, new_fields, reduced[d].fields[chosen.slot])))
-            events.append((old_fields, new_fields))
-        logs = slot_queries(pass_, d, queries, []).log_evidence if queries else []
-        normalizer = normalizers[d]
+                    new_fields[f] = proposed[f] if f == 0 or not new_empty else HIDDEN
+            queries[d].extend((SlotQuery(chosen.slot, old_fields, reduced[d].fields[chosen.slot]),
+                               SlotQuery(chosen.slot, new_fields, reduced[d].fields[chosen.slot])))
+            events[d].append((old_fields, new_fields))
+    answers = slot_queries(pass_, queries)
+    readouts = torch.cat((answers.log_condition, answers.log_evidence)).tolist()
+    old_p, new_p, accepted = [], [], []
+    start = call.documents
+    for d, choices in enumerate(selected):
+        stop = start + 2 * len(choices)
+        logs = readouts[start:stop]
+        start = stop
+        normalizer = readouts[d]
         before = [min(value - normalizer, 0.) for value in logs[::2]]
         after = [min(value - normalizer, 0.) for value in logs[1::2]]
         decisions = []
-        for chosen, old, new, (old_fields, new_fields) in zip(choices, before, after, events, strict=True):
+        for chosen, old, new, (old_fields, new_fields) in zip(choices, before, after, events[d], strict=True):
             decision = accepts_retry(old_log_probability=old, proposed_log_probability=new,
                                      same_event=old_fields == new_fields, log_normaliser=normalizer,
                                      slots=call.counts[d])
@@ -124,7 +118,7 @@ def retry_held_values(call, evidence, selected, uniforms):
         old_p.append(before)
         new_p.append(after)
         accepted.append(decisions)
-    return RetryResult(selected, samples, old_p, new_p, accepted, updated)
+    return RetryResult(selected, samples, old_p, new_p, accepted, updated, drawn)
 
 
 class RetryInteractions:

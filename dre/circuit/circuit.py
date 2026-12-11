@@ -274,9 +274,25 @@ def endpoints_to_rows(values: torch.Tensor, documents: list[ChainDocument], batc
     """Endpoint laws `[D, Qm, width, ...]` back to physical rows `[B, Q, T+1, ...]` (`EndpointLayout::unpack`)."""
     width = values.shape[2]
     rest = values.shape[3:]
+    # Reverse calls have one prefix of slots per row and already use physical token width.
+    if width == physical and len(documents) == batch and all(
+            d == doc.row and doc.first == 0 and doc.slots == tuple(range(len(doc.slots)))
+            for d, doc in enumerate(documents)):
+        live = torch.arange(queries, device=values.device) < torch.tensor(
+            [len(doc.slots) for doc in documents], device=values.device).unsqueeze(1)
+        tokens = torch.arange(width, device=values.device)
+        source = (tokens <= torch.tensor([doc.last for doc in documents], device=values.device).unsqueeze(1)) | (tokens == width - 1)
+        return values.masked_fill(~(live[:, :, None] & source[:, None, :]).reshape(batch, queries, width, *([1] * len(rest))), fill)
     out = values.new_full((batch, queries, physical, *rest), fill)
-    for d, document in enumerate(documents):
-        for k, slot in enumerate(document.slots):
-            out[document.row, slot, document.first:document.first + document.length] = values[d, k, :document.length]
-            out[document.row, slot, physical - 1] = values[d, k, width - 1]
+    addresses, sources = [], []
+    for d, doc in enumerate(documents):
+        for k, slot in enumerate(doc.slots):
+            addresses.extend((doc.row, slot, t) for t in range(doc.first, doc.last + 1))
+            addresses.append((doc.row, slot, physical - 1))
+            sources.extend((d, k, t) for t in range(doc.length))
+            sources.append((d, k, width - 1))
+    if addresses:
+        target = torch.tensor(addresses, device=values.device).unbind(1)
+        source = torch.tensor(sources, device=values.device).unbind(1)
+        out[target] = values[source]
     return out

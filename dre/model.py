@@ -6,6 +6,8 @@ absent; snapshot 12400 is used as a warm start without that layer.
 """
 
 from dataclasses import dataclass
+from functools import cached_property
+import math
 from pathlib import Path
 
 import torch
@@ -72,12 +74,19 @@ class ModelCall:
     def hidden(self):
         return self.core.slot_vectors
 
+    @cached_property
+    def observations(self):
+        """One host read for object evidence and the host-side policy addresses."""
+        state = self.state
+        if state.values.device.type == 'cpu':
+            return state.values, state.supplied
+        values, supplied = torch.stack((state.values, state.supplied), -1).cpu().unbind(-1)
+        return values, supplied.bool()
+
     def evidence(self, state=None):
         """Canonical held values to exact compact circuit events, including all aliases."""
-        state = self.state if state is None else state
-        support = self.encoded.support
-        values = state.values.tolist()
-        counts = support.boundary_counts.tolist()
+        values = (self.observations[0] if state is None else state.values).tolist()
+        counts = [len(points) - 1 for points in self.encoded.boundary_points]
         result = []
         for d, document in enumerate(self.documents):
             own = ChainEvidence.hidden(len(document.slots))
@@ -99,19 +108,19 @@ class ModelCall:
         pass_ = condition_pass(self.circuit, self.evidence()) if pass_ is None else pass_
         law = posterior(pass_)
         support, layout = self.encoded.support, self.encoded.layout
-        largest = int(support.boundary_counts.max()) + 1
+        largest = max(map(len, self.encoded.boundary_points))
         canonical = canonical_marginals(law, self.encoded.boundary_alias, largest, self.circuit.no_relation)
-        # The circuit's inactive column is rectangular; the field state uses each document's own ID.
-        for d, count in enumerate(support.boundary_counts.tolist()):
-            if count + 1 != largest:
-                for endpoint in canonical.log_endpoints:
-                    endpoint[d, :, count + 1] = endpoint[d, :, largest]
-                    endpoint[d, :, largest] = -torch.inf
+        # Move the rectangular inactive column to each document's local ID.
+        endpoints = torch.stack(canonical.log_endpoints, -2)
+        inactive_at = (support.boundary_counts + 1)[:, None, None, None].expand(*endpoints.shape[:-1], 1)
+        inactive = endpoints[..., -1:].clone()
+        endpoints[..., -1] = -torch.inf
+        endpoints.scatter_(-1, inactive_at, inactive)
         b, q = self.slots.slot_valid.shape
         relation = to_rows(law.log_relation, self.documents, b, q, -torch.inf)
-        endpoints = torch.stack([to_rows(x, self.documents, b, q, -torch.inf) for x in canonical.log_endpoints], 2)
-        aliases = torch.stack([endpoints_to_rows(x, self.documents, b, q, layout.tokens + 1, -torch.inf)
-                               for x in law.log_aliases], 2)
+        endpoints = to_rows(endpoints, self.documents, b, q, -torch.inf)
+        aliases = endpoints_to_rows(torch.stack(law.log_aliases, -2), self.documents, b, q,
+                                    layout.tokens + 1, -torch.inf).transpose(2, 3)
         return pass_, law, relation, endpoints, aliases
 
     def soft_mask(self, laws=None):
@@ -271,17 +280,23 @@ class RelationExtractor(nn.Module):
             token[2 * role + 1] = token[2 * role + 1] + self.span_band.end_bias(role, start_log, band, ~outside[..., :-1])
         relation = self.relation(core.slot_vectors, encoded.relations, relation_legal)
         transition, initial = self.gates(core.slot_vectors)
-        max_boundary = int(encoded.support.boundary_counts.max()) + 2
+        max_boundary = max(map(len, encoded.boundary_points)) + 1
         endpoint_legal = torch.arange(max_boundary, device=self.device).reshape(1, 1, 1, -1) <= encoded.support.boundary_counts[
             slots.document_index.clamp_min(0)].reshape(*slots.slot_valid.shape, 1, 1)
         endpoint_legal = endpoint_legal.expand(-1, -1, 4, -1)
         relation_soft, canonical = self.denoiser.evidence_factors(state, core, relation_legal, endpoint_legal, self.no_relation)
         heads = HeadOutputs(encoded.relations, relation, token, byte, source, transition, initial, self.no_relation,
                             relation_soft, canonical)
-        documents = []
-        for d, (row, first, last) in enumerate(zip(encoded.layout.document_rows.tolist(), encoded.layout.document_start.tolist(), encoded.layout.document_end.tolist())):
-            own = (slots.document_index[row] == d).nonzero().flatten().tolist()
-            documents.append(ChainDocument(row, first, last, tuple(own)))
+        if slots.prefix_counts is not None:
+            documents = [ChainDocument(row, 0, length - 1, tuple(range(count)))
+                         for row, ((length,), count) in enumerate(zip(
+                             encoded.layout.documents_per_row, slots.prefix_counts, strict=True))]
+        else:
+            documents = []
+            for d, (row, first, last) in enumerate(zip(encoded.layout.document_rows.tolist(),
+                    encoded.layout.document_start.tolist(), encoded.layout.document_end.tolist(), strict=True)):
+                own = (slots.document_index[row] == d).nonzero().flatten().tolist()
+                documents.append(ChainDocument(row, first, last, tuple(own)))
         if slots.slot_valid.shape[1]:
             circuit = self.chain_circuit.call(heads, values, encoded.byte_outside, documents, core.slot_vectors,
                 encoded.boundary_alias)
@@ -307,17 +322,30 @@ class RelationExtractor(nn.Module):
         else:
             relation = frame.hidden.new_empty(len(frame.documents), 0, frame.encoded.relations.shape[0])
         inputs, measures = [], []
-        values = frame.state.values.tolist()
+        width = relation.shape[1]
+        values = frame.state.values
+        if frame.slots.prefix_counts is None:
+            at = [[doc.row * values.shape[1] + slot for slot in doc.slots] + [0] * (width - len(doc.slots))
+                  for doc in frame.documents]
+            grouped = values.flatten(0, 1)[torch.tensor(at, device=self.device, dtype=torch.long)]
+        else:
+            grouped = values
+        sizes = frame.circuit.counts
+        valid = torch.arange(width, device=self.device) < torch.tensor(sizes, device=self.device)[:, None]
+        reads = count_conditioning(relation, grouped, self.no_relation, valid).tolist()
+        observed = frame.observations[0].tolist()
+        labels = frame.encoded.relations.shape[0]
         for d, (document, key, context) in enumerate(zip(frame.documents, keys, contexts, strict=True)):
-            held = [[None if v < 0 else v for v in values[document.row][q]] for q in document.slots]
-            own = relation[d, :len(held)]
-            empty = own[:, self.no_relation].tolist()
+            held = [[None if v < 0 else v for v in observed[document.row][q]] for q in document.slots]
+            count = sizes[d]
+            empty = reads[d][:count]
             measured = state_measures(held, empty, context.newborn)
-            positive = own.clone()
-            positive[:, self.no_relation] = 0
-            collisions = float(((positive.sum(0).square().sum() - positive.square().sum()) * .5).clamp_min(0))
-            extra = count_conditioning(document.length, legal_counts[d], frame.encoded.relations.shape[0], held, empty, collisions)
-            hidden = frame.hidden[document.row, list(document.slots)].unsqueeze(0)
+            collisions, partial = reads[d][-2:]
+            pairs = count * (count - 1) / 2
+            extra = [math.log1p(document.length), max(legal_counts[d] - 1, 0) / (labels - 1) if labels > 1 else 0.,
+                     collisions / pairs if pairs else 0., partial / count if count else 0.]
+            hidden = frame.hidden[document.row, :count].unsqueeze(0) if frame.slots.prefix_counts is not None else (
+                frame.hidden[document.row, list(document.slots)].unsqueeze(0))
             pooled = self.count.pool(hidden, torch.ones(hidden.shape[:2], dtype=torch.bool, device=self.device), slots=True)
             pooled = torch.cat((frame.encoded.count_pool[d:d + 1], pooled, hidden.new_tensor([extra])), -1)
             inputs.append(CountLawInput(pooled, count_scalars(measured, context), measured.answer_expected,

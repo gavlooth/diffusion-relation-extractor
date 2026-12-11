@@ -6,6 +6,7 @@ circuit, and its inputs are detached from the denoiser.
 """
 
 from dataclasses import dataclass
+from functools import cached_property
 import math
 
 import torch
@@ -248,26 +249,20 @@ def keep_target(right: int, alone) -> tuple[int, bool]:
 
 
 
-def log_probability_pair(log):
-    log = max(log, LOG_FLOOR)
-    return math.exp(log), math.log1p(abs(log))
-
-
-def keep_slot_scalars(*, held, offered, previous, empty, spans, distance, next_level, duplicates, joint):
-    """The two host blocks surrounding marginal summaries; offered contains log p or None."""
-    before = [float(x) for x in held] + [float(x is not None) for x in offered] + list(previous)
-    before += [float(empty), float(all(x is not None for x in spans))]
-    pairs = [log_probability_pair(float(torch.tensor(max(x, LOG_FLOOR), dtype=torch.float32)))
-             if x is not None else (0.0, 0.0) for x in offered]
-    before += [p[0] for p in pairs] + [p[1] for p in pairs]
-    after = [math.log1p(-math.log2(next_level)), math.log1p(sum(x is not None for x in offered)),
-             math.log1p(spans[0] or 0), math.log1p(spans[1] or 0), math.log1p(distance), math.log1p(duplicates)]
-    if joint is None:
-        after += [0.0] * 5
-    else:
-        difference = joint - sum(x for x in offered if x is not None)
-        after += [1.0, *log_probability_pair(joint), float((difference > 0) - (difference < 0)), math.log1p(abs(difference))]
-    return before, after
+def keep_slot_scalars(*, held, offered, logits, previous, empty, lengths, distance,
+                      level, duplicates, joint, has_joint):
+    """Scalar feature blocks around the marginal summaries for all selected slots."""
+    clipped = logits.clamp_min(LOG_FLOOR).float().double().clamp_min(LOG_FLOOR)
+    before = torch.cat((held, offered, previous, empty[:, None], (lengths > 0).all(-1, keepdim=True),
+                        clipped.exp().masked_fill(~offered, 0), clipped.abs().log1p().masked_fill(~offered, 0)), -1)
+    length_features = torch.cat((offered.sum(-1, keepdim=True), lengths, distance[:, None],
+                                 duplicates[:, None]), -1).double().log1p()
+    difference = joint - logits.masked_fill(~offered, 0.).sum(-1)
+    clipped_joint = joint.clamp_min(LOG_FLOOR)
+    joint_features = torch.stack((has_joint, clipped_joint.exp(), clipped_joint.abs().log1p(),
+                                  (difference > 0).int() - (difference < 0).int(), difference.abs().log1p()), -1)
+    after = torch.cat((level[:, None], length_features, joint_features.masked_fill(~has_joint[:, None], 0.)), -1)
+    return before.to(previous.dtype), after.to(previous.dtype)
 
 
 def marginal_summaries(laws, no_relation: int):
@@ -277,10 +272,71 @@ def marginal_summaries(laws, no_relation: int):
     return torch.cat((entropy.log1p(), largest.exp(), largest.abs().log1p(), empty.exp(), empty.abs().log1p()), -1)
 
 
-def pool_spans(source: torch.Tensor, spans) -> torch.Tensor:
-    """Means over `(packed row, first token, exclusive end)`, zeros for absent spans."""
-    return torch.stack([source.new_zeros(source.shape[-1]) if span is None or span[1] == span[2]
-                        else source[span[0], span[1]:span[2]].mean(0) for span in spans]) if spans else source.new_zeros((0, source.shape[-1]))
+class SourceSpans:
+    """Read immutable source means for batched canonical spans and boundary aliases."""
+
+    def __init__(self, source, token_offsets, boundaries, points):
+        self.source = source.detach()
+        self.boundaries = boundaries
+        self.offsets = token_offsets
+        self.points = points
+
+    @cached_property
+    def _covers(self):
+        source = self.source
+        width = source.shape[1]
+        limits = torch.tensor([len(row) for row in self.boundaries], device=source.device)
+        raw_width = max(map(len, self.boundaries))
+        raw = torch.tensor([row + [-1] * (raw_width - len(row)) for row in self.boundaries],
+                           device=source.device)
+        cover = torch.tensor([list(row) + [(-1, -1)] * (width - len(row)) for row in self.offsets],
+                             device=source.device)
+        return limits, raw, cover, torch.arange(width, device=source.device)
+
+    @cached_property
+    def _prefix(self):
+        # A long prefix must not lose the precision of a short span's sum.
+        return F.pad(self.source.cumsum(1, dtype=torch.float64), (0, 0, 1, 0))
+
+    def pool_spans(self, rows, values, nonempty):
+        """Return the mean and [first, end) token interval of each canonical span."""
+        limits, raw, cover, positions = self._covers
+        valid = ((values >= 0) & (values < limits[rows, None, None])).all(-1) & nonempty[:, None]
+        start, end = raw[rows[:, None, None], values.clamp(0, raw.shape[1] - 1)].unbind(-1)
+        a, b = cover[rows].unbind(-1)
+        start, end = start.unsqueeze(-1), end.unsqueeze(-1)
+        overlap = ((a[:, None] < end) & ((b[:, None] > start) |
+                   ((a == b)[:, None] & (a[:, None] == start))))
+        overlap = overlap & (start < end) & valid.unsqueeze(-1)
+        first = torch.where(overlap, positions, len(positions)).amin(-1)
+        end = torch.where(overlap, positions + 1, 0).amax(-1)
+        first = torch.minimum(first, end)
+        means = (self._prefix[rows[:, None], end] - self._prefix[rows[:, None], first]) / (end - first).clamp_min(1).unsqueeze(-1)
+        return means.to(self.source.dtype), first, end
+
+    @cached_property
+    def _boundary_tokens(self):
+        source = self.source
+        width = source.shape[1]
+        by_row = [{boundary: sorted({p.token for p in aliases if p.token < width})
+                   for boundary, aliases in own.items()} for own in self.points]
+        boundaries = max((max(own, default=-1) + 1 for own in by_row), default=0)
+        multiplicity = max((len(tokens) for own in by_row for tokens in own.values()), default=0)
+        if not boundaries or not multiplicity:
+            return None
+        return torch.tensor([[tokens + [-1] * (multiplicity - len(tokens))
+                              for boundary in range(boundaries)
+                              for tokens in (own.get(boundary, []),)] for own in by_row], device=source.device)
+
+    def boundary_means(self, rows, values, present):
+        tokens = self._boundary_tokens
+        if tokens is None:
+            return self.source.new_zeros(*values.shape, self.source.shape[-1])
+        at = tokens[rows[:, None], values.clamp(0, tokens.shape[1] - 1)]
+        valid = (at >= 0) & present.unsqueeze(-1) & (values < tokens.shape[1]).unsqueeze(-1)
+        vectors = self.source[rows[:, None, None], at.clamp_min(0)].masked_fill(~valid.unsqueeze(-1), 0)
+        return vectors.mean(-2) if at.shape[-1] == 1 else (
+            vectors.sum(-2) / valid.sum(-1, keepdim=True).clamp_min(1))
 
 
 def keep_inputs(slot_states, relations, subject, object_, before, marginals, after):

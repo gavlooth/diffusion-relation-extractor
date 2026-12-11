@@ -135,7 +135,7 @@ def _resized(process, counts):
     """The process state on slot axes of `counts` slots per row; new slots are hidden."""
     process.state = _resize_state(process.state, max(counts, default=0))
     process.counts = list(counts)
-    process.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in counts], process.encoded.layout)
+    process.slots = SlotLayout.from_counts(counts, process.encoded.layout)
     process.legal = process._legal()
 
 
