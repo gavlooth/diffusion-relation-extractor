@@ -62,14 +62,14 @@ def accepts_retry(*, old_log_probability: float, proposed_log_probability: float
             and (old_log_probability == -math.inf or proposed_log_probability - old_log_probability > resolution))
 
 
-def sample_listed(pass_, streams):
+def sample_listed(pass_, streams, source, width):
     """Keep row indices without sampling any document whose stream is absent."""
     if any(stream is None for stream in streams):
         counts = [0 if stream is None else count for stream, count in zip(streams, pass_.call.counts, strict=True)]
         pass_ = replace(pass_, call=replace(pass_.call, counts=counts))
         # A zero-slot document never reads its padding uniform.
         streams = [[0.] if stream is None else stream for stream in streams]
-    return sample(pass_, streams)
+    return sample(pass_, streams, source=source, width=width)
 
 
 @dataclass(frozen=True)
@@ -94,12 +94,12 @@ def retry_held_values(call, evidence, selected, uniforms, source=None):
             reduced[row] = own
             active.append(row)
     if not active:
-        return [None] * call.documents
+        return [None] * call.documents, None
     pass_ = condition_pass(call, reduced)
-    samples = sample_listed(pass_, uniforms)
     if source is None:
         source = ProposalSource(None if call.canonical_alias is None else call.canonical_alias.cpu())
-    values = source.draws(samples, call.slots, call.no_relation).tolist()
+    draws = sample_listed(pass_, uniforms, source, call.slots)
+    samples, values = draws.samples, draws.host
     queries, replacements = [[] for _ in selected], []
     for row in active:
         scope = selected[row]
@@ -134,7 +134,7 @@ def retry_held_values(call, evidence, selected, uniforms, source=None):
         accepted = accepts_retry(old_log_probability=old, proposed_log_probability=new, same_event=same,
                                  log_normaliser=normalizer, slots=call.counts[row])
         result[row] = RetryResult(scope, values[row][scope.slot], returned, old, new, accepted)
-    return result
+    return result, draws.device
 
 
 class RetryCounts:

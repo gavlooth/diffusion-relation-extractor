@@ -12,7 +12,7 @@ from dre.circuit import graph_sweep
 from dre.circuit.draws import _draw_values, categorical, per_document, sample
 from dre.circuit.evidence import ChainEvidence, Point, Points, Values
 from dre.circuit.oracle import Toy
-from dre.circuit.queries import SlotQuery, _sweep, canonical_marginals, condition_pass, posterior, slot_queries
+from dre.circuit.queries import ProposalSource, SlotQuery, _sweep, canonical_marginals, condition_pass, posterior, slot_queries
 from test_log_evidence import conditions
 
 
@@ -262,8 +262,14 @@ def test_wide_pair_program_with_plain_and_padded_rows_preserves_draw_order(devic
     pass_ = condition_pass(call, [evidence, ChainEvidence.hidden(1), ChainEvidence.hidden(0)])
     uniforms = torch.rand(12, 3, per_document(toy.slots), dtype=torch.float64,
                           generator=torch.Generator().manual_seed(17)).tolist()
+    source = ProposalSource(call.canonical_alias.cpu())
     for streams in uniforms:
-        assert [vars(x) for x in sample(pass_, streams)] == [vars(x) for x in draw_oracle.sample(pass_, streams)]
+        expected = draw_oracle.sample(pass_, streams)
+        actual = sample(pass_, streams, source=source, width=call.slots)
+        assert [vars(x) for x in actual.samples] == [vars(x) for x in expected]
+        canonical = source.draws(expected, call.slots, call.no_relation)
+        assert actual.host == canonical.tolist()
+        assert torch.equal(actual.device.cpu(), canonical)
 
 
 @pytest.mark.parametrize("shape", [

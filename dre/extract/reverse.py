@@ -218,16 +218,16 @@ class ReverseProcess:
             streams = [None if scope is None else torch.rand(per_document(count),
                 generator=torch.Generator().manual_seed(random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
                 for scope, count, seed, call in zip(scopes, self.counts, self.seeds, self.calls, strict=True)]
-            retried = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams, source)
+            retried, proposed = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams, source)
             if self.retry_observer is not None:
                 self.retry_observer(retried)
             revisions = [int(result is not None and result.accepted) for result in retried]
-            packed = torch.tensor([(row, result.scope.slot, result.accepted, *result.scope.fields,
-                                    *result.proposed, *result.returned)
+            packed = torch.tensor([(row, result.scope.slot, result.accepted, *result.scope.fields, *result.returned)
                                    for row, result in enumerate(retried) if result is not None],
                                   device=self.model.device)
             rows, slots, accepted = packed[:, :3].unbind(1)
-            selected, drawn, returned = packed[:, 3:8].bool(), packed[:, 8:13], packed[:, 13:].bool()
+            selected, returned = packed[:, 3:8].bool(), packed[:, 8:].bool()
+            drawn = proposed[rows, slots]
             self.retry_values[rows, slots] = drawn
             self.retry_fields[rows, slots] = selected
             self.retry_accepted[rows, slots] = accepted.to(self.retry_accepted.dtype)
@@ -326,11 +326,11 @@ class ReverseProcess:
         pass_ = condition_pass(frame.circuit, evidence)
         streams = [None if done else torch.rand(per_document(count), generator=generator, dtype=torch.float64).tolist()
                    for done, count, generator in zip(self.done, self.counts, self.generators, strict=True)]
-        samples = sample_listed(pass_, streams)
         source, spans = self._source()
         width = self.state.values.shape[1]
-        drawn = source.draws(samples, width, self.model.no_relation)
-        drawn_host = drawn.tolist()
+        proposals = sample_listed(pass_, streams, source, width)
+        samples, drawn_host, drawn_device = proposals.samples, proposals.host, proposals.device
+        drawn = torch.tensor(drawn_host, dtype=torch.long).reshape(self.rows, width, 5)
         held, supplied = frame.observations
         slots = torch.arange(width)
         active = (slots < torch.tensor(self.counts)[:, None]) & ~torch.tensor(self.done)[:, None]
@@ -360,7 +360,6 @@ class ReverseProcess:
         offered_device = offered.to(device)
         commit = offered_device & terminal.to(device).unsqueeze(-1)
         examples = None
-        drawn_device = drawn.to(device)
         laws = None
         if any(self.counts):
             # A positive joint draw already provides an exact sample of each start
@@ -428,7 +427,8 @@ class ReverseProcess:
             size = 1 << KEEP_UNITS
             label_scores = [readouts[i:i + size] for i in range(first, len(readouts), size)]
             own_addresses = [tuple(address) for address in addresses.tolist()]
-            offers = [rel | (sub << 1) | (obj << 2) for rel, sub, obj in offered_units.tolist()]
+            offers = [rel | ((ss or se) << 1) | ((os or oe) << 2)
+                      for rel, ss, se, os, oe in offered[addresses[:, 0], addresses[:, 1]].tolist()]
             examples = KeepExamples(inputs, own_addresses, [drawn_host[row][slot] for row, slot in own_addresses],
                                     offers, label_scores, read.prefixes, read.checked)
         values = torch.where(commit, drawn_device, self.state.values) if any(readouts[:self.rows]) else self.state.values
