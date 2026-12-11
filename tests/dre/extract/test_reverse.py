@@ -310,7 +310,7 @@ def test_proposed_draws_and_linked_answer_ignore_native_annotations():
     from dre.extract.readout import SolverLimits, score
     from dre.extract.run import source_projector
 
-    torch.manual_seed(12)
+    torch.manual_seed(111)  # a tiny model that emits one fact matching the native label, so every check below bites
     config = _readout_config()
     config["guidance"]["readout_trajectories"] = 1
     ontology = Ontology(config)

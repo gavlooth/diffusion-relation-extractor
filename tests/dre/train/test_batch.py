@@ -680,6 +680,10 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
         if name in initialized:
             continue
         python[kinds[name]] = python.get(kinds[name], 0) + parameter.numel()
+    # Pointer coupling (D11) gave the keep decision one unit per relation, subject pair and object pair instead of
+    # five fields: the decision output loses two rows and two biases, the set check's first layer two input columns.
+    width = found.keep.decision_output.weight.shape[1]
+    rust["keep"] -= 2 * (width + 1) + 2 * found.keep.set_check_first.weight.shape[0]
     assert python == rust
 
 
