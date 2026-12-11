@@ -27,6 +27,7 @@ from dre.extract.ontology import Ontology
 from dre.extract.reverse import ReverseProcess, random_key
 from dre.extract.run import _limits, source_projector
 from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
+from dre.head.coverage import compatibility, maximum_matching
 from dre.head.linker import LinkBatch, LinkMention
 from dre.head.revision import RevisionRecord, revision_loss, revision_targets
 from dre.head.relation import schema_label_indices
@@ -579,37 +580,9 @@ def _record_revision(examples, documents, facts, records, no_relation, owners):
 
 
 def covered_facts(held, facts, no_relation):
-    """Distinct facts an own row's slots cover before the opening decision (`own_coverage`).
-
-    Every slot not closed EMPTY, a fully hidden one included, may cover any fact its held values
-    agree with; the count is the size of a maximum one-to-one assignment, slots in order.
-    """
-    agreeing = {}
-    wanted = []
-    for values in held:
-        if values[0] == no_relation:
-            continue
-        key = tuple(values)
-        if key not in agreeing:
-            agreeing[key] = [index for index, fact in enumerate(facts) if fact.canonical.agrees(values)]
-        wanted.append(agreeing[key])
-    holders = {}
-
-    def take(slot, seen):
-        for fact in wanted[slot]:
-            if fact in seen:
-                continue
-            seen.add(fact)
-            if fact not in holders or take(holders[fact], seen):
-                holders[fact] = slot
-                return True
-        return False
-
-    for slot in range(len(wanted)):
-        if len(holders) == len(facts):
-            break
-        take(slot, set())
-    return len(holders)
+    """Count distinct labelled facts assignable to the held slots before opening."""
+    edges = compatibility(held, [fact.canonical for fact in facts], no_relation)
+    return maximum_matching(edges, len(facts))[1]
 
 
 def linker_identities(record):
