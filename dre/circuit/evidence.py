@@ -38,6 +38,9 @@ class Points:
 
     points: tuple[Point, ...]
 
+    def __post_init__(self):
+        object.__setattr__(self, "points", tuple(sorted(set(self.points))))
+
 
 HIDDEN = Hidden()
 Pair = tuple[Point, Point]

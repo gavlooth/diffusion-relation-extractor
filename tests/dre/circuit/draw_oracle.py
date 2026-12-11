@@ -81,9 +81,9 @@ def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
     inactive = call.classes(1)
     banks = pass_.conditioned.banks
     out = torch.stack(pass_.forward.out, 1) if slots else None
-    positive = pass_.entry + pass_.inputs.positive
-    empty = pass_.entry + pass_.inputs.empty
-    gates = call.edge_gates()
+    positive = pass_.inputs.positive
+    empty = pass_.inputs.empty
+    gates = pass_.gated.expanded()
     weights = pass_.transfer.weights
     groups, width = call.groups, states // call.groups
     group_of = torch.arange(states, device=call.device) // width
@@ -93,7 +93,7 @@ def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
 
     def edge_row(d, q, edge, origin) -> list:
         """log K_edge(origin, ·) of slot q of document d."""
-        normaliser = pass_.normalisers[d, q, edge, origin]
+        normaliser = pass_.gated.norm[d, q, edge, origin]
         if torch.isinf(normaliser):
             return [NEG_INF] * states
         row = weights[edge, origin] + gates[d, q, edge, group_of[origin]][group_of] - normaliser
@@ -101,7 +101,7 @@ def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
 
     def edge_column(d, q, edge, target) -> list:
         """log K_edge(·, target) of slot q of document d."""
-        normaliser = pass_.normalisers[d, q, edge]
+        normaliser = pass_.gated.norm[d, q, edge]
         column = weights[edge, :, target] + gates[d, q, edge][group_of, group_of[target]] - finite(normaliser)
         return _host(column.masked_fill(torch.isinf(normaliser), NEG_INF))
 

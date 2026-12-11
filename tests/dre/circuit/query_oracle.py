@@ -4,31 +4,12 @@ from dataclasses import dataclass
 
 import torch
 
-from dre.circuit.call import ChainCall, Conditioned, Forward, Inputs
-
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values
 
 from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum
 
-from dre.circuit.transfer import Transfer
 
 ROLE_FIELDS = ((1, 2), (3, 4))
-
-@dataclass
-class ConditionPass:
-    """One evidence list's sweeps under a condition (`ConditionPass`, `chain_queries.rs:19`)."""
-
-    call: ChainCall
-    evidence: list[ChainEvidence]
-    condition: list[ChainEvidence]
-    conditioned: Conditioned
-    transfer: Transfer
-    normalisers: torch.Tensor  # [D, Q, 5, S]
-    inputs: Inputs
-    forward: Forward
-    #: `[D, Q, S]`: message entering each root after edge 0 (α) and mass after its emission (β).
-    entry: torch.Tensor
-    after: torch.Tensor
 
 @dataclass
 class Posterior:
@@ -45,11 +26,12 @@ class Posterior:
     def log_empty(self) -> torch.Tensor:
         return self.log_relation[:, :, self.no_relation]
 
-def root_weight(pass_: ConditionPass) -> torch.Tensor:
-    """log α + log β − log Z at every root `[D, Q, S]` (`Sweep::weight`)."""
-    log_z = pass_.forward.log_evidence.reshape(-1, 1, 1)
-    weight = pass_.entry + pass_.after - finite(log_z)
-    return weight.masked_fill(torch.isinf(log_z), NEG_INF)
+
+def root_weight(pass_) -> torch.Tensor:
+    """Normalize the outside message by the local root mass."""
+    weight = pass_.entry + pass_.after
+    total = torch.logsumexp(weight.double() + pass_.forward.emission.double(), -1, keepdim=True).to(weight.dtype)
+    return (weight - finite(total)).masked_fill(total.isneginf(), NEG_INF)
 
 def _table_rows(bank, d, t) -> torch.Tensor:
     """log π rows `[E, S]` of value `t` in document `d`."""
@@ -101,7 +83,7 @@ class _Laws:
         self.laws[field] = values.index_put((cells,), log_add(values[cells], summed)).reshape(law.shape)
 
 @torch.no_grad()
-def posterior(pass_: ConditionPass) -> Posterior:
+def posterior(pass_) -> Posterior:
     """The relation and alias log laws of the pass's evidence (`swept_log_posteriors`,
     `chain_likelihood.rs:595`). Endpoint masses cover positive facts; the inactive endpoints of
     EMPTY belong to the relation's EMPTY mass."""
@@ -123,8 +105,8 @@ def posterior(pass_: ConditionPass) -> Posterior:
     for program in inputs.programs:
         if program is not None:
             program_cell[program.documents, program.slot] = True
-    gates = call.edge_gates().reshape(cells, 5, call.groups, call.groups)
-    norms = pass_.normalisers.reshape(cells, 5, states)
+    gates = pass_.gated.expanded().reshape(cells, 5, call.groups, call.groups)
+    norms = pass_.gated.norm.reshape(cells, 5, states)
     leaves = [leaf.reshape(cells, states) for leaf in inputs.leaves]
     roles = [role.reshape(cells, states) for role in inputs.arms["roles"]]
     plain = [(d, q) for d in range(documents) for q in range(call.counts[d]) if not program_cell[d, q]]

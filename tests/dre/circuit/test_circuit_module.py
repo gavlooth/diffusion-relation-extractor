@@ -22,6 +22,16 @@ def circuit(seed=0) -> ChainCircuit:
     return module
 
 
+def test_common_gate_offset_cancels_before_adding_edge_residual():
+    module = circuit().float()
+    hidden = torch.zeros((1, 1, HIDDEN))
+    zero = torch.zeros((1, 1, GROUPS, GROUPS))
+    offset = zero + torch.tensor([2**27, -2**27]).reshape(1, 1, GROUPS, 1)
+    baseline = module.edge_log_gates(hidden, zero)
+    shifted = module.edge_log_gates(hidden, offset)
+    torch.testing.assert_close(shifted.log_softmax(-1), baseline.log_softmax(-1))
+
+
 def outside_bytes(tokens: int) -> torch.Tensor:
     outside = torch.zeros(tokens + 1, BYTES, dtype=torch.bool)
     outside[::2, 1] = True

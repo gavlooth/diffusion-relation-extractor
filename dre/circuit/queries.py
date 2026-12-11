@@ -10,10 +10,11 @@ from dataclasses import dataclass
 
 import torch
 
+from dre.circuit import programs
 from dre.circuit.call import ChainCall, Conditioned, Forward, Inputs
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values
-from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum
-from dre.circuit.transfer import Transfer
+from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, safe_log, scatter_log_sum, split_shift
+from dre.circuit.transfer import Gates, Transfer
 
 ROLE_FIELDS = ((1, 2), (3, 4))
 
@@ -27,12 +28,13 @@ class ConditionPass:
     condition: list[ChainEvidence]
     conditioned: Conditioned
     transfer: Transfer
-    normalisers: torch.Tensor  # [D, Q, 5, S]
+    gated: Gates
     inputs: Inputs
     forward: Forward
-    #: `[D, Q, S]`: message entering each root after edge 0 (α) and mass after its emission (β).
+    #: Relative messages entering and leaving the root `[D, Q, S]`, and their combined offset `[D, Q]`.
     entry: torch.Tensor
     after: torch.Tensor
+    outside_scale: torch.Tensor
 
 
 @dataclass
@@ -70,34 +72,42 @@ def condition_pass(call: ChainCall, condition: list[ChainEvidence], evidence: li
     evidence = condition if evidence is None else evidence
     conditioned = call.conditioned(condition)
     transfer = call.transfer()
-    normalisers = call.normalisers(transfer)
-    inputs = call.inputs(evidence, conditioned, transfer, normalisers)
-    forward = call.forward(inputs, transfer, normalisers, boundary=boundary)
+    gated = transfer.gated(call.gates)
+    inputs = call.inputs(evidence, conditioned, transfer, gated)
+    return _sweep(call, condition, evidence, conditioned, transfer, gated, inputs, boundary)
+
+
+def _sweep(call, condition, evidence, conditioned, transfer, gated, inputs, boundary):
+    forward = call.forward(inputs, transfer, gated, boundary=boundary)
     documents, slots, states = call.documents, call.slots, call.states
-    end = torch.zeros(documents, states, dtype=call.dtype, device=call.device) if boundary is None else boundary[1]
+    if not slots:
+        empty = call.gates.new_empty(documents, 0, states)
+        return ConditionPass(call, evidence, condition, conditioned, transfer, gated, inputs, forward, empty,
+                             empty, forward.log_evidence.new_empty(documents, 0))
+    end = call.gates.new_zeros(documents, states) if boundary is None else boundary[1]
+    beta, end_shift = split_shift(end)
     padded = call.padded()
-    gates = call.edge_gates()[:, :, 0]
-    after = [None] * slots
-    beta = end
+    gates = gated.log[:, :, 0]
+    after, shifts = [None] * slots, [end_shift]
     for q in reversed(range(slots)):
-        # A padded slot is an identity: a document's last real slot meets `end` directly.
-        beta = torch.where(padded[:, q].unsqueeze(-1), end, beta)
         after[q] = beta
         if q > 0:
-            moved = transfer.backward_message(0, forward.emission[:, q] + beta, gates[:, q], normalisers[:, q, 0])
+            moved = transfer.backward_message(0, forward.emission[:, q] + beta, gates[:, q], gated.norm[:, q, 0])
+            moved, shift = split_shift(moved)
+            # A padded slot is an identity: the last real slot meets `end` directly.
+            shifts.append(shift.masked_fill(padded[:, q], 0.))
             beta = torch.where(padded[:, q].unsqueeze(-1), beta, moved)
-    empty = torch.zeros(documents, 0, states, dtype=call.dtype, device=call.device)
-    entry = torch.stack(forward.entry, 1) if slots else empty
-    after_tensor = torch.stack(after, 1) if slots else empty
-    return ConditionPass(call, evidence, condition, conditioned, transfer, normalisers, inputs, forward, entry,
-                         after_tensor)
+    entry_scale = torch.stack(forward.shifts[:-1], 1).cumsum(1, dtype=torch.float64)[:, ::2]
+    after_scale = torch.stack(shifts, 1).cumsum(1, dtype=torch.float64).flip((1,))
+    return ConditionPass(call, evidence, condition, conditioned, transfer, gated, inputs, forward,
+                         torch.stack(forward.entry, 1), torch.stack(after, 1), entry_scale + after_scale)
 
 
 def root_weight(pass_: ConditionPass) -> torch.Tensor:
-    """log α + log β − log Z at every root `[D, Q, S]` (`Sweep::weight`)."""
-    log_z = pass_.forward.log_evidence.reshape(-1, 1, 1)
-    weight = pass_.entry + pass_.after - finite(log_z)
-    return weight.masked_fill(torch.isinf(log_z), NEG_INF)
+    """Relative outside weight divided by the partition at that same root."""
+    weight = pass_.entry + pass_.after
+    local_total = log_sum(weight + pass_.forward.emission, -1, keepdim=True)
+    return (weight - finite(local_total)).masked_fill(local_total.isneginf(), NEG_INF)
 
 
 def _table_rows(bank, d, t) -> torch.Tensor:
@@ -172,6 +182,11 @@ def posterior(pass_: ConditionPass) -> Posterior:
     """The relation and alias log laws of the pass's evidence (`swept_log_posteriors`,
     `chain_likelihood.rs:595`). Endpoint masses cover positive facts; the inactive endpoints of
     EMPTY belong to the relation's EMPTY mass."""
+    laws = _posterior_laws(pass_, range(FIELDS))
+    return Posterior(pass_.forward.log_evidence, laws[RELATION], laws[1:], pass_.call.no_relation)
+
+
+def _posterior_laws(pass_: ConditionPass, fields) -> list[torch.Tensor]:
     call, inputs, evidence = pass_.call, pass_.inputs, pass_.evidence
     documents, slots, states = call.documents, call.slots, call.states
     banks = pass_.conditioned.banks
@@ -179,16 +194,17 @@ def posterior(pass_: ConditionPass) -> Posterior:
     cells = documents * slots
     weight = root_weight(pass_)
     padded = call.padded()
-    laws = _Laws([torch.full((documents, slots, call.classes(RELATION)), NEG_INF, dtype=call.dtype, device=device)]
-                 + [torch.full((documents, slots, call.classes(f), call.byte_source.shape[2]), NEG_INF,
-                               dtype=call.dtype, device=device) for f in range(1, FIELDS)])
+    byte_classes = call.byte_source.shape[-1]
+    shapes = [(documents, slots, call.classes(RELATION))]
+    shapes.extend((documents, slots, call.classes(f), byte_classes) for f in fields if f != RELATION)
+    laws = _Laws([torch.full(shape, NEG_INF, dtype=call.dtype, device=device) for shape in shapes])
     if slots == 0:
-        return Posterior(pass_.forward.log_evidence, laws.laws[0], laws.laws[1:], call.no_relation)
+        return laws.laws
     laws.laws[RELATION][:, :, call.no_relation] = log_sum(weight + inputs.empty, -1).masked_fill(padded, NEG_INF)
 
     program_cells = {(d, program.slot) for program in inputs.programs if program is not None for d in program.documents}
-    gates = call.edge_gates().reshape(cells, 5, call.groups, call.groups)
-    norms = pass_.normalisers.reshape(cells, 5, states)
+    gates = pass_.gated.expanded().reshape(cells, 5, call.groups, call.groups) if len(fields) > 1 else None
+    norms = pass_.gated.norm.reshape(cells, 5, states)
     leaves = [leaf.reshape(cells, states) for leaf in inputs.leaves]
     roles = [role.reshape(cells, states) for role in inputs.arms["roles"]]
     plain = [(d, q) for d in range(documents) for q in range(call.counts[d]) if (d, q) not in program_cells]
@@ -199,13 +215,15 @@ def posterior(pass_: ConditionPass) -> Posterior:
         outside = [None] * FIELDS
         outside[RELATION] = w + roles[0][at] + roles[1][at]
         for role, (first, second) in enumerate(ROLE_FIELDS):
+            if first not in fields:
+                continue
             context = w + leaves[RELATION][at] + roles[1 - role][at]
             entering = pass_.transfer.forward_message(first, context, gates[at, first], norms[at, first])
             moved = pass_.transfer.backward_message(second, leaves[second][at], gates[at, second], norms[at, second])
             outside[first] = entering + moved
             outside[second] = pass_.transfer.forward_message(second, entering + leaves[first][at],
                                                              gates[at, second], norms[at, second])
-        for f in range(FIELDS):
+        for f in fields:
             bank = banks[f]
             event = inputs.events[f]
             point_rows = [i for i, (dd, qq) in enumerate(plain) if isinstance(evidence[dd].fields[qq][f], Points)]
@@ -224,11 +242,11 @@ def posterior(pass_: ConditionPass) -> Posterior:
                 laws.add_points(f, pd, pq, t, b, masses)
     for program in inputs.programs:
         if program is not None:
-            _program_posterior(pass_, program, weight, gates, norms, laws)
-    return Posterior(pass_.forward.log_evidence, laws.laws[RELATION], laws.laws[1:], call.no_relation)
+            _program_posterior(pass_, program, weight, gates, norms, laws, fields)
+    return laws.laws
 
 
-def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws) -> None:
+def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws, fields) -> None:
     """Value masses of every entry of one slot program (the program terms of `Derivatives`)."""
     call, slot = pass_.call, program.slot
     banks = pass_.conditioned.banks
@@ -241,6 +259,8 @@ def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws) -> Non
         owners = [row for row, _, _ in program.entries[0]]
         outsides[RELATION] = [(program.entries[0], 1, context[owners] + roles[0][owners] + roles[1][owners])]
     for segment, (first, second) in zip((1, 2), ROLE_FIELDS):
+        if first not in fields:
+            continue
         entries = program.entries[segment]
         if not entries:
             continue
@@ -360,7 +380,7 @@ def canonical_marginals(law: Posterior, alias: torch.Tensor, boundaries: int, no
     relation's EMPTY mass.
     """
     if not bool(torch.isfinite(law.log_evidence).all()):
-        raise ValueError("no normalized posterior for impossible evidence")
+        raise ValueError("no normalized posterior for nonfinite evidence")
     documents, slots = law.log_relation.shape[:2]
     inactive = law.log_relation[:, :, no_relation]
     endpoints = []
@@ -373,7 +393,7 @@ def canonical_marginals(law: Posterior, alias: torch.Tensor, boundaries: int, no
         top = torch.full((documents, slots, boundaries + 1), NEG_INF, dtype=flat.dtype, device=flat.device)
         top = finite(top.scatter_reduce(2, index, values, "amax"))
         mass = torch.zeros_like(top).scatter_add(2, index, torch.exp(values - top.gather(2, index)))
-        canonical = torch.where(mass > 0, torch.log(mass.clamp_min(torch.finfo(mass.dtype).tiny)), NEG_INF) + top
+        canonical = safe_log(mass) + top
         canonical[:, :, boundaries] = inactive
         endpoints.append(canonical)
     return CanonicalMarginals(law.log_relation, endpoints, law.log_aliases)
@@ -409,18 +429,77 @@ class SlotAnswers:
     relation: torch.Tensor
 
 
-def _pick_queries(pass_, queries):
+def _query_bytes(call: ChainCall) -> tuple[int, int]:
+    """Fixed table scratch and live bytes per plain replacement row, from this call's tensor sizes."""
+    element = call.potentials[0].element_size()
+    index = torch.iinfo(torch.long).bits // 8
+    widths = sum(p.shape[-1] for p in call.potentials)
+    states, groups = call.states, call.groups
+    tokens, byte_classes = call.byte_source.shape[-2:]
+    aliases = tokens * byte_classes
+    # One shared table is shifted at a time; the CPU also forms its shifted input before exp.
+    table_buffers = 1 if call.device.type == "cuda" else 2
+    table = max(t.shape[-2] * t.shape[-1] * element * table_buffers + max(t.shape[-2:]) * element
+                for t in call.tables)
+    # Picked gates and their normalisers, leaves, both arm tails and outside messages, and the
+    # largest grouped contraction (partial product, sum with gates, shifts and exponentials).
+    gates = 2 * call.gates.shape[-3] * groups**2 + 5 * states
+    messages = 24 * states + 6 * groups * states
+    # Potential, event, soft and shifted mass rows, plus the boolean support masks.
+    row = element * (gates + messages + 6 * widths + 4 * byte_classes) + 2 * (widths + 5)
+    if call.canonical is not None:
+        # Four alias-index maps, four canonical rows and one live dense byte tilt. Each tilt
+        # can retain base/factors while forming scores, shifts, exponentials and their reduction.
+        row += 4 * aliases * index + element * (5 * aliases + 4 * (call.canonical.shape[-1] + tokens + 1))
+    return table, row
+
+
+def _query_chunks(pass_, queries, target_pairs):
     call = pass_.call
-    addresses, condition, evidence = [], [], []
+    fixed_bytes, row_bytes = _query_bytes(call)
+    budget = max(0, call.program_workspace() - fixed_bytes)
+    if target_pairs is not None and len(target_pairs) != sum(map(len, queries)):
+        raise ValueError("one pair list per replacement query")
+    pairs = iter(target_pairs) if target_pairs is not None else None
     for document, row in enumerate(queries):
         own = pass_.condition[document]
+        chunk, used = [], 0
         for query in row:
-            addresses.append((document, query.slot))
-            condition.append(picked_evidence(own, [query.condition], [query.slot]))
-            evidence.append(picked_evidence(own, [query.evidence], [query.slot]))
-    docs, slots = torch.tensor(addresses, device=call.device).unbind(1)
-    first = addresses[0][0]
-    return call.picked_slots(docs, slots, first if first == addresses[-1][0] else None), (docs, slots), condition, evidence
+            condition = picked_evidence(own, [query.condition], [query.slot])
+            evidence = picked_evidence(own, [query.evidence], [query.slot])
+            if pairs is not None:
+                for role, role_pairs in enumerate(next(pairs)):
+                    if role_pairs is not None:
+                        evidence.set_slot_endpoint_pairs(0, role, role_pairs)
+            program = programs.picked_program(call, evidence)
+            needed = row_bytes
+            if program is not None:
+                needed += programs.program_bytes(call, program)
+            else:
+                needed += programs.point_bytes(call) * sum(
+                    len(v.points) for v in evidence.fields[0][1:] if isinstance(v, Points))
+            if chunk and used + needed > budget:
+                yield document, chunk
+                chunk, used = [], 0
+            chunk.append((query.slot, condition, evidence, program))
+            used += needed
+        if chunk:
+            yield document, chunk
+
+
+def _query_chunk(pass_, document, chunk, relation):
+    slots, condition, evidence, parts = zip(*chunk)
+    slots = torch.tensor(slots, device=pass_.call.device)
+    picked = pass_.call.picked_slots(document, slots)
+    gated = Gates(pass_.gated.log[document, slots].unsqueeze(1), pass_.gated.norm[document, slots].unsqueeze(1))
+    conditioned = picked.conditioned(condition)
+    inputs = picked.inputs(evidence, conditioned, pass_.transfer, gated, programs=[programs.join_picked_programs(parts)])
+    entry, after = pass_.entry[document, slots], pass_.after[document, slots]
+    if relation:
+        single = _sweep(picked, condition, evidence, conditioned, pass_.transfer, gated, inputs, (entry, after))
+        return _posterior_laws(single, (RELATION,))[RELATION][:, 0].exp()
+    emission = log_add(inputs.positive, inputs.empty)[:, 0]
+    return pass_.outside_scale[document, slots] + log_sum(entry + emission + after, -1)
 
 
 def picked_evidence(own: ChainEvidence, fields, slots) -> ChainEvidence:
@@ -438,29 +517,16 @@ def slot_queries(pass_: ConditionPass, log_evidence: list[list[SlotQuery]],
                  laws: list[list[SlotQuery]] = (), target_pairs=None) -> SlotAnswers:
     """Evaluate one slot at a time between its original entry/exit messages.
 
-    Queries are batched across documents and returned in document, then input order.
+    Queries share the addressed document's tables and run in workspace-sized chunks.
+    The answers are in document, then input order.
     """
     log_condition = pass_.forward.log_evidence
-    answers = log_condition.new_empty(0)
-    if any(log_evidence):
-        picked, at, condition, evidence = _pick_queries(pass_, log_evidence)
-        if target_pairs is not None:
-            for own, pairs in zip(evidence, target_pairs, strict=True):
-                for role, role_pairs in enumerate(pairs):
-                    if role_pairs is not None:
-                        own.set_slot_endpoint_pairs(0, role, role_pairs)
-        conditioned = picked.conditioned(condition)
-        normalisers = pass_.normalisers[at].unsqueeze(1)
-        inputs = picked.inputs(evidence, conditioned, pass_.transfer, normalisers)
-        emission = log_add(inputs.positive, inputs.empty)[:, 0]
-        answers = log_sum(pass_.entry[at] + emission + pass_.after[at], -1)
-    relation = log_condition.new_empty(0, pass_.call.classes(RELATION))
-    if any(laws):
-        picked, at, condition, evidence = _pick_queries(pass_, laws)
-        boundary = (pass_.entry[at], pass_.after[at])
-        law = posterior(condition_pass(picked, condition, evidence, boundary))
-        relation = law.log_relation[:, 0].exp()
-    return SlotAnswers(log_condition, answers, relation)
+    answers = [_query_chunk(pass_, d, chunk, False)
+               for d, chunk in _query_chunks(pass_, log_evidence, target_pairs)] if any(log_evidence) else []
+    relation = [_query_chunk(pass_, d, chunk, True)
+                for d, chunk in _query_chunks(pass_, laws, None)] if any(laws) else []
+    return SlotAnswers(log_condition, torch.cat(answers) if answers else log_condition.new_empty(0),
+                       torch.cat(relation) if relation else pass_.call.gates.new_empty(0, pass_.call.classes(RELATION)))
 
 
 @torch.no_grad()

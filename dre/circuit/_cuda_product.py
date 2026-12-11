@@ -10,6 +10,13 @@ import triton as tr
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from dre.circuit.log_space import adjoint_ceiling
+
+
+@tr.jit
+def _max_with_nan(x, y):
+    return tl.maximum(x, y, propagate_nan=tl.PropagateNan.ALL)
+
 
 @tr.jit
 def _shift_mass(X, TOP, MASS, rows, sx0, sx1, sx2, sm0, sm1, sm2,
@@ -19,8 +26,8 @@ def _shift_mass(X, TOP, MASS, rows, sx0, sx1, sx2, sm0, sm1, sm2,
     v = tl.arange(0, V)
     valid = (row[:, None] < rows) & (v[None, :] < VALUES)
     x = tl.load(X + batch * sx0 + row[:, None] * sx1 + v[None, :] * sx2, valid, other=-float('inf'))
-    top = tl.max(x, 1)
-    shift = tl.where(tl.abs(top) < float('inf'), top, 0.)
+    top = tl.reduce(x, 1, _max_with_nan)
+    shift = tl.where(tl.abs(top) == float('inf'), 0., top)
     mass = libdevice.exp(x - shift[:, None])
     tl.store(TOP + batch * rows + row, top, row < rows)
     tl.store(MASS + batch * sm0 + row[:, None] * sm1 + v[None, :] * sm2, mass, valid)
@@ -56,8 +63,8 @@ def _repair_scores(A, B, batch, table, row, column, repair, sa0, sa1, sa2, sb0, 
     a = tl.load(A + batch * sa0 + row * sa1 + v[None, :] * sa2, valid, other=-float('inf'))
     b = tl.load(B + table * sb0 + v[None, :] * sb1 + column[:, None] * sb2, valid, other=-float('inf'))
     score = a + b
-    top = tl.max(score, 1)
-    shift = tl.where(top == -float('inf'), 0., top)
+    top = tl.reduce(score, 1, _max_with_nan)
+    shift = tl.where(tl.abs(top) == float('inf'), 0., top)
     weights = libdevice.exp(score - shift[:, None])
     return weights, tl.sum(weights, 1), shift, valid
 
@@ -65,8 +72,8 @@ def _repair_scores(A, B, batch, table, row, column, repair, sa0, sa1, sa2, sb0, 
 @tr.jit
 def _finish(A, B, ATOP, BTOP, MASS, OUT, DY, DMASS, DA, DB,
             rows, columns, sa0, sa1, sa2, sb0, sb1, sb2, sy0, sy1, sy2,
-            VALUES: tl.constexpr, LIMIT: tl.constexpr, SHARED: tl.constexpr,
-            ADJOINT: tl.constexpr, LEFT: tl.constexpr, RIGHT: tl.constexpr,
+            VALUES: tl.constexpr, LIMIT: tl.constexpr, CEILING: tl.constexpr,
+            SHARED: tl.constexpr, ADJOINT: tl.constexpr, LEFT: tl.constexpr, RIGHT: tl.constexpr,
             T: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
     batch = tl.program_id(2)
     table = 0 if SHARED else batch
@@ -80,14 +87,17 @@ def _finish(A, B, ATOP, BTOP, MASS, OUT, DY, DMASS, DA, DB,
     mass = tl.load(MASS + output, in_range, other=0.)
     present = (a_top != -float('inf')) & (b_top != -float('inf'))
     unsafe = mass <= tl.full((), LIMIT, mass.dtype)
-    safe = present & ~unsafe
     if ADJOINT:
         dy = tl.load(DY + batch * sy0 + row * sy1 + column * sy2, in_range, other=0.)
+        unsafe |= tl.abs(dy) > tl.full((), CEILING, mass.dtype) * mass
+        safe = present & ~unsafe
         adjoint = libdevice.div_rn(dy, tl.where(safe, mass, 1.))
         tl.store(DMASS + output, tl.where(safe, adjoint, 0.), in_range)
     else:
+        invalid = (a_top != a_top) | (b_top != b_top) | (mass != mass)
         value = (libdevice.log(mass) + a_top) + b_top
-        tl.store(OUT + output, tl.where(safe, value, -float('inf')), in_range)
+        tl.store(OUT + output, tl.where(invalid, float('nan'), tl.where(present & ~unsafe, value, -float('inf'))),
+                 in_range)
 
     needs_repair = present & unsafe
     if tl.sum(needs_repair.to(tl.int32), 0) > 0:
@@ -100,9 +110,9 @@ def _finish(A, B, ATOP, BTOP, MASS, OUT, DY, DMASS, DA, DB,
                                                     sa0, sa1, sa2, sb0, sb1, sb2, VALUES, V)
                 if ADJOINT:
                     grad = tl.gather(dy, i, 0)
-                    nonempty = total > 0
-                    scale = libdevice.div_rn(grad, tl.where(nonempty, total, 1.))
-                    grad = w * tl.where(nonempty, scale, 0.)[:, None]
+                    empty = total <= 0
+                    scale = libdevice.div_rn(tl.where(empty, 0., grad), tl.where(empty, 1., total))
+                    grad = w * scale[:, None]
                     v = tl.arange(0, V)
                     if LEFT:
                         # Sum contributions from repaired columns in this tile before the atomic.
@@ -128,10 +138,11 @@ class FinishProduct(torch.autograd.Function):
         v = tr.next_power_of_2(values)
         t = 32
         r = min(t, max(1, 1024 // v))
+        ceiling = adjoint_ceiling(a, b, columns) if dy is not None else 0.
         _finish[(tr.cdiv(columns, t), rows, batches)](
             a, b, a_top, b_top, mass, out, dy, dm, da, db,
             rows, columns, *a.stride(), *b.stride(), *(dy.stride() if dy is not None else (0, 0, 0)),
-            values, limit, b.shape[0] == 1, dy is not None, da is not None, db is not None, t, r, v,
+            values, limit, ceiling, b.shape[0] == 1, dy is not None, da is not None, db is not None, t, r, v,
             enable_fp_fusion=False)
 
     @staticmethod
@@ -169,16 +180,16 @@ def _gated_weights(P, GATES, WEIGHTS, SHIFT, TOTAL, DY, rows, states, sg0, sg1, 
     value = tl.load(P + p, valid, other=-float('inf'))
     bias = tl.load(GATES + gate, g < GROUPS, other=0.)
     score = value + bias[:, None]
-    top = tl.max(score, 0)
-    shift = tl.where(tl.abs(top) < float('inf'), top, 0.)
+    top = tl.reduce(score, 0, _max_with_nan)
+    shift = tl.where(tl.abs(top) == float('inf'), 0., top)
     weights = libdevice.exp(score - shift[None, :])
     output = row * states + state
     if ADJOINT:
         total = tl.load(TOTAL + output, i < WIDTH, other=0.)
         upstream = tl.load(DY + row * sy0 + state * sy1, i < WIDTH, other=0.)
-        nonempty = total > 0
-        scale = libdevice.div_rn(upstream, tl.where(nonempty, total, 1.))
-        weights *= tl.where(nonempty, scale, 0.)[None, :]
+        empty = total <= 0
+        scale = libdevice.div_rn(tl.where(empty, 0., upstream), tl.where(empty, 1., total))
+        weights *= scale[None, :]
     else:
         tl.store(SHIFT + output, shift, i < WIDTH)
     tl.store(WEIGHTS + p, weights, valid)

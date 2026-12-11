@@ -5,6 +5,63 @@ import torch
 
 from dre.circuit import log_space
 from dre.circuit.transfer import Transfer
+from test_draw_batching import device
+
+
+def test_log_reducers_propagate_nan_but_zero_support_has_zero_adjoint():
+    a = torch.tensor([torch.nan, -torch.inf], requires_grad=True)
+    b = torch.tensor([0., -torch.inf], requires_grad=True)
+    result = log_space.log_add(a, b)
+    assert result[0].isnan() and result[1].isneginf()
+    terms = torch.tensor([[-torch.inf, torch.nan], [-torch.inf, 0.]], requires_grad=True)
+    summed = log_space.scatter_log_sum(terms, torch.tensor([0, 0]), 2)
+    assert summed[0, 1].isnan() and summed[0, 0].isneginf() and summed[1].isneginf().all()
+    # Use a valid slice to check the absent derivative, without differentiating invalid arithmetic.
+    absent = torch.full((2, 2), -torch.inf, requires_grad=True)
+    for reduced in (log_space.log_sum(absent, 0), log_space.log_add(absent[0], absent[1])):
+        assert reduced.isneginf().all()
+        torch.testing.assert_close(torch.autograd.grad(reduced.sum(), absent)[0], torch.zeros_like(absent))
+
+
+def test_log_product_distinguishes_nan_from_empty_support(device):
+    a = torch.tensor([[[torch.nan, -torch.inf], [-torch.inf, -torch.inf]]], device=device)
+    b = torch.tensor([[[0., -torch.inf], [0., -torch.inf]]], device=device)
+    for table in (b, log_space.ProductTable(b)):
+        out = log_space.log_product(a, table)
+        assert out[0, 0].isnan().all()
+        assert out[0, 1].isneginf().all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_large_finite_log_product_adjoints_keep_finite_shares(device, dtype):
+    # One ordinary forward mass, one range repair and one impossible column.
+    floor = -120. if dtype == torch.float32 else -750.
+    a = torch.tensor([[[0., -60., -torch.inf]]], device=device, dtype=dtype, requires_grad=True)
+    b = torch.tensor([[[-60., floor, -torch.inf], [0., floor + 60., -torch.inf], [-torch.inf, 0., -torch.inf]]],
+                     device=device, dtype=dtype, requires_grad=True)
+    seed = 1e32 if dtype == torch.float32 else 1e300
+    expected = a.new_tensor([[[-60., floor, -torch.inf]]]) + a.new_tensor(2.).log()
+    out = log_space.log_product(a, b)
+    torch.testing.assert_close(out, expected)
+    da, db = torch.autograd.grad(out, (a, b), torch.full_like(out, seed))
+    torch.testing.assert_close(da, a.new_tensor([[[seed, seed, 0.]]]))
+    share = seed / 2
+    torch.testing.assert_close(db, b.new_tensor([[[share, share, 0.], [share, share, 0.], [0., 0., 0.]]]))
+
+
+@pytest.mark.parametrize("offset", [-float(2**27), -100., 100., float(2**27)])
+def test_gated_transition_offset_preserves_forward_backward_and_adjoints(device, offset):
+    log_half = -0.6931471805599453
+    transfer = Transfer(torch.full((1, 2, 2), log_half, device=device), groups=2)
+    gate = torch.tensor([[[[offset, offset], [-torch.inf, -torch.inf]]]], device=device, requires_grad=True)
+    message = torch.tensor([[0., -torch.inf]], device=device)
+    gated = transfer.gated(gate)
+    forward = transfer.forward_message(0, message, gated.log[:, 0], gated.norm[:, 0])
+    backward = transfer.backward_message(0, message, gated.log[:, 0], gated.norm[:, 0])
+    torch.testing.assert_close(forward, torch.full_like(message, log_half))
+    torch.testing.assert_close(backward, message + log_half)
+    grad, = torch.autograd.grad(forward[0, 0] + backward[0, 0], gate)
+    torch.testing.assert_close(grad, gate.new_tensor([[[[1., -1.], [0., 0.]]]]))
 
 
 def untiled_product(a, b):
@@ -126,12 +183,14 @@ def test_gated_messages_match_the_dense_normalised_transition():
     message[3] = -torch.inf
     inputs = tuple(t.requires_grad_() for t in (w, gate, message))
     transfer = Transfer(w, groups)
-    norms = transfer.normalisers(gate)[:, 0]
-    forward = transfer.forward_message(0, message, gate[:, 0], norms)
-    backward = transfer.backward_message(0, message, gate[:, 0], norms)
+    gated = transfer.gated(gate)
+    norms = gated.norm[:, 0]
+    forward = transfer.forward_message(0, message, gated.log[:, 0], norms)
+    backward = transfer.backward_message(0, message, gated.log[:, 0], norms)
 
     group = torch.arange(states, device='cuda') // (states // groups)
-    dense = w[0].double() + gate[:, 0, group[:, None], group[None, :]].double()
+    centered = gate.double() - gate.detach().double().amax(-1, keepdim=True)
+    dense = w[0].double() + centered[:, 0, group[:, None], group[None, :]]
     norm_oracle = log_space.log_sum(dense, -1)
     dense = dense - log_space.finite(norm_oracle).unsqueeze(-1)
     forward_oracle = log_space.log_sum(dense + message.double().unsqueeze(-1), 1)

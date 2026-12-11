@@ -167,7 +167,7 @@ def _role(Weights, Gates, Norms, root, U, cursor, s, Path, Plan, Cell, row,
 
 
 @tr.jit(do_not_specialize=['slots', 'count_data', 'row_data', 'relation_specs', 'subject_specs', 'object_specs'])
-def _paths(Plan, U, Out, Path, Pos, Empty, Entry, Weights, Gates, Norms, SubTail, ObjTail, SubEnd, ObjEnd,
+def _paths(Plan, U, Out, Path, Pos, Empty, Weights, Gates, Norms, SubTail, ObjTail, SubEnd, ObjEnd,
            Mass, Relation, SubProgramTail, ObjProgramTail, SubProgramEnd, ObjProgramEnd, SubScratch, ObjScratch,
            slots, count_data, row_data, relation_specs, subject_specs, object_specs,
            S: tl.constexpr, G: tl.constexpr, GATE_SLOT: tl.constexpr, GATE_EDGE: tl.constexpr,
@@ -193,9 +193,7 @@ def _paths(Plan, U, Out, Path, Pos, Empty, Entry, Weights, Gates, Norms, SubTail
             bits = tl.arange(0, 2)
             p = tl.load(Pos + at + root)
             e = tl.load(Empty + at + root)
-            entry = tl.load(Entry + at + root)
-            branch, branch_ok = _draw((entry + tl.where(bits == 0, p, e)).to(Pos.dtype.element_ty).to(tl.float64),
-                                      tl.load(q_u), bits)
+            branch, branch_ok = _draw(tl.where(bits == 0, p, e).to(tl.float64), tl.load(q_u), bits)
             good &= branch_ok
             cursor = 1
             if branch == 0:
@@ -244,7 +242,7 @@ def paths(pass_, uniforms, plan, counts_at, rows_at, entry_at):
     call, inputs = pass_.call, pass_.inputs
     programs = inputs.arms['programs']
     out = torch.stack(pass_.forward.out, 1)
-    gates = call.gates.contiguous()
+    gates = pass_.gated.log.contiguous()
     gate_edges, gate_area = gates.shape[2], call.groups ** 2
     states, slots = call.states, call.slots
     path = torch.empty((call.documents, 1 + 15 * slots), dtype=torch.int32, device=call.device)
@@ -257,8 +255,8 @@ def paths(pass_, uniforms, plan, counts_at, rows_at, entry_at):
         scratch = [torch.empty(part.shape[0], dtype=torch.float64, device=call.device) for part in programs.tails]
         values = (programs.masses, programs.relation_leaves, *programs.tails, *programs.ends, *scratch)
     _paths[(call.documents,)](plan, uniforms, out, path, inputs.positive.contiguous(), inputs.empty.contiguous(),
-                             pass_.entry.contiguous(), pass_.transfer.weights.contiguous(), gates,
-                             pass_.normalisers.contiguous(), *tails, *ends, *values, slots, counts_at, rows_at, *entry_at,
+                             pass_.transfer.weights.contiguous(), gates, pass_.gated.norm.contiguous(),
+                             *tails, *ends, *values, slots, counts_at, rows_at, *entry_at,
                              states, call.groups, gate_edges * gate_area, gate_area if gate_edges == 5 else 0,
                              programs is not None, tr.next_power_of_2(states), 16, num_warps=4, enable_fp_fusion=False)
     return path

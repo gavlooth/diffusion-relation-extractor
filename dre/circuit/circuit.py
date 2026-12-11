@@ -17,6 +17,7 @@ from torch.nn import functional
 
 from dre.circuit.call import ChainCall
 from dre.circuit.evidence import RELATION, ChainEvidence, Point, Points, TupleSet, Values
+from dre.circuit.log_space import split_shift
 
 EDGES = 5
 
@@ -105,11 +106,12 @@ class ChainCircuit(nn.Module):
 
     # ---- per call -----------------------------------------------------------------------------
     def edge_log_gates(self, hidden: torch.Tensor, shared: torch.Tensor) -> torch.Tensor:
-        """H149 log gates in edge order `[B, Q, 5, G, G]`: edge 0 the shared affine unchanged, edges
-        1-4 the shared affine plus this circuit's residual (`edge_log_gates`, `chain_circuit.rs:978`)."""
+        """H149 log gates `[B, Q, 5, G, G]`: the shared affine plus a residual on edges 1–4."""
         batch, queries, groups, _ = shared.shape
         residual = self.transition_gate_delta(hidden).reshape(batch, queries, EDGES - 1, groups, groups)
-        return torch.cat([shared.unsqueeze(2), shared.unsqueeze(2) + residual], 2)
+        # A common offset in either affine must cancel before adding the other one's contrasts.
+        shared = split_shift(shared)[0].unsqueeze(2)
+        return torch.cat([shared, shared + split_shift(residual)[0]], 2)
 
     def tables(self, values: torch.Tensor, relations: torch.Tensor, documents: list[ChainDocument]) -> list[torch.Tensor]:
         """log π of every field: relation `[1, R, S]`, endpoints `[D, width, S]` (`project_tables`)."""
