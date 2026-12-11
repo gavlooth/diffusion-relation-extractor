@@ -119,7 +119,7 @@ def role_pointer_loss(frame, facts, placements):
                     continue
                 seen = set()
                 for pair in pairs:
-                    if any(not side_free and values[document.row][slot][field] != alias[d][point.token][point.byte]
+                    if any(not side_free and values[document.row][slot][field] != alias[d][point.token - document.first][point.byte]
                            for side_free, field, point in zip(free, fields, pair)):
                         continue
                     projected = tuple(point if side_free else None for point, side_free in zip(pair, free))

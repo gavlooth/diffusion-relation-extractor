@@ -136,6 +136,15 @@ class SourceSupport:
         return outside
 
 
+def _conditional_log_weights(values, finite):
+    """Normalize on a nonempty support without reintroducing a common log offset."""
+    has_mass = finite.any(-1, keepdim=True)
+    # log_softmax subtracts the row maximum before its normalization correction.
+    masked = values.masked_fill(~finite, -torch.inf).masked_fill(~has_mass, 0)
+    normalised = masked.log_softmax(-1)
+    return torch.where(finite, normalised, values).masked_fill(~has_mass, -torch.inf)
+
+
 @dataclass
 class SoftMask:
     """Previous-call marginal values used as revisable soft inputs (D2, D3)."""
@@ -180,10 +189,7 @@ class SoftMask:
         inactive = canonical_log.gather(-1, inactive_at).squeeze(-1).exp().masked_fill(~valid, 0.)
         inactive_column = (torch.arange(canonical_log.shape[-1], device=canonical_log.device) == inactive_at)
         evidence = canonical_log.masked_fill(inactive_column & valid.unsqueeze(-1), -torch.inf)
-        finite = torch.isfinite(evidence)
-        has_mass = finite.any(-1, keepdim=True)
-        normalizer = torch.logsumexp(torch.where(has_mass, evidence, torch.zeros_like(evidence)), -1, keepdim=True)
-        evidence = torch.where(has_mass, evidence - normalizer, torch.full_like(evidence, -torch.inf))
+        evidence = _conditional_log_weights(evidence, torch.isfinite(evidence))
         endpoint_entropy = -(canonical_log.exp() * canonical_log.masked_fill(
             ~torch.isfinite(canonical_log), 0)).sum(-1)
         relation = relation_log.exp()
@@ -239,7 +245,7 @@ def soft_evidence_factors(soft: SoftMask, lambda_: torch.Tensor, kappa: torch.Te
     weighted = alpha * relation_log
     invalid = invalid | ~has_mass | (relation_legal & ~torch.isfinite(weighted)).any(-1, keepdim=True)
     finite_positive = finite & positive
-    conditional = relation_log - log_total(relation_log, finite_positive)
+    conditional = _conditional_log_weights(relation_log, finite_positive)
     center = renyi_shift(conditional, finite_positive, alpha)
     relation_factor = weighted - torch.where(positive, center, torch.zeros_like(center))
     relation_factor = relation_factor.masked_fill(~(relation_legal & active), 0)

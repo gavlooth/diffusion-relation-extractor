@@ -18,7 +18,7 @@ from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, propo
 from dre.head.count import CountContext
 from dre.head.keep import SourceSpans, keep_inputs, keep_slot_scalars, marginal_summaries
 from dre.head.revision import chosen_scopes, revision_inputs
-from dre.head.rules import OpeningDecision, retry_held_values, slot_birth_plan
+from dre.head.rules import OpeningDecision, conditional_log_probability, retry_held_values, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.head.trajectory import decision_scalars
 
@@ -312,8 +312,11 @@ class ReverseProcess:
         if len(addresses):
             answers = slot_queries(pass_, queries)
             at = addresses.to(self.model.device).unbind(1)
-            log_probabilities[at] = (answers.log_evidence.double() - answers.log_condition[at[0]].double()).clamp_max(0)
-        return log_probabilities[..., 0], log_probabilities[..., 1].exp().masked_fill(~fact.to(self.model.device), 0.), joint
+            counts = at[0].new_tensor(self.counts)
+            log_probabilities[at] = conditional_log_probability(
+                answers.log_evidence, answers.log_condition[at[0]], counts[at[0]], require_mass=at[2].bool())
+        scores = log_probabilities[..., 1].exp().masked_fill(~fact.to(self.model.device), 0.)
+        return log_probabilities[..., 0], scores, joint, log_probabilities.isnan().any().reshape(1)
 
     @torch.no_grad()
     def refine(self, frame, prepared):
@@ -337,7 +340,7 @@ class ReverseProcess:
         offered = active.unsqueeze(-1) & (held < 0)
         offered[..., 0] &= ~empty | (slots < starts) | terminal
         offered[..., 1:] &= ~(empty | closed).unsqueeze(-1)
-        joint, scores, has_joint = self._proposal_queries(
+        joint, scores, has_joint, invalid_scores = self._proposal_queries(
             frame, pass_, samples, source, drawn, drawn_host, offered, active, terminal)
 
         addresses = (active & ~terminal & (offered | ((held >= 0) & ~supplied)).any(-1)).nonzero()
@@ -381,7 +384,9 @@ class ReverseProcess:
         payload = [totals, scores.flatten()]
         if len(addresses):
             payload.append(alone.flatten())
-        readouts = torch.cat(payload).tolist()
+        readouts = torch.cat([*payload, invalid_scores]).tolist()
+        if readouts.pop():
+            raise ValueError("invalid canonical sampled-event score or condition")
         if len(addresses):
             first = self.rows + scores.numel()
             logs = [readouts[i:i + 5] for i in range(first, len(readouts), 5)]

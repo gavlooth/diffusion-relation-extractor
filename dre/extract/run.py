@@ -24,23 +24,23 @@ every field left empty and why.
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import math
 import random
 import resource
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 from dre.data.record import parse_record, record_sha256, value_json
 from dre.encoder.schedule import OperatorKind
 from dre.extract.ontology import EntityFacts, Ontology
-from dre.extract.readout import (COUNT_FIELDS, METRICS, SolverLimits, add_step, drawn_facts, f1, gold_call,
-                                 lost_facts, make_output, matched_volume, metric_sums, metrics, metrics_of_sums,
-                                 new_step, output_tuples, readout, recorded_output, reference_facts, score,
-                                 step_metrics, step_report, step_summary)
+from dre.extract.readout import (COUNT_FIELDS, METRICS, Fact, Grouping, Readout, SolverLimits, add_step, drawn_facts,
+                                 f1, gold_call, lost_facts, make_output, matched_volume, metric_sums, metrics,
+                                 metrics_of_sums, new_step, output_tuples, readout, recorded_output, reference_facts,
+                                 score, step_metrics, step_report, step_summary)
 
 COHORT_FORMAT = "diffusion-step0-cohort-v1"
 #: `COHORT_SEED` of `rust/src/eval/modes.rs`: an identifier the report carries, not a model quantity.
@@ -64,6 +64,7 @@ _SEMANTICS = {
     "pair_coverage": "unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
     "error_buckets": "false-negative triples partition: no completed legal readout; missing decoded span; endpoints present "
                      "but never selected together; otherwise wrong relation or terminal duplicate/projection",
+    "grounded_pool": "pool diagnostics use exact span pairs that were drawn; scoring still uses the selected endpoints",
     "output_counters": "first and terminal completed legal model outputs per document, including natural empty; forced exits "
                        "without output retain every reference in recall",
     "span_recall": "unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every "
@@ -235,24 +236,76 @@ def _identity(record: dict) -> dict:
     return dict(id=record["id"], source=record["source"], language=record["language"], record_sha256=record_sha256(record))
 
 
-def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trusted_facts, mode: str,
-                      prepare_grouping, measure_gold, tokens: int, answer: dict | None = None):
-    """The report row of one extracted document, its answer as tuples, and its row of lost facts.
+@dataclass
+class Projection:
+    result: Readout
+    samples: list[list[Fact]]
+    grouping: Grouping
+    provided: list[dict] | None
 
-    `prepare_grouping(spans)` returns the grouping of mentions into entities that may be asked about
-    any subset of `spans`. `measure_gold(step, fixed)` returns the labelled facts' log-probabilities
-    at a circuit call (`dre.train.diagnostics.gold_log_probabilities`) or None.
-    `answer`: a recorded answer scored in place of this readout's own.
-    """
-    started, excluded = time.perf_counter(), 0.0
-    record = extraction.record
-    dataset, identity = record["source"], _identity(record)
+
+def readout_projector(record, boundaries, ontology, limits, mode, prepare_grouping):
+    """Build the same legal answer from live or recorded draws, before any scoring."""
     provided = entity_facts = None
     if mode == "provided_entities":
         provided = [dict(id=f"e{entity['id']}",
                          mentions=[dict(start_byte=m["start"], end_byte=m["end"]) for m in entity["mentions"]])
                     for entity in record["entities"]]
         entity_facts = [EntityFacts(f"e{entity['id']}", entity.get("source_id")) for entity in record["entities"]]
+        supplied = {(m["start_byte"], m["end_byte"]): i
+                    for i, entity in enumerate(provided) for m in entity["mentions"]}
+        prepare_grouping = lambda spans: (lambda subset: [supplied[span] for span in subset])
+
+    def project(steps):
+        samples, invalid = [], 0
+        for step in steps:
+            facts, failures = drawn_facts(step.drawn, step.scores, boundaries, record["text"], ontology, record["source"])
+            samples.append(facts)
+            invalid += failures
+        grouping = prepare_grouping(sorted({span for sample in samples for fact in sample for span in (fact.subject, fact.object)}))
+        result = readout(samples, record["id"], record["source"], ontology, limits, grouping, provided, entity_facts,
+                         queries=max(len(step.drawn) for step in steps), boundary_no_answer=invalid)
+        return Projection(result, samples, grouping, provided)
+
+    return project
+
+
+def source_projector(model, ontology, limits, mode):
+    from dre.head.linker import LinkMention, LinkProbabilityCache
+
+    def for_source(record, tokenized, source, boundaries):
+        if mode == "provided_entities":
+            return readout_projector(record, boundaries, ontology, limits, mode, None)
+        cache = LinkProbabilityCache()
+        covers = list(zip(tokenized.raw_start.tolist(), tokenized.raw_end.tolist(), strict=True))
+        text = record["text"]
+
+        def prepare_grouping(spans):
+            if len(spans) > 1:
+                mentions = [LinkMention.from_raw_span(0, 0, 0, text, covers, span) for span in spans]
+                if None in mentions:
+                    raise ValueError("a drawn span lies in no token")
+                cache.prepare(model.same_entity_linker, source, mentions)
+            return cache.groups
+
+        return readout_projector(record, boundaries, ontology, limits, mode, prepare_grouping)
+
+    return for_source
+
+
+def evaluate_document(extraction, ontology: Ontology, trusted_facts, mode: str, project, measure_gold,
+                      tokens: int, answer: dict | None = None, *, completed=None):
+    """The report row of one extracted document, its answer as tuples, and its row of lost facts.
+
+    `project(steps)` produces the legal answer from a pooled set of draws; timed extraction
+    supplies its on-time answers in `completed`. `measure_gold(step, fixed)` returns the labelled
+    facts' log-probabilities at a circuit call (`dre.train.diagnostics.gold_log_probabilities`) or None.
+    `answer`: a recorded answer scored in place of this readout's own.
+    """
+    projection_seconds = 0.0
+    record = extraction.record
+    dataset, identity = record["source"], _identity(record)
+    provided = mode == "provided_entities"
     trajectories = extraction.trajectories
     zero = trajectories[0]
     roles = {"first": [t.first for t in trajectories]}
@@ -265,36 +318,35 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
         roles["last"] = [t.last for t in trajectories]
     positive = lambda steps: sum(values[0] != ontology.no_relation for step in steps for values in step.drawn)
     per_trajectory = [dict(trajectory=i, exit=t.exit, calls=t.last.call) for i, t in enumerate(trajectories)]
-    scored, fixed = {}, {}
+    scored, fixed, trajectory_zero_gold, projected = {}, {}, {}, {}
     for role, steps in roles.items():
-        samples, invalid = [], 0
-        for step in steps:
-            facts, failures = drawn_facts(step.drawn, step.scores, extraction.boundaries, record["text"], ontology, dataset)
-            samples.append(facts)
-            invalid += failures
-        grouping = prepare_grouping(sorted({span for sample in samples for fact in sample for span in (fact.subject, fact.object)}))
-        result = readout(samples, record["id"], dataset, ontology, limits, grouping, provided, entity_facts,
-                         queries=max(len(step.drawn) for step in steps), boundary_no_answer=invalid)
+        if completed:
+            projection = completed[role]
+        else:
+            key = tuple(id(step) for step in steps)
+            if key not in projected:
+                started = time.perf_counter()
+                projected[key] = project(steps)
+                projection_seconds += time.perf_counter() - started
+            projection = projected[key]
+        result, samples, grouping = projection.result, projection.samples, projection.grouping
         call = max(step.call for step in steps)
-        row, fact_rows, ranked = step_summary(record, result, ontology, trusted_facts, provided is not None, call)
+        row, fact_rows, ranked = step_summary(record, result, ontology, trusted_facts, provided, call)
         active = [step for step in steps if step.call == call]
         row.update(slots=sum(len(step.drawn) for step in active), drawn_facts=positive(active), pooled_drawn_facts=positive(steps))
-        if role == "settled":
-            row.update(gold_call(None, call))
-        else:
-            for index, (step, sample) in enumerate(zip(steps, samples)):
-                pause = time.perf_counter()
+        if role != "settled":
+            for index, (step, sample) in enumerate(zip(steps, samples, strict=True)):
                 measured = measure_gold(step, fixed.get(index))
-                excluded += time.perf_counter() - pause
                 if role == "first" and measured is not None:
                     fixed[index] = measured["positions"]
-                output, slots = make_output(sample, record["id"], dataset, ontology, grouping, provided)
-                counts = score(record, output, slots, trusted_facts, tokens=tokens, provided=provided is not None)
+                output, slots = make_output(sample, record["id"], dataset, ontology, grouping, projection.provided)
+                counts = score(record, output, slots, trusted_facts, tokens=tokens, provided=provided)
                 likelihood = gold_call(measured, step.call)
                 per_trajectory[index][role] = dict(
                     call=step.call, right=counts["tp"], wrong=counts["fp"], missed=counts["fn_"],
                     f1=f1(counts["tp"], counts["fp"], counts["fn_"]), **likelihood)
                 if index == 0:
+                    trajectory_zero_gold[role] = measured
                     row.update(likelihood)
         scored[role] = result, row, [dict(fact, record_sha256=identity["record_sha256"]) for fact in fact_rows], ranked
     terminal = scored.get("last", scored["first"])
@@ -304,19 +356,28 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
     matched_volume(steps, [scored[role][3] for role in ("first", "last") if role in scored])
     settled_steps = []
     if "settled" in scored:
-        # Rust places the labelled facts at the settled call for both rows; no circuit frame of that call is kept.
-        end, blank = copy.deepcopy(terminal[1]), new_step()
-        end.update({name: blank[name] for name in _GOLD_KEYS if name in blank}, gold_likelihood_unavailable_documents=1)
+        anchor = roles["settled"][0]
+        if anchor is zero.first:
+            start_gold = trajectory_zero_gold["first"]
+            end_gold = trajectory_zero_gold.get("last", start_gold)
+        else:
+            start_gold = measure_gold(anchor, None)
+            end_gold = start_gold if anchor is zero.last else measure_gold(
+                zero.last, None if start_gold is None else start_gold["positions"])
+        scored["settled"][1].update(gold_call(start_gold, anchor.call))
+        end, blank = terminal[1].copy(), new_step()
+        end.update({name: blank[name] for name in _GOLD_KEYS if name in blank})
+        end.update(gold_call(end_gold, zero.last.call))
         settled_steps = [scored["settled"][1], end]
         matched_volume(settled_steps, [scored["settled"][3], terminal[3]])
     result = terminal[0]
     if answer is None:
         answer_slots, tuples = result.slots, output_tuples(result.output)
-        counts = score(record, result.output, answer_slots, trusted_facts, result.diagnostics, tokens, provided is not None)
+        counts = score(record, result.output, answer_slots, trusted_facts, result.diagnostics, tokens, provided)
     else:
         answer_slots, tuples = [dict(relation, emitted=True) for relation in answer["relations"]], output_tuples(answer)
         counts = score(record, answer, answer_slots, trusted_facts, dict(result.diagnostics, hard_repaired=0), tokens)
-    seconds = extraction.seconds + time.perf_counter() - started - excluded
+    seconds = extraction.seconds + projection_seconds
     calls: dict[int, list[dict]] = {}
     for index, trajectory in enumerate(trajectories):
         for step in trajectory.steps:
@@ -340,7 +401,7 @@ def evaluate_document(extraction, ontology: Ontology, limits: SolverLimits, trus
                     step_counts=[[row["step"], row["counts"]] for row in steps],
                     refinement=dict(documents=1, steps=[dict(step=call, pressure=rows) for call, rows in sorted(calls.items())]),
                     proposed_selected_candidate_diagnostics=None, diffusion=diffusion)
-    loss = dict(lost_facts(record, result, answer_slots, ontology, trusted_facts, provided is not None),
+    loss = dict(lost_facts(record, result, answer_slots, ontology, trusted_facts, provided),
                 record_sha256=identity["record_sha256"])
     return document, tuples, loss
 
@@ -547,10 +608,11 @@ def diffusion_report(documents: list[dict], samples: int, seed: int) -> dict:
         semantics="Per-step rows describe observed calls only. First/terminal comparisons retain every document. The "
                   "settled/terminal pair compares the first call from which trajectory zero opened no more slots with the "
                   "terminal call; documents whose trajectory zero still opened slots at its last call are left out and "
-                  "counted. Missing legal readout counts all references as missed. Fixed and rematched likelihoods score "
-                  "the same first-call assigned facts of trajectory zero only, at their first-call slots and current "
-                  "placement respectively; later births do not add targets or count as moved targets. These are not joint "
-                  "final-list probabilities; `trajectories` holds every trajectory's own first and last call.")
+                  "counted. Missing legal readout counts all references as missed. Likelihoods measure trajectory zero only. "
+                  "Each pair scores the same gold facts assigned at its first or settled anchor, at the anchor's slots "
+                  "and the current placement respectively. Later births never add targets, but pooled F1 can include "
+                  "births from other trajectories. These are not joint final-list probabilities; `trajectories` holds "
+                  "every trajectory's own first and last call.")
 
 
 def aggregate(documents: list[dict], samples: int, seed: int, wall: float | None = None) -> dict:
@@ -795,7 +857,6 @@ def run(options) -> tuple[dict, dict]:
             "the engine reports nothing else per call",
         "cost_matched_*, reveal_*, wrong_soft_relation_inputs, recovered_soft_relation_inputs, fixed_hidden_relation_probe":
             "the cost-matched placement and the relation reveal probe are not ported; their counters are zero and their metrics null",
-        "settled_steps gold likelihood": "the engine keeps the circuit call of the first and of the last call only",
         "completed_ms": "the engine does not time single calls",
         "posterior_policy_sha256": "a hash of Rust settings structures",
         "paired_first_last.pressure": "not ported",
@@ -809,10 +870,10 @@ def run(options) -> tuple[dict, dict]:
         mode_started, documents, losses = time.perf_counter(), [], []
         for extraction, facts in zip(extractions, scoring_facts):
             groups = {(m["start_byte"], m["end_byte"]): entity["id"] for entity in extraction.answer["entities"] for m in entity["mentions"]}
-            row, tuples, loss = evaluate_document(
-                extraction, ontology, limits, facts, "proposed_entities",
-                lambda spans, groups=groups: (lambda subset: [groups.get(span, span) for span in subset]),
-                lambda step, fixed: None, tokens=0, answer=extraction.answer)
+            project = readout_projector(extraction.record, extraction.boundaries, ontology, limits, "proposed_entities",
+                                        lambda spans: (lambda subset: [groups.get(span, span) for span in subset]))
+            row, tuples, loss = evaluate_document(extraction, ontology, facts, "proposed_entities", project,
+                                                  lambda step, fixed: None, tokens=0, answer=extraction.answer)
             documents.append(row)
             losses.append(loss)
             tuple_documents.append(dict(source=row["source"], language=row["language"], id=row["id"],
@@ -834,7 +895,6 @@ def run(options) -> tuple[dict, dict]:
         from dre.data.documents import DocumentPreparer
         from dre.data.tokenizer import Tokenizer
         from dre.extract.engine import Extractor
-        from dre.head.linker import LinkMention, LinkProbabilityCache
         from dre.model import RelationExtractor
         from dre.train.diagnostics import gold_log_probabilities
         from dre.head.rules import RetryInteractions
@@ -878,23 +938,25 @@ def run(options) -> tuple[dict, dict]:
             mode_started, documents, losses, failures = time.perf_counter(), [], [], []
             candidates = []
             for record, document, facts in zip(records, prepared, scoring_facts):
-                supplied: dict[tuple[int, int], int] = {}
-                shared = [(m["start"], m["end"]) for index, entity in enumerate(record["entities"]) for m in entity["mentions"]
-                          if supplied.setdefault((m["start"], m["end"]), index) != index]
-                if mode == "provided_entities" and shared:
-                    # Rust `validate_provided`: a mention of two supplied entities cannot fix one identity.
-                    failures.append(dict(mode=mode, id=record["id"], source=record["source"], language=record["language"],
-                                         split=record["split"],
-                                         error=f"provided mention belongs to multiple clusters: {shared[0][0]}..{shared[0][1]}; "
-                                               "shared-span provided diagnostics are skipped"))
-                    continue
-                candidates.append((record, document, facts, supplied))
+                if mode == "provided_entities":
+                    supplied: dict[tuple[int, int], int] = {}
+                    shared = [(m["start"], m["end"]) for index, entity in enumerate(record["entities"]) for m in entity["mentions"]
+                              if supplied.setdefault((m["start"], m["end"]), index) != index]
+                    if shared:
+                        # Rust `validate_provided`: a mention of two supplied entities cannot fix one identity.
+                        failures.append(dict(mode=mode, id=record["id"], source=record["source"], language=record["language"],
+                                             split=record["split"],
+                                             error=f"provided mention belongs to multiple clusters: {shared[0][0]}..{shared[0][1]}; "
+                                                   "shared-span provided diagnostics are skipped"))
+                        continue
+                candidates.append((record, document, facts))
             extractions = engine.extract_documents(
-                [document for _, document, _, _ in candidates],
-                [ontology.allowed_relations(record["source"]) for record, _, _, _ in candidates], mode=mode,
+                [document for _, document, _ in candidates],
+                [ontology.allowed_relations(record["source"]) for record, _, _ in candidates], mode=mode,
                 timeouts=None if deadlines is None else [
-                    deadlines[record_sha256(record)] / 1000 for record, _, _, _ in candidates])
-            for (record, document, facts, supplied), extraction in zip(candidates, extractions, strict=True):
+                    deadlines[record_sha256(record)] / 1000 for record, _, _ in candidates],
+                projector=source_projector(model, ontology, limits, mode))
+            for (record, document, facts), extraction in zip(candidates, extractions, strict=True):
                 if not extraction.trajectories:
                     row = document_without_readout(record, facts, len(document.tokens), "deadline", extraction.seconds)
                     documents.append(row)
@@ -902,20 +964,6 @@ def run(options) -> tuple[dict, dict]:
                         tuple_documents.append(dict(source=row["source"], language=row["language"], id=row["id"],
                                                     record_sha256=row["record_sha256"], tuples=[]))
                     continue
-                cache = LinkProbabilityCache()
-                covers = list(zip(extraction.tokenized.raw_start.tolist(), extraction.tokenized.raw_end.tolist()))
-
-                def prepare_grouping(spans, source=extraction.source, text=record["text"], cache=cache,
-                                     covers=covers, supplied=supplied, mode=mode):
-                    if mode == "provided_entities":
-                        return lambda subset: [supplied[span] for span in subset]
-                    if len(spans) > 1:
-                        mentions = [LinkMention.from_raw_span(0, 0, 0, text, covers, span) for span in spans]
-                        if None in mentions:
-                            raise ValueError("a drawn span lies in no token")
-                        cache.prepare(model.same_entity_linker, source, mentions)
-                    return cache.groups
-
                 # With supplied entities, the probe's circuit holds the same endpoint pairs as the extraction's.
                 mention_pairs = None if extraction.supplied_mentions is None else [extraction.supplied_mentions]
 
@@ -925,8 +973,8 @@ def run(options) -> tuple[dict, dict]:
                     return gold_log_probabilities(step.frame, [document], fixed=fixed, supplied_mentions=mention_pairs,
                                                   row=step.row)
 
-                row, tuples, loss = evaluate_document(extraction, ontology, limits, facts, mode, prepare_grouping,
-                                                      measure_gold, len(extraction.tokenized))
+                row, tuples, loss = evaluate_document(extraction, ontology, facts, mode, extraction.project, measure_gold,
+                                                      len(extraction.tokenized), completed=extraction.readouts)
                 documents.append(row)
                 losses.append(loss)
                 if cuda:
@@ -966,8 +1014,8 @@ def run(options) -> tuple[dict, dict]:
                        zero_denominator="zero; empty slices omitted"),
         latency=dict(threads=options.threads, total_wall_seconds=time.perf_counter() - started,
                      document_execution="inline_caller_thread",
-                     scope="per-document latency measures its shared reverse batch through its final readout, excluding "
-                           "separate gold diagnostics; mode wall includes diagnostics"),
+                     scope="per-document latency measures its shared reverse batch through completed legal projection; "
+                           "separate scoring and gold diagnostics are excluded; mode wall includes them"),
         semantics=_SEMANTICS, encoder_silenced=options.silence, unavailable_fields=unavailable)
     if replay is not None:
         report["recorded_replay"] = replay

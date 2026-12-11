@@ -6,7 +6,7 @@ import math
 import torch
 
 from dre.circuit.draws import sample
-from dre.circuit.evidence import HIDDEN, Values
+from dre.circuit.evidence import FIELDS, HIDDEN, Values
 from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, slot_queries
 
 
@@ -40,11 +40,24 @@ class HeldScope:
     fields: tuple[bool, ...]
 
 
+def partition_resolution(scale, slots):
+    return torch.finfo(torch.float32).eps * (1 + scale) * (1 + slots * FIELDS)
+
+
+def conditional_log_probability(log_event, log_condition, slots, *, require_mass=False):
+    """Clip roundoff only; NaN marks a corrupt score for the caller's host readback."""
+    event, condition = log_event.double(), log_condition.double()
+    ratio = event - condition
+    invalid = ~condition.isfinite() | event.isnan() | event.isposinf() | (require_mass & event.isneginf())
+    resolution = partition_resolution(torch.maximum(event.abs(), condition.abs()), slots)
+    return ratio.clamp_max(0).masked_fill(invalid | (ratio > resolution), torch.nan)
+
+
 def accepts_retry(*, old_log_probability: float, proposed_log_probability: float,
                   same_event: bool, log_normaliser: float, slots: int, selected: bool = True) -> bool:
     # Hand-made rule to be replaced later: strict joint improvement above FP32 partition resolution (H163).
     scale = max([abs(log_normaliser)] + [abs(log_normaliser + p) for p in (old_log_probability, proposed_log_probability) if math.isfinite(p)])
-    resolution = torch.finfo(torch.float32).eps * (1 + scale) * (1 + slots * 5)
+    resolution = partition_resolution(scale, slots)
     return (selected and not same_event and math.isfinite(proposed_log_probability)
             and (old_log_probability == -math.inf or proposed_log_probability - old_log_probability > resolution))
 
@@ -95,7 +108,11 @@ def retry_held_values(call, evidence, selected, uniforms, source=None):
                                SlotQuery(chosen.slot, new_fields, reduced[d].fields[chosen.slot])))
             events[d].append((old_fields, new_fields))
     answers = slot_queries(pass_, queries)
-    readouts = torch.cat((answers.log_condition, answers.log_evidence)).tolist()
+    owners = torch.tensor([d for d, choices in enumerate(selected) for _ in range(2 * len(choices))],
+                          device=answers.log_condition.device, dtype=torch.long)
+    counts = owners.new_tensor(call.counts)
+    ratios = conditional_log_probability(answers.log_evidence, answers.log_condition[owners], counts[owners])
+    readouts = torch.cat((answers.log_condition, ratios)).tolist()
     old_p, new_p, accepted = [], [], []
     start = call.documents
     for d, choices in enumerate(selected):
@@ -103,8 +120,9 @@ def retry_held_values(call, evidence, selected, uniforms, source=None):
         logs = readouts[start:stop]
         start = stop
         normalizer = readouts[d]
-        before = [min(value - normalizer, 0.) for value in logs[::2]]
-        after = [min(value - normalizer, 0.) for value in logs[1::2]]
+        if choices and (not math.isfinite(normalizer) or any(math.isnan(log) for log in logs)):
+            raise ValueError(f"invalid joint revision score for document {d}")
+        before, after = logs[::2], logs[1::2]
         decisions = []
         for chosen, old, new, (old_fields, new_fields) in zip(choices, before, after, events[d], strict=True):
             decision = accepts_retry(old_log_probability=old, proposed_log_probability=new,
@@ -161,7 +179,7 @@ class RetryInteractions:
                                               result.accepted[d], strict=True) if yes]
             old_sum, new_sum = sum(a for a, _ in own), sum(b for _, b in own)
             scale = max([abs(float(base[d]))] + [abs(float(base[d]) + value) for value in (old_log, new_log) if math.isfinite(value)])
-            resolution = torch.finfo(torch.float32).eps * (1 + scale) * (1 + call.counts[d] * 5)
+            resolution = partition_resolution(scale, call.counts[d])
             self.report["union_below_product"] += int(new_log < new_sum - resolution)
             joint_gain, individual_gain = new_log - old_log, new_sum - old_sum
             if math.isfinite(joint_gain) and math.isfinite(individual_gain):

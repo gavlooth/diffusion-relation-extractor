@@ -32,6 +32,8 @@ class DocumentExtraction:
     seconds: float
     peak_memory_bytes: int
     supplied_mentions: tuple[tuple[Point, Point], ...] | None
+    project: object
+    readouts: dict
 
 
 def source_support(tokenized, texts, device):
@@ -132,10 +134,12 @@ class Extractor:
             raise ValueError('output schema must include EMPTY')
         return tuple(allowed_relations)
 
-    def extract_documents(self, records, allowed_relations=None, mode='proposed_entities', *, timeouts=None):
-        """Yield document-ordered readouts; every trajectory of a source stays in the same batch."""
+    def extract_documents(self, records, allowed_relations=None, mode='proposed_entities', *, timeouts=None, projector=None):
+        """Yield document-ordered results; timed documents must complete a pooled legal projection."""
         if mode not in ('proposed_entities', 'provided_entities'):
             raise ValueError('unknown extraction mode')
+        if timeouts is not None and projector is None:
+            raise ValueError('timed extraction needs a legal readout')
         count = self.model.config['guidance']['readout_trajectories']
         token_limit = self.options.get('max_padded_tokens', self.model.encoder.max_tokens)
         slot_limit = self.options.get('max_padded_slots', float('inf'))
@@ -152,16 +156,16 @@ class Extractor:
             own = _Document(record, tokens, labels, timeout, time.monotonic() - began)
             rows = (len(batch) + 1) * count
             if batch and (rows * max(width, len(tokens)) > token_limit or rows * self.options['max_slots'] > slot_limit):
-                yield from self._extract_batch(batch, count, mode)
+                yield from self._extract_batch(batch, count, mode, projector)
                 batch, width = [], 0
             # A document is indivisible, even when its trajectory rows alone exceed a padding limit.
             batch.append(own)
             width = max(width, len(tokens))
         if batch:
-            yield from self._extract_batch(batch, count, mode)
+            yield from self._extract_batch(batch, count, mode, projector)
 
     @torch.no_grad()
-    def _extract_batch(self, documents, trajectories, mode):
+    def _extract_batch(self, documents, trajectories, mode, projector):
         model, device = self.model, self.model.device
         if self.relations is None:
             self.relations = model.encode_relations(model.config['ontology']['relations'], self.tokenizer)
@@ -193,44 +197,91 @@ class Extractor:
                                  by_row([own.labels for own in documents]), self.options['max_slots'],
                                  self.options['max_calls'], by_row(covers), by_row(boundaries),
                                  None if supplied is None else by_row(supplied), retry_observer=self.retry_observer)
+        sources = [encoded.h_final[doc:doc + 1, :len(own.tokens)] for doc, own in enumerate(documents)]
+        projects = [None if projector is None else projector(own.record, tokens, source, limits)
+                    for own, tokens, source, limits in zip(documents, tokenized, sources, boundaries, strict=True)]
         steps = [[] for _ in seeds]
-        finished = [None] * len(seeds)
-        deadlines = by_row([None if own.timeout is None else started + own.timeout - own.tokenization_seconds
-                            for own in documents])
+        document_rows = [range(i, i + trajectories) for i in range(0, len(seeds), trajectories)]
+        finished = [None] * len(documents)
+        settled = [None] * len(documents)
+        completed_at = [None] * len(documents)
+        readouts = [{} for _ in documents]
+        deadlines = [None if own.timeout is None else started + own.timeout - own.tokenization_seconds
+                     for own in documents]
 
-        def expire(now):
-            for row, deadline in enumerate(deadlines):
-                if finished[row] is None and deadline is not None and now >= deadline:
+        def expire(doc, now, batch=None):
+            deadline = deadlines[doc]
+            if deadline is None or now < deadline:
+                return False
+            for row in document_rows[doc]:
+                if not process.done[row] or (batch is not None and batch[row] is not None):
                     process.done[row] = True
                     process.exits[row] = 'deadline'
-                    finished[row] = now
+            finished[doc] = now
+            return True
 
-        expire(time.monotonic())
+        def discard_frame(step):
+            step.frame = None
+            step.condition = []
+            step.keep = None
+
         while not all(process.done):
-            batch = process.step()
             now = time.monotonic()
-            expire(now)
-            for row, step in enumerate(batch):
-                if step is None or finished[row] is not None:
+            for doc in range(len(documents)):
+                if finished[doc] is None:
+                    expire(doc, now)
+            if all(process.done):
+                break
+            batch = process.step()
+            drawn_at = time.monotonic()
+            for doc, rows in enumerate(document_rows):
+                if finished[doc] is not None:
                     continue
-                own = steps[row]
-                # Retain exact first/last frames for D9, not every intermediate circuit workspace.
-                if len(own) > 1:
-                    own[-1].frame = None
-                    own[-1].condition = []
-                    own[-1].keep = None
-                own.append(step)
-                if process.done[row]:
-                    finished[row] = now
+                own_readouts = readouts[doc]
+                completed = drawn_at
+                if deadlines[doc] is not None:
+                    if expire(doc, time.monotonic(), batch):
+                        continue
+                    latest = [batch[row] if batch[row] is not None else steps[row][-1] for row in rows]
+                    legal = projects[doc](latest)
+                    if cuda:
+                        torch.cuda.synchronize(device)
+                    completed = time.monotonic()
+                    if expire(doc, completed, batch):
+                        continue
+                    completed_at[doc] = completed
+                    own_readouts.setdefault('first', legal)
+                    own_readouts['last'] = legal
+
+                for row in rows:
+                    step = batch[row]
+                    if step is None:
+                        continue
+                    own = steps[row]
+                    # Preserve the first, current and growth-free anchor frames, not the intervening workspaces.
+                    if len(own) > 1 and own[-1] is not settled[doc]:
+                        discard_frame(own[-1])
+                    own.append(step)
+                    if row == rows.start:
+                        if step.births.newborn_count:
+                            if settled[doc] is not None and settled[doc] is not own[0]:
+                                discard_frame(settled[doc])
+                            settled[doc] = None
+                            own_readouts.pop('settled', None)
+                        elif settled[doc] is None:
+                            settled[doc] = step
+                            if deadlines[doc] is not None:
+                                own_readouts['settled'] = legal
+                if all(process.done[row] for row in rows):
+                    finished[doc] = completed
         if cuda:
             torch.cuda.synchronize(device)
         peak = torch.cuda.max_memory_allocated(device) if cuda else 0
         return [
-            DocumentExtraction(own.record, own.tokens, encoded.h_final[doc:doc + 1, :len(own.tokens)],
-                               boundaries[doc],
+            DocumentExtraction(own.record, own.tokens, sources[doc], boundaries[doc],
                                [TrajectoryResult(steps[row][0], steps[row][-1], steps[row], process.exits[row])
                                 for row in rows if steps[row]],
-                               own.tokenization_seconds + max(finished[row] for row in rows) - started,
-                               peak, None if supplied is None else supplied[doc])
-            for doc, own in enumerate(documents)
-            for rows in [range(doc * trajectories, (doc + 1) * trajectories)]]
+                               own.tokenization_seconds + (completed_at[doc] if completed_at[doc] is not None
+                                                           else finished[doc]) - started,
+                               peak, None if supplied is None else supplied[doc], projects[doc], readouts[doc])
+            for doc, (own, rows) in enumerate(zip(documents, document_rows, strict=True))]
