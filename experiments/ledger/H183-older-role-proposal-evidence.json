@@ -1,7 +1,7 @@
 {
   "id": "H183-older-role-proposal-evidence",
   "created": "2026-12-12T00:09:38+02:00",
-  "status": "registered",
+  "status": "killed",
   "claim": "A complete older role proposal adds choice information beyond the frozen revision selector and the presence of older proposals. Signed agreement lowers held-out correct-action negative log likelihood against both controls without worsening wrong revision choices.",
   "mechanism": "Compare a currently held complete canonical start/end role pair with the latest ordinary complete proposal for the same slot and role from a call strictly before this pair became held. Require both endpoints to have been offered. Exclude all hard-conditioned draws of held pairs, the committing call, and later calls. Accepted pair changes start a new held period and rejected retries do not. Encode whole-pair agreement as +1, disagreement as -1, absence as 0. Keep one legal subject pair, object pair or whole-fact group per document call, or leave. Sample and accept replacements using the existing joint circuit. This entry adds no model inputs and runs an offline probe only.",
   "confounders": [
@@ -58,5 +58,11 @@
       "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/evidence/signed.json"}
     }
   ],
-  "decision": null
+  "decision": {
+    "verdict": "KILLED",
+    "registration_commit": "fd3e1d94e28234de5b144b705fb2882d665ea218",
+    "tests": ["KILLED", "KILLED"],
+    "result": "experiments/results/H183-older-role-proposal-evidence.json",
+    "reason": "Signed history increased held-out choice NLL by 0.00892 nats [0.00177, 0.01329] against calibrated frozen margins and by 0.00406 [0.00113, 0.00577] against history presence alone. The registered tests both killed the candidate. Keep the existing selector and inputs."
+  }
 }
