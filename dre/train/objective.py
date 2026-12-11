@@ -12,11 +12,15 @@ likelihood therefore depends on that placement and is not a sum over slot permut
 """
 
 from contextlib import nullcontext
+from copy import copy
 from dataclasses import dataclass, fields, replace
+from functools import cached_property
 
 import torch
 from torch.nn import functional
 
+from dre.circuit.draws import per_document
+from dre.circuit.evidence import Point
 from dre.data.packing import shape_bucket
 from dre.extract.reverse import ReverseProcess
 from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
@@ -26,6 +30,7 @@ from dre.head.revision import RevisionRecord, revision_loss, revision_target
 from dre.head.relation import schema_label_indices
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.layout import BatchLayout
+from dre.model import ModelCall
 from dre.train.corruption import draw_corruption, forward_extra_weight, own_probability
 from dre.train.keep import label_call, replay_keep_loss
 from dre.train.labels_clock import clock_stop_loss, clock_stop_targets
@@ -108,12 +113,10 @@ def _soft_fill(name):
     return -torch.inf if name.startswith("evidence_") else 0
 
 
-def _resized(process, counts):
-    """The process state on slot axes of `counts` slots per row; new slots are hidden."""
-    old = process.state
-    width = max(counts, default=0)
+def _resize_state(old, width):
+    rows = old.values.shape[0]
     kept = min(old.values.shape[1], width)
-    values = old.values.new_full((process.rows, width, 5), -1)
+    values = old.values.new_full((rows, width, 5), -1)
     supplied = torch.zeros_like(values, dtype=torch.bool)
     values[:, :kept], supplied[:, :kept] = old.values[:, :kept], old.supplied[:, :kept]
     soft = None
@@ -121,29 +124,193 @@ def _resized(process, counts):
         parts = {}
         for item in fields(old.soft):
             value = getattr(old.soft, item.name)
-            grown = value.new_full((process.rows, width, *value.shape[2:]), _soft_fill(item.name))
+            grown = value.new_full((rows, width, *value.shape[2:]), _soft_fill(item.name))
             grown[:, :kept] = value[:, :kept]
             parts[item.name] = grown
         soft = SoftMask(**parts)
-    process.state = FieldState(values, supplied, soft)
+    return FieldState(values, supplied, soft)
+
+
+def _resized(process, counts):
+    """The process state on slot axes of `counts` slots per row; new slots are hidden."""
+    process.state = _resize_state(process.state, max(counts, default=0))
     process.counts = list(counts)
     process.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in counts], process.encoded.layout)
     process.legal = process._legal()
 
 
-def _keep_soft_rows(process, before, rows):
-    """Rows that did not take the call keep the soft input they had before it."""
-    soft = process.state.soft
-    if soft is None or not rows:
-        return
-    index = torch.tensor(rows, device=process.state.values.device)
-    for item in fields(soft):
-        value = getattr(soft, item.name)
-        kept = value.new_full((len(rows), *value.shape[1:]), _soft_fill(item.name))
-        if before.soft is not None:
-            earlier = getattr(before.soft, item.name)
-            kept[:, :earlier.shape[1]] = earlier[index]
-        setattr(soft, item.name, value.index_copy(0, index, kept))
+_ROLLOUT_ROW_LISTS = (
+    "keys", "seeds", "allowed_relations", "token_offsets", "boundaries", "generators", "contexts",
+    "levels", "calls", "done", "previous_actions", "exits", "capacity_reached", "counts", "count_history",
+)
+_ROLLOUT_SLOT_TENSORS = ("keep_memory", "keep_fresh", "keep_decisions", "retry_values", "retry_fields", "retry_accepted")
+
+
+def _rollout_source(source, rows, index, boundaries):
+    """Keep the original head's token canvas, but compact the circuit's NONE column."""
+    layout = BatchLayout.packed([source.layout.documents_per_row[row] for row in rows], source.layout.tokens, index.device)
+    start, size = rows[0], len(rows)
+
+    def take(value):
+        return value.narrow(0, start, size) if rows[-1] == start + size - 1 else value.index_select(0, index)
+    support = replace(source.support, alias=take(source.support.alias),
+                      boundary_counts=take(source.support.boundary_counts), document_rows=layout.document_rows,
+                      document_starts=layout.document_start, document_ends=layout.document_end)
+    banks = replace(source.banks, early=tuple(map(take, source.banks.early)), final=tuple(map(take, source.banks.final)))
+    prior = replace(source.span_prior, band=take(source.span_prior.band),
+                    token_priors=list(map(take, source.span_prior.token_priors)))
+    alias = take(source.boundary_alias)
+    alias_host = [source.boundary_alias_host[row] for row in rows]
+    points = [source.boundary_points[row] for row in rows]
+    width = max(length for (length,) in layout.documents_per_row) + 1
+    if width != alias.shape[1]:
+        alias = torch.cat((alias[:, :width - 1], alias[:, -1:]), dim=1)
+        alias_host = [own[:width - 1] + own[-1:] for own in alias_host]
+        # The new NONE position is still past every live source's real tokens.
+        # The unpacked source has zeros there, so held NONE still pools to zero.
+        points = [own | {len(bounds): (Point(width - 1, 0),)}
+                  for own, bounds in zip(points, boundaries, strict=True)]
+    return replace(source, h_early=take(source.h_early), h_final=take(source.h_final), layout=layout, support=support,
+                   banks=banks, source_values=take(source.source_values), span_prior=prior,
+                   byte_outside=take(source.byte_outside), count_pool=take(source.count_pool),
+                   boundary_alias=alias, boundary_alias_host=alias_host, boundary_points=points)
+
+
+def _rollout_rows(process, rows, index):
+    """Continue just these rows, moving their existing generators and history with them."""
+    result = copy(process)
+    for name in _ROLLOUT_ROW_LISTS:
+        original = getattr(process, name)
+        setattr(result, name, [original[row] for row in rows])
+    result.rows = len(rows)
+    result.encoded = _rollout_source(process.encoded, rows, index, result.boundaries)
+    width = max(result.counts)
+    canonical = max(map(len, result.boundaries)) + 2
+    take = lambda value: value[:, :width].index_select(0, index)
+    old = process.state
+    soft = None
+    if old.soft is not None:
+        soft = SoftMask(**{item.name: take(getattr(old.soft, item.name)[..., :canonical]
+                                          if item.name == "evidence_canonical" else getattr(old.soft, item.name))
+                           for item in fields(old.soft)})
+    result.state = FieldState(take(old.values), take(old.supplied), soft)
+    result.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in result.counts],
+                                       result.encoded.layout)
+    for name in _ROLLOUT_SLOT_TENSORS:
+        setattr(result, name, take(getattr(process, name)))
+    result.document_memory = process.document_memory.index_select(0, index)
+    return result
+
+
+class _OpeningFrame:
+    """The already computed prepass, viewed only by rows that will take the call."""
+
+    def __init__(self, frame, process, rows, index):
+        self._frame, self._index = frame, index
+        self.encoded, self.state, self.slots = process.encoded, process.state, process.slots
+        self.documents = [replace(frame.documents[old], row=new) for new, old in enumerate(rows)]
+        self._width = self.state.values.shape[1]
+        self._canonical = max(map(len, process.boundaries)) + 2
+
+    def _take(self, value):
+        return value.index_select(0, self._index)
+
+    @property
+    def hidden(self):
+        return self._take(self._frame.hidden[:, :self._width])
+
+    evidence = ModelCall.evidence
+
+    def soft_mask(self, laws):
+        relation, canonical, aliases = laws[2:]
+        slots = self._width
+        return SoftMask.from_marginals(self._take(relation[:, :slots]), self._take(aliases[:, :slots]),
+                                       self._take(canonical[:, :slots, :, :self._canonical]),
+                                       self.encoded.support, self.slots,
+                                       self.encoded.offset_features, self.encoded.source_values)
+
+    @cached_property
+    def circuit(self):
+        """Gather the retry circuit only when some live slot actually requests a revision."""
+        old = self._frame.circuit
+        slots = self._width
+        width = self.encoded.boundary_alias.shape[1]
+
+        def compact(value, dim):
+            if value.shape[dim] == width:
+                return value
+            return torch.cat((value.narrow(dim, 0, width - 1), value.narrow(dim, value.shape[dim] - 1, 1)), dim)
+
+        def potentials(values):
+            return [self._take(values[0][:, :slots])] + [compact(self._take(x[:, :slots]), 2) for x in values[1:]]
+
+        return replace(old, counts=[len(doc.slots) for doc in self.documents], potentials=potentials(old.potentials),
+                       tables=[old.tables[0]] + [compact(self._take(x), 1) for x in old.tables[1:]],
+                       gates=self._take(old.gates[:, :slots]), initial_gates=self._take(old.initial_gates),
+                       byte_query=old.byte_query[:, :, :slots].index_select(1, self._index),
+                       byte_source=compact(self._take(old.byte_source), 1),
+                       byte_outside=compact(self._take(old.byte_outside), 1),
+                       soft=None if old.soft is None else potentials(old.soft),
+                       canonical=None if old.canonical is None else
+                       old.canonical[:, :, :slots, :self._canonical].index_select(1, self._index),
+                       canonical_alias=self.encoded.boundary_alias)
+
+
+@dataclass
+class _OpeningCall:
+    """The inputs to opening and refinement; count supervision was saved at the prepass."""
+    frame: _OpeningFrame
+    laws: tuple | None
+    births: list
+    decisions: list
+    document_memory: torch.Tensor
+
+
+def _return_rollout_rows(full, process, owners, stopped):
+    """Scatter finished rows into the attached call's original row and padding axes."""
+    rows = [owners[row] for row in stopped]
+    device = process.state.values.device
+    source = None if len(stopped) == process.rows else torch.tensor(stopped, device=device)
+    target = torch.tensor(rows, device=device)
+    counts = full.counts
+    for row, owner in zip(stopped, rows, strict=True):
+        counts[owner] = process.counts[row]
+        for name in ("levels", "calls", "previous_actions", "capacity_reached"):
+            getattr(full, name)[owner] = getattr(process, name)[row]
+    slots = max(counts)
+    if slots != full.state.values.shape[1]:
+        full.state = _resize_state(full.state, slots)
+
+    def take(value):
+        return value if source is None else value.index_select(0, source)
+
+    def scatter(out, value):
+        width = min(out.shape[1], value.shape[1])
+        out[:, :width].index_copy_(0, target, take(value[:, :width]))
+
+    scatter(full.state.values, process.state.values)
+    scatter(full.state.supplied, process.state.supplied)
+    if full.state.soft is not None:
+        for item in fields(full.state.soft):
+            getattr(full.state.soft, item.name).index_fill_(0, target, _soft_fill(item.name))
+    if process.state.soft is not None:
+        boundary_width = max(map(len, full.boundaries)) + 2
+        if full.state.soft is None:
+            parts = {}
+            for item in fields(process.state.soft):
+                tensor = getattr(process.state.soft, item.name)
+                tail = (*tensor.shape[2:-1], boundary_width) if item.name == "evidence_canonical" else tensor.shape[2:]
+                parts[item.name] = tensor.new_full((*full.state.values.shape[:2], *tail), _soft_fill(item.name))
+            full.state.soft = SoftMask(**parts)
+        for item in fields(full.state.soft):
+            dst, src = getattr(full.state.soft, item.name), getattr(process.state.soft, item.name)
+            if item.name == "evidence_canonical":
+                dst = dst[..., :src.shape[-1]]
+            scatter(dst, src)
+    full._grow_decision_memory(full.state.values.shape[1])
+    for name in _ROLLOUT_SLOT_TENSORS:
+        scatter(getattr(full, name), getattr(process, name))
+    full.document_memory.index_copy_(0, target, take(process.document_memory))
 
 
 def own_rollout(process, draws, documents, facts, max_calls):
@@ -153,49 +320,84 @@ def own_rollout(process, draws, documents, facts, max_calls):
     its count context; the attached pass then makes that call. Returns each row's labelled keep
     records, call by call (fully labelled documents only).
     """
-    rows = range(process.rows)
-    exposed = [draw.own for draw in draws]
-    trajectories = [[] for _ in rows]
-    process.revision_records = []
+    full = process
+    owners = range(full.rows)
+    trajectories = [[] for _ in owners]
+    full.revision_records = []
+    refine_calls = prepare_calls = 0
+    removed = []
     while True:
-        for row in rows:
-            exposed[row] = (exposed[row] and process.calls[row] + 1 < max_calls
-                            and process.levels[row] > draws[row].level)
-        process.done = [not flag for flag in exposed]
-        if not any(exposed):
-            break
-        before = process.state
+        active, stopped = [], []
+        for row, owner in enumerate(owners):
+            draw = draws[owner]
+            use = draw.own and process.calls[row] + 1 < max_calls and process.levels[row] > draw.level
+            (active if use else stopped).append(row)
+        if stopped:
+            removed.extend((owners[row], refine_calls, prepare_calls) for row in stopped)
+            if process is not full:
+                _return_rollout_rows(full, process, owners, stopped)
+            if not active:
+                break
+            index = torch.tensor(active, device=process.state.values.device)
+            process = _rollout_rows(process, active, index)
+            owners = [owners[row] for row in active]
         prepared = process.prepare_call()
-        for row in rows:
-            if exposed[row] and prepared.births[row].last:
-                exposed[row] = False
-        process.done = [not flag for flag in exposed]
-        held = process.state.values.tolist()
-        for row in rows:
-            if exposed[row]:
+        prepare_calls += 1
+        continuing, terminal = [], []
+        for row, birth in enumerate(prepared.births):
+            (terminal if birth.last else continuing).append(row)
+        if continuing:
+            held = process.state.values.tolist()
+            for row in continuing:
+                owner = owners[row]
                 own = [[None if value < 0 else value for value in slot]
                        for slot in held[row][:process.counts[row]]]
-                missing = len(facts[row]) - covered_facts(own, facts[row], process.model.no_relation)
-                target = count_target(missing, documents[row].fully_labelled, prepared.count_inputs[row].support())
+                missing = len(facts[owner]) - covered_facts(own, facts[owner], process.model.no_relation)
+                target = count_target(missing, documents[owner].fully_labelled, prepared.count_inputs[row].support())
                 process.count_history[row].append(CountRecord.capture(prepared.count_inputs[row], target))
-        if not any(exposed):
-            break
+        if terminal:
+            removed.extend((owners[row], refine_calls, prepare_calls) for row in terminal)
+            if process is not full:
+                _return_rollout_rows(full, process, owners, terminal)
+            if not continuing:
+                break
+            index = torch.tensor(continuing, device=process.state.values.device)
+            process = _rollout_rows(process, continuing, index)
+            owners = [owners[row] for row in continuing]
+            prepared = _OpeningCall(_OpeningFrame(prepared.frame, process, continuing, index), prepared.laws,
+                                    [prepared.births[row] for row in continuing],
+                                    [prepared.decisions[row] for row in continuing],
+                                    prepared.document_memory.index_select(0, index))
         content = process.apply_openings(prepared)
-        _record_revision(process.revision_examples, documents, facts, process.revision_records, process.model.no_relation)
+        _record_revision(process.revision_examples, documents, facts, full.revision_records, process.model.no_relation,
+                         owners)
         results = process.refine(content, prepared)
-        _record_keep(results, documents, facts, trajectories)
-        stopped = [row for row in rows if not exposed[row]]
-        _keep_soft_rows(process, before, stopped)
+        _record_keep(results, documents, facts, trajectories, owners)
+        refine_calls += 1
+        del prepared, content, results
+    # The dense calls used to draw and discard uniforms for stopped rows. The
+    # attached clock/stop labels fork these very streams, so keep their offsets.
+    for row, refined, prepared in removed:
+        if refined != refine_calls:
+            torch.rand((refine_calls - refined) * per_document(full.counts[row]), generator=full.generators[row],
+                       dtype=torch.float64)
+        if prepared != prepare_calls:
+            full.contexts[row].at_call(full.levels[row], full.calls[row])
+            full.capacity_reached[row] |= full.counts[row] == full.max_slots
+    full.done = [True] * full.rows
+    if process is not full:
+        full.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in full.counts], full.encoded.layout)
+        full.legal = full._legal()
     return trajectories
 
 
-def _record_keep(results, documents, facts, trajectories):
+def _record_keep(results, documents, facts, trajectories, owners):
     examples = next((result.keep for result in results if result is not None and result.keep is not None), None)
     if examples is None:
         return
     device = examples.inputs.device
-    for row, result in enumerate(results):
-        if result is None or not documents[row].fully_labelled:
+    for row, (owner, result) in enumerate(zip(owners, results, strict=True)):
+        if result is None or not documents[owner].fully_labelled:
             continue
         at = [index for index, (owner, _) in enumerate(examples.slots) if owner == row]
         if not at:
@@ -204,23 +406,24 @@ def _record_keep(results, documents, facts, trajectories):
         # The state the call drew from, every slot of the row.
         held = [[None if value < 0 else value for value in slot]
                 for slot in result.frame.state.values[row, :len(result.drawn)].tolist()]
-        trajectories[row].append(label_call(
+        trajectories[owner].append(label_call(
             slots=torch.tensor([examples.slots[i][1] for i in at], device=device), inputs=examples.inputs[index],
             held=held, drawn=[examples.drawn[i] for i in at], alone=[examples.alone[i] for i in at],
             prefixes=examples.prefixes[index], checked=examples.checked[index],
-            facts=[fact.canonical for fact in facts[row]], no_relation=result.frame.circuit.no_relation))
+            facts=[fact.canonical for fact in facts[owner]], no_relation=result.frame.circuit.no_relation))
 
 
-def _record_revision(examples, documents, facts, records, no_relation):
+def _record_revision(examples, documents, facts, records, no_relation, owners):
     if examples is None:
         return
     coverage, gold = {}, {}
     indices, targets = [], []
     for index, (row, slot) in enumerate(examples.slots):
-        if not documents[row].fully_labelled:
+        owner = owners[row]
+        if not documents[owner].fully_labelled:
             continue
         if row not in gold:
-            gold[row] = [fact.canonical for fact in facts[row]]
+            gold[row] = [fact.canonical for fact in facts[owner]]
         fits = True
         if examples.held[row][slot][0] == no_relation:
             if row not in coverage:
@@ -235,7 +438,7 @@ def _record_revision(examples, documents, facts, records, no_relation):
         index = torch.tensor(indices, device=examples.inputs.device)
         records.append(RevisionRecord(examples.inputs[index], examples.masks[index],
                                       torch.tensor(targets, dtype=torch.bool, device=index.device),
-                                      torch.tensor([examples.slots[at][0] for at in indices], device=index.device)))
+                                      torch.tensor([owners[examples.slots[at][0]] for at in indices], device=index.device)))
 
 
 def covered_facts(held, facts, no_relation):
@@ -372,7 +575,6 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     before = [process.counts[row] if draw.own else len(draw.survivors) for row, draw in enumerate(draws)]
     _resized(process, before)
     forward_rows = [row for row, draw in enumerate(draws) if not draw.own]
-    _keep_soft_rows(process, FieldState(process.state.values, process.state.supplied), forward_rows)
     alias = encoded.boundary_alias_host
     shown = []  # (row, slot, field, canonical value) of every revealed field of a forward survivor
     for row in forward_rows:
@@ -415,7 +617,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     decision_losses = clock_stop_loss(pre, levels, clock_labels, stop_labels)
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
-        _record_revision(process.revision_examples, selected, facts, process.revision_records, model.no_relation)
+        _record_revision(process.revision_examples, selected, facts, process.revision_records, model.no_relation, rows)
     openings = [after - start for after, start in zip(process.counts, before, strict=True)]
     # H173: a partly labelled row gets a slot for each labelled fact, as far as the slot limit reaches.
     scoring = [slots if document.fully_labelled else max(slots, min(len(gold), max_slots))

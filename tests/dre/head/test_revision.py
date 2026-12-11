@@ -143,7 +143,7 @@ def test_training_records_omit_partial_inventories_and_keep_every_tied_repair():
     documents = [SimpleNamespace(fully_labelled=True), SimpleNamespace(fully_labelled=False)]
     facts = [[SimpleNamespace(canonical=first), SimpleNamespace(canonical=second)], [SimpleNamespace(canonical=first)]]
     records = []
-    _record_revision(examples, documents, facts, records, 0)
+    _record_revision(examples, documents, facts, records, 0, range(len(documents)))
     assert len(records) == 1
     assert records[0].right.tolist() == [[False, True, True, False]]
     torch.testing.assert_close(records[0].inputs, examples.inputs[:1])
