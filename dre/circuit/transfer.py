@@ -58,32 +58,30 @@ class Transfer:
         out = log_product(left, right)  # [5·G, N, b]
         return out.reshape(self.edges, g, rows, b).permute(2, 0, 1, 3).reshape(rows, self.edges, self.states)
 
-    def _backward_block(self, edge: int, y: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
-        rows, g, b = y.shape[0], self.groups, self.width
-        grouped = y.reshape(rows, g, b).transpose(0, 1)  # [h, N, k]
-        partial = log_product(grouped, self._table(edge, backward=True))  # [h, N, z]
-        gate = gates.repeat_interleave(b, dim=1)  # [N, z, h] = gate[n, a(z), h]
-        return log_sum(partial.permute(1, 2, 0) + gate, -1)
+    def _block(self, edge: int, message: torch.Tensor, gates: torch.Tensor, backward: bool) -> torch.Tensor:
+        rows, g, b = message.shape[0], self.groups, self.width
+        grouped = message.reshape(rows, g, b).transpose(0, 1)
+        partial = log_product(grouped, self._table(edge, backward))
+        if partial.is_cuda:
+            from dre.circuit._cuda_product import GatedSum
 
-    def _forward_block(self, edge: int, x: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
-        rows, g, b = x.shape[0], self.groups, self.width
-        grouped = x.reshape(rows, g, b).transpose(0, 1)  # [a, N, i]
-        partial = log_product(grouped, self._table(edge, backward=False))  # [a, N, z']
-        gate = gates.repeat_interleave(b, dim=2).transpose(0, 1)  # [a, N, z'] = gate[n, a, h(z')]
-        return log_sum(partial + gate, 0)
+            return GatedSum.apply(partial, gates, backward)
+        # Reduce the originating or destination group without copying the gates across states.
+        biases = (gates.transpose(1, 2) if backward else gates).transpose(0, 1)
+        return log_sum(partial.reshape(g, rows, g, b) + biases.unsqueeze(-1), 0).view(rows, self.states)
 
-    def _chunked(self, block, edge: int, message: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
+    def _chunked(self, edge: int, message: torch.Tensor, gates: torch.Tensor, backward: bool) -> torch.Tensor:
         rows = message.shape[0]
         if rows == 0:
             return message
         per = max(1, GATED_ELEMENTS // (self.groups * self.states))
         parts = []
         for start in range(0, rows, per):
-            args = (edge, message[start:start + per], gates[start:start + per])
+            args = (edge, message[start:start + per], gates[start:start + per], backward)
             if torch.is_grad_enabled() and (message.requires_grad or gates.requires_grad or self.weights.requires_grad):
-                parts.append(checkpoint(block, *args, use_reentrant=False))
+                parts.append(checkpoint(self._block, *args, use_reentrant=False))
             else:
-                parts.append(block(*args))
+                parts.append(self._block(*args))
         return parts[0] if len(parts) == 1 else torch.cat(parts, 0)
 
     def backward_message(self, edge: int, y: torch.Tensor, gates: torch.Tensor, normaliser: torch.Tensor) -> torch.Tensor:
@@ -91,13 +89,13 @@ class Transfer:
 
         A state without any supported transition (n = 0) has no mass (`Gated::backward_output`).
         """
-        moved = self._chunked(self._backward_block, edge, y, gates)
+        moved = self._chunked(edge, y, gates, backward=True)
         return torch.where(torch.isinf(normaliser), torch.full_like(moved, NEG_INF), moved - finite(normaliser))
 
     def forward_message(self, edge: int, x: torch.Tensor, gates: torch.Tensor, normaliser: torch.Tensor) -> torch.Tensor:
         """log Σ_z e^{x(z)} K_e(z, z') per row (`Gated::forward_message`)."""
         x = torch.where(torch.isinf(normaliser), torch.full_like(x, NEG_INF), x - finite(normaliser))
-        return self._chunked(self._forward_block, edge, x, gates)
+        return self._chunked(edge, x, gates, backward=False)
 
 
 def initial_law(log_initial: torch.Tensor, initial_gates: torch.Tensor) -> torch.Tensor:

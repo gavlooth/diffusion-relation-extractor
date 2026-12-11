@@ -40,13 +40,7 @@ def product_limit(values: int, dtype: torch.dtype) -> float:
     return values * info.tiny / info.eps
 
 
-def _free_memory(device: torch.device) -> int:
-    """Free device bytes within this process's share; fragmented cached blocks are not assumed usable."""
-    if device.type == "cuda":
-        free, total = torch.cuda.mem_get_info(device)
-        allocated = torch.cuda.memory_allocated(device)
-        limit = int(total * torch.cuda.get_per_process_memory_fraction(device))
-        return max(0, min(free, limit - allocated))
+def _free_memory() -> int:
     return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
 
@@ -55,7 +49,7 @@ def _product_tile_rows(a: torch.Tensor, count: int) -> int:
     # Index vectors and each row's reductions also count toward the working memory.
     value_bytes = (5 * a.shape[-1] + 4) * a.element_size()
     index_bytes = 4 * (torch.iinfo(torch.long).bits // 8)
-    return max(1, min(count, _free_memory(a.device) // (value_bytes + index_bytes)))
+    return max(1, min(count, _free_memory() // (value_bytes + index_bytes)))
 
 
 class _ExactProducts(torch.autograd.Function):
@@ -98,47 +92,52 @@ class _ExactProducts(torch.autograd.Function):
         return left, right, None, None, None
 
 
+def _shifted_mass(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    if values.is_cuda:
+        from dre.circuit._cuda_product import ShiftedMass
+
+        return ShiftedMass.apply(values)
+    top = values.detach().amax(-1, keepdim=True)
+    return top, torch.exp(values - finite(top))
+
+
+def _right_mass(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    top, mass = _shifted_mass(values.transpose(-1, -2))
+    return top.transpose(-1, -2), mass.transpose(-1, -2)
+
+
 class ProductTable:
     """A fixed right operand's shifted masses, reused across log-space products."""
 
     def __init__(self, values: torch.Tensor):
         self.values = values
-        top = values.detach().amax(-2, keepdim=True)
-        self.shift = finite(top)
-        self.absent = top.isneginf()
-        self.mass = torch.exp(values - self.shift)
-        # A finite left row has an exp(0)=1 pivot. A full binary rounding margin
-        # above the existing repair limit also covers reduced-precision matmul.
-        limit = 2 * product_limit(values.shape[-2], values.dtype)
-        self.needs_repair = bool((self.mass.amin(-2) <= limit).any())
+        self.top, self.mass = _right_mass(values)
 
 
 def log_product(a: torch.Tensor, b: torch.Tensor | ProductTable) -> torch.Tensor:
     """log Σ_v exp(a[..., q, v] + b[..., v, s]) over the whole floating range (`chain_log_product.rs:442`).
 
     One shifted matrix product; outputs at or below the range limit (where an underflowed term
-    could matter) are recomputed by exact log-sums in tiles sized from the current free memory.
-    Backward recomputes those tiles rather than retaining their quadratic gathered tables.
+    could matter) are recomputed by exact log-sums. CUDA fuses the shifts and the range repair
+    around the matrix product. Backward recomputes repair weights instead of saving them.
     `a` is `[B, Q, V]`, `b` is `[B, V, S]` or `[1, V, S]`, optionally a fixed ProductTable.
     """
-    left_top = a.detach().amax(-1, keepdim=True)
+    a_top, a_mass = _shifted_mass(a)
     if isinstance(b, ProductTable):
-        right, right_mass, right_absent = b.shift, b.mass, b.absent
-        skip_repair = not b.needs_repair and not torch.is_grad_enabled()
+        b_top, b_mass = b.top, b.mass
         b = b.values
     else:
-        right_top = b.detach().amax(-2, keepdim=True)
-        right = finite(right_top)
-        right_mass = torch.exp(b - right)
-        right_absent = right_top.isneginf()
-        skip_repair = False
-    left = finite(left_top)
-    mass = torch.exp(a - left) @ right_mass
-    absent = left_top.isneginf() | right_absent
-    if skip_repair:
-        return (torch.log(mass) + left + right).masked_fill(absent, NEG_INF)
-    unsafe = mass.detach() <= product_limit(a.shape[-1], a.dtype)
-    out = torch.log(torch.where(unsafe, torch.ones_like(mass), mass)) + left + right
+        b_top, b_mass = _right_mass(b)
+    mass = a_mass @ b_mass
+    limit = product_limit(a.shape[-1], a.dtype)
+    if mass.is_cuda:
+        from dre.circuit._cuda_product import FinishProduct
+
+        return FinishProduct.apply(a, b, a_top, b_top, mass, limit)
+
+    absent = a_top.isneginf() | b_top.isneginf()
+    unsafe = mass.detach() <= limit
+    out = torch.log(torch.where(unsafe, 1., mass)) + finite(a_top) + finite(b_top)
     out = out.masked_fill(absent, NEG_INF)
     repair = unsafe & ~absent
     if bool(repair.any()):
