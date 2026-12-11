@@ -106,6 +106,7 @@ A property above may be dropped or weakened only by an entry here, written after
 | 2026-11-24 | D5 (extraction runs K steps), extraction on branch `slots-born`; supersedes the owner's 2026-11-16 K12 | "The decoder now runs a variable number of calls per document, up to an operational cap of 320, instead of the fixed 12 you set on 2026-11-16." | Asked "Do you accept that?": "yes are acceptable". |
 | 2026-11-24 | D9 (paired first-step and last-step numbers), validation reports on branch `slots-born`; first and last stay side by side, with the growth-free pair (`paired_settled_terminal`) beside them | "Every document starts with no slots, so first-versus-last mostly shows slots being added rather than answers being revised." | Asked "Do you accept that, with the growth-free pair reported beside it?": "yes are acceptable". |
 | 2026-11-25 | D6 (training includes states produced by the model's own decoding), training on branch `slots-born`: forward-branch-only warm-up updates before own-trajectory exposure starts; use and length decided in the registered entry; nothing else | "During the warm-up updates, training would no longer show the model the states its own decoding produces. It would not learn to correct its own earlier openings and fills until the warm-up ends." Clause put to him afterwards: "during those updates the count of missing facts would be learned only on states where every present slot, even a fully hidden one, counts as covering its fact". | To the sentence: "you can deside for the warm up, i don't undestand why this violates my diffusion first decision". To the clause: "you cna do the warmup either way, i dont care, just don't ask me again, i am afk, all these are trivialities". |
+| 2026-12-04 | D3 (the state conditions the circuit as soft evidence), H135 on branch `start-first-soft-end`: the end of a span whose start is not yet held | "While a span's start is still undecided, the circuit would ignore the model's current soft guess about that span's end; the guess would still be shown to the network, but it would no longer change the probabilities the circuit computes for that slot until the start is decided (D3; S1 §3.1; your decision of 2026-11-02, "evidence soft masking is essential")." | Relayed by Main: "yes, please, this is something you didn't need my permission". |
 
 **2026-11-19 deviation (H051) — what changes and what is kept.** On a partially labelled document whose direct branch is drawn, the attached loss is \(2K\) times the observed-event negative log likelihood \(-\log P_\theta(B\mid s_j)\) at the corrupted state: the labelled facts with their allowed alternatives and the count lower limit \(C\ge L\), with unlabelled slots summed out exactly; the intrinsic circuit weights take that event's Eq.(9) flows. This is an observed-event surrogate, not the specification's §6 bound (`soft_diffusion.md#history-docs-true-soft-diffusion-design-md` §6.6). Kept: the detached completion draw that builds the corrupted states; the complete-document direct loss \(2(KJ+\log r)\) and its flows on exhaustively labelled documents, whose gold slots still carry alternatives; the own branch; every auxiliary loss; the optimizer; extraction; count-specific parameters learning only from exhaustive documents (H050). Ledger: `../../experiments/ledger/H051-observed-direct-target.json`.
 
@@ -176,6 +177,104 @@ The network has its own parameter group at the gate head's rate (S2 Table 5, 10�
 **Retired with it.** `guidance.dependence_threshold` and its 0.05 placeholder (simplification X01), the least-dependent fallback, the one-field-per-slot cut, the grouped dependence pass of each call, and the report fields that described them.
 
 **Cost (H165 test 0, DGX Spark).** At 11 documents of 256 slots the decision pass takes 0.003 s and the loss with gradient 0.007 s, with a backing peak of 74 MB in a fresh process. The grouped dependence pass it removes takes 0.54 s there with a peak of 1.5 GB. On the hardest batches' shapes the two keep passes together take 1.3% to 36% of the removed pass.
+
+## H135 — the end law given the start (historical Rust design; proposed Python port)
+
+The approved D3 exception above gates only the end's **circuit** evidence. Keep its soft input and visibility in the network, even when the start is undecided. The deployed Python head still uses the averaged band bias described above. The design below replaces that circuit treatment; it is not deployed.
+
+### The directed end leaf
+
+For one document, slot and role, use a **canonical raw boundary** \(i\) as the start key, not its token/byte representation. Let \((v,b)\) be the end token and byte and \(z\) the end's latent state. The untilted numerator and Codpula Eq. (10) normaliser are
+
+\[
+A_i(v,b,z)=\psi_e(v)\,\pi_e(v,z)\,p_e(b\mid v)\,w_i(v,b),
+\qquad N_i(z)=\sum_{v,b} A_i(v,b,z).
+\]
+
+Here \(p_e\) is the original end-head byte law. The end leaf for event \(E\) under condition \(C\) is
+
+\[
+L_i(E,z;C)=\frac{\sum_{(v,b)\in E} A_i(v,b,z)\,\exp u_C(v,b)}{N_i(z)}.
+\]
+
+The log soft factor \(u_C\) is zero when gated off. **Never tilt \(N_i\).** With the factor in the normaliser, the historical raw-byte fixture gave \(\log Z=-2.7347\) rather than the enumerated \(-2.5740\) (`15779290`, `chain_circuit.rs` hunk at line 639). Keep the separation between `ByteLaw.base_rows`, tilted `rows` and `Bank.normaliser` (`dre/circuit/call.py:27–76,109–122,263–312`).
+
+- **In the band:** \(I\) is the first document token ending after \(i\); \(J=v-1\) at byte zero and \(J=v\) at a positive byte because the end is exclusive. Use the H135 pair logit for \(I,\ldots,J\) and remove the unary end prior it replaces. The band's width bounds the learned score, not the span.
+- **Wider than the band:** remove the same unary prior and use one learned offset per role. At the start token, only bytes strictly after the raw start are legal. Empty or reversed raw spans have zero mass. A NONE start allows only NONE end; the inactive endpoints of an EMPTY slot belong to its separate relation branch. Exclude the last raw boundary, including every alias of it, from start support, so every reachable start has a normalised end law.
+- **No second pair score:** keep the pointer network's held or expected start embedding. Give the circuit the base potential and the keyed correction instead of adding it to the current start-averaged band bias. The base potential may contain the unary end prior only if the keyed correction removes it once. Audit the direct role-pointer auxiliary separately: it reads the head logits, not the circuit likelihood.
+
+Change sites: `dre/head/state.py:84–136` (split the shared start/end byte support), `dre/circuit/call.py:315–392` (leaves and EMPTY), `dre/head/pointer.py:131–160`, `dre/head/span.py:149–166,169–223`, `dre/model.py:290–335` and `dre/train/loss.py:98–149`. The historical scorer is `6f276ec1:crates/dre-relations/src/keyed_end.rs:1–17`; the historical final-start exclusion is in that commit's `chain_circuit.rs` hunk at line 383. The historical scan found 8,010 training mentions wider than 28 even though the frozen roster then had none (`.agents/SESSION_REPORT.md:5046–5063`).
+
+### When to request a row
+
+| Situation | Exact treatment |
+|---|---|
+| Undecided start, unrestricted end | Keep the end soft input in the network, but use no soft factor in the circuit. Then \(L_i(\mathrm{all},z;C)=1\) for every reachable \(i,z\); integrate the end out without summing over start keys. |
+| Held start, hidden end | Apply the factor only if the stored guess was made at the same canonical start key. A stale guess after revision contributes neutral evidence. Test the key per document, slot and role **before** byte tilting; do not zero the network visibility or embedding. |
+| Exact draw | In the unrestricted arm, draw the latent path and the start, then draw the end token and byte at that start and sampled end state. For a restricted program, use keyed event masses to draw its branch and states first. Do not repair or reject an independently drawn end after the fact. |
+| Posterior, proposal and feedback | To obtain \(P(e\mid i,C)\), mix end states with \(P(z_e\mid i,C)\), not \(P(z_e\mid C)\); reuse the slot's entry/exit messages to condition the slot on \(i\). With the start still undecided, a start drawn from \(P(i\mid C)\) followed by its exact conditional **law** is the H135 soft-state estimator. It is not the marginal, and its entropy is not the marginal entropy. If a reader actually needs the marginal, sum over all supported starts. A change statistic from two independent draws cannot square one estimated law. |
+
+Use the gate in `6f276ec1:crates/dre-relations/src/chain_circuit.rs::free_ends` and the posterior in `241b866b:crates/dre-relations/src/chain_queries.rs::ConditionPass::keyed_laws` as references. See also `.agents/H135-critic-pass.md:43–54` and the explanation of `241b866b` for the two-draw statistic.
+
+Change sites: `dre/head/state.py:149–199,241–268`, `dre/head/denoiser.py:63–69,78–102`, `dre/model.py:107–130`, `dre/circuit/queries.py:181–211,249–276,375–399,457–573`, and `dre/circuit/draws.py:153–174,193–258,273–322`. Preserve the key and estimated status through **both** feedback sites (`dre/extract/reverse.py:237–272,433–434`), including compacted feedback (`dre/train/objective.py:208–234`), and the resized, compacted and saved rollout states (`dre/train/objective.py:112–143,182–202,335–382`).
+
+**Keep inputs — extra adaptation for D11's role-pair decision.** Replace the independent endpoint summaries at `dre/extract/reverse.py:355–389` and `dre/head/keep.py:265–269`. For each offered role unit, give the keep network (1) entropy and largest mass of the exact **start marginal**, and log probability of the drawn start; (2) entropy and largest mass of the **exact end law given the drawn or held start**, and log probability of the drawn end under that law; and (3) the joint log probability of the drawn pair. Compute them under the same condition as the proposal. Supplied or held coordinates stay fixed; the relation's EMPTY branch does not acquire endpoint scores. Keep the relation and joint offered-set features and replay the new role features in training.
+
+This changes the keep network's inputs; conditional end entropy is **not** an estimate of the old marginal feature. One drawn/held start key per positive role supplies both the conditional end summaries and the pair score. Reuse its end-law computation for same-key feedback where the conditioning and draw law agree. The count reader needs only the relation law (`dre/model.py:338–345`). Do not request an all-start end marginal for keep or soft feedback. An explicitly requested exact end marginal elsewhere still has the all-key cost.
+
+### Training and event programs
+
+Keep \(\log Z(C)-\log Z(T\land C)\), the optional forward-hidden partition \(\log Z(B\land C)\), and Eq. (9) flows. Select soft evidence from the **same \(C\)** for all three partitions. A gold start named only by \(T\) or \(B\) selects an end row but cannot switch its soft hint on. An own-trajectory row keeps generated values in its neural state; only supplied hard evidence enters \(C\) for the clean-event loss. Preserve the existing revealed-field surrogate gradient (`dre/train/objective.py:776–807`; `dre/train/loss.py:62–95`; `dre/circuit/call.py:263–297,471–514`).
+
+Compile supplied pairs, alias unions and tuple exclusions to disjoint entries keyed by canonical start; entries sharing a key share the normaliser. A complement over starts whose end is unrestricted still integrates the end to one. An exclusion *at a named start* uses that start's end law. When a Cartesian gold union has been collapsed to separate `Points` fields, expand its exact mixture if its starts name distinct raw boundaries. Aliases of one boundary can share one row. Rust refused the ambiguous single-row interpretation after it produced \(-3.057\) instead of \(-0.018\) (`ed0acaf0:crates/dre-relations/src/chain_circuit.rs::keys`). Change sites: `dre/train/targets.py:170–226`, `dre/circuit/programs.py:151–214,375–423,461–497`.
+
+### Demand, suffix sums and gradients
+
+Use a row operator, not a dense `[Q,V,V]` table. For one requested key, evaluate its row directly; a draw with known end state needs only that state's column. For many keys in a slot, group the base byte-zero and positive-byte masses by their covered last token \(J\). For each state, one reverse log-cumulative sum gives the tail \(J\ge I+W\). Add that tail and at most \(W\) in-band groups, correcting byte support on the start token. This adds disjoint nonnegative masses rather than subtracting nearly equal cumulative totals. A numerator that needs soft evidence uses the evidence-weighted bytes, not the base suffix indiscriminately. Keep exact zeros and the current log-range protections; a tiny finite mass is not zero (`6f276ec1:crates/dre-relations/src/keyed_end.rs:198–269`; `dre/circuit/log_space.py:138–160`; `.agents/H135-critic-pass.md:54–61`).
+
+Deduplicate requested keys across partitions and leaves of the same base law. Tile over slots, documents, roles and states. Accumulate derivatives of both the event numerator and normaliser through the same band and suffix operations; replay tiles in backward rather than saving a vector of end values per key. Gradients reach the untilted byte law, state table, interval scorer and tail offset. Rust's `6f276ec1:crates/dre-relations/src/keyed_end.rs::keyed_vjp` is a reference. Python's existing program checkpoint trades residency for recomputation (`docs/references/circuit_in_python.md:143–148,191–215`).
+
+Per document and role, \(Q=256,V=4096,S=1024,W=28\) gives 16 GiB for a dense FP32 `[Q,V,V]` table (64 GiB for two long documents and two roles), compared with a 448 KiB document-shared interval band, a 1 MiB `[Q,S]` result for one key per slot, and a 16 MiB `[V,S]` FP32 suffix workspace **per tile slot**. Do not expand `[V,W]` over slots or materialise `[Q,V,W,S]`. A direct normaliser at every slot for one key costs 1.07 billion token-state terms.
+
+For \(K\) distinct keys per slot, direct rows cost \(O(QKVS)\); shared-suffix normalisers cost \(O(QS(V+KW))\), plus byte grouping. At \(K=4096\) these are 4.4 trillion and 31 billion terms, respectively. Raw boundaries, and therefore \(K\), can outnumber tokens. Multi-key programs and exact marginals can separately require \(O(QKS^2)\) start-to-end-state transfer work, or 1.1 trillion multiply-accumulates per role at one key per token (`dre/circuit/transfer.py:68–114`). Tiling saves residency, not arithmetic. Impossible starts, padding, duplicate canonical keys and unrestricted ends can be removed exactly; a top-\(k\), probability cutoff or hard width cap would change the law.
+
+The exhaustive tiny raw-byte [specification tests](../../tests/dre/circuit/test_keyed_end_specification.py) are skipped until the operator is built. They enumerate state and alias masses for stale keys, boundary aliases, wide tails, the excluded final start, and the distinct NONE and EMPTY branches. The 80 GB budget is for the **whole update**, not the keyed operator. The historical Rust demand-keyed build cost 201–206 s vs 134 s median and 228 s vs 145 s despite a prediction of 1.03×; it improved judged first-call F1 but not last-call F1 on its conversion roster. The historical all-start marginal estimates of 47/130/226 extra seconds on three old batches are not Python timings (`.agents/SESSION_REPORT.md:5066–5072,5107–5152`).
+
+### Cost before build on the Python rosters
+
+CPU-only census: checkpoint copy at update 12755; `99570136` source, tokenizer and trusted inventory from the launch receipt. Preserved the replay draw steps (12703 tokens/facts, 12682 many documents). The manifests under `next-build-gpu.oRmNHWrG` and `retention-cost.rsv4HsnJ` pin the roster hashes. The rosters have 2/8,143, 11/8,157 and 185/8,176 documents/tokens, respectively. Reconstructed attached conditions from the keyed corruption and receipt slot counts; own rows have supplied-only \(C\). In the facts roster, where own placement can omit facts beyond the slot cap, every eligible fact names exactly one canonical start per role and there are no checked tuple exclusions. Which 256 were placed on those rows therefore does not change their key counts.
+
+Entries below are **maximum/median** \(K\), subject then object; include zero-key slots in the median. Count raw boundaries after alias deduplication and start-support exclusion, not token/byte aliases. \(C\) includes a possible matching held-key hint (a stale hint can reduce the work); \(B\land C\) includes every slot where that microbatch evaluates the optional partition.
+
+| Roster | \(C\), subject; object | \(T\land C\), subject; object | \(B\land C\), subject; object | All gold events, subject; object |
+|---|---|---|---|---|
+| Tokens | 0/0; 0/0 | 1/0; 1/0 | Not requested | 1/1; 1/1 |
+| Facts | 1/0; 1/0 | 1/1; 1/1 | 1/0; 1/0 | 1/1; 1/1 |
+| Many documents | 1/0; 1/0 | 4/0; 2/0 | 1/0; 1/0 | 4/1; 2/1 |
+
+Across the shared training partitions, per-role sums of \(K\) were 2/2, 2,816/2,816 and 4,479/4,421. With a direct row at \(K=1\) and a suffix at \(K>1\), this gives 8.34M/8.34M, 2.14B/2.14B and 214M/211M normaliser terms; the \(S^2\)-per-key transfer counts are 2.10M/2.10M, 2.95B/2.95B and 4.70B/4.64B multiply-accumulates, respectively. These transfer counts are one keyed transfer per key, not bounds on the number of transfers across distinct program branches.
+
+For each unrestricted positive draw there is exactly one requested start key per role (zero on EMPTY), with only one end-state column. The keyed feedback and keep summaries each use at most one key per role per request; ordinary proposal masks share the same held/drawn key. A revision comparison can request up to two keys (old and proposed), at one slot per document. Thus \(K\) is at most 1 for draw, feedback, keep and ordinary proposals and at most 2 for a revision comparison; the unconditional medians are between 0 and 1 (0 and 2 for revision) without the completed rollout trace. The maximum possible all-start counts in these rosters were 12,249, 2,210 and 264 per slot, not the keep demand.
+
+The full CPU trace did not reach a completed microbatch on any roster within its ten-minute limit. The first run hit the CPU oneDNN dilated-wavelet error; with that backend disabled all three loaded the checkpoint and encoded the relation definitions, then timed out. Use the measured attached census and the rollout ceilings below, not inferred rollout medians.
+
+At the receipt's 15/70/793 refinement row-calls, assigning every refinement row all 256 slots gives at most 3,840/17,920/203,008 ordinary sampled slots. Using the actual document lengths, two roles and calling the direct all-state normaliser once per offered keep role gives at most 32.0B/29.5B/19.3B terms; drawing in one state, even allowing a second revision draw on every call, gives at most 63M/58M/38M terms. The feedback bound is 66.2B/62.8B/39.2B terms for two feedback sites per refinement plus the attached pre-opening feedback. These are geometry ceilings at the receipt's call counts, not a census of reached positive/hidden addresses, nor guaranteed ceilings after the model changes its stop decisions. They omit the end-law output reduction and count each keep and feedback request separately even when they can share a row.
+
+Charging one \(S^2\) transfer per keep or feedback request, before sharing, gives ceilings of 24.7B/117.8B/1.29T multiply-accumulates on the same row-call budgets. A revision or another program branch can require a separate transfer; these figures are for the keyed conditional-law readout, not every transfer in the update.
+
+Two-thread CPU random FP32 tiles at \(S=1024\) measured 28 ms direct forward and 52 ms forward plus gradient at \(V=4097\), and 1.4/7.1 ms at \(V=257\). A \(V=4097,K=16\) suffix/band tile took 146/415 ms; a \(V=257,K=128\) tile took 192/482 ms. Representative log transfer at \(K=128\) took 64/144 ms. These are per-tile CPU times, not GPU estimates or complete update timings. Scaling those rates over the attached union alone gives roughly 0.2–0.5 s, 54–141 s and 7–52 s of CPU arithmetic, including gradients but not byte grouping, rollout or the rest of the model.
+
+An eager two-thread CPU conditional readout probe at \(K=1\) (state transfer, normalisation, state mixture, start and end summaries and joint log score, no byte grouping) took 229/110/59 ms at \(V=4097/729/257\). The conditional readout is not just the normaliser; data layout and the state reduction have to be costed as well.
+
+| Roster | Saved Python GPU baseline (s/update; peak reserved) | Projected seconds/update **if the Rust penalty recurs** | Additive tile memory projection, whole-update peak |
+|---|---:|---:|---:|
+| Tokens | 104.5 s; 55.1 GB | 157–164 s | 55.1–55.4 GB |
+| Facts | 147.6 s; 61.0 GB | 221–232 s | 61.0–61.3 GB |
+| Many documents | 403.8 s; 48.4 GB | 606–635 s | 48.4–48.7 GB |
+
+The seconds column applies the observed Rust 1.50–1.57× ratios as a sensitivity range, not a Python runtime measurement. The memory column adds one serial tile at a time: an FP32 `[V,S]` suffix is 16 MiB at the token limit, while host RSS grew by approximately 16–263 MiB in the direct/suffix gradient probes and up to 33 MiB in the transfer probe, excluding their input allocation. The whole-update projection assumes tiles are replayed rather than saved; allocator peaks, the actual number of cache entries and concurrent intermediates still need measurement. Neither a low key count nor tile residency predicts GPU speed.
+
+**Decision: do not approve a production build on this evidence.** The pair readout removes the all-start keep cost, and the largest observed attached key count is only four, so the demand form is worth a CPU reference and focused kernel trial. But the saved many-document baseline is already 404 s, and a repeat of the historical penalty would add 202–231 s despite the small keys. Before production, measure keyed conditional law plus its score/summary output alongside the unkeyed baseline, then the attached backward and the detached rollout on each hardest roster. Report actual keys, event entries, call counts and the total peak; the worst roster decides.
 
 ## Necessary adaptation — every labelled fact of a partly labelled document has a slot (H173, 2026-12-10)
 
