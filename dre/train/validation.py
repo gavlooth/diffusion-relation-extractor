@@ -11,6 +11,9 @@ import time
 # Take longer prefixes of that same frozen selection, not a new draw from the validation split.
 VALIDATION_ROSTER = (Path(__file__).resolve().parents[2] / "experiments/results/H107-decision-set/decision-set.json")
 COHORT_SIZES = {"quick": 3, "full": 15}
+# Wait this many times the cohort's measured cost after it finishes: validation then takes 1/(1+n) of wall time,
+# about 4% for the quick trend check and about 9% for the full cohort (owner, 2026-12-11).
+WAIT_PER_COST = {"quick": 25, "full": 10}
 
 
 def validation_cohorts():
@@ -33,8 +36,8 @@ class ValidationSchedule:
         return tuple(name for name in COHORT_SIZES if now >= self.next_run.get(name, now))
 
     def record(self, cohort, seconds):
-        # Wait ten times the measured cost after completion, separately for each cohort.
-        self.next_run[cohort] = self.clock() + 10 * seconds
+        # Wait a fixed multiple of the measured cost after completion, separately for each cohort.
+        self.next_run[cohort] = self.clock() + WAIT_PER_COST[cohort] * seconds
 
 
 def paired_quality(pair, first):
