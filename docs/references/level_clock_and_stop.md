@@ -92,6 +92,33 @@ retries on a repeated state alone do not improve the target.
 
 ## Probe cost and sampling
 
+H182 uses a 6.37-second average allowance per logical update. The 37
+calibration updates, 12745–12781, averaged 101/37 complete own occurrences.
+The slower of two focused wall timings from GPU training was 14.678727
+seconds, from the finish-and-suffix interval plus the synchronized sibling and
+pooled answer readout. The stop replay and backward have no isolated timing.
+The finish-and-suffix timer runs without GPU synchronization and can include
+shared rollout work.
+
+For `n` complete occurrences, the logical update draws a keyed lottery with
+probability `min(1, n*r)` and chooses one complete occurrence uniformly if it
+passes. Only an own occurrence can produce a label. The rate `r` is
+`6.37 / ((101/37) * 14.678727341990452)`, or 15.90% per eligible occurrence
+before saturation. Physical packing and retry splitting give the same base
+lottery and call choice. In the calibration window the rate projects 8.58
+attempts and 3.41 focused seconds/update, compared with the earlier rate's
+0.78 attempts and the two labels observed under that rate. The same candidate
+projects 7.03 focused seconds/update on the four frozen newer updates.
+
+Charging the entire shared own-trajectory and readout phases would project
+24.28 seconds/update on the calibration window. Charging full observed
+updates would project 38.41 seconds/update. The samples came from the earlier
+build. Current marginal cost and the worst shape remain unmeasured. One probe
+can execute up to \(1+T C\) calls before reuse, with \(T\) extraction
+trajectories and call cap \(C\). See the [H182 result](../../experiments/results/H182-stop-probe-gpu-budget.md).
+
+## History — CPU timing projection
+
 On dgx CPU from a scratch copy of live step 12735, a trusted 100-token document
 had 151 canonical source boundaries, seven gold facts, and a 256-slot limit.
 With two threads and cached relation definitions, the forced finish-now took
@@ -121,17 +148,10 @@ terminal calls. No extra source encoding is needed.
 
 In the 20 live updates at 12720–12739, the former joint label phase averaged
 6.37 s/update, with 5.05 trusted and 2.60 trusted own documents per update.
-As a conservative wall-time allowance, spend at most that *mean* old-phase
-time on projected CPU probe work: an eligible own occurrence has probability
-\(r=6.37/(2.60\cdot317.30)\), about 0.77%. With \(n\) trusted occurrences,
-the logical update enters a lottery with probability \(\min(1,nr)\), chooses
-one uniformly, and probes it only if it is an own occurrence. Packing and
-OOM subdivision do not change the choice. This projects about 0.020 probes
-and 6.37 CPU-wall seconds per typical update before taking credit for reuse
-(4.31 wall seconds with the faster live-weight measurement).
-It is not a GPU training timing or a limit on the cost of a single update.
-An individual probe can still execute up to \(1+T C\) calls before reuse,
-where \(T\) is the extraction trajectory count and \(C\) the call cap.
+Using that allowance and the slower CPU result gave
+\(r=6.37/(2.60\cdot317.30)\), about 0.77%. This projected about 0.020 probes
+and 6.37 CPU-wall seconds per typical update before reuse credit (4.31 wall
+seconds with the faster live-weight measurement).
 
 ## History — one-call labels
 

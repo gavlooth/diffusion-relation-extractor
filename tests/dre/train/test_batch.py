@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+from random import Random, getstate
 import re
 from types import SimpleNamespace
 
@@ -120,6 +121,49 @@ def model():
 def terms(objective):
     return {name: getattr(objective.terms, name).detach() for name in
             ("content", "forward_hidden", "forward_extra", "count", "linker", "role_argument")}
+
+
+def test_measured_stop_probe_rate_selects_the_same_occurrence_after_a_split():
+    from dre.extract.reverse import random_key
+    from dre.train.corruption import draw_corruption
+    from dre.train.objective import _own_call_candidates, _select_stop_probe
+
+    documents = [document(), document(), document(facts=()), document(complete=False)]
+    seed, cap = 19, 4
+    complete = [0, 1, 2]
+    rate = 6.37 / ((101 / 37) * 14.678727341990452)
+    forward_selections, sampled = 0, set()
+    python_rng, torch_rng = getstate(), torch.get_rng_state()
+
+    def select(order, draws, step, max_calls=cap):
+        probe = _select_stop_probe(documents, order, [draws[index] for index in order],
+                                   {"max_calls": max_calls}, step, seed)
+        return (order[probe.owner], probe.call) if probe is not None else None
+
+    for step in range(128):
+        draws = [draw_corruption(doc, [1] * len(doc.gold), seed=seed, step=step, occurrence=index,
+                                 max_slots=3, soft_probability=.8, own_probability=.5)
+                 for index, doc in enumerate(documents)]
+        assert draws[0].key != draws[1].key
+        random = Random(random_key(seed, "stop document", step))
+        expected = None
+        if random.random() < len(complete) * rate:
+            occurrence = random.choice(complete)
+            draw = draws[occurrence]
+            if draw.own:
+                candidates = [0, *(call for call in _own_call_candidates(draw.key, cap) if call < cap - 1)]
+                expected = occurrence, Random(random_key(draw.key, "stop call")).choice(candidates)
+                sampled.add(occurrence)
+            else:
+                forward_selections += 1
+        assert select([0, 1, 2, 3], draws, step) == expected
+        assert select([3, 0, 2, 1], draws, step) == expected
+        split = [select(order, draws, step) for order in ([2, 0], [3], [1])]
+        assert [probe for probe in split if probe is not None] == ([] if expected is None else [expected])
+        assert select([0, 1, 2, 3], draws, step, max_calls=1) is None
+    assert sampled == set(complete) and forward_selections
+    assert getstate() == python_rng
+    assert torch.equal(torch.get_rng_state(), torch_rng)
 
 
 @pytest.mark.parametrize("own", [0.0, 1.0])
@@ -253,7 +297,7 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {11: [3, 1], 12: [1], 13: [3]}[key])
 
     @torch.no_grad()
-    def run(documents):
+    def run(documents, with_probe=True):
         history.clear()
         rows = len(documents)
         encoded, _, _, offsets, boundaries = encode_microbatch(
@@ -263,8 +307,10 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
             [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
         gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
         draws = [SimpleNamespace(own=True, key=keys[doc.record["id"]], lifetimes=(.9,)) for doc in documents]
-        probe = objective.StopProbe(documents.index(target), 1)
+        probe = objective.StopProbe(documents.index(target), 1) if with_probe else None
+        torch_rng = torch.get_rng_state()
         objective.own_rollout(process, draws, documents, gold, probe)
+        assert torch.equal(torch.get_rng_state(), torch_rng)
         row = documents.index(target)
         assert process.calls[row] == 1
         if long in documents:
@@ -274,13 +320,19 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         prep = process.prepare_call()
         clocks = objective._clock_targets(process, prep, gold, draws, documents)
         assert clocks[row] is not None
-        assert probe.reused_calls == 1 and probe.exit == "natural_stop"
-        return stream, (values, clocks[row], probe.finish.drawn, probe.continued.drawn, list(history))
+        answers = None
+        if probe is not None:
+            assert probe.reused_calls == 1 and probe.exit == "natural_stop"
+            answers = (probe.finish.drawn, probe.continued.drawn, list(history))
+        return stream, (values, clocks[row]), answers
 
-    alone, reference = run([target])
+    alone, reference, answers = run([target])
     for docs in ([target, short], [long, target]):
-        stream, result = run(docs)
+        stream, result, paired = run(docs)
         assert torch.equal(stream, alone)
+        assert result == reference and paired == answers
+        unprobed, result, _ = run(docs, with_probe=False)
+        assert torch.equal(unprobed, stream)
         assert result == reference
 
 

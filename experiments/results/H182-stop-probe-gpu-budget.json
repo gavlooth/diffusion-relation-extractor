@@ -1,0 +1,78 @@
+[
+  {
+    "id": "H182-stop-probe-gpu-budget",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "e4fbf719f50f2b3fb49f7271b879ace3d0635a216f0da69d7a389d5e6e6f2913",
+    "n_documents": 37,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "stage:expected_probe_probability",
+        "sources": [],
+        "direction": "up",
+        "control": 0.021077333242476636,
+        "treatment": 0.23201853164533115,
+        "point_estimate": 0.21094119840285452,
+        "ci95": [
+          0.13551556732327433,
+          0.2846528406042999
+        ],
+        "n_documents": 37,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "stage:charge_against_allowance",
+        "sources": [],
+        "direction": "not_up",
+        "control": 6.370000000000003,
+        "treatment": 3.405736764310799,
+        "point_estimate": -2.9642632356892036,
+        "ci95": [
+          -4.190819210445195,
+          -1.733316123871076
+        ],
+        "n_documents": 37,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "9a02f44e0c16fcd2e566bb84b051924e8ccbd58a",
+    "entry_sha256": "0bc23bdfaf4291f9580d5f34478787fb25d5dbf353655f1ae8a3af38ad3359da",
+    "report_inventory": {
+      "control": {
+        "sha256": "cca57252723390e0d18bb8617488dfa4f7879fe41f52421f0ab8ed465947de71",
+        "evaluator_sha256": "a0c497e689e8e54fb7c6d09005e0c04bd60bb85a0b5ca64f7001623f59333ee4",
+        "model_sha256": "803a147355ab0a6053f9ebbac314a431495bbae89f49a700dc8d1c7087bd73c0",
+        "cohort_sha256": "e4fbf719f50f2b3fb49f7271b879ace3d0635a216f0da69d7a389d5e6e6f2913"
+      },
+      "treatment": {
+        "sha256": "5e43df9f45e06d8a7f9db738b26a10bb95d5d452e726e2a277970380a81f0119",
+        "evaluator_sha256": "a0c497e689e8e54fb7c6d09005e0c04bd60bb85a0b5ca64f7001623f59333ee4",
+        "model_sha256": "6228ba2751796a6105df4445e2cacc3f197939d86d6cc113fd6bfe376cdd211f",
+        "cohort_sha256": "e4fbf719f50f2b3fb49f7271b879ace3d0635a216f0da69d7a389d5e6e6f2913"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H182-stop-probe-gpu-budget/runner/H182-stop-probe-gpu-budget/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H182-stop-probe-gpu-budget/runner/H182-stop-probe-gpu-budget/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-12-11T21:54:40.422Z"
+  }
+]

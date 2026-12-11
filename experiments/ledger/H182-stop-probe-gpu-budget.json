@@ -1,0 +1,77 @@
+{
+  "id": "H182-stop-probe-gpu-budget",
+  "created": "2026-12-11T21:52:08Z",
+  "status": "registered",
+  "claim": "Calibrate stop-probe sampling from measured GPU-host timing so signed terminal F1 labels are available more often while preserving the original average allowance of 6.37 s/update on the calibration workload. This is an offline attempt-rate projection with archived costs, not a measured training speedup or quality gain.",
+  "mechanism": "Preserve the current per-occurrence mechanism. Draw a step-keyed Bernoulli with min(1,n_complete*r); then uniformly choose one complete logical occurrence and probe it only if its stateless corruption draw is own. There is at most one probe/update. Keep original occurrence indices, the current independent stop-call stream, nested own-exposure candidates, cloned generators, siblings, pooled legal terminal answers and signed F1 loss. Replace only the CPU-extrapolated r with 6.37/(mean complete-own rows per historical logical update * largest focused observed probe charge in the historical window). Freeze both measured terms in source after admission. The single-probe cap can only reduce calibration average spend. The initial gate retains the old exact RNG streams and packing invariance; selection may hit a forward occurrence after saturation as the current law specifies.",
+  "cost_rule": "Freeze calibration rows 12745–12781 and subsequently available complete rows from 12782 onward from DGX ~/dre-scratch/experiments/py-ghc/metrics.jsonl. Focused charge per completed calibration probe is logged StopProbe.seconds + synchronized profile_seconds.stop_readout. The former spans finish, suffix, and possible shared rollout work, and can miss asynchronous GPU completion. The synchronized latter covers sibling completions and pooled legal projections. Neither isolates stop replay and backward. Report separately the entire synchronized own_trajectory + stop_readout as shared upper estimate and full-update wall time as observed historical upper charge, with rates held fixed. No latency tail or current geometry bound follows from two successful probes. Newer source timing remains separate and cannot populate old coefficients. Report full-update time and peak allocated/reserved memory, without attributing differences to probes.",
+  "hypothesis_and_falsifier": "The two saved GPU-host probes have wall times materially below the 317.30 s CPU cost input. The newly calibrated expected attempts should rise on the same updates; some dense updates may reach saturation. Reject if rate difference fails the paired signature or direct estimated calibration average exceeds 6.37 s. The report must disclose budget exposure under the shared-phase and full-update sensitivities, so this retrospective result cannot authorize training.",
+  "analysis": "Count complete and complete-own flags across every physical batch. Expected attempts under either policy are p=min(1,n_complete*r)*n_complete_own/n_complete (zero if empty). Compare old r=6.37/(2.60*317.30) to new r at identical paired update identities. Report old/new mean and range probabilities, sums as expected opportunities, average focused charge C*p across all updates including zero-eligible ones, and observed successful probes with signs. Run native paired bootstrap on attempt rate and on candidate projected direct-cost observations against the registered flat allowance reference; the report also checks the candidate's exact arithmetic average against the allowance. Signed F1 is recomputed independently from finish and continued TP/FP/FN for all logged probes. Preserve growth-free / first / last validation context separately if available.",
+  "alternatives_considered": [
+    "Keep the CPU 317.30 s extrapolation. Effect: current low probe cadence. Cost: unchanged and cheapest engineering, but calibrated to a prior CPU wall scope and eligible composition.",
+    "Calibrate by synchronized whole own phase or complete GPU update. Effect: tighter pessimistic historical spend accounting, but shared ordinary rollout, unrelated source encoders and full backward charge each probe. Cost: likely leaves most of the allowance and signed supervision unused. Retain both as sensitivity only.",
+    "Calibrate from focused GPU-host probe timing with the existing per-occurrence lottery. Effect: higher expected opportunities without changing run-dependent state or introducing a new document weighting. Cost: comparable selector work with more rare keys and execution of more counterfactuals, important uncertainty because own timing can include reused work, replay is unisolated, and just two completed probes set the charge. Chosen."
+  ],
+  "code_facts": [
+    "dre/train/objective.py:390–417 and 683–714 show complete original logical documents plus physical order and draws, independent step and call streams, no-gradient own/readout scopes and separate differentiable stop memory replay.",
+    "dre/train/corruption.py:17–33 and 70–79 derive each corruption key from record identity, step, seed and logical occurrence, and identify own rows with stateless channel 45. dre/train/update.py:116–172 and 178–243 preserve logical identity across physical retry/split and restore RNG after OOM.",
+    "dre/train/update.py:29–48 synchronizes profiled device timings; dre/train/objective.py:313–330 runs siblings and projection; dre/train/labels_clock.py:237–256 measures elapsed interval inside own rollout and separately replays differentiable memory. Stop-specific peak memory is unavailable.",
+    "dre/train/objective.py:281–292 and 313–330 clone parked process RNG and give siblings independent keys. dre/train/labels_clock.py:149–163 and 204–265 preserve branch cloning, signed pooled legal terminal F1 and regression through count memory."
+  ],
+  "signature": [
+    {
+      "metric": "stage:expected_probe_probability",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:charge_against_allowance",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "confounders": [
+    "Paired report rows identify logical updates. Bootstrap measures variation over historical update composition conditional on a frozen timing charge; it cannot measure dependence between consecutive updates, checkpoint shift, latent F1 on unprobed rows or probe timing uncertainty.",
+    "Focused timing is incomplete and may either include reused work or miss synchronization and stop replay. Whole own phase plus readout includes other documents and still omits isolated stop gradient/replay scope. Whole-update timing includes all such work and is a strict upper for the observed executions only. Report sensitive projected costs under all three.",
+    "Later rows without probes supply composition and baseline timing only. Completed legacy observations can be checked for label sign and cadence, but they cannot confirm the counterfactual's cost, labels or rate."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 1,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H182-stop-probe-gpu-budget/inputs/legacy.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H182-stop-probe-gpu-budget/inputs/gpu-budget.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "admission": "Freeze calibration and newer evidence and retain hashes. Produce both CPU Bun reports from the same historical update cohort and auditor. Run native report runner dry-run then report-only runner/decide against committed entry in private checkout. Enforce direct projected average <=6.37 before publication. No GPU or production action. If admitted, implement the replacement and run targeted remote CPU checks for logical split/repack/OOM retry identity including duplicate IDs, explicitly empty and partial inputs, distinct step seeds, probe/no-probe parked streams, and positive/zero/negative signed label behavior."
+    }
+  ],
+  "decision": null,
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review approved frozen calibration 12745–12781 and a fixed descriptive newer window 12782–12785, unchanged occurrence weighting and RNG, signed labels, fired versus expected, projected direct costs with shared/full sensitivity, and an arithmetic 6.37 s/update calibration check."
+  },
+  "calibration_steps": [
+    12745,
+    12781
+  ],
+  "descriptive_steps": [
+    12782,
+    12785
+  ],
+  "allowance_seconds": 6.37,
+  "legacy_inputs": {
+    "complete_own_per_update": 2.60,
+    "cpu_probe_seconds": 317.30
+  }
+}
