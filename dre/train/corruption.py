@@ -52,14 +52,17 @@ class CorruptionDraw:
 
 
 def forward_survivors(alias_counts, lifetimes, level, seed, key):
-    """P(survive)=1-t; P(field hidden | lifetime τ survives)=t/τ."""
+    """Keep the original keyed levels but assign each role's larger level to its start (H135)."""
     result = []
     for fact, lifetime in enumerate(lifetimes):
         if lifetime < level:
             break
         alias = int(indexed_uniform(seed, key, slot=fact, channel=43) * alias_counts[fact])
-        reveal = tuple(indexed_uniform(seed, key, slot=fact, sample=f, channel=44) >= level / lifetime
-                       for f in range(5))
+        relation, ss, se, os, oe = (indexed_uniform(seed, key, slot=fact, sample=f, channel=44)
+                                    for f in range(5))
+        threshold = level / lifetime
+        reveal = (relation >= threshold, max(ss, se) >= threshold, min(ss, se) >= threshold,
+                  max(os, oe) >= threshold, min(os, oe) >= threshold)
         result.append(Survivor(fact, alias, reveal))
     return result
 

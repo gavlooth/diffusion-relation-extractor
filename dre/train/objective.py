@@ -694,7 +694,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "forward_hidden_fields": sum(forward_hidden),
         # Without supplied values every placed fact has a subject and an object pointer target.
         "role_targets": 2 * sum(fact is not None for placed in placements for fact in placed),
-        "keep_loss_sum": float((keep["keep_fields"] + keep["keep_sets"]).detach()),
+        "keep_loss_sum": float((keep["keep_units"] + keep["keep_sets"]).detach()),
         "revision_loss_sum": float(retry_sum.detach()), "revision_labelled": retry_count,
         "keep_labelled": keep["keep_labelled"],
         "level_clock_loss": float(decision_losses["level_clock"].sum().detach()) / logical_documents,

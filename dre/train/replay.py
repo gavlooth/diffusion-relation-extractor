@@ -38,7 +38,7 @@ def microbatch_terms(batch: dict) -> dict:
         "linker_loss": terms["linker"] / documents, "objective": weighted / documents,
         "pointer_role_nll": terms["role_argument"], "pointer_role_targets": batch["role_targets"],
         "loss": (weighted + terms["linker"] + terms["role_argument"]) / documents,
-        "keep_loss": batch["keep_loss_sum"], "keep_labelled_fields": batch["keep_labelled"],
+        "keep_loss": batch["keep_loss_sum"], "keep_labelled_units": batch["keep_labelled"],
         "documents": batch["documents"], "own_documents": sum(batch["own"]),
         "exhaustive_documents": sum(batch["fully_labelled"]), "labelled_facts": sum(batch["labelled_facts"]),
         "assigned_facts": sum(batch["placed_facts"]), "target_variables": sum(batch["target_variables"])

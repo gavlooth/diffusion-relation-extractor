@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from dre.circuit.queries import SlotQuery, slot_queries
-from dre.circuit.evidence import Values
+from dre.circuit.queries import SlotQuery, condition_pass, slot_queries
+from dre.circuit.evidence import Points, Values
 from dre.data.documents import Document, GoldRelation
 from dre.encoder.encoder import grown_config
 from dre.extract.engine import Extractor, provided_pairs, source_support
@@ -89,6 +89,70 @@ def test_last_draw_never_changes_a_held_or_supplied_field_and_completes_hidden_f
     assert (process.state.values >= 0).all()
     assert result.births.last
     assert result.committed == int((before < 0).sum())
+
+
+@pytest.mark.parametrize("role,start", [(1, 1), (2, 3)])
+@torch.no_grad()
+def test_ordinary_keep_commits_a_due_role_as_one_proposal(role, start):
+    model, process = small_process()
+    process.max_calls = 2
+    process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
+    values = torch.tensor([[[1, -1, -1, -1, -1]]])
+    process.state = FieldState(values, values >= 0)
+    model.trajectory_stop.readout.output.weight.zero_()
+    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.keep.decision_output.bias.fill_(-1)
+    model.keep.decision_output.bias[role] = 1
+    model.keep.set_check_output.bias.fill_(1)
+    result = process.step()[0]
+    assert not result.births.last
+    assert result.drawn[0][0] == 1
+    assert process.state.values[0, 0, start:start + 2].tolist() == result.drawn[0][start:start + 2]
+    other = 4 - start
+    assert process.state.values[0, 0, other:other + 2].tolist() == [-1, -1]
+
+    # Check the feature law by sweeping the whole circuit under canonical
+    # start and pair events, not by comparing two slot-query implementations.
+    own = result.keep
+    evidence = result.condition[0].copy()
+    base = condition_pass(result.frame.circuit, result.condition).forward.log_evidence[0]
+    points = process.encoded.boundary_points[0]
+    evidence.fields[0][start] = Points(tuple(points[result.drawn[0][start]]))
+    start_z = condition_pass(result.frame.circuit, result.condition, [evidence]).forward.log_evidence[0]
+    evidence.fields[0][start + 1] = Points(tuple(points[result.drawn[0][start + 1]]))
+    pair_z = condition_pass(result.frame.circuit, result.condition, [evidence]).forward.log_evidence[0]
+    assert own.alone[0][role] == pytest.approx((pair_z - base).item(), abs=1e-5)
+    end_probability_feature = 4 * model.keep.hidden + 17 + start + 1
+    assert own.inputs[0, end_probability_feature].item() == pytest.approx((pair_z - start_z).exp().item())
+
+
+@pytest.mark.parametrize("release_pair", [False, True])
+@torch.no_grad()
+def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_pair):
+    model, process = small_process()
+    process.max_calls = 2
+    process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
+    values = torch.tensor([[[1, 0, 1 if release_pair else -1, 2, 3]]])
+    supplied = torch.zeros_like(values, dtype=torch.bool)
+    process.state = FieldState(values, supplied)
+    model.trajectory_stop.readout.output.weight.zero_()
+    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.keep.decision_output.bias.fill_(1)
+    prepared = process.prepare_call()
+    assert not prepared.births[0].last
+    # Present the state after an accepted revision. A start replacement
+    # defers its end; a released role must not recommit either endpoint.
+    process._grow_decision_memory(1)
+    replacement = values.clone()
+    replacement[0, 0, 1:3] = torch.tensor([-1 if release_pair else 1, -1])
+    process.state = FieldState(replacement, supplied)
+    process.accepted_revisions = [1]
+    frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
+    result = process.refine(frame, prepared)[0]
+    assert result.drawn[0][0] == 1
+    torch.testing.assert_close(process.state.values, replacement)
+    assert process.step()[0].births.last
+    assert (process.state.values[0, 0, 1:3] >= 0).all()
 
 
 def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unchanged():

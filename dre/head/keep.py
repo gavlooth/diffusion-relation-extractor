@@ -1,4 +1,4 @@
-"""Learned field keeps, with one recurrent slot memory.
+"""Learned keeps for the relation and the two role pairs, with one recurrent slot memory.
 
 Architectural deviation from S2 Algorithm 3: a recurrent network and a learned
 set check replace the paper's fixed dependence cut. Its state never enters the
@@ -25,6 +25,20 @@ KEEP_WIDTH = 512
 KEEP_DIGEST = 1024
 KEEP_SCALAR_WIDTH = 256
 LOG_FLOOR = math.log(torch.finfo(torch.float32).tiny)
+KEEP_FIELDS = ((0,), (1, 2), (3, 4))
+KEEP_UNITS = len(KEEP_FIELDS)
+
+
+def migrate_keep_tensors(tensors, prefix="keep."):
+    """Warm-start three unit heads from a native five-field keep network."""
+    weight, bias, sets = (prefix + name for name in
+                          ("decision_output.weight", "decision_output.bias", "set_check_first.weight"))
+    # Keep the relation and earlier (start) decisions; sum the columns of a
+    # pair so the old set check sees exactly the same masks for full pairs.
+    masks = tensors[sets][..., -5:]
+    paired = torch.stack((masks[..., 0], masks[..., 1] + masks[..., 2], masks[..., 3] + masks[..., 4]), -1)
+    return {weight: tensors[weight][[0, 1, 3]], bias: tensors[bias][[0, 1, 3]],
+            sets: torch.cat((tensors[sets][..., :-5], paired), -1)}
 
 
 def keep_input_width(hidden: int) -> int:
@@ -67,9 +81,9 @@ class KeepStep:
 class KeepRead:
     step: KeepStep
     kept: torch.Tensor
-    prefixes: torch.Tensor  # [N, 5, 5] boolean field masks, in ranked order
+    prefixes: torch.Tensor  # [N, KEEP_UNITS, KEEP_UNITS] boolean unit masks, in ranked order
     set_logits: torch.Tensor
-    checked: torch.Tensor  # prefixes used as training examples, including nonpositive fields
+    checked: torch.Tensor  # prefixes used as training examples, including nonpositive units
 
 
 class KeepNetwork(nn.Module):
@@ -87,8 +101,8 @@ class KeepNetwork(nn.Module):
         self.initial = nn.Parameter(torch.zeros(width))
         self.decision_first = nn.Linear(3 * width, width)
         self.decision_second = nn.Linear(width, width)
-        self.decision_output = nn.Linear(width, 5)
-        self.set_check_first = nn.Linear(width + 5, width)
+        self.decision_output = nn.Linear(width, KEEP_UNITS)
+        self.set_check_first = nn.Linear(width + KEEP_UNITS, width)
         self.set_check_second = nn.Linear(width, width)
         self.set_check_output = nn.Linear(width, 1)
         for layer in (self.decision_output, self.set_check_output):
@@ -120,22 +134,22 @@ class KeepNetwork(nn.Module):
         return self.set_check_output(F.gelu(self.set_check_second(F.gelu(self.set_check_first(features))))).squeeze(-1)
 
     def read_call(self, read: KeepStep, offered: torch.Tensor) -> KeepRead:
-        """Rank all offered fields once; stop at the first nonpositive field or set."""
+        """Rank the offered relation/role units once; stop at the first nonpositive unit or set."""
         offered = offered.bool()
         logits = read.logits
         if torch.isnan(logits[offered]).any():
-            raise ValueError("invalid field keep logit")
+            raise ValueError("invalid keep unit logit")
         order = logits.argsort(dim=-1, descending=True, stable=True)
-        # Offered -inf fields still precede unoffered fields with the same score.
+        # Offered -inf units still precede unoffered units with the same score.
         offered_order = offered.gather(-1, order).to(torch.int64).argsort(dim=-1, descending=True, stable=True)
         order = order.gather(-1, offered_order)
         sorted_offered = offered.gather(-1, order)
-        prefixes = F.one_hot(order, 5).bool() & sorted_offered.unsqueeze(-1)
+        prefixes = F.one_hot(order, KEEP_UNITS).bool() & sorted_offered.unsqueeze(-1)
         prefixes = prefixes.to(torch.int64).cumsum(1).bool()
-        rows = torch.arange(len(logits), device=logits.device).repeat_interleave(5)
-        set_logits = self.check_sets(read, rows, prefixes.flatten(0, 1)).reshape(-1, 5)
+        rows = torch.arange(len(logits), device=logits.device).repeat_interleave(KEEP_UNITS)
+        set_logits = self.check_sets(read, rows, prefixes.flatten(0, 1)).reshape(-1, KEEP_UNITS)
         count = offered.sum(-1)
-        checked = torch.arange(5, device=logits.device) < count.unsqueeze(-1)
+        checked = torch.arange(KEEP_UNITS, device=logits.device) < count.unsqueeze(-1)
         checked = checked & (count > 1).unsqueeze(-1)
         valid = sorted_offered & (logits.gather(-1, order) > 0)
         if torch.isnan(set_logits[valid & (count > 1).unsqueeze(-1)]).any():
@@ -146,8 +160,14 @@ class KeepNetwork(nn.Module):
         return KeepRead(read, kept, prefixes, set_logits, checked)
 
     def load_rust_weights(self, tensors, prefix="denoiser.keep_network."):
+        names = ("decision_output.weight", "decision_output.bias", "set_check_first.weight")
+        rust = {prefix + name: tensors[prefix + name].t() for name in names}
+        paired = migrate_keep_tensors(rust, prefix)
         for name, module in self.named_modules():
-            if isinstance(module, nn.Linear):
+            if name in ("decision_output", "set_check_first"):
+                copy_tensor(module.weight, paired, prefix + name + ".weight")
+                copy_tensor(module.bias, paired if name == "decision_output" else tensors, prefix + name + ".bias")
+            elif isinstance(module, nn.Linear):
                 load_linear(module, tensors, prefix + name)
             elif isinstance(module, RmsNorm):
                 copy_tensor(module.gamma, tensors, prefix + name + ".gamma")
@@ -178,8 +198,8 @@ def keep_loss_term(logit: float, right: bool) -> float:
 
 
 def set_loss(read: KeepRead, right: torch.Tensor) -> torch.Tensor:
-    """`right[N,32]` labels every field mask; train only the ranked prefixes."""
-    bits = 1 << torch.arange(5, device=read.prefixes.device)
+    """`right[N,8]` labels unit masks; train only the ranked prefixes."""
+    bits = 1 << torch.arange(KEEP_UNITS, device=read.prefixes.device)
     masks = (read.prefixes * bits).sum(-1)
     labels = right.gather(-1, masks).to(read.set_logits.dtype)
     offered = read.prefixes[:, -1].sum(-1)
@@ -202,33 +222,32 @@ class GoldFact:
 
 
 def right_together(held, drawn, facts, offered: int) -> int:
-    """All right-together masks, preserving each role's paired aliases (`right_together`).
+    """Each bit `mask` says whether the units in `mask` agree with one fact.
 
-    Bit `mask` is set when the drawn values of the fields in `mask`, beside the held values, agree
-    with one fact; a role agrees through one alias for both of its fields. Masks are meaningful
-    over the hidden fields. One pass over each fact's aliases; once the whole set `offered` is
-    right every subset of it is, and the pass stops.
+    A selected role contributes all its offered fields, plus any held side.
+    The start and end of that role must agree through the same mention alias.
+    Once the whole offered set is right, every subset is also right.
     """
     right = 0
     for fact in facts:
         if held[0] is not None and held[0] != fact.label:
             continue
-        roles = []
-        for fields, aliases in (((1, 2), fact.subjects), ((3, 4), fact.objects)):
-            agree = [False] * 4  # indexed by (start drawn) | (end drawn) << 1
-            for pair in aliases:
-                if any(held[f] is not None and held[f] != value for f, value in zip(fields, pair)):
-                    continue
-                start, end = pair[0] == drawn[fields[0]], pair[1] == drawn[fields[1]]
-                agree[0] = True
-                agree[1] |= start
-                agree[2] |= end
-                agree[3] |= start and end
-            roles.append(agree)
-        relation = drawn[0] == fact.label
-        for mask in range(32):
-            if (not mask & 1 or relation) and roles[0][mask >> 1 & 3] and roles[1][mask >> 3 & 3]:
-                right |= 1 << mask
+        allowed = offered if drawn[0] == fact.label else offered & ~1
+        for unit, aliases in enumerate((fact.subjects, fact.objects), 1):
+            start, end = KEEP_FIELDS[unit]
+            head, tail = held[start], held[end]
+            if head is not None or tail is not None:
+                if not any((head is None or head == a) and (tail is None or tail == b) for a, b in aliases):
+                    break
+            proposed = (drawn[start] if head is None else head, drawn[end] if tail is None else tail)
+            if proposed not in aliases:
+                allowed &= ~(1 << unit)
+        else:
+            subset = allowed
+            right |= 1
+            while subset:
+                right |= 1 << subset
+                subset = (subset - 1) & allowed
         if right >> offered & 1:
             break
     return right
@@ -236,28 +255,29 @@ def right_together(held, drawn, facts, offered: int) -> int:
 
 def keep_target(right: int, alone) -> tuple[int, bool]:
     offered = sum(1 << f for f, value in enumerate(alone) if value is not None)
-    legal = [mask for mask in range(32) if not mask & ~offered and right >> mask & 1]
+    legal = [mask for mask in range(1 << KEEP_UNITS) if not mask & ~offered and right >> mask & 1]
     if not legal:
         return 0, False
     most = max(mask.bit_count() for mask in legal)
     legal = [mask for mask in legal if mask.bit_count() == most]
+    if len(legal) == 1:
+        return legal[0], False
     # Match the f32 values read by the Rust label, accumulated in f64.
     rounded = [None if x is None else torch.tensor(max(x, LOG_FLOOR), dtype=torch.float32).item() for x in alone]
-    target = max(legal, key=lambda mask: sum(rounded[f] for f in range(5) if mask >> f & 1))
-    return target, len(legal) > 1
+    return max(legal, key=lambda mask: sum(rounded[f] for f in range(KEEP_UNITS) if mask >> f & 1)), True
 
 
 
 
 def keep_slot_scalars(*, held, offered, logits, previous, empty, lengths, distance,
-                      level, duplicates, joint, has_joint):
+                      level, duplicates, joint, has_joint, unit_log_sum):
     """Scalar feature blocks around the marginal summaries for all selected slots."""
     clipped = logits.clamp_min(LOG_FLOOR).float().double().clamp_min(LOG_FLOOR)
     before = torch.cat((held, offered, previous, empty[:, None], (lengths > 0).all(-1, keepdim=True),
                         clipped.exp().masked_fill(~offered, 0), clipped.abs().log1p().masked_fill(~offered, 0)), -1)
     length_features = torch.cat((offered.sum(-1, keepdim=True), lengths, distance[:, None],
                                  duplicates[:, None]), -1).double().log1p()
-    difference = joint - logits.masked_fill(~offered, 0.).sum(-1)
+    difference = joint - unit_log_sum
     clipped_joint = joint.clamp_min(LOG_FLOOR)
     joint_features = torch.stack((has_joint, clipped_joint.exp(), clipped_joint.abs().log1p(),
                                   (difference > 0).int() - (difference < 0).int(), difference.abs().log1p()), -1)

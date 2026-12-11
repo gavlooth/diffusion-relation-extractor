@@ -31,26 +31,21 @@ def fact(label=1, subject=(Point(0, 0), Point(1, 0)), object_=(Point(1, 0), Poin
 # ---- forward corruption ----------------------------------------------------------------------
 
 
-def test_forward_corruption_hides_each_field_with_the_probability_its_noise_level_states():
-    count, level = 20000, 0.3
-    # A fact with lifetime τ ≥ t survives; each of its fields is then hidden with probability t/τ.
+def test_forward_corruption_preserves_keyed_pair_levels_and_never_reveals_end_first():
     lifetime = 0.8
-    draws = [forward_survivors([1], [lifetime], level, seed=3, key=key)[0] for key in range(count)]
-    for field in range(5):
-        hidden = sum(not draw.revealed[field] for draw in draws) / count
-        assert hidden == pytest.approx(level / lifetime, abs=0.015)
-    # Over the lifetime's own uniform law: P(fact survives) = 1 − t, and
-    # P(fact survives and the field is hidden) = ∫_t^1 t/τ dτ = −t ln t.
-    survived, hidden = 0, [0] * 5
-    for key in range(count):
-        rows = forward_survivors([1], [indexed_uniform(3, key, channel=42)], level, 3, key)
-        survived += len(rows)
-        for row in rows:
-            for field in range(5):
-                hidden[field] += not row.revealed[field]
-    assert survived / count == pytest.approx(1 - level, abs=0.015)
-    for field in range(5):
-        assert hidden[field] / count == pytest.approx(-level * math.log(level), abs=0.015)
+    for key in range(256):
+        uniforms = [indexed_uniform(3, key, slot=0, sample=f, channel=44) for f in range(5)]
+        # Probe both sides of each keyed level so even an intrapair shift that
+        # preserves the number of reveals at one particular threshold fails.
+        for u in uniforms:
+            for cut in (u - 0.5 / 2**24, u + 0.5 / 2**24):
+                drawn = forward_survivors([1], [lifetime], lifetime * cut, 3, key)[0].revealed
+                assert drawn[0] == (uniforms[0] >= cut)
+                for start in (1, 3):
+                    pair = drawn[start:start + 2]
+                    assert pair[0] or not pair[1]
+                    assert sum(pair) == sum(v >= cut for v in uniforms[start:start + 2])
+    level = 0.3
     assert not forward_survivors([1], [0.2], level, 3, 0)
 
 
@@ -289,22 +284,22 @@ class KeepReplay(nn.Module):
 
     def forward(self):
         parts = replay_keep_loss(self.network, self.trajectories)
-        return torch.stack([parts["keep_fields"], parts["keep_sets"], parts["keep"]])
+        return torch.stack([parts["keep_units"], parts["keep_sets"], parts["keep"]])
 
 
 def keep_record(slots, seed):
     generator = torch.Generator().manual_seed(seed)
     count = len(slots)
-    prefixes = torch.zeros(count, 5, 5, dtype=torch.bool)
-    prefixes[:, 0, 1] = True  # ranked: field 1, then field 0; later prefixes repeat the whole offered set
+    prefixes = torch.zeros(count, 3, 3, dtype=torch.bool)
+    prefixes[:, 0, 1] = True  # ranked: subject, then relation
     prefixes[:, 1:, :2] = True
-    checked = torch.zeros(count, 5, dtype=torch.bool)
+    checked = torch.zeros(count, 3, dtype=torch.bool)
     checked[:, :2] = True
-    right = torch.zeros(count, 32, dtype=torch.double)
-    right[:, 2] = 1  # field 1 alone is right, fields 0 and 1 together are not
+    right = torch.zeros(count, 8, dtype=torch.double)
+    right[:, 2] = 1  # the subject alone is right, subject and relation together are not
     return KeepRecord(
         torch.tensor(slots), torch.randn(count, keep_input_width(1), generator=generator, dtype=torch.double),
-        torch.tensor([[0.0, 1, 0, 0, 0]] * count, dtype=torch.double), torch.tensor([[1.0, 1, 0, 0, 0]] * count, dtype=torch.double),
+        torch.tensor([[0.0, 1, 0]] * count, dtype=torch.double), torch.tensor([[1.0, 1, 0]] * count, dtype=torch.double),
         right, prefixes, checked, labelled=2 * count, has_sets=True)
 
 
@@ -321,11 +316,11 @@ def test_keep_field_and_set_losses_replay_slot_states_with_correct_gradients():
     assert parts["keep_labelled"] == 6 * 2
     # Trajectories never share a state: each alone gives its own part of the sums.
     alone = [replay_keep_loss(network, [calls]) for calls in trajectories[:2]]
-    for name in ("keep_fields", "keep_sets", "keep"):
+    for name in ("keep_units", "keep_sets", "keep"):
         torch.testing.assert_close(parts[name], alone[0][name] + alone[1][name])
     # A slot's second read starts from the state its first read left, not from the initial vector.
-    assert not torch.allclose(replay_keep_loss(network, [trajectories[0][1:]])["keep_fields"],
-                              alone[0]["keep_fields"] - replay_keep_loss(network, [trajectories[0][:1]])["keep_fields"],
+    assert not torch.allclose(replay_keep_loss(network, [trajectories[0][1:]])["keep_units"],
+                              alone[0]["keep_units"] - replay_keep_loss(network, [trajectories[0][:1]])["keep_units"],
                               rtol=1e-12, atol=1e-12)
     assert replay_keep_loss(network, [[]])["keep_labelled"] == 0
     replay = KeepReplay(network, trajectories)
@@ -351,7 +346,7 @@ def test_keep_field_labels_without_a_checked_set_do_not_step_the_set_head():
     parameter = network.set_check_output.weight
     before = parameter.detach().clone()
     step = optimizer.state[parameter]["step"].clone()
-    known = torch.tensor([[0., 1., 0., 0., 0.]], dtype=record.known.dtype)
+    known = torch.tensor([[0., 1., 0.]], dtype=record.known.dtype)
     field_only = replace(record, known=known, checked=torch.zeros_like(record.checked), labelled=1, has_sets=False)
     replay_keep_loss(network, [[field_only]])["keep"].backward()
     assert network.decision_output.weight.grad is not None
@@ -364,18 +359,23 @@ def test_keep_labels_read_the_state_and_the_facts_not_the_decision():
     gold = GoldFact(1, ((2, 3), (4, 5)), ((6, 7),))
     held = [[None] * 5, [1, 2, 3, None, None], [None] * 5]
     inputs = torch.zeros(3, keep_input_width(1))
-    prefixes = torch.zeros(3, 5, 5, dtype=torch.bool)
-    checked = torch.zeros(3, 5, dtype=torch.bool)
+    prefixes = torch.zeros(3, 3, 3, dtype=torch.bool)
+    prefixes[0] = torch.tensor([[False, True, False], [False, True, True], [True, True, True]])
+    checked = torch.zeros(3, 3, dtype=torch.bool)
+    checked[0] = True
     record = label_call(
         slots=torch.tensor([0, 1, 2]), inputs=inputs, held=held,
         drawn=[[1, 2, 5, 6, 7], [1, 2, 3, 6, 9], [0, 9, 9, 9, 9]],
-        alone=[[-1.0, -2.0, -3.0, -4.0, -5.0], [None, None, None, -1.0, -1.0], [-0.5, None, None, None, None]],
+        alone=[[-1.0, -3.0, -5.0], [None, None, -1.0], [-0.5, None, None]],
         prefixes=prefixes, checked=checked,
         facts=[gold], no_relation=0)
-    # Slot 0: start and end come from different aliases, so the largest right set leaves one of them out.
-    assert record.labels[0].tolist() == [1, 1, 0, 1, 1] and record.known[0].tolist() == [1] * 5
-    assert record.right[0, 0b11011] == 1 and record.right[0, 0b11111] == 0
-    # Slot 1: the drawn object start is right, the drawn object end is not.
-    assert record.labels[1].tolist() == [0, 0, 0, 1, 0] and record.known[1].tolist() == [0, 0, 0, 1, 1]
-    # Slot 2 drew EMPTY: right, because the fact still fits on another open slot.
-    assert record.labels[2].tolist() == [1, 0, 0, 0, 0] and record.right[2].all()
+    # A full pair cannot earn credit for matching just one endpoint or mixing aliases.
+    assert record.labels[0].tolist() == [1, 0, 1] and record.known[0].tolist() == [1] * 3
+    assert record.right[0, 0b101] == 1 and record.right[0, 0b111] == 0
+    assert record.labels[1].tolist() == [0, 0, 0] and record.known[1].tolist() == [0, 0, 1]
+    assert record.labels[2].tolist() == [1, 0, 0] and record.right[2].all()
+    model = KeepNetwork(1, width=2, digest=2, scalar_width=2)
+    loss = replay_keep_loss(model, [[record]])
+    assert loss["keep_labelled"] == 5
+    assert float(loss["keep_units"].detach()) == pytest.approx(5 * math.log(2))
+    assert float(loss["keep_sets"].detach()) == pytest.approx(3 * math.log(2))

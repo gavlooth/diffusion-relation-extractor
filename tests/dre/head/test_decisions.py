@@ -16,7 +16,7 @@ from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentC
                             count_scalars, state_measures)
 from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, keep_input_width,
                            keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
-                           keep_target, marginal_summaries, others_mean,
+                           keep_target, marginal_summaries, migrate_keep_tensors, others_mean,
                            right_together, set_loss, slots_that_can_close)
 from dre.head.rules import OpeningDecision, accepts_retry, slot_birth_plan
 from dre.testing.gradients import assert_gradients
@@ -52,7 +52,7 @@ def test_keep_network_and_all_its_parameters_have_correct_gradients():
         previous = torch.cat((params["initial"][None], previous[1:]), 0)
         step = functional_call(model, params, (inputs, previous, groups))
         # Exercise the set-check parameters through the normal forward contract too.
-        features = torch.cat((step.decided, inputs.new_tensor([[1, 0, 0, 0, 0], [1, 1, 0, 0, 0]])), -1)
+        features = torch.cat((step.decided, inputs.new_tensor([[1, 0, 0], [1, 1, 0]])), -1)
         from torch.nn import functional as f
         for name in ("set_check_first", "set_check_second"):
             features = f.gelu(f.linear(features, params[name + ".weight"], params[name + ".bias"]))
@@ -69,32 +69,31 @@ def test_keep_network_and_all_its_parameters_have_correct_gradients():
 def test_keep_search_equals_exhaustive_ranked_group_search():
     torch.manual_seed(11)
     model = KeepNetwork(2, width=3, digest=4, scalar_width=2)
-    logits = torch.randn(32, 5)
+    logits = torch.randn(8, 3)
     logits[0] = 0
-    logits[31] = torch.tensor([2., 2., -0., 1., 1.])
-    logits[30, 1] = -torch.inf
-    offered = torch.tensor([[bool(mask >> f & 1) for f in range(5)] for mask in range(32)])
-    step = KeepStep(logits, torch.zeros(32, 3), torch.randn(32, 3))
+    logits[7] = torch.tensor([2., 2., -0.])
+    logits[6, 1] = -torch.inf
+    offered = torch.tensor([[bool(mask >> f & 1) for f in range(3)] for mask in range(8)])
+    step = KeepStep(logits, torch.zeros(8, 3), torch.randn(8, 3))
     with torch.no_grad():
         model.set_check_output.weight.normal_(0, 1)
-    all_masks = torch.tensor([[bool(mask >> f & 1) for f in range(5)] for mask in range(32)])
-    rows = torch.arange(32).repeat_interleave(32)
-    table = model.check_sets(step, rows, all_masks.repeat(32, 1)).reshape(32, 32).detach()
+    masks = torch.arange(8).repeat_interleave(8)
+    table = model.check_sets(step, masks, offered.repeat(8, 1)).reshape(8, 8).detach()
     read = model.read_call(step, offered)
-    for mask in range(32):
-        order = sorted((f for f in range(5) if mask >> f & 1), key=lambda f: (-float(logits[mask, f]), f))
+    for mask in range(8):
+        order = sorted((f for f in range(3) if mask >> f & 1), key=lambda f: (-float(logits[mask, f]), f))
         feasible = [0]
         if len(order) == 1:
             feasible += [mask] if logits[mask, order[0]] > 0 else []
         else:
-            for candidate in range(1, 32):
+            for candidate in range(1, 8):
                 k = candidate.bit_count()
                 if candidate != sum(1 << f for f in order[:k]) or k > len(order):
                     continue
                 if all(logits[mask, order[j]] > 0 and table[mask, sum(1 << f for f in order[:j+1])] > 0 for j in range(k)):
                     feasible.append(candidate)
         expected = max(feasible, key=int.bit_count)
-        assert int((read.kept[mask] * (1 << torch.arange(5))).sum()) == expected
+        assert int((read.kept[mask] * (1 << torch.arange(3))).sum()) == expected
 
 
 def test_count_law_is_normalized_and_has_exact_legal_support():
@@ -143,10 +142,15 @@ def test_documents_do_not_influence_each_others_keep_or_count_laws():
 def test_keep_labels_preserve_joint_aliases_and_distinct_fact_coverage():
     fact = GoldFact(1, ((2, 3), (4, 5)), ((6, 7),))
     drawn, held = (1, 2, 5, 6, 7), [None] * 5
-    right = right_together(held, drawn, [fact], 31)
-    assert not right >> 31 & 1  # start and end from different aliases are not a pair
-    mask, tied = keep_target(right, [-1., -2., -3., -4., -5.])
-    assert mask == 27 and tied
+    right = right_together(held, drawn, [fact], 7)
+    assert not right >> 7 & 1  # start and end from different aliases are not a pair
+    mask, tied = keep_target(right, [-1., -2., -3.])
+    assert mask == 5 and not tied
+    # A different fact can support the entire subject but not this relation.
+    # Among the two equal-size sets, the role's whole-event log mass wins.
+    other = replace(fact, label=2, subjects=((2, 5),))
+    right = right_together(held, drawn, [fact, other], 7)
+    assert keep_target(right, [-4., -2., -1.]) == (6, True)
     held = [[None] * 5, [1, 2, 3, 6, 7], [0, None, None, None, None]]
     can_close, fits = slots_that_can_close(held, [fact], 0)
     assert fits and can_close == [True, True, False]
@@ -172,11 +176,13 @@ def test_keep_labels_equal_exhaustive_search_on_random_states():
         assert can_close == [facts_fit and values[0] != 0 and fits_without(held, facts, slot)
                              for slot, values in enumerate(held)]
         values, drawn = held[0], [rng.randrange(3) for _ in range(5)]
-        hidden = sum(1 << f for f in range(5) if values[f] is None)
+        field_units = (0, 1, 1, 2, 2)
+        hidden = sum({1 << unit for unit, held_value in zip(field_units, values) if held_value is None})
         right = right_together(values, drawn, facts, hidden)
-        for mask in range(32):
+        for mask in range(8):
             if not mask & ~hidden:
-                shown = [drawn[f] if mask >> f & 1 else values[f] for f in range(5)]
+                shown = [draw if held_value is None and mask >> unit & 1 else held_value
+                         for held_value, draw, unit in zip(values, drawn, field_units)]
                 assert bool(right >> mask & 1) == any(fact.agrees(shown) for fact in facts)
 
 
@@ -188,9 +194,28 @@ def test_keep_loss_derivative_at_zero_and_weighted_set_loss():
     assert keep_loss_term(1000, False) == 1000
     assert keep_loss_term(-1000, True) == 1000
     model = KeepNetwork(2, width=3, digest=4, scalar_width=2)
-    read = model.read_call(model(torch.randn(1, keep_input_width(2)), model.initial[None], torch.tensor([0])), torch.ones(1, 5, dtype=torch.bool))
-    loss = set_loss(read, torch.ones(1, 32, dtype=torch.bool))
-    assert float(loss.detach()) == pytest.approx(5 * math.log(2))
+    read = model.read_call(model(torch.randn(1, keep_input_width(2)), model.initial[None], torch.tensor([0])), torch.ones(1, 3, dtype=torch.bool))
+    loss = set_loss(read, torch.ones(1, 8, dtype=torch.bool))
+    assert float(loss.detach()) == pytest.approx(3 * math.log(2))
+
+
+def test_keep_tensor_migration_preserves_relation_and_start_logits_and_full_pair_set_checks():
+    rng = torch.Generator().manual_seed(7)
+    old = {f"keep.{name}": torch.randn(shape, dtype=torch.double, generator=rng) for name, shape in
+           [("decision_output.weight", (5, 3)), ("decision_output.bias", (5,)), ("set_check_first.weight", (3, 8))]}
+    tensors = migrate_keep_tensors(old, "keep.")
+    state = torch.randn(8, 3, dtype=torch.double, generator=rng)
+    units = (torch.arange(8)[:, None] >> torch.arange(3) & 1).double()
+
+    def linear(inputs, source, name, bias=None):
+        return torch.nn.functional.linear(inputs, source[f"keep.{name}.weight"], bias)
+
+    old_logits = linear(state, old, "decision_output", old["keep.decision_output.bias"])
+    new_logits = linear(state, tensors, "decision_output", tensors["keep.decision_output.bias"])
+    torch.testing.assert_close(new_logits, old_logits[:, [0, 1, 3]])
+    torch.testing.assert_close(
+        linear(torch.cat((state, units), -1), tensors, "set_check_first"),
+        linear(torch.cat((state, units[:, [0, 1, 1, 2, 2]]), -1), old, "set_check_first"))
 
 
 def test_feature_transforms_and_executed_newborn_interval():
@@ -198,7 +223,8 @@ def test_feature_transforms_and_executed_newborn_interval():
         offered=torch.tensor([[True, False, True, False, False]]),
         logits=torch.tensor([[-math.inf, 0., -2., 0., 0.]]), previous=torch.zeros(1, 5), empty=torch.tensor([False]),
         lengths=torch.tensor([[2, 3]]), distance=torch.tensor([4]), level=torch.tensor([math.log(3)]),
-        duplicates=torch.tensor([2]), joint=torch.tensor([-4.]), has_joint=torch.tensor([True]))
+        duplicates=torch.tensor([2]), joint=torch.tensor([-4.]), has_joint=torch.tensor([True]),
+        unit_log_sum=torch.tensor([-math.inf]))
     assert before.shape == (1, 27) and after.shape == (1, 11)
     assert keep_input_hidden(keep_input_width(7)) == 7 and keep_level_column(7) == 72
     assert after[0, 0] == pytest.approx(math.log(3))
@@ -285,7 +311,7 @@ def test_gpu_cost_256_slots_eight_documents(capsys):
             start.record()
             if name == "keep":
                 step = keep(x, previous, groups)
-                read = keep.read_call(step, torch.ones(8*slots, 5, dtype=torch.bool, device=device))
+                read = keep.read_call(step, torch.ones(8*slots, 3, dtype=torch.bool, device=device))
                 loss = keep_loss(step.logits, torch.ones_like(step.logits), torch.ones_like(step.logits)) + step.state.square().mean() + read.set_logits.square().mean()
             else:
                 pooled = torch.cat((count.pool(source, valid), count.pool(source, valid, slots=True), source.new_zeros(8, 4)), -1)

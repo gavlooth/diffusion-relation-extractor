@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import torch
 
-from dre.head.keep import keep_loss, keep_target, right_together, slots_that_can_close
+from dre.head.keep import KEEP_UNITS, keep_loss, keep_target, right_together, slots_that_can_close
 
 
 @dataclass
@@ -18,11 +18,11 @@ class KeepRecord:
 
     slots: torch.Tensor  # [N] creation indices of the slots read, increasing
     inputs: torch.Tensor  # [N, keep_input_width]
-    labels: torch.Tensor  # [N, 5] 1 where the field's label says right
-    known: torch.Tensor  # [N, 5] 1 where the field was offered
-    right: torch.Tensor  # [N, 32] 1 where the field mask is right together
-    prefixes: torch.Tensor  # [N, 5, 5] bool, the offered fields' ranked prefixes on the call
-    checked: torch.Tensor  # [N, 5] bool, the prefixes that are set examples
+    labels: torch.Tensor  # [N, 3] 1 where the unit's label says right
+    known: torch.Tensor  # [N, 3] 1 where the unit was offered
+    right: torch.Tensor  # [N, 8] 1 where the unit mask is right together
+    prefixes: torch.Tensor  # [N, 3, 3] bool, the offered units' ranked prefixes on the call
+    checked: torch.Tensor  # [N, 3] bool, the prefixes that are set examples
     labelled: int
     has_sets: bool
 
@@ -38,22 +38,22 @@ def label_call(*, slots, inputs, held, drawn, alone, prefixes, checked, facts, n
     labels, known, right_sets = [], [], []
     labelled, has_sets = 0, False
     for slot, values, logs in zip(slots.tolist(), drawn, alone, strict=True):
-        offered = sum(1 << field for field, value in enumerate(logs) if value is not None)
+        offered = sum(1 << unit for unit, value in enumerate(logs) if value is not None)
         count = offered.bit_count()
         labelled += count
         has_sets |= count > 1
         if offered == 0:
             right, target = 0, 0
         elif values[0] == no_relation:
-            # Every set of the offered fields takes the slot's one EMPTY label.
-            right = (1 << 32) - 1 if can_close[slot] else 0
+            # Every set of the offered units takes the slot's one EMPTY label.
+            right = (1 << (1 << KEEP_UNITS)) - 1 if can_close[slot] else 0
             target = offered if can_close[slot] else 0
         else:
             right = right_together(held[slot], values, facts, offered)
             target, _ = keep_target(right, logs)
-        labels.append([target >> field & 1 for field in range(5)])
-        known.append([offered >> field & 1 for field in range(5)])
-        right_sets.append([right >> mask & 1 for mask in range(32)])
+        labels.append([target >> unit & 1 for unit in range(KEEP_UNITS)])
+        known.append([offered >> unit & 1 for unit in range(KEEP_UNITS)])
+        right_sets.append([right >> mask & 1 for mask in range(1 << KEEP_UNITS)])
 
     def tensor(rows):
         return torch.tensor(rows, device=inputs.device, dtype=inputs.dtype).reshape(len(slots), -1)
@@ -63,7 +63,7 @@ def label_call(*, slots, inputs, held, drawn, alone, prefixes, checked, facts, n
 
 
 def replay_keep_loss(network, trajectories):
-    """The field and set losses of whole trajectories (`loss_of`).
+    """The unit and set losses of whole trajectories (`loss_of`).
 
     Every trajectory is replayed call by call, all of them together by call: a slot's state starts
     at the network's learned initial vector, a call's slots read the states from before it and
@@ -76,14 +76,14 @@ def replay_keep_loss(network, trajectories):
     labels = [sum(record.labelled for record in calls) for calls in trajectories]
     labelled = sum(labels)
     if labelled == 0:
-        return {"keep_fields": zero, "keep_sets": zero, "keep": zero, "keep_labelled": 0}
+        return {"keep_units": zero, "keep_sets": zero, "keep": zero, "keep_labelled": 0}
     first, total = [], 0
     for calls in trajectories:
         first.append(total)
         total += max(int(record.slots.max()) + 1 for record in calls)
     states = network.initial.unsqueeze(0).expand(total, -1)
-    fields = sets = mean = zero
-    bits = 1 << torch.arange(5, device=states.device)
+    units = sets = mean = zero
+    bits = 1 << torch.arange(KEEP_UNITS, device=states.device)
     for call in range(max(len(calls) for calls in trajectories)):
         present = [(position, calls[call]) for position, calls in enumerate(trajectories) if call < len(calls)]
         at = torch.cat([record.slots + first[position] for position, record in present])
@@ -94,12 +94,13 @@ def replay_keep_loss(network, trajectories):
 
         read = network(joined("inputs"), states[at], groups)
         known = joined("known")
-        fields = fields + keep_loss(read.logits, joined("labels"), known)
+        labels_here = joined("labels")
+        units = units + keep_loss(read.logits, labels_here, known)
         divisor = torch.cat([known.new_full((len(record.slots), 1), max(labels[position], 1))
                              for position, record in present])
-        mean = mean + keep_loss(read.logits, joined("labels"), known / divisor)
-        # A checked set comes from a slot with multiple offered fields. The
-        # field-only calls still advance the memory for later labels.
+        mean = mean + keep_loss(read.logits, labels_here, known / divisor)
+        # A checked set comes from a slot with multiple offered units. The
+        # single-unit calls still advance the memory for later labels.
         if any(record.has_sets for _, record in present):
             prefixes, checked = joined("prefixes"), joined("checked")
             rows = torch.arange(len(at), device=states.device).repeat_interleave(prefixes.shape[1])
@@ -109,5 +110,5 @@ def replay_keep_loss(network, trajectories):
             sets = sets + keep_loss(logits, targets, weights)
             mean = mean + keep_loss(logits, targets, weights / divisor)
         states = states.index_copy(0, at, read.state)
-    return {"keep_fields": fields, "keep_sets": sets,
+    return {"keep_units": units, "keep_sets": sets,
             "keep": mean, "keep_labelled": labelled}
