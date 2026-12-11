@@ -8,8 +8,10 @@ step passed to the objective and schedule; validation labels the checkpoint by i
 `--migrate-from PLAN.json` starts a new output directory from a Python checkpoint of an older
 architecture. The plan names the `checkpoint` (relative to the plan file or absolute), maps
 `retained` parameter names from old to new, and lists `retired` old and `fresh` new names.
-Fresh parameters keep their Rust warm-start or overlay values. The absolute step, loader and
-seed carry over; both optimisers and PyTorch random streams reset with the plan's `reset_reason`.
+Fresh parameters keep their Rust warm-start or overlay values and start with no AdamW history;
+the plan's `reset_reason` explains the retired and fresh entries. Retained AdamW moments and
+step clocks, the absolute step, loader, seed and random streams carry over. If the loss changed,
+`pending_circuit_reset_reason` explains why unfinished circuit flow cannot carry over.
 """
 
 import argparse
@@ -29,6 +31,7 @@ from dre.data.packing import PackingLimits
 from dre.data.tokenizer import Tokenizer, check_tokenizer
 from dre.model import RelationExtractor
 from dre.train.negatives import CheckedNegatives
+from dre.train.optimizer import INTRINSIC_PARAMETERS, migrate_adamw
 from dre.train.update import Trainer
 from dre.train.validation import (ValidationSchedule, check_validation_resume, validate, validation_cohorts,
                                   validation_identity)
@@ -77,10 +80,11 @@ def remove_old_validation_options(options):
         options.pop(key, None)
 
 
-def migrate(model, old, overlays, initialized, resume_state, plan):
-    """Copy only explicitly retained tensors; no parameter is classified by its shape."""
+def migrate(trainer, old, overlays, initialized, plan):
+    """Migrate weights and optimiser histories using the explicitly retained names."""
     from dre.extract.run import load_overlays
 
+    model = trainer.model
     old_parameters = old["model"]
     parameters = dict(model.named_parameters())
     kept = plan["retained"]
@@ -92,20 +96,35 @@ def migrate(model, old, overlays, initialized, resume_state, plan):
         raise ValueError("migration inventory must classify every old and new parameter exactly once")
     reason = plan["reset_reason"].strip()
     if not reason:
-        raise ValueError("migration must record why both optimisers and the random streams reset")
+        raise ValueError("migration must record why parameters are retired or fresh")
     for source, target in kept.items():
         if old_parameters[source].shape != parameters[target].shape:
             raise ValueError(f"migration inventory maps tensors of different shapes: {source} -> {target}")
+        if old_parameters[source].dtype != parameters[target].dtype:
+            raise ValueError(f"migration inventory maps tensors of different dtypes: {source} -> {target}")
+    pending_reason = plan.get("pending_circuit_reset_reason")
+    if pending_reason is not None and not pending_reason.strip():
+        raise ValueError("migration must record why unfinished circuit flow is reset")
     loaded = load_overlays(model, overlays, fresh.intersection(initialized))
     with torch.no_grad():
         for source, target in kept.items():
             parameters[target].copy_(old_parameters[source])
+    adamw = migrate_adamw(model, trainer.neural, old, kept, retired, fresh)
+    if all(kept.get(name) == name for name in INTRINSIC_PARAMETERS):
+        circuit = old["circuit_optimizer"]
+        if pending_reason is not None:
+            circuit = dict(circuit, pending=None)
+        trainer.restore_circuit(circuit)
+        circuit_report = dict(completed="retained", pending="reset" if pending_reason is not None else "retained")
+        if pending_reason is not None:
+            circuit_report["reason"] = pending_reason
+    else:
+        circuit_report = dict(completed="reset", pending="reset", reason="the intrinsic circuit parameters changed")
+    trainer.restore_rng(old)
     migration = dict(retained=kept, retired=sorted(retired), fresh=sorted(fresh), overlays=loaded,
-                     reset=["adamw", "circuit", "torch_rng", "cuda_rng"], reset_reason=reason,
-                     source_step=old["next_step"])
+                     adamw=adamw, circuit=circuit_report, reset_reason=reason, source_step=old["next_step"])
     print(json.dumps(dict(kind="migration", **migration), separators=(",", ":")), flush=True)
-    return dict(resume_state, next_step=old["next_step"], rng_seed=old["seed"], loader=old["loader"],
-                migration=migration)
+    return migration
 
 
 def train(args, stopped):
@@ -151,16 +170,21 @@ def train(args, stopped):
     model = RelationExtractor(config).to(device)
     if not resuming:
         report = model.load_rust(args.weights)
-        if old is not None:
-            state = migrate(model, old, args.overlay, report.initialized, state, plan)
-            del old
+    next_step = state["next_step"] if old is None else old["next_step"]
     migration = state.get("migration")
     preparer = DocumentPreparer(tokenizer, labels, config["train"]["max_document_tokens"], trusted)
     checked = options.get("checked_training_negatives")
     negatives = None if checked is None else CheckedNegatives(checked["path"], checked["sha256"], config)
     trainer = Trainer(model, tokenizer, options, PackingLimits(**state["packing"]), state["total_steps"],
-                      state["next_step"], seed, negatives, profile=options["profile_phase_sync"])
-    loader_state = trainer.restore(state) if resuming else state["loader"]
+                      next_step, seed, negatives, profile=options["profile_phase_sync"])
+    if resuming:
+        loader_state = trainer.restore(state)
+    elif old is not None:
+        migration = migrate(trainer, old, args.overlay, report.initialized, plan)
+        loader_state = old["loader"]
+        del old
+    else:
+        loader_state = state["loader"]
     if loader_state["labels"] != config["ontology"]["labels"]:
         raise ValueError("loader label order differs from the model config")
     del state
