@@ -835,7 +835,7 @@ def run(options) -> tuple[dict, dict]:
     started = time.perf_counter()
     if options.overlay and (options.checkpoint or options.recorded_input):
         raise ValueError("--overlay requires a frozen Rust snapshot")
-    overlays, interactions = [], None
+    overlays, retries = [], None
     if options.checkpoint:
         if options.weights or options.recorded_input or not options.tokenizer:
             raise ValueError("--checkpoint needs --tokenizer and cannot be combined with --weights or --recorded-input")
@@ -905,7 +905,7 @@ def run(options) -> tuple[dict, dict]:
         from dre.extract.engine import Extractor
         from dre.model import RelationExtractor
         from dre.train.diagnostics import gold_log_probabilities
-        from dre.head.rules import RetryInteractions
+        from dre.head.rules import RetryCounts
 
         torch.set_num_threads(options.threads)
         if torch.device(options.device).type == "cuda" and options.memory_fraction is not None:
@@ -938,8 +938,8 @@ def run(options) -> tuple[dict, dict]:
                                                packing.get("max_padded_tokens", model.encoder.max_tokens))
         if "max_padded_slots" in packing:
             engine_options["max_padded_slots"] = packing["max_padded_slots"]
-        interactions = RetryInteractions()
-        engine = Extractor(model, tokenizer, engine_options, retry_observer=interactions)
+        retries = RetryCounts()
+        engine = Extractor(model, tokenizer, engine_options, retry_observer=retries)
         cuda = torch.device(options.device).type == "cuda"
         for mode in ("proposed_entities",) if options.modes == "proposed" else ("provided_entities", "proposed_entities"):
             mode_started, documents, losses, failures = time.perf_counter(), [], [], []
@@ -1001,7 +1001,7 @@ def run(options) -> tuple[dict, dict]:
     evaluator = evaluator_sha256()
     report = dict(
         version=3, bundle=str(options.bundle or options.checkpoint), manifest=manifest, evaluator_sha256=evaluator, model_sha256=model_sha256,
-        overlays=overlays, retry_interactions=None if interactions is None else interactions.report,
+        overlays=overlays, retries=None if retries is None else retries.report,
         posterior_policy_sha256=None,
         candidate_selection_policy="final_committed_documents_pooled_over_trajectories_exact_expected_f1_maximiser_v9"
                                    "_representative_spans_earliest_in_source",

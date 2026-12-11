@@ -183,6 +183,66 @@ def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch)
     assert observed == [[[[True, False, True]]]]
 
 
+def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_peers(monkeypatch):
+    from dre.head.count import DocumentCountKey
+    from dre.train import objective
+
+    found = model().double().eval()
+    target, short, long = [document(text) for text in ("abcd", "efgh", "ijklmnop")]
+    relations = torch.randn(3, 4, dtype=torch.float64)
+    keys = {doc.record["id"]: index for index, doc in enumerate((target, short, long), 11)}
+    original_prepare = objective.ReverseProcess.prepare_call
+    original_refine = objective.ReverseProcess.refine
+    history = []
+
+    def prepare(process):
+        pre = original_prepare(process)
+        births = [replace(birth, last=False, newborn_count=int(count < 2))
+                  for birth, count in zip(pre.births, process.counts, strict=True)]
+        return replace(pre, births=births)
+
+    def refine(process, *args):
+        results = original_refine(process, *args)
+        history.extend((result.drawn, result.committed, result.accepted_revisions)
+                       for key, result in zip(process.seeds, results, strict=True)
+                       if key == keys["abcd"] and result is not None)
+        return results
+
+    monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
+    monkeypatch.setattr(objective.ReverseProcess, "refine", refine)
+
+    @torch.no_grad()
+    def run(documents):
+        history.clear()
+        rows = len(documents)
+        encoded, _, _, offsets, boundaries = encode_microbatch(
+            found, documents, Microbatch(tuple((row,) for row in range(rows)), 8 * rows, 3, False),
+            relations, 0, lambda _: nullcontext())
+        process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)] * rows,
+            [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
+        gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
+        draws = [SimpleNamespace(own=True, level=0. if doc is long else .99, lifetimes=(.9,))
+                 for doc in documents]
+        objective.own_rollout(process, draws, documents, gold, process.max_calls)
+        row = documents.index(target)
+        assert process.calls[row] == 1
+        if long in documents:
+            assert process.calls[documents.index(long)] == 3
+        values = process.state.values[row, :process.counts[row]].tolist()
+        stream = process.generators[row].get_state()
+        process.done = [False] * rows  # Start the attached call from the parked states.
+        prep = process.prepare_call()
+        clocks, stops = objective.clock_stop_targets(process, prep, gold, draws, documents)
+        assert clocks[row] is not None and stops[row] is not None
+        return stream, (values, clocks[row], stops[row], list(history))
+
+    alone, reference = run([target])
+    for docs in ([target, short], [long, target]):
+        stream, result = run(docs)
+        assert torch.equal(stream, alone)
+        assert result == reference
+
+
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
     from dre.head.count import CountRecord, count_target
     from dre.train import objective
@@ -214,7 +274,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
         return replace(result, births=births)
 
     def dense(process, draws, documents, facts, max_calls):
-        """Reference: every detached call retains the original padded batch."""
+        """Reference: dense calls keep the padded batch, not the inactive draws."""
         rows = range(process.rows)
         paths = [[] for _ in rows]
         process.revision_records = []
@@ -241,7 +301,11 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
             content = process.apply_openings(prepared)
             objective._record_revision(process.revision_examples, documents, facts, process.revision_records,
                                        process.model.no_relation, rows)
+            parked = [(process.generators[row], process.generators[row].get_state())
+                      for row in rows if not exposed[row]]
             objective._record_keep(process.refine(content, prepared), documents, facts, paths, rows)
+            for generator, state in parked:
+                assert torch.equal(generator.get_state(), state)
             if process.state.soft is not None:
                 for item in fields(process.state.soft):
                     output = getattr(process.state.soft, item.name)
@@ -274,7 +338,8 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
         monkeypatch.setattr(objective, "own_rollout", capture)
         result = batch_objective(found, documents, physical, relations, options(1.), step=3, seed=19, pad_id=0)
         parameters = (relations, found.denoiser.head_norm.weight, found.count.count_readout_output.weight,
-                      found.keep.decision_output.weight, found.trajectory_stop.readout.output.weight)
+                      found.keep.decision_output.weight, found.revision.output.weight,
+                      found.trajectory_stop.readout.output.weight)
         return result, snapshot, generated, torch.autograd.grad(result.loss, parameters)
 
     monkeypatch.setattr(objective, "draw_corruption", draw)

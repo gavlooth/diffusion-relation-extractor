@@ -1,6 +1,6 @@
 """The trained two-pass reverse call, shared by extraction and own-state training.
 
-Held predictions can be revised by one learned pre-draw choice. The circuit
+One learned choice per document can revise held predictions. The circuit
 draws replacements and compares their probabilities. Hidden fields read the
 full previous circuit law through S1 soft masks (D2, D3, D5).
 """
@@ -12,13 +12,13 @@ from weakref import ref
 
 import torch
 
-from dre.circuit.draws import per_document, sample
+from dre.circuit.draws import per_document
 from dre.circuit.evidence import field_conjunction
 from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, proposal_log_probabilities, slot_queries
 from dre.head.count import CountContext
 from dre.head.keep import KEEP_UNITS, SourceSpans, keep_inputs, keep_slot_scalars, marginal_summaries
 from dre.head.revision import chosen_scopes, revision_inputs
-from dre.head.rules import OpeningDecision, conditional_log_probability, retry_held_values, slot_birth_plan
+from dre.head.rules import OpeningDecision, conditional_log_probability, retry_held_values, sample_listed, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.head.trajectory import decision_scalars
 
@@ -219,34 +219,30 @@ class ReverseProcess:
             logits = self.model.revision(examples.inputs, examples.masks)
             scopes = chosen_scopes(logits, examples.masks, examples.slots, self.rows)
             if retry_rows is not None:
-                scopes = [choices if enabled else [] for choices, enabled in zip(scopes, retry_rows, strict=True)]
+                scopes = [scope if enabled else None for scope, enabled in zip(scopes, retry_rows, strict=True)]
         else:
-            scopes = [[] for _ in range(self.rows)]
+            scopes = [None] * self.rows
         if any(scopes):
-            streams = [torch.rand(per_document(count), generator=torch.Generator().manual_seed(
-                random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
-                for count, seed, call in zip(self.counts, self.seeds, self.calls, strict=True)]
-            retry_evidence = self._evidence(frame)
-            retried = retry_held_values(frame.circuit, retry_evidence, scopes, streams, source)
+            streams = [None if scope is None else torch.rand(per_document(count),
+                generator=torch.Generator().manual_seed(random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
+                for scope, count, seed, call in zip(scopes, self.counts, self.seeds, self.calls, strict=True)]
+            retried = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams, source)
             if self.retry_observer is not None:
-                self.retry_observer(frame.circuit, retry_evidence, retried)
-            revisions = [sum(own) for own in retried.accepted]
-            attempts = torch.tensor([(row, choice.slot, accepted, *choice.fields)
-                                     for row, choices in enumerate(retried.selected)
-                                     for choice, accepted in zip(choices, retried.accepted[row], strict=True)])
-            returned = retried.drawn[attempts[:, 0], attempts[:, 1]]
-            packed = torch.cat((attempts, returned), -1).to(self.model.device)
+                self.retry_observer(retried)
+            revisions = [int(result is not None and result.accepted) for result in retried]
+            packed = torch.tensor([(row, result.scope.slot, result.accepted, *result.scope.fields,
+                                    *result.proposed, *result.returned)
+                                   for row, result in enumerate(retried) if result is not None],
+                                  device=self.model.device)
             rows, slots, accepted = packed[:, :3].unbind(1)
-            selected, returned = packed[:, 3:8].bool(), packed[:, 8:]
-            self.retry_values[rows, slots] = returned
+            selected, drawn, returned = packed[:, 3:8].bool(), packed[:, 8:13], packed[:, 13:].bool()
+            self.retry_values[rows, slots] = drawn
             self.retry_fields[rows, slots] = selected
             self.retry_accepted[rows, slots] = accepted.to(self.retry_accepted.dtype)
             if any(revisions):
-                replacement = returned.clone()
-                replacement[:, 1:].masked_fill_(replacement[:, :1] == self.model.no_relation, -1)
                 next_values = next_values.clone()
-                next_values[rows, slots] = torch.where(selected & accepted[:, None].bool(), replacement,
-                                                     next_values[rows, slots])
+                next_values[rows, slots] = torch.where(selected & accepted[:, None].bool(),
+                    drawn.masked_fill(~returned, -1), next_values[rows, slots])
         self.accepted_revisions = revisions
         soft = frame.soft_mask(prepared.laws) if prepared.laws is not None and soft_feedback is not False else None
         if soft is not None and not isinstance(soft_feedback, bool):
@@ -329,9 +325,9 @@ class ReverseProcess:
     def refine(self, frame, prepared):
         evidence = self._evidence(frame)
         pass_ = condition_pass(frame.circuit, evidence)
-        streams = [torch.rand(per_document(count), generator=generator, dtype=torch.float64).tolist()
-                   for count, generator in zip(self.counts, self.generators, strict=True)]
-        samples = sample(pass_, streams)
+        streams = [None if done else torch.rand(per_document(count), generator=generator, dtype=torch.float64).tolist()
+                   for done, count, generator in zip(self.done, self.counts, self.generators, strict=True)]
+        samples = sample_listed(pass_, streams)
         source, spans = self._source()
         width = self.state.values.shape[1]
         drawn = source.draws(samples, width, self.model.no_relation)
