@@ -2,6 +2,7 @@
 groups and schedule beside the Rust run's own records."""
 
 from contextlib import nullcontext
+from dataclasses import fields, replace
 import io
 import json
 import math
@@ -145,6 +146,113 @@ def test_a_document_contributes_the_same_loss_alone_as_packed_with_another(own):
     assert together.metrics["count_targets"][1] is None and together.metrics["empty_targets"][1] == 0
     assert together.metrics["count_targets"][0] is not None
     assert together.metrics["placed_facts"] == [min(2, together.metrics["slots"][0]), 1]
+
+
+def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
+    from dre.head.count import CountRecord, count_target
+    from dre.train import objective
+
+    found = model().double().eval()
+    documents = [document("abcdef"), document("ghij"), document("klmnopqr"), document("stuvwxyzab")]
+    physical = Microbatch(((3,), (2,), (0, 1)), 16, 3, False)
+    relations = torch.randn(3, 4, dtype=torch.float64, requires_grad=True)
+    with torch.no_grad():
+        found.revision.output.weight.zero_()
+        found.revision.output.bias.copy_(torch.tensor([-2., -1., -1., 2.]))
+    draw_original = objective.draw_corruption
+    prepare_original = objective.ReverseProcess.prepare_call
+    refine_original = objective.ReverseProcess.refine
+
+    def draw(document, alias_counts, *, occurrence, **kwargs):
+        # A forward row, a natural stop, a level stop and a row reaching the call cap.
+        original = draw_original(document, alias_counts, occurrence=occurrence,
+                                 **(kwargs | {"own_probability": float(occurrence != 3)}))
+        return replace(original, level={0: .99, 1: 0., 2: 0.}.get(occurrence, original.level))
+
+    def prepare(process):
+        result = prepare_original(process)
+        births = []
+        for birth, offsets, calls, count in zip(result.births, process.token_offsets, process.calls, process.counts,
+                                                strict=True):
+            last = (len(offsets) == 8 and calls == 1) or calls + 1 == process.max_calls
+            births.append(replace(birth, last=last, newborn_count=int(not last and count < 2)))
+        return replace(result, births=births)
+
+    def dense(process, draws, documents, facts, max_calls):
+        """Reference: every detached call retains the original padded batch."""
+        rows = range(process.rows)
+        paths = [[] for _ in rows]
+        process.revision_records = []
+        exposed = [draw.own for draw in draws]
+        while True:
+            exposed = [exposed[row] and process.calls[row] + 1 < max_calls and process.levels[row] > draws[row].level
+                       for row in rows]
+            process.done = [not use for use in exposed]
+            if not any(exposed):
+                return paths
+            before = process.state
+            prepared = process.prepare_call()
+            exposed = [use and not birth.last for use, birth in zip(exposed, prepared.births, strict=True)]
+            process.done = [not use for use in exposed]
+            for row, values in enumerate(before.values.tolist()):
+                if exposed[row]:
+                    own = [[None if value < 0 else value for value in slot] for slot in values[:process.counts[row]]]
+                    missing = len(facts[row]) - objective.covered_facts(own, facts[row], process.model.no_relation)
+                    inputs = prepared.count_inputs[row]
+                    target = count_target(missing, documents[row].fully_labelled, inputs.support())
+                    process.count_history[row].append(CountRecord.capture(inputs, target))
+            if not any(exposed):
+                return paths
+            content = process.apply_openings(prepared)
+            objective._record_revision(process.revision_examples, documents, facts, process.revision_records,
+                                       process.model.no_relation, rows)
+            objective._record_keep(process.refine(content, prepared), documents, facts, paths, rows)
+            if process.state.soft is not None:
+                for item in fields(process.state.soft):
+                    output = getattr(process.state.soft, item.name)
+                    for row in rows:
+                        if not exposed[row]:
+                            output[row].fill_(objective._soft_fill(item.name))
+                            if before.soft is not None:
+                                previous = getattr(before.soft, item.name)
+                                output[row, :previous.shape[1]] = previous[row]
+
+    def run(rollout):
+        snapshot, generated = [], []
+
+        def refine(process, *args):
+            results = refine_original(process, *args)
+            generated.extend((key, result.call, result.drawn, result.committed, result.accepted_revisions)
+                             for key, result in zip(process.seeds, results, strict=True) if result is not None)
+            return results
+
+        def capture(process, *args):
+            with monkeypatch.context() as detached:
+                detached.setattr(objective.ReverseProcess, "refine", refine)
+                paths = rollout(process, *args)
+            state = process.state
+            snapshot.extend((state.values.clone(), state.supplied.clone()))
+            snapshot.extend(getattr(state.soft, item.name).clone() for item in fields(state.soft))
+            snapshot.extend(generator.get_state() for generator in process.generators)
+            return paths
+
+        monkeypatch.setattr(objective, "own_rollout", capture)
+        result = batch_objective(found, documents, physical, relations, options(1.), step=3, seed=19, pad_id=0)
+        parameters = (relations, found.denoiser.head_norm.weight, found.count.count_readout_output.weight,
+                      found.keep.decision_output.weight, found.trajectory_stop.readout.output.weight)
+        return result, snapshot, generated, torch.autograd.grad(result.loss, parameters)
+
+    monkeypatch.setattr(objective, "draw_corruption", draw)
+    monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
+    actual, states, draws, gradients = run(objective.own_rollout)
+    expected, reference_states, reference_draws, reference_gradients = run(dense)
+    assert actual.metrics["exposure_calls"] == expected.metrics["exposure_calls"] == [0, 1, 1, 3]
+    assert draws == reference_draws
+    for left, right in zip(states, reference_states, strict=True):
+        torch.testing.assert_close(left, right, rtol=1e-8, atol=1e-10)
+    torch.testing.assert_close(actual.loss, expected.loss, rtol=1e-8, atol=1e-10)
+    for left, right in zip(gradients, reference_gradients, strict=True):
+        torch.testing.assert_close(left, right, rtol=1e-8, atol=1e-10)
 
 
 def test_an_unlabelled_fact_of_a_partly_labelled_document_adds_no_loss_and_no_slot_target():
