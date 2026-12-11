@@ -195,6 +195,7 @@ def _rollout_rows(process, rows, index):
                            for item in fields(old.soft)})
     result.state = FieldState(take(old.values), take(old.supplied), soft)
     result.slots = SlotLayout.from_counts(result.counts, result.encoded.layout)
+    result.legal = result._legal()
     for name in _ROLLOUT_SLOT_TENSORS:
         setattr(result, name, take(getattr(process, name)))
     result.document_memory = process.document_memory.index_select(0, index)
