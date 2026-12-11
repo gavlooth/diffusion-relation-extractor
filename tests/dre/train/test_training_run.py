@@ -28,11 +28,13 @@ def training(tmp_path, monkeypatch):
 
     monkeypatch.setattr(run, "RelationExtractor", small_model)
     monkeypatch.setattr(run, "Tokenizer", lambda path: Tokenizer())
+    monkeypatch.setattr(run, "validate", lambda args, options, checkpoint, step, cohort, manifest, stopped:
+                        dict(step=step, cohort=cohort, seconds=100))
     found = model()
     found.config["train"]["max_document_tokens"] = found.encoder.max_tokens
     found.config["output_schemas"][0]["label_mapping"]["redocred:related"] = "related"
     training = trainer(found, own=0)
-    training.options.update(accumulation=2, checkpoint_steps=None, checkpoint_minutes=30, eval_interval=100,
+    training.options.update(accumulation=2, checkpoint_steps=None, checkpoint_minutes=30,
                             steps=training.step + 2, profile_phase_sync=False)
     corpus = tmp_path / "prepared"
     shard = corpus / "redocred/en/train.jsonl"
@@ -52,7 +54,9 @@ def training(tmp_path, monkeypatch):
     config, options, start = [tmp_path / name for name in ("config.json", "options.json", "start.pt")]
     config.write_text(json.dumps(found.config))
     options.write_text(json.dumps(training.options))
-    torch.save(training.snapshot(loader), start)
+    snapshot = training.snapshot(loader)
+    snapshot["options"] = dict(snapshot["options"], eval_interval=100, validation_per_shard=2)
+    torch.save(snapshot, start)
 
     def args(output, device="cpu"):
         if not output.exists():
@@ -71,6 +75,7 @@ def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, d
     run.main(training(full, device))
     args = training(split, device)
     run.main([*args, "--stop-at-step", "13"])
+    assert not (split / "validation.jsonl").exists()
     run.main(args)
     continued = rows(split / "metrics.jsonl")
     assert [(row["step"], row["documents"], row["dropped_documents"]) for row in continued] == [(12, 2, 0), (13, 2, 0)]
@@ -81,6 +86,9 @@ def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, d
         assert left["learning_rates"] == right["learning_rates"]
     snapshot = torch.load(split / "latest.pt", weights_only=False, map_location="cpu")
     assert snapshot["next_step"] == 14 and snapshot["loader"]["emitted_documents"] == 4
+    assert not {"eval_interval", "validation_per_shard"} & snapshot["options"].keys()
+    assert [(row["step"], row["cohort"]) for row in rows(full / "validation.jsonl")] == [(13, "quick"), (13, "full")]
+    assert [(row["step"], row["cohort"]) for row in rows(split / "validation.jsonl")] == [(14, "quick"), (14, "full")]
 
 
 @pytest.mark.parametrize("stop", ["file", "signal"])
@@ -100,8 +108,22 @@ def test_stop_during_update_saves_that_update_without_starting_another(training,
     run.main(training(output))
     assert signal.getsignal(signal.SIGTERM) == previous
     assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
+    assert not (output / "validation.jsonl").exists()
     snapshot = torch.load(output / "latest.pt", weights_only=False)
     assert snapshot["next_step"] == 13 and snapshot["loader"]["emitted_documents"] == 2
+
+
+def test_stop_after_quick_validation_skips_full_validation(training, tmp_path, monkeypatch):
+    output = tmp_path / "stopped_between_cohorts"
+
+    def finish_validation(args, options, checkpoint, step, cohort, manifest, stopped):
+        (output / "STOP").touch()
+        return dict(step=step, cohort=cohort, seconds=100)
+
+    monkeypatch.setattr(run, "validate", finish_validation)
+    run.main(training(output))
+    assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
+    assert [(row["step"], row["cohort"]) for row in rows(output / "validation.jsonl")] == [(13, "quick")]
 
 
 def test_allocation_retry_is_written_to_metrics(training, tmp_path, monkeypatch):

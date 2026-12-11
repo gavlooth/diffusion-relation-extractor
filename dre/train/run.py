@@ -17,8 +17,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import subprocess
-import sys
 import tempfile
 import time
 
@@ -31,9 +29,7 @@ from dre.data.tokenizer import Tokenizer
 from dre.model import RelationExtractor
 from dre.train.negatives import CheckedNegatives
 from dre.train.update import Trainer
-
-COHORT = (Path.home() / "dre-scratch/experiments/H169-keep-labels-that-do-not-depend-on-the-keep-decision"
-          / "test-1/cohort-3.json")
+from dre.train.validation import ValidationSchedule, validate, validation_cohorts
 
 
 def append_row(path, row):
@@ -69,49 +65,10 @@ def stop_requested(output):
         signal.signal(signal.SIGTERM, previous)
 
 
-def paired_quality(pair, first):
-    if pair is None:
-        return None
-    summary = {}
-    metrics = ("f1", "fixed_target_gold_log_p", "rematched_gold_log_p")
-    for side in (first, "terminal"):
-        row = pair[side]
-        counts = row["counts"]
-        right, wrong, missed = counts["counts"]
-        summary[side] = dict(right=right, wrong=wrong, missed=missed,
-                             rematched_moved_targets=counts["rematched_moved_targets"])
-        for metric in metrics:
-            summary[side][metric] = row[metric]
-            summary[side][metric + "_ci95"] = row[metric + "_ci95"]
-    summary["documents_left_out"] = pair["documents_left_out"]
-    summary["differences"] = {metric: pair["differences"][metric] for metric in metrics}
-    return summary
-
-
-def validate(args, options, checkpoint, step):
-    started = time.monotonic()
-    row = {"step": step}
-    try:
-        with tempfile.TemporaryDirectory(dir=args.output) as directory:
-            report = Path(directory) / "report.json"
-            command = [sys.executable, "-m", "dre.extract.run", "--checkpoint", checkpoint, "--tokenizer", args.tokenizer,
-                       "--output", report, "--cohort", COHORT, "--documents", "3", "--modes", "proposed",
-                       "--gold-likelihood", "on", "--device", args.device, "--memory-fraction", str(args.memory_fraction),
-                       "--max-slots", str(options["max_slots"]), "--max-calls", str(options["max_calls"]),
-                       "--trusted-inventory", options["trusted_inventory"],
-                       "--trusted-inventory-sha256", options["trusted_inventory_sha256"]]
-            subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-            found = json.loads(report.read_text())
-            diffusion = found["modes"]["proposed_entities"]["overall"]["diffusion"]
-            row.update(paired_first_last=paired_quality(diffusion["paired_first_last"], "first"),
-                       paired_settled_terminal=paired_quality(diffusion["paired_settled_terminal"], "settled"),
-                       cohort_sha256=found["cohort"]["sha256"], memory=found["memory"])
-    except subprocess.CalledProcessError as error:
-        row.update(error=error.stderr or str(error), returncode=error.returncode)
-    except (OSError, KeyError, TypeError, ValueError) as error:
-        row["error"] = str(error)
-    row["seconds"] = time.monotonic() - started
-    append_row(args.output / "validation.jsonl", row)
+def remove_old_validation_options(options):
+    # Older options files and native snapshots recorded the retired update-based schedule.
+    for key in ("eval_interval", "validation_per_shard"):
+        options.pop(key, None)
 
 
 def migrate(model, old, overlays, initialized, resume_state):
@@ -139,6 +96,7 @@ def migrate(model, old, overlays, initialized, resume_state):
 def train(args, stopped):
     latest = args.output / "latest.pt"
     options = json.loads(args.options.read_text())
+    remove_old_validation_options(options)
     config = json.loads(args.config.read_text())
     device = torch.device(args.device)
     if device.type == "cuda":
@@ -146,6 +104,8 @@ def train(args, stopped):
     resuming = latest.is_file()
     state = torch.load(latest, weights_only=False, mmap=True, map_location="cpu") if resuming else json.loads(
         args.resume_state.read_text())
+    if resuming:
+        remove_old_validation_options(state["options"])
     seed = state["seed" if resuming else "rng_seed"]
     torch.manual_seed(seed)
     tokenizer = Tokenizer(args.tokenizer)
@@ -167,13 +127,17 @@ def train(args, stopped):
                       state["next_step"], seed, negatives, profile=options["profile_phase_sync"])
     loader_state = trainer.restore(state) if resuming else state["loader"]
     del state
+
+    def stopping():
+        return stopped() or (args.stop_at_step is not None and trainer.step >= args.stop_at_step)
+
+    schedule = ValidationSchedule()
+    cohorts = None
     with closing(Loader(loader_state, preparer)) as loader:
         del loader_state
         saved_step = trainer.step if resuming else None
         saved_at = time.monotonic()
-        while (options["train_indefinitely"] or trainer.step < options["steps"]) and not stopped():
-            if args.stop_at_step is not None and trainer.step >= args.stop_at_step:
-                break
+        while (options["train_indefinitely"] or trainer.step < options["steps"]) and not stopping():
             documents = []
             for _ in range(options["accumulation"]):
                 batch = loader.next_batch()
@@ -185,15 +149,22 @@ def train(args, stopped):
             result = trainer.update(documents)
             append_row(args.output / "metrics.jsonl", result)
             interval = options.get("checkpoint_steps")
-            evaluate = trainer.step % options["eval_interval"] == 0 and not stopped()
-            if (evaluate or (interval and trainer.step % interval == 0)
+            due = schedule.due(stopped=stopping())
+            if (due or (interval and trainer.step % interval == 0)
                     or time.monotonic() - saved_at >= options["checkpoint_minutes"] * 60):
                 save_checkpoint(latest, trainer, loader)
                 saved_step, saved_at = trainer.step, time.monotonic()
-            if evaluate and not stopped():
+            for name in due:
+                if stopping():
+                    break
+                if cohorts is None:
+                    cohorts = validation_cohorts()
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
-                validate(args, options, latest, trainer.step)
+                row = validate(args, options, latest, trainer.step, name, cohorts[name], stopping)
+                if row is not None:
+                    schedule.record(name, row["seconds"])
+                    append_row(args.output / "validation.jsonl", row)
         if saved_step != trainer.step:
             save_checkpoint(latest, trainer, loader)
 

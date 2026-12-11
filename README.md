@@ -13,6 +13,13 @@ python -m dre.extract.run --help
 
 Install the dependencies in `pyproject.toml`; SentencePiece must be 0.2.1. Training takes explicit config, safetensor weights, loader resume state, options, tokenizer and output paths. Extraction accepts a checkpoint or imported reference weights and a frozen cohort; it writes the report and proposed-tuple sidecar used by the Bun scoring tools. See [component references](docs/README.md) for the architecture and adaptations.
 
+Training validates the first completed update after each start or resume on two frozen cohorts from the
+[H107 decision set](experiments/results/H107-decision-set/decision-set.json): `quick` uses the original
+three documents and `full` adds the next twelve in the same order. Each cohort waits ten times the duration
+of its own last run before validating again. A stop request skips or interrupts validation. In
+`validation.jsonl`, compare rows with the same `cohort` and `cohort_sha256`; the first and last calls are
+shown side by side in `paired_first_last`.
+
 ## Code and retained tooling
 
 - `dre/encoder/`, `dre/head/`, `dre/circuit/`: the current model.
