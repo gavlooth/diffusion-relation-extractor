@@ -153,6 +153,28 @@ def test_first_and_last_call_rows_and_lost_facts_of_a_hand_case():
     assert values["f1"] == pytest.approx(.4) and values["fixed_target_gold_log_p"] is None
 
 
+def test_loss_diagnostics_keep_drawn_alias_pairs_without_crediting_the_emitted_wrong_span():
+    ontology = Ontology()
+    relation = ontology.relation_index("redocred", "redocred:P17")
+    record = _record()
+    complete = [(0, 1, "redocred:P17")]
+    groups = {(1, 2): 0, (4, 5): 0, (2, 3): 1, (3, 4): 1}
+    grouping = lambda spans: [groups[span] for span in spans]
+    wrong = Fact((1, 2), relation, (2, 3), .8)
+    exact = Fact((4, 5), relation, (2, 3), .9)
+    result = readout([[wrong, exact]], "tiny", "redocred", ontology, LIMITS, grouping)
+    counts = score(record, result.output, result.slots, complete)
+    assert (counts["tp"], counts["fp"], counts["fn_"]) == (0, 1, 1)
+    stages = lost_facts(record, result, result.slots, ontology, complete)["stages"]
+    assert (stages["gold_mentions_in_pool"], stages["lost_after_selection"], stages["pair_not_in_pool"]) == (2, 1, 0)
+
+    # A perfect subject and object in different draws do not make a grounded fact.
+    crossed = Fact(exact.subject, relation, (3, 4), .9)
+    result = readout([[wrong, crossed]], "tiny", "redocred", ontology, LIMITS, grouping)
+    stages = lost_facts(record, result, result.slots, ontology, complete)["stages"]
+    assert (stages["gold_mentions_in_pool"], stages["lost_after_selection"], stages["pair_not_in_pool"]) == (2, 0, 1)
+
+
 def test_supplied_entities_fix_the_groups_and_identities():
     ontology = Ontology()
     p17 = ontology.relation_index("redocred", "redocred:P17")

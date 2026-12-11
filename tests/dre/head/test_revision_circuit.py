@@ -1,6 +1,7 @@
 """Each simultaneously proposed group keeps an exact old/new circuit comparison."""
 
 import pytest
+import torch
 
 from dre.circuit.evidence import ChainEvidence, HIDDEN, Values
 from dre.circuit.oracle import Toy
@@ -32,8 +33,36 @@ def test_multiple_slots_compare_their_own_events_under_the_same_released_law():
             assert result.evidence[0].fields[slot] == own.fields[slot]
 
 
+@pytest.mark.parametrize("invalid", [torch.nan, torch.inf, .125])
+def test_invalid_retry_circuit_score_is_not_treated_as_an_ordinary_decision(monkeypatch, invalid):
+    from dre.circuit.queries import slot_queries
+
+    toy = Toy.random(73, soft=True)
+    own = ChainEvidence.hidden(2)
+    own.fields[0][0] = Values((1,))
+    scopes = [[HeldScope(0, (True, False, False, False, False))]]
+
+    def corrupted(pass_, queries):
+        answer = slot_queries(pass_, queries)
+        answer.log_evidence[-1] = answer.log_condition[0] + invalid
+        return answer
+
+    monkeypatch.setattr("dre.head.rules.slot_queries", corrupted)
+    with pytest.raises(ValueError, match="invalid joint revision"):
+        retry_held_values(toy.call(), [own], scopes, [[.3] * 49])
+
+
+def test_retry_can_replace_an_impossible_old_event():
+    toy = Toy.random(73, soft=True)
+    own = ChainEvidence.hidden(2)
+    own.fields[0][1] = Values(())  # No positive endpoint can meet the old condition.
+    scopes = [[HeldScope(0, (False, True, False, False, False))]]
+    result = retry_held_values(toy.call(), [own], scopes, [[.3] * 49])
+    assert result.old_log_probabilities == [[-torch.inf]]
+    assert result.accepted == [[True]]
+
+
 def test_union_observation_matches_exact_enumeration_and_never_changes_events():
-    import torch
     from dre.head.rules import RetryInteractions, RetryResult, accepts_retry
     toy = Toy.random(73, soft=True)
     call = toy.call()

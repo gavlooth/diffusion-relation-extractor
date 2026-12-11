@@ -182,6 +182,137 @@ def test_each_output_score_is_the_same_circuits_exact_fact_probability():
     assert result.scores[0] == pytest.approx(log.exp().item())
 
 
+@pytest.mark.parametrize("value", [torch.nan, torch.inf, -torch.inf, .125, 5e-7])
+def test_sampled_fact_score_rejects_bad_mass_but_allows_partition_roundoff(monkeypatch, value):
+    model, process = small_process(7)
+    process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
+    supplied = torch.tensor([[[False, True, True, True, True]]])
+    process.state = FieldState(torch.tensor([[[-1, 0, 1, 2, 3]]]), supplied)
+
+    def corrupted(pass_, queries):
+        answer = slot_queries(pass_, queries)
+        answer.log_condition = torch.zeros_like(answer.log_condition)
+        answer.log_evidence = answer.log_condition + value
+        return answer
+
+    monkeypatch.setattr("dre.extract.reverse.slot_queries", corrupted)
+    with torch.no_grad():
+        prepared = process.prepare_call()
+        process.accepted_revisions = [0]
+        frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
+        if value == 5e-7:
+            assert process.refine(frame, prepared)[0].scores == [1.]
+        else:
+            with pytest.raises(ValueError, match="invalid canonical"):
+                process.refine(frame, prepared)
+
+
+@pytest.mark.parametrize(("evidence", "condition"), [(torch.inf, 0), (torch.nan, 0), (.1, 0), (0, -torch.inf), (-torch.inf, 0)])
+def test_gold_likelihood_distinguishes_impossible_targets_from_invalid_scores(monkeypatch, evidence, condition):
+    model, process = small_process(7)
+    process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
+    process.state = FieldState(torch.full((1, 1, 5), -1), torch.zeros(1, 1, 5, dtype=torch.bool))
+    with torch.no_grad():
+        frame = process.prepare_call().frame
+    record = dict(id="gold", text="abcd", source="redocred", language="en", entities=[
+        dict(id=0, mentions=[dict(start=0, end=1)]), dict(id=1, mentions=[dict(start=2, end=3)])])
+    document = Document(record, FakeTokens("abcd"), [[(0, 1)], [(2, 3)]], [GoldRelation(0, 1, 1, None)], [])
+
+    def corrupted(pass_, row, queries, laws):
+        return SimpleNamespace(log_evidence=torch.full((len(queries),), float(evidence)),
+                               log_condition=torch.tensor([float(condition)]))
+
+    monkeypatch.setattr("dre.train.diagnostics.role_slot_queries", corrupted)
+    if evidence == -torch.inf:
+        measured = gold_log_probabilities(frame, [document])
+        assert measured["positions"] == [[0]] and measured["rematched"][0].tolist() == [-torch.inf]
+    else:
+        with pytest.raises(ValueError, match="invalid gold likelihood"):
+            gold_log_probabilities(frame, [document])
+
+
+def _readout_config():
+    config = tiny_config()
+    labels = ["NO_RELATION", "redocred:P27", "redocred:P17"]
+    config["ontology"].update(labels=labels, no_relation=labels[0])
+    config["output_schemas"][0].update(labels=labels, label_mapping={name: name for name in labels})
+    config["guidance"]["constraint_specs"] = []
+    return config
+
+
+@torch.no_grad()
+def test_proposed_draws_and_linked_answer_ignore_native_annotations():
+    from dre.extract.ontology import Ontology
+    from dre.extract.readout import SolverLimits, score
+    from dre.extract.run import source_projector
+
+    torch.manual_seed(12)
+    config = _readout_config()
+    config["guidance"]["readout_trajectories"] = 1
+    ontology = Ontology(config)
+    model = RelationExtractor(config).eval()
+    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, seed=4), torch.randn(3, 4))
+    blank = dict(id="same", text="abcd", source="redocred", language="en")
+
+    def span(start, end):
+        return dict(start=start, end=end, text=blank["text"][start:end])
+
+    def entity(i, mention, type_):
+        return dict(id=i, mentions=[span(*mention)], entity_type=type_)
+
+    original = dict(blank, entities=[entity(0, (0, 1), "person"), entity(1, (1, 3), "place")],
+                    relations=[dict(subject=0, object=1, label="redocred:P17", evidence=[span(0, 2)], metadata=None)])
+    changed = dict(blank, entities=[entity(0, (1, 2), "organization"), entity(1, (0, 4), "person")],
+                   relations=[dict(subject=1, object=0, label="redocred:P27", evidence=[span(2, 4)], metadata=None)])
+    extract = lambda record: next(engine.extract_documents([record], projector=source_projector(
+        model, ontology, SolverLimits(4, 16, 16), "proposed_entities")))
+    first, second = extract(original), extract(changed)
+    assert first.supplied_mentions is second.supplied_mentions is None
+    assert any(step.drawn for t in first.trajectories for step in t.steps)
+    for own, mutated in zip(first.trajectories, second.trajectories, strict=True):
+        assert own.exit == mutated.exit
+        assert [(step.drawn, step.scores) for step in own.steps] == [(step.drawn, step.scores) for step in mutated.steps]
+    original_answer = first.project([t.last for t in first.trajectories]).result
+    mutated_answer = second.project([t.last for t in second.trajectories]).result
+    assert original_answer.pooled.facts and original_answer.output == mutated_answer.output
+    assert score(original, original_answer.output, original_answer.slots)["tp"] == 1
+    assert score(changed, mutated_answer.output, mutated_answer.slots)["tp"] == 0
+    provided = list(engine.extract_documents([original, changed], mode="provided_entities"))
+    assert provided[0].supplied_mentions != provided[1].supplied_mentions
+
+
+def test_engine_keeps_the_intermediate_growth_free_gold_frame(monkeypatch):
+    from dataclasses import replace
+
+    torch.manual_seed(12)
+    model = RelationExtractor(tiny_config()).eval()
+    with torch.no_grad():
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(-1)
+    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=4, seed=4), torch.randn(3, 4))
+    record = dict(id="same", text="abcd", source="redocred", language="en", entities=[
+        dict(id=0, mentions=[dict(start=0, end=1)]), dict(id=1, mentions=[dict(start=1, end=3)])])
+    document = Document(record, FakeTokens("abcd"), [[(0, 1)], [(1, 3)]], [GoldRelation(0, 1, 1, None)], [])
+    step = ReverseProcess.step
+
+    def quiet_from_second_call(process):
+        result = step(process)
+        if result[0] is not None:
+            own = result[0]
+            own.births = replace(own.births, newborn_count=int(own.call == 1))
+        return result
+
+    monkeypatch.setattr(ReverseProcess, "step", quiet_from_second_call)
+    extraction = next(engine.extract_documents([document]))
+    zero = extraction.trajectories[0]
+    anchor, terminal = zero.steps[1], zero.last
+    assert (anchor.call, terminal.call) == (2, 4)
+    measured = gold_log_probabilities(anchor.frame, [document], row=anchor.row)
+    end = gold_log_probabilities(terminal.frame, [document], fixed=measured["positions"], row=terminal.row)
+    assert measured["positions"] == end["fixed_positions"] == [[0]]
+    assert measured["fixed"][0].isfinite().all() and end["fixed"][0].isfinite().all()
+
+
 @torch.no_grad()
 def test_batched_readouts_match_one_row_draws_exits_and_gold_likelihood():
     torch.manual_seed(12)
@@ -232,15 +363,20 @@ def test_batched_readouts_match_one_row_draws_exits_and_gold_likelihood():
                 fixed_batch, fixed_single = actual['positions'], reference['positions']
 
 
-def test_one_documents_deadline_does_not_stop_its_batch_peers(monkeypatch):
+def test_deadlines_admit_only_completed_legal_readouts_without_stopping_batch_peers(monkeypatch):
+    from dre.extract.ontology import Ontology
+    from dre.extract.readout import SolverLimits
+    from dre.extract.run import source_projector
+
     torch.manual_seed(12)
-    model = RelationExtractor(tiny_config()).eval()
+    config = _readout_config()
+    model = RelationExtractor(config).eval()
     with torch.no_grad():
         model.trajectory_stop.readout.output.weight.zero_()
         model.trajectory_stop.readout.output.bias.fill_(-1)
-    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, max_padded_tokens=30), torch.randn(3, 4))
+    engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, max_padded_tokens=40), torch.randn(3, 4))
     records = [dict(id=str(n), text='abcdefghijklmnop'[:n], source='redocred', language='en', entities=[])
-               for n in (3, 4, 5, 16)]
+               for n in (3, 4, 5, 2, 16)]
     now = 0
     step = ReverseProcess.step
 
@@ -250,12 +386,34 @@ def test_one_documents_deadline_does_not_stop_its_batch_peers(monkeypatch):
         now += 1
         return results
 
+    make_projector = source_projector(model, Ontology(config), SolverLimits(4, 16, 16), "proposed_entities")
+    finished = {}
+
+    def projector(record, *args):
+        project = make_projector(record, *args)
+
+        def clocked_projection(steps):
+            nonlocal now
+            result = project(steps)
+            id_ = record["id"]
+            call = max(step.call for step in steps)
+            finished[id_, call] = result
+            if id_ == "4" or id_ == "5" and call == 2:
+                now += 2
+            return result
+
+        return clocked_projection
+
     monkeypatch.setattr(ReverseProcess, 'step', clocked_step)
     monkeypatch.setattr('dre.extract.engine.time', SimpleNamespace(monotonic=lambda: now))
-    expired, partial, complete, oversized = engine.extract_documents(records, timeouts=[0, 2, None, None])
-    assert expired.trajectories == []
+    expired, late, partial, complete, oversized = engine.extract_documents(
+        records, timeouts=[0, 3, 6, None, None], projector=projector)
+    assert expired.trajectories == late.trajectories == []
+    assert ("3", 1) not in finished and ("4", 1) in finished
     assert [(t.exit, t.last.call) for t in partial.trajectories] == [('deadline', 1)] * 2
-    assert len(complete.trajectories) == 2
+    assert partial.readouts["last"] is finished["5", 1] and ("5", 2) in finished
+    assert partial.seconds == 3  # Timestamp of the legal answer, not the rejected draw/readout.
+    assert len(complete.trajectories) == 2 and complete.boundaries[-1] == 2
     assert all(t.exit != 'deadline' and t.last.call >= 2 for t in complete.trajectories)
     assert len(oversized.trajectories) == 2 and oversized.boundaries[-1] == 16
 

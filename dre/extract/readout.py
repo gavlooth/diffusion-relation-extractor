@@ -231,6 +231,8 @@ def select(law: SizeJoint, allowed: Sequence[bool], keys: Sequence[Sequence[Hash
 @dataclass(frozen=True)
 class Pooled:
     facts: tuple[Fact, ...]
+    #: Actual drawn span pairs for each pooled fact, not a product of the linked aliases.
+    grounded: tuple[tuple[tuple[Span, Span], ...], ...]
     law: SizeJoint
     mentions: tuple[Span, ...]
 
@@ -281,11 +283,13 @@ def pool_trajectories(samples: Sequence[Sequence[Fact]], groups: dict[Span, Hash
     for span in mentions:
         entity.setdefault(groups[span], span)
     representatives: dict[tuple, Fact] = {}
+    grounded: dict[tuple, set[tuple[Span, Span]]] = {}
     scored = []
     for sample in samples:
         current: dict[tuple, float] = {}
         for fact in sample:
             key = entity[groups[fact.subject]], fact.relation, entity[groups[fact.object]]
+            grounded.setdefault(key, set()).add((fact.subject, fact.object))
             held = representatives.get(key)
             if held is None or (fact.subject, fact.object, fact.query) < (held.subject, held.object, held.query):
                 representatives[key] = fact
@@ -296,7 +300,7 @@ def pool_trajectories(samples: Sequence[Sequence[Fact]], groups: dict[Span, Hash
     facts = tuple(replace(representatives[key], probability=sum(key in sample for sample in scored) / len(scored))
                   for key in order)
     law = SizeJoint.from_samples([{index[key]: value for key, value in sample.items()} for sample in scored], len(facts))
-    return Pooled(facts, law, mentions)
+    return Pooled(facts, tuple(tuple(sorted(grounded[key])) for key in order), law, mentions)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -738,8 +742,8 @@ def gold_call(measured: dict | None, call: int) -> dict:
     """The fields of a row that hold the labelled facts' log-probability at one circuit call.
 
     `measured`: `dre.train.diagnostics.gold_log_probabilities` of one document; None when not measured.
-    `labelled_*` are at the slots the facts were placed in at the first call, `rematched_*` at this
-    call's own placement. A fact without a slot is not scored; it stays in `reference_targets`.
+    `labelled_*` use the slots the facts were placed in at the comparison's anchor call,
+    `rematched_*` at this call's own placement. A fact without a slot is not scored; it stays in `reference_targets`.
     """
     if measured is None:
         return dict(gold_likelihood_unavailable_documents=1)
@@ -784,10 +788,16 @@ def lost_facts(record: dict, result: Readout, counts_slots: Sequence[dict], onto
     allowed = set(ontology.allowed_relations(dataset))
     labels = [ontology.native_label(dataset, fact.relation) if fact.relation in allowed else None for fact in facts]
     endpoints = [(native.get(fact.subject, set()), native.get(fact.object, set())) for fact in facts]
+    grounded_pairs: dict[tuple[int, int], set[int]] = {}
+    for i, aliases in enumerate(result.pooled.grounded):
+        for subject, object_ in aliases:
+            for subj in native.get(subject, ()):
+                for obj in native.get(object_, ()):
+                    grounded_pairs.setdefault((subj, obj), set()).add(i)
     chosen, decided = set(result.selection.chosen), set(result.selection.decision.chosen)
     stages = dict.fromkeys(_LOST_AT, 0)
     for s, o, label in gold:
-        pair = [i for i, (subjects, objects) in enumerate(endpoints) if s in subjects and o in objects]
+        pair = grounded_pairs.get((s, o), ())
         holders = [i for i in pair if labels[i] == label]
         lost_at = ("output" if (s, o, label) in predicted else
                    ("relation_not_in_pool" if pair else "pair_not_in_pool") if not holders else
@@ -804,7 +814,7 @@ def lost_facts(record: dict, result: Readout, counts_slots: Sequence[dict], onto
 
     pool_spans = [span for fact in facts for span in (fact.subject, fact.object)]
     stages = dict(documents=1, gold=len(gold), **stages, gold_mentions=len(native),
-                  gold_mentions_in_pool=len(native.keys() & set(pool_spans)), pool_facts=len(facts),
+                  gold_mentions_in_pool=len(native.keys() & set(result.pooled.mentions)), pool_facts=len(facts),
                   pool_legal_facts=sum(result.legal), decided_facts=len(decided), chosen_facts=len(chosen),
                   pool_endpoint_widths=widths(pool_spans),
                   chosen_endpoint_widths=widths(span for i in sorted(chosen) for span in (facts[i].subject, facts[i].object)),

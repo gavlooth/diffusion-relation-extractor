@@ -12,7 +12,8 @@ import torch
 from dre.data.record import record_sha256
 from dre.extract.ontology import Ontology
 from dre.extract.readout import SolverLimits
-from dre.extract.run import _json_value, evaluate_document, load_cohort, load_overlays, main, mode_report, omit_gold_likelihood
+from dre.extract.run import (_json_value, evaluate_document, load_cohort, load_overlays, main, mode_report,
+                             omit_gold_likelihood, readout_projector)
 
 
 def _record(identity="tiny"):
@@ -55,12 +56,22 @@ def _measured(step, fixed):
                 positions=[[0, None]], moved=0)
 
 
+def _project(extraction, ontology):
+    return readout_projector(extraction.record, extraction.boundaries, ontology, SolverLimits(4, 16, 16),
+                             "proposed_entities", lambda spans: (lambda subset: list(subset)))
+
+
 def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side():
     ontology, record = Ontology(), _record()
     complete = [(0, 2, "redocred:P27"), (1, 2, "redocred:P27")]
+    extraction = _extraction(record, ontology)
+    project = _project(extraction, ontology)
+    first_projection = project([t.first for t in extraction.trajectories])
+    terminal_projection = project([t.last for t in extraction.trajectories])
     document, tuples, loss = evaluate_document(
-        _extraction(record, ontology), ontology, SolverLimits(4, 16, 16), complete, "proposed_entities",
-        lambda spans: (lambda subset: list(subset)), _measured, tokens=6)
+        extraction, ontology, complete, "proposed_entities", lambda steps: pytest.fail("admitted readout was repeated"),
+        _measured, tokens=6, completed=dict(first=first_projection, settled=terminal_projection, last=terminal_projection))
+    assert document["seconds"] == extraction.seconds
     # Last call: Ann-Rome in both trajectories (.9, .8), Bob-Rome in one (.6), the wrong fact in one (.5); every
     # trajectory holds two facts, so E[F1] of the two best is 2 (.85 + .3) / (2 + 2). First call: one trajectory holds
     # the fact (.9), one is empty: E[F1] of answering it is 2 (.45) / 2 < P(empty) = .5, so the answer is empty.
@@ -76,7 +87,7 @@ def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side()
     assert (diffusion["termination"], diffusion["calls"], diffusion["opening_calls"]) == ("capacity", 3, 4)
     # Trajectory zero opened its last slot at call 2: the growth-free pair starts at call 3.
     assert [row["step"] for row in diffusion["settled_steps"]] == [3, 3]
-    assert diffusion["settled_steps"][0]["gold_likelihood_unavailable_documents"] == 1
+    assert [row["labelled_facts"] for row in diffusion["settled_steps"]] == [1, 1]
     # Labelled facts' log-probability: at the first call's slot for the fixed number, of trajectory zero.
     assert (first["labelled_log_p_sum"], first["labelled_facts"], last["labelled_log_p_sum"], last["labelled_facts"]) == (-1., 1, -.25, 1)
     assert (last["rematched_log_p_sum"], last["rematched_assigned"], last["gold_call"]) == (-.25, 1, 3)
@@ -102,6 +113,35 @@ def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side()
     omit_gold_likelihood(report)
     text = json.dumps(_json_value(report))
     assert "labelled_log_p_sum" not in text and "fixed_target_gold_log_p" not in text and '"f1"' in text
+
+
+def test_settled_pair_uses_settled_gold_placement_not_first_or_new_terminal_targets():
+    ontology, record = Ontology(), _record()
+    extraction = _extraction(record, ontology)
+    zero = extraction.trajectories[0]
+    zero.last = SimpleNamespace(**(vars(zero.last) | {"call": 4}))
+    zero.steps.append(zero.last)
+
+    def measure(step, fixed):
+        placements = {1: [[0, None]], 2: [[0, None]], 3: [[1, 0]], 4: [[0, 1]]}
+        positions = placements[step.call]
+        fixed = positions if fixed is None else fixed
+        # Two targets can be measured at call 4 only for the settled anchor.
+        fixed_p = [-step.call if slot is not None else -torch.inf for slot in fixed[0]]
+        rematched_p = [-step.call / 2 if slot is not None else -torch.inf for slot in fixed[0]]
+        return dict(fixed=[torch.tensor(fixed_p)], fixed_positions=fixed,
+                    rematched=[torch.tensor(rematched_p)], positions=[
+                        [value if anchor is not None else None for value, anchor in zip(positions[0], fixed[0])]],
+                    moved=sum(anchor is not None and value != anchor for value, anchor in zip(positions[0], fixed[0])))
+
+    document, _, _ = evaluate_document(extraction, ontology, None, "proposed_entities",
+                                       _project(extraction, ontology), measure, tokens=6)
+    first, terminal = document["diffusion"]["steps"]
+    settled, end = document["diffusion"]["settled_steps"]
+    assert (first["labelled_facts"], terminal["labelled_facts"]) == (1, 1)
+    assert (settled["gold_call"], end["gold_call"]) == (3, 4)
+    assert (settled["labelled_facts"], end["labelled_facts"], end["rematched_moved_targets"]) == (2, 2, 2)
+    assert (settled["labelled_log_p_sum"], end["labelled_log_p_sum"], end["rematched_log_p_sum"]) == (-6., -8., -4.)
 
 
 def test_cohort_reader_keeps_the_order_and_refuses_changed_bytes(tmp_path):

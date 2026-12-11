@@ -13,6 +13,7 @@ import torch
 
 from dre.circuit.evidence import Point
 from dre.circuit.queries import SlotRoleQuery, condition_pass, role_slot_queries
+from dre.head.rules import conditional_log_probability
 from dre.head.state import FieldState
 from dre.train.targets import gold_facts, placed_facts
 
@@ -72,7 +73,10 @@ def gold_log_probabilities(frame, documents, fixed=None, supplied_mentions=None,
                   for name in ("fixed", "rematched")}
         if queries:
             answers = role_slot_queries(pass_, d, queries, [])
-            log_probabilities = (answers.log_evidence.double() - answers.log_condition[d].double()).clamp_max(0)
+            log_probabilities = conditional_log_probability(
+                answers.log_evidence, answers.log_condition[d], circuit.counts[d])
+            if log_probabilities.isnan().any():
+                raise ValueError(f"invalid gold likelihood score or condition for document {document.record['id']}")
             for name in scores:
                 indices = [(query, index) for query, (kind, index) in enumerate(addresses) if kind == name]
                 if indices:

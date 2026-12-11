@@ -1,4 +1,5 @@
 import json
+import math
 
 import torch
 
@@ -153,6 +154,28 @@ def test_soft_evidence_preserves_positive_endpoint_mass_and_counts_presence_once
     zero_r, zero_e = soft_evidence_factors(soft, strengths * 0, torch.ones(2, dtype=torch.double),
                                           relation_legal, endpoint_legal, torch.zeros_like(strengths), 0)
     assert zero_r.eq(0).all() and zero_e.eq(0).all()
+
+
+def test_rare_positive_endpoint_and_relation_laws_keep_shifted_normalization():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_rows([[(0, 0)]], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    rare = -2. ** 27
+    relation_log = torch.tensor([[[0., rare, rare]]])
+    canonical = torch.tensor([[[[rare, rare, -torch.inf, -torch.inf, 0.]]]]).expand(1, 1, 4, 5)
+    aliases = torch.full((1, 1, 4, 2, 2), rare)
+    soft = SoftMask.from_marginals(relation_log, aliases, canonical, support, slots,
+                                   torch.ones(2, 4), torch.ones(1, 3, 4))
+    expected = torch.tensor([.5, .5, 0., 0., 0.]).expand_as(canonical)
+    torch.testing.assert_close(soft.evidence_canonical.exp(), expected)
+
+    # Read the relation correction in FP64 so it remains visible in the final factor.
+    strength = torch.ones(1, 1, 5, dtype=torch.float64)
+    relation, _ = soft_evidence_factors(soft, strength, torch.ones(2, dtype=torch.float64),
+                                        torch.ones_like(relation_log, dtype=torch.bool), expected > 0,
+                                        torch.zeros_like(strength), 0)
+    torch.testing.assert_close(relation[..., 1:] - rare,
+                               torch.full((1, 1, 2), math.log(2.), dtype=torch.float64))
 
 
 def test_evidence_masks_fields_independently_and_checks_invalid_legal_laws():
