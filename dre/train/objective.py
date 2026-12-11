@@ -19,7 +19,6 @@ from functools import cached_property
 import torch
 from torch.nn import functional
 
-from dre.circuit.draws import per_document
 from dre.circuit.evidence import Point
 from dre.data.packing import shape_bucket
 from dre.extract.reverse import ReverseProcess
@@ -325,8 +324,6 @@ def own_rollout(process, draws, documents, facts, max_calls):
     owners = range(full.rows)
     trajectories = [[] for _ in owners]
     full.revision_records = []
-    refine_calls = prepare_calls = 0
-    removed = []
     while True:
         active, stopped = [], []
         for row, owner in enumerate(owners):
@@ -334,7 +331,6 @@ def own_rollout(process, draws, documents, facts, max_calls):
             use = draw.own and process.calls[row] + 1 < max_calls and process.levels[row] > draw.level
             (active if use else stopped).append(row)
         if stopped:
-            removed.extend((owners[row], refine_calls, prepare_calls) for row in stopped)
             if process is not full:
                 _return_rollout_rows(full, process, owners, stopped)
             if not active:
@@ -343,7 +339,6 @@ def own_rollout(process, draws, documents, facts, max_calls):
             process = _rollout_rows(process, active, index)
             owners = [owners[row] for row in active]
         prepared = process.prepare_call()
-        prepare_calls += 1
         continuing, terminal = [], []
         for row, birth in enumerate(prepared.births):
             (terminal if birth.last else continuing).append(row)
@@ -357,7 +352,6 @@ def own_rollout(process, draws, documents, facts, max_calls):
                 target = count_target(missing, documents[owner].fully_labelled, prepared.count_inputs[row].support())
                 process.count_history[row].append(CountRecord.capture(prepared.count_inputs[row], target))
         if terminal:
-            removed.extend((owners[row], refine_calls, prepare_calls) for row in terminal)
             if process is not full:
                 _return_rollout_rows(full, process, owners, terminal)
             if not continuing:
@@ -374,17 +368,7 @@ def own_rollout(process, draws, documents, facts, max_calls):
                          owners)
         results = process.refine(content, prepared)
         _record_keep(results, documents, facts, trajectories, owners)
-        refine_calls += 1
         del prepared, content, results
-    # The dense calls used to draw and discard uniforms for stopped rows. The
-    # attached clock/stop labels fork these very streams, so keep their offsets.
-    for row, refined, prepared in removed:
-        if refined != refine_calls:
-            torch.rand((refine_calls - refined) * per_document(full.counts[row]), generator=full.generators[row],
-                       dtype=torch.float64)
-        if prepared != prepare_calls:
-            full.contexts[row].at_call(full.levels[row], full.calls[row])
-            full.capacity_reached[row] |= full.counts[row] == full.max_slots
     full.done = [True] * full.rows
     if process is not full:
         full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
@@ -418,7 +402,7 @@ def _record_revision(examples, documents, facts, records, no_relation, owners):
     if examples is None:
         return
     coverage, gold = {}, {}
-    indices, targets = [], []
+    indices, targets, rows, counts, leave = [], [], [], [], []
     for index, (row, slot) in enumerate(examples.slots):
         owner = owners[row]
         if not documents[owner].fully_labelled:
@@ -433,13 +417,20 @@ def _record_revision(examples, documents, facts, records, no_relation, owners):
         target = revision_target(examples.held[row][slot], examples.supplied[row][slot], gold[row], no_relation,
                                  fully_labelled=True, facts_fit=fits)
         if target is not None:
+            if not rows or rows[-1] != owner:
+                rows.append(owner)
+                counts.append(0)
+                leave.append(True)
+            counts[-1] += 1
+            leave[-1] &= target[0]
             indices.append(index)
-            targets.append(target)
+            targets.append(target[1:])
     if indices:
         index = torch.tensor(indices, device=examples.inputs.device)
         records.append(RevisionRecord(examples.inputs[index], examples.masks[index],
                                       torch.tensor(targets, dtype=torch.bool, device=index.device),
-                                      torch.tensor([owners[examples.slots[at][0]] for at in indices], device=index.device)))
+                                      torch.tensor(rows, device=index.device), tuple(counts),
+                                      torch.tensor(leave, dtype=torch.bool, device=index.device)))
 
 
 def covered_facts(held, facts, no_relation):

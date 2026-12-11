@@ -200,8 +200,9 @@ def stop_label(*, finish, continued, facts, no_relation, fully_labelled):
 def paired_stop_labels(process, prepared, facts, fully_labelled):
     """Finish now versus one ordinary call then finish, from one frozen state.
 
-    The forks clone every random generator. Thus the first call uses the same
-    draws/keys in both forks, and the extra call advances only its own stream.
+    The forks clone the parked generators at the ends of their own rollouts.
+    Both forks start from the same uniform stream and revision key for each
+    eligible row. Ineligible peers never draw or advance a stream.
     Incomplete inventories and rows lacking two calls of machine room are unknown.
     The prepared call has already read document memory once; neither fork repeats
     that read before its first continuation.

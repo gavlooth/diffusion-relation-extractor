@@ -1,7 +1,7 @@
-"""One pre-draw choice of held fields to try again.
+"""One learned pre-draw choice of held fields per document.
 
 Extra adaptation to S1/S2: a learned transition policy, not an output scorer.
-The circuit still samples and scores content; `accepts_retry` is unchanged.
+The circuit still samples and scores the selected replacement.
 """
 
 from dataclasses import dataclass
@@ -108,10 +108,24 @@ class RevisionRecord:
     masks: torch.Tensor
     right: torch.Tensor
     rows: torch.Tensor
+    counts: tuple[int, ...]
+    leave: torch.Tensor
+
+
+def _scope_margins(logits):
+    """Put all scopes on the same scale: their logit relative to leaving that slot alone."""
+    return logits[:, 1:] - logits[:, :1]
+
+
+def _call_logsumexp(margins, calls, leave):
+    # One leave-alone action per document-call, not one per slot.
+    peak = leave.scatter_reduce(0, calls, margins.detach().amax(-1), reduce="amax")
+    weights = (margins - peak[calls, None]).exp().sum(-1)
+    return (leave - peak).exp().scatter_add(0, calls, weights).log() + peak
 
 
 def revision_loss(network, records, documents):
-    """Per-document label means, raw loss sum and labelled decision count."""
+    """Per-document means, raw loss sum and labelled document-call count."""
     if not records:
         zero = network.output.weight.new_zeros(())
         return zero.expand(documents), zero, 0
@@ -119,19 +133,28 @@ def revision_loss(network, records, documents):
     masks = torch.cat([record.masks for record in records])
     right = torch.cat([record.right for record in records])
     rows = torch.cat([record.rows for record in records])
-    logits = network(inputs, masks)
-    losses = logits.logsumexp(-1) - logits.masked_fill(~right, -torch.inf).logsumexp(-1)
+    leave = torch.cat([record.leave for record in records])
+    logits = _scope_margins(network(inputs, masks))
+    counts = rows.new_tensor([count for record in records for count in record.counts])
+    calls = torch.arange(len(rows), device=rows.device).repeat_interleave(counts, output_size=len(inputs))
+    zero = logits.new_zeros(len(rows))
+    losses = (_call_logsumexp(logits, calls, zero) -
+              _call_logsumexp(logits.masked_fill(~right, -torch.inf), calls, zero.masked_fill(~leave, -torch.inf)))
     totals = losses.new_zeros(documents).index_add(0, rows, losses)
     counts = torch.bincount(rows, minlength=documents)
-    return totals / counts.clamp_min(1), losses.sum(), len(inputs)
+    return totals / counts.clamp_min(1), losses.sum(), len(rows)
 
 
 def chosen_scopes(logits, masks, slots, rows):
-    result = [[] for _ in range(rows)]
-    selected = masks.gather(1, logits.argmax(-1, keepdim=True)).squeeze(1).tolist()
-    for (row, slot), mask in zip(slots, selected, strict=True):
-        if mask > 0:
-            result[row].append(HeldScope(slot, tuple(bool(mask >> f & 1) for f in range(5))))
+    """Choose one positive-margin scope per row, retaining the first slot and action on ties."""
+    scores, at = _scope_margins(logits).max(-1, keepdim=True)
+    chosen = masks.gather(1, at + 1)
+    result, best = [None] * rows, [0.] * rows
+    for (row, slot), (score, bits) in zip(slots, torch.cat((scores, chosen), -1).tolist(), strict=True):
+        if score > best[row]:
+            best[row] = score
+            mask = int(bits)
+            result[row] = HeldScope(slot, tuple(bool(mask >> f & 1) for f in range(5)))
     return result
 
 

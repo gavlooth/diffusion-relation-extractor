@@ -48,9 +48,9 @@ def test_held_empty_label_uses_only_frozen_document_coverage():
 def test_policy_and_tied_choice_loss_have_correct_small_case_gradients():
     torch.manual_seed(7)
     network = RevisionNetwork(1, 1, 1).double()
-    inputs = torch.randn(2, network.input_width, dtype=torch.double)
-    masks = torch.tensor([[0, 6, 24, 31], [0, -1, 8, 9]])
-    right = torch.tensor([[False, True, True, False], [False, False, True, False]])
+    inputs = torch.randn(3, network.input_width, dtype=torch.double)
+    masks = torch.tensor([[0, 6, 24, 31], [0, -1, 8, 9], [0, -1, -1, 1]])
+    right = torch.tensor([[True, True, False], [False, True, False], [False, False, False]])
     params = dict(network.named_parameters())
     flat = torch.cat([value.detach().flatten() for value in params.values()]).requires_grad_()
     sizes = [value.numel() for value in params.values()]
@@ -59,15 +59,19 @@ def test_policy_and_tied_choice_loss_have_correct_small_case_gradients():
         own = {name: part.reshape_as(value) for (name, value), part
                in zip(params.items(), values.split(sizes), strict=True)}
         logits = functional_call(network, own, (inputs, masks))
-        return (logits.logsumexp(-1) - logits.masked_fill(~right, -torch.inf).logsumexp(-1)).sum()
+        scores = logits[:, 1:] - logits[:, :1]
+        retry = torch.cat((scores.new_zeros(1), scores[:2].flatten())).logsumexp(0) - scores[:2][right[:2]].logsumexp(0)
+        leave = torch.cat((scores.new_zeros(1), scores[2])).logsumexp(0)
+        return retry + leave
 
-    assert torch.autograd.gradcheck(loss, (flat,), fast_mode=True, check_undefined_grad=False)
-    means, total, count = revision_loss(network, [RevisionRecord(inputs, masks, right, torch.tensor([0, 0]))], 1)
+    record = RevisionRecord(inputs, masks, right, torch.tensor([0, 0]), (2, 1), torch.tensor([False, True]))
+    means, total, count = revision_loss(network, [record], 1)
+    assert count == 2  # Two calls despite the first call seeing two candidate slots.
     torch.testing.assert_close(means[0], total / count)
     torch.testing.assert_close(total, loss(flat))
-    assert count == 2
-    total.backward()
-    assert all(value.grad is not None and torch.isfinite(value.grad).all() for value in network.parameters())
+    expected, = torch.autograd.grad(loss(flat), (flat,))
+    actual = torch.autograd.grad(total, tuple(params.values()))
+    torch.testing.assert_close(torch.cat([value.flatten() for value in actual]), expected)
 
 
 def test_document_rows_and_legal_choices_do_not_influence_one_another():
@@ -82,9 +86,19 @@ def test_document_rows_and_legal_choices_do_not_influence_one_another():
     changed[0] += 10
     torch.testing.assert_close(network(changed, masks)[1:], joined[1:])
     assert torch.isneginf(joined[masks < 0]).all()
-    choices = chosen_scopes(torch.tensor([[0., 1., 2., 3.], [1., -math.inf, -math.inf, 0.]]), masks[:2], [(0, 4), (1, 2)], 2)
-    assert len(choices[0]) == 1 and choices[0][0].slot == 4 and choices[0][0].fields == (True,) * 5
-    assert choices[1] == []
+    choices = chosen_scopes(torch.tensor([[0., 1., 2., 3.], [1., -math.inf, -math.inf, 0.]]),
+                            masks[:2], [(0, 4), (1, 2)], 2)
+    assert choices[0].slot == 4 and choices[0].fields == (True,) * 5
+    assert choices[1] is None
+
+
+def test_scopes_compete_by_relative_score_with_one_winner_and_stable_ties():
+    logits = torch.tensor([[100., 101., 102., 103.], [-1., 6., 6., 5.], [10., 17., 17., 16.],
+                           [5., 5., 5., 5.]])
+    masks = torch.tensor([[0, 6, 24, 31]] * 4)
+    first, second = chosen_scopes(logits, masks, [(0, 1), (0, 2), (0, 3), (1, 0)], 2)
+    assert first.slot == 2 and first.fields == (False, True, True, False, False)
+    assert second is None
 
 
 def test_role_specific_content_and_held_flags_distinguish_subject_and_object_groups():
@@ -138,13 +152,14 @@ def test_training_records_omit_partial_inventories_and_keep_every_tied_repair():
     from dre.train.objective import _record_revision
     first = GoldFact(1, ((2, 3),), ((6, 7),))
     second = GoldFact(1, ((2, 9),), ((6, 8),))
-    held = [[[1, 2, 9, 6, 7]], [[8, 2, 3, 6, 7]]]
-    examples = RevisionExamples(torch.randn(2, 7), torch.tensor([[0, 6, 24, 31]] * 2),
-                                [(0, 0), (1, 0)], held, [[[False] * 5]] * 2)
+    held = [[[1, 2, 9, 6, 7], [8, 2, 3, 6, 7], [1, 2, 3, 6, 7]], [[8, 2, 3, 6, 7]]]
+    examples = RevisionExamples(torch.randn(4, 7), torch.tensor([[0, 6, 24, 31]] * 4),
+                                [(0, 0), (0, 1), (0, 2), (1, 0)], held, [[[False] * 5] * 3, [[False] * 5]])
     documents = [SimpleNamespace(fully_labelled=True), SimpleNamespace(fully_labelled=False)]
     facts = [[SimpleNamespace(canonical=first), SimpleNamespace(canonical=second)], [SimpleNamespace(canonical=first)]]
     records = []
     _record_revision(examples, documents, facts, records, 0, range(len(documents)))
-    assert len(records) == 1
-    assert records[0].right.tolist() == [[False, True, True, False]]
-    torch.testing.assert_close(records[0].inputs, examples.inputs[:1])
+    record, = records
+    assert record.rows.tolist() == [0] and record.counts == (3,) and not record.leave.item()
+    assert record.right.tolist() == [[True, True, False], [False, False, True], [False, False, False]]
+    torch.testing.assert_close(record.inputs, examples.inputs[:3])

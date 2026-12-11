@@ -1,6 +1,6 @@
 # Held-value choice
 
-One learned decision before the content draw replaces H163's fixed surprise ranking and H172's separate late reopening output, labels and write. The legal choices per slot are leave alone, its held subject fields, its held object fields and its held whole fact. Supplied fields never move. Duplicate groups enter once. The last call still completes hidden fields, and still offers held unsupplied values to revision.
+One learned decision per document and call can retry held values before the content draw. Across slots, the policy picks the legal scope with the largest positive logit difference from leaving its slot alone. The scopes are a slot's held subject pair, object pair or whole fact; duplicate scopes enter once, and supplied values never move. Leaving the document alone wins if no scope has a positive difference. The last call still offers held unsupplied values to revision and completes hidden fields.
 
 ## Inputs and size
 
@@ -21,11 +21,11 @@ Every hidden transform is at least as wide as what it reads. Role-specific trans
 
 ## Label and transition
 
-On a fully labelled document, test each legal removal against complete paired endpoint aliases of each labelled fact. All tied smallest repairs are right. Already compatible held values label leave alone. A held EMPTY labels leave alone if the frozen document can already cover the labelled facts, otherwise its whole-fact group. Impossible repairs and partial inventories provide no label. The loss is negative log total probability of the right choices. The training objective uses pre-draw records from own rollouts and forward-corrupted states; there is no gold-dependent extraction path (D4, D6).
+On a fully labelled document, test each legal removal against complete paired endpoint aliases of each labelled fact. The smallest repairs to each repairable slot are alternative correct choices for the document's single retry. If every known slot can be left alone, leaving the document alone is correct. A held EMPTY can be left alone if the frozen document can already cover the labelled facts; otherwise its whole-fact group is a repair. Impossible repairs and partial inventories provide no label. The loss is negative log total probability of the correct choices under one distribution per document-call, including one leave-alone action. The objective uses pre-draw records from own rollouts and forward-corrupted states; there is no gold-dependent extraction path (D4, D6).
 
-The circuit draws replacements and supplies every probability (D8). `accepts_retry` remains the next hand-made rule: a different finite replacement must have higher probability than the old event, beyond its unchanged FP32-derived resolution.
+Only the selected scope is released before sampling. The circuit supplies both probabilities under that same condition (D8). A different finite replacement is kept only if the selected scope's joint event improves above the FP32 partition resolution. Other slots and supplied fields stay held. An EMPTY replacement does not hold endpoints, and a replacement for a previously closed EMPTY does not add endpoint commitments.
 
-**Extra adaptations to S1/S2.** The policy MLP, slot/document memories and legal fact-field groups are task additions, not paper mechanisms. Multiple slots can now choose a group on one call. All selected groups are released together for one exact joint draw; each accepted group's old/new event is compared under that same released condition and normalizer. This is not a guarantee that the accepted union improves its joint probability under a shared latent. The evaluator measures its exact union interaction separately, without changing any decision. Source pointers, soft masking, corrupted-state likelihood, cross-slot reads and terminal circuit readout are unchanged (D1–D10; [contract](soft_diffusion.md), S1 arXiv:2510.17206 and S2 arXiv:2610.25723).
+**Extra adaptations to S1/S2.** The policy MLP, slot/document memories and legal fact-field groups are task additions, not paper mechanisms. The one-scope limit and acceptance follow the final Rust extractor (`4706ac68^:rust/src/extract/coupled.rs`); a learned score replaces its fixed per-field surprise ranking. The pre-draw choice replaces H172's separate late reopening output, labels and write. Source pointers, soft masking, corrupted-state likelihood, cross-slot reads and terminal circuit readout are unchanged (D1–D11; [contract](soft_diffusion.md), S1 arXiv:2510.17206 and S2 arXiv:2610.25723).
 
 ## Measured start-up fit and cost
 
@@ -47,9 +47,9 @@ The current-window GPU component check passed at these shapes (seconds, decimal 
 
 This measures the selector, not a whole hardest-batch training update.
 
-## Current-window extraction
+## Historical extraction with multiple retries per call
 
-One extraction used the frozen 30-block model, weights 12400, the fitted revision overlay, three reference documents and four trajectories per document. No old/new comparison was run.
+Before limiting revision to one scope per document-call, one extraction used the frozen 30-block model, weights 12400, the fitted revision overlay, three reference documents and four trajectories per document. No old/new comparison was run.
 
 | Readout | Right / wrong / missed | F1 | Fixed-target gold log P |
 |---|---:|---:|---:|

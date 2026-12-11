@@ -1,6 +1,6 @@
 """The trained extractor's temporary hand-made decisions and exact circuit queries."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import torch
@@ -55,137 +55,96 @@ def conditional_log_probability(log_event, log_condition, slots, *, require_mass
 
 def accepts_retry(*, old_log_probability: float, proposed_log_probability: float,
                   same_event: bool, log_normaliser: float, slots: int, selected: bool = True) -> bool:
-    # Hand-made rule to be replaced later: strict joint improvement above FP32 partition resolution (H163).
+    # H163: strict joint improvement above FP32 partition resolution.
     scale = max([abs(log_normaliser)] + [abs(log_normaliser + p) for p in (old_log_probability, proposed_log_probability) if math.isfinite(p)])
     resolution = partition_resolution(scale, slots)
     return (selected and not same_event and math.isfinite(proposed_log_probability)
             and (old_log_probability == -math.inf or proposed_log_probability - old_log_probability > resolution))
 
 
-@dataclass
+def sample_listed(pass_, streams):
+    """Keep row indices without sampling any document whose stream is absent."""
+    if any(stream is None for stream in streams):
+        counts = [0 if stream is None else count for stream, count in zip(streams, pass_.call.counts, strict=True)]
+        pass_ = replace(pass_, call=replace(pass_.call, counts=counts))
+        # A zero-slot document never reads its padding uniform.
+        streams = [[0.] if stream is None else stream for stream in streams]
+    return sample(pass_, streams)
+
+
+@dataclass(frozen=True)
 class RetryResult:
-    selected: list
-    samples: list
-    old_log_probabilities: list
-    proposed_log_probabilities: list
-    accepted: list[list[bool]]
-    evidence: list
-    drawn: torch.Tensor
+    scope: HeldScope
+    proposed: list[int]
+    returned: tuple[bool, ...]
+    old_log_probability: float
+    proposed_log_probability: float
+    accepted: bool
 
 
 @torch.no_grad()
 def retry_held_values(call, evidence, selected, uniforms, source=None):
-    """Draw all selected slot groups together; compare each canonical event under that law.
-
-    Every slot chooses before the draw. Each comparison uses the same released
-    condition and normalizer for its old and proposed values. Supplied fields
-    never appear in a selected group. Acceptance remains a hand-made rule.
-    """
-    reduced = [own.copy() for own in evidence]
-    for own, choices in zip(reduced, selected, strict=True):
-        for chosen in choices:
-            own.fields[chosen.slot] = [HIDDEN if free else old for free, old in zip(chosen.fields, own.fields[chosen.slot])]
+    """Compare one old/new canonical event per document under its one released condition."""
+    reduced, active = list(evidence), []
+    for row, scope in enumerate(selected):
+        if scope is not None:
+            own = evidence[row].copy()
+            own.fields[scope.slot] = [HIDDEN if free else old
+                                      for free, old in zip(scope.fields, own.fields[scope.slot], strict=True)]
+            reduced[row] = own
+            active.append(row)
+    if not active:
+        return [None] * call.documents
     pass_ = condition_pass(call, reduced)
-    samples = sample(pass_, uniforms)
-    updated = [own.copy() for own in evidence]
+    samples = sample_listed(pass_, uniforms)
     if source is None:
         source = ProposalSource(None if call.canonical_alias is None else call.canonical_alias.cpu())
-    drawn = source.draws(samples, call.slots, call.no_relation)
-    values = drawn.tolist()
-    queries, events = [[] for _ in selected], [[] for _ in selected]
-    for d, choices in enumerate(selected):
-        for chosen in choices:
-            old_empty = isinstance(evidence[d].fields[chosen.slot][0], Values) and evidence[d].fields[chosen.slot][0].values == (call.no_relation,)
-            new_empty = samples[d].facts[chosen.slot][0] == call.no_relation
-            old_fields, new_fields = list(reduced[d].fields[chosen.slot]), list(reduced[d].fields[chosen.slot])
-            proposed = source.events(d, values[d][chosen.slot], samples[d].endpoints[chosen.slot],
-                                     call.classes(1), new_empty, chosen.fields)
-            for f, free in enumerate(chosen.fields):
-                if free:
-                    old_fields[f] = evidence[d].fields[chosen.slot][f] if f == 0 or not old_empty else HIDDEN
-                    new_fields[f] = proposed[f] if f == 0 or not new_empty else HIDDEN
-            queries[d].extend((SlotQuery(chosen.slot, old_fields, reduced[d].fields[chosen.slot]),
-                               SlotQuery(chosen.slot, new_fields, reduced[d].fields[chosen.slot])))
-            events[d].append((old_fields, new_fields))
+    values = source.draws(samples, call.slots, call.no_relation).tolist()
+    queries, replacements = [[] for _ in selected], []
+    for row in active:
+        scope = selected[row]
+        slot = scope.slot
+        old_fields = evidence[row].fields[slot]
+        condition = reduced[row].fields[slot]
+        old_empty = old_fields[0] == Values((call.no_relation,))
+        new_empty = samples[row].facts[slot][0] == call.no_relation
+        returned = tuple(free and (f == 0 or not (old_empty or new_empty)) for f, free in enumerate(scope.fields))
+        proposed = source.events(row, values[row][slot], samples[row].endpoints[slot],
+                                 call.classes(1), new_empty, returned)
+        old = [HIDDEN if free and f != 0 and old_empty else field
+               for f, (free, field) in enumerate(zip(scope.fields, old_fields, strict=True))]
+        new = [base if event is None else event for base, event in zip(condition, proposed, strict=True)]
+        queries[row] = [SlotQuery(slot, old, condition), SlotQuery(slot, new, condition)]
+        replacements.append((returned, old == new))
     answers = slot_queries(pass_, queries)
-    owners = torch.tensor([d for d, choices in enumerate(selected) for _ in range(2 * len(choices))],
-                          device=answers.log_condition.device, dtype=torch.long)
-    counts = owners.new_tensor(call.counts)
-    ratios = conditional_log_probability(answers.log_evidence, answers.log_condition[owners], counts[owners])
-    readouts = torch.cat((answers.log_condition, ratios)).tolist()
-    old_p, new_p, accepted = [], [], []
-    start = call.documents
-    for d, choices in enumerate(selected):
-        stop = start + 2 * len(choices)
-        logs = readouts[start:stop]
-        start = stop
-        normalizer = readouts[d]
-        if choices and (not math.isfinite(normalizer) or any(math.isnan(log) for log in logs)):
-            raise ValueError(f"invalid joint revision score for document {d}")
-        before, after = logs[::2], logs[1::2]
-        decisions = []
-        for chosen, old, new, (old_fields, new_fields) in zip(choices, before, after, events[d], strict=True):
-            decision = accepts_retry(old_log_probability=old, proposed_log_probability=new,
-                                     same_event=old_fields == new_fields, log_normaliser=normalizer,
-                                     slots=call.counts[d])
-            decisions.append(decision)
-            if decision:
-                for f, free in enumerate(chosen.fields):
-                    if free:
-                        updated[d].fields[chosen.slot][f] = new_fields[f]
-        old_p.append(before)
-        new_p.append(after)
-        accepted.append(decisions)
-    return RetryResult(selected, samples, old_p, new_p, accepted, updated, drawn)
+    owners = torch.tensor(active, device=answers.log_condition.device)
+    normalizers = answers.log_condition[owners].double()
+    events = answers.log_evidence.double().view(-1, 2)
+    ratios = events - normalizers[:, None]
+    # Keep the original gain even for a tiny rounding excursion over log(1).
+    scale = torch.maximum(events.abs(), normalizers[:, None].abs())
+    counts = owners.new_tensor(call.counts)[owners, None]
+    ratios.masked_fill_(ratios > partition_resolution(scale, counts), torch.nan)
+    scores = torch.column_stack((normalizers, ratios)).tolist()
+    result = [None] * call.documents
+    for row, (normalizer, old, new), (returned, same) in zip(active, scores, replacements, strict=True):
+        if not math.isfinite(normalizer) or any(math.isnan(log) or log == math.inf for log in (old, new)):
+            raise ValueError(f"invalid joint revision score for document {row}")
+        scope = selected[row]
+        accepted = accepts_retry(old_log_probability=old, proposed_log_probability=new, same_event=same,
+                                 log_normaliser=normalizer, slots=call.counts[row])
+        result[row] = RetryResult(scope, values[row][scope.slot], returned, old, new, accepted)
+    return result
 
 
-class RetryInteractions:
-    """Evaluator-only exact joint queries; observing an attempt never changes its outcome."""
+class RetryCounts:
+    """Evaluator-only counts; observing an attempt never changes its outcome."""
 
     def __init__(self):
-        self.report = dict(attempted_groups=0, accepted_groups=0, multi_accepted_document_calls=0,
-                           union_below_product=0, union_gain_below_sum=0,
-                           finite_union_gains=0, nonfinite_union_gains=0,
-                           joint_log_gain_sum=0., individual_log_gain_sum=0.)
+        self.report = dict(attempted_groups=0, accepted_groups=0)
 
-    @torch.no_grad()
-    def __call__(self, call, evidence, result):
-        self.report["attempted_groups"] += sum(map(len, result.selected))
-        self.report["accepted_groups"] += sum(sum(row) for row in result.accepted)
-        multi = [d for d, decisions in enumerate(result.accepted) if sum(decisions) > 1]
-        self.report["multi_accepted_document_calls"] += len(multi)
-        if not multi:
-            return
-        reduced = [own.copy() for own in evidence]
-        for own, choices in zip(reduced, result.selected, strict=True):
-            for choice in choices:
-                own.fields[choice.slot] = [HIDDEN if free else value for free, value in zip(choice.fields, own.fields[choice.slot])]
-        old, new = [own.copy() for own in reduced], [own.copy() for own in reduced]
-        for d in multi:
-            for choice, accepted in zip(result.selected[d], result.accepted[d], strict=True):
-                if not accepted:
-                    continue
-                is_empty = isinstance(evidence[d].fields[choice.slot][0], Values) and evidence[d].fields[choice.slot][0].values == (call.no_relation,)
-                for field, free in enumerate(choice.fields):
-                    if free:
-                        old[d].fields[choice.slot][field] = evidence[d].fields[choice.slot][field] if field == 0 or not is_empty else HIDDEN
-                        new[d].fields[choice.slot][field] = result.evidence[d].fields[choice.slot][field]
-        base = condition_pass(call, reduced).forward.log_evidence
-        before = condition_pass(call, reduced, old).forward.log_evidence - base
-        after = condition_pass(call, reduced, new).forward.log_evidence - base
-        for d in multi:
-            old_log, new_log = float(before[d]), float(after[d])
-            own = [(a, b) for a, b, yes in zip(result.old_log_probabilities[d], result.proposed_log_probabilities[d],
-                                              result.accepted[d], strict=True) if yes]
-            old_sum, new_sum = sum(a for a, _ in own), sum(b for _, b in own)
-            scale = max([abs(float(base[d]))] + [abs(float(base[d]) + value) for value in (old_log, new_log) if math.isfinite(value)])
-            resolution = partition_resolution(scale, call.counts[d])
-            self.report["union_below_product"] += int(new_log < new_sum - resolution)
-            joint_gain, individual_gain = new_log - old_log, new_sum - old_sum
-            if math.isfinite(joint_gain) and math.isfinite(individual_gain):
-                self.report["finite_union_gains"] += 1
-                self.report["union_gain_below_sum"] += int(joint_gain < individual_gain - resolution)
-                self.report["joint_log_gain_sum"] += joint_gain
-                self.report["individual_log_gain_sum"] += individual_gain
-            else:
-                self.report["nonfinite_union_gains"] += 1
+    def __call__(self, results):
+        for result in results:
+            if result is not None:
+                self.report["attempted_groups"] += 1
+                self.report["accepted_groups"] += int(result.accepted)
