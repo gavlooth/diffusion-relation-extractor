@@ -194,8 +194,7 @@ def _rollout_rows(process, rows, index):
                                           if item.name == "evidence_canonical" else getattr(old.soft, item.name))
                            for item in fields(old.soft)})
     result.state = FieldState(take(old.values), take(old.supplied), soft)
-    result.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in result.counts],
-                                       result.encoded.layout)
+    result.slots = SlotLayout.from_counts(result.counts, result.encoded.layout)
     for name in _ROLLOUT_SLOT_TENSORS:
         setattr(result, name, take(getattr(process, name)))
     result.document_memory = process.document_memory.index_select(0, index)
@@ -220,6 +219,7 @@ class _OpeningFrame:
         return self._take(self._frame.hidden[:, :self._width])
 
     evidence = ModelCall.evidence
+    observations = ModelCall.observations
 
     def soft_mask(self, laws):
         relation, canonical, aliases = laws[2:]
@@ -386,7 +386,7 @@ def own_rollout(process, draws, documents, facts, max_calls):
             full.capacity_reached[row] |= full.counts[row] == full.max_slots
     full.done = [True] * full.rows
     if process is not full:
-        full.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in full.counts], full.encoded.layout)
+        full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
         full.legal = full._legal()
     return trajectories
 
