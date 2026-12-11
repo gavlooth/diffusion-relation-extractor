@@ -56,7 +56,14 @@
       "admission": "Freeze calibration and newer evidence and retain hashes. Produce both CPU Bun reports from the same historical update cohort and auditor. Run native report runner dry-run then report-only runner/decide against committed entry in private checkout. Enforce direct projected average <=6.37 before publication. No GPU or production action. If admitted, implement the replacement and run targeted remote CPU checks for logical split/repack/OOM retry identity including duplicate IDs, explicitly empty and partial inputs, distinct step seeds, probe/no-probe parked streams, and positive/zero/negative signed label behavior."
     }
   ],
-  "decision": null,
+  "decision": {
+    "verdict": "SURVIVES",
+    "registration_commit": "9a02f44e0c16fcd2e566bb84b051924e8ccbd58a",
+    "tests": ["SURVIVES"],
+    "result": "experiments/results/H182-stop-probe-gpu-budget.json",
+    "reason": "The offline comparison projects 0.78 to 8.58 attempts over 37 calibration updates, an increase of 21.09 percentage points per update [13.55, 28.47]. The projected focused average is 3.406 seconds per calibration update under the 6.37-second allowance. The four frozen newer rows project 7.027 seconds per update. The two logged probes confirm one positive and one negative terminal F1 label.",
+    "deployment_requirements": "Measure current-build probe wall time, including replay and backward, and peak GPU memory on the hardest batches. Verify the average allowance on a comparable update mix and record the launch evidence."
+  },
   "review": {
     "status": "approved",
     "notes": "Independent falsification review approved frozen calibration 12745–12781 and a fixed descriptive newer window 12782–12785, unchanged occurrence weighting and RNG, signed labels, fired versus expected, projected direct costs with shared/full sensitivity, and an arithmetic 6.37 s/update calibration check."

@@ -92,5 +92,12 @@
     "status": "approved",
     "notes": "Independent falsification review approved with these amendments: update-clustered pairs without inventing record identities, actual placement verification, fail closed for invariant violations, maximum legally packed shape and worst added alias accounting, measured extraction reference with unknown GPU increment, and distinct count-support overflow."
   },
-  "decision": null
+  "decision": {
+    "verdict": "SURVIVES",
+    "registration_commit": "d165dc8dbcdda88f5f9e7af17f725926185358f9",
+    "tests": ["SURVIVES", "SURVIVES"],
+    "result": "experiments/results/H181-complete-inventory-scoring-slots.json",
+    "reason": "Both offline tests passed. Saved rows placed 4,198 of 4,728 complete-inventory facts. The candidate projects recovery of the 530 missing within capacity, up 11.21 percentage points [6.43, 16.12], with zero accounting failures. The placement fixtures verify distinct targets and added-slot gradients.",
+    "deployment_requirements": "Measure the added keyed circuit work, full-update time and peak GPU memory on the current combined build with the corpus-scanned hardest training batches. Verify complete replay without dropped documents and write the launch note before training."
+  }
 }

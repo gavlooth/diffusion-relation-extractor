@@ -118,6 +118,14 @@ SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one t
 11. **30-block depth — done.** [Ten inserted identity blocks](references/encoder_depth.md); current operator counts are in the encoder table.
 12. **Width 768 — open.** Encoder/head widths remain 640/512; see open point 4.
 
+### Offline decisions and deployment requirements
+
+- **H181 survived.** The scoring-slot floor projects recovery of 530 complete-inventory facts within capacity. The current build still needs GPU measurements of the added keyed circuit work, update time and peak memory. [H181 decision](../experiments/ledger/H181-complete-inventory-scoring-slots.json)
+- **H182 survived.** The calibration projects 3.41 seconds per update for stop probes against the 6.37-second allowance. The four frozen newer updates average a projected 7.03 seconds per update. Measure probe cost on the current build, including replay and backward, and confirm the average on a comparable update mix. [H182 decision](../experiments/ledger/H182-stop-probe-gpu-budget.json)
+- **H183 was killed.** Older role proposals increased held-out revision-choice loss against both controls. [H183 decision](../experiments/ledger/H183-older-role-proposal-evidence.json)
+
+Before a training launch with H181 and H182, replay the corpus-scanned hardest batches without dropping documents, compare update time and peak GPU memory with the previous build on those batches, and record the launch note. It identifies the first comparable validation row and time to reach it. Report first- and last-call quality, fixed and rematched gold likelihood, and the growth-free pair together.
+
 ## What stays as it is
 
 - Properties D1 to D10 of `docs/references/soft_diffusion.md`. Each is checked separately in the Python build: training on corrupted states, soft inputs that can be revised, communication between slots, output only through the circuit.
