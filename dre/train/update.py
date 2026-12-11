@@ -50,8 +50,8 @@ class Timings:
 def relation_chunks(model, tokenizer, token_budget):
     """The relation definitions in encoder calls of at most `token_budget` padded tokens.
 
-    A definition never crosses a row and rows are encoded independently, so the split changes no
-    value; it keeps one call's graph within the microbatch token budget.
+    A definition never crosses a row and rows are encoded independently. The split keeps one
+    call's graph within the microbatch token budget.
     """
     definitions = model.config["ontology"]["relations"]
     width = min(model.encoder.max_tokens, 512)  # the row width `RelationExtractor.encode_relations` uses
@@ -73,6 +73,17 @@ def encode_relation_chunk(model, chunk):
         states = model.encoder_bank_projection(model.encoder(inputs, layout)).h_final
     token_states = states.reshape(-1, states.shape[-1]).index_select(0, positions)
     return model.relation_definitions(token_states, owners, stop - start)
+
+
+def _rng_state(device):
+    return torch.get_rng_state(), torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+
+
+def _set_rng_state(device, state):
+    cpu, cuda = state
+    torch.set_rng_state(cpu)
+    if cuda is not None:
+        torch.cuda.set_rng_state(cuda, device)
 
 
 def split_microbatch(documents, physical, limits, max_slots):
@@ -103,11 +114,16 @@ class Trainer:
 
     def _accumulate(self, documents, plans, timer, attempt):
         """Build/backpropagate one attempt; no model weight or optimiser state is changed."""
-        model = self.model
+        model, device = self.model, self.model.device
         count = sum(len(row) for plan in plans for row in plan.placement)
         attempt["physical"] = None
+        states, definitions = [], []
         with timer("relation_definitions_forward"), torch.no_grad():
-            relations = torch.cat([encode_relation_chunk(model, chunk) for chunk in self.relation_chunks])
+            for chunk in self.relation_chunks:
+                states.append(_rng_state(device))
+                definitions.append(encode_relation_chunk(model, chunk))
+            relations = torch.cat(definitions)
+        del definitions
         relations.requires_grad_()
         microbatches, flows = [], None
         for index, physical in enumerate(plans):
@@ -132,13 +148,19 @@ class Trainer:
             microbatches.append(metrics)
             del objective, update
         attempt["physical"] = None
-        with timer("relation_definitions_backward"):
-            for chunk in self.relation_chunks:
-                found = encode_relation_chunk(model, chunk)
-                if relations.grad is not None and found.requires_grad:
-                    found.backward(relations.grad[chunk[-2]:chunk[-1]])
-                del found
-        del relations
+        grad = relations.grad
+        if grad is not None:
+            devices = [device] if device.type == "cuda" else []
+            # Differentiate the definition values seen by the loss, without advancing the RNG
+            # a second time. Restoring each chunk also makes it independent of intervening draws.
+            with timer("relation_definitions_backward"), torch.random.fork_rng(devices=devices):
+                for chunk, state in zip(self.relation_chunks, states, strict=True):
+                    _set_rng_state(device, state)
+                    found = encode_relation_chunk(model, chunk)
+                    if found.requires_grad:
+                        found.backward(grad[chunk[-2]:chunk[-1]])
+                    del found
+        del relations, grad
         with timer("clip"):
             norm, unclipped_norm = clip_gradients(self.neural, self.schedule.settings["gradient_clip_norm"])
         return microbatches, flows, norm, unclipped_norm
@@ -154,16 +176,14 @@ class Trainer:
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
         started = time.perf_counter()
-        random_state = torch.get_rng_state()
-        cuda_random_state = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
         plans = plan_training_batch(documents, self.limits, self.options["max_slots"])
+        random_state = _rng_state(device)
         retries, dropped, attempt = 0, [], {}
         microbatches, flows, norm, unclipped_norm = [], None, 0.0, 0.0
         while plans:
             self.neural.zero_grad(set_to_none=True)
-            torch.set_rng_state(random_state)
-            if cuda_random_state is not None:
-                torch.cuda.set_rng_state(cuda_random_state, device)
+            if retries:
+                _set_rng_state(device, random_state)
             try:
                 microbatches, flows, norm, unclipped_norm = self._accumulate(documents, plans, timer, attempt)
                 break

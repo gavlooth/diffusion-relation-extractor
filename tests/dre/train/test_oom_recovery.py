@@ -1,17 +1,20 @@
 """Allocation retries preserve document draws, gradients and the single optimiser step."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from dre.data.packing import query_axis_bucket
+from dre.encoder.encoder import Encoder, EncoderSettings
+from dre.encoder.schedule import OperatorKind
 from dre.train import update
 from test_batch import document, model, trainer
 
 
-def packed_trainer(own):
-    training = trainer(model(), own)
+def packed_trainer(found, own):
+    training = trainer(found, own)
     # The generic tiny fixture has a slot budget below even one query-axis bucket.
     # Here two four-token documents share a row, so retry genuinely changes the physical split.
     slots = training.options["max_slots"] * 2
@@ -31,6 +34,61 @@ def gradients_at_step(training):
 
     training.neural.step = record
     return found
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_relation_replay_matches_retained_dropout_gradient(monkeypatch, retry):
+    documents = [document("abcd"), document("efgh")]
+    with torch.random.fork_rng(devices=[]):
+        found = model().train()
+        settings = EncoderSettings.from_rust(found.config)
+        found.encoder = Encoder(replace(
+            settings, blocks=((OperatorKind.GRASSMANN, {"width": 4, "rank": 3, "offsets": (1,)}),),
+            max_tokens=32, early_bank_after_block=1,
+        ))
+        gate = found.encoder.backbone.blocks[0].operator.output_gate
+        with torch.no_grad():
+            gate.fill_(0.5)
+        training = packed_trainer(found, 0)
+        chunk, = training.relation_chunks
+        adjoint = torch.tensor([[0.08, -0.02, 0.04, -0.01], [0.03, 0.05, -0.03, 0.01],
+                                [-0.06, 0.02, -0.07, 0.04]])
+        names = ("encoder.backbone.blocks.0.operator.output_gate", "relation_definitions.pool.weight")
+        initial = torch.get_rng_state()
+        reference = update.encode_relation_chunk(found, chunk)
+        expected = torch.autograd.grad(reference, (gate, found.relation_definitions.pool.weight), adjoint)
+        reference = reference.detach()
+        for _ in documents:
+            torch.rand(())
+        expected_rng = torch.get_rng_state()
+
+        def objective(model, documents, physical, relations, options, *, logical_documents, **kwargs):
+            torch.testing.assert_close(relations, reference)
+            count = sum(map(len, physical.placement))
+            for _ in range(count):
+                torch.rand(())  # Intervening draws, as from a train-mode source encoder.
+            loss = (relations * adjoint).sum() * (count / logical_documents)
+            return SimpleNamespace(loss=loss, flows=lambda: None, terms=SimpleNamespace(per_document=loss),
+                                   metrics={"slots": [0]})
+
+        failed = False
+
+        def fail_replay(_pool, _inputs, _output):
+            nonlocal failed
+            if retry and torch.is_grad_enabled() and not failed:
+                failed = True
+                raise torch.OutOfMemoryError("injected after definition dropout")
+
+        monkeypatch.setattr(update, "batch_objective", objective)
+        actual = gradients_at_step(training)
+        torch.set_rng_state(initial)
+        with found.relation_definitions.register_forward_hook(fail_replay):
+            result = training.update(documents)
+        assert result["oom_retries"] == int(retry) and result["dropped_documents"] == 0
+        for name, grad in zip(names, expected, strict=True):
+            assert torch.count_nonzero(grad)
+            torch.testing.assert_close(actual[name], grad, atol=1e-8, rtol=1e-6,
+                                       msg=lambda message: f"{name}: {message}")
+        assert torch.equal(torch.get_rng_state(), expected_rng)
 
 
 def compare_updates(expected, actual, expected_gradients, actual_gradients):
@@ -52,10 +110,10 @@ def compare_updates(expected, actual, expected_gradients, actual_gradients):
 @pytest.mark.parametrize("failure", ["forward", "backward", "flows"])
 def test_retry_restarts_the_whole_update_with_the_same_draws(monkeypatch, own, failure):
     documents = [document(text) for text in ("abcd", "efgh", "ijkl", "mnop")]
-    baseline = packed_trainer(own)
+    baseline = packed_trainer(model(), own)
     expected_gradients = gradients_at_step(baseline)
     expected = baseline.update(documents)
-    training = packed_trainer(own)
+    training = packed_trainer(model(), own)
     actual_gradients = gradients_at_step(training)
     original, allocate = update.batch_objective, torch.empty
     calls, failed = [], False
@@ -118,12 +176,12 @@ def test_single_document_failure_drops_only_that_record_without_rekeying(monkeyp
         return [replace(plan, placement=tuple(tuple(selected[at] for at in row) for row in plan.placement))
                 for plan in planner([docs[at] for at in selected], limits, slots)]
 
-    baseline = packed_trainer(0)
+    baseline = packed_trainer(model(), 0)
     expected_gradients = gradients_at_step(baseline)
     with monkeypatch.context() as patch:
         patch.setattr(update, "plan_training_batch", without_bad)
         expected = baseline.update(documents)
-    training = packed_trainer(0)
+    training = packed_trainer(model(), 0)
     actual_gradients = gradients_at_step(training)
     original, allocate = update.batch_objective, torch.full
     active = False
