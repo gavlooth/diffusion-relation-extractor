@@ -564,7 +564,8 @@ _STEP_SUMS = (
     "unjudged_slots", "exhaustive_documents", "labelled_log_p_sum", "labelled_facts",
     "gold_likelihood_unavailable_documents", "failed_documents", "completed_ms", "distinct_predicted_entity_facts",
     "duplicate_entity_facts", "trusted_exact_counts", "trusted_absolute_error_sum", "trusted_available_predictions",
-    "reference_targets", "rematched_assigned", "rematched_log_p_sum", "rematched_moved_targets", "cost_matched_assigned",
+    "reference_targets", "rematched_assigned", "rematched_log_p_sum", "rematched_moved_targets", "fixed_missing_targets",
+    "rematched_missing_targets", "fixed_zero_probability_targets", "rematched_zero_probability_targets", "cost_matched_assigned",
     "cost_matched_log_p_sum", "reveal_targets", "wrong_soft_relation_inputs", "recovered_soft_relation_inputs",
     "matched_volume_documents", "matched_volume_facts", "matched_volume_true_positives", "pooled_facts", "drawn_facts",
     "pooled_drawn_facts", "chosen_size_sum", "expected_f1_sum", "realised_f1_sum")
@@ -575,10 +576,11 @@ METRICS = ("judged_only_precision", "recall", "f1", "fixed_target_gold_log_p", "
            "trusted_mean_absolute_count_error", "fixed_assignment_coverage", "rematched_assignment_coverage",
            "cost_matched_gold_log_p")
 #: The sums the twelve metrics are computed from, for cheap resampling.
-_METRIC_SUMS = ("documents", "exhaustive_documents", "labelled_log_p_sum", "labelled_facts", "matched_volume_documents",
-                "matched_volume_true_positives", "rematched_assigned", "rematched_log_p_sum", "trusted_exact_counts",
+_METRIC_SUMS = ("documents", "exhaustive_documents", "labelled_facts", "matched_volume_documents",
+                "matched_volume_true_positives", "rematched_assigned", "trusted_exact_counts",
                 "trusted_absolute_error_sum", "trusted_available_predictions", "reference_targets",
                 "cost_matched_assigned", "cost_matched_log_p_sum")
+GOLD_SCORE_SUMS = ("labelled_facts", "labelled_log_p_sum", "rematched_assigned", "rematched_log_p_sum")
 
 
 def new_step(step: int = 0) -> dict:
@@ -600,20 +602,23 @@ def add_step(total: dict, row: dict) -> None:
     total["reveal_max_normalization_error"] = max(total["reveal_max_normalization_error"], row["reveal_max_normalization_error"])
 
 
-def metric_sums(row: dict) -> tuple:
-    return (*row["counts"], *row["exhaustive_counts"][:2], *(row[name] for name in _METRIC_SUMS))
+def metric_sums(row: dict, likelihood: tuple | None = None) -> tuple:
+    if likelihood is None:
+        likelihood = tuple(row[name] for name in GOLD_SCORE_SUMS)
+    return (*row["counts"], *row["exhaustive_counts"][:2], *(row[name] for name in _METRIC_SUMS), *likelihood)
 
 
 def metrics_of_sums(sums: Sequence[float]) -> list[float | None]:
     """`METRICS` in order; None where the quantity was not measured."""
-    (tp, fp, missed, exhaustive_tp, exhaustive_fp, documents, exhaustive_documents, labelled_sum, labelled, volume_documents,
-     volume_tp, rematched, rematched_sum, exact, absolute_error, available, references, cost_matched, cost_sum) = sums
+    (tp, fp, missed, exhaustive_tp, exhaustive_fp, documents, exhaustive_documents, labelled, volume_documents,
+     volume_tp, rematched, exact, absolute_error, available, references, cost_matched, cost_sum,
+     fixed_scored, fixed_sum, rematched_scored, rematched_sum) = sums
     ratio = lambda n, d: n / d if d else 0.0
     mean = lambda total, n: total / n if n > 0 and math.isfinite(total) else None
-    return [ratio(tp, tp + fp), ratio(tp, tp + missed), f1(tp, fp, missed), mean(labelled_sum, labelled),
+    return [ratio(tp, tp + fp), ratio(tp, tp + missed), f1(tp, fp, missed), mean(fixed_sum, fixed_scored),
             ratio(volume_tp, tp + missed) if documents > 0 and volume_documents == documents else None,
             ratio(exhaustive_tp, exhaustive_tp + exhaustive_fp) if exhaustive_documents else None,
-            mean(rematched_sum, rematched),
+            mean(rematched_sum, rematched_scored),
             exact / exhaustive_documents if exhaustive_documents else None,
             absolute_error / available if available else None,
             ratio(labelled, references) if references else None,
@@ -625,9 +630,10 @@ def step_metrics(row: dict) -> list[float | None]:
     return metrics_of_sums(metric_sums(row))
 
 
-def step_report(row: dict) -> dict:
+def step_report(row: dict, values: list | None = None) -> dict:
     """A summed row as the report shows it: the sums under `counts`, the per-document means and `METRICS`."""
-    values = step_metrics(row)
+    if values is None:
+        values = step_metrics(row)
     documents = max(row["documents"], 1)
     targets = row["reveal_targets"]
     calibration = []
@@ -738,24 +744,42 @@ def matched_volume(steps: Sequence[dict], ranked: Sequence[list]) -> None:
         step.update(matched_volume_documents=1, matched_volume_facts=volume, matched_volume_true_positives=len(recovered))
 
 
-def gold_call(measured: dict | None, call: int) -> dict:
+def gold_call(measured: list[dict] | None, call: int) -> dict:
     """The fields of a row that hold the labelled facts' log-probability at one circuit call.
 
     `measured`: `dre.train.diagnostics.gold_log_probabilities` of one document; None when not measured.
     `labelled_*` use the slots the facts were placed in at the comparison's anchor call,
-    `rematched_*` at this call's own placement. A fact without a slot is not scored; it stays in `reference_targets`.
+    `rematched_*` use this call's placement. Missing placements and zero-mass events have distinct counts.
     """
     if measured is None:
         return dict(gold_likelihood_unavailable_documents=1)
 
-    def assigned(values, positions):
-        return [float(value) for value, slot in zip(values[0].tolist(), positions[0], strict=True) if slot is not None]
-
-    fixed = assigned(measured["fixed"], measured["fixed_positions"])
-    rematched = assigned(measured["rematched"], measured["positions"])
-    return dict(gold_call=call, labelled_log_p_sum=math.fsum(fixed), labelled_facts=len(fixed),
+    fixed = [target["fixed_log_p"] for target in measured if target["fixed_log_p"] is not None]
+    rematched = [target["rematched_log_p"] for target in measured if target["rematched_log_p"] is not None]
+    # JSON uses null for both missing scores and −inf, so retain whether the fixed slot was scored.
+    targets = [dict(target, fixed_slot_available=target["fixed_log_p"] is not None) for target in measured]
+    return dict(gold_call=call, gold_likelihood_targets=targets, labelled_log_p_sum=math.fsum(fixed), labelled_facts=len(fixed),
                 rematched_log_p_sum=math.fsum(rematched), rematched_assigned=len(rematched),
-                rematched_moved_targets=int(measured["moved"]))
+                fixed_missing_targets=len(measured) - len(fixed), rematched_missing_targets=len(measured) - len(rematched),
+                fixed_zero_probability_targets=fixed.count(-math.inf), rematched_zero_probability_targets=rematched.count(-math.inf),
+                rematched_moved_targets=sum(target["rematched_slot"] is not None and target["rematched_slot"] != target["fixed_slot"]
+                                            for target in measured))
+
+
+def paired_gold_sums(first: dict, last: dict) -> tuple[tuple, tuple]:
+    """The two endpoints' sums in `GOLD_SCORE_SUMS` order, over shared scored fact events."""
+    paired = [[], []]
+    earlier = {target["fact"]: target for target in first.get("gold_likelihood_targets", ())}
+    later = {target["fact"]: target for target in last.get("gold_likelihood_targets", ())}
+    if "gold_likelihood_targets" in first and "gold_likelihood_targets" in last:
+        if earlier.keys() != later.keys() or any(earlier[fact]["fixed_slot"] != target["fixed_slot"] for fact, target in later.items()):
+            raise ValueError("gold likelihood endpoints have different anchor facts or slots")
+    for key in ("fixed_log_p", "rematched_log_p"):
+        scores = [(earlier[fact][key], target[key]) for fact, target in later.items()
+                  if fact in earlier and earlier[fact][key] is not None and target[key] is not None]
+        for side in (0, 1):
+            paired[side].extend((len(scores), math.fsum(pair[side] for pair in scores)))
+    return tuple(paired[0]), tuple(paired[1])
 
 
 # ---------------------------------------------------------------------------------------------

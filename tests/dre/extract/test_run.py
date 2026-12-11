@@ -11,8 +11,8 @@ import torch
 
 from dre.data.record import record_sha256
 from dre.extract.ontology import Ontology
-from dre.extract.readout import SolverLimits
-from dre.extract.run import (_json_value, evaluate_document, load_cohort, load_overlays, main, mode_report,
+from dre.extract.readout import SolverLimits, gold_call, new_step
+from dre.extract.run import (_json_value, diffusion_report, evaluate_document, load_cohort, load_overlays, main, mode_report,
                              omit_gold_likelihood, readout_projector)
 
 
@@ -48,12 +48,15 @@ def _extraction(record, ontology):
         SimpleNamespace(first=b[0], last=b[-1], steps=b, exit="capacity")])
 
 
-def _measured(step, fixed):
+def _target(fact, fixed_slot, rematched_slot, fixed_log_p, rematched_log_p):
+    return dict(fact=fact, fixed_slot=fixed_slot, rematched_slot=rematched_slot,
+                fixed_log_p=fixed_log_p, rematched_log_p=rematched_log_p)
+
+
+def _measured(step, anchor):
     """Only the fact with a first-call slot remains in both likelihood measurements."""
-    first = step.call == 1
-    return dict(fixed=[torch.tensor([-1. if first else -.25, -torch.inf])], fixed_positions=[[0, None]] if fixed is None else fixed,
-                rematched=[torch.tensor([-1. if first else -.25, -torch.inf])],
-                positions=[[0, None]], moved=0)
+    log_p = -1. if step.call == 1 else -.25
+    return [_target((0, 2, 1), 0, 0, log_p, log_p)]
 
 
 def _project(extraction, ontology):
@@ -122,17 +125,13 @@ def test_settled_pair_uses_settled_gold_placement_not_first_or_new_terminal_targ
     zero.last = SimpleNamespace(**(vars(zero.last) | {"call": 4}))
     zero.steps.append(zero.last)
 
-    def measure(step, fixed):
-        placements = {1: [[0, None]], 2: [[0, None]], 3: [[1, 0]], 4: [[0, 1]]}
-        positions = placements[step.call]
-        fixed = positions if fixed is None else fixed
-        # Two targets can be measured at call 4 only for the settled anchor.
-        fixed_p = [-step.call if slot is not None else -torch.inf for slot in fixed[0]]
-        rematched_p = [-step.call / 2 if slot is not None else -torch.inf for slot in fixed[0]]
-        return dict(fixed=[torch.tensor(fixed_p)], fixed_positions=fixed,
-                    rematched=[torch.tensor(rematched_p)], positions=[
-                        [value if anchor is not None else None for value, anchor in zip(positions[0], fixed[0])]],
-                    moved=sum(anchor is not None and value != anchor for value, anchor in zip(positions[0], fixed[0])))
+    ann, bob = (0, 2, 1), (1, 2, 1)
+
+    def measure(step, anchor):
+        placements = {1: {ann: 0}, 2: {ann: 0}, 3: {ann: 1, bob: 0}, 4: {ann: 0, bob: 1}}
+        slots = placements[step.call]
+        fixed = slots if anchor is None else {target["fact"]: target["fixed_slot"] for target in anchor}
+        return [_target(fact, slot, slots[fact], -step.call, -step.call / 2) for fact, slot in fixed.items()]
 
     document, _, _ = evaluate_document(extraction, ontology, None, "proposed_entities",
                                        _project(extraction, ontology), measure, tokens=6)
@@ -142,6 +141,67 @@ def test_settled_pair_uses_settled_gold_placement_not_first_or_new_terminal_targ
     assert (settled["gold_call"], end["gold_call"]) == (3, 4)
     assert (settled["labelled_facts"], end["labelled_facts"], end["rematched_moved_targets"]) == (2, 2, 2)
     assert (settled["labelled_log_p_sum"], end["labelled_log_p_sum"], end["rematched_log_p_sum"]) == (-6., -8., -4.)
+    assert [[target["fact"] for target in row["gold_likelihood_targets"]] for row in (first, terminal, settled, end)] == [
+        [ann], [ann], [ann, bob], [ann, bob]]
+    overall = mode_report([document], [], 100, 1, wall=4.)["overall"]["diffusion"]
+    for pair, start, count in (("paired_first_last", "first", 1), ("paired_settled_terminal", "settled", 2)):
+        endpoints = overall[pair]
+        assert all(endpoints[side]["paired_fixed_targets"] == endpoints[side]["paired_rematched_targets"] == count
+                   for side in (start, "terminal"))
+
+
+def test_paired_likelihood_resamples_only_shared_events_and_keeps_loss_counts():
+    ann, bob = (0, 2, 1), (1, 2, 1)
+
+    def document(identity, first, last):
+        steps = [new_step(call) for call in (1, 2)]
+        for row, targets in zip(steps, (first, last), strict=True):
+            row.update(gold_call(targets, row["step"]))
+            row.update(documents=1, counts=[1, 0, 1], reference_targets=2)
+        return dict(id=identity, record_sha256=identity, source="redocred", steps=steps, settled_steps=steps,
+                    missed_without_readout=None, exhaustive=False, trusted_count=None, calls=2, opening_calls=1, single_opening_calls=1,
+                    trajectories=[])
+
+    one = document("one", [_target(ann, 0, 0, -1., -1.), _target(bob, 1, 1, -6., -6.)],
+                   [_target(ann, 0, 2, -2., -2.), _target(bob, 1, None, None, None)])
+    two = document("two", [_target(ann, 0, 0, -7., -7.)], [_target(ann, 0, 0, -3., -3.)])
+    report = diffusion_report([one, two], 100, 1)
+    for name, anchor in (("paired_first_last", "first"), ("paired_settled_terminal", "settled")):
+        pair = report[name]
+        assert pair[anchor]["counts"]["rematched_assigned"] == 3
+        assert pair["terminal"]["counts"]["fixed_missing_targets"] == pair["terminal"]["counts"]["rematched_missing_targets"] == 1
+        assert pair["terminal"]["counts"]["rematched_moved_targets"] == 1
+        assert pair[anchor]["paired_fixed_targets"] == pair["terminal"]["paired_rematched_targets"] == 2
+        for metric in ("fixed_target_gold_log_p", "rematched_gold_log_p"):
+            assert [pair[side][metric] for side in (anchor, "terminal")] == [-4., -2.5]
+            assert pair["differences"][metric] == dict(last_minus_first=1.5, ci95=[-1., 4.], bootstrap_samples=100)
+    zero_probability = gold_call([_target(ann, 0, None, -float("inf"), None)], 2)
+    assert zero_probability["fixed_zero_probability_targets"] == 1 and zero_probability["fixed_missing_targets"] == 0
+    assert zero_probability["rematched_missing_targets"] == 1 and zero_probability["rematched_moved_targets"] == 0
+
+    unavailable = document("unavailable", [_target(ann, 0, 0, -9., -9.)], None)
+    mixed = diffusion_report([two, unavailable], 100, 1)["paired_first_last"]
+    assert mixed["first"]["fixed_target_gold_log_p"] == -7.
+    assert mixed["terminal"]["fixed_target_gold_log_p"] == -3.
+    assert mixed["terminal"]["counts"]["gold_likelihood_unavailable_documents"] == 1
+    assert mixed["first"]["counts"]["labelled_facts"] == 2 and mixed["first"]["paired_fixed_targets"] == 1
+
+    zero = document("zero", [_target(ann, 0, 0, -1., -1.)], [_target(ann, 0, None, -float("inf"), None)])
+    zero_report = diffusion_report([zero, two], 100, 1)["paired_first_last"]
+    for metric in ("fixed_target_gold_log_p", "rematched_gold_log_p"):
+        assert zero_report["first"][metric] is not None
+    assert zero_report["terminal"]["fixed_target_gold_log_p"] is zero_report["terminal"]["fixed_target_gold_log_p_ci95"] is None
+    assert zero_report["differences"]["fixed_target_gold_log_p"] is None
+    assert zero_report["differences"]["rematched_gold_log_p"]["last_minus_first"] == 4.
+    encoded = json.loads(json.dumps(_json_value([one, zero, zero_report]), allow_nan=False))
+    missing = encoded[0]["steps"][1]["gold_likelihood_targets"][1]
+    zero_mass = encoded[1]["steps"][1]["gold_likelihood_targets"][0]
+    assert missing["fixed_log_p"] is zero_mass["fixed_log_p"] is None
+    assert not missing["fixed_slot_available"] and zero_mass["fixed_slot_available"]
+
+    two["steps"][1]["gold_likelihood_targets"] = [_target(bob, 0, 0, -3., -3.)]
+    with pytest.raises(ValueError, match="different anchor facts"):
+        diffusion_report([one, two], 100, 1)
 
 
 def test_cohort_reader_keeps_the_order_and_refuses_changed_bytes(tmp_path):

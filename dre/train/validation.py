@@ -86,9 +86,10 @@ def paired_quality(pair, first):
         right, wrong, missed = counts["counts"]
         summary[side] = dict(right=right, wrong=wrong, missed=missed,
                              rematched_moved_targets=counts["rematched_moved_targets"])
-        for field in ("reference_targets", "labelled_facts", "rematched_assigned", "gold_likelihood_unavailable_documents"):
+        for field in ("reference_targets", "labelled_facts", "rematched_assigned", "fixed_missing_targets", "rematched_missing_targets",
+                      "fixed_zero_probability_targets", "rematched_zero_probability_targets", "gold_likelihood_unavailable_documents"):
             summary[side][field] = counts[field]
-        for field in ("judged_emitted_facts", "unjudged_emitted_facts"):
+        for field in ("judged_emitted_facts", "unjudged_emitted_facts", "paired_fixed_targets", "paired_rematched_targets"):
             summary[side][field] = row[field]
         for metric in metrics:
             summary[side][metric] = row[metric]

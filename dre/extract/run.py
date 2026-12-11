@@ -39,8 +39,8 @@ from dre.encoder.schedule import OperatorKind
 from dre.extract.ontology import EntityFacts, Ontology
 from dre.extract.readout import (COUNT_FIELDS, METRICS, Fact, Grouping, Readout, SolverLimits, add_step, drawn_facts,
                                  f1, gold_call, lost_facts, make_output, matched_volume, metric_sums, metrics,
-                                 metrics_of_sums, new_step, output_tuples, readout, recorded_output, reference_facts,
-                                 score, step_metrics, step_report, step_summary)
+                                 metrics_of_sums, new_step, output_tuples, paired_gold_sums, readout, recorded_output, reference_facts,
+                                 score, step_report, step_summary)
 
 COHORT_FORMAT = "diffusion-step0-cohort-v1"
 #: `COHORT_SEED` of `rust/src/eval/modes.rs`: an identifier the report carries, not a model quantity.
@@ -52,6 +52,8 @@ EXITS = ("natural_stop", "call_cap", "capacity", "deadline")
 LEAST_BOOTSTRAP_SAMPLES = 100
 _GOLD_KEYS = {"labelled_log_p_sum", "labelled_facts", "gold_likelihood_unavailable_documents", "gold_call",
               "rematched_assigned", "rematched_log_p_sum", "rematched_moved_targets", "cost_matched_assigned",
+              "gold_likelihood_targets", "fixed_missing_targets", "rematched_missing_targets", "fixed_zero_probability_targets",
+              "rematched_zero_probability_targets", "paired_fixed_targets", "paired_rematched_targets",
               "cost_matched_log_p_sum", "reveal_targets", "reveal_probability_sum", "reveal_max_normalization_error",
               "wrong_soft_relation_inputs", "recovered_soft_relation_inputs", "fixed_hidden_relation_probe",
               "labelled_log_p_per_fact_ci95", "gold_likelihood"}
@@ -302,7 +304,7 @@ def evaluate_document(extraction, ontology: Ontology, trusted_facts, mode: str, 
     """The report row of one extracted document, its answer as tuples, and its row of lost facts.
 
     `project(steps)` produces the legal answer from a pooled set of draws; timed extraction
-    supplies its on-time answers in `completed`. `measure_gold(step, fixed)` returns the labelled
+    supplies its on-time answers in `completed`. `measure_gold(step, anchor)` returns the labelled
     facts' log-probabilities at a circuit call (`dre.train.diagnostics.gold_log_probabilities`) or None.
     `answer`: a recorded answer scored in place of this readout's own.
     """
@@ -322,7 +324,7 @@ def evaluate_document(extraction, ontology: Ontology, trusted_facts, mode: str, 
         roles["last"] = [t.last for t in trajectories]
     positive = lambda steps: sum(values[0] != ontology.no_relation for step in steps for values in step.drawn)
     per_trajectory = [dict(trajectory=i, exit=t.exit, calls=t.last.call) for i, t in enumerate(trajectories)]
-    scored, fixed, trajectory_zero_gold, projected = {}, {}, {}, {}
+    scored, anchors, trajectory_zero_gold, projected = {}, {}, {}, {}
     for role, steps in roles.items():
         if completed:
             projection = completed[role]
@@ -340,9 +342,11 @@ def evaluate_document(extraction, ontology: Ontology, trusted_facts, mode: str, 
         row.update(slots=sum(len(step.drawn) for step in active), drawn_facts=positive(active), pooled_drawn_facts=positive(steps))
         if role != "settled":
             for index, (step, sample) in enumerate(zip(steps, samples, strict=True)):
-                measured = measure_gold(step, fixed.get(index))
-                if role == "first" and measured is not None:
-                    fixed[index] = measured["positions"]
+                if role == "first":
+                    measured = anchors[index] = measure_gold(step, None)
+                else:
+                    anchor = anchors[index]
+                    measured = None if anchor is None else measure_gold(step, anchor)
                 output, slots = make_output(sample, record["id"], dataset, ontology, grouping, projection.provided)
                 counts = score(record, output, slots, trusted_facts, tokens=tokens, provided=provided)
                 likelihood = gold_call(measured, step.call)
@@ -366,11 +370,13 @@ def evaluate_document(extraction, ontology: Ontology, trusted_facts, mode: str, 
             end_gold = trajectory_zero_gold.get("last", start_gold)
         else:
             start_gold = measure_gold(anchor, None)
-            end_gold = start_gold if anchor is zero.last else measure_gold(
-                zero.last, None if start_gold is None else start_gold["positions"])
+            end_gold = start_gold if start_gold is None or anchor is zero.last else measure_gold(zero.last, start_gold)
         scored["settled"][1].update(gold_call(start_gold, anchor.call))
         end, blank = terminal[1].copy(), new_step()
-        end.update({name: blank[name] for name in _GOLD_KEYS if name in blank})
+        for name in _GOLD_KEYS:
+            end.pop(name, None)
+            if name in blank:
+                end[name] = blank[name]
         end.update(gold_call(end_gold, zero.last.call))
         settled_steps = [scored["settled"][1], end]
         matched_volume(settled_steps, [scored["settled"][3], terminal[3]])
@@ -442,6 +448,10 @@ def _interval(values: list[float]) -> list[float] | None:
     return [_percentile(values, 0.025), _percentile(values, 0.975)] if values else None
 
 
+def _sum_columns(rows) -> tuple:
+    return tuple(math.fsum(column) for column in zip(*rows, strict=True))
+
+
 def _sum_counts(rows) -> dict:
     rows = list(rows)
     return {name: sum(row[name] for row in rows) for name in COUNT_FIELDS}
@@ -476,10 +486,10 @@ def _settled_terminal(document: dict) -> list[dict] | None:
 
 def _paired(clusters: list[list[dict]], samples: int, seed: int, names: tuple[str, str], endpoints) -> dict | None:
     """Two roles of every document, summed and resampled by record (`paired` of `eval/diffusion.rs`)."""
-    left_out, grouped = 0, []
+    left_out, grouped, sums = 0, [], []
     for cluster in clusters:
         roles = [new_step(), new_step()]
-        included = False
+        gold = []
         for document in cluster:
             rows = endpoints(document)
             if rows is None:
@@ -487,22 +497,24 @@ def _paired(clusters: list[list[dict]], samples: int, seed: int, names: tuple[st
                 continue
             for total, row in zip(roles, rows):
                 add_step(total, row)
-            included = True
-        if included:
+            gold.append(paired_gold_sums(*rows))
+        if gold:
             grouped.append(roles)
+            likelihood = map(_sum_columns, zip(*gold, strict=True))
+            sums.append([metric_sums(role, scores) for role, scores in zip(roles, likelihood, strict=True)])
     if not grouped:
         return None
     total = [new_step(), new_step()]
     for roles in grouped:
         for a, b in zip(total, roles):
             add_step(a, b)
-    sums = [[metric_sums(role) for role in roles] for roles in grouped]
+    point_sums = [_sum_columns(side) for side in zip(*sums, strict=True)]
+    point = [metrics_of_sums(side) for side in point_sums]
     rng = random.Random(seed)
     draws = [[[] for _ in METRICS] for _ in range(3)]
     for _ in range(samples):
         chosen = [sums[rng.randrange(len(sums))] for _ in sums]
-        first, last = (metrics_of_sums([math.fsum(column) for column in zip(*(roles[side] for roles in chosen))])
-                       for side in (0, 1))
+        first, last = (metrics_of_sums(_sum_columns(side)) for side in zip(*chosen, strict=True))
         for index, (a, b) in enumerate(zip(first, last)):
             if a is not None:
                 draws[0][index].append(a)
@@ -512,13 +524,15 @@ def _paired(clusters: list[list[dict]], samples: int, seed: int, names: tuple[st
                 draws[2][index].append(b - a)
     report = {}
     for side, name in enumerate(names):
-        row = step_report(total[side])
+        row = step_report(total[side], point[side])
+        fixed_targets, _, rematched_targets, _ = point_sums[side][-4:]
+        row.update(paired_fixed_targets=int(fixed_targets), paired_rematched_targets=int(rematched_targets))
         del row["step"], row["counts"]["step"]
         for index, metric in enumerate(METRICS):
-            row[metric + "_ci95"] = _interval(draws[side][index])
+            row[metric + "_ci95"] = _interval(draws[side][index]) if point[side][index] is not None else None
         report[name] = row
     differences = {}
-    for index, (a, b) in enumerate(zip(step_metrics(total[0]), step_metrics(total[1]))):
+    for index, (a, b) in enumerate(zip(*point, strict=True)):
         differences[METRICS[index]] = None if a is None or b is None else dict(
             last_minus_first=b - a, ci95=_interval(draws[2][index]), bootstrap_samples=len(draws[2][index]))
     report.update(canonical_document_clusters=len(grouped), documents_left_out=left_out, differences=differences)
@@ -562,23 +576,24 @@ def _step_table(clusters: list[list[dict]], samples: int, seed: int) -> list[dic
 
 def _trajectory_table(documents: list[dict]) -> dict | None:
     """Per trajectory, summed over the documents: right, wrong, missed and F1 at its first and its last call,
-    and the labelled facts' log-probability per placed fact over all trajectories."""
+    and mean gold log probability for shared scored events over all trajectories."""
     tables = [document["trajectories"] for document in documents if document["trajectories"]]
     if not tables:
         return None
+    gold = [paired_gold_sums(row["first"], row["last"]) for table in tables for row in table]
     report = {}
-    for role in ("first", "last"):
+    for role, side in zip(("first", "last"), zip(*gold, strict=True), strict=True):
         rows = []
         for index in range(min(map(len, tables))):
             total = {name: sum(table[index][role][name] for table in tables) for name in ("right", "wrong", "missed")}
             rows.append(dict(trajectory=index, **total, f1=f1(total["right"], total["wrong"], total["missed"])))
         scores = [row["f1"] for row in rows]
-        cells = [table[index][role] for table in tables for index in range(len(table))]
-        mean = lambda total, count: (math.fsum(cell[total] for cell in cells if cell.get(count)) /
-                                     sum(cell.get(count, 0) for cell in cells)) if any(cell.get(count) for cell in cells) else None
+        fixed_targets, fixed_sum, rematched_targets, rematched_sum = _sum_columns(side)
+        mean = lambda total, count: total / count if count and math.isfinite(total) else None
         report[role] = dict(trajectories=rows, f1_lowest=min(scores), f1_mean=math.fsum(scores) / len(scores), f1_highest=max(scores),
-                            fixed_target_gold_log_p=mean("labelled_log_p_sum", "labelled_facts"),
-                            rematched_gold_log_p=mean("rematched_log_p_sum", "rematched_assigned"))
+                            paired_fixed_targets=int(fixed_targets), paired_rematched_targets=int(rematched_targets),
+                            fixed_target_gold_log_p=mean(fixed_sum, fixed_targets),
+                            rematched_gold_log_p=mean(rematched_sum, rematched_targets))
     return report
 
 
@@ -613,10 +628,10 @@ def diffusion_report(documents: list[dict], samples: int, seed: int) -> dict:
                   "settled/terminal pair compares the first call from which trajectory zero opened no more slots with the "
                   "terminal call; documents whose trajectory zero still opened slots at its last call are left out and "
                   "counted. Missing legal readout counts all references as missed. Likelihoods measure trajectory zero only. "
-                  "Each pair scores the same gold facts assigned at its first or settled anchor, at the anchor's slots "
-                  "and the current placement respectively. Later births never add targets, but pooled F1 can include "
-                  "births from other trajectories. These are not joint final-list probabilities; `trajectories` holds "
-                  "every trajectory's own first and last call.")
+                  "Each pair places only the gold facts assigned at its first or settled anchor. Fixed and rematched "
+                  "likelihood means and intervals use their respective shared scored events on both calls. Counts retain "
+                  "missing placements, zero-probability events and moves. Pooled F1 can include births from other trajectories. "
+                  "Likelihoods are slot events. `trajectories` holds every trajectory's own first and last call.")
 
 
 def aggregate(documents: list[dict], samples: int, seed: int, wall: float | None = None) -> dict:
@@ -975,11 +990,12 @@ def run(options) -> tuple[dict, dict]:
                 # With supplied entities, the probe's circuit holds the same endpoint pairs as the extraction's.
                 mention_pairs = None if extraction.supplied_mentions is None else [extraction.supplied_mentions]
 
-                def measure_gold(step, fixed, document=document, mention_pairs=mention_pairs):
+                def measure_gold(step, anchor, document=document, mention_pairs=mention_pairs):
                     if not measure:
                         return None
-                    return gold_log_probabilities(step.frame, [document], fixed=fixed, supplied_mentions=mention_pairs,
-                                                  row=step.row)
+                    anchors = None if anchor is None else [anchor]
+                    return gold_log_probabilities(step.frame, [document], anchors=anchors, supplied_mentions=mention_pairs,
+                                                  row=step.row)[0]
 
                 row, tuples, loss = evaluate_document(extraction, ontology, facts, mode, extraction.project, measure_gold,
                                                       len(extraction.tokenized), completed=extraction.readouts)
