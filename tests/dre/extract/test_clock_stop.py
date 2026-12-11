@@ -144,7 +144,11 @@ def test_suffix_forces_one_ordinary_call_and_scores_the_policy_terminal_only(imp
         def apply_openings(self, prepared):
             self.birth = prepared.births[0]
 
+        def content_frame(self):
+            return self.state
+
         def refine(self, frame, prepared):
+            assert frame is self.state
             self.calls[0] += 1
             self.done[0] = self.birth.last
             assert self.done[0] == (self.calls[0] == 3)

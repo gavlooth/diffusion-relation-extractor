@@ -508,7 +508,9 @@ def own_rollout(full, draws, documents, facts, probe=None):
             process, index = _compact(process, continuing)
             owners = [owners[row] for row in continuing]
             prepared = _opening_call(process, prepared, continuing, index)
-        content = process.apply_openings(prepared)
+        process.apply_openings(prepared)
+        with torch.no_grad():
+            content = process.content_frame()
         _record_revision(process.revision_examples, documents, facts, revision_records, process.model.no_relation,
                          owners)
         results = process.refine(content, prepared)
@@ -760,6 +762,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     clock_error = clock_loss(pre.next_levels, levels, clock_labels).sum()
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
+        del pre
         _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)
     opened = process.counts
     openings = [after - start for after, start in zip(opened, before, strict=True)]
@@ -769,7 +772,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     _resized(process, scoring)
 
     with profile("denoiser_content"):
-        frame = model.denoise(encoded, process.state, process.slots, process.legal)
+        frame = process.content_frame()
     with profile("targets"):
         state = process.state
         conditions = frame.evidence()
