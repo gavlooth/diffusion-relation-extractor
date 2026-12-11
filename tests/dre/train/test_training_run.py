@@ -120,6 +120,54 @@ def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, d
     assert [(row["step"], row["cohort"]) for row in rows(split / "validation.jsonl")] == [(14, "quick"), (14, "full")]
 
 
+def test_native_resume_upgrades_a_saved_five_field_keep_once(training, tmp_path):
+    output = tmp_path / "five-field"
+    args = training(output)
+    latest = output / "latest.pt"
+    old = torch.load(latest, weights_only=False)
+    weight, bias, sets = ("keep.decision_output.weight", "keep.decision_output.bias",
+                          "keep.set_check_first.weight")
+    values = old["model"]
+    width = values[weight].shape[1]
+    values[weight] = torch.arange(5 * width, dtype=torch.float32).reshape(5, width)
+    values[bias] = torch.arange(5, dtype=torch.float32)
+    values[sets] = torch.arange(width * (width + 5), dtype=torch.float32).reshape(width, width + 5)
+    names = old.pop("neural_parameter_names")
+    adam = old["neural_optimizer"]
+    reset_ids = set()
+    for group in adam["param_groups"]:
+        for name, index in zip(names[group["kind"]], group["params"], strict=True):
+            adam["state"][index] = dict(step=torch.tensor(float(index + 1)),
+                                        exp_avg=torch.full_like(values[name], index + 0.125),
+                                        exp_avg_sq=torch.full_like(values[name], index + 0.5))
+            if name in (weight, bias, sets):
+                reset_ids.add(index)
+    torch.save(old, latest)
+    args = [*args, "--stop-at-step", str(old["next_step"])]
+    run.main(args)
+    upgraded = torch.load(latest, weights_only=False)
+    assert upgraded["next_step"] == old["next_step"]
+    assert torch.equal(upgraded["torch_rng"], old["torch_rng"])
+    assert upgraded["loader"]["emitted_documents"] == old["loader"]["emitted_documents"]
+    assert torch.equal(upgraded["model"][weight], values[weight][[0, 1, 3]])
+    assert torch.equal(upgraded["model"][bias], values[bias][[0, 1, 3]])
+    old_mask, new_mask = torch.tensor([1., 1., 1., 0., 0.]), torch.tensor([1., 1., 0.])
+    assert torch.equal(upgraded["model"][sets][:, -3:] @ new_mask, values[sets][:, -5:] @ old_mask)
+    for name in values.keys() - {weight, bias, sets}:
+        assert torch.equal(upgraded["model"][name], values[name]), name
+    upgraded_adam = upgraded["neural_optimizer"]
+    assert upgraded_adam["param_groups"] == adam["param_groups"]
+    assert upgraded_adam["state"].keys() == adam["state"].keys() - reset_ids
+    for index, moments in upgraded_adam["state"].items():
+        for name, value in moments.items():
+            assert torch.equal(value, adam["state"][index][name]), (index, name)
+    assert upgraded["migration"]["warm_started"] == sorted((weight, bias, sets))
+    assert upgraded["migration"]["adamw"]["fresh"] == sorted((weight, bias, sets))
+    saved = latest.read_bytes()
+    run.main(args)
+    assert latest.read_bytes() == saved
+
+
 @pytest.mark.parametrize("stop", ["file", "signal"])
 def test_stop_during_update_saves_that_update_without_starting_another(training, tmp_path, monkeypatch, stop):
     output = tmp_path / "stopped"

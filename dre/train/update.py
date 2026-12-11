@@ -23,7 +23,7 @@ from dre.head.relation import definition_batch
 from dre.layout import BatchLayout
 from dre.train.objective import batch_objective
 from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, neural_optimizer,
-                                 schedule_end, set_learning_rates)
+                                 restore_adamw_with_fresh_entries, schedule_end, set_learning_rates)
 
 
 class Timings:
@@ -274,9 +274,21 @@ class Trainer:
             raise ValueError("the training snapshot was written under another configuration")
         if snapshot["schedule_end"] != self.schedule.end or snapshot["seed"] != self.seed:
             raise ValueError("the training snapshot was written under another schedule or seed")
-        self.model.load_state_dict(snapshot["model"])
-        self.neural.load_state_dict(snapshot["neural_optimizer"])
-        self.restore_circuit(snapshot["circuit_optimizer"])
+        fresh = self.model.load_checkpoint_weights(snapshot["model"])
+        circuit = snapshot["circuit_optimizer"]
+        self.keep_upgrade = None
+        if fresh:
+            adamw = restore_adamw_with_fresh_entries(self.model, self.neural, snapshot, fresh)
+            reason = "subject and object pointer pairs now each share one keep decision"
+            self.keep_upgrade = dict(source_step=snapshot["next_step"], warm_started=list(fresh), adamw=adamw,
+                                     reset_reason=reason,
+                                     circuit=dict(completed="retained", pending="reset", reason=reason))
+            if "migration" in snapshot:
+                self.keep_upgrade["previous"] = snapshot["migration"]
+            circuit = dict(circuit, pending=None)
+        else:
+            self.neural.load_state_dict(snapshot["neural_optimizer"])
+        self.restore_circuit(circuit)
         self.step = snapshot["next_step"]
         self.restore_rng(snapshot)
         return snapshot["loader"]

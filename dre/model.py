@@ -5,6 +5,7 @@ values, are the changing state (D1–D3). The head's Grassmann layer is delibera
 absent; snapshot 12400 is used as a warm start without that layer.
 """
 
+from copy import copy
 from dataclasses import dataclass
 from functools import cached_property
 import math
@@ -23,7 +24,7 @@ from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
 from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
-from dre.head.keep import KeepNetwork
+from dre.head.keep import KeepNetwork, migrate_keep_tensors
 from dre.head.linker import SameEntityLinker
 from dre.head.pointer import PointerHead, position_features
 from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, encode_relation_definitions
@@ -162,6 +163,26 @@ class RelationExtractor(nn.Module):
     def document_memory(self):
         return self.count.document_memory
 
+    def checkpoint_keep_upgrade(self, tensors):
+        """Return the three replacements for an old five-field Python keep network."""
+        bias = tensors.get("keep.decision_output.bias")
+        if bias is None or bias.shape != (5,) or self.keep.decision_output.out_features != 3:
+            return {}
+        paired = migrate_keep_tensors(tensors)
+        for name, value in paired.items():
+            if value.shape != self.get_parameter(name).shape:
+                raise ValueError(f"the pointer-pair keep warm start has a different shape: {name}")
+        return paired
+
+    def load_checkpoint_weights(self, tensors):
+        """Strictly load native weights, upgrading a five-field keep network if present."""
+        paired = self.checkpoint_keep_upgrade(tensors)
+        if paired:
+            tensors = copy(tensors)
+            tensors.update(paired)
+        self.load_state_dict(tensors)
+        return tuple(sorted(paired))
+
     def load_rust(self, tensors: dict[str, torch.Tensor] | str | Path) -> LoadReport:
         """Load retained Rust weights; report inserted blocks and replacement operators as initialized."""
         if isinstance(tensors, (str, Path)):
@@ -214,7 +235,7 @@ class RelationExtractor(nn.Module):
         load(self.same_entity_linker, 'same_entity_linker.')
         self.span_band.load_rust(tensors_under(tensors, 'denoiser.'))
         used.update('denoiser.' + name for name in ('span_pair_strength', 'span_pair_oob_before', 'span_pair_oob_wide'))
-        self.keep.load_rust_weights(tensors)
+        keep_shrinkage = self.keep.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.keep_network.'))
         self.count.load_rust_weights(tensors)
         used.update(name for name in tensors if name.startswith('denoiser.count_'))
@@ -227,6 +248,7 @@ class RelationExtractor(nn.Module):
                              f'unexpectedly filled={sorted(unexpectedly_filled)}')
         filled = dict((name, p) for name, p in self.named_parameters() if name not in initialized)
         if (sum(tensors[name].numel() for name in used) + self.denoiser.field_query.embedded_parameter_growth()
+                - keep_shrinkage
                 != sum(p.numel() for p in filled.values())):
             raise ValueError('snapshot and retained model parameter counts differ')
         return LoadReport(tuple(sorted(used)), tuple(sorted(ignored)), tuple(filled), tuple(sorted(initialized)))

@@ -1,7 +1,9 @@
 """Continue relation extraction training. The first update from Rust weights uses fresh moments.
 
 Once OUTPUT/latest.pt exists, both optimisers, the random generators and the loader resume from
-that trusted Python checkpoint, not from the Rust files. OUTPUT/STOP or SIGTERM requests a
+that trusted Python checkpoint, not from the Rust files. A five-field keep network is
+upgraded to paired keeps on native resume; its three changed tensors start fresh AdamW
+history, and the next snapshot records the upgrade. OUTPUT/STOP or SIGTERM requests a
 checkpoint after the current update. Remove STOP before restarting. Training metrics use the
 step passed to the objective and schedule; validation labels the checkpoint by its next step.
 
@@ -107,18 +109,9 @@ def migrate(trainer, old, overlays, initialized, plan):
     pending_reason = plan.get("pending_circuit_reset_reason")
     if pending_reason is not None and not pending_reason.strip():
         raise ValueError("migration must record why unfinished circuit flow is reset")
-    warm_start = {}
-    keep_bias = "keep.decision_output.bias"
-    if (keep_bias in retired and keep_bias in fresh
-            and old_parameters[keep_bias].shape == (5,) and parameters[keep_bias].shape == (3,)):
-        from dre.head.keep import migrate_keep_tensors
-
-        warm_start = migrate_keep_tensors(old_parameters)
-        if not warm_start.keys() <= retired & fresh:
-            raise ValueError("the pointer-pair keep migration must retire and refresh all three keep tensors")
-        for name, value in warm_start.items():
-            if value.shape != parameters[name].shape:
-                raise ValueError(f"the pointer-pair keep warm start has a different shape: {name}")
+    warm_start = model.checkpoint_keep_upgrade(old_parameters)
+    if not warm_start.keys() <= retired & fresh:
+        raise ValueError("the pointer-pair keep migration must retire and refresh all three keep tensors")
     with torch.no_grad():
         for source, target in kept.items():
             parameters[target].copy_(old_parameters[source])
@@ -195,8 +188,13 @@ def train(args, stopped):
     negatives = None if checked is None else CheckedNegatives(checked["path"], checked["sha256"], config)
     trainer = Trainer(model, tokenizer, options, PackingLimits(**state["packing"]), state["total_steps"],
                       next_step, seed, negatives, profile=options["profile_phase_sync"])
+    upgraded = False
     if resuming:
         loader_state = trainer.restore(state)
+        if trainer.keep_upgrade is not None:
+            migration = trainer.keep_upgrade
+            upgraded = True
+            print(json.dumps(dict(kind="migration", **migration), separators=(",", ":")), flush=True)
     elif old is not None:
         migration = migrate(trainer, old, args.overlay, report.initialized, plan)
         loader_state = old["loader"]
@@ -213,7 +211,7 @@ def train(args, stopped):
     schedule = ValidationSchedule()
     with closing(Loader(loader_state, preparer)) as loader:
         del loader_state
-        saved_step = trainer.step if resuming else None
+        saved_step = trainer.step if resuming and not upgraded else None
         saved_at = time.monotonic()
         while (options["train_indefinitely"] or trainer.step < options["steps"]) and not stopping():
             documents = []
