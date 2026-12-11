@@ -135,6 +135,15 @@ def test_every_slot_not_closed_may_cover_a_fact_in_the_count_target():
     assert covered_facts([[1, 0, 1, 2, 3], [1, 0, 1, 2, 3]], facts, 0) == 1  # a repeated fact is covered once
     assert covered_facts([[7, None, None, None, None]], facts, 0) == 0
 
+    first = replace(fact(), canonical=GoldFact(1, ((0, 1), (4, 5)), ((2, 3),)))
+    second = fact(canonical=((6, 7), (2, 3)))
+    showing_first = [1, 4, 5, 2, 3]
+    incompatible_aliases = [1, 0, 5, 2, 3]
+    assert covered_facts([incompatible_aliases, showing_first], [first, second], 0) == 1
+    # The broad slot tries the first source fact before it has to move to the second.
+    assert covered_facts([[0, None, None, None, None], [1, None, None, None, None], showing_first],
+                         [first, second], 0) == 2
+
 
 # ---- gradients of the loss terms -------------------------------------------------------------
 
