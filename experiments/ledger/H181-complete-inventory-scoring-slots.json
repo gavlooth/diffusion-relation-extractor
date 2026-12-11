@@ -1,0 +1,96 @@
+{
+  "id": "H181-complete-inventory-scoring-slots",
+  "created": "2026-12-11T21:48:51.494Z",
+  "status": "registered",
+  "claim": "Fully labelled documents lose clean fact targets when the model opens too few slots. Giving the attached scoring frame enough ordinary hidden slots for the known inventory recovers all facts within capacity while preserving the original count supervision, opening draws and own-trajectory exposure.",
+  "mechanism": "Necessary adaptation for a set of facts of unknown size. Apply the existing H173 scoring-slot floor max(opened slots, min(labelled facts, max_slots)) to complete inventories as well as partial inventories, after count supervision, the opening decision and soft feedback. Keep the currently shown forward survivors and sampled corruption. Own predictions stay in the shared soft state and only supplied evidence conditions their clean event. Put recovered gold in ordinary hidden slots and use the original alias-preserving placement; complete unmatched slots remain EMPTY and partial unmatched slots remain unknown. No gold enters the model inputs beyond the independently sampled corruption and the count of attached slots. That slot layout already differs from actual openings under H173 and is reported as an additional train/extract exposure difference. Count, keep, clock, revision and extraction retain their current examples and draws. Record per document the model slot count after openings, slots appended, labelled/placed facts and facts above the slot cap. Split the exact residual into capacity and unmet within-capacity facts. The expected signature is positive recovery in the baseline 12745–12781 interval, with the supplied 530 of 4,728 deficit an audit target rather than an acceptance threshold. Existing missing_beyond_capacity is a count-support/corruption flag, independent of target coverage. Preserve it and report actual inventory above-capacity separately from unattached within-capacity facts.",
+  "retired_mechanisms": [
+    "Complete-only exception to the attached scoring-slot floor"
+  ],
+  "design_options": [
+    "Use the existing attached slot floor: recover the distinct clean events, at the cost of the new slots and their exact circuit event queries. No new modules or loss terms. This is the chosen option conditional on the cost probe.",
+    "Train count alone to address missed openings: no extra slots or circuit work; zero immediate recovery of the missing positive content gradients and no guaranteed coverage even at a converged count predictor.",
+    "Teacher-force openings on the reverse state or score absent gold in a second denoiser call: can recover approximately the same clean events, but the first changes count/trajectory exposure and the second adds a new likelihood path and repeats denoising. Neither preserves the current shared content frame at comparable cost."
+  ],
+  "code_facts": [
+    "dre/train/objective.py:737–768: count support and labels read the pre-opening state; openings and soft feedback run before the H173 floor and the only attached resize. The current floor exempts fully labelled rows.",
+    "dre/train/objective.py:770–806: one attached denoiser selects evidence from the corrupted/own state, constructs full and surviving forward events, and scores them under the normalized joint. Role pointer auxiliary consumes the same placements. dre/train/targets.py:80–162 assigns distinct facts and treats supplied evidence separately from generated values.",
+    "dre/train/targets.py:170–226: exact subject and object alias pairs define the clean event; unmatched slots are EMPTY only on complete inventories. The forward projection touches only the sampled survivors. dre/train/loss.py:65–96 scores the event difference and the forward-hidden surrogate.",
+    "dre/train/objective.py:823–839 saves per-document complete flags, labels, placements, openings, slots, count targets and EMPTYs. dre/train/objective.py:133–147 resizes the padded shared state and SlotLayout; the marginal cost is not the sum of recovered targets alone. dre/model.py:336–347 denoises and builds the exact circuit on that layout."
+  ],
+  "prior_evidence": "Owner work order cites 530 missing among 4,728 completely labelled facts. Verify from the immutable 12745–12781 metrics slice before interpreting. The current H173 rule already scores the hardest partial facts rows at 256 slots, but a complete row can widen its physical microbatch or introduce new keyed alias work. Use the saved hardest keyed-end GPU rows as a measured scope comparison, with CPU component costs labelled separately.",
+  "signature": [
+    {
+      "metric": "stage:within_capacity_placed",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:accounting_failures",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "confounders": [
+    "A saved metric row gives counts but no likelihood or full held state. Infer only the cardinality attainable under the existing training input (no externally supplied facts) and corroborate with forward-survivor and own-state placement fixtures. Any discrepancy remains an unmeasured loss rather than an imputed recovery. Historical recovery is a prediction, and a fixture invariant violation invalidates the run before paired inference.",
+    "Use update-clustered paired units when record identity is absent. Label each unit as an update, never as a source record. The paired interval covers updates from that fixed historical sample, not the next training trajectory.",
+    "Forward and gradient timing on DGX CPU is a cost measurement of the actual component exercised, not GPU speed or whole-update admission. Match each historical hardest microbatch's saved physical dimensions, and report extra physical slots and positive keyed target entries as well as observed timings and memory. No training/GPU change.",
+    "This changes the count of fully hidden attached slots on complete rows and may improve clean likelihood only after adaptation. No F1 improvement or deployment admission follows from assignment coverage. D11 still uses exact alias pairs and start-keyed ends. D4 corruption and the attached forward partition plus D6 own trajectories and model-opening exposure remain."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 8,
+      "cost_basis": "First compare saved keyed-end GPU update components on the corpus-scanned hardest token, fact and span rosters and the worst observed historical scoring widths. Compute logical and physically padded slot counts and event-key work; measure incremental DGX CPU time and RSS on random FP32 slot-mixer/head tensors at the corresponding shapes with forward and gradients. Capture the old build update seconds and observed peak separately; include exact zero cost where the shape/work does not change and mark any remaining scope unmeasured. Include the maximum legally packed scoring shape, worst added aliases, and the 12783 measured full-cohort extraction reference (108.03 seconds). Candidate GPU incremental cost is unknown.",
+      "purpose": "Check cost before implementation and verify the cost formulas and measured data provenance.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H181-complete-inventory-scoring-slots/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H181-complete-inventory-scoring-slots/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_evidence_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 7,
+      "cost_basis": "Replay saved metric counts and exercise the real placement and content partition on DGX CPU. Pin source bytes and compare first and last saved quality rows separately when available. Budget includes report generation and runner/decide.",
+      "purpose": "Verify historical within-capacity deficit and positive recovery with zero accounting failures. Test retained forward survivors, keyed corruption streams, own generated EMPTY and wrong predictions, capacity overflow, complete EMPTY versus partial marginalization, alias pairs, exact event partition and added-slot gradient.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H181-complete-inventory-scoring-slots/inputs/test-1/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H181-complete-inventory-scoring-slots/inputs/test-1/candidate.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "requires_survival": [
+        0
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review approved with these amendments: update-clustered pairs without inventing record identities, actual placement verification, fail closed for invariant violations, maximum legally packed shape and worst added alias accounting, measured extraction reference with unknown GPU increment, and distinct count-support overflow."
+  },
+  "decision": null
+}
