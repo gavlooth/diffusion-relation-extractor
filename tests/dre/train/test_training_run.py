@@ -259,6 +259,33 @@ def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_ze
         run.migrate(target, old, [], (), dict(plan, retired=[]))
 
 
+def test_migration_warm_starts_paired_keep_from_the_live_five_field_weights():
+    source_model, target_model = model(), model()
+    width = source_model.keep.width
+    source_model.keep.decision_output = torch.nn.Linear(width, 5)
+    source_model.keep.set_check_first = torch.nn.Linear(width + 5, width)
+    source, target = trainer(source_model, own=0), trainer(target_model, own=0)
+    names = {"keep.decision_output.weight", "keep.decision_output.bias", "keep.set_check_first.weight"}
+    source_params = dict(source_model.named_parameters())
+    for name in names:
+        source_params[name].grad = torch.ones_like(source_params[name])
+    source.neural.step()
+    old = source.snapshot({})
+    plan = {"retained": {name: name for name in old["model"] if name not in names},
+            "retired": sorted(names), "fresh": sorted(names), "reset_reason": "the two pointer fields now share a keep"}
+    record = run.migrate(target, old, [], (), plan)
+    state = torch.arange(width, dtype=torch.float32)
+    old_logits = source_model.keep.decision_output(state)
+    torch.testing.assert_close(target_model.keep.decision_output(state), old_logits[[0, 1, 3]])
+    for old_mask, new_mask in (([1., 1., 1., 0., 0.], [1., 1., 0.]), ([0., 0., 0., 1., 1.], [0., 0., 1.])):
+        before = source_model.keep.set_check_first(torch.cat((state, torch.tensor(old_mask))))
+        after = target_model.keep.set_check_first(torch.cat((state, torch.tensor(new_mask))))
+        torch.testing.assert_close(after, before)
+    params = dict(target_model.named_parameters())
+    assert all(params[name] not in target.neural.state for name in names)
+    assert record["warm_started"] == sorted(names)
+
+
 def test_allocation_retry_is_written_to_metrics(training, tmp_path, monkeypatch):
     import dre.train.update as update
     from dataclasses import replace

@@ -8,8 +8,10 @@ step passed to the objective and schedule; validation labels the checkpoint by i
 `--migrate-from PLAN.json` starts a new output directory from a Python checkpoint of an older
 architecture. The plan names the `checkpoint` (relative to the plan file or absolute), maps
 `retained` parameter names from old to new, and lists `retired` old and `fresh` new names.
-Fresh parameters keep their Rust warm-start or overlay values and start with no AdamW history;
-the plan's `reset_reason` explains the retired and fresh entries. Retained AdamW moments and
+Fresh parameters start with their warm-start or overlay values and no AdamW history;
+the plan's `reset_reason` explains the retired and fresh entries. The migration from
+five field keeps to three joint keep units warm-starts the three changed tensors
+from the source checkpoint; list them as both retired and fresh. Retained AdamW moments and
 step clocks, the absolute step, loader, seed and random streams carry over. If the loss changed,
 `pending_circuit_reset_reason` explains why unfinished circuit flow cannot carry over.
 """
@@ -105,10 +107,24 @@ def migrate(trainer, old, overlays, initialized, plan):
     pending_reason = plan.get("pending_circuit_reset_reason")
     if pending_reason is not None and not pending_reason.strip():
         raise ValueError("migration must record why unfinished circuit flow is reset")
-    loaded = load_overlays(model, overlays, fresh.intersection(initialized))
+    warm_start = {}
+    keep_bias = "keep.decision_output.bias"
+    if (keep_bias in retired and keep_bias in fresh
+            and old_parameters[keep_bias].shape == (5,) and parameters[keep_bias].shape == (3,)):
+        from dre.head.keep import migrate_keep_tensors
+
+        warm_start = migrate_keep_tensors(old_parameters)
+        if not warm_start.keys() <= retired & fresh:
+            raise ValueError("the pointer-pair keep migration must retire and refresh all three keep tensors")
+        for name, value in warm_start.items():
+            if value.shape != parameters[name].shape:
+                raise ValueError(f"the pointer-pair keep warm start has a different shape: {name}")
     with torch.no_grad():
         for source, target in kept.items():
             parameters[target].copy_(old_parameters[source])
+        for name, value in warm_start.items():
+            parameters[name].copy_(value)
+    loaded = load_overlays(model, overlays, fresh.intersection(initialized).union(warm_start))
     adamw = migrate_adamw(model, trainer.neural, old, kept, retired, fresh)
     if all(kept.get(name) == name for name in INTRINSIC_PARAMETERS):
         circuit = old["circuit_optimizer"]
@@ -123,6 +139,8 @@ def migrate(trainer, old, overlays, initialized, plan):
     trainer.restore_rng(old)
     migration = dict(retained=kept, retired=sorted(retired), fresh=sorted(fresh), overlays=loaded,
                      adamw=adamw, circuit=circuit_report, reset_reason=reason, source_step=old["next_step"])
+    if warm_start:
+        migration["warm_started"] = sorted(warm_start.keys() - {name for item in loaded for name in item["parameters"]})
     print(json.dumps(dict(kind="migration", **migration), separators=(",", ":")), flush=True)
     return migration
 
