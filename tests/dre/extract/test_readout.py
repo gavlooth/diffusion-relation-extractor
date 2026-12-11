@@ -191,8 +191,13 @@ def test_supplied_entities_fix_the_groups_and_identities():
 
 
 def test_labelled_facts_log_probability_counts_only_facts_with_a_slot():
-    measured = dict(fixed=[torch.tensor([-1., -torch.inf])], fixed_positions=[[0, None]],
-                    rematched=[torch.tensor([-.5, -torch.inf])], positions=[[1, None]], moved=1)
-    assert gold_call(measured, 4) == dict(gold_call=4, labelled_log_p_sum=-1., labelled_facts=1, rematched_log_p_sum=-.5,
-                                          rematched_assigned=1, rematched_moved_targets=1)
+    placed = dict(fact=(0, 1, 1), fixed_slot=0, rematched_slot=1, fixed_log_p=-1., rematched_log_p=-.5)
+    missing = dict(fact=(0, 2, 1), fixed_slot=2, rematched_slot=None, fixed_log_p=None, rematched_log_p=None)
+    assert gold_call([placed, missing], 4) == dict(
+        gold_call=4, gold_likelihood_targets=[dict(placed, fixed_slot_available=True), dict(missing, fixed_slot_available=False)],
+        labelled_log_p_sum=-1., labelled_facts=1, rematched_log_p_sum=-.5, rematched_assigned=1, rematched_moved_targets=1,
+        fixed_missing_targets=1, rematched_missing_targets=1, fixed_zero_probability_targets=0, rematched_zero_probability_targets=0)
+    zero = gold_call([dict(placed, fixed_log_p=-torch.inf)], 4)
+    assert zero["labelled_facts"] == zero["fixed_zero_probability_targets"] == 1
+    assert zero["labelled_log_p_sum"] == -torch.inf and zero["fixed_missing_targets"] == 0
     assert gold_call(None, 4) == dict(gold_likelihood_unavailable_documents=1)
